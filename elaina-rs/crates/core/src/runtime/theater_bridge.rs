@@ -20,14 +20,33 @@ use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::bus::EventBus;
 use crate::interface::new_protocol_id;
 use crate::service::performance::{
-    evaluate_slash_pipeline, SlashExecutionHost,
+    clean_opening_speech_text, evaluate_slash_pipeline, expand_cbs_macros,
+    strip_mvu_tags_for_display_and_history, CbsContext, SlashExecutionHost,
 };
 use crate::{AppError, Result};
 
 use super::theater::{
-    collect_active_worldbooks, worldbook_matches_card_links, TheaterCatalog, TheaterManager,
-    TheaterSession, TheaterStoryNode, TheaterTurn,
+    collect_active_worldbooks, resolve_effective_persona, worldbook_matches_card_links,
+    TheaterCatalog, TheaterManager, TheaterSession, TheaterStoryNode, TheaterTurn,
 };
+use crate::infra::providers::client_factory::build_clients;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct BridgeGenerateRawRequest {
+    #[serde(default, alias = "userInput", alias = "prompt")]
+    pub user_input: Option<String>,
+    #[serde(default, alias = "systemPrompt", alias = "system")]
+    pub system_prompt: Option<String>,
+    #[serde(default, alias = "orderedPrompts")]
+    pub ordered_prompts: Option<Vec<Value>>,
+    #[serde(default)]
+    pub injects: Option<Vec<Value>>,
+    #[serde(default, alias = "maxTokens")]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -342,15 +361,21 @@ fn parse_floor_range_indices(range: Option<&Value>, total: usize) -> Vec<usize> 
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
             return (0..total).collect();
         }
-        if let Some((a, b)) = trimmed.split_once('-') {
+        // Parse single positive or negative integer (e.g. "-1", "0", "3") BEFORE splitting range!
+        if let Ok(n) = trimmed.parse::<i64>() {
+            return resolve_floor_index(total, n).into_iter().collect();
+        }
+        // Find the range separator '-' after index 0 (supporting "-3--1", "0-2", "-2-5").
+        if let Some(sep_offset) = trimmed[1..].find('-') {
+            let split_at = sep_offset + 1;
+            let a = trimmed[..split_at].trim();
+            let b = trimmed[split_at + 1..].trim();
             let lo = a
-                .trim()
                 .parse::<i64>()
                 .ok()
                 .and_then(|n| resolve_floor_index(total, n))
                 .unwrap_or(0);
             let hi = b
-                .trim()
                 .parse::<i64>()
                 .ok()
                 .and_then(|n| resolve_floor_index(total, n))
@@ -359,9 +384,6 @@ fn parse_floor_range_indices(range: Option<&Value>, total: usize) -> Vec<usize> 
                 return (lo..=hi).collect();
             }
             return Vec::new();
-        }
-        if let Ok(n) = trimmed.parse::<i64>() {
-            return resolve_floor_index(total, n).into_iter().collect();
         }
     }
     (0..total).collect()
@@ -474,11 +496,19 @@ fn patch_lorebook_entry(entry: &mut LorebookEntry, patch: &Value) {
     if let Some(depth) = obj.get("depth").and_then(Value::as_u64) {
         entry.depth = depth as usize;
     }
-    if let Some(pos) = obj.get("position").and_then(Value::as_str) {
-        entry.position = parse_lorebook_position(Some(pos));
+    if let Some(pos_val) = obj.get("position") {
+        if let Some(pos) = pos_val.as_str() {
+            entry.position = parse_lorebook_position(Some(pos));
+        } else if let Some(n) = pos_val.as_i64() {
+            entry.position = parse_lorebook_position(Some(&n.to_string()));
+        }
     }
-    if let Some(role) = obj.get("role").and_then(Value::as_str) {
-        entry.role = parse_prompt_role(Some(role));
+    if let Some(role_val) = obj.get("role") {
+        if let Some(role) = role_val.as_str() {
+            entry.role = parse_prompt_role(Some(role));
+        } else if let Some(n) = role_val.as_i64() {
+            entry.role = parse_prompt_role(Some(&n.to_string()));
+        }
     }
 }
 
@@ -530,6 +560,8 @@ fn resolve_target_worldbook_index(
     worldbook_id: Option<&str>,
     worldbook_name: Option<&str>,
 ) -> Option<usize> {
+    let has_explicit_id = worldbook_id.is_some_and(|s| !s.trim().is_empty());
+    let has_explicit_name = worldbook_name.is_some_and(|s| !s.trim().is_empty());
     if let Some(wid) = worldbook_id.filter(|s| !s.trim().is_empty()) {
         if let Some(idx) = catalog.worldbooks.iter().position(|w| w.id == wid.trim()) {
             return Some(idx);
@@ -544,6 +576,10 @@ fn resolve_target_worldbook_index(
         {
             return Some(idx);
         }
+    }
+    // Never silently fall back to an unrelated worldbook when the caller named a specific one.
+    if has_explicit_id || has_explicit_name {
+        return None;
     }
     // Default to first mounted or card-linked worldbook for this session.
     let session = &catalog.sessions[session_idx];
@@ -563,6 +599,17 @@ fn resolve_target_worldbook_index(
         }
     }
     None
+}
+
+fn sync_chat_vars_to_active_leaf(session: &mut TheaterSession) {
+    let vars_snapshot = session.variables.clone();
+    if let Some(leaf_id) = session.active_leaf_id.clone() {
+        if let Some(node) = session.story_nodes.iter_mut().find(|n| n.id == leaf_id) {
+            node.variables = Some(vars_snapshot);
+        }
+    } else if let Some(last) = session.story_nodes.last_mut() {
+        last.variables = Some(vars_snapshot);
+    }
 }
 
 impl TheaterManager {
@@ -676,6 +723,7 @@ impl TheaterManager {
                                             .insert(k, value_to_scalar_string(&v));
                                     }
                                 }
+                                sync_chat_vars_to_active_leaf(&mut catalog.sessions[session_idx]);
                                 if let Some(sd) = next_stat {
                                     write_node_stat_data(
                                         &mut catalog.sessions[session_idx],
@@ -723,6 +771,7 @@ impl TheaterManager {
                                 catalog.sessions[session_idx]
                                     .variables
                                     .insert(key.to_string(), val.clone());
+                                sync_chat_vars_to_active_leaf(&mut catalog.sessions[session_idx]);
                                 val
                             }
                         }
@@ -776,10 +825,16 @@ impl TheaterManager {
                                     }
                                     ok
                                 } else {
-                                    catalog.sessions[session_idx]
+                                    let ok = catalog.sessions[session_idx]
                                         .variables
                                         .remove(key)
-                                        .is_some()
+                                        .is_some();
+                                    if ok {
+                                        sync_chat_vars_to_active_leaf(
+                                            &mut catalog.sessions[session_idx],
+                                        );
+                                    }
+                                    ok
                                 }
                             }
                         }
@@ -837,10 +892,9 @@ impl TheaterManager {
         catalog.sessions[session_idx].ensure_story_tree();
 
         let card_id = catalog.sessions[session_idx].card_id.clone();
-        let char_name = catalog
-            .cards
-            .iter()
-            .find(|c| c.id == card_id)
+        let card_opt = catalog.cards.iter().find(|c| c.id == card_id).cloned();
+        let char_name = card_opt
+            .as_ref()
             .map(|c| c.name.clone())
             .unwrap_or_else(|| "角色".into());
         let persona_name = catalog.sessions[session_idx]
@@ -893,13 +947,59 @@ impl TheaterManager {
                         turn.id.clone()
                     };
                     if let Some(node) = session.story_nodes.iter_mut().find(|n| n.id == node_id) {
-                        if let Some(msg_text) = &op.message {
+                        let mut applied_text: Option<(String, String, Option<String>)> = None;
+                        let mut node_changed = false;
+                        // Allow floor-0 `swipe_id` switch even when callers pass an empty `message: ""`.
+                        let prefer_swipe = !is_user
+                            && floor_idx == 0
+                            && op.swipe_id.is_some()
+                            && op.message.as_deref().map_or(true, |s| s.trim().is_empty());
+                        if !prefer_swipe {
+                            if let Some(msg_text) = &op.message {
+                                applied_text = Some((msg_text.clone(), msg_text.clone(), None));
+                            }
+                        }
+                        if applied_text.is_none() && !is_user && floor_idx == 0 {
+                            if let (Some(swipe_idx), Some(card)) = (op.swipe_id, card_opt.as_ref()) {
+                                let raw_greeting_opt = if swipe_idx == 0 {
+                                    Some(card.first_mes.as_str())
+                                } else {
+                                    card.alternate_greetings
+                                        .get(swipe_idx - 1)
+                                        .map(String::as_str)
+                                        .filter(|s| !s.trim().is_empty())
+                                };
+                                if let Some(raw_greeting) = raw_greeting_opt {
+                                    let cbs_ctx = CbsContext {
+                                        char_name: &char_name,
+                                        user_name: &persona_name,
+                                        session_id: &session.id,
+                                        turn_index: 0,
+                                    };
+                                    let expanded = expand_cbs_macros(raw_greeting, &cbs_ctx);
+                                    let cleaned = strip_mvu_tags_for_display_and_history(&expanded);
+                                    let speech = clean_opening_speech_text(&cleaned);
+                                    applied_text = Some((expanded, cleaned, Some(speech)));
+                                    session.greeting_index = Some(swipe_idx);
+                                    let prefix = format!("{} · 开场白 ", card.name);
+                                    if session.title.starts_with(&prefix) {
+                                        session.title = format!("{prefix}{}", swipe_idx + 1);
+                                    }
+                                }
+                            }
+                        }
+
+                        if let Some((raw_text, display_text, speech_opt)) = applied_text {
+                            node_changed = true;
                             if is_user {
-                                node.user_input = Some(msg_text.clone());
+                                node.user_input = Some(raw_text);
                             } else {
-                                node.stage_turn.raw_output = Some(msg_text.clone());
+                                node.stage_turn.raw_output = Some(raw_text);
                                 if let Some(first) = node.stage_turn.beats.first_mut() {
-                                    first.display_text = msg_text.clone();
+                                    first.display_text = display_text;
+                                    if let Some(sp) = speech_opt {
+                                        first.speech_text = sp;
+                                    }
                                     node.stage_turn.beats.truncate(1);
                                 } else {
                                     node.stage_turn.beats.push(StageBeat {
@@ -907,8 +1007,8 @@ impl TheaterManager {
                                         sequence: 1,
                                         surface: StageSurface::Theater,
                                         speaker_id: char_name.clone(),
-                                        display_text: msg_text.clone(),
-                                        speech_text: String::new(),
+                                        display_text,
+                                        speech_text: speech_opt.unwrap_or_default(),
                                         speech_language: "zh".into(),
                                         emotion: "neutral".into(),
                                         motion: "none".into(),
@@ -923,10 +1023,12 @@ impl TheaterManager {
                             }
                         }
                         if let Some(sd) = &op.stat_data {
+                            node_changed = true;
                             node.stat_data = Some(sd.clone());
                             node.stage_turn.stat_data = Some(sd.clone());
                         }
                         if let Some(hide_flag) = op.hidden {
+                            node_changed = true;
                             if hide_flag {
                                 if !session.hidden_turn_ids.iter().any(|id| id == &turn.id) {
                                     session.hidden_turn_ids.push(turn.id.clone());
@@ -935,9 +1037,13 @@ impl TheaterManager {
                                 session.hidden_turn_ids.retain(|id| id != &turn.id);
                             }
                         }
-                        session.rebuild_active_turns();
-                        mutated = true;
-                        results.push(Value::Bool(true));
+                        if node_changed {
+                            session.rebuild_active_turns();
+                            mutated = true;
+                            results.push(Value::Bool(true));
+                        } else {
+                            results.push(Value::Bool(false));
+                        }
                     } else {
                         results.push(Value::Bool(false));
                     }
@@ -1018,6 +1124,7 @@ impl TheaterManager {
                             metrics: None,
                             stat_data: stat_opt.clone(),
                             raw_output: Some(text),
+                            extra: serde_json::Map::new(),
                             created_at: now.clone(),
                         };
                         let parent_id = session.active_leaf_id.clone();
@@ -1030,6 +1137,7 @@ impl TheaterManager {
                             memory_tables: None,
                             variables: None,
                             lorebook_state: None,
+                            extra: serde_json::Map::new(),
                             created_at: now,
                         });
                         session.active_leaf_id = Some(node_id);
@@ -1053,6 +1161,7 @@ impl TheaterManager {
                             metrics: None,
                             stat_data: None,
                             raw_output: None,
+                            extra: serde_json::Map::new(),
                             created_at: now.clone(),
                         };
                         session.story_nodes.push(TheaterStoryNode {
@@ -1064,6 +1173,7 @@ impl TheaterManager {
                             memory_tables: None,
                             variables: None,
                             lorebook_state: None,
+                            extra: serde_json::Map::new(),
                             created_at: now,
                         });
                         session.active_leaf_id = Some(node_id);
@@ -1229,6 +1339,9 @@ impl TheaterManager {
                                 names.push(link.clone());
                             }
                         }
+                        if names.is_empty() && !c.lorebook.is_empty() {
+                            names.push(c.name.clone());
+                        }
                     }
                     let primary = names.first().cloned();
                     let additional = if names.len() > 1 {
@@ -1240,6 +1353,20 @@ impl TheaterManager {
                         "primary": primary,
                         "additional": additional,
                     }));
+                }
+                "list_worldbook_names" => {
+                    let mut names: Vec<String> =
+                        catalog.worldbooks.iter().map(|w| w.name.clone()).collect();
+                    if let Some(c) = catalog.cards.iter().find(|c| c.id == card_id) {
+                        if !c.lorebook.is_empty()
+                            && !names
+                                .iter()
+                                .any(|existing| normalize_wb_name(existing) == normalize_wb_name(&c.name))
+                        {
+                            names.push(c.name.clone());
+                        }
+                    }
+                    results.push(json!(names));
                 }
                 "get_entries" => {
                     if targets_card_embedded {
@@ -1321,6 +1448,25 @@ impl TheaterManager {
                         if updated_count > 0 {
                             catalog.worldbooks[wb_idx].updated_at = Utc::now().to_rfc3339();
                         }
+                    } else if let Some(card) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
+                        // Fall back to embedded card lorebook when no standalone worldbook matches.
+                        for patch in &patches {
+                            let target_id = patch
+                                .get("id")
+                                .or_else(|| patch.get("uid"))
+                                .map(value_to_scalar_string);
+                            let target_name = patch
+                                .get("name")
+                                .or_else(|| patch.get("comment"))
+                                .and_then(Value::as_str);
+                            if let Some(entry) = card.lorebook.iter_mut().find(|e| {
+                                target_id.as_deref().is_some_and(|id| !id.is_empty() && e.id == id)
+                                    || target_name.is_some_and(|n| !n.is_empty() && e.name == n)
+                            }) {
+                                patch_lorebook_entry(entry, patch);
+                                updated_count += 1;
+                            }
+                        }
                     }
 
                     if updated_count > 0 {
@@ -1367,7 +1513,7 @@ impl TheaterManager {
                                 name: wb_name,
                                 description: "由卡内脚本动态创建".into(),
                                 enabled_globally: false,
-                                use_semantic: true,
+                                use_semantic: false,
                                 scan_depth: 8,
                                 max_entries: 32,
                                 max_chars: 24_000,
@@ -1406,6 +1552,17 @@ impl TheaterManager {
                             deleted = before.saturating_sub(catalog.worldbooks[wb_idx].entries.len());
                             if deleted > 0 {
                                 catalog.worldbooks[wb_idx].updated_at = Utc::now().to_rfc3339();
+                            }
+                        } else if let Some(card) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
+                            let name_matches_card = op
+                                .worldbook_name
+                                .as_deref()
+                                .map(|n| normalize_wb_name(n) == normalize_wb_name(&card.name))
+                                .unwrap_or(true);
+                            if name_matches_card {
+                                let before = card.lorebook.len();
+                                card.lorebook.retain(|e| !ids_to_remove.contains(&e.id));
+                                deleted = before.saturating_sub(card.lorebook.len());
                             }
                         }
                     }
@@ -1594,6 +1751,464 @@ impl TheaterManager {
             "unsupportedCommands": outcome.unsupported_commands,
             "session": session,
             "turnResponse": turn_response,
+        }))
+    }
+
+    /// Executes a stateless one-shot raw LLM completion for `TavernHelper.generateRaw(...)`
+    /// using the active session's provider/model without mutating `story_nodes` or catalog state.
+    pub async fn bridge_generate_raw(
+        &self,
+        session_id: &str,
+        req: BridgeGenerateRawRequest,
+        config: &RuntimeConfig,
+    ) -> Result<Value> {
+        let (session, card, persona, active_turns) = {
+            let mut catalog = self.lock_catalog();
+            let session = catalog
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            session.ensure_story_tree();
+            let turns = session.turns_for_node_path(session.active_leaf_id.as_deref());
+            let session_clone = session.clone();
+            let card = catalog
+                .cards
+                .iter()
+                .find(|c| c.id == session_clone.card_id)
+                .cloned()
+                .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
+            let persona = resolve_effective_persona(&catalog, Some(&session_clone));
+            (session_clone, card, persona, turns)
+        };
+
+        let clients = build_clients(config);
+        let eff_provider = session
+            .provider_override
+            .as_deref()
+            .filter(|p| !p.trim().is_empty() && clients.contains_key(*p))
+            .unwrap_or(config.reason_primary.provider.as_str())
+            .to_string();
+        let eff_model = session
+            .model_override
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or(config.reason_primary.model.as_str())
+            .to_string();
+        let client = clients.get(&eff_provider).ok_or_else(|| {
+            AppError::Config("当前未配置可用推理模型，无法执行 generateRaw 请求。".into())
+        })?;
+
+        let normalize_role = |raw: &str| -> &'static str {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "system" => "system",
+                "assistant" | "model" | "char" => "assistant",
+                _ => "user",
+            }
+        };
+
+        let mut messages: Vec<Value> = Vec::new();
+        let mut total_chars: usize = 0;
+        const MAX_INPUT_CHARS: usize = 48_000;
+        let mut push_msg = |role: &str, content: &str| {
+            let trimmed = content.trim();
+            if trimmed.is_empty() || total_chars >= MAX_INPUT_CHARS {
+                return;
+            }
+            let remaining = MAX_INPUT_CHARS.saturating_sub(total_chars);
+            let clipped: String = trimmed.chars().take(remaining).collect();
+            total_chars += clipped.chars().count();
+            messages.push(json!({ "role": normalize_role(role), "content": clipped }));
+        };
+
+        if let Some(ordered) = req.ordered_prompts.as_ref().filter(|v| !v.is_empty()) {
+            for item in ordered {
+                if let Some(obj) = item.as_object() {
+                    let role = obj.get("role").and_then(Value::as_str).unwrap_or("user");
+                    let content = obj
+                        .get("content")
+                        .or_else(|| obj.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    push_msg(role, content);
+                } else if let Some(token) = item.as_str() {
+                    match token.trim().to_ascii_lowercase().as_str() {
+                        "char_description" | "description" => push_msg("system", &card.description),
+                        "char_personality" | "personality" => push_msg("system", &card.personality),
+                        "scenario" => push_msg("system", &card.scenario),
+                        "persona_description" => push_msg("system", &persona.description),
+                        "chat_history" => {
+                            let mut history_slice: Vec<(&str, String)> = Vec::new();
+                            let mut h_chars = 0usize;
+                            for turn in active_turns.iter().rev().take(12) {
+                                let (r, txt) = if turn.role == "user" {
+                                    ("user", turn.user_input.clone().unwrap_or_default())
+                                } else {
+                                    let joined = turn
+                                        .raw_output
+                                        .clone()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .unwrap_or_else(|| {
+                                            turn.beats
+                                                .iter()
+                                                .map(|b| b.display_text.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join("\n")
+                                        });
+                                    ("assistant", joined)
+                                };
+                                if txt.trim().is_empty() {
+                                    continue;
+                                }
+                                let len = txt.chars().count();
+                                if !history_slice.is_empty() && h_chars + len > 12_000 {
+                                    break;
+                                }
+                                h_chars += len;
+                                history_slice.push((r, txt));
+                            }
+                            history_slice.reverse();
+                            for (r, txt) in history_slice {
+                                push_msg(r, &txt);
+                            }
+                        }
+                        "user_input" => {
+                            if let Some(u) = req.user_input.as_deref() {
+                                push_msg("user", u);
+                            }
+                        }
+                        "world_info_before" | "world_info_after" | "dialogue_examples" => {}
+                        _ => push_msg("user", token),
+                    }
+                }
+            }
+        } else {
+            if let Some(sys) = req.system_prompt.as_deref() {
+                push_msg("system", sys);
+            }
+            if let Some(injects) = req.injects.as_ref() {
+                for inj in injects {
+                    if let Some(obj) = inj.as_object() {
+                        let role = obj.get("role").and_then(Value::as_str).unwrap_or("system");
+                        let content = obj
+                            .get("content")
+                            .or_else(|| obj.get("text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        push_msg(role, content);
+                    }
+                }
+            }
+            if let Some(u) = req.user_input.as_deref() {
+                push_msg("user", u);
+            }
+        }
+
+        if messages.is_empty() {
+            return Ok(json!({ "text": "", "model": eff_model }));
+        }
+
+        let sampling = crate::domain::stage::SamplingParams {
+            temperature: req.temperature.map(|t| t.clamp(0.0, 2.0)),
+            max_tokens: Some(req.max_tokens.unwrap_or(1024).clamp(16, 4096)),
+            ..Default::default()
+        };
+        let raw_reply = client
+            .chat_raw_messages_once(&eff_model, &messages, Some(&sampling), None)
+            .await?;
+
+        Ok(json!({
+            "text": raw_reply.content,
+            "model": eff_model,
+        }))
+    }
+
+    /// Persists `TavernHelper.replacePreset` / `updatePresetWith` mutations onto the active
+    /// (or named) `TheaterPreset` inside `catalog`, enabling scripts to toggle prompt switches
+    /// and rewrite prompt entries cleanly across turns.
+    pub fn bridge_update_preset(
+        &self,
+        session_id: &str,
+        preset_name: Option<&str>,
+        payload: &Value,
+    ) -> Result<Value> {
+        let updated_preset = {
+            let mut catalog = self.lock_catalog();
+            let active_preset_id = catalog
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .and_then(|s| s.preset_id.clone())
+                .or_else(|| catalog.active_preset_id.clone());
+
+            let target_name = preset_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("in_use"))
+                .map(str::to_lowercase);
+
+            let preset_idx = if let Some(ref lower_name) = target_name {
+                catalog
+                    .presets
+                    .iter()
+                    .position(|p| {
+                        p.name.trim().to_lowercase() == *lower_name
+                            || p.id.trim().to_lowercase() == *lower_name
+                    })
+                    .or_else(|| {
+                        active_preset_id
+                            .as_deref()
+                            .and_then(|pid| catalog.presets.iter().position(|p| p.id == pid))
+                    })
+            } else {
+                active_preset_id
+                    .as_deref()
+                    .and_then(|pid| catalog.presets.iter().position(|p| p.id == pid))
+            }
+            .ok_or_else(|| AppError::NotFound("Target theater preset not found".into()))?;
+
+            let preset = &mut catalog.presets[preset_idx];
+            let mut changed = false;
+
+            // 1. Apply prompt_order enabled toggles if provided
+            let mut order_enabled: std::collections::HashMap<String, bool> =
+                std::collections::HashMap::new();
+            if let Some(orders) = payload.get("prompt_order").and_then(Value::as_array) {
+                for group in orders {
+                    let entries = group
+                        .get("order")
+                        .and_then(Value::as_array)
+                        .or_else(|| group.as_array());
+                    if let Some(arr) = entries {
+                        for item in arr {
+                            if let (Some(ident), Some(en)) = (
+                                item.get("identifier").and_then(Value::as_str),
+                                item.get("enabled").and_then(Value::as_bool),
+                            ) {
+                                order_enabled.insert(ident.to_string(), en);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Apply prompt object updates (`enabled`, `content`, `name`, `role`, `injection_depth`, `injection_order`)
+            if let Some(prompts) = payload.get("prompts").and_then(Value::as_array) {
+                for raw in prompts {
+                    let ident = raw
+                        .get("identifier")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let pid = raw.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                    let pname = raw.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                    let target = preset.prompts.iter_mut().find(|p| {
+                        (!ident.is_empty() && p.identifier == ident)
+                            || (!pid.is_empty() && p.id == pid)
+                            || (!pname.is_empty() && p.name == pname)
+                    });
+                    if let Some(block) = target {
+                        if let Some(en) = raw.get("enabled").and_then(Value::as_bool) {
+                            if block.enabled != en {
+                                block.enabled = en;
+                                changed = true;
+                            }
+                        }
+                        if let Some(c) = raw.get("content").and_then(Value::as_str) {
+                            if block.content != c {
+                                block.content = c.to_string();
+                                changed = true;
+                            }
+                        }
+                        if let Some(r) = raw.get("role").and_then(Value::as_str) {
+                            let parsed_role = match r.trim().to_ascii_lowercase().as_str() {
+                                "user" => PromptRole::User,
+                                "assistant" | "model" => PromptRole::Assistant,
+                                _ => PromptRole::System,
+                            };
+                            if block.role != parsed_role {
+                                block.role = parsed_role;
+                                changed = true;
+                            }
+                        }
+                        if let Some(d) = raw
+                            .get("injection_depth")
+                            .or_else(|| raw.get("injectionDepth"))
+                            .and_then(Value::as_u64)
+                        {
+                            let nd = d as usize;
+                            if block.injection_depth != nd {
+                                block.injection_depth = nd;
+                                changed = true;
+                            }
+                        }
+                        if let Some(o) = raw
+                            .get("injection_order")
+                            .or_else(|| raw.get("injectionOrder"))
+                            .and_then(Value::as_i64)
+                        {
+                            let no = o as i32;
+                            if block.injection_order != no {
+                                block.injection_order = no;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !order_enabled.is_empty() {
+                for block in &mut preset.prompts {
+                    if let Some(&en) = order_enabled.get(&block.identifier) {
+                        if block.enabled != en {
+                            block.enabled = en;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+
+            let cloned = preset.clone();
+            if changed {
+                self.mark_catalog_dirty();
+            }
+            (cloned, changed)
+        };
+
+        if updated_preset.1 {
+            self.flush_catalog_now()?;
+        }
+
+        Ok(json!({
+            "ok": true,
+            "mutated": updated_preset.1,
+            "preset": updated_preset.0,
+        }))
+    }
+
+    /// Persists `TavernHelper.replaceTavernRegexes` / `updateTavernRegexesWith` mutations
+    /// back onto matching card, preset, or global regex scripts in `catalog`.
+    pub fn bridge_update_regexes(
+        &self,
+        session_id: &str,
+        regexes: &[Value],
+    ) -> Result<Value> {
+        let (mutated, updated_card, updated_preset, updated_global) = {
+            let mut catalog = self.lock_catalog();
+            let (card_id, preset_id) = catalog
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| {
+                    (
+                        s.card_id.clone(),
+                        s.preset_id
+                            .clone()
+                            .or_else(|| catalog.active_preset_id.clone()),
+                    )
+                })
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+
+            let apply_patch_to_list =
+                |list: &mut [crate::domain::stage::RegexScript], raw: &Value| -> bool {
+                    let rid = raw.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                    let rname = raw
+                        .get("script_name")
+                        .or_else(|| raw.get("scriptName"))
+                        .or_else(|| raw.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let target = list.iter_mut().find(|r| {
+                        (!rid.is_empty() && r.id == rid) || (!rname.is_empty() && r.name == rname)
+                    });
+                    let Some(script) = target else {
+                        return false;
+                    };
+                    let mut touched = false;
+                    let disabled_flag = raw.get("disabled").and_then(Value::as_bool);
+                    let enabled_flag = raw
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .or_else(|| disabled_flag.map(|d| !d));
+                    if let Some(en) = enabled_flag {
+                        if script.enabled != en {
+                            script.enabled = en;
+                            touched = true;
+                        }
+                    }
+                    if let Some(fr) = raw
+                        .get("find_regex")
+                        .or_else(|| raw.get("findRegex"))
+                        .and_then(Value::as_str)
+                    {
+                        if script.find_regex != fr {
+                            script.find_regex = fr.to_string();
+                            touched = true;
+                        }
+                    }
+                    if let Some(rs) = raw
+                        .get("replace_string")
+                        .or_else(|| raw.get("replaceString"))
+                        .and_then(Value::as_str)
+                    {
+                        if script.replace_string != rs {
+                            script.replace_string = rs.to_string();
+                            touched = true;
+                        }
+                    }
+                    touched
+                };
+
+            let mut any_mutated = false;
+            for raw in regexes {
+                let mut matched = false;
+                if let Some(card) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
+                    if apply_patch_to_list(&mut card.regex_scripts, raw) {
+                        any_mutated = true;
+                        matched = true;
+                    }
+                }
+                if !matched {
+                    if let Some(pid) = preset_id.as_deref() {
+                        if let Some(preset) = catalog.presets.iter_mut().find(|p| p.id == pid) {
+                            if apply_patch_to_list(&mut preset.regex_scripts, raw) {
+                                any_mutated = true;
+                                matched = true;
+                            }
+                        }
+                    }
+                }
+                if !matched && apply_patch_to_list(&mut catalog.regex_scripts, raw) {
+                    any_mutated = true;
+                }
+            }
+
+            if any_mutated {
+                self.mark_catalog_dirty();
+            }
+            let card_clone = catalog.cards.iter().find(|c| c.id == card_id).cloned();
+            let preset_clone = preset_id
+                .as_deref()
+                .and_then(|pid| catalog.presets.iter().find(|p| p.id == pid))
+                .cloned();
+            let global_clone = catalog.regex_scripts.clone();
+            (any_mutated, card_clone, preset_clone, global_clone)
+        };
+
+        if mutated {
+            self.flush_catalog_now()?;
+        }
+
+        Ok(json!({
+            "ok": true,
+            "mutated": mutated,
+            "card": updated_card,
+            "preset": updated_preset,
+            "globalRegexScripts": updated_global,
         }))
     }
 }
@@ -1948,6 +2563,206 @@ mod tests {
             .execute_slash_sync(&session.id, "/setvar key=gold 99")
             .unwrap_err();
         assert!(err.to_string().contains("正在进行的生成任务"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn messages_batch_swipe_id_switches_opening_and_lorebook_batch_toggles_embedded_card_entries() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_swipe_wb_test_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+
+        let mut card: crate::domain::stage::CharacterCard = serde_json::from_value(json!({
+            "id": "card_dual_route_test",
+            "name": "双路线测试卡",
+            "description": "双视角开局卡",
+            "firstMes": "【视角选择页】请选择路线。",
+            "alternateGreetings": [
+                "路线 A：{{user}}推开了工作室的木门。",
+                "路线 B：{{user}}登上了前往港口的班车。"
+            ],
+            "lorebook": [
+                {
+                    "id": "lb_a",
+                    "name": "路线A专属规则",
+                    "keys": ["工作室"],
+                    "content": "A规则内容",
+                    "constant": true,
+                    "enabled": true
+                },
+                {
+                    "id": "lb_b",
+                    "name": "路线B专属规则",
+                    "keys": ["港口"],
+                    "content": "B规则内容",
+                    "constant": true,
+                    "enabled": true
+                }
+            ]
+        }))
+        .unwrap();
+        card = mgr.save_authored_card(card, None).unwrap();
+        let session = mgr.create_session(&card.id, None, Some(0)).unwrap();
+        assert!(session.turns[0].beats[0].display_text.contains("视角选择页"));
+
+        // 1. Switch opening via messages.batch swipeId=2 (route B) without passing `message`
+        let swipe_res = mgr
+            .bridge_messages_batch(
+                &session.id,
+                vec![MessageBatchOp {
+                    op: "set".into(),
+                    range: None,
+                    message_id: Some(0),
+                    message_ids: None,
+                    message: None,
+                    role: None,
+                    swipe_id: Some(2),
+                    hidden: None,
+                    stat_data: None,
+                    messages: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(swipe_res["results"][0], Value::Bool(true));
+        let updated = mgr.get_session(&session.id).unwrap();
+        assert!(updated.turns[0].beats[0].display_text.contains("路线 B"));
+        assert!(updated.turns[0].beats[0].display_text.contains("前往港口的班车"));
+
+        // 2. Embedded card lorebook resolves primary name & supports toggling entry enabled flags
+        let names_res = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![LorebookBatchOp {
+                    op: "get_char_worldbook_names".into(),
+                    worldbook_name: None,
+                    worldbook_id: None,
+                    entries: None,
+                    entry_ids: None,
+                }],
+            )
+            .unwrap();
+        let primary = names_res["results"][0]["primary"].as_str().unwrap();
+        assert_eq!(primary, "双路线测试卡");
+
+        let set_res = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![LorebookBatchOp {
+                    op: "set_entries".into(),
+                    worldbook_name: Some(primary.to_string()),
+                    worldbook_id: None,
+                    entries: Some(vec![
+                        json!({ "name": "路线A专属规则", "enabled": false }),
+                        json!({ "name": "路线B专属规则", "enabled": true }),
+                    ]),
+                    entry_ids: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(set_res["results"][0]["updated"].as_u64(), Some(2));
+        let card_lb = set_res["cardLorebook"].as_array().unwrap();
+        let entry_a = card_lb.iter().find(|e| e["name"] == "路线A专属规则").unwrap();
+        let entry_b = card_lb.iter().find(|e| e["name"] == "路线B专属规则").unwrap();
+        assert_eq!(entry_a["enabled"].as_bool(), Some(false));
+        assert_eq!(entry_b["enabled"].as_bool(), Some(true));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bridge_update_preset_and_regexes_persist_to_catalog() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_preset_regex_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mgr = TheaterManager::new(&root);
+        let card_json = serde_json::to_vec(&json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "脚本调参测试卡",
+                "first_mes": "初始开场。",
+                "extensions": {
+                    "regex_scripts": [
+                        {
+                            "id": "rx_demo",
+                            "scriptName": "测试渲染正则",
+                            "findRegex": "/foo/g",
+                            "replaceString": "bar",
+                            "disabled": false,
+                            "markdownOnly": true
+                        }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        let card = mgr.import_card_bytes(&card_json).unwrap();
+        let session = mgr
+            .create_session(&card.id, Some("脚本调参会话"), None)
+            .unwrap();
+
+        let preset_before = mgr.lock_catalog().presets[0].clone();
+        let target_ident = preset_before.prompts[0].identifier.clone();
+        let flipped = !preset_before.prompts[0].enabled;
+        let p_res = mgr
+            .bridge_update_preset(
+                &session.id,
+                Some(&preset_before.name),
+                &json!({
+                    "prompts": [
+                        {
+                            "identifier": target_ident,
+                            "enabled": flipped,
+                            "content": "脚本更新后的指令"
+                        }
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(p_res["ok"].as_bool(), Some(true));
+        assert_eq!(p_res["mutated"].as_bool(), Some(true));
+        let preset_after = mgr
+            .lock_catalog()
+            .presets
+            .iter()
+            .find(|p| p.id == preset_before.id)
+            .cloned()
+            .unwrap();
+        assert_eq!(preset_after.prompts[0].enabled, flipped);
+        assert_eq!(preset_after.prompts[0].content, "脚本更新后的指令");
+
+        let r_res = mgr
+            .bridge_update_regexes(
+                &session.id,
+                &[json!({
+                    "id": "rx_demo",
+                    "enabled": false,
+                    "replace_string": "baz"
+                })],
+            )
+            .unwrap();
+        assert_eq!(r_res["ok"].as_bool(), Some(true));
+        assert_eq!(r_res["mutated"].as_bool(), Some(true));
+        let card_after = mgr
+            .lock_catalog()
+            .cards
+            .iter()
+            .find(|c| c.id == card.id)
+            .cloned()
+            .unwrap();
+        let rx_after = card_after
+            .regex_scripts
+            .iter()
+            .find(|r| r.id == "rx_demo")
+            .unwrap();
+        assert!(!rx_after.enabled);
+        assert_eq!(rx_after.replace_string, "baz");
 
         let _ = std::fs::remove_dir_all(&root);
     }

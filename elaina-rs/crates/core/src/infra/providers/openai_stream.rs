@@ -155,15 +155,34 @@ impl OpenAiSseDecoder {
 }
 
 fn parse_chat_stream_payload(payload: &Value) -> Result<Vec<ChatStreamEvent>> {
+    if let Some(err_obj) = payload.get("error").filter(|v| !v.is_null()) {
+        let msg = err_obj
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| err_obj.to_string());
+        return Err(crate::AppError::Api(format!(
+            "SSE provider error: {msg}"
+        )));
+    }
     let mut events = Vec::new();
-    let choices = payload["choices"]
-        .as_array()
-        .ok_or_else(|| crate::AppError::Api("SSE chat payload has no choices array".to_string()))?;
+    let choices = match payload.get("choices").and_then(Value::as_array) {
+        Some(arr) => arr.as_slice(),
+        None if payload.get("usage").is_some_and(|v| !v.is_null()) => &[],
+        None => {
+            return Err(crate::AppError::Api(
+                "SSE chat payload has no choices array".to_string(),
+            ));
+        }
+    };
 
     for (position, choice) in choices.iter().enumerate() {
         let choice_index = optional_index(&choice["index"], position, "choice")?;
         let delta = &choice["delta"];
-        if let Some(text) = delta["reasoning_content"].as_str() {
+        if let Some(text) = delta["reasoning_content"]
+            .as_str()
+            .or_else(|| delta["reasoning"].as_str())
+        {
             if !text.is_empty() {
                 events.push(ChatStreamEvent::ReasoningDelta {
                     choice_index,

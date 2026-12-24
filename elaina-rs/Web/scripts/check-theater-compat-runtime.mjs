@@ -144,9 +144,9 @@ async function runUnitChecks() {
     assert.equal(devEnv.isIsolatedOrigin, false);
 
     // Platform iframe budget
-    assert.equal(hostMod.resolveMaxLiveSandboxIframes(1280, "Mozilla/5.0 (Windows NT 10.0)"), 2);
-    assert.equal(hostMod.resolveMaxLiveSandboxIframes(390, "Mozilla/5.0 (Linux; Android 14)"), 1);
-    assert.equal(hostMod.resolveMaxLiveSandboxIframes(640, "Mozilla/5.0 (Windows NT 10.0)"), 1);
+    assert.equal(hostMod.resolveMaxLiveSandboxIframes(1280, "Mozilla/5.0 (Windows NT 10.0)"), 6);
+    assert.equal(hostMod.resolveMaxLiveSandboxIframes(390, "Mozilla/5.0 (Linux; Android 14)"), 2);
+    assert.equal(hostMod.resolveMaxLiveSandboxIframes(640, "Mozilla/5.0 (Windows NT 10.0)"), 2);
 
     // Origin & RPC whitelist enforcement
     const winEnv = hostMod.resolveSandboxOrigin({
@@ -346,11 +346,23 @@ async function runPlaywrightSandboxChecks() {
     };
 
     // Helper inside harness to mount a sandbox iframe and wait for diagnostics + rendered selector
-    const runScenario = async (instanceId, html, waitSelector) => {
+    const runScenario = async (instanceId, html, waitSelector, opts = {}) => {
+      const scenarioSeed = opts.seedOverride ? { ...seed, ...opts.seedOverride } : seed;
+      const waitForHealthPhase = opts.waitForHealthPhase || null;
       return await page.evaluate(
-        ({ baseUrl: b, instanceId: id, html: cardHtml, seed: s, waitSelector: sel }) => {
+        ({
+          baseUrl: b,
+          instanceId: id,
+          html: cardHtml,
+          seed: s,
+          waitSelector: sel,
+          waitForHealthPhase: healthPhase,
+        }) => {
           return new Promise((resolveScenario, rejectScenario) => {
-            const timeout = setTimeout(() => rejectScenario(new Error(`Timeout waiting for scenario ${id}`)), 10000);
+            const timeout = setTimeout(
+              () => rejectScenario(new Error(`Timeout waiting for scenario ${id}`)),
+              10000,
+            );
             const mount = document.getElementById("mount");
             mount.innerHTML = "";
             const iframe = document.createElement("iframe");
@@ -359,8 +371,10 @@ async function runPlaywrightSandboxChecks() {
             iframe.src = `${b}/host.html?id=${encodeURIComponent(id)}&parentOrigin=${encodeURIComponent(b)}`;
 
             let lastDiagnostics = null;
+            let lastHealth = null;
             let tauriLeak = null;
             let lastHeight = 0;
+            const rpcCalls = [];
 
             const onMsg = (ev) => {
               const d = ev.data;
@@ -383,7 +397,10 @@ async function runPlaywrightSandboxChecks() {
                 lastHeight = d.height;
               } else if (d.type === "elaina_sandbox_diagnostics") {
                 lastDiagnostics = d.diagnostics;
+              } else if (d.type === "elaina_sandbox_health") {
+                lastHealth = d.health;
               } else if (d.type === "elaina_sandbox_rpc_request") {
+                rpcCalls.push({ method: d.method, params: d.params });
                 let result = { results: [] };
                 if (d.method === "lorebook.batch") {
                   result = { results: [{ primary: "旅途设定集", additional: ["支线补遗"] }] };
@@ -423,15 +440,29 @@ async function runPlaywrightSandboxChecks() {
                 const doc = iframe.contentDocument;
                 if (!doc) return;
                 const el = sel ? doc.querySelector(sel) : doc.querySelector("#elaina-sandbox-root");
-                if (el && el.textContent && el.textContent.trim().length > 0 && lastDiagnostics) {
+                const healthSatisfied =
+                  !healthPhase || (lastHealth && (lastHealth.phase === healthPhase || healthPhase === "any"));
+                const domSatisfied = healthPhase
+                  ? Boolean(lastDiagnostics && healthSatisfied)
+                  : Boolean(el && el.textContent && el.textContent.trim().length > 0 && lastDiagnostics);
+                if (domSatisfied) {
                   clearInterval(poll);
                   clearTimeout(timeout);
                   window.removeEventListener("message", onMsg);
+                  const bodyStyle = doc.body ? iframe.contentWindow.getComputedStyle(doc.body) : null;
+                  const bodyBg = bodyStyle
+                    ? bodyStyle.backgroundImage !== "none"
+                      ? bodyStyle.backgroundImage
+                      : bodyStyle.backgroundColor
+                    : "";
                   resolveScenario({
-                    text: el.textContent.trim(),
+                    text: el?.textContent?.trim() || "",
                     tauriLeak,
                     lastHeight,
+                    bodyBg,
                     diagnostics: lastDiagnostics,
+                    health: lastHealth,
+                    rpcCalls,
                     docOverflowX: doc.documentElement.scrollWidth > doc.documentElement.clientWidth,
                     leakedGlobal: Boolean(iframe.contentWindow.__previousTurnLeak),
                   });
@@ -442,7 +473,7 @@ async function runPlaywrightSandboxChecks() {
             }, 35);
           });
         },
-        { baseUrl, instanceId, html, seed, waitSelector },
+        { baseUrl, instanceId, html, seed: scenarioSeed, waitSelector, waitForHealthPhase },
       );
     };
 
@@ -537,7 +568,153 @@ async function runPlaywrightSandboxChecks() {
       "旅途设定集:SLASH_PIPE_OK|t_99",
       "Sandbox JSON-RPC round-trip and host event delivery must succeed end-to-end",
     );
-    console.log("Playwright sandbox isolation, lazy-load, /proxy routing, Proxy diagnostics & 20-turn reload checks passed.");
+
+    // Scenario E (Route A Gate): Vue 3 + Zod v4 (`z.z`, `.prefault()`, `.catch()`, `.transform()`) + waitGlobalInitialized('Mvu') + errorCatched
+    const zodVueRes = await runScenario(
+      "sc_zod_vue",
+      `<div id="zv-app">{{ title }}|{{ score }}|{{ mvuReady }}</div>
+      <script>
+        (async () => {
+          await waitGlobalInitialized("Mvu");
+          const schema = z.z.object({
+            title: z.z.string().prefault("默认契约"),
+            score: z.z.coerce.number().transform((n) => _.clamp(n, 0, 100)).prefault(42),
+          }).prefault({});
+          const parsed = errorCatched(() => schema.parse({ score: "180" }))();
+          Vue.createApp({
+            data() {
+              return { title: parsed.title, score: parsed.score, mvuReady: Mvu.isMvuAvailable() };
+            }
+          }).mount("#zv-app");
+        })();
+      </script>`,
+      "#zv-app",
+      { waitForHealthPhase: "early" },
+    );
+    assert.equal(zodVueRes.text, "默认契约|100|true");
+    assert.deepEqual(zodVueRes.diagnostics.scriptErrors, []);
+    assert.deepEqual(zodVueRes.diagnostics.missingApis, []);
+    assert.equal(zodVueRes.health.emptyRender, false);
+
+    // Scenario F (Route A Gate): Dark full-bleed background preserved + `min-height: 100vh` clamp prevents whitespace runaway
+    const darkClampRes = await runScenario(
+      "sc_dark_clamp",
+      `<style>
+        body { background: linear-gradient(135deg, rgb(5, 6, 12), rgb(21, 26, 46)); min-height: 100vh; color: #fff; }
+        .card { padding: 18px; }
+      </style>
+      <div class="card" id="dark-ok">Dark Theme Preserved</div>`,
+      "#dark-ok",
+    );
+    assert.ok(
+      darkClampRes.bodyBg.includes("linear-gradient"),
+      `Card dark background must not be clobbered to transparent, got: ${darkClampRes.bodyBg}`,
+    );
+    assert.ok(
+      darkClampRes.lastHeight > 20 && darkClampRes.lastHeight < 400,
+      `min-height: 100vh clamp must prevent oversized blank height, got: ${darkClampRes.lastHeight}`,
+    );
+
+    // Scenario G (Route A Gate): Synchronous worldbook names + updateWorldbookWith + swipe_id opening switch
+    const wbSwipeRes = await runScenario(
+      "sc_wb_swipe",
+      `<div id="wb-out"></div>
+      <script>
+        (async () => {
+          const charWb = TavernHelper.getCharWorldbookNames();
+          const allWbs = TavernHelper.getWorldbookNames();
+          await TavernHelper.updateWorldbookWith(charWb.primary, (entries) => entries);
+          await TavernHelper.setChatMessages([{ message_id: 0, swipe_id: 1 }]);
+          document.getElementById("wb-out").textContent = charWb.primary + "|" + allWbs.join(",");
+        })();
+      </script>`,
+      "#wb-out",
+      {
+        seedOverride: {
+          charWorldbookNames: { primary: "潮见市设定集", additional: [] },
+          worldbookNames: ["潮见市设定集", "通用规则"],
+        },
+      },
+    );
+    assert.equal(wbSwipeRes.text, "潮见市设定集|潮见市设定集,通用规则");
+    assert.deepEqual(wbSwipeRes.diagnostics.missingApis, []);
+    assert.ok(
+      wbSwipeRes.rpcCalls.some(
+        (c) =>
+          c.method === "messages.batch" &&
+          Array.isArray(c.params?.ops) &&
+          c.params.ops[0]?.swipeId === 1,
+      ),
+      "setChatMessages swipe_id must forward swipeId to messages.batch RPC",
+    );
+
+    // Scenario H (Route A Gate): Broken empty-render widget emits health probe signal for automatic circuit-breaker
+    const brokenRes = await runScenario(
+      "sc_broken_health",
+      `<div id="broken-root"></div>
+      <script>
+        throw new Error("Simulated fatal card crash");
+      </script>`,
+      null,
+      { waitForHealthPhase: "any" },
+    );
+    assert.ok(
+      brokenRes.health && brokenRes.health.scriptErrorCount > 0 && brokenRes.health.emptyRender === true,
+      `Broken empty widget must emit scriptErrorCount>0 and emptyRender=true for circuit breaker, got: ${JSON.stringify(brokenRes.health)}`,
+    );
+
+    // Scenario I (Route A Gate): Extended JS-Slash-Runner safe contract helpers never throw or pollute missingApis
+    const safeExtrasRes = await runScenario(
+      "sc_safe_extras",
+      `<div id="extras-out"></div>
+      <script>
+        const a = getAudioList("bgm");
+        const p = getPresetNames();
+        const b = getScriptButtons();
+        const id = getIframeName();
+        lucide.createIcons();
+        eventClearAll();
+        document.getElementById("extras-out").textContent = [
+          Array.isArray(a),
+          Array.isArray(p),
+          Array.isArray(b),
+          Boolean(id),
+        ].join(":");
+      </script>`,
+      "#extras-out",
+    );
+    assert.equal(safeExtrasRes.text, "true:true:true:true");
+    assert.deepEqual(safeExtrasRes.diagnostics.scriptErrors, []);
+    assert.deepEqual(safeExtrasRes.diagnostics.missingApis, []);
+
+    // Scenario J (Route A Gate): Synchronous object mutation in `{ type: "global" }` + immediate eventEmit readback (e.g. portrait version switcher)
+    const syncGlobalObjRes = await runScenario(
+      "sc_sync_global_obj",
+      `<div id="sync-obj-out"></div>
+      <script>
+        eventOn("portrait_versions_changed", () => {
+          const v = getVariables({ type: "global" });
+          const cfg = v.portrait_versions;
+          document.getElementById("sync-obj-out").textContent =
+            cfg && typeof cfg === "object"
+              ? cfg.defaultVersion + ":" + (cfg.characters && cfg.characters["许风灵"])
+              : "CORRUPTED:" + String(cfg);
+        });
+        updateVariablesWith((vars) => {
+          vars.portrait_versions = { defaultVersion: 2, characters: { "许风灵": 2 } };
+          return vars;
+        }, { type: "global" });
+        eventEmit("portrait_versions_changed");
+      </script>`,
+      "#sync-obj-out",
+    );
+    assert.equal(
+      syncGlobalObjRes.text,
+      "2:2",
+      `Global variable object must stay structured & synchronously visible to immediate eventEmit, got: ${syncGlobalObjRes.text}`,
+    );
+
+    console.log("Playwright sandbox isolation, lazy-load, /proxy routing, Proxy diagnostics, 20-turn reload & Route A real-pattern gates (Scenarios A-J) passed.");
   } finally {
     await browser.close();
     server.close();

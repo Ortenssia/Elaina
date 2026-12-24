@@ -20,10 +20,10 @@ const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_SIGNATURE: &[u8; 2] = b"\xff\xd8";
 const ZIP_LOCAL_HEADER: &[u8; 4] = b"PK\x03\x04";
 
-const MAX_CARD_JSON_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CARD_JSON_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CHARX_ARCHIVE_BYTES: usize = 96 * 1024 * 1024;
 const MAX_CHARX_ENTRIES: usize = 256;
-const MAX_CHARX_ENTRY_BYTES: usize = 24 * 1024 * 1024;
+const MAX_CHARX_ENTRY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CHARX_TOTAL_BYTES: usize = 96 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -71,7 +71,7 @@ pub fn parse_chara_card_png(bytes: &[u8], avatar_path: Option<String>) -> Result
 /// Parse SillyTavern Chara Card v2/v3 (`{ spec, data }`) or legacy v1 flat JSON.
 pub fn parse_chara_card_json(json_str: &str, avatar_path: Option<String>) -> Result<CharacterCard> {
     if json_str.len() > MAX_CARD_JSON_BYTES {
-        return Err(AppError::Parse("Chara Card JSON exceeds 16 MiB limit".into()));
+        return Err(AppError::Parse("Chara Card JSON exceeds 32 MiB limit".into()));
     }
     let root: Value = serde_json::from_str(json_str)
         .map_err(|e| AppError::Parse(format!("Invalid Chara Card JSON: {e}")))?;
@@ -122,6 +122,8 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
     let lorebook = extract_character_book(data);
     let linked_worldbooks = extract_linked_worldbooks(data);
     let regex_scripts = extract_card_regex_scripts(data);
+    let tavern_helper_scripts =
+        crate::domain::stage::extract_tavern_helper_scripts(data.get("extensions"));
     let slug: String = name
         .to_lowercase()
         .chars()
@@ -158,6 +160,7 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
         lorebook,
         linked_worldbooks,
         regex_scripts,
+        tavern_helper_scripts,
     })
 }
 
@@ -282,8 +285,10 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
                 .unwrap_or(100) as i32;
             let position = parse_lore_position(item);
             let depth = item
-                .get("depth")
-                .or_else(|| item.get("extensions").and_then(|e| e.get("depth")))
+                .get("extensions")
+                .and_then(|e| e.get("depth"))
+                .filter(|v| !v.is_null())
+                .or_else(|| item.get("depth").filter(|v| !v.is_null()))
                 .and_then(Value::as_u64)
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(4);
@@ -405,9 +410,14 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
 }
 
 pub(crate) fn parse_lore_position(item: &Value) -> LorebookPosition {
+    // In SillyTavern CCv2/v3 character_book entries, top-level `position` is constrained to
+    // `"before_char"` / `"after_char"` while the real ST position (`4` = AtDepth) lives in
+    // `extensions.position`. Prefer non-null `extensions.position` first, falling back to top-level.
     let pos = item
-        .get("position")
-        .or_else(|| item.get("extensions").and_then(|e| e.get("position")));
+        .get("extensions")
+        .and_then(|e| e.get("position"))
+        .filter(|v| !v.is_null())
+        .or_else(|| item.get("position").filter(|v| !v.is_null()));
     match pos {
         Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
             "before_char" | "beforechar" | "0" => LorebookPosition::BeforeChar,
@@ -425,8 +435,10 @@ pub(crate) fn parse_lore_position(item: &Value) -> LorebookPosition {
 
 pub(crate) fn parse_lore_role(item: &Value) -> PromptRole {
     let role = item
-        .get("role")
-        .or_else(|| item.get("extensions").and_then(|e| e.get("role")));
+        .get("extensions")
+        .and_then(|e| e.get("role"))
+        .filter(|v| !v.is_null())
+        .or_else(|| item.get("role").filter(|v| !v.is_null()));
     match role {
         Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
             "user" | "1" => PromptRole::User,
@@ -534,12 +546,17 @@ pub(crate) fn parse_regex_script_value(item: &Value, idx: usize) -> Option<Regex
                 Value::Number(n) => match n.as_u64() {
                     Some(1) => placement.push(RegexPlacement::UserInput),
                     Some(2) => placement.push(RegexPlacement::AiOutput),
-                    Some(5) | Some(6) => placement.push(RegexPlacement::PromptOnly),
+                    Some(5) => placement.push(RegexPlacement::WorldInfo),
+                    Some(6) => placement.push(RegexPlacement::Reasoning),
                     _ => {}
                 },
                 Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
                     "user_input" | "user" => placement.push(RegexPlacement::UserInput),
                     "ai_output" | "ai" | "assistant" => placement.push(RegexPlacement::AiOutput),
+                    "world_info" | "worldinfo" | "lorebook" => {
+                        placement.push(RegexPlacement::WorldInfo)
+                    }
+                    "reasoning" | "thinking" => placement.push(RegexPlacement::Reasoning),
                     "prompt_only" | "prompt" => placement.push(RegexPlacement::PromptOnly),
                     _ => {}
                 },
@@ -579,6 +596,20 @@ pub(crate) fn parse_regex_script_value(item: &Value, idx: usize) -> Option<Regex
         item.get("trimStrings")
             .or_else(|| item.get("trim_strings")),
     );
+    let substitute_regex = item
+        .get("substituteRegex")
+        .or_else(|| item.get("substitute_regex"))
+        .and_then(|v| match v {
+            Value::Number(n) => n.as_u64().map(|x| x.min(2) as u8),
+            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "1" | "raw" => Some(1),
+                "2" | "escaped" => Some(2),
+                _ => Some(0),
+            },
+            Value::Bool(b) => Some(if *b { 1 } else { 0 }),
+            _ => None,
+        })
+        .unwrap_or(0);
     Some(RegexScript {
         id,
         name,
@@ -592,6 +623,7 @@ pub(crate) fn parse_regex_script_value(item: &Value, idx: usize) -> Option<Regex
         min_depth,
         max_depth,
         trim_strings,
+        substitute_regex,
     })
 }
 
@@ -636,7 +668,7 @@ fn parse_charx_archive(bytes: &[u8]) -> Result<ParsedImportedCard> {
         AppError::Parse("CHARX archive is missing root card.json".into())
     })?;
     if card_entry.bytes.len() > MAX_CARD_JSON_BYTES {
-        return Err(AppError::Parse("CHARX card.json exceeds 16 MiB limit".into()));
+        return Err(AppError::Parse("CHARX card.json exceeds 32 MiB limit".into()));
     }
     let root: Value = serde_json::from_slice(&card_entry.bytes)
         .map_err(|e| AppError::Parse(format!("Invalid CHARX card.json: {e}")))?;
@@ -930,7 +962,7 @@ fn try_read_central_directory(bytes: &[u8]) -> Result<Option<Vec<ZipEntryData>>>
         }
         let normalized_path = sanitize_zip_path(raw_name)?;
         if uncomp_size > MAX_CHARX_ENTRY_BYTES {
-            return Err(AppError::Parse("CHARX entry exceeds 16 MiB size cap".into()));
+            return Err(AppError::Parse("CHARX entry exceeds 32 MiB size cap".into()));
         }
         total_uncompressed = total_uncompressed.saturating_add(uncomp_size);
         if total_uncompressed > MAX_CHARX_TOTAL_BYTES {
@@ -999,7 +1031,7 @@ fn read_local_headers_linear(bytes: &[u8]) -> Result<Vec<ZipEntryData>> {
         }
         let normalized_path = sanitize_zip_path(raw_name)?;
         if uncomp_size > MAX_CHARX_ENTRY_BYTES {
-            return Err(AppError::Parse("CHARX entry exceeds 16 MiB size cap".into()));
+            return Err(AppError::Parse("CHARX entry exceeds 32 MiB size cap".into()));
         }
         total_uncompressed = total_uncompressed.saturating_add(uncomp_size);
         if total_uncompressed > MAX_CHARX_TOTAL_BYTES {
@@ -1038,7 +1070,7 @@ fn decompress_zip_payload(method: u16, compressed: &[u8], expected_len: usize) -
                     .map_err(|e| AppError::Parse(format!("Invalid CHARX deflate stream: {e}")))?;
                 let produced = (decoder.total_out() - out_before) as usize;
                 if out.len() + produced > MAX_CHARX_ENTRY_BYTES {
-                    return Err(AppError::Parse("CHARX decompressed entry exceeds 16 MiB limit".into()));
+                    return Err(AppError::Parse("CHARX decompressed entry exceeds 32 MiB limit".into()));
                 }
                 out.extend_from_slice(&buf[..produced]);
                 if status == flate2::Status::StreamEnd {
@@ -1317,5 +1349,51 @@ mod tests {
             parsed.card.linked_worldbooks,
             vec!["HarborLore".to_string(), "MagicGuildRules".to_string()]
         );
+    }
+
+    #[test]
+    fn prefers_extensions_position_depth_and_role_for_ccv2_at_depth_lorebook_entries() {
+        let card_json = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "授孕伴侣匹配",
+                "first_mes": "开场白。",
+                "character_book": {
+                    "entries": [
+                        {
+                            "id": 10,
+                            "comment": "[mvu_update]变量更新规则",
+                            "keys": [],
+                            "constant": true,
+                            "content": "输出 <UpdateVariable> JSONPatch。",
+                            "position": "after_char",
+                            "depth": 4,
+                            "extensions": {
+                                "position": 4,
+                                "depth": 0,
+                                "role": 1
+                            }
+                        },
+                        {
+                            "id": 11,
+                            "comment": "普通世界书前置",
+                            "keys": ["灯塔"],
+                            "content": "灯塔位于港口东侧。",
+                            "position": "before_char"
+                        }
+                    ]
+                }
+            }
+        })
+        .to_string();
+        let parsed = parse_imported_card_bytes(card_json.as_bytes()).unwrap();
+        assert_eq!(parsed.card.lorebook.len(), 2);
+        let mvu = &parsed.card.lorebook[0];
+        assert_eq!(mvu.position, LorebookPosition::AtDepth);
+        assert_eq!(mvu.depth, 0);
+        assert_eq!(mvu.role, PromptRole::User);
+        let normal = &parsed.card.lorebook[1];
+        assert_eq!(normal.position, LorebookPosition::BeforeChar);
+        assert_eq!(normal.depth, 4);
     }
 }

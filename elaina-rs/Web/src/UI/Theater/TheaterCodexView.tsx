@@ -3,6 +3,8 @@ import { commandBus, type ModelCatalogSnapshot } from "../../Service/commandBus"
 import { filterEnabledProviderModels } from "../../Service/settings/modelCatalogState";
 import {
   findMatchingModelProfile,
+  isSPresetOutputActive,
+  isSPresetRequestActive,
   theaterApi,
   type TheaterCharacterCard,
   type TheaterInjectionPosition,
@@ -20,12 +22,22 @@ import {
   type TheaterRegexScript,
   type TheaterRoleMergeStrategy,
   type TheaterSession,
+  type TheaterSPresetConfig,
   type TheaterStateSnapshot,
   type TheaterUserPersona,
   type TheaterWorldbook,
 } from "../../Service/theaterApi";
+import {
+  theaterPresetRuntimeHost,
+  type SPresetPrepareResult,
+} from "../../Service/theaterPresetRuntimeHost";
 import { parseTheaterInlineRuns, type TheaterWorldbookGlossTerm } from "./theaterRichText";
 import { renderTheaterStyledRun } from "./TheaterStyledRun";
+import {
+  BUILTIN_FOLEY_PROFILES,
+  theaterFoley,
+  type TheaterFoleyCueId,
+} from "./theaterFoley";
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import {
   applyPalettePreset,
@@ -69,6 +81,14 @@ const TYPOGRAPHY_PREVIEW_TERMS: TheaterWorldbookGlossTerm[] = [
     entryName: "心理社活动室",
     worldbookName: "示例世界书",
     content: "位于旧教学楼三层东侧，朝西的落地窗在黄昏时会洒满暖金色斜阳，茶柜里常备伯爵红茶。",
+    category: "location",
+  },
+  {
+    term: "红茶",
+    entryName: "伯爵红茶",
+    worldbookName: "记忆表册 · 物品栏",
+    content: "活动室茶柜常备的暖香红茶，泡开时带着淡淡佛手柑气息。",
+    category: "item",
   },
 ];
 
@@ -82,7 +102,41 @@ export interface TheaterCodexViewProps {
   onSessionUpdated?: (session: TheaterSession) => void;
   onClose?: () => void;
   initialSection?: CodexSection;
+  initialPresetSubTab?: "basic" | "tuning" | "spreset";
+  initialWorldbookSeed?: { id: number; name: string; content: string } | null;
   initialModelTarget?: { provider: string; model: string } | null;
+}
+
+function createEmptySPresetConfig(): TheaterSPresetConfig {
+  return {
+    chatSquash: {
+      enabled: false,
+      role: "user",
+      userPrefix: "",
+      userSuffix: "",
+      charPrefix: "",
+      charSuffix: "",
+      enableStopString: false,
+      stopString: "",
+      enableSquashedSeparator: false,
+      squashedSeparatorString: "\n",
+    },
+    toolBindings: {},
+    finalRequestProcessing: { enabled: false, script: "" },
+    outputPreprocessing: {
+      enabled: false,
+      script: "",
+      consumeToolCalls: false,
+      toolCallFormatter: { enabled: false, script: "" },
+    },
+    forcedPostProcessing: { enabled: false, mode: "" },
+  };
+}
+
+function formatByteSize(text?: string | null): string {
+  const len = text ? new TextEncoder().encode(text).length : 0;
+  if (len >= 1024) return `${(len / 1024).toFixed(1)} KB`;
+  return `${len} B`;
 }
 
 function createEmptyModelProfile(provider = "", model = ""): TheaterModelProfile {
@@ -149,6 +203,8 @@ export function TheaterCodexView({
   onSessionUpdated,
   onClose,
   initialSection = "presets",
+  initialPresetSubTab,
+  initialWorldbookSeed = null,
   initialModelTarget = null,
 }: TheaterCodexViewProps) {
   const [localSnapshot, setLocalSnapshot] = useState<TheaterStateSnapshot | null>(
@@ -163,11 +219,21 @@ export function TheaterCodexView({
   // Preset editor state
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [presetDraft, setPresetDraft] = useState<TheaterPreset | null>(null);
-  const [presetSubTab, setPresetSubTab] = useState<"basic" | "tuning">("basic");
+  const [presetSubTab, setPresetSubTab] = useState<"basic" | "tuning" | "spreset">(
+    initialPresetSubTab ?? "basic",
+  );
   const [expandedBlockId, setExpandedBlockId] = useState<string | null>(null);
   const [promptSearch, setPromptSearch] = useState("");
   const [promptEnabledOnly, setPromptEnabledOnly] = useState(false);
   const [collapsedPromptGroups, setCollapsedPromptGroups] = useState<Record<string, boolean>>({});
+  const [presetStorageEntries, setPresetStorageEntries] = useState<Record<string, string>>({});
+  const [presetStorageRawJson, setPresetStorageRawJson] = useState<string>("{}");
+  const [presetStorageRawError, setPresetStorageRawError] = useState<string | null>(null);
+  const [presetStorageLoading, setPresetStorageLoading] = useState(false);
+  const [presetStorageDirty, setPresetStorageDirty] = useState(false);
+  const [expandedSpresetScript, setExpandedSpresetScript] = useState<
+    "finalRequest" | "outputScript" | "toolFormatter" | null
+  >(null);
 
   // Worldbook editor state (`"card:<id>"` for card-embedded lorebook, or worldbook.id)
   const [selectedWbKey, setSelectedWbKey] = useState<string>("");
@@ -185,11 +251,23 @@ export function TheaterCodexView({
   const [previewInput, setPreviewInput] = useState("");
   const [previewTrace, setPreviewTrace] = useState<TheaterPromptAssemblyTrace | null>(null);
   const [expandedTraceMsgIdx, setExpandedTraceMsgIdx] = useState<number | null>(null);
+  const [previewSPresetResult, setPreviewSPresetResult] = useState<SPresetPrepareResult | null>(
+    null,
+  );
+  const [previewPreparedMeta, setPreviewPreparedMeta] = useState<{
+    source: string;
+    model: string;
+  } | null>(null);
+  const [inspectorView, setInspectorView] = useState<"raw" | "spreset">("raw");
+  const [expandedSpresetMsgIdx, setExpandedSpresetMsgIdx] = useState<number | null>(null);
+  const [expandedSpresetTools, setExpandedSpresetTools] = useState(false);
 
   // Per-Model Profile editor state
   const [selectedModelProfileId, setSelectedModelProfileId] = useState<string>("");
   const [modelProfileDraft, setModelProfileDraft] = useState<TheaterModelProfile | null>(null);
   const [modelSubTab, setModelSubTab] = useState<"core" | "overrides">("core");
+  const [presetFilterQuery, setPresetFilterQuery] = useState<string>("");
+  const [wbFilterQuery, setWbFilterQuery] = useState<string>("");
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>("");
   const [personaDraft, setPersonaDraft] = useState<TheaterUserPersona | null>(null);
   const [codexRuntimeConfig, setCodexRuntimeConfig] = useState<
@@ -201,8 +279,21 @@ export function TheaterCodexView({
   const [typography, setTypography] = useState<TheaterTypographyConfig>(() =>
     loadTheaterTypographyConfig(),
   );
+  const [customFoleyNames, setCustomFoleyNames] = useState<
+    Partial<Record<TheaterFoleyCueId, string>>
+  >(() => theaterFoley.getCustomSampleNames());
 
   useEffect(() => subscribeTheaterTypography(setTypography), []);
+
+  useEffect(() => {
+    if (typeof snapshot?.injectTypographyGuide === "boolean") {
+      setTypography((prev) =>
+        prev.injectTypographyGuide === snapshot.injectTypographyGuide
+          ? prev
+          : { ...prev, injectTypographyGuide: Boolean(snapshot.injectTypographyGuide) },
+      );
+    }
+  }, [snapshot?.injectTypographyGuide]);
 
   const updateTypography = (next: TheaterTypographyConfig) => {
     setTypography(next);
@@ -234,6 +325,57 @@ export function TheaterCodexView({
 
   const presetImportRef = useRef<HTMLInputElement | null>(null);
   const wbImportRef = useRef<HTMLInputElement | null>(null);
+  const lastConsumedWorldbookSeedIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!initialWorldbookSeed || initialWorldbookSeed.id === lastConsumedWorldbookSeedIdRef.current) {
+      return;
+    }
+    const targetCardKey = activeCard ? `card:${activeCard.id}` : "";
+    const firstWb = snapshot?.worldbooks?.[0];
+    if (!targetCardKey && !firstWb) return;
+
+    lastConsumedWorldbookSeedIdRef.current = initialWorldbookSeed.id;
+    setSection("worldbooks");
+    const entryId = makeClientId("lore");
+    const cleanName = initialWorldbookSeed.name.trim().slice(0, 24) || "摘录词条";
+    const entry: TheaterLorebookEntry = {
+      id: entryId,
+      name: cleanName,
+      keys: [cleanName],
+      secondaryKeys: [],
+      content: initialWorldbookSeed.content,
+      priority: 10,
+      order: 100,
+      position: "after_char",
+      depth: 4,
+      role: "system",
+      enabled: true,
+      constant: false,
+      selective: false,
+      useRegex: false,
+      recursive: true,
+      preventRecursion: false,
+      caseSensitive: false,
+      matchWholeWords: false,
+      scanDepth: null,
+    };
+
+    if (targetCardKey && activeCard) {
+      setSelectedWbKey(targetCardKey);
+      setCardLoreDraft([...(activeCard.lorebook ?? []), entry]);
+      setSelectedEntryId(entryId);
+      setNotice(`已带入摘录词条「${cleanName}」，调整关键词后点击保存即可生效`);
+    } else if (firstWb) {
+      setSelectedWbKey(firstWb.id);
+      setWbDraft({
+        ...JSON.parse(JSON.stringify(firstWb)),
+        entries: [...(firstWb.entries ?? []), entry],
+      });
+      setSelectedEntryId(entryId);
+      setNotice(`已带入摘录词条「${cleanName}」，调整关键词后点击保存即可生效`);
+    }
+  }, [initialWorldbookSeed, activeCard, snapshot?.worldbooks]);
 
   const reloadAll = async () => {
     if (onRefreshState) {
@@ -258,6 +400,39 @@ export function TheaterCodexView({
       setPreviewTrace(activeSession.lastPromptTrace);
     }
   }, [activeSession?.id, activeSession?.lastPromptTrace]);
+
+  useEffect(() => {
+    if (initialPresetSubTab) {
+      setPresetSubTab(initialPresetSubTab);
+    }
+  }, [initialPresetSubTab]);
+
+  useEffect(() => {
+    const pid = presetDraft?.id;
+    if (!pid || presetSubTab !== "spreset") return;
+    let cancelled = false;
+    setPresetStorageLoading(true);
+    setPresetStorageRawError(null);
+    theaterApi
+      .getPresetStorage(pid)
+      .then((res) => {
+        if (cancelled) return;
+        const entries = res.entries ?? {};
+        setPresetStorageEntries(entries);
+        setPresetStorageRawJson(JSON.stringify(entries, null, 2));
+        setPresetStorageDirty(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setNotice(`载入预设隔离存储失败：${String(err)}`);
+      })
+      .finally(() => {
+        if (!cancelled) setPresetStorageLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [presetDraft?.id, presetSubTab]);
 
   useEffect(() => {
     Promise.all([
@@ -632,12 +807,89 @@ export function TheaterCodexView({
       const imported = await theaterApi.importPreset(text, baseName);
       setSelectedPresetId(imported.id);
       await reloadAll();
-      showFlash(`已导入酒馆预设「${imported.name}」（共 ${imported.prompts.length} 个槽位）`);
+      const hasSpreset = isSPresetRequestActive(imported) || isSPresetOutputActive(imported);
+      showFlash(
+        `已导入酒馆预设「${imported.name}」（共 ${imported.prompts.length} 个槽位${
+          hasSpreset ? " · 已识别 SPreset 隔离管线" : ""
+        }）`,
+      );
     } catch (err) {
       showFlash(`导入预设失败：${String(err)}`);
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSavePresetStorage = async () => {
+    if (!presetDraft?.id) return;
+    try {
+      const parsed = JSON.parse(presetStorageRawJson || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setPresetStorageRawError("存储内容必须是 JSON 键值对对象（Record<string, string>）");
+        return;
+      }
+      const normalized: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (v === null || v === undefined) continue;
+        normalized[k] = typeof v === "string" ? v : JSON.stringify(v);
+      }
+      setBusy(true);
+      const res = await theaterApi.setPresetStorage(presetDraft.id, normalized);
+      setPresetStorageEntries(res.entries ?? normalized);
+      setPresetStorageRawJson(JSON.stringify(res.entries ?? normalized, null, 2));
+      setPresetStorageRawError(null);
+      setPresetStorageDirty(false);
+      showFlash("已保存预设隔离存储（presetStorage）");
+    } catch (err) {
+      setPresetStorageRawError(`JSON 解析或保存失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearPresetStorage = async () => {
+    if (!presetDraft?.id) return;
+    setBusy(true);
+    try {
+      await theaterApi.setPresetStorage(presetDraft.id, {});
+      setPresetStorageEntries({});
+      setPresetStorageRawJson("{}");
+      setPresetStorageRawError(null);
+      setPresetStorageDirty(false);
+      showFlash("已清空当前预设的隔离存储");
+    } catch (err) {
+      showFlash(`清空存储失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updateCatGodOracleState = (mutator: (prev: Record<string, unknown>) => Record<string, unknown>) => {
+    let currentObj: Record<string, unknown> = {
+      mode: "theater",
+      deepThink: false,
+      chat: { autoReturn: true },
+    };
+    const raw = presetStorageEntries.CatGod_Oracle_State;
+    if (typeof raw === "string" && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          currentObj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Fallback to clean default object
+      }
+    }
+    const nextObj = mutator(currentObj);
+    const nextEntries = {
+      ...presetStorageEntries,
+      CatGod_Oracle_State: JSON.stringify(nextObj),
+    };
+    setPresetStorageEntries(nextEntries);
+    setPresetStorageRawJson(JSON.stringify(nextEntries, null, 2));
+    setPresetStorageRawError(null);
+    setPresetStorageDirty(true);
   };
 
   const handleSetGlobalPreset = async (id: string) => {
@@ -973,11 +1225,47 @@ export function TheaterCodexView({
     if (!activeSession) return;
     setBusy(true);
     try {
-      const trace = await theaterApi.previewPrompt(
-        activeSession.id,
-        previewInput.trim() || "（预览当前上下文拼装）",
+      const sampleText = previewInput.trim() || "（预览当前上下文拼装）";
+      const prep = await theaterApi.prepareTurn({
+        sessionId: activeSession.id,
+        mode: "normal",
+        text: sampleText,
+      });
+      setPreviewTrace(prep.trace);
+      setPreviewPreparedMeta({
+        source: String(prep.request?.chat_completion_source ?? ""),
+        model: String(prep.request?.model ?? ""),
+      });
+      setExpandedTraceMsgIdx(null);
+      setExpandedSpresetMsgIdx(null);
+
+      const sp = prep.spreset;
+      const shouldRunSPreset = Boolean(
+        prep.spresetEnabled &&
+          sp &&
+          ((sp.finalRequestProcessing?.enabled && sp.finalRequestProcessing.script?.trim()) ||
+            sp.chatSquash?.enabled ||
+            Object.values(sp.toolBindings ?? {}).some((t) => t.enabled)),
       );
-      setPreviewTrace(trace);
+      if (shouldRunSPreset && sp) {
+        try {
+          const spRes = await theaterPresetRuntimeHost.prepareRequest({
+            spreset: sp,
+            request: prep.request,
+            storage: prep.storage ?? {},
+            context: prep.context,
+          });
+          setPreviewSPresetResult(spRes);
+          setInspectorView("spreset");
+        } catch (err) {
+          setPreviewSPresetResult(null);
+          setInspectorView("raw");
+          showFlash(`SPreset 沙盒预览失败（已回退原始视图）：${String(err)}`);
+        }
+      } else {
+        setPreviewSPresetResult(null);
+        setInspectorView("raw");
+      }
     } catch (err) {
       showFlash(`拼装预览失败：${String(err)}`);
     } finally {
@@ -1102,12 +1390,38 @@ export function TheaterCodexView({
         </div>
       </div>
 
+      {/* Calm 1-Line Contextual Section Guide Strip */}
+      <div className="border-b border-[#E4D4B5] bg-[#FAF4E8]/85 px-4 py-1.5 text-[11.5px] text-[#756046]">
+        {
+          (
+            {
+              presets:
+                "管理提示词拼装顺序、采样参数、输出协议与 SPreset 隔离扩展；选定某卷后可设为全局默认或仅绑定本场。",
+              worldbooks:
+                "按关键词或语义召回背景设定；内嵌世界书随角色卡自动生效，独立世界书可设为全局激活或按场次挂载。",
+              regex:
+                "全局正则作用于展示文本或发送前提示词，与预设和角色卡内正则按序叠加。",
+              models:
+                "按供应商与模型 ID 定制专属 Max Tokens、温度、协议兼容与单价，优先级高于预设默认采样。",
+              personas:
+                "管理不同剧本中的玩家身份设定与称呼，发送与渲染时自动替换 {{user}} 宏。",
+              typography:
+                "定制正文墨色、字号、对话与动作语义高亮、状态栏展示方式及导戏快捷词。",
+              updates:
+                "管理订阅的角色卡与世界书远端更新源，按需拉取最新修订。",
+              inspector:
+                "只读预览本场发往模型的最终提示词拼装与 SPreset 处理结果。",
+            } as Record<CodexSection, string>
+          )[section]
+        }
+      </div>
+
       {/* ── SECTION 1: PRESETS & PROMPT STACK ──────────────────────────── */}
       {section === "presets" && (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[240px_minmax(0,1fr)]">
           {/* Left preset index */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
-            <div className="mb-2.5 flex items-center gap-2">
+            <div className="mb-2 flex items-center gap-2">
               <GrimoireButton
                 variant="parchment"
                 size="sm"
@@ -1128,8 +1442,31 @@ export function TheaterCodexView({
               </GrimoireButton>
             </div>
 
+            <div className="mb-2 relative">
+              <input
+                type="search"
+                value={presetFilterQuery}
+                onChange={(e) => setPresetFilterQuery(e.target.value)}
+                placeholder="筛选预设卷名…"
+                aria-label="筛选叙事预设"
+                className={`${inputCls} !py-1 text-[11.5px]`}
+              />
+            </div>
+
             <div className="min-h-0 flex-1 divide-y divide-[#E4D5B8]/70 overflow-y-auto pr-0.5">
-              {presets.map((p) => {
+              {(() => {
+                const q = presetFilterQuery.trim().toLowerCase();
+                const visiblePresets = q
+                  ? presets.filter((p) => p.name.toLowerCase().includes(q))
+                  : presets;
+                if (visiblePresets.length === 0) {
+                  return (
+                    <div className="px-2 py-4 text-center text-[11.5px] text-[#8B7659]">
+                      未找到包含「{presetFilterQuery.trim()}」的预设
+                    </div>
+                  );
+                }
+                return visiblePresets.map((p) => {
                 const selected = p.id === selectedPresetId;
                 const isGlobal = p.id === activePresetId;
                 const isSession = activeSession?.presetId === p.id;
@@ -1137,6 +1474,11 @@ export function TheaterCodexView({
                 if (p.builtin) metaParts.push("内置");
                 if (isGlobal) metaParts.push("全局默认");
                 metaParts.push(p.outputMode === "direct_narrative" ? "叙事直出" : "NDJSON");
+                const hasSpreset = Boolean(p.spreset);
+                const spresetOn = isSPresetRequestActive(p) || isSPresetOutputActive(p);
+                const enabledToolCount = Object.values(p.spreset?.toolBindings ?? {}).filter(
+                  (t) => t.enabled,
+                ).length;
                 return (
                   <button
                     key={p.id}
@@ -1158,9 +1500,35 @@ export function TheaterCodexView({
                       {metaParts.join(" · ")}
                       {p.sampling.maxTokens ? ` · ${p.sampling.maxTokens}t` : ""}
                     </div>
+                    {(hasSpreset || p.regexScripts.length > 0) && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {hasSpreset && (
+                          <span
+                            className={`rounded-full border px-1.5 py-[1px] text-[9.5px] ${
+                              spresetOn
+                                ? "border-[#9E3B49]/45 bg-[#F8E9E4] text-[#862D3A]"
+                                : "border-[#C5A265]/40 bg-[#F4EAD8] text-[#846E50]"
+                            }`}
+                          >
+                            {spresetOn ? "✦ SPreset" : "SPreset 旁路"}
+                          </span>
+                        )}
+                        {enabledToolCount > 0 && (
+                          <span className="rounded-full border border-[#38487E]/30 bg-[#EEF1FA] px-1.5 py-[1px] text-[9.5px] text-[#38487E]">
+                            工具 {enabledToolCount}
+                          </span>
+                        )}
+                        {p.regexScripts.length > 0 && (
+                          <span className="rounded-full border border-[#C5A265]/35 bg-[#FBF6EA] px-1.5 py-[1px] text-[9.5px] text-[#7A6347]">
+                            正则 {p.regexScripts.length}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </button>
                 );
-              })}
+              });
+              })()}
             </div>
           </div>
 
@@ -1185,6 +1553,23 @@ export function TheaterCodexView({
                   >
                     <span className="text-[10px]">✦</span>
                     采样与协议微调
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetSubTab("spreset")}
+                    className={`grimoire-subtab ${presetSubTab === "spreset" ? "active" : ""}`}
+                  >
+                    <span className="text-[10px]">✧</span>
+                    <span>SPreset 扩展</span>
+                    {presetDraft.spreset && (
+                      <span
+                        className={`ml-1 inline-block h-1.5 w-1.5 rounded-full ${
+                          isSPresetRequestActive(presetDraft) || isSPresetOutputActive(presetDraft)
+                            ? "bg-[#9E3B49]"
+                            : "bg-[#B8A27E]"
+                        }`}
+                      />
+                    )}
                   </button>
                 </div>
                 <div className="pb-2 text-[10.5px] font-mono text-[#7C684C]">
@@ -1756,7 +2141,7 @@ export function TheaterCodexView({
                       })()}
                     </div>
                   </>
-                ) : (
+                ) : presetSubTab === "tuning" ? (
                   /* Tuning Tab: Clean Two-Column Archival Ledger (Sampling | Protocol & Worldbook) */
                   <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                     {/* Column A: Sampling & Context */}
@@ -2042,6 +2427,493 @@ export function TheaterCodexView({
                       </div>
                     </div>
                   </div>
+                ) : (
+                  /* ── SUB-TAB 3: SPRESET EXTENSION & ISOLATED STORAGE ─────────── */
+                  <div className="space-y-4">
+                    {!presetDraft.spreset ? (
+                      <div className="rounded-[10px] border border-[#DECBA8] bg-[#FBF6EA]/90 p-5 text-center space-y-2.5">
+                        <div className="text-[13px] font-medium text-[#3A2B1D]">
+                          当前预设未包含 <code className="font-mono text-[12px]">extensions.SPreset</code> 扩展
+                        </div>
+                        <p className="mx-auto max-w-lg text-[11.5px] leading-relaxed text-[#7A6448]">
+                          本预设仅使用原生提示词槽位与正则脚本，运行期零沙盒开销。若导入包含 SPreset（如喵赛亚
+                          <code className="font-mono text-[11px]"> Meowssiah</code>）的酒馆预设 JSON，系统会自动识别请求终审脚本、虚拟工具绑定与流式输出格式化器。
+                        </p>
+                        <div className="pt-1">
+                          <GrimoireButton
+                            variant="parchment"
+                            size="sm"
+                            onClick={() =>
+                              setPresetDraft({
+                                ...presetDraft,
+                                spresetEnabled: true,
+                                spreset: createEmptySPresetConfig(),
+                              })
+                            }
+                          >
+                            + 手动初始化空 SPreset 配置
+                          </GrimoireButton>
+                        </div>
+                      </div>
+                    ) : (() => {
+                      const sp = presetDraft.spreset;
+                      const masterEnabled = presetDraft.spresetEnabled !== false;
+                      const toolEntries = Object.entries(sp.toolBindings ?? {});
+                      const hasCatGodConfig =
+                        "CatGod_Oracle_State" in presetStorageEntries ||
+                        "soliumbra_reply" in (sp.toolBindings ?? {}) ||
+                        toolEntries.some(([, t]) => t.name === "soliumbra_reply");
+                      let catGodState: {
+                        mode?: string;
+                        deepThink?: boolean;
+                        chat?: { autoReturn?: boolean };
+                      } = { mode: "theater", deepThink: false, chat: { autoReturn: true } };
+                      if (presetStorageEntries.CatGod_Oracle_State) {
+                        try {
+                          const parsed = JSON.parse(presetStorageEntries.CatGod_Oracle_State);
+                          if (parsed && typeof parsed === "object") {
+                            catGodState = {
+                              mode: typeof parsed.mode === "string" ? parsed.mode : "theater",
+                              deepThink: Boolean(parsed.deepThink),
+                              chat: {
+                                autoReturn:
+                                  parsed.chat && typeof parsed.chat.autoReturn === "boolean"
+                                    ? parsed.chat.autoReturn
+                                    : true,
+                              },
+                            };
+                          }
+                        } catch {
+                          // keep fallback
+                        }
+                      }
+                      const updateSP = (patch: Partial<TheaterSPresetConfig>) => {
+                        setPresetDraft({
+                          ...presetDraft,
+                          spreset: { ...sp, ...patch },
+                        });
+                      };
+                      return (
+                        <>
+                          {/* Master Switch */}
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#D8C19A] bg-[#F7EEDC]/90 px-4 py-3">
+                            <div className="flex items-start gap-2.5">
+                              <GrimoireCheckbox
+                                checked={masterEnabled}
+                                onChange={(checked) =>
+                                  setPresetDraft({ ...presetDraft, spresetEnabled: checked })
+                                }
+                                ariaLabel="启用 SPreset 扩展管线"
+                                className="mt-0.5 shrink-0"
+                              />
+                              <div>
+                                <div className="flex items-center gap-2 text-[13px] font-medium text-[#2F2317]">
+                                  <span>启用 SPreset 隔离管线</span>
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                      masterEnabled
+                                        ? "bg-[#9E3B49]/12 text-[#862D3A]"
+                                        : "bg-[#E7DAC2] text-[#7A6448]"
+                                    }`}
+                                  >
+                                    {masterEnabled ? "隔离沙盒生效" : "已旁路"}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[#755F44]">
+                                  所有脚本仅在跨源隔离沙盒（<code className="font-mono text-[10.5px]">elaina-sandbox</code>）中按需执行，不注入宿主 DOM，不加载远程 URL；关闭后立即回退为原生纯槽位拼装（记得点击底部「保存卷轴修改」）。
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* 4 Module Cards */}
+                          <div
+                            className={`grid grid-cols-1 gap-3 lg:grid-cols-2 transition-opacity ${
+                              masterEnabled ? "opacity-100" : "opacity-55"
+                            }`}
+                          >
+                            {/* 1. FinalRequestProcessing */}
+                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <GrimoireCheckbox
+                                    checked={Boolean(sp.finalRequestProcessing?.enabled)}
+                                    onChange={(checked) =>
+                                      updateSP({
+                                        finalRequestProcessing: {
+                                          ...(sp.finalRequestProcessing ?? { enabled: false, script: "" }),
+                                          enabled: checked,
+                                        },
+                                      })
+                                    }
+                                    ariaLabel="启用 FinalRequestProcessing"
+                                  />
+                                  <span className="text-[12.5px] font-medium text-[#2F2317]">
+                                    请求终审脚本 (FinalRequestProcessing)
+                                  </span>
+                                </div>
+                                <span className="rounded bg-[#F3E9D6] px-1.5 py-0.5 font-mono text-[10px] text-[#7A6347]">
+                                  {formatByteSize(sp.finalRequestProcessing?.script)}
+                                </span>
+                              </div>
+                              <p className="text-[11px] leading-relaxed text-[#7A6448]">
+                                在发包前改写 <code className="font-mono">messages[]</code>、注入虚拟工具声明、思维签名与路由参数。
+                              </p>
+                              {sp.finalRequestProcessing?.script?.trim() ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedSpresetScript((cur) =>
+                                      cur === "finalRequest" ? null : "finalRequest",
+                                    )
+                                  }
+                                  className="text-[11px] text-[#38487E] hover:underline cursor-pointer"
+                                >
+                                  {expandedSpresetScript === "finalRequest"
+                                    ? "收起脚本源码 ▲"
+                                    : "检视脚本源码（只读）▾"}
+                                </button>
+                              ) : (
+                                <div className="text-[10.5px] text-[#9A8569]">未配置脚本</div>
+                              )}
+                              {expandedSpresetScript === "finalRequest" && (
+                                <pre className="max-h-56 overflow-auto rounded border border-[#E5D6B8] bg-[#FAF4E8] p-2 font-mono text-[10.5px] leading-relaxed text-[#3B2E20]">
+                                  {sp.finalRequestProcessing?.script}
+                                </pre>
+                              )}
+                            </div>
+
+                            {/* 2. ToolBindings */}
+                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[12.5px] font-medium text-[#2F2317]">
+                                  虚拟工具绑定 (ToolBindings)
+                                </span>
+                                <span className="rounded bg-[#EEF1FA] px-1.5 py-0.5 font-mono text-[10px] text-[#38487E]">
+                                  {toolEntries.filter(([, t]) => t.enabled).length} / {toolEntries.length} 启用
+                                </span>
+                              </div>
+                              {toolEntries.length === 0 ? (
+                                <p className="text-[11px] text-[#8E795D]">
+                                  当前预设未声明静态 ToolBindings（脚本仍可在请求终审阶段动态注入工具）。
+                                </p>
+                              ) : (
+                                <div className="space-y-1.5">
+                                  {toolEntries.map(([name, tool]) => {
+                                    const paramObj =
+                                      tool.parameters &&
+                                      typeof tool.parameters === "object" &&
+                                      "properties" in tool.parameters &&
+                                      tool.parameters.properties &&
+                                      typeof tool.parameters.properties === "object"
+                                        ? Object.keys(tool.parameters.properties as Record<string, unknown>)
+                                        : [];
+                                    return (
+                                      <div
+                                        key={name}
+                                        className="rounded border border-[#EAE0CC] bg-[#FAF5EA]/80 px-2.5 py-1.5"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div className="flex items-center gap-2 min-w-0">
+                                            <GrimoireCheckbox
+                                              checked={Boolean(tool.enabled)}
+                                              onChange={(checked) =>
+                                                updateSP({
+                                                  toolBindings: {
+                                                    ...sp.toolBindings,
+                                                    [name]: { ...tool, enabled: checked },
+                                                  },
+                                                })
+                                              }
+                                              ariaLabel={`启用工具 ${name}`}
+                                            />
+                                            <code className="truncate font-mono text-[11.5px] font-semibold text-[#38487E]">
+                                              {tool.name || name}
+                                            </code>
+                                          </div>
+                                          {paramObj.length > 0 && (
+                                            <span className="shrink-0 font-mono text-[10px] text-[#7D694D]">
+                                              {paramObj.length} 字段
+                                            </span>
+                                          )}
+                                        </div>
+                                        {paramObj.length > 0 && (
+                                          <div className="mt-1 truncate font-mono text-[10px] text-[#877155]">
+                                            参数：{paramObj.join(", ")}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* 3. OutputPreprocessing */}
+                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <GrimoireCheckbox
+                                    checked={Boolean(sp.outputPreprocessing?.enabled)}
+                                    onChange={(checked) =>
+                                      updateSP({
+                                        outputPreprocessing: {
+                                          ...sp.outputPreprocessing,
+                                          enabled: checked,
+                                        },
+                                      })
+                                    }
+                                    ariaLabel="启用 OutputPreprocessing"
+                                  />
+                                  <span className="text-[12.5px] font-medium text-[#2F2317]">
+                                    输出预处理与工具流格式化 (OutputPreprocessing)
+                                  </span>
+                                </div>
+                                <span className="rounded bg-[#F3E9D6] px-1.5 py-0.5 font-mono text-[10px] text-[#7A6347]">
+                                  {formatByteSize(sp.outputPreprocessing?.toolCallFormatter?.script)} /{" "}
+                                  {formatByteSize(sp.outputPreprocessing?.script)}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#5C4934]">
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <GrimoireCheckbox
+                                    checked={Boolean(sp.outputPreprocessing?.consumeToolCalls)}
+                                    onChange={(checked) =>
+                                      updateSP({
+                                        outputPreprocessing: {
+                                          ...sp.outputPreprocessing,
+                                          consumeToolCalls: checked,
+                                        },
+                                      })
+                                    }
+                                    ariaLabel="消费工具调用为正文"
+                                  />
+                                  <span>消费 tool_calls</span>
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <GrimoireCheckbox
+                                    checked={Boolean(sp.outputPreprocessing?.toolCallFormatter?.enabled)}
+                                    onChange={(checked) =>
+                                      updateSP({
+                                        outputPreprocessing: {
+                                          ...sp.outputPreprocessing,
+                                          toolCallFormatter: {
+                                            ...(sp.outputPreprocessing?.toolCallFormatter ?? {
+                                              enabled: false,
+                                              script: "",
+                                            }),
+                                            enabled: checked,
+                                          },
+                                        },
+                                      })
+                                    }
+                                    ariaLabel="启用 toolCallFormatter"
+                                  />
+                                  <span>启用 toolCallFormatter</span>
+                                </label>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                                {sp.outputPreprocessing?.toolCallFormatter?.script?.trim() && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedSpresetScript((cur) =>
+                                        cur === "toolFormatter" ? null : "toolFormatter",
+                                      )
+                                    }
+                                    className="text-[#38487E] hover:underline cursor-pointer"
+                                  >
+                                    {expandedSpresetScript === "toolFormatter"
+                                      ? "收起 toolCallFormatter ▲"
+                                      : "查看 toolCallFormatter ▾"}
+                                  </button>
+                                )}
+                                {sp.outputPreprocessing?.script?.trim() && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedSpresetScript((cur) =>
+                                        cur === "outputScript" ? null : "outputScript",
+                                      )
+                                    }
+                                    className="text-[#38487E] hover:underline cursor-pointer"
+                                  >
+                                    {expandedSpresetScript === "outputScript"
+                                      ? "收起输出清理脚本 ▲"
+                                      : "查看输出清理脚本 ▾"}
+                                  </button>
+                                )}
+                              </div>
+                              {expandedSpresetScript === "toolFormatter" && (
+                                <pre className="max-h-56 overflow-auto rounded border border-[#E5D6B8] bg-[#FAF4E8] p-2 font-mono text-[10.5px] leading-relaxed text-[#3B2E20]">
+                                  {sp.outputPreprocessing?.toolCallFormatter?.script}
+                                </pre>
+                              )}
+                              {expandedSpresetScript === "outputScript" && (
+                                <pre className="max-h-56 overflow-auto rounded border border-[#E5D6B8] bg-[#FAF4E8] p-2 font-mono text-[10.5px] leading-relaxed text-[#3B2E20]">
+                                  {sp.outputPreprocessing?.script}
+                                </pre>
+                              )}
+                            </div>
+
+                            {/* 4. ChatSquash */}
+                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <GrimoireCheckbox
+                                    checked={Boolean(sp.chatSquash?.enabled)}
+                                    onChange={(checked) =>
+                                      updateSP({
+                                        chatSquash: {
+                                          ...sp.chatSquash,
+                                          enabled: checked,
+                                        },
+                                      })
+                                    }
+                                    ariaLabel="启用 ChatSquash"
+                                  />
+                                  <span className="text-[12.5px] font-medium text-[#2F2317]">
+                                    消息压平 (ChatSquash)
+                                  </span>
+                                </div>
+                                <span className="rounded bg-[#F3E9D6] px-1.5 py-0.5 font-mono text-[10px] text-[#7A6347]">
+                                  role={sp.chatSquash?.role || "user"}
+                                </span>
+                              </div>
+                              <p className="text-[11px] leading-relaxed text-[#7A6448]">
+                                将多轮历史对话按预设前缀/分隔符压平为单条消息；停用时保持原生消息数组，仅由请求终审脚本接管。
+                              </p>
+                              {sp.chatSquash?.stopString && (
+                                <div className="font-mono text-[10.5px] text-[#7D684A]">
+                                  stopString: {JSON.stringify(sp.chatSquash.stopString)}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Isolated presetStorage (`localStorage` shim) */}
+                          <div className="space-y-3 rounded-[10px] border border-[#DECBA8] bg-[#FBF6EA]/90 p-3.5">
+                            <div className="grimoire-section-rule justify-between">
+                              <div className="flex items-center gap-2">
+                                <span>III</span>
+                                <span>预设隔离配置存储（presetStorage / localStorage 垫片）</span>
+                              </div>
+                              <span className="text-[10.5px] font-normal text-[#826D4F]">
+                                {presetStorageLoading
+                                  ? "载入中…"
+                                  : presetStorageDirty
+                                    ? "有未保存修改"
+                                    : `${Object.keys(presetStorageEntries).length} 项键`}
+                              </span>
+                            </div>
+
+                            {hasCatGodConfig && (
+                              <div className="rounded-[8px] border border-[#D8C19A] bg-[#FFFDF8] p-3 space-y-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[12px] font-medium text-[#7A2A34]">
+                                    ✦ 小猫之神预设快捷配置（CatGod_Oracle_State）
+                                  </span>
+                                  <span className="text-[10px] text-[#8A7557]">
+                                    替代酒馆助手悬浮菜单，零 DOM 注入
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-[11.5px]">
+                                  <div>
+                                    <label className="mb-1 block text-[10.5px] text-[#6E5940]">
+                                      运行模式
+                                    </label>
+                                    <select
+                                      className={inputCls}
+                                      value={catGodState.mode ?? "theater"}
+                                      onChange={(e) =>
+                                        updateCatGodOracleState((prev) => ({
+                                          ...prev,
+                                          mode: e.target.value,
+                                        }))
+                                      }
+                                    >
+                                      <option value="theater">剧场模式 (theater)</option>
+                                      <option value="chat">轻聊模式 (chat)</option>
+                                    </select>
+                                  </div>
+                                  <div className="flex items-center gap-2 pt-4">
+                                    <GrimoireCheckbox
+                                      checked={Boolean(catGodState.deepThink)}
+                                      onChange={(checked) =>
+                                        updateCatGodOracleState((prev) => ({
+                                          ...prev,
+                                          deepThink: checked,
+                                        }))
+                                      }
+                                      ariaLabel="开启深度推演 deepThink"
+                                    />
+                                    <span className="text-[#3C2E20]">深度大思考 (deepThink)</span>
+                                  </div>
+                                  <div className="flex items-center gap-2 pt-4">
+                                    <GrimoireCheckbox
+                                      checked={catGodState.chat?.autoReturn !== false}
+                                      onChange={(checked) =>
+                                        updateCatGodOracleState((prev) => ({
+                                          ...prev,
+                                          chat: {
+                                            ...(prev.chat && typeof prev.chat === "object"
+                                              ? (prev.chat as Record<string, unknown>)
+                                              : {}),
+                                            autoReturn: checked,
+                                          },
+                                        }))
+                                      }
+                                      ariaLabel="轻聊自动回剧场"
+                                    />
+                                    <span className="text-[#3C2E20]">轻聊自动回剧场</span>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="space-y-1.5">
+                              <label className="block text-[11px] text-[#6D5A42]">
+                                原始键值 JSON（与本预设一一绑定，存储在 <code className="font-mono text-[10.5px]">Data/Theater/preset_storage/</code>）
+                              </label>
+                              <textarea
+                                rows={6}
+                                value={presetStorageRawJson}
+                                onChange={(e) => {
+                                  setPresetStorageRawJson(e.target.value);
+                                  setPresetStorageRawError(null);
+                                  setPresetStorageDirty(true);
+                                }}
+                                className="grimoire-ledger-area w-full font-mono !text-[11px] leading-relaxed resize-y"
+                              />
+                              {presetStorageRawError && (
+                                <div className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1 text-[11px] text-[#9A3535]">
+                                  {presetStorageRawError}
+                                </div>
+                              )}
+                              <div className="flex items-center justify-end gap-2 pt-1">
+                                <GrimoireButton
+                                  variant="parchment"
+                                  size="sm"
+                                  disabled={busy || !presetDraft.id}
+                                  onClick={() => void handleClearPresetStorage()}
+                                >
+                                  清空存储
+                                </GrimoireButton>
+                                <GrimoireButton
+                                  variant="seal"
+                                  size="sm"
+                                  disabled={busy || !presetDraft.id}
+                                  onClick={() => void handleSavePresetStorage()}
+                                >
+                                  保存扩展存储
+                                </GrimoireButton>
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
                 )}
               </div>
 
@@ -2100,7 +2972,7 @@ export function TheaterCodexView({
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[240px_minmax(0,1fr)]">
           {/* Left worldbook shelf */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
-            <div className="mb-2.5 flex items-center gap-2">
+            <div className="mb-2 flex items-center gap-2">
               <GrimoireButton
                 variant="parchment"
                 size="sm"
@@ -2121,8 +2993,23 @@ export function TheaterCodexView({
               </GrimoireButton>
             </div>
 
+            <div className="mb-2">
+              <input
+                type="search"
+                value={wbFilterQuery}
+                onChange={(e) => setWbFilterQuery(e.target.value)}
+                placeholder="筛选世界书名称…"
+                aria-label="筛选世界书"
+                className={`${inputCls} !py-1 text-[11.5px]`}
+              />
+            </div>
+
             <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
-              {activeCard && (
+              {activeCard &&
+                (!wbFilterQuery.trim() ||
+                  `${activeCard.name} 内嵌世界书`
+                    .toLowerCase()
+                    .includes(wbFilterQuery.trim().toLowerCase())) && (
                 <button
                   type="button"
                   onClick={() => setSelectedWbKey(`card:${activeCard.id}`)}
@@ -2142,7 +3029,19 @@ export function TheaterCodexView({
                 </button>
               )}
 
-              {worldbooks.map((wb) => {
+              {(() => {
+                const q = wbFilterQuery.trim().toLowerCase();
+                const visibleWbs = q
+                  ? worldbooks.filter((wb) => wb.name.toLowerCase().includes(q))
+                  : worldbooks;
+                if (q && visibleWbs.length === 0 && !activeCard?.name.toLowerCase().includes(q)) {
+                  return (
+                    <div className="rounded-[8px] border border-dashed border-[#D8C7A8] p-3 text-center text-[11.5px] text-[#8B7659]">
+                      未找到包含「{wbFilterQuery.trim()}」的世界书
+                    </div>
+                  );
+                }
+                return visibleWbs.map((wb) => {
                 const selected = selectedWbKey === wb.id;
                 const mounted = Boolean(activeSession?.worldbookIds?.includes(wb.id));
                 return (
@@ -2195,7 +3094,8 @@ export function TheaterCodexView({
                     </div>
                   </div>
                 );
-              })}
+              });
+              })()}
 
               {worldbooks.length === 0 && !activeCard && (
                 <div className="rounded-[8px] border border-dashed border-[#D8C7A8] p-3 text-center text-[12px] text-[#8B7659]">
@@ -2937,11 +3837,11 @@ export function TheaterCodexView({
                           })
                         }
                       />
-                      正文自动标注激活世界书关键词（细点下划线 + 悬停查看设定注脚）
+                      正文自动着色标注世界书与动态实体（物品 / 地点 / 人物 + 悬停查看注脚）
                     </label>
                     {typography.worldbookGlossEnabled && (
                       <label className="inline-flex items-center gap-1.5 text-[11px] text-[#6E5A42]">
-                        <span>注脚墨色</span>
+                        <span>典籍注脚墨色</span>
                         <input
                           type="color"
                           value={typography.worldbookGlossColor}
@@ -2955,6 +3855,163 @@ export function TheaterCodexView({
                         />
                       </label>
                     )}
+                  </div>
+
+                  <div className="flex flex-col gap-1 border-t border-[#E8DAC0]/70 pt-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#4C3B28]">
+                      <input
+                        type="checkbox"
+                        className={checkCls}
+                        checked={typography.injectTypographyGuide}
+                        onChange={(e) => {
+                          const nextEnabled = e.target.checked;
+                          updateTypography({
+                            ...typography,
+                            injectTypographyGuide: nextEnabled,
+                          });
+                          void theaterApi
+                            .setTypographyGuide(nextEnabled)
+                            .then(() => {
+                              setNotice(
+                                nextEnabled
+                                  ? "已开启外部预设标点提示注入（模型将用『』标物品/专名、【】标场景抬头）"
+                                  : "已关闭外部预设标点提示注入",
+                              );
+                              return onRefreshState?.();
+                            })
+                            .catch((err) => {
+                              setNotice(`同步标点提示开关失败：${String(err)}`);
+                            });
+                        }}
+                      />
+                      向外部预设注入语义标点引导（提示模型用『』标关键物品/法术/专名、【】标场景抬头）
+                    </label>
+                    <p className="pl-5 text-[10.5px] leading-relaxed text-[#836F54]">
+                      默认关闭；内置预设已自带该约定。使用 Meowssiah 等外部预设时可按需开启——注入位于静态系统前缀，首次开关会刷新一次云端 Prompt Cache，后续轮次保持高命中。
+                    </p>
+                  </div>
+
+                  {/* Tactile Acoustic Foley & Custom Sample-Pack Extensibility */}
+                  <div className="space-y-2 border-t border-[#E8DAC0] pt-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-[#4C3B28]">
+                        交互音效与可扩展音色包（物理声学 / 真实采样槽位）
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(
+                          [
+                            ["click_primary", "试听轻点"],
+                            ["page_forward", "试听翻页"],
+                            ["seal", "试听落印"],
+                          ] as const
+                        ).map(([cue, lbl]) => (
+                          <button
+                            key={cue}
+                            type="button"
+                            onClick={() => theaterFoley.playCue(cue, { forcePreview: true })}
+                            className="rounded border border-[#D4C09B] bg-[#FBF6EA] px-2 py-0.5 text-[10.5px] text-[#5B452E] hover:border-[#8E3535] hover:text-[#7D2828] cursor-pointer"
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex items-center gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[11px]">
+                        {BUILTIN_FOLEY_PROFILES.map((prof) => {
+                          const active = typography.foleyProfile === prof.id;
+                          return (
+                            <button
+                              key={prof.id}
+                              type="button"
+                              title={prof.hint}
+                              onClick={() => {
+                                updateTypography({ ...typography, foleyProfile: prof.id });
+                                theaterFoley.setConfig({
+                                  profile: prof.id,
+                                  volume: typography.foleyVolume,
+                                });
+                                if (prof.id !== "silent") {
+                                  theaterFoley.playCue("click_soft", { forcePreview: true });
+                                }
+                              }}
+                              className={`rounded-[6px] px-2.5 py-0.5 transition-colors cursor-pointer ${
+                                active
+                                  ? "bg-[#3B2E24] font-medium text-[#FBF5E8]"
+                                  : "text-[#6D5B47] hover:text-[#2B231E]"
+                              }`}
+                            >
+                              {prof.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {typography.foleyProfile !== "silent" && (
+                        <label className="inline-flex items-center gap-2 text-[11px] text-[#6E5A42]">
+                          <span>音量 {Math.round(typography.foleyVolume * 100)}%</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={typography.foleyVolume}
+                            onChange={(e) => {
+                              const nextVol = Number(e.target.value);
+                              updateTypography({ ...typography, foleyVolume: nextVol });
+                              theaterFoley.setConfig({
+                                profile: typography.foleyProfile,
+                                volume: nextVol,
+                              });
+                            }}
+                            className="w-24 accent-[#8E3535] cursor-pointer"
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[#7D6A50]">
+                      <span>挂载真实音频采样（.wav/.ogg/.mp3）：</span>
+                      {(
+                        [
+                          ["click_soft", "轻点"],
+                          ["page_forward", "翻页"],
+                          ["seal", "落印"],
+                        ] as const
+                      ).map(([cue, lbl]) => (
+                        <label
+                          key={`custom-sample-${cue}`}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#D4C09B] bg-[#FFFDF8] px-2 py-0.5 text-[#5B452E] hover:border-[#8E3535]"
+                        >
+                          <span>
+                            {customFoleyNames[cue]
+                              ? `${lbl}: ${customFoleyNames[cue]}`
+                              : `替换${lbl}`}
+                          </span>
+                          <input
+                            type="file"
+                            accept="audio/wav,audio/ogg,audio/mpeg,.wav,.ogg,.mp3"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = "";
+                              if (!f) return;
+                              void f.arrayBuffer().then(async (buf) => {
+                                const ok = await theaterFoley.loadCustomSample(cue, buf, f.name);
+                                if (ok) {
+                                  setCustomFoleyNames(theaterFoley.getCustomSampleNames());
+                                  theaterFoley.playCue(cue, { forcePreview: true });
+                                  setNotice(`已为「${lbl}」挂载自定义音频采样：${f.name}`);
+                                } else {
+                                  setNotice(`音频解码失败：${f.name}`);
+                                }
+                              });
+                            }}
+                          />
+                        </label>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[#E8DAC0] pt-2">
@@ -4084,41 +5141,240 @@ export function TheaterCodexView({
                 </div>
               </div>
 
-              {/* Right: assembled messages[] stack */}
-              <div className={`${cardBg} min-h-0 space-y-2 overflow-y-auto p-3`}>
-                <div className="text-[12px] font-medium text-[#3A2C1D]">
-                  最终发送消息数组（共 {previewTrace.messages.length} 条）
-                </div>
-                {previewTrace.messages.map((msg, idx) => {
-                  const open = expandedTraceMsgIdx === idx;
+              {/* Right: assembled messages[] stack (Dual View: Raw Slot Assembly vs SPreset Final Request) */}
+              <div className={`${cardBg} min-h-0 flex flex-col gap-2.5 overflow-hidden p-3`}>
+                {(() => {
+                  const spReq = previewSPresetResult?.request as Record<string, unknown> | undefined;
+                  const spMessages = Array.isArray(spReq?.messages)
+                    ? (spReq.messages as Array<Record<string, unknown>>)
+                    : [];
+                  const spTools = Array.isArray(spReq?.tools)
+                    ? (spReq.tools as Array<Record<string, unknown>>)
+                    : [];
+                  const showingSPreset = inspectorView === "spreset" && Boolean(previewSPresetResult);
                   return (
-                    <div
-                      key={idx}
-                      className="rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8]"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setExpandedTraceMsgIdx(open ? null : idx)}
-                        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px]"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="rounded bg-[#EAE0CE] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#4B3926]">
-                            {msg.role}
-                          </span>
-                          <span className="truncate font-medium text-[#2F2418]">{msg.source}</span>
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4D5B8] pb-2">
+                        <div className="inline-flex items-center rounded-full border border-[#C5A265]/45 bg-[#F4E9D6]/85 p-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setInspectorView("raw")}
+                            className={`rounded-full px-2.5 py-0.5 transition-colors cursor-pointer ${
+                              !showingSPreset
+                                ? "bg-[#8E3535] text-[#FDF8EE] font-medium"
+                                : "text-[#6D5B47] hover:text-[#2B231E]"
+                            }`}
+                          >
+                            原始槽位装配 ({previewTrace.messages.length} 条)
+                          </button>
+                          {previewSPresetResult && (
+                            <button
+                              type="button"
+                              onClick={() => setInspectorView("spreset")}
+                              className={`rounded-full px-2.5 py-0.5 transition-colors cursor-pointer ${
+                                showingSPreset
+                                  ? "bg-[#38487E] text-[#FDF8EE] font-medium"
+                                  : "text-[#6D5B47] hover:text-[#2B231E]"
+                              }`}
+                            >
+                              ✦ SPreset 最终发包 ({spMessages.length} 条
+                              {spTools.length > 0 ? ` · 工具 ${spTools.length}` : ""})
+                            </button>
+                          )}
                         </div>
-                        <span className="shrink-0 text-[10.5px] text-[#8A7557]">
-                          {msg.content.length} 字 {open ? "▲" : "▼"}
-                        </span>
-                      </button>
-                      {open && (
-                        <pre className="max-h-72 overflow-auto whitespace-pre-wrap border-t border-[#ECE0C8] bg-[#FAF5EA] p-2.5 font-mono text-[11px] leading-relaxed text-[#3A2D1F]">
-                          {msg.content}
-                        </pre>
-                      )}
-                    </div>
+                        {previewPreparedMeta?.source && (
+                          <span className="font-mono text-[10.5px] text-[#7D684A]">
+                            source={previewPreparedMeta.source}
+                            {previewPreparedMeta.model ? ` · ${previewPreparedMeta.model}` : ""}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+                        {showingSPreset && previewSPresetResult ? (
+                          <>
+                            {/* SPreset Request Metadata Strip */}
+                            <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-[#D8C5A0] bg-[#FAF4E8] px-2.5 py-2 text-[11px] text-[#4E3D2A]">
+                              <span className="rounded bg-[#EEF1FA] px-1.5 py-0.5 font-mono text-[10px] text-[#38487E]">
+                                messages: {spMessages.length}
+                              </span>
+                              <span className="rounded bg-[#EEF1FA] px-1.5 py-0.5 font-mono text-[10px] text-[#38487E]">
+                                tools: {spTools.length}
+                              </span>
+                              {spReq?.tool_choice !== undefined && (
+                                <span className="rounded bg-[#F2E6D2] px-1.5 py-0.5 font-mono text-[10px]">
+                                  tool_choice: {JSON.stringify(spReq.tool_choice)}
+                                </span>
+                              )}
+                              {spReq?.toolConfig !== undefined && (
+                                <span className="rounded bg-[#F2E6D2] px-1.5 py-0.5 font-mono text-[10px]">
+                                  toolConfig: {JSON.stringify(spReq.toolConfig)}
+                                </span>
+                              )}
+                              {spReq?.reasoning_effort !== undefined && (
+                                <span className="rounded bg-[#F2E6D2] px-1.5 py-0.5 font-mono text-[10px]">
+                                  reasoning_effort: {String(spReq.reasoning_effort)}
+                                </span>
+                              )}
+                            </div>
+
+                            {previewSPresetResult.warnings.length > 0 && (
+                              <div className="space-y-1">
+                                {previewSPresetResult.warnings.map((w, wi) => (
+                                  <div
+                                    key={wi}
+                                    className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1 text-[11px] text-[#9A3535]"
+                                  >
+                                    SPreset 提示：{w}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {spTools.length > 0 && (
+                              <div className="rounded-[8px] border border-[#D0D7EE] bg-[#F7F9FE]">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedSpresetTools((v) => !v)}
+                                  className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-[#38487E] cursor-pointer"
+                                >
+                                  <span className="font-medium">
+                                    已注入工具声明 ({spTools.length})：
+                                    {spTools
+                                      .map((t) => {
+                                        const fn = t.function as Record<string, unknown> | undefined;
+                                        return String(fn?.name ?? t.name ?? "tool");
+                                      })
+                                      .join(", ")}
+                                  </span>
+                                  <span className="text-[10.5px]">
+                                    {expandedSpresetTools ? "▲" : "▼"}
+                                  </span>
+                                </button>
+                                {expandedSpresetTools && (
+                                  <pre className="max-h-60 overflow-auto whitespace-pre-wrap border-t border-[#DDE3F4] bg-[#FBFCFF] p-2.5 font-mono text-[10.5px] leading-relaxed text-[#2C3658]">
+                                    {JSON.stringify(spTools, null, 2)}
+                                  </pre>
+                                )}
+                              </div>
+                            )}
+
+                            {spMessages.map((msg, idx) => {
+                              const open = expandedSpresetMsgIdx === idx;
+                              const role = String(msg.role ?? "user");
+                              const contentStr =
+                                typeof msg.content === "string"
+                                  ? msg.content
+                                  : msg.content != null
+                                    ? JSON.stringify(msg.content, null, 2)
+                                    : "";
+                              const hasToolCalls =
+                                Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
+                              const hasThoughtSig = Boolean(msg.thoughtSignature);
+                              const label =
+                                typeof msg.name === "string" && msg.name
+                                  ? `${msg.name}`
+                                  : hasToolCalls
+                                    ? `tool_calls × ${(msg.tool_calls as unknown[]).length}`
+                                    : `msg #${idx + 1}`;
+                              return (
+                                <div
+                                  key={idx}
+                                  className="rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8]"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedSpresetMsgIdx(open ? null : idx)}
+                                    className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] cursor-pointer"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <span className="rounded bg-[#EAE0CE] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#4B3926]">
+                                        {role}
+                                      </span>
+                                      <span className="truncate font-medium text-[#2F2418]">
+                                        {label}
+                                      </span>
+                                      {hasToolCalls && (
+                                        <span className="shrink-0 rounded bg-[#EEF1FA] px-1.5 py-0.5 font-mono text-[9.5px] text-[#38487E]">
+                                          tool_calls
+                                        </span>
+                                      )}
+                                      {hasThoughtSig && (
+                                        <span className="shrink-0 rounded bg-[#F8E9E4] px-1.5 py-0.5 font-mono text-[9.5px] text-[#862D3A]">
+                                          thoughtSig
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="shrink-0 text-[10.5px] text-[#8A7557]">
+                                      {contentStr.length} 字 {open ? "▲" : "▼"}
+                                    </span>
+                                  </button>
+                                  {open && (
+                                    <div className="border-t border-[#ECE0C8] bg-[#FAF5EA] p-2.5 space-y-2">
+                                      {contentStr && (
+                                        <pre className="max-h-72 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#3A2D1F]">
+                                          {contentStr}
+                                        </pre>
+                                      )}
+                                      {Boolean(hasToolCalls || hasThoughtSig || msg.tool_call_id) && (
+                                        <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded border border-[#E2D4B7] bg-[#FFFDF8] p-2 font-mono text-[10.5px] leading-relaxed text-[#38487E]">
+                                          {JSON.stringify(
+                                            {
+                                              ...(msg.tool_calls ? { tool_calls: msg.tool_calls } : {}),
+                                              ...(msg.tool_call_id ? { tool_call_id: msg.tool_call_id } : {}),
+                                              ...(msg.thoughtSignature
+                                                ? { thoughtSignature: msg.thoughtSignature }
+                                                : {}),
+                                            },
+                                            null,
+                                            2,
+                                          )}
+                                        </pre>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </>
+                        ) : (
+                          previewTrace.messages.map((msg, idx) => {
+                            const open = expandedTraceMsgIdx === idx;
+                            return (
+                              <div
+                                key={idx}
+                                className="rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedTraceMsgIdx(open ? null : idx)}
+                                  className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] cursor-pointer"
+                                >
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <span className="rounded bg-[#EAE0CE] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#4B3926]">
+                                      {msg.role}
+                                    </span>
+                                    <span className="truncate font-medium text-[#2F2418]">
+                                      {msg.source}
+                                    </span>
+                                  </div>
+                                  <span className="shrink-0 text-[10.5px] text-[#8A7557]">
+                                    {msg.content.length} 字 {open ? "▲" : "▼"}
+                                  </span>
+                                </button>
+                                {open && (
+                                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap border-t border-[#ECE0C8] bg-[#FAF5EA] p-2.5 font-mono text-[11px] leading-relaxed text-[#3A2D1F]">
+                                    {msg.content}
+                                  </pre>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </>
                   );
-                })}
+                })()}
               </div>
             </div>
           ) : (

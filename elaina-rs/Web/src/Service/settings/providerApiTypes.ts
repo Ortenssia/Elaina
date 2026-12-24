@@ -32,5 +32,12 @@ export const PROVIDER_PRESETS: { name: string; apiType: ProviderApiType; baseUrl
 export function changeProviderApi(config: ProviderConfig, apiType: ProviderApiType): ProviderConfig {
   const previous = providerApiInfo(config.api_type);
   const base_url = !config.base_url.trim() || config.base_url === previous.baseUrl ? providerApiInfo(apiType).baseUrl : config.base_url;
-  return { ...config, api_type: apiType, base_url, api_key: base_url === config.base_url ? config.api_key : "" };
+  const keepKeys = base_url === config.base_url;
+  return {
+    ...config,
+    api_type: apiType,
+    base_url,
+    api_key: keepKeys ? config.api_key : "",
+    ...(keepKeys ? {} : { api_keys: [] }),
+  };
 }

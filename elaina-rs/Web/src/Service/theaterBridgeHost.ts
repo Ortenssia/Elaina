@@ -1,6 +1,9 @@
 import { commandBus } from "./commandBus";
 import {
   theaterApi,
+  type TheaterCharacterCard,
+  type TheaterPreset,
+  type TheaterRegexScript,
   type TheaterSession,
   type TheaterWorldbook,
 } from "./theaterApi";
@@ -24,12 +27,16 @@ const ALLOWED_SANDBOX_HOST_ACTIONS: Record<SandboxToHostMessage["type"], true> =
   elaina_sandbox_ready: true,
   elaina_iframe_height: true,
   elaina_sandbox_diagnostics: true,
+  elaina_sandbox_health: true,
+  elaina_sandbox_custom_event: true,
   elaina_th_update_vars: true,
   elaina_th_set_message: true,
   elaina_th_create_messages: true,
   elaina_th_trigger_slash: true,
   elaina_th_notice: true,
+  elaina_th_script_buttons: true,
   elaina_sandbox_rpc_request: true,
+  elaina_sandbox_prompt_ready_response: true,
 };
 
 const ALLOWED_SANDBOX_RPC_METHODS: Record<SandboxRpcMethod, true> = {
@@ -37,6 +44,9 @@ const ALLOWED_SANDBOX_RPC_METHODS: Record<SandboxRpcMethod, true> = {
   "messages.batch": true,
   "lorebook.batch": true,
   "slash.exec": true,
+  "generate.raw": true,
+  "preset.update": true,
+  "regex.update": true,
 };
 
 export function isAllowedSandboxMessageType(
@@ -133,8 +143,8 @@ export function resolveSandboxHostUrl(params: {
 
 /**
  * Platform-configurable concurrent live sandbox iframe budget:
- * - Desktop: `<= 2` per Theater window (`1` primary + optional `1` status modal).
- * - Mobile / Android / narrow viewport (`< 768px`): `<= 1` (primary view & status modal mutually exclusive).
+ * - Desktop: `<= 6` per Theater window so multi-widget cards (status + illustrations + options) render simultaneously.
+ * - Mobile / Android / narrow viewport (`< 768px`): `<= 2`.
  */
 export function resolveMaxLiveSandboxIframes(
   viewportWidth?: number,
@@ -153,9 +163,9 @@ export function resolveMaxLiveSandboxIframes(
         ? navigator.userAgent
         : "";
   if (/android|mobile|iphone|ipad/i.test(ua) || width < 768) {
-    return 1;
+    return 2;
   }
-  return 2;
+  return 6;
 }
 
 /**
@@ -192,6 +202,10 @@ export function validateSandboxMessageEvent(
 export interface SandboxHostRpcSideEffects {
   session?: TheaterSession;
   worldbooks?: TheaterWorldbook[];
+  globalVars?: Record<string, string>;
+  preset?: TheaterPreset | null;
+  card?: TheaterCharacterCard | null;
+  globalRegexScripts?: TheaterRegexScript[];
   echoes?: string[];
   setInput?: string | null;
   queuedSends?: string[];
@@ -219,6 +233,7 @@ export async function dispatchSandboxHostRpc(
         result: res,
         effects: {
           session: res.session,
+          globalVars: res.globalVars,
           variablesMutated: res.mutated,
         },
       };
@@ -260,10 +275,50 @@ export async function dispatchSandboxHostRpc(
         },
       };
     }
+    case "generate.raw": {
+      const res = await theaterApi.bridgeGenerateRaw(sessionId, params);
+      return {
+        result: res,
+        effects: {},
+      };
+    }
+    case "preset.update": {
+      const presetName =
+        typeof params.preset_name === "string" ? params.preset_name : undefined;
+      const presetPayload =
+        params.preset && typeof params.preset === "object"
+          ? (params.preset as Record<string, unknown>)
+          : {};
+      const res = await theaterApi.bridgeUpdatePreset(sessionId, presetName, presetPayload);
+      return {
+        result: res,
+        effects: {
+          preset: res.preset,
+        },
+      };
+    }
+    case "regex.update": {
+      const regexes = Array.isArray(params.regexes)
+        ? (params.regexes as Array<Record<string, unknown>>)
+        : [];
+      const res = await theaterApi.bridgeUpdateRegexes(sessionId, regexes);
+      return {
+        result: res,
+        effects: {
+          card: res.card,
+          preset: res.preset,
+          globalRegexScripts: res.globalRegexScripts,
+        },
+      };
+    }
   }
 }
 
-type HostEventListener = (eventName: TavernHostEventName, payload?: unknown) => void;
+type HostEventListener = (
+  eventName: TavernHostEventName | string,
+  payload?: unknown,
+  originInstanceId?: string,
+) => void;
 const hostEventListeners = new Set<HostEventListener>();
 
 export function subscribeTheaterHostEvents(listener: HostEventListener): () => void {
@@ -274,12 +329,13 @@ export function subscribeTheaterHostEvents(listener: HostEventListener): () => v
 }
 
 export function broadcastTheaterHostEvent(
-  eventName: TavernHostEventName,
+  eventName: TavernHostEventName | string,
   payload?: unknown,
+  originInstanceId?: string,
 ): void {
   for (const listener of Array.from(hostEventListeners)) {
     try {
-      listener(eventName, payload);
+      listener(eventName, payload, originInstanceId);
     } catch {
       // ignore subscriber failures
     }
@@ -288,4 +344,59 @@ export function broadcastTheaterHostEvent(
 
 export function purgeSandboxProxyCache(): Promise<number> {
   return commandBus.purgeSandboxProxyCache();
+}
+
+type PromptReadyInterceptor = (payload: {
+  chat: Array<Record<string, unknown>>;
+  dryRun?: boolean;
+}) => Promise<Array<Record<string, unknown>>>;
+
+const promptReadyInterceptors = new Set<PromptReadyInterceptor>();
+
+export function registerSessionPromptReadyInterceptor(
+  interceptor: PromptReadyInterceptor,
+): () => void {
+  promptReadyInterceptors.add(interceptor);
+  return () => {
+    promptReadyInterceptors.delete(interceptor);
+  };
+}
+
+/**
+ * Sequentially dispatches `CHAT_COMPLETION_PROMPT_READY` to active isolated session
+ * script hosts before `sendTurn`, allowing `tavern_helper.scripts` (e.g. TRANS-AM kernel)
+ * to inspect or mutate outgoing `messages[]` within a bounded timeout.
+ */
+export async function dispatchSessionPromptReady(
+  messages: Array<Record<string, unknown>>,
+  timeoutMs = 2500,
+): Promise<Array<Record<string, unknown>>> {
+  if (promptReadyInterceptors.size === 0) return messages;
+  let current = messages;
+  for (const fn of Array.from(promptReadyInterceptors)) {
+    let timerId: number | null = null;
+    try {
+      const timeoutPromise = new Promise<Array<Record<string, unknown>>>((resolve) => {
+        timerId = window.setTimeout(() => {
+          timerId = null;
+          resolve(current);
+        }, timeoutMs);
+      });
+      const next = await Promise.race([
+        fn({ chat: current, dryRun: false }),
+        timeoutPromise,
+      ]);
+      if (Array.isArray(next) && next.length > 0) {
+        current = next;
+      }
+    } catch {
+      // keep previous messages on timeout/error
+    } finally {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    }
+  }
+  return current;
 }

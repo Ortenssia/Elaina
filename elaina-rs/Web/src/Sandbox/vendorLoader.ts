@@ -78,7 +78,7 @@ export function detectRequiredVendors(htmlSource: string, scriptSources: string[
     push("jquery");
     push("toastr");
   }
-  if (/\bjsyaml\b/.test(combinedScripts)) {
+  if (/\b(?:jsyaml|YAML)\b/.test(combinedScripts)) {
     push("jsyaml");
   }
   if (/\bmarked\b/.test(combinedScripts)) {
@@ -157,6 +157,9 @@ export async function ensureSandboxVendorLoaded(
       }
     }
     if (ok) {
+      if (key === "jsyaml" && getWin().jsyaml && !getWin().YAML) {
+        getWin().YAML = getWin().jsyaml;
+      }
       diagnostics.recordLoadedVendor(key);
     }
     return ok;

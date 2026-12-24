@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use super::codex::{LorebookPosition, PromptRole, RegexScript};
+use super::codex::{LorebookPosition, PromptRole, RegexScript, TavernHelperScript};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,6 +206,8 @@ pub struct CharacterCard {
     pub linked_worldbooks: Vec<String>,
     #[serde(default)]
     pub regex_scripts: Vec<RegexScript>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tavern_helper_scripts: Vec<TavernHelperScript>,
 }
 
 impl CharacterCard {

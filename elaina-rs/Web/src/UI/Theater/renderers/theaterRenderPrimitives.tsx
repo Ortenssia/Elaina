@@ -19,10 +19,12 @@ export const TheaterStaticRichText = React.memo(function TheaterStaticRichText({
   text,
   typography,
   worldbookTerms,
+  calmGlossMode = false,
 }: {
   text: string;
   typography: TheaterTypographyConfig;
   worldbookTerms?: TheaterWorldbookGlossTerm[];
+  calmGlossMode?: boolean;
 }) {
   const runs = useMemo(
     () =>
@@ -34,7 +36,9 @@ export const TheaterStaticRichText = React.memo(function TheaterStaticRichText({
   );
   return (
     <>
-      {runs.map((run, idx) => renderTheaterStyledRun(run, run.text, `sr-${idx}`, typography))}
+      {runs.map((run, idx) =>
+        renderTheaterStyledRun(run, run.text, `sr-${idx}`, typography, undefined, calmGlossMode),
+      )}
     </>
   );
 });
@@ -47,6 +51,7 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
   onDoneChange,
   typography,
   worldbookTerms,
+  calmGlossMode = false,
 }: {
   text: string;
   beatKey: string;
@@ -55,6 +60,7 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
   onDoneChange: (done: boolean) => void;
   typography: TheaterTypographyConfig;
   worldbookTerms?: TheaterWorldbookGlossTerm[];
+  calmGlossMode?: boolean;
 }) {
   const runs = useMemo(
     () =>
@@ -204,7 +210,14 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
           run.isLineBreak ? (
             <br key={`${beatKey}-r-${idx}`} />
           ) : (
-            renderTheaterStyledRun(run, run.text, `${beatKey}-r-${idx}`, typography)
+            renderTheaterStyledRun(
+              run,
+              run.text,
+              `${beatKey}-r-${idx}`,
+              typography,
+              undefined,
+              calmGlossMode,
+            )
           ),
         )}
       </>
@@ -233,6 +246,7 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
           `${beatKey}-r-${i}`,
           typography,
           localFreshStart < slice.length ? localFreshStart : undefined,
+          calmGlossMode,
         ),
       );
     }

@@ -2,6 +2,7 @@
 //! plus native Google Gemini & Vertex AI `:generateContent` / Imagen `:predict`).
 //! Provider selection belongs to RuntimeConfig (or explicit route override).
 use super::auxiliary_http::{bounded_body, client, http_url};
+use super::key_pool;
 use super::openai_compat_client::protocol;
 use crate::infra::loader::config::{ProviderApiType, ProviderConfig, RuntimeConfig};
 use crate::{AppError, Result};
@@ -203,19 +204,36 @@ pub async fn generate_for_route(
     if let Some(quality) = options.quality.as_deref().filter(|value| *value != "auto") {
         body["quality"] = json!(quality);
     }
-    let mut request = client(timeout.into())?
-        .post(url.clone())
-        .timeout(Duration::from_secs(timeout.into()))
-        .json(&body);
-    if !provider.api_key.trim().is_empty() {
-        request = request.bearer_auth(&provider.api_key);
+    let pool = provider.effective_api_keys();
+    let candidates = key_pool::ordered_candidates(&provider.base_url, &pool, provider.api_key_strategy);
+    let total = candidates.len();
+    let http_client = client(timeout.into())?;
+    for (idx, (_slot, candidate_key)) in candidates.into_iter().enumerate() {
+        let mut request = http_client
+            .post(url.clone())
+            .timeout(Duration::from_secs(timeout.into()))
+            .json(&body);
+        if !candidate_key.is_empty() {
+            request = request.bearer_auth(&candidate_key);
+        }
+        // Only rotate on pre-execution key/rate-limit rejections (401/402/403/429);
+        // never retry 5xx/timeouts so paid image generation cannot double-bill.
+        let response = request
+            .send()
+            .await
+            .map_err(|_| AppError::Api("图片生成请求失败或超时，请检查接口后再试。".into()))?;
+        let status = response.status();
+        if key_pool::is_key_failover_status(status, false) {
+            key_pool::mark_key_failed(&provider.base_url, &candidate_key, Some(status.as_u16()));
+            if idx + 1 < total {
+                continue;
+            }
+        } else if status.is_success() {
+            key_pool::mark_key_succeeded(&provider.base_url, &candidate_key);
+        }
+        return parse_image_response(&url, response).await;
     }
-    // One request only: automatic retries can generate/bill duplicate images.
-    let response = request
-        .send()
-        .await
-        .map_err(|_| AppError::Api("图片生成请求失败或超时，请检查接口后再试。".into()))?;
-    parse_image_response(&url, response).await
+    Err(AppError::Api("图片生成在所有密钥上均失败，请检查密钥配额。".into()))
 }
 
 /// Generate with attached official Settei sheets via `/v1/images/edits` when supported;
@@ -246,28 +264,44 @@ pub async fn generate_with_references(
     let url = edits_endpoint(&provider.base_url)?;
     let timeout = route_timeout(provider, &route.model);
     let (content_type, body) = build_rfc7578_edits_multipart(&route.model, options, prompt, references);
-    let mut request = client(timeout.into())?
-        .post(url.clone())
-        .timeout(Duration::from_secs(timeout.into()))
-        .header(reqwest::header::CONTENT_TYPE, content_type)
-        .body(body);
-    if !provider.api_key.trim().is_empty() {
-        request = request.bearer_auth(&provider.api_key);
-    }
+    let pool = provider.effective_api_keys();
+    let candidates = key_pool::ordered_candidates(&provider.base_url, &pool, provider.api_key_strategy);
+    let total = candidates.len();
+    let http_client = client(timeout.into())?;
+    for (idx, (_slot, candidate_key)) in candidates.into_iter().enumerate() {
+        let mut request = http_client
+            .post(url.clone())
+            .timeout(Duration::from_secs(timeout.into()))
+            .header(reqwest::header::CONTENT_TYPE, &content_type)
+            .body(body.clone());
+        if !candidate_key.is_empty() {
+            request = request.bearer_auth(&candidate_key);
+        }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|_| AppError::Api("多参考图生图请求失败或超时，请检查接口后再试。".into()))?;
-    if matches!(
-        response.status(),
-        reqwest::StatusCode::NOT_FOUND
-            | reqwest::StatusCode::METHOD_NOT_ALLOWED
-            | reqwest::StatusCode::NOT_IMPLEMENTED
-    ) {
-        return generate_for_route(config, route, options, prompt).await;
+        let response = request
+            .send()
+            .await
+            .map_err(|_| AppError::Api("多参考图生图请求失败或超时，请检查接口后再试。".into()))?;
+        let status = response.status();
+        if key_pool::is_key_failover_status(status, false) {
+            key_pool::mark_key_failed(&provider.base_url, &candidate_key, Some(status.as_u16()));
+            if idx + 1 < total {
+                continue;
+            }
+        } else if status.is_success() {
+            key_pool::mark_key_succeeded(&provider.base_url, &candidate_key);
+        }
+        if matches!(
+            status,
+            reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::METHOD_NOT_ALLOWED
+                | reqwest::StatusCode::NOT_IMPLEMENTED
+        ) {
+            return generate_for_route(config, route, options, prompt).await;
+        }
+        return parse_image_response(&url, response).await;
     }
-    parse_image_response(&url, response).await
+    Err(AppError::Api("多参考图生图在所有密钥上均失败，请检查密钥配额。".into()))
 }
 
 async fn parse_image_response(request_url: &Url, response: reqwest::Response) -> Result<GeneratedImage> {
@@ -390,19 +424,44 @@ async fn generate_google_image(
         })
     };
 
-    let builder = http
-        .post(url.clone())
-        .timeout(Duration::from_secs(timeout.into()))
-        .json(&body);
-    let (request, _dynamic_secret) =
-        protocol::apply_auth(&http, provider.api_type, builder, &provider.api_key).await?;
+    let pool = provider.effective_api_keys();
+    let candidates = key_pool::ordered_candidates(&provider.base_url, &pool, provider.api_key_strategy);
+    let total = candidates.len();
+    for (idx, (_slot, candidate_key)) in candidates.into_iter().enumerate() {
+        let builder = http
+            .post(url.clone())
+            .timeout(Duration::from_secs(timeout.into()))
+            .json(&body);
+        let (request, _dynamic_secret) =
+            match protocol::apply_auth(&http, provider.api_type, builder, &candidate_key).await {
+                Ok(pair) => pair,
+                Err(err) => {
+                    key_pool::mark_key_failed(&provider.base_url, &candidate_key, None);
+                    if idx + 1 < total {
+                        continue;
+                    }
+                    return Err(err);
+                }
+            };
 
-    // One request only: never auto-retry paid image generation.
-    let response = request
-        .send()
-        .await
-        .map_err(|_| AppError::Api("Google / Vertex 图片生成请求失败或超时，请检查接口后再试。".into()))?;
-    parse_google_image_response(is_imagen, response).await
+        // Only rotate on pre-execution key/rate-limit rejections (401/402/403/429);
+        // never auto-retry 5xx/timeouts on paid image generation.
+        let response = request
+            .send()
+            .await
+            .map_err(|_| AppError::Api("Google / Vertex 图片生成请求失败或超时，请检查接口后再试。".into()))?;
+        let status = response.status();
+        if key_pool::is_key_failover_status(status, false) {
+            key_pool::mark_key_failed(&provider.base_url, &candidate_key, Some(status.as_u16()));
+            if idx + 1 < total {
+                continue;
+            }
+        } else if status.is_success() {
+            key_pool::mark_key_succeeded(&provider.base_url, &candidate_key);
+        }
+        return parse_google_image_response(is_imagen, response).await;
+    }
+    Err(AppError::Api("Google / Vertex 图片生成在所有密钥上均失败，请检查密钥配额。".into()))
 }
 
 async fn parse_google_image_response(
@@ -615,6 +674,8 @@ mod settei_ext_tests {
             ProviderConfig {
                 base_url: format!("http://{addr}/v1"),
                 api_key: String::new(),
+                api_keys: Vec::new(),
+                api_key_strategy: Default::default(),
                 timeout_seconds: 5,
                 model_parameters: Default::default(),
                 enabled_models: Vec::new(),

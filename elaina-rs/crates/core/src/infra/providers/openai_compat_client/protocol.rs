@@ -186,6 +186,123 @@ pub(crate) fn gemini_endpoint(base: &str, model: &str, method: &str) -> Result<S
     Ok(url.to_string())
 }
 
+/// Compute a 4-message-quantized history anchor index with the same parity as `tail_idx`.
+/// Keeping the same parity guarantees that every newly stepped `quantized_idx` was already
+/// warmed as `tail_idx` 1–2 turns earlier, avoiding cache misses at bucket boundaries:
+/// - odd  `tail_idx` (1, 3, 5, 7, 9, 11) -> `quantized_idx` (1, 1, 1, 5, 5, 9)
+/// - even `tail_idx` (0, 2, 4, 6, 8, 10) -> `quantized_idx` (0, 0, 0, 4, 4, 8)
+fn quantized_history_anchor_index(tail_idx: usize) -> usize {
+    let parity = tail_idx % 2;
+    let rel = tail_idx.saturating_sub(parity);
+    if rel == 0 {
+        parity
+    } else {
+        ((rel - 1) / 4) * 4 + parity
+    }
+}
+
+fn select_history_breakpoint_indices(turns: &[Value], assistant_role: &str) -> Option<(usize, usize)> {
+    if turns.len() < 3 {
+        return None;
+    }
+    let candidate_tail = turns.len().saturating_sub(2);
+    let tail_idx = if turns
+        .get(candidate_tail)
+        .and_then(|t| t["role"].as_str())
+        == Some(assistant_role)
+    {
+        candidate_tail
+    } else {
+        turns.len().saturating_sub(3)
+    };
+    let quantized_idx = quantized_history_anchor_index(tail_idx).min(tail_idx);
+    Some((quantized_idx, tail_idx))
+}
+
+fn message_has_cache_control(message: &Value) -> bool {
+    if message
+        .get("cache_control")
+        .is_some_and(|v| !v.is_null())
+    {
+        return true;
+    }
+    message["content"]
+        .as_array()
+        .is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|b| b.get("cache_control").is_some_and(|v| !v.is_null()))
+        })
+}
+
+fn upgrade_openai_string_message_cache_control(message: &mut Value) -> bool {
+    let Some(text_str) = message["content"].as_str().map(str::to_owned) else {
+        return false;
+    };
+    if text_str.is_empty() {
+        return false;
+    }
+    message["content"] = json!([{
+        "type": "text",
+        "text": text_str,
+        "cache_control": { "type": "ephemeral" }
+    }]);
+    true
+}
+
+fn attach_anthropic_cache_control(message: &mut Value) -> bool {
+    if let Some(s) = message["content"].as_str().map(str::to_owned) {
+        if s.is_empty() {
+            return false;
+        }
+        message["content"] = json!([{
+            "type": "text",
+            "text": s,
+            "cache_control": { "type": "ephemeral" }
+        }]);
+        return true;
+    }
+    if let Some(blocks) = message["content"].as_array_mut() {
+        for block in blocks.iter_mut().rev() {
+            let Some(obj) = block.as_object_mut() else {
+                continue;
+            };
+            let block_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+            if matches!(block_type, "thinking" | "redacted_thinking") {
+                continue;
+            }
+            if obj.get("cache_control").is_some_and(|v| !v.is_null()) {
+                return false;
+            }
+            obj.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+            return true;
+        }
+    }
+    false
+}
+
+fn trim_anthropic_excess_cache_breakpoints(turns: &mut [Value], excess: usize) {
+    let mut remaining = excess;
+    for turn in turns.iter_mut() {
+        if remaining == 0 {
+            break;
+        }
+        if let Some(blocks) = turn["content"].as_array_mut() {
+            for block in blocks.iter_mut() {
+                if remaining == 0 {
+                    break;
+                }
+                if let Some(obj) = block.as_object_mut() {
+                    if obj.get("cache_control").is_some_and(|v| !v.is_null()) {
+                        obj.remove("cache_control");
+                        remaining -= 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Value)> {
     let base = base(api, url);
     let streaming = body["stream"] == true;
@@ -208,12 +325,160 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
     match api {
         Api::OpenaiChat | Api::AzureOpenai => {
             let mut body = body.clone();
+            let model_lower = model.to_ascii_lowercase();
+            let url_lower = url.to_ascii_lowercase();
+            let is_gemini_relay = model_lower.contains("gemini")
+                || model_lower.contains("hydrogen")
+                || model_lower.contains("argon")
+                || model_lower.contains("carbon")
+                || model_lower.contains("neon")
+                || model_lower.contains("helium");
+            let is_claude = model_lower.contains("claude");
+            let is_deepseek = !is_gemini_relay
+                && (model_lower.contains("deepseek") || url_lower.contains("deepseek"));
+            let is_deepseek_reasoner =
+                is_deepseek && (model_lower.contains("reasoner") || model_lower.contains("r1"));
+            let is_strict_native_endpoint = api == Api::AzureOpenai
+                || url_lower.contains("api.openai.com")
+                || url_lower.contains("api.anthropic.com");
+            let needs_deepseek_reasoning_compat =
+                is_deepseek || (!is_gemini_relay && thinking == Some("enabled") && !tools.is_empty());
+
             if let Some(obj) = body.as_object_mut() {
-                // OpenAI / DeepSeek Chat Completions reject Gemini-only `top_k`.
-                obj.remove("top_k");
+                if !is_gemini_relay {
+                    // OpenAI / DeepSeek Chat Completions reject Gemini-only `top_k`.
+                    obj.remove("top_k");
+                }
+                if needs_deepseek_reasoning_compat {
+                    // DeepSeek / non-Gemini OpenAI-compat APIs do not consume Gemini `toolConfig`.
+                    obj.remove("toolConfig");
+                }
+                // Cross-model sampling & output budget guardrails on OpenAI-compat relays.
+                if is_claude {
+                    if let Some(temp) = obj.get("temperature").and_then(Value::as_f64) {
+                        if !temp.is_finite() {
+                            obj.remove("temperature");
+                        } else if temp > 1.0 || temp < 0.0 {
+                            obj.insert("temperature".into(), json!(temp.clamp(0.0, 1.0)));
+                        }
+                    }
+                } else if is_deepseek {
+                    if let Some(temp) = obj.get("temperature").and_then(Value::as_f64) {
+                        if !temp.is_finite() {
+                            obj.remove("temperature");
+                        } else if temp > 1.5 || temp < 0.0 {
+                            obj.insert("temperature".into(), json!(temp.clamp(0.0, 1.5)));
+                        }
+                    }
+                    let max_cap: u64 = if is_deepseek_reasoner { 32_768 } else { 8_192 };
+                    for key in ["max_tokens", "max_completion_tokens"] {
+                        if let Some(limit) = obj.get(key).and_then(Value::as_u64) {
+                            if limit > max_cap {
+                                obj.insert(key.into(), json!(max_cap));
+                            }
+                        }
+                    }
+                }
+                // Pass repetition_penalty / min_p only on OpenAI-compat relays when valid & non-zero.
+                if is_strict_native_endpoint {
+                    obj.remove("repetition_penalty");
+                    obj.remove("min_p");
+                } else {
+                    if let Some(rp) = obj.get("repetition_penalty") {
+                        let valid = rp.as_f64().is_some_and(|v| v.is_finite() && v > 0.0);
+                        if !valid {
+                            obj.remove("repetition_penalty");
+                        }
+                    }
+                    if let Some(mp) = obj.get("min_p") {
+                        let valid = mp
+                            .as_f64()
+                            .is_some_and(|v| v.is_finite() && v > 0.0 && v <= 1.0);
+                        if !valid {
+                            obj.remove("min_p");
+                        }
+                    }
+                }
             }
             for message in body["messages"].as_array_mut().into_iter().flatten() {
-                message.as_object_mut().map(|m| m.remove("_native"));
+                if let Some(m) = message.as_object_mut() {
+                    m.remove("_native");
+                    m.remove("_protected");
+                    m.remove("_pre_history");
+                    if needs_deepseek_reasoning_compat {
+                        m.remove("thoughtSignature");
+                        if let Some(tc_arr) = m.get_mut("tool_calls").and_then(Value::as_array_mut) {
+                            for tc in tc_arr {
+                                if let Some(tc_obj) = tc.as_object_mut() {
+                                    tc_obj.remove("signature");
+                                    tc_obj.remove("extra_content");
+                                }
+                            }
+                        }
+                        if m.get("role").and_then(Value::as_str) == Some("assistant") {
+                            let has_tool_calls = m
+                                .get("tool_calls")
+                                .and_then(Value::as_array)
+                                .is_some_and(|a| !a.is_empty());
+                            if has_tool_calls
+                                && m.get("content").map_or(true, |v| v.is_null())
+                            {
+                                m.insert("content".into(), json!(""));
+                            }
+                            let missing_reasoning = m
+                                .get("reasoning_content")
+                                .and_then(Value::as_str)
+                                .map(|s| s.is_empty())
+                                .unwrap_or(true);
+                            if missing_reasoning && (!tools.is_empty() || has_tool_calls) {
+                                m.insert("reasoning_content".into(), json!("…"));
+                            }
+                        }
+                    }
+                }
+            }
+            // OpenAI-compatible relay Claude KV cache passthrough (OpenRouter / NewAPI / OneAPI):
+            // only inject when caller/SPreset has not already placed any `cache_control` markers.
+            if api == Api::OpenaiChat && is_claude {
+                if let Some(msgs) = body["messages"].as_array_mut() {
+                    let already_cached = msgs.iter().any(message_has_cache_control);
+                    if !already_cached {
+                        // (a) First merged system message when >= 1024 chars (string content only).
+                        if let Some(sys_msg) = msgs
+                            .iter_mut()
+                            .find(|m| m["role"].as_str() == Some("system"))
+                        {
+                            let long_enough = sys_msg["content"]
+                                .as_str()
+                                .is_some_and(|s| s.chars().count() >= 1024);
+                            if long_enough {
+                                upgrade_openai_string_message_cache_control(sys_msg);
+                            }
+                        }
+                        // (b) Quantized history anchor on non-system conversation turns (>= 3 turns).
+                        let conv_indices: Vec<usize> = msgs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, m)| {
+                                matches!(m["role"].as_str(), Some("user" | "assistant"))
+                            })
+                            .map(|(idx, _)| idx)
+                            .collect();
+                        if conv_indices.len() >= 3 {
+                            let candidate_pos = conv_indices.len().saturating_sub(2);
+                            let tail_pos = if msgs[conv_indices[candidate_pos]]["role"].as_str()
+                                == Some("assistant")
+                            {
+                                candidate_pos
+                            } else {
+                                conv_indices.len().saturating_sub(3)
+                            };
+                            let q_pos = quantized_history_anchor_index(tail_pos).min(tail_pos);
+                            let target_msg_idx = conv_indices[q_pos];
+                            upgrade_openai_string_message_cache_control(&mut msgs[target_msg_idx]);
+                        }
+                    }
+                }
             }
             Ok((format!("{base}/chat/completions"), body))
         }
@@ -299,7 +564,56 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                     turns.push(json!({"role":role,"content":content}));
                 }
             }
-            let mut out = json!({"model":model,"system":system,"messages":turns,"max_tokens":body["max_tokens"],"temperature":body["temperature"].as_f64().unwrap_or(0.7).min(1.0),"stream":streaming});
+            let mut effective_system = system.clone();
+            if turns.is_empty() {
+                if !effective_system.trim().is_empty() {
+                    turns.push(json!({
+                        "role": "user",
+                        "content": [{"type": "text", "text": effective_system}]
+                    }));
+                    effective_system.clear();
+                } else {
+                    turns.push(json!({
+                        "role": "user",
+                        "content": [{"type": "text", "text": "[Start]"}]
+                    }));
+                }
+            } else if turns.first().is_some_and(|t| t["role"] == "assistant") {
+                turns.insert(
+                    0,
+                    json!({
+                        "role": "user",
+                        "content": [{"type": "text", "text": "[Start]"}]
+                    }),
+                );
+            }
+            const MAX_ANTHROPIC_CACHE_BREAKPOINTS: usize = 4;
+            let mut cache_breakpoints: usize = turns
+                .iter()
+                .flat_map(|t| array(&t["content"]))
+                .filter(|block| block.get("cache_control").is_some_and(|v| !v.is_null()))
+                .count();
+            if cache_breakpoints > MAX_ANTHROPIC_CACHE_BREAKPOINTS {
+                let excess = cache_breakpoints - MAX_ANTHROPIC_CACHE_BREAKPOINTS;
+                trim_anthropic_excess_cache_breakpoints(&mut turns, excess);
+                cache_breakpoints = MAX_ANTHROPIC_CACHE_BREAKPOINTS;
+            }
+
+            let mut out = json!({
+                "model": model,
+                "messages": [],
+                "max_tokens": body["max_tokens"],
+                "temperature": body["temperature"].as_f64().unwrap_or(0.7).min(1.0),
+                "stream": streaming,
+            });
+            if !effective_system.trim().is_empty() {
+                let mut system_block = json!({"type": "text", "text": effective_system});
+                if cache_breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS {
+                    system_block["cache_control"] = json!({"type": "ephemeral"});
+                    cache_breakpoints += 1;
+                }
+                out["system"] = json!([system_block]);
+            }
             if !body["top_p"].is_null() {
                 out["top_p"] = body["top_p"].clone();
             }
@@ -310,8 +624,49 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 out["stop_sequences"] = json!(stop);
             }
             if !tools.is_empty() {
-                out["tools"] = json!(tools.iter().map(|t| json!({"name":t["function"]["name"],"description":t["function"]["description"],"input_schema":t["function"]["parameters"]})).collect::<Vec<_>>());
+                let mut anthropic_tools: Vec<Value> = tools
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "name": t["function"]["name"],
+                            "description": t["function"]["description"],
+                            "input_schema": t["function"]["parameters"]
+                        })
+                    })
+                    .collect();
+                if cache_breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS {
+                    if let Some(last_tool) = anthropic_tools.last_mut().and_then(Value::as_object_mut)
+                    {
+                        last_tool.insert("cache_control".into(), json!({"type": "ephemeral"}));
+                        cache_breakpoints += 1;
+                    }
+                }
+                out["tools"] = json!(anthropic_tools);
             }
+            if let Some((quantized_idx, tail_idx)) =
+                select_history_breakpoint_indices(&turns, "assistant")
+            {
+                let mut attached_anchor_idx = None;
+                if cache_breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS {
+                    for idx in (0..=quantized_idx).rev() {
+                        if attach_anthropic_cache_control(&mut turns[idx]) {
+                            cache_breakpoints += 1;
+                            attached_anchor_idx = Some(idx);
+                            break;
+                        }
+                    }
+                }
+                if tail_idx != quantized_idx
+                    && attached_anchor_idx != Some(tail_idx)
+                    && cache_breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS
+                {
+                    if attach_anthropic_cache_control(&mut turns[tail_idx]) {
+                        cache_breakpoints += 1;
+                    }
+                }
+            }
+            let _ = cache_breakpoints;
+            out["messages"] = json!(turns);
             if !choice.is_null() {
                 out["tool_choice"] = if choice.is_object() {
                     json!({"type":"tool","name":choice["function"]["name"]})
@@ -361,8 +716,30 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                     native.clone()
                 } else {
                     let mut p = parts(api, &m["content"])?;
+                    if let Some(sig) = m
+                        .get("thoughtSignature")
+                        .or_else(|| m.get("thought_signature"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if let Some(last_part) = p.last_mut().and_then(Value::as_object_mut) {
+                            last_part.insert("thoughtSignature".into(), json!(sig));
+                        }
+                    }
                     for call in array(&m["tool_calls"]) {
-                        p.push(json!({"functionCall":{"id":call["id"],"name":call["function"]["name"],"args":arguments(&call["function"]["arguments"])?}}));
+                        let mut fc_part = json!({"functionCall":{"id":call["id"],"name":call["function"]["name"],"args":arguments(&call["function"]["arguments"])?}});
+                        let sig = call
+                            .pointer("/extra_content/google/thoughtSignature")
+                            .or_else(|| call.pointer("/extra_content/google/thought_signature"))
+                            .or_else(|| call.get("thoughtSignature"))
+                            .or_else(|| call.get("signature"))
+                            .or_else(|| m.get("thoughtSignature"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty());
+                        if let Some(sig) = sig {
+                            fc_part["thoughtSignature"] = json!(sig);
+                        }
+                        p.push(fc_part);
                     }
                     p
                 };
@@ -374,6 +751,29 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 } else {
                     turns.push(json!({"role":role,"parts":content}));
                 }
+            }
+            let mut effective_system = system.clone();
+            if turns.is_empty() {
+                if !effective_system.trim().is_empty() {
+                    turns.push(json!({
+                        "role": "user",
+                        "parts": [{"text": effective_system}]
+                    }));
+                    effective_system.clear();
+                } else {
+                    turns.push(json!({
+                        "role": "user",
+                        "parts": [{"text": "[Start]"}]
+                    }));
+                }
+            } else if turns.first().is_some_and(|t| t["role"] == "model") {
+                turns.insert(
+                    0,
+                    json!({
+                        "role": "user",
+                        "parts": [{"text": "[Start]"}]
+                    }),
+                );
             }
             let safety_threshold = if api == Api::VertexAi {
                 "OFF"
@@ -410,13 +810,15 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 "generationConfig": generation_config,
                 "safetySettings": safety_settings,
             });
-            if !system.trim().is_empty() {
-                out["systemInstruction"] = json!({"parts":[{"text":system}]});
+            if !effective_system.trim().is_empty() {
+                out["systemInstruction"] = json!({"parts":[{"text":effective_system}]});
             }
             if !tools.is_empty() {
                 out["tools"] = json!([{"functionDeclarations":tools.iter().map(|t| json!({"name":t["function"]["name"],"description":t["function"]["description"],"parametersJsonSchema":t["function"]["parameters"]})).collect::<Vec<_>>()}]);
             }
-            if !choice.is_null() {
+            if body["toolConfig"].is_object() {
+                out["toolConfig"] = body["toolConfig"].clone();
+            } else if !choice.is_null() {
                 out["toolConfig"] = json!({"functionCallingConfig":{"mode":match text(choice) {"none"=>"NONE","auto"=>"AUTO",_=>"ANY"}}});
                 if choice.is_object() {
                     out["toolConfig"]["functionCallingConfig"]["allowedFunctionNames"] =
@@ -431,9 +833,15 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                     ));
                 }
                 out["generationConfig"]["thinkingConfig"] = if is_gemini_3_or_4 {
-                    json!({"thinkingLevel":if mode == "enabled" {"high"} else {"low"}})
+                    if mode == "enabled" {
+                        json!({"thinkingLevel": "high", "includeThoughts": true})
+                    } else {
+                        json!({"thinkingLevel": "low"})
+                    }
+                } else if mode == "enabled" {
+                    json!({"thinkingBudget": -1, "includeThoughts": true})
                 } else {
-                    json!({"thinkingBudget":if mode == "enabled" {-1} else {0}})
+                    json!({"thinkingBudget": 0})
                 };
             }
             let mut endpoint = gemini_endpoint(
@@ -530,6 +938,17 @@ pub(super) fn response(api: Api, data: Value) -> Result<Value> {
                             }
                         }
                     }
+                    "reasoning" => {
+                        for summary in array(&item["summary"]) {
+                            let s = text(&summary["text"]);
+                            if !s.is_empty() {
+                                if !reasoning.is_empty() {
+                                    reasoning.push('\n');
+                                }
+                                reasoning.push_str(s);
+                            }
+                        }
+                    }
                     "function_call" => add_call(
                         item["call_id"].clone(),
                         item["name"].clone(),
@@ -598,7 +1017,7 @@ pub(super) fn response(api: Api, data: Value) -> Result<Value> {
                     );
                 }
             }
-            if !matches!(finish_reason, "" | "STOP") {
+            if !matches!(finish_reason, "" | "STOP" | "TOOL_CALLS" | "FUNCTION_CALL") {
                 return Err(invalid(&format!(
                     "Gemini response stopped before normal completion (finishReason: {finish_reason})"
                 )));

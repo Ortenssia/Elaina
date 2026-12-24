@@ -17,6 +17,20 @@ mod document;
 
 const SETTING_FILE_NAME: &str = "setting.yaml";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKeyRotationStrategy {
+    #[default]
+    Failover,
+    RoundRobin,
+}
+
+impl ApiKeyRotationStrategy {
+    fn is_default(&self) -> bool {
+        matches!(self, Self::Failover)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -29,12 +43,47 @@ pub struct ProviderConfig {
     pub base_url: String,
     #[serde(default)]
     pub api_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "ApiKeyRotationStrategy::is_default")]
+    pub api_key_strategy: ApiKeyRotationStrategy,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u32,
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
     #[serde(default = "default_temperature")]
     pub temperature: f64,
+}
+
+impl ProviderConfig {
+    /// Returns the ordered, deduplicated list of non-empty API keys (`api_key` first, then `api_keys`).
+    pub fn effective_api_keys(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut push = |raw: &str| {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        };
+        push(&self.api_key);
+        for key in &self.api_keys {
+            push(key);
+        }
+        out
+    }
+
+    pub fn primary_api_key(&self) -> &str {
+        let primary = self.api_key.trim();
+        if !primary.is_empty() {
+            return primary;
+        }
+        self.api_keys
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or("")
+    }
 }
 
 fn default_timeout() -> u32 {
@@ -702,6 +751,9 @@ impl RuntimeConfig {
         for provider in self.providers.values_mut() {
             provider.base_url = env_expand(&provider.base_url);
             provider.api_key = env_expand(&provider.api_key);
+            for key in &mut provider.api_keys {
+                *key = env_expand(key);
+            }
         }
         self.companion.dialogue.normalize();
     }

@@ -2,6 +2,7 @@ import { isComposingKey, isDismissKey } from "../../Service/companionKeys";
 import { Select } from "../ui/select";
 import React from "react";
 import { ProviderApiField } from "./ProviderApiField";
+import { ProviderKeyPoolEditor } from "./ProviderKeyPoolEditor";
 import { WitchGlyph, type WitchGlyphKind } from "./SettingsIcons";
 import { providerApiInfo } from "../../Service/settings/providerApiTypes";
 import { budgetErrors } from "../../Service/settings/budgetSettings";
@@ -980,7 +981,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                     </label>
                     <label className="min-w-0">
                       <span className="mb-1.5 block text-[11px] font-semibold tracking-[0.04em] text-[#7A5E38]">
-                        {provider.api_type === "vertex_ai" ? "密钥 / 凭证" : "密钥"}
+                        {provider.api_type === "vertex_ai" ? "主密钥 / 凭证" : "主密钥"}
                       </span>
                       <input
                         type="password"
@@ -1001,6 +1002,20 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                       />
                     </label>
                   </div>
+
+                  <ProviderKeyPoolEditor
+                    apiType={provider.api_type}
+                    primaryKey={provider.api_key}
+                    extraKeys={provider.api_keys}
+                    strategy={provider.api_key_strategy}
+                    inputClassName={modelInputClass}
+                    variant="parchment"
+                    onChangePrimaryKey={(api_key) => onUpdateProvider(name, { api_key })}
+                    onChangeExtraKeys={(api_keys) => onUpdateProvider(name, { api_keys })}
+                    onChangeStrategy={(api_key_strategy) =>
+                      onUpdateProvider(name, { api_key_strategy })
+                    }
+                  />
 
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <button

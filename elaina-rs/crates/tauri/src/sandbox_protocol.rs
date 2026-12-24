@@ -1,18 +1,107 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use reqwest::Url;
 use tauri::http::{header, Method, Request, Response, StatusCode};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
+
+const BROWSER_PROXY_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const BROWSER_PROXY_ACCEPT: &str = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8";
+
+/// Custom DNS resolver enforcing strict SSRF/DNS-rebinding IP checks inside a globally shared
+/// HTTP/2 + Keep-Alive `reqwest::Client`.
+struct SsrfSafeDnsResolver;
+
+impl reqwest::dns::Resolve for SsrfSafeDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+            if host_lower.is_empty()
+                || host_lower == "localhost"
+                || host_lower.ends_with(".localhost")
+                || host_lower.ends_with(".local")
+                || host_lower.ends_with(".internal")
+            {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("Proxy blocked forbidden host: {host_lower}"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let stripped_v6 = host_lower.trim_start_matches('[').trim_end_matches(']');
+            if let Ok(ip) = stripped_v6.parse::<IpAddr>() {
+                if !is_public_ip(ip) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("Proxy blocked non-public literal IP: {ip}"),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            let addrs = tokio::net::lookup_host((host.as_str(), 0)).await?;
+            let mut allowed: Vec<SocketAddr> = Vec::new();
+            for addr in addrs {
+                if !is_allowed_dns_resolved_ip(addr.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("Proxy blocked private/reserved IP: {}", addr.ip()),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                allowed.push(addr);
+            }
+            if allowed.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("Proxy DNS returned no addresses for {host}"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: reqwest::dns::Addrs = Box::new(allowed.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+fn shared_proxy_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .dns_resolver(Arc::new(SsrfSafeDnsResolver))
+            .timeout(Duration::from_secs(PROXY_TIMEOUT_SECS))
+            .connect_timeout(Duration::from_secs(12))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(BROWSER_PROXY_USER_AGENT)
+            .build()
+            .expect("Failed to initialize shared sandbox proxy HTTP client")
+    })
+}
 
 pub const SANDBOX_SCHEME: &str = "elaina-sandbox";
-pub const PROXY_TIMEOUT_SECS: u64 = 8;
-pub const PROXY_MAX_PAYLOAD_BYTES: usize = 5 * 1024 * 1024; // 5 MiB
-pub const PROXY_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024; // 32 MiB
+pub const PROXY_TIMEOUT_SECS: u64 = 25;
+pub const PROXY_MAX_PAYLOAD_BYTES: usize = 25 * 1024 * 1024; // 25 MiB
+const FONT_MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024; // 32 MiB local CJK font cap
+pub const PROXY_CACHE_MAX_BYTES: usize = 96 * 1024 * 1024; // 96 MiB in-memory LRU
+const PROXY_DISK_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024; // 256 MiB persistent disk cache
+const PROXY_DISK_CACHE_TTL_SECS: u64 = 7 * 24 * 3600; // 7 days
 const PROXY_MAX_REDIRECTS: usize = 5;
-const PROXY_CACHE_TTL_SECS: u64 = 300;
+const PROXY_CACHE_TTL_SECS: u64 = 3600;
+
+fn proxy_disk_cache_key(url: &str) -> String {
+    // 128-bit dual-seed FNV-1a + length hex key (deterministic, collision-resistant, zero extra deps).
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for &b in url.as_bytes() {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 ^= (b ^ 0x5a) as u64;
+        h2 = h2.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}{:016x}_{}", h1, h2, url.len())
+}
 
 /// Maps the custom `elaina-sandbox` URI scheme to the exact browser origin for every target OS.
 /// Aligning `use_https` with the Tauri app origin prevents mixed-content blocking on Android WebView.
@@ -50,16 +139,38 @@ struct ProxyLruInner {
 #[derive(Debug, Clone)]
 pub struct SandboxProxyCache {
     inner: Arc<Mutex<ProxyLruInner>>,
+    disk_dir: Option<PathBuf>,
+    disk_total_bytes: Arc<AtomicU64>,
+    disk_initialized: Arc<AtomicBool>,
+    write_nonce: Arc<AtomicU64>,
+    disk_evict_lock: Arc<Mutex<()>>,
+    in_flight: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<bool>>>>>,
 }
 
 impl Default for SandboxProxyCache {
     fn default() -> Self {
-        Self::with_capacity(PROXY_CACHE_MAX_BYTES, Duration::from_secs(PROXY_CACHE_TTL_SECS))
+        let disk_dir = elaina_core::infra::loader::paths::get_project_root()
+            .join("Data")
+            .join("Theater")
+            .join("proxy_cache");
+        Self::with_capacity_and_disk(
+            PROXY_CACHE_MAX_BYTES,
+            Duration::from_secs(PROXY_CACHE_TTL_SECS),
+            Some(disk_dir),
+        )
     }
 }
 
 impl SandboxProxyCache {
     pub fn with_capacity(max_bytes: usize, ttl: Duration) -> Self {
+        Self::with_capacity_and_disk(max_bytes, ttl, None)
+    }
+
+    pub fn with_capacity_and_disk(
+        max_bytes: usize,
+        ttl: Duration,
+        disk_dir: Option<PathBuf>,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(ProxyLruInner {
                 entries: HashMap::new(),
@@ -68,10 +179,137 @@ impl SandboxProxyCache {
                 max_bytes,
                 ttl,
             })),
+            disk_dir,
+            disk_total_bytes: Arc::new(AtomicU64::new(0)),
+            disk_initialized: Arc::new(AtomicBool::new(false)),
+            write_nonce: Arc::new(AtomicU64::new(1)),
+            disk_evict_lock: Arc::new(Mutex::new(())),
+            in_flight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<CachedProxyEntry> {
+    fn ensure_disk_size_initialized(&self, disk_dir: &Path) {
+        if self.disk_initialized.load(Ordering::Acquire) {
+            return;
+        }
+        let _guard = self.disk_evict_lock.lock().ok();
+        if self.disk_initialized.load(Ordering::Acquire) {
+            return;
+        }
+        let mut total: u64 = 0;
+        if let Ok(rd) = std::fs::read_dir(disk_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("bin") {
+                    if let Ok(m) = entry.metadata() {
+                        total = total.saturating_add(m.len());
+                    }
+                }
+            }
+        }
+        self.disk_total_bytes.store(total, Ordering::Release);
+        self.disk_initialized.store(true, Ordering::Release);
+    }
+
+    fn read_disk_entry(disk_dir: &Path, key: &str) -> Option<(Vec<u8>, String)> {
+        let hash = proxy_disk_cache_key(key);
+        let bin_path = disk_dir.join(format!("{hash}.bin"));
+        let mime_path = disk_dir.join(format!("{hash}.mime"));
+        let meta = std::fs::metadata(&bin_path).ok()?;
+        if meta.len() as usize > PROXY_MAX_PAYLOAD_BYTES {
+            return None;
+        }
+        if let Ok(modified) = meta.modified() {
+            if let Ok(age) = SystemTime::now().duration_since(modified) {
+                if age > Duration::from_secs(PROXY_DISK_CACHE_TTL_SECS) {
+                    let _ = std::fs::remove_file(&bin_path);
+                    let _ = std::fs::remove_file(&mime_path);
+                    return None;
+                }
+            }
+        }
+        let bytes = std::fs::read(&bin_path).ok()?;
+        let mime = std::fs::read_to_string(&mime_path)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        Some((bytes, mime))
+    }
+
+    fn write_disk_entry_tracked(
+        &self,
+        disk_dir: &Path,
+        key: &str,
+        bytes: &[u8],
+        content_type: &str,
+    ) {
+        if bytes.is_empty() || bytes.len() > PROXY_MAX_PAYLOAD_BYTES {
+            return;
+        }
+        if std::fs::create_dir_all(disk_dir).is_err() {
+            return;
+        }
+        self.ensure_disk_size_initialized(disk_dir);
+        let entry_len = bytes.len() as u64;
+
+        // Only scan & evict when our atomic disk total actually approaches the 256 MiB cap.
+        if self.disk_total_bytes.load(Ordering::Acquire).saturating_add(entry_len)
+            > PROXY_DISK_CACHE_MAX_BYTES
+        {
+            let _guard = self.disk_evict_lock.lock().ok();
+            if let Ok(rd) = std::fs::read_dir(disk_dir) {
+                let mut items: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+                let mut total: u64 = 0;
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.extension().and_then(|e| e.to_str()) != Some("bin") {
+                        continue;
+                    }
+                    if let Ok(m) = entry.metadata() {
+                        let len = m.len();
+                        total = total.saturating_add(len);
+                        items.push((p, len, m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+                    }
+                }
+                items.sort_by_key(|(_, _, t)| *t);
+                for (p, len, _) in items {
+                    if total.saturating_add(entry_len) <= PROXY_DISK_CACHE_MAX_BYTES {
+                        break;
+                    }
+                    let _ = std::fs::remove_file(&p);
+                    let _ = std::fs::remove_file(p.with_extension("mime"));
+                    total = total.saturating_sub(len);
+                }
+                self.disk_total_bytes.store(total, Ordering::Release);
+            }
+        }
+
+        let hash = proxy_disk_cache_key(key);
+        let nonce = self.write_nonce.fetch_add(1, Ordering::Relaxed);
+        let bin_path = disk_dir.join(format!("{hash}.bin"));
+        let mime_path = disk_dir.join(format!("{hash}.mime"));
+        let prev_len = std::fs::metadata(&bin_path).map(|m| m.len()).unwrap_or(0);
+        // Unique per-write temp filename avoids Windows ERROR_SHARING_VIOLATION on concurrent writes.
+        let tmp_bin = disk_dir.join(format!("{hash}.{nonce}.bin.tmp"));
+        let tmp_mime = disk_dir.join(format!("{hash}.{nonce}.mime.tmp"));
+        if std::fs::write(&tmp_bin, bytes).is_ok() {
+            if std::fs::rename(&tmp_bin, &bin_path).is_ok() {
+                if std::fs::write(&tmp_mime, content_type).is_ok() {
+                    if std::fs::rename(&tmp_mime, &mime_path).is_err() {
+                        let _ = std::fs::remove_file(&tmp_mime);
+                    }
+                }
+                let prev_total = self.disk_total_bytes.load(Ordering::Acquire);
+                let next_total = prev_total.saturating_sub(prev_len).saturating_add(entry_len);
+                self.disk_total_bytes.store(next_total, Ordering::Release);
+            } else {
+                let _ = std::fs::remove_file(&tmp_bin);
+            }
+        }
+    }
+
+    fn get_memory_only(&self, key: &str) -> Option<CachedProxyEntry> {
         let mut guard = self.inner.lock().ok()?;
         let expired = guard
             .entries
@@ -91,8 +329,42 @@ impl SandboxProxyCache {
         Some(found)
     }
 
-    pub fn insert(&self, key: String, bytes: impl Into<Arc<[u8]>>, content_type: String) {
-        let bytes: Arc<[u8]> = bytes.into();
+    pub fn get(&self, key: &str) -> Option<CachedProxyEntry> {
+        if let Some(hit) = self.get_memory_only(key) {
+            return Some(hit);
+        }
+        let disk_dir = self.disk_dir.as_deref()?;
+        let (bytes, content_type) = Self::read_disk_entry(disk_dir, key)?;
+        let shared: Arc<[u8]> = Arc::from(bytes);
+        self.insert_memory_only(key.to_string(), Arc::clone(&shared), content_type.clone());
+        Some(CachedProxyEntry {
+            bytes: shared,
+            content_type,
+            inserted_at: Instant::now(),
+        })
+    }
+
+    /// Non-blocking cache lookup: checks RAM LRU immediately, offloading disk hits to `spawn_blocking`.
+    pub async fn get_async(&self, key: &str) -> Option<CachedProxyEntry> {
+        if let Some(hit) = self.get_memory_only(key) {
+            return Some(hit);
+        }
+        let disk_dir = self.disk_dir.clone()?;
+        let key_owned = key.to_string();
+        let disk_res = tokio::task::spawn_blocking(move || Self::read_disk_entry(&disk_dir, &key_owned))
+            .await
+            .ok()
+            .flatten()?;
+        let shared: Arc<[u8]> = Arc::from(disk_res.0);
+        self.insert_memory_only(key.to_string(), Arc::clone(&shared), disk_res.1.clone());
+        Some(CachedProxyEntry {
+            bytes: shared,
+            content_type: disk_res.1,
+            inserted_at: Instant::now(),
+        })
+    }
+
+    fn insert_memory_only(&self, key: String, bytes: Arc<[u8]>, content_type: String) {
         let entry_len = bytes.len();
         let Ok(mut guard) = self.inner.lock() else {
             return;
@@ -124,14 +396,46 @@ impl SandboxProxyCache {
         guard.order.push_back(key);
     }
 
+    pub fn insert(&self, key: String, bytes: impl Into<Arc<[u8]>>, content_type: String) {
+        let bytes: Arc<[u8]> = bytes.into();
+        if let Some(disk_dir) = self.disk_dir.as_deref() {
+            self.write_disk_entry_tracked(disk_dir, &key, &bytes, &content_type);
+        }
+        self.insert_memory_only(key, bytes, content_type);
+    }
+
+    /// Inserts into RAM LRU immediately and persists to disk asynchronously on a blocking worker.
+    pub fn insert_async(&self, key: String, bytes: impl Into<Arc<[u8]>>, content_type: String) {
+        let bytes: Arc<[u8]> = bytes.into();
+        self.insert_memory_only(key.clone(), Arc::clone(&bytes), content_type.clone());
+        if let Some(disk_dir) = self.disk_dir.clone() {
+            let cache_clone = self.clone();
+            tokio::task::spawn_blocking(move || {
+                cache_clone.write_disk_entry_tracked(&disk_dir, &key, &bytes, &content_type);
+            });
+        }
+    }
+
     pub fn purge(&self) -> usize {
-        let Ok(mut guard) = self.inner.lock() else {
-            return 0;
+        let freed = if let Ok(mut guard) = self.inner.lock() {
+            let f = guard.total_bytes;
+            guard.entries.clear();
+            guard.order.clear();
+            guard.total_bytes = 0;
+            f
+        } else {
+            0
         };
-        let freed = guard.total_bytes;
-        guard.entries.clear();
-        guard.order.clear();
-        guard.total_bytes = 0;
+        if let Some(disk_dir) = self.disk_dir.as_deref() {
+            let _guard = self.disk_evict_lock.lock().ok();
+            if let Ok(rd) = std::fs::read_dir(disk_dir) {
+                for entry in rd.flatten() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            self.disk_total_bytes.store(0, Ordering::Release);
+            self.disk_initialized.store(true, Ordering::Release);
+        }
         freed
     }
 
@@ -207,6 +511,37 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
             !(is_unique_local || is_link_local || is_site_local)
         }
     }
+}
+
+fn is_tun_fake_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 198 && (o[1] == 18 || o[1] == 19) // RFC 2544 / Clash & Mihomo TUN Fake-IP (198.18.0.0/15)
+}
+
+/// Allows public IPs plus RFC 2544 TUN Fake-IP (`198.18.0.0/15`, including IPv4-mapped IPv6)
+/// only for DNS-resolved public hostnames, while continuing to reject all loopback, RFC 1918,
+/// link-local, CGNAT, and private IPv6 ranges.
+pub fn is_allowed_dns_resolved_ip(ip: IpAddr) -> bool {
+    if is_public_ip(ip) {
+        return true;
+    }
+    match ip {
+        IpAddr::V4(v4) => is_tun_fake_ipv4(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(is_tun_fake_ipv4),
+    }
+}
+
+fn has_explicit_env_proxy() -> bool {
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|key| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -292,7 +627,7 @@ pub async fn resolve_and_validate_proxy_target(
         return Err(ProxyValidationError::DnsFailure("no records returned".into()));
     }
     for addr in &addrs {
-        if !is_public_ip(addr.ip()) {
+        if !is_allowed_dns_resolved_ip(addr.ip()) {
             return Err(ProxyValidationError::ForbiddenIp(addr.ip().to_string()));
         }
     }
@@ -363,7 +698,7 @@ async fn fetch_proxy_url(
     };
 
     let cache_key = current_url.as_str().to_string();
-    if let Some(hit) = cache.get(&cache_key) {
+    if let Some(hit) = cache.get_async(&cache_key).await {
         return build_response(
             StatusCode::OK,
             &hit.content_type,
@@ -372,35 +707,108 @@ async fn fetch_proxy_url(
         );
     }
 
+    // Singleflight coalescing: when multiple widgets request the exact same uncached URL
+    // simultaneously, only one task hits upstream while peers wait on a stateful watch channel
+    // (preventing lost wakeups if the leader completes between releasing `in_flight` and awaiting).
+    struct InFlightGuard {
+        map: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<bool>>>>>,
+        key: String,
+        tx: Arc<tokio::sync::watch::Sender<bool>>,
+    }
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            let _ = self.tx.send(true);
+            let removed = if let Ok(mut guard) = self.map.try_lock() {
+                if guard
+                    .get(&self.key)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &self.tx))
+                {
+                    guard.remove(&self.key);
+                }
+                true
+            } else {
+                false
+            };
+            if !removed {
+                let map = Arc::clone(&self.map);
+                let key = self.key.clone();
+                let tx = Arc::clone(&self.tx);
+                tokio::spawn(async move {
+                    let mut guard = map.lock().await;
+                    if guard
+                        .get(&key)
+                        .is_some_and(|existing| Arc::ptr_eq(existing, &tx))
+                    {
+                        guard.remove(&key);
+                    }
+                });
+            }
+        }
+    }
+
+    let _in_flight_guard = loop {
+        let state = {
+            let mut map = cache.in_flight.lock().await;
+            if let Some(tx) = map.get(&cache_key).filter(|tx| !*tx.borrow()) {
+                Ok(tx.subscribe())
+            } else {
+                let (tx, _rx) = tokio::sync::watch::channel(false);
+                let tx = Arc::new(tx);
+                map.insert(cache_key.clone(), Arc::clone(&tx));
+                Err(tx)
+            }
+        };
+        match state {
+            Ok(mut rx) => {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(PROXY_TIMEOUT_SECS + 2),
+                    rx.wait_for(|done| *done),
+                )
+                .await;
+                if let Some(hit) = cache.get_async(&cache_key).await {
+                    return build_response(
+                        StatusCode::OK,
+                        &hit.content_type,
+                        "public, max-age=300",
+                        hit.bytes.to_vec(),
+                    );
+                }
+                continue;
+            }
+            Err(tx) => {
+                break InFlightGuard {
+                    map: Arc::clone(&cache.in_flight),
+                    key: cache_key.clone(),
+                    tx,
+                };
+            }
+        }
+    };
+
+    let client = shared_proxy_http_client();
+
     for hop in 0..=PROXY_MAX_REDIRECTS {
-        let pinned_addr = match resolve_and_validate_proxy_target(&current_url).await {
-            Ok(addr) => addr,
-            Err(ProxyValidationError::DnsFailure(e)) => {
-                return text_error_response(StatusCode::BAD_GATEWAY, format!("Proxy DNS error: {e}"));
+        // Pre-validate DNS/IP before issuing request when connecting directly; when an explicit
+        // env proxy is configured, `validate_proxy_url_static` already validated the public host
+        // and the proxy performs remote DNS resolution.
+        if !has_explicit_env_proxy() {
+            if let Err(err) = resolve_and_validate_proxy_target(&current_url).await {
+                return match err {
+                    ProxyValidationError::DnsFailure(e) => {
+                        text_error_response(StatusCode::BAD_GATEWAY, format!("Proxy DNS error: {e}"))
+                    }
+                    other => text_error_response(StatusCode::FORBIDDEN, other.to_string()),
+                };
             }
-            Err(err) => {
-                return text_error_response(StatusCode::FORBIDDEN, err.to_string());
-            }
-        };
+        }
 
-        let host = current_url.host_str().unwrap_or_default().to_string();
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(PROXY_TIMEOUT_SECS))
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve(&host, pinned_addr)
-            .user_agent("ElainaSandboxProxy/1.0")
-            .build()
+        let mut resp = match client
+            .get(current_url.clone())
+            .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
+            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+            .send()
+            .await
         {
-            Ok(c) => c,
-            Err(e) => {
-                return text_error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Proxy client build error: {e}"),
-                );
-            }
-        };
-
-        let mut resp = match client.get(current_url.clone()).send().await {
             Ok(r) => r,
             Err(e) if e.is_timeout() => {
                 return text_error_response(StatusCode::GATEWAY_TIMEOUT, "Proxy upstream timed out");
@@ -478,7 +886,7 @@ async fn fetch_proxy_url(
             StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         if status_code == StatusCode::OK {
             let shared: Arc<[u8]> = Arc::from(body.as_slice());
-            cache.insert(cache_key, shared, content_type.clone());
+            cache.insert_async(cache_key, shared, content_type.clone());
         }
         return build_response(status_code, &content_type, "public, max-age=300", body);
     }
@@ -513,8 +921,14 @@ fn guess_mime_type(path: &str, fallback: &str) -> &'static str {
         "image/svg+xml"
     } else if lower.ends_with(".png") {
         "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
     } else if lower.ends_with(".webp") {
         "image/webp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".avif") {
+        "image/avif"
     } else if fallback.contains("javascript") {
         "text/javascript; charset=utf-8"
     } else if fallback.contains("css") {
@@ -562,6 +976,115 @@ fn serve_embedded_sandbox_asset(app: &AppHandle, rel_path: &str) -> Response<Vec
     )
 }
 
+fn serve_local_gallery_image(app: &AppHandle, card_id: &str, rel_path: &str) -> Response<Vec<u8>> {
+    let Some(state) = app.try_state::<crate::ManagedAppState>() else {
+        return text_error_response(StatusCode::SERVICE_UNAVAILABLE, "App state not ready");
+    };
+    let app_context = state
+        .lock()
+        .ok()
+        .and_then(|guard| guard.app_context.clone());
+    let Some(ctx) = app_context else {
+        return text_error_response(StatusCode::SERVICE_UNAVAILABLE, "Runtime not ready");
+    };
+    let Some(file_path) = ctx
+        .runtime
+        .resolve_theater_gallery_image_file(card_id, rel_path)
+    else {
+        return text_error_response(StatusCode::NOT_FOUND, "Gallery image not found");
+    };
+    let Ok(meta) = std::fs::metadata(&file_path) else {
+        return text_error_response(StatusCode::NOT_FOUND, "Gallery image unreadable");
+    };
+    if meta.len() as usize > PROXY_MAX_PAYLOAD_BYTES {
+        return text_error_response(StatusCode::PAYLOAD_TOO_LARGE, "Gallery image exceeds 25 MiB cap");
+    }
+    let Ok(bytes) = std::fs::read(&file_path) else {
+        return text_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Failed to read gallery image");
+    };
+    let mime = guess_mime_type(&file_path.to_string_lossy(), "application/octet-stream");
+    build_response(StatusCode::OK, mime, "public, max-age=300", bytes)
+}
+
+fn font_mime_for_extension(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "woff2" => Some("font/woff2"),
+        "woff" => Some("font/woff"),
+        "ttf" => Some("font/ttf"),
+        "otf" => Some("font/otf"),
+        _ => None,
+    }
+}
+
+/// Validates and resolves a read-only font file strictly inside `fonts_dir` (`project_root/Data/Fonts/`).
+pub fn resolve_local_font_file(
+    fonts_dir: &Path,
+    raw_filename: &str,
+) -> Result<(PathBuf, &'static str), (StatusCode, &'static str)> {
+    let Some(decoded) = percent_decode(raw_filename) else {
+        return Err((StatusCode::BAD_REQUEST, "Invalid font filename encoding"));
+    };
+    let name = decoded.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.contains('\0')
+    {
+        return Err((StatusCode::BAD_REQUEST, "Invalid font filename"));
+    }
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let Some(mime) = font_mime_for_extension(ext) else {
+        return Err((StatusCode::FORBIDDEN, "Unsupported font file extension"));
+    };
+
+    let Ok(canonical_dir) = std::fs::canonicalize(fonts_dir) else {
+        return Err((StatusCode::NOT_FOUND, "Fonts directory not found"));
+    };
+    let candidate = canonical_dir.join(name);
+    let Ok(canonical_file) = std::fs::canonicalize(&candidate) else {
+        return Err((StatusCode::NOT_FOUND, "Font file not found"));
+    };
+    if !canonical_file.starts_with(&canonical_dir) || !canonical_file.is_file() {
+        return Err((StatusCode::FORBIDDEN, "Font path escapes Data/Fonts"));
+    }
+    let Ok(meta) = std::fs::metadata(&canonical_file) else {
+        return Err((StatusCode::NOT_FOUND, "Font file unreadable"));
+    };
+    if meta.len() as usize > FONT_MAX_PAYLOAD_BYTES {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "Font file exceeds 32 MiB cap"));
+    }
+    Ok((canonical_file, mime))
+}
+
+async fn serve_local_font(raw_filename: &str) -> Response<Vec<u8>> {
+    let fonts_dir = elaina_core::infra::loader::paths::get_project_root()
+        .join("Data")
+        .join("Fonts");
+    let raw_owned = raw_filename.to_string();
+    let result = tokio::task::spawn_blocking(move || {
+        let (file_path, mime) = resolve_local_font_file(&fonts_dir, &raw_owned)?;
+        let bytes = std::fs::read(&file_path)
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read font file"))?;
+        Ok::<(Vec<u8>, &'static str), (StatusCode, &'static str)>((bytes, mime))
+    })
+    .await;
+
+    match result {
+        Ok(Ok((bytes, mime))) => {
+            build_response(StatusCode::OK, mime, "public, max-age=86400", bytes)
+        }
+        Ok(Err((status, msg))) => text_error_response(status, msg),
+        Err(_) => text_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Font read task failed"),
+    }
+}
+
 /// Asynchronous `GET`-only handler for the `elaina-sandbox` custom URI scheme.
 pub async fn handle_sandbox_request(
     app: &AppHandle,
@@ -588,6 +1111,23 @@ pub async fn handle_sandbox_request(
             return text_error_response(StatusCode::BAD_REQUEST, "Invalid or missing url parameter");
         };
         return fetch_proxy_url(&target, cache).await;
+    }
+
+    if path == "/gallery" {
+        let Some(query) = uri.query() else {
+            return text_error_response(StatusCode::BAD_REQUEST, "Missing gallery query parameters");
+        };
+        let (Some(card_id), Some(rel_path)) = (
+            extract_query_param(query, "card"),
+            extract_query_param(query, "path"),
+        ) else {
+            return text_error_response(StatusCode::BAD_REQUEST, "Missing card or path parameter");
+        };
+        return serve_local_gallery_image(app, &card_id, &rel_path);
+    }
+
+    if let Some(font_name) = path.strip_prefix("/fonts/") {
+        return serve_local_font(font_name).await;
     }
 
     serve_embedded_sandbox_asset(app, path)
@@ -705,5 +1245,189 @@ mod tests {
         assert_eq!(sanitize_asset_rel_path("/vendor/vue.global.prod.js").as_deref(), Some("vendor/vue.global.prod.js"));
         assert!(sanitize_asset_rel_path("/../Cargo.toml").is_none());
         assert!(sanitize_asset_rel_path("/vendor\\secret").is_none());
+    }
+
+    #[test]
+    fn proxy_disk_cache_persists_across_restarts_and_purges_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "elaina_proxy_disk_cache_{}",
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let c1 = SandboxProxyCache::with_capacity_and_disk(
+            1024,
+            Duration::from_secs(60),
+            Some(dir.clone()),
+        );
+        c1.insert(
+            "https://files.catbox.moe/demo.webp".into(),
+            vec![1, 2, 3, 4],
+            "image/webp".into(),
+        );
+
+        // Fresh instance simulates app restart with empty RAM LRU -> hits persistent disk cache.
+        let c2 = SandboxProxyCache::with_capacity_and_disk(
+            1024,
+            Duration::from_secs(60),
+            Some(dir.clone()),
+        );
+        let hit = c2.get("https://files.catbox.moe/demo.webp").expect("disk cache hit");
+        assert_eq!(&*hit.bytes, &[1, 2, 3, 4]);
+        assert_eq!(hit.content_type, "image/webp");
+
+        c2.purge();
+        assert!(c2.get("https://files.catbox.moe/demo.webp").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn singleflight_watch_does_not_lose_wakeup_if_leader_finishes_before_await() {
+        let cache = SandboxProxyCache::with_capacity(1024, Duration::from_secs(60));
+        let key = "https://files.catbox.moe/race.webp".to_string();
+
+        // Leader inserts watch channel into in_flight map.
+        let (tx, _rx) = tokio::sync::watch::channel(false);
+        let tx = Arc::new(tx);
+        {
+            let mut map = cache.in_flight.lock().await;
+            map.insert(key.clone(), Arc::clone(&tx));
+        }
+
+        // Peer subscribes while holding lock, then releases lock.
+        let mut peer_rx = {
+            let map = cache.in_flight.lock().await;
+            map.get(&key).expect("in_flight entry").subscribe()
+        };
+
+        // Leader finishes and broadcasts BEFORE peer polls `wait_for` (exact Notify race window).
+        let _ = tx.send(true);
+        {
+            let mut map = cache.in_flight.lock().await;
+            map.remove(&key);
+        }
+
+        // Peer must wake immediately without waiting for timeout.
+        let res = tokio::time::timeout(
+            Duration::from_millis(100),
+            peer_rx.wait_for(|done| *done),
+        )
+        .await;
+        assert!(res.is_ok(), "watch channel must not lose wakeup when leader finishes first");
+    }
+
+    #[test]
+    fn local_font_resolver_allows_valid_fonts_and_blocks_traversal_or_bad_extensions() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_sandbox_fonts_test_{}",
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let fonts_dir = root.join("Fonts");
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        std::fs::write(fonts_dir.join("LXGWWenKai-Regular.ttf"), b"ttf-bytes").unwrap();
+        std::fs::write(fonts_dir.join("Cinzel.woff2"), b"woff2-bytes").unwrap();
+        std::fs::write(fonts_dir.join("Demo.woff"), b"woff-bytes").unwrap();
+        std::fs::write(fonts_dir.join("Serif.otf"), b"otf-bytes").unwrap();
+        std::fs::write(fonts_dir.join("evil.js"), b"alert(1)").unwrap();
+        std::fs::write(root.join("outside.ttf"), b"secret").unwrap();
+
+        let (ttf_path, ttf_mime) =
+            resolve_local_font_file(&fonts_dir, "LXGWWenKai-Regular.ttf").unwrap();
+        assert_eq!(ttf_mime, "font/ttf");
+        assert!(ttf_path.ends_with("LXGWWenKai-Regular.ttf"));
+        assert_eq!(
+            resolve_local_font_file(&fonts_dir, "Cinzel.woff2").unwrap().1,
+            "font/woff2"
+        );
+        assert_eq!(
+            resolve_local_font_file(&fonts_dir, "Demo.woff").unwrap().1,
+            "font/woff"
+        );
+        assert_eq!(
+            resolve_local_font_file(&fonts_dir, "Serif.otf").unwrap().1,
+            "font/otf"
+        );
+
+        for traversal in [
+            "",
+            "../outside.ttf",
+            "..%2Foutside.ttf",
+            "..\\outside.ttf",
+            "sub/LXGWWenKai-Regular.ttf",
+            "C:LXGWWenKai-Regular.ttf",
+            "LXGWWenKai-Regular.ttf:ads",
+            "LXGWWenKai-Regular.ttf%00.ttf",
+        ] {
+            assert_eq!(
+                resolve_local_font_file(&fonts_dir, traversal).unwrap_err().0,
+                StatusCode::BAD_REQUEST,
+                "expected BAD_REQUEST for {traversal}"
+            );
+        }
+
+        for bad_ext in ["evil.js", "config.json", "noext"] {
+            assert_eq!(
+                resolve_local_font_file(&fonts_dir, bad_ext).unwrap_err().0,
+                StatusCode::FORBIDDEN,
+                "expected FORBIDDEN for {bad_ext}"
+            );
+        }
+
+        assert_eq!(
+            resolve_local_font_file(&fonts_dir, "missing.ttf").unwrap_err().0,
+            StatusCode::NOT_FOUND
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tun_fake_ip_allowed_only_for_dns_resolution_while_literal_url_and_private_ips_stay_blocked() {
+        // Literal 198.18.0.0/15 URLs must still be strictly rejected by static validation.
+        assert!(matches!(
+            validate_proxy_url_static("http://198.18.1.220/a.png"),
+            Err(ProxyValidationError::ForbiddenIp(_))
+        ));
+        assert!(matches!(
+            validate_proxy_url_static("https://198.19.0.5/a.png"),
+            Err(ProxyValidationError::ForbiddenIp(_))
+        ));
+        assert!(matches!(
+            validate_proxy_url_static("http://[::ffff:198.18.1.220]/a.png"),
+            Err(ProxyValidationError::ForbiddenIp(_))
+        ));
+
+        // DNS-resolved TUN Fake-IP (198.18.0.0/15) is permitted for validated public hostnames.
+        assert!(is_allowed_dns_resolved_ip(IpAddr::V4(Ipv4Addr::new(198, 18, 1, 220))));
+        assert!(is_allowed_dns_resolved_ip(IpAddr::V4(Ipv4Addr::new(198, 19, 255, 1))));
+        assert!(is_allowed_dns_resolved_ip(
+            "::ffff:198.18.1.220".parse::<IpAddr>().unwrap()
+        ));
+        assert!(is_allowed_dns_resolved_ip(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))));
+
+        // All loopback, RFC 1918, link-local, CGNAT, and private IPv6 ranges remain strictly blocked.
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "::ffff:127.0.0.1",
+            "fc00::1",
+            "fe80::1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(
+                !is_allowed_dns_resolved_ip(ip),
+                "expected DNS SSRF guard to keep blocking {blocked}"
+            );
+        }
     }
 }

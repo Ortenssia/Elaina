@@ -103,6 +103,8 @@ fn client(url: String, api: Api) -> OpenAiCompatClient {
             api_type: api,
             base_url: url,
             api_key: "fixture-secret".into(),
+            api_keys: Vec::new(),
+            api_key_strategy: Default::default(),
             timeout_seconds: 5,
             max_tokens: 4096,
             temperature: 0.7,
@@ -526,7 +528,7 @@ fn gemini_4_thinking_config_uses_thinking_level_and_rejects_disabled() {
             .unwrap();
     assert_eq!(
         adapted_enabled["generationConfig"]["thinkingConfig"],
-        json!({"thinkingLevel": "high"})
+        json!({"thinkingLevel": "high", "includeThoughts": true})
     );
 
     // Disabled -> clean Unsupported error instead of sending thinkingBudget: 0.
@@ -878,7 +880,10 @@ fn non_leading_system_messages_stay_in_place_for_gemini_vertex_and_anthropic() {
 
     let (_, claude_body) =
         request(Api::Anthropic, "https://example.invalid", &payload).unwrap();
-    assert_eq!(claude_body["system"], json!("LEADING_SYS"));
+    assert_eq!(
+        claude_body["system"],
+        json!([{"type": "text", "text": "LEADING_SYS", "cache_control": {"type": "ephemeral"}}])
+    );
     let claude_turns = claude_body["messages"].as_array().unwrap();
     let claude_last = claude_turns.last().unwrap();
     assert_eq!(claude_last["role"], "user");
@@ -920,4 +925,565 @@ fn openai_strips_gemini_top_k_and_anthropic_forwards_sampling_params() {
         request(Api::Anthropic, "https://example.invalid", &thinking_payload).unwrap();
     assert!(claude_think_body.get("temperature").is_none());
     assert!(claude_think_body.get("top_p").is_none());
+}
+
+#[test]
+fn native_stream_decoders_emit_tool_call_deltas_when_enabled() {
+    // 1. Vertex AI / Gemini functionCall succeeds when allow_tool_calls=true and rejects when false
+    let vertex_sse = concat!(
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"先想一想\",\"thought\":true}]}}]}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"soliumbra_reply\",\"args\":{\"think_nya\":\"悄悄思考\",\"game\":\"雨声落在窗沿。\"}}}]},\"finishReason\":\"STOP\"}]}\n\n"
+    );
+    let mut strict_dec = streaming::Decoder::new(Api::VertexAi);
+    assert!(strict_dec.push(vertex_sse.as_bytes()).is_err());
+
+    let mut tool_dec = streaming::Decoder::new_with_tools(Api::VertexAi, true);
+    let events = tool_dec.push(vertex_sse.as_bytes()).unwrap();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, ChatStreamEvent::ReasoningDelta { text, .. } if text == "先想一想")));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ChatStreamEvent::ToolCallDelta {
+            tool_index: 0,
+            name: Some(n),
+            arguments: Some(a),
+            ..
+        } if n == "soliumbra_reply" && a.contains("雨声落在窗沿")
+    )));
+    assert!(tool_dec.is_done());
+
+    // 2. Anthropic tool_use + input_json_delta emits incremental ToolCallDelta events
+    let claude_sse = concat!(
+        "data: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"soliumbra_reply\",\"input\":{}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"game\\\":\\\"\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"晚风轻拂\\\"}\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\"}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n"
+    );
+    let mut claude_dec = streaming::Decoder::new_with_tools(Api::Anthropic, true);
+    let c_events = claude_dec.push(claude_sse.as_bytes()).unwrap();
+    let merged_args: String = c_events
+        .iter()
+        .filter_map(|e| match e {
+            ChatStreamEvent::ToolCallDelta {
+                arguments: Some(a), ..
+            } => Some(a.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(merged_args, "{\"game\":\"晚风轻拂\"}");
+    assert!(claude_dec.is_done());
+}
+
+#[test]
+fn deepseek_spreset_tools_populates_reasoning_content_while_gemini_relay_keeps_google_fields() {
+    let spreset_payload = json!({
+        "model": "deepseek-flash",
+        "stream": true,
+        "tools": [{
+            "type": "function",
+            "function": { "name": "soliumbra_reply", "parameters": { "type": "object" } }
+        }],
+        "tool_choice": "required",
+        "toolConfig": { "functionCallingConfig": { "mode": "ANY" } },
+        "messages": [
+            { "role": "system", "content": "Narrator" },
+            { "role": "user", "content": "继续" },
+            {
+                "role": "assistant",
+                "thoughtSignature": "skip_thought_signature_validator",
+                "tool_calls": [{
+                    "id": "call_sync_final",
+                    "type": "function",
+                    "function": { "name": "context", "arguments": "{}" },
+                    "signature": "skip_thought_signature_validator",
+                    "extra_content": { "google": { "thoughtSignature": "skip_thought_signature_validator" } }
+                }]
+            },
+            { "role": "tool", "tool_call_id": "call_sync_final", "name": "context", "content": "ok" }
+        ]
+    });
+
+    // 1. DeepSeek gets `reasoning_content` + `content: ""` and strips Gemini-only fields
+    let (_, ds_body) = request(
+        Api::OpenaiChat,
+        "https://api.deepseek.com/v1",
+        &spreset_payload,
+    )
+    .unwrap();
+    assert!(ds_body.get("toolConfig").is_none());
+    let ds_ast = &ds_body["messages"][2];
+    assert_eq!(ds_ast["reasoning_content"], json!("…"));
+    assert_eq!(ds_ast["content"], json!(""));
+    assert!(ds_ast.get("thoughtSignature").is_none());
+    assert!(ds_ast["tool_calls"][0].get("signature").is_none());
+    assert!(ds_ast["tool_calls"][0].get("extra_content").is_none());
+
+    // 2. Gemini via OpenAI-compat relay preserves `toolConfig`, `thoughtSignature`, and `extra_content`
+    let mut gem_payload = spreset_payload.clone();
+    gem_payload["model"] = json!("gemini-4-hydrogen");
+    let (_, gem_body) = request(
+        Api::OpenaiChat,
+        "https://relay.example.invalid/v1",
+        &gem_payload,
+    )
+    .unwrap();
+    assert!(gem_body.get("toolConfig").is_some());
+    let gem_ast = &gem_body["messages"][2];
+    assert_eq!(gem_ast["thoughtSignature"], json!("skip_thought_signature_validator"));
+    assert!(gem_ast.get("reasoning_content").is_none());
+    assert!(gem_ast["tool_calls"][0].get("extra_content").is_some());
+}
+
+fn count_anthropic_ephemeral_breakpoints(body: &Value) -> usize {
+    let sys_count = body["system"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["cache_control"]["type"] == "ephemeral")
+        .count();
+    let tool_count = body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["cache_control"]["type"] == "ephemeral")
+        .count();
+    let msg_count = body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+        .filter(|b| b["cache_control"]["type"] == "ephemeral")
+        .count();
+    sys_count + tool_count + msg_count
+}
+
+#[test]
+fn anthropic_kv_cache_breakpoints_cover_system_last_tool_and_history_boundary_within_limit() {
+    let payload = json!({
+        "model": "claude-sonnet-4-20250514",
+        "max_tokens": 4096,
+        "temperature": 0.8,
+        "stream": true,
+        "tools": [
+            {"type": "function", "function": {"name": "tool_a", "description": "A", "parameters": {"type": "object"}}},
+            {"type": "function", "function": {"name": "tool_b", "description": "B", "parameters": {"type": "object"}}}
+        ],
+        "messages": [
+            {"role": "system", "content": "Static system prompt."},
+            {"role": "user", "content": "Turn 1 user"},
+            {"role": "assistant", "content": "Turn 1 assistant"},
+            {"role": "user", "content": "Turn 2 user"},
+            {"role": "assistant", "content": "Turn 2 assistant"},
+            {"role": "user", "content": "Turn 3 user"}
+        ]
+    });
+
+    let (_, out) = request(Api::Anthropic, "https://api.anthropic.com", &payload).unwrap();
+    assert_eq!(
+        out["system"],
+        json!([{"type": "text", "text": "Static system prompt.", "cache_control": {"type": "ephemeral"}}])
+    );
+    assert!(out["tools"][0].get("cache_control").is_none());
+    assert_eq!(
+        out["tools"][1]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    let turns = out["messages"].as_array().unwrap();
+    assert_eq!(turns.len(), 5);
+    // Quantized anchor = index 1 ("Turn 1 assistant"), trailing warm step = index 3 ("Turn 2 assistant").
+    assert_eq!(
+        turns[1]["content"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    assert_eq!(
+        turns[3]["content"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    assert!(turns[0]["content"][0].get("cache_control").is_none());
+    assert!(turns[2]["content"][0].get("cache_control").is_none());
+    assert!(turns[4]["content"][0].get("cache_control").is_none());
+    let total = count_anthropic_ephemeral_breakpoints(&out);
+    assert_eq!(total, 4);
+    assert!(total <= 4);
+
+    // Empty system must be omitted and <3 turns must not inject message breakpoint.
+    let short_payload = json!({
+        "model": "claude-sonnet-4-20250514",
+        "max_tokens": 1024,
+        "messages": [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": "Hi"}
+        ]
+    });
+    let (_, short_out) =
+        request(Api::Anthropic, "https://api.anthropic.com", &short_payload).unwrap();
+    assert!(short_out.get("system").is_none());
+    assert_eq!(count_anthropic_ephemeral_breakpoints(&short_out), 0);
+
+    // Thinking block must never receive cache_control; pre-existing breakpoints respect <= 4 cap.
+    let native_heavy = json!({
+        "model": "claude-sonnet-4-20250514",
+        "max_tokens": 4096,
+        "messages": [
+            {"role": "system", "content": "Sys"},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1", "_native": {"anthropic": [
+                {"type": "text", "text": "cached-1", "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": "cached-2", "cache_control": {"type": "ephemeral"}},
+                {"type": "thinking", "thinking": "secret", "signature": "sig"}
+            ]}},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2", "_native": {"anthropic": [
+                {"type": "text", "text": "cached-3", "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": "cached-4", "cache_control": {"type": "ephemeral"}}
+            ]}},
+            {"role": "user", "content": "u3"}
+        ]
+    });
+    let (_, capped) =
+        request(Api::Anthropic, "https://api.anthropic.com", &native_heavy).unwrap();
+    assert!(
+        count_anthropic_ephemeral_breakpoints(&capped) <= 4,
+        "total Anthropic ephemeral breakpoints must never exceed 4"
+    );
+}
+
+#[test]
+fn openai_chat_cross_model_guardrails_and_relay_sampling_params() {
+    // 1. Claude on OpenAI-compat relay: temperature clamped <= 1.0, relay keeps repetition_penalty & min_p.
+    let claude_relay_payload = json!({
+        "model": "Claude-Sonnet-4-5",
+        "temperature": 1.35,
+        "max_tokens": 16384,
+        "repetition_penalty": 1.12,
+        "min_p": 0.05,
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let (_, claude_relay) = request(
+        Api::OpenaiChat,
+        "https://relay.example.invalid/v1",
+        &claude_relay_payload,
+    )
+    .unwrap();
+    assert_eq!(claude_relay["temperature"], json!(1.0));
+    assert_eq!(claude_relay["max_tokens"], json!(16384));
+    assert_eq!(claude_relay["repetition_penalty"], json!(1.12));
+    assert_eq!(claude_relay["min_p"], json!(0.05));
+
+    // Strict native OpenAI / Anthropic / Azure endpoints omit repetition_penalty & min_p.
+    for (api, url) in [
+        (Api::OpenaiChat, "https://api.openai.com/v1"),
+        (Api::OpenaiChat, "https://api.anthropic.com/v1"),
+        (Api::AzureOpenai, "https://demo.openai.azure.com"),
+        (Api::Anthropic, "https://api.anthropic.com"),
+    ] {
+        let (_, strict) = request(api, url, &claude_relay_payload).unwrap();
+        assert!(
+            strict.get("repetition_penalty").is_none(),
+            "{api:?} {url} must omit repetition_penalty"
+        );
+        assert!(
+            strict.get("min_p").is_none(),
+            "{api:?} {url} must omit min_p"
+        );
+    }
+
+    // 2. DeepSeek standard chat: temperature clamped <= 1.5, excessive max_tokens clamped <= 8192.
+    let ds_chat_payload = json!({
+        "model": "deepseek-chat",
+        "temperature": 1.9,
+        "max_tokens": 65536,
+        "repetition_penalty": 0.0,
+        "min_p": 0.0,
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let (_, ds_chat) = request(
+        Api::OpenaiChat,
+        "https://relay.example.invalid/v1",
+        &ds_chat_payload,
+    )
+    .unwrap();
+    assert_eq!(ds_chat["temperature"], json!(1.5));
+    assert_eq!(ds_chat["max_tokens"], json!(8192));
+    assert!(ds_chat.get("repetition_penalty").is_none());
+    assert!(ds_chat.get("min_p").is_none());
+
+    // 3. DeepSeek reasoner / R1: preserves 16384, clamps 65536 to 32768, clamps temp <= 1.5.
+    let ds_r1_ok = json!({
+        "model": "deepseek-r1-250528",
+        "temperature": 1.2,
+        "max_tokens": 16384,
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let (_, r1_ok_out) =
+        request(Api::OpenaiChat, "https://relay.example.invalid/v1", &ds_r1_ok).unwrap();
+    assert_eq!(r1_ok_out["temperature"], json!(1.2));
+    assert_eq!(r1_ok_out["max_tokens"], json!(16384));
+
+    let ds_reasoner_big = json!({
+        "model": "deepseek-reasoner",
+        "temperature": 1.85,
+        "max_tokens": 65535,
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let (_, reasoner_out) = request(
+        Api::OpenaiChat,
+        "https://relay.example.invalid/v1",
+        &ds_reasoner_big,
+    )
+    .unwrap();
+    assert_eq!(reasoner_out["temperature"], json!(1.5));
+    assert_eq!(reasoner_out["max_tokens"], json!(32768));
+}
+
+#[test]
+fn anthropic_and_gemini_vertex_anchor_leading_assistant_and_system_only_chatsquash() {
+    // 1. Turn-1 leading assistant (`first_mes`) under Native role merge must prepend a `user` anchor.
+    let turn1_payload = json!({
+        "model": "claude-sonnet-4-20250514",
+        "max_tokens": 2048,
+        "temperature": 0.8,
+        "messages": [
+            {"role": "system", "content": "Card System Prompt"},
+            {"role": "assistant", "content": "Opening greeting first_mes"},
+            {"role": "user", "content": "Player Turn 1"}
+        ]
+    });
+
+    let (_, claude_t1) =
+        request(Api::Anthropic, "https://api.anthropic.com", &turn1_payload).unwrap();
+    let claude_turns = claude_t1["messages"].as_array().unwrap();
+    assert_eq!(claude_turns.len(), 3);
+    assert_eq!(claude_turns[0]["role"], json!("user"));
+    assert_eq!(claude_turns[0]["content"][0]["text"], json!("[Start]"));
+    assert_eq!(claude_turns[1]["role"], json!("assistant"));
+    assert_eq!(
+        claude_turns[1]["content"][0]["text"],
+        json!("Opening greeting first_mes")
+    );
+    assert_eq!(claude_turns[2]["role"], json!("user"));
+
+    for api in [Api::Gemini, Api::VertexAi] {
+        let mut payload = turn1_payload.clone();
+        payload["model"] = json!("gemini-2.5-pro");
+        let (_, body) = request(api, "https://example.invalid", &payload).unwrap();
+        let contents = body["contents"].as_array().unwrap();
+        assert_eq!(contents.len(), 3, "{api:?}");
+        assert_eq!(contents[0]["role"], json!("user"), "{api:?}");
+        assert_eq!(contents[0]["parts"][0]["text"], json!("[Start]"), "{api:?}");
+        assert_eq!(contents[1]["role"], json!("model"), "{api:?}");
+        assert_eq!(contents[2]["role"], json!("user"), "{api:?}");
+    }
+
+    // 2. System-only ChatSquash must emit a non-empty `user` turn instead of empty `messages`/`contents`.
+    let squash_payload = json!({
+        "model": "claude-sonnet-4-20250514",
+        "max_tokens": 2048,
+        "messages": [
+            {"role": "system", "content": "SQUASHED_FULL_PROMPT"}
+        ]
+    });
+
+    let (_, claude_sq) =
+        request(Api::Anthropic, "https://api.anthropic.com", &squash_payload).unwrap();
+    assert!(claude_sq.get("system").is_none());
+    let claude_sq_turns = claude_sq["messages"].as_array().unwrap();
+    assert_eq!(claude_sq_turns.len(), 1);
+    assert_eq!(claude_sq_turns[0]["role"], json!("user"));
+    assert_eq!(
+        claude_sq_turns[0]["content"][0]["text"],
+        json!("SQUASHED_FULL_PROMPT")
+    );
+
+    for api in [Api::Gemini, Api::VertexAi] {
+        let mut payload = squash_payload.clone();
+        payload["model"] = json!("gemini-2.5-pro");
+        let (_, body) = request(api, "https://example.invalid", &payload).unwrap();
+        assert!(body.get("systemInstruction").is_none(), "{api:?}");
+        let contents = body["contents"].as_array().unwrap();
+        assert_eq!(contents.len(), 1, "{api:?}");
+        assert_eq!(contents[0]["role"], json!("user"), "{api:?}");
+        assert_eq!(
+            contents[0]["parts"][0]["text"],
+            json!("SQUASHED_FULL_PROMPT"),
+            "{api:?}"
+        );
+    }
+}
+
+fn anthropic_message_breakpoint_indices(body: &Value) -> Vec<usize> {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            m["content"]
+                .as_array()
+                .is_some_and(|blocks| blocks.iter().any(|b| b["cache_control"]["type"] == "ephemeral"))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+#[test]
+fn anthropic_quantized_and_trailing_history_breakpoints_stay_aligned_across_consecutive_turns() {
+    let build_turns_payload = |turn_count: usize| -> Value {
+        let mut msgs = vec![json!({"role": "system", "content": "Static system prompt"})];
+        for i in 0..turn_count {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            msgs.push(json!({"role": role, "content": format!("msg-{i}")}));
+        }
+        json!({
+            "model": "claude-sonnet-4-20250514",
+            "max_tokens": 4096,
+            "tools": [
+                {"type": "function", "function": {"name": "tool_a", "description": "A", "parameters": {"type": "object"}}}
+            ],
+            "messages": msgs
+        })
+    };
+
+    let (_, out5) = request(Api::Anthropic, "https://api.anthropic.com", &build_turns_payload(5)).unwrap();
+    let (_, out7) = request(Api::Anthropic, "https://api.anthropic.com", &build_turns_payload(7)).unwrap();
+    let (_, out9) = request(Api::Anthropic, "https://api.anthropic.com", &build_turns_payload(9)).unwrap();
+    let (_, out11) = request(Api::Anthropic, "https://api.anthropic.com", &build_turns_payload(11)).unwrap();
+
+    let bp5 = anthropic_message_breakpoint_indices(&out5);
+    let bp7 = anthropic_message_breakpoint_indices(&out7);
+    let bp9 = anthropic_message_breakpoint_indices(&out9);
+    let bp11 = anthropic_message_breakpoint_indices(&out11);
+
+    // Consecutive turns share quantized anchor (5 & 7 share 1; 7 warms 5; 9 & 11 share 5; 11 warms 9).
+    assert_eq!(bp5, vec![1, 3]);
+    assert_eq!(bp7, vec![1, 5]);
+    assert_eq!(bp9, vec![5, 7]);
+    assert_eq!(bp11, vec![5, 9]);
+
+    // Every step overlaps with a breakpoint warmed on the immediately preceding turn (zero boundary misses).
+    assert!(bp5.contains(&bp7[0]));
+    assert!(bp7.contains(&bp9[0]));
+    assert!(bp9.contains(&bp11[0]));
+
+    // Total ephemeral breakpoints (system + last tool + 2 history) never exceed 4.
+    for out in [&out5, &out7, &out9, &out11] {
+        assert!(count_anthropic_ephemeral_breakpoints(out) <= 4);
+    }
+}
+
+#[test]
+fn openai_chat_claude_relay_injects_cache_control_safely_and_skips_spreset_multimodal_and_non_claude() {
+    let long_system = "S".repeat(1200);
+    let base_messages = vec![
+        json!({"role": "system", "content": long_system}),
+        json!({"role": "user", "content": "u0"}),
+        json!({"role": "assistant", "content": "a1"}),
+        json!({"role": "user", "content": "u2"}),
+        json!({"role": "assistant", "content": "a3"}),
+        json!({"role": "user", "content": "u4"}),
+    ];
+
+    // 1. Claude on OpenAI-compat relay upgrades long system (>=1024 chars) + quantized history anchor.
+    let claude_payload = json!({
+        "model": "anthropic/claude-sonnet-4",
+        "max_tokens": 4096,
+        "messages": base_messages,
+    });
+    let (_, claude_out) = request(
+        Api::OpenaiChat,
+        "https://openrouter.ai/api/v1",
+        &claude_payload,
+    )
+    .unwrap();
+    let c_msgs = claude_out["messages"].as_array().unwrap();
+    assert_eq!(
+        c_msgs[0]["content"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    // Conv indices are [1, 2, 3, 4, 5] -> quantized anchor is conv[1] = msgs[2] ("a1").
+    assert_eq!(
+        c_msgs[2]["content"],
+        json!([{"type": "text", "text": "a1", "cache_control": {"type": "ephemeral"}}])
+    );
+    // Other turns stay bare strings (at most 2 upgraded messages).
+    assert_eq!(c_msgs[1]["content"], json!("u0"));
+    assert_eq!(c_msgs[4]["content"], json!("a3"));
+    assert_eq!(c_msgs[5]["content"], json!("u4"));
+
+    // 2. Short system (<1024 chars) is NOT upgraded.
+    let short_sys_payload = json!({
+        "model": "claude-3-7-sonnet",
+        "max_tokens": 4096,
+        "messages": [
+            {"role": "system", "content": "short"},
+            {"role": "user", "content": "u0"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2"}
+        ]
+    });
+    let (_, short_out) = request(
+        Api::OpenaiChat,
+        "https://relay.example.invalid/v1",
+        &short_sys_payload,
+    )
+    .unwrap();
+    assert_eq!(short_out["messages"][0]["content"], json!("short"));
+    assert_eq!(
+        short_out["messages"][2]["content"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+
+    // 3. Existing SPreset cache_control leaves messages 100% untouched (no double-injection).
+    let mut spreset_payload = claude_payload.clone();
+    spreset_payload["messages"][4]["content"] = json!([
+        {"type": "text", "text": "a3", "cache_control": {"type": "ephemeral"}}
+    ]);
+    let (_, spreset_out) = request(
+        Api::OpenaiChat,
+        "https://openrouter.ai/api/v1",
+        &spreset_payload,
+    )
+    .unwrap();
+    assert!(spreset_out["messages"][0]["content"].is_string());
+    assert_eq!(spreset_out["messages"][2]["content"], json!("a1"));
+    assert_eq!(
+        spreset_out["messages"][4]["content"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+
+    // 4. Multimodal array content on quantized anchor is never mutated.
+    let mut multimodal_payload = claude_payload.clone();
+    multimodal_payload["messages"][2]["content"] = json!([
+        {"type": "text", "text": "see image"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}
+    ]);
+    let (_, mm_out) = request(
+        Api::OpenaiChat,
+        "https://openrouter.ai/api/v1",
+        &multimodal_payload,
+    )
+    .unwrap();
+    assert_eq!(
+        mm_out["messages"][2]["content"],
+        multimodal_payload["messages"][2]["content"]
+    );
+
+    // 5. Non-Claude models (gpt-4o, deepseek-chat) receive zero cache_control injection.
+    for non_claude in ["gpt-4o", "deepseek-chat"] {
+        let mut p = claude_payload.clone();
+        p["model"] = json!(non_claude);
+        let (_, out) = request(Api::OpenaiChat, "https://relay.example.invalid/v1", &p).unwrap();
+        assert!(
+            out["messages"][0]["content"].is_string(),
+            "{non_claude} must not upgrade system message"
+        );
+        assert_eq!(
+            out["messages"][2]["content"],
+            json!("a1"),
+            "{non_claude} must not upgrade history message"
+        );
+    }
 }

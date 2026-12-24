@@ -28,7 +28,7 @@
   --font-display: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
   --font-grimoire: "Cinzel Decorative", "LXGW WenKai", "Noto Serif SC Variable", Georgia, serif;
   --font-calligraphy: "Ma Shan Zheng", "LXGW WenKai", cursive;
-  --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+  --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", monospace;
   --color-danger: #9e3b49;
   --color-warning: #c48745;
   --radius-control: 0.5rem;

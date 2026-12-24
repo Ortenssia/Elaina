@@ -1,6 +1,7 @@
 //! DeepSeek server-side web search uses its Anthropic-compatible Messages API.
 //! Search sources come exclusively from structured tool results, never prose.
 use super::auxiliary_http::{bounded_body, client, http_url};
+use super::key_pool;
 use crate::infra::loader::config::{ModelRoute, ProviderConfig, RuntimeConfig};
 use crate::{AppError, Result};
 use serde_json::{json, Value};
@@ -34,7 +35,7 @@ fn explicit_provider<'a>(
         || url.host_str() != Some("api.deepseek.com")
         || url.port_or_known_default() != Some(443)
         || url.query().is_some()
-        || provider.api_key.trim().is_empty()
+        || provider.effective_api_keys().is_empty()
     {
         return Err(AppError::Config(
             "Search requires an official HTTPS DeepSeek provider and its API key".into(),
@@ -87,7 +88,7 @@ pub fn configured_provider(config: &RuntimeConfig) -> Result<(&ProviderConfig, &
                         && url.port_or_known_default() == Some(443)
                 })
             {
-                if provider.api_key.trim().is_empty() {
+                if provider.effective_api_keys().is_empty() {
                     return Err(AppError::Config(
                         "DeepSeek search requires the provider API key".into(),
                     ));
@@ -140,17 +141,38 @@ async fn request_with_client(
             "Search query must contain 1–2000 characters without NUL".into(),
         ));
     }
-    let response = client.post(endpoint)
-        .header("x-api-key", &provider.api_key)
-        .header("anthropic-version", "2023-06-01")
-        .json(&json!({
-            "model": model, "max_tokens": 4096,
-            "messages": [{"role":"user", "content":[{"type":"text", "text":format!("Perform a web search for the query: {query}")}]}],
-            "tools": [{"type":"web_search_20250305", "name":"web_search", "max_uses":2}]
-        })).send().await.map_err(|_| AppError::Api("DeepSeek search request failed or timed out".into()))?;
-    let body = bounded_body(response, 2 * 1024 * 1024).await?;
-    let value: Value = serde_json::from_slice(&body)?;
-    parse_search_results(&value)
+    let pool = provider.effective_api_keys();
+    let candidates = key_pool::ordered_candidates(&provider.base_url, &pool, provider.api_key_strategy);
+    let total = candidates.len();
+    let mut last_status = None;
+    for (idx, (_slot, candidate_key)) in candidates.into_iter().enumerate() {
+        let response = client.post(endpoint)
+            .header("x-api-key", &candidate_key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&json!({
+                "model": model, "max_tokens": 4096,
+                "messages": [{"role":"user", "content":[{"type":"text", "text":format!("Perform a web search for the query: {query}")}]}],
+                "tools": [{"type":"web_search_20250305", "name":"web_search", "max_uses":2}]
+            })).send().await.map_err(|_| AppError::Api("DeepSeek search request failed or timed out".into()))?;
+        let status = response.status();
+        if key_pool::is_key_failover_status(status, true) {
+            key_pool::mark_key_failed(&provider.base_url, &candidate_key, Some(status.as_u16()));
+            last_status = Some(status);
+            if idx + 1 < total {
+                continue;
+            }
+        }
+        if status.is_success() {
+            key_pool::mark_key_succeeded(&provider.base_url, &candidate_key);
+        }
+        let body = bounded_body(response, 2 * 1024 * 1024).await?;
+        let value: Value = serde_json::from_slice(&body)?;
+        return parse_search_results(&value);
+    }
+    Err(AppError::Api(format!(
+        "DeepSeek search failed across all configured API keys (last HTTP {:?})",
+        last_status
+    )))
 }
 
 fn parse_search_results(value: &Value) -> Result<Value> {
@@ -230,6 +252,8 @@ mod tests {
             api_type: Default::default(),
             base_url: "https://api.deepseek.com/v1".into(),
             api_key: key.into(),
+            api_keys: Vec::new(),
+            api_key_strategy: Default::default(),
             timeout_seconds: 31,
             max_tokens: 4096,
             temperature: 0.5,

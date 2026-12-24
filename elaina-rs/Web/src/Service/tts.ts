@@ -55,6 +55,8 @@ export interface ModelRequestParameters {
   temperature?: number;
 }
 
+export type ApiKeyRotationStrategy = "failover" | "round_robin";
+
 export interface ProviderConfig {
   model_parameters?: Record<string, ModelRequestParameters>;
   /** Empty / omitted = all discovered models enabled; non-empty = explicit curated allowlist. */
@@ -62,6 +64,10 @@ export interface ProviderConfig {
   api_type?: ProviderApiType;
   base_url: string;
   api_key: string;
+  /** Additional backup/pool keys for the same provider URL. */
+  api_keys?: string[];
+  /** Multi-key scheduling strategy (`failover` default, or `round_robin`). */
+  api_key_strategy?: ApiKeyRotationStrategy;
   timeout_seconds: number;
   max_tokens: number;
   temperature: number;

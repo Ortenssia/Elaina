@@ -1,3 +1,5 @@
+import type { SandboxLocalGalleryMap } from "./types";
+
 export type SandboxVendorKey =
   | "jquery"
   | "vue"
@@ -10,6 +12,7 @@ export type SandboxVendorKey =
 export interface SandboxProxyConfig {
   proxyAvailable: boolean;
   vendorBasePath: string;
+  localGallery?: SandboxLocalGalleryMap | null;
 }
 
 const VENDOR_URL_MATCHERS: Array<{ key: SandboxVendorKey; file: string; re: RegExp }> = [
@@ -65,21 +68,113 @@ export function matchLocalVendorForUrl(
   return null;
 }
 
+function normalizeGalleryKey(raw: string): string {
+  try {
+    return decodeURIComponent(raw).trim().replace(/^\/+/, "").toLowerCase();
+  } catch {
+    return raw.trim().replace(/^\/+/, "").toLowerCase();
+  }
+}
+
 /**
- * Routes external HTTP(S) static URLs through the `elaina-sandbox` `GET /proxy?url=...` endpoint
- * (or local pinned `/vendor/*` when matching a bundled vendor library).
+ * Matches a remote image URL or relative local filename (e.g. `立绘_微笑.png`, `assets/bg1.webp`)
+ * against the active card's bound offline gallery directory, returning a same-origin
+ * `/gallery?card=...&path=...` URL served directly by `elaina-sandbox`.
+ */
+export function resolveLocalGallerySandboxUrl(
+  rawUrl: string,
+  localGallery?: SandboxLocalGalleryMap | null,
+): string | null {
+  if (!rawUrl || !localGallery?.cardId) return null;
+  const trimmed = String(rawUrl).trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("data:") ||
+    trimmed.startsWith("blob:") ||
+    trimmed.startsWith("#") ||
+    trimmed.startsWith("/gallery?") ||
+    trimmed.startsWith("/vendor/")
+  ) {
+    return null;
+  }
+
+  let candidate = trimmed;
+  // Unwrap already-proxied `/proxy?url=...` so switching to a local pack live upgrades existing imgs.
+  if (candidate.startsWith("/proxy?")) {
+    try {
+      const inner = new URLSearchParams(candidate.slice("/proxy?".length)).get("url");
+      if (inner) candidate = inner;
+    } catch {
+      // ignore
+    }
+  }
+
+  let pathname = candidate;
+  try {
+    if (/^https?:\/\//i.test(candidate)) {
+      pathname = new URL(candidate).pathname;
+    }
+  } catch {
+    // keep raw relative path
+  }
+
+  const cleanPath = pathname.split(/[?#]/)[0].replace(/\\/g, "/");
+  const normPath = normalizeGalleryKey(cleanPath);
+  let matchedRel: string | undefined;
+
+  if (normPath && localGallery.byRelPath[normPath]) {
+    matchedRel = localGallery.byRelPath[normPath];
+  }
+  if (!matchedRel) {
+    const segs = cleanPath.split("/").filter(Boolean);
+    if (segs.length >= 2) {
+      const tail2 = normalizeGalleryKey(`${segs[segs.length - 2]}/${segs[segs.length - 1]}`);
+      if (localGallery.byRelPath[tail2]) {
+        matchedRel = localGallery.byRelPath[tail2];
+      }
+    }
+    if (!matchedRel && segs.length >= 1) {
+      const baseKey = normalizeGalleryKey(segs[segs.length - 1]);
+      if (localGallery.byFileName[baseKey]) {
+        matchedRel = localGallery.byFileName[baseKey];
+      } else if (baseKey && !/\.(?:png|jpe?g|webp|gif|avif|svg)$/i.test(baseKey)) {
+        for (const ext of ["webp", "png", "jpg", "jpeg", "gif", "avif"]) {
+          const withExt = `${baseKey}.${ext}`;
+          if (localGallery.byFileName[withExt]) {
+            matchedRel = localGallery.byFileName[withExt];
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (!matchedRel) return null;
+  return `/gallery?card=${encodeURIComponent(localGallery.cardId)}&path=${encodeURIComponent(matchedRel)}`;
+}
+
+/**
+ * Routes external HTTP(S) static URLs and local gallery assets through the `elaina-sandbox`
+ * `/gallery`, `/vendor/*`, or `/proxy?url=...` endpoints.
  */
 export function rewriteSandboxResourceUrl(
   rawUrl: string,
   config: SandboxProxyConfig,
   baseUrl?: string,
-): { url: string; matchedVendor?: SandboxVendorKey; proxied: boolean } {
+): { url: string; matchedVendor?: SandboxVendorKey; proxied: boolean; localGallery?: boolean } {
   const resolved = resolveRemoteUrl(rawUrl, baseUrl);
   if (!resolved) return { url: "", proxied: false };
 
   const localVendor = matchLocalVendorForUrl(resolved, config.vendorBasePath);
   if (localVendor) {
     return { url: localVendor.localUrl, matchedVendor: localVendor.key, proxied: false };
+  }
+
+  if (config.proxyAvailable && config.localGallery) {
+    const galleryHit = resolveLocalGallerySandboxUrl(resolved, config.localGallery);
+    if (galleryHit) {
+      return { url: galleryHit, proxied: false, localGallery: true };
+    }
   }
 
   if (!/^https?:\/\//i.test(resolved)) {
@@ -108,6 +203,40 @@ export function rewriteSandboxResourceUrl(
   };
 }
 
+/**
+ * Rewrites `url(...)` references inside `<style>` text or inline `[style]` attributes
+ * through `rewriteSandboxResourceUrl` (local `/gallery` first, then `/proxy?url=...`).
+ */
+export function rewriteCssUrls(
+  cssText: string,
+  config: SandboxProxyConfig,
+  baseUrl?: string,
+): string {
+  if (!cssText || !cssText.includes("url(")) return cssText;
+  return cssText.replace(
+    /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)'"\s]+))\s*\)/gi,
+    (fullMatch, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+      const raw = (dq ?? sq ?? bare ?? "").trim();
+      if (
+        !raw ||
+        raw.startsWith("data:") ||
+        raw.startsWith("blob:") ||
+        raw.startsWith("#") ||
+        raw.startsWith("/gallery?") ||
+        raw.startsWith("/proxy?") ||
+        raw.startsWith("/vendor/")
+      ) {
+        return fullMatch;
+      }
+      const rewritten = rewriteSandboxResourceUrl(raw, config, baseUrl);
+      if (!rewritten.url || rewritten.url === raw) {
+        return fullMatch;
+      }
+      return `url("${rewritten.url.replace(/"/g, '\\"')}")`;
+    },
+  );
+}
+
 let proxyPatchInstalled = false;
 let activeProxyConfig: SandboxProxyConfig = {
   proxyAvailable: false,
@@ -116,6 +245,10 @@ let activeProxyConfig: SandboxProxyConfig = {
 
 export function configureSandboxProxyRouter(config: SandboxProxyConfig): void {
   activeProxyConfig = { ...config };
+  if (typeof window !== "undefined") {
+    (window as unknown as { __elainaResolveSandboxUrl?: (u: string) => string }).__elainaResolveSandboxUrl =
+      (rawUrl: string) => rewriteSandboxResourceUrl(rawUrl, activeProxyConfig).url || rawUrl;
+  }
   if (proxyPatchInstalled || typeof window === "undefined") return;
   proxyPatchInstalled = true;
 
@@ -137,7 +270,7 @@ export function configureSandboxProxyRouter(config: SandboxProxyConfig): void {
 
     if (method === "GET") {
       const rewritten = rewriteSandboxResourceUrl(rawUrl, activeProxyConfig);
-      if (rewritten.proxied || rewritten.matchedVendor) {
+      if (rewritten.proxied || rewritten.matchedVendor || rewritten.localGallery) {
         return nativeFetch(rewritten.url, {
           ...init,
           method: "GET",
@@ -163,7 +296,7 @@ export function configureSandboxProxyRouter(config: SandboxProxyConfig): void {
     let finalUrl = rawUrl;
     if (upper === "GET") {
       const rewritten = rewriteSandboxResourceUrl(rawUrl, activeProxyConfig);
-      if (rewritten.proxied || rewritten.matchedVendor) {
+      if (rewritten.proxied || rewritten.matchedVendor || rewritten.localGallery) {
         finalUrl = rewritten.url;
       }
     }

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   TheaterCharacterCard,
+  TheaterPreset,
   TheaterRegexScript,
   TheaterSession,
   TheaterWorldbook,
@@ -8,6 +9,7 @@ import type {
 import {
   broadcastTheaterHostEvent,
   dispatchSandboxHostRpc,
+  registerSessionPromptReadyInterceptor,
   resolveSandboxHostUrl,
   subscribeTheaterHostEvents,
   validateSandboxMessageEvent,
@@ -16,8 +18,11 @@ import {
   SANDBOX_CHANNEL,
   type HostToSandboxMessage,
   type SandboxDiagnosticsSnapshot,
+  type SandboxHealthReport,
+  type SandboxLocalGalleryMap,
   type SandboxSeedContext,
 } from "../../Sandbox/types";
+import type { CardAccentPalette, TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
 
 export interface ExtractedCardHtmlWidget {
   id: string;
@@ -143,7 +148,7 @@ export function extractCardHtmlWidgets(
 
   for (let idx = 0; idx < scripts.length; idx++) {
     const script = scripts[idx];
-    if (!script.enabled || !script.markdownOnly || script.promptOnly) continue;
+    if (!script.enabled || !script.markdownOnly) continue;
     if (isMvuVariableUpdateDebugRegex(script)) continue;
     const isStatus = looksLikeStatusRegexScript(script);
     if (
@@ -183,7 +188,8 @@ export function extractCardHtmlWidgets(
     if (!match) continue;
 
     const singleRe = new RegExp(re.source, re.flags.replace("g", ""));
-    const replacedFragment = match[0].replace(singleRe, script.replaceString);
+    const normalizedReplace = (script.replaceString ?? "").replace(/\{\{match\}\}/gi, "$$&");
+    const replacedFragment = match[0].replace(singleRe, normalizedReplace);
     const cleanedHtml = unwrapHtmlCodeFence(replacedFragment);
     if (!cleanedHtml) continue;
 
@@ -211,6 +217,9 @@ export interface TheaterHtmlWidgetProps {
   minHeight?: number;
   maxHeight?: number;
   className?: string;
+  reloadVersion?: number;
+  lazyMount?: boolean;
+  enablePromptReadyHook?: boolean;
   onUpdateStatData?: (statData: Record<string, unknown>, merge: boolean) => void;
   onSetMessage?: (messageId: number, message: string, swipeId?: number) => void;
   onCreateMessages?: (messages: Array<{ role: "user" | "assistant"; message: string }>) => void;
@@ -220,6 +229,10 @@ export interface TheaterHtmlWidgetProps {
   onFallbackToGrimoire?: () => void;
   onSessionUpdated?: (session: TheaterSession) => void;
   onWorldbooksUpdated?: (worldbooks: TheaterWorldbook[]) => void;
+  onGlobalVarsUpdated?: (globalVars: Record<string, string>) => void;
+  onPresetUpdated?: (preset: TheaterPreset) => void;
+  onCardUpdated?: (card: TheaterCharacterCard) => void;
+  onGlobalRegexUpdated?: (regexes: TheaterRegexScript[]) => void;
   onTriggerContinue?: () => void;
 }
 
@@ -243,6 +256,9 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   minHeight = 84,
   maxHeight = 16000,
   className = "",
+  reloadVersion = 0,
+  lazyMount = false,
+  enablePromptReadyHook = false,
   onUpdateStatData,
   onSetMessage,
   onCreateMessages,
@@ -252,21 +268,55 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   onFallbackToGrimoire,
   onSessionUpdated,
   onWorldbooksUpdated,
+  onGlobalVarsUpdated,
+  onPresetUpdated,
+  onCardUpdated,
+  onGlobalRegexUpdated,
   onTriggerContinue,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [isVisibleToMount, setIsVisibleToMount] = useState<boolean>(!lazyMount);
   const [frameHeight, setFrameHeight] = useState<number>(Math.max(minHeight, 160));
   const [diagnostics, setDiagnostics] = useState<SandboxDiagnosticsSnapshot | null>(null);
+  const [health, setHealth] = useState<SandboxHealthReport | null>(null);
+  const [bypassCircuitBreaker, setBypassCircuitBreaker] = useState(false);
+  const [localRetryNonce, setLocalRetryNonce] = useState(0);
   const [diagExpanded, setDiagExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!lazyMount || isVisibleToMount) return;
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setIsVisibleToMount(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setIsVisibleToMount(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "240px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [lazyMount, isVisibleToMount]);
 
   const htmlHash = useMemo(() => hashQuick(widget.html), [widget.html]);
   const instanceId = useMemo(
-    () => `${widget.id}_${htmlHash}_${Math.random().toString(36).slice(2, 7)}`,
-    [widget.id, htmlHash],
+    () =>
+      `${widget.id}_${htmlHash}_r${reloadVersion}_${localRetryNonce}_${Math.random().toString(36).slice(2, 7)}`,
+    [widget.id, htmlHash, reloadVersion, localRetryNonce],
   );
   const { url: hostUrl, env: sandboxEnv } = useMemo(
-    () => resolveSandboxHostUrl({ instanceId, reloadNonce: htmlHash }),
-    [instanceId, htmlHash],
+    () =>
+      resolveSandboxHostUrl({
+        instanceId,
+        reloadNonce: `${htmlHash}_${reloadVersion}_${localRetryNonce}`,
+      }),
+    [instanceId, htmlHash, reloadVersion, localRetryNonce],
   );
 
   const seedRef = useRef(seed);
@@ -274,6 +324,10 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   const htmlRef = useRef(widget.html);
   htmlRef.current = widget.html;
   const mountedRef = useRef(false);
+  const lastHeavySeedSigRef = useRef<string>("");
+  const pendingPromptReadyRef = useRef(
+    new Map<string, { resolve: (chat: Array<Record<string, unknown>>) => void; timerId: number }>(),
+  );
   const callbacksRef = useRef({
     onUpdateStatData,
     onSetMessage,
@@ -283,6 +337,10 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     onNotice,
     onSessionUpdated,
     onWorldbooksUpdated,
+    onGlobalVarsUpdated,
+    onPresetUpdated,
+    onCardUpdated,
+    onGlobalRegexUpdated,
     onTriggerContinue,
   });
   callbacksRef.current = {
@@ -294,6 +352,10 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     onNotice,
     onSessionUpdated,
     onWorldbooksUpdated,
+    onGlobalVarsUpdated,
+    onPresetUpdated,
+    onCardUpdated,
+    onGlobalRegexUpdated,
     onTriggerContinue,
   };
 
@@ -312,16 +374,40 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   useEffect(() => {
     mountedRef.current = false;
     setDiagnostics(null);
+    setHealth(null);
     setDiagExpanded(false);
 
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
+      // Accept legacy SillyTavern `{ type: 'resizeIframe', height }` messages strictly from this pinned iframe.
+      const rawData = event.data as { type?: unknown; height?: unknown } | null;
+      if (
+        rawData &&
+        typeof rawData === "object" &&
+        rawData.type === "resizeIframe" &&
+        typeof rawData.height === "number" &&
+        Number.isFinite(rawData.height) &&
+        rawData.height > 0 &&
+        (!sandboxEnv.isIsolatedOrigin || !sandboxEnv.origin || event.origin === sandboxEnv.origin)
+      ) {
+        const clamped = Math.max(minHeight, Math.min(maxHeight, Math.ceil(rawData.height)));
+        setFrameHeight((prev) => (Math.abs(clamped - prev) < 2 ? prev : clamped));
+        return;
+      }
       const msg = validateSandboxMessageEvent(event, instanceId, sandboxEnv);
       if (!msg) return;
 
       switch (msg.type) {
         case "elaina_sandbox_ready": {
           mountedRef.current = true;
+          lastHeavySeedSigRef.current = JSON.stringify({
+            loreLen: seedRef.current.lorebookEntries?.length ?? 0,
+            presetId: seedRef.current.activePreset?.id ?? "",
+            presetPrompts: seedRef.current.activePreset?.prompts?.length ?? 0,
+            regexLen: seedRef.current.tavernRegexes?.length ?? 0,
+            galleryCard: seedRef.current.localGallery?.cardId ?? "",
+            galleryCount: Object.keys(seedRef.current.localGallery?.byRelPath ?? {}).length,
+          });
           if (msg.tauriLeakDetected) {
             setDiagnostics((prev) => ({
               missingApis: prev?.missingApis ?? [],
@@ -344,13 +430,23 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         }
         case "elaina_iframe_height": {
           if (typeof msg.height === "number" && Number.isFinite(msg.height) && msg.height > 0) {
-            const clamped = Math.max(minHeight, Math.min(maxHeight, Math.ceil(msg.height) + 4));
-            setFrameHeight(clamped);
+            const clamped = Math.max(minHeight, Math.min(maxHeight, Math.ceil(msg.height)));
+            setFrameHeight((prev) => (Math.abs(clamped - prev) < 2 ? prev : clamped));
+          }
+          break;
+        }
+        case "elaina_sandbox_custom_event": {
+          if (msg.eventName) {
+            broadcastTheaterHostEvent(msg.eventName, msg.payload, instanceId);
           }
           break;
         }
         case "elaina_sandbox_diagnostics": {
           setDiagnostics(msg.diagnostics);
+          break;
+        }
+        case "elaina_sandbox_health": {
+          setHealth(msg.health);
           break;
         }
         case "elaina_th_update_vars": {
@@ -371,6 +467,18 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         }
         case "elaina_th_notice": {
           if (msg.message) callbacksRef.current.onNotice?.(msg.message);
+          break;
+        }
+        case "elaina_th_script_buttons": {
+          broadcastTheaterHostEvent(
+            "elaina_script_buttons_updated",
+            {
+              scriptId: msg.scriptId,
+              scriptName: msg.scriptName,
+              buttons: msg.buttons,
+            },
+            instanceId,
+          );
           break;
         }
         case "elaina_th_trigger_slash": {
@@ -402,6 +510,15 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           }
           break;
         }
+        case "elaina_sandbox_prompt_ready_response": {
+          const pending = pendingPromptReadyRef.current.get(msg.requestId);
+          if (pending) {
+            window.clearTimeout(pending.timerId);
+            pendingPromptReadyRef.current.delete(msg.requestId);
+            pending.resolve(Array.isArray(msg.chat) ? msg.chat : []);
+          }
+          break;
+        }
         case "elaina_sandbox_rpc_request": {
           const reqId = msg.requestId;
           if (!sessionId) {
@@ -420,13 +537,25 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
               const cbs = callbacksRef.current;
               if (effects.session) cbs.onSessionUpdated?.(effects.session);
               if (effects.worldbooks) cbs.onWorldbooksUpdated?.(effects.worldbooks);
+              if (effects.globalVars) cbs.onGlobalVarsUpdated?.(effects.globalVars);
+              if (effects.preset) cbs.onPresetUpdated?.(effects.preset);
+              if (effects.card) cbs.onCardUpdated?.(effects.card);
+              if (effects.globalRegexScripts) {
+                cbs.onGlobalRegexUpdated?.(effects.globalRegexScripts);
+              }
               if (effects.variablesMutated) {
-                broadcastTheaterHostEvent("variables_updated", effects.session?.variables ?? {});
+                broadcastTheaterHostEvent(
+                  "variables_updated",
+                  effects.session?.variables ?? {},
+                  instanceId,
+                );
               }
               if (effects.lorebookMutated) {
-                broadcastTheaterHostEvent("lorebook_updated", {
-                  count: effects.worldbooks?.length ?? 0,
-                });
+                broadcastTheaterHostEvent(
+                  "lorebook_updated",
+                  { count: effects.worldbooks?.length ?? 0 },
+                  instanceId,
+                );
               }
               for (const echo of effects.echoes ?? []) {
                 if (echo) cbs.onNotice?.(echo);
@@ -464,8 +593,9 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     };
 
     window.addEventListener("message", onMessage);
-    const unsubscribeHostEvents = subscribeTheaterHostEvents((eventName, payload) => {
+    const unsubscribeHostEvents = subscribeTheaterHostEvents((eventName, payload, originId) => {
       if (!mountedRef.current) return;
+      if (originId && originId === instanceId) return;
       postToSandbox({
         channel: SANDBOX_CHANNEL,
         instanceId,
@@ -474,9 +604,38 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         payload,
       });
     });
+    const unsubscribePromptReady = enablePromptReadyHook
+      ? registerSessionPromptReadyInterceptor((payload) => {
+          if (!mountedRef.current) {
+            return Promise.resolve(payload.chat);
+          }
+          const reqId = `pr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          return new Promise<Array<Record<string, unknown>>>((resolve) => {
+            const timerId = window.setTimeout(() => {
+              if (pendingPromptReadyRef.current.delete(reqId)) {
+                resolve(payload.chat);
+              }
+            }, 3000);
+            pendingPromptReadyRef.current.set(reqId, { resolve, timerId });
+            postToSandbox({
+              channel: SANDBOX_CHANNEL,
+              instanceId,
+              type: "elaina_sandbox_prompt_ready_request",
+              requestId: reqId,
+              payload,
+            });
+          });
+        })
+      : () => {};
     return () => {
       window.removeEventListener("message", onMessage);
       unsubscribeHostEvents();
+      unsubscribePromptReady();
+      for (const pending of pendingPromptReadyRef.current.values()) {
+        window.clearTimeout(pending.timerId);
+        pending.resolve([]);
+      }
+      pendingPromptReadyRef.current.clear();
     };
   }, [
     sessionId,
@@ -484,16 +643,50 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     sandboxEnv,
     minHeight,
     maxHeight,
+    enablePromptReadyHook,
   ]);
 
   useEffect(() => {
     if (!mountedRef.current) return;
-    postToSandbox({
-      channel: SANDBOX_CHANNEL,
-      instanceId,
-      type: "elaina_sandbox_patch_state",
-      seed,
+    const heavySig = JSON.stringify({
+      loreLen: seed.lorebookEntries?.length ?? 0,
+      presetId: seed.activePreset?.id ?? "",
+      presetPrompts: seed.activePreset?.prompts?.length ?? 0,
+      regexLen: seed.tavernRegexes?.length ?? 0,
+      galleryCard: seed.localGallery?.cardId ?? "",
+      galleryCount: Object.keys(seed.localGallery?.byRelPath ?? {}).length,
     });
+    if (heavySig !== lastHeavySeedSigRef.current) {
+      lastHeavySeedSigRef.current = heavySig;
+      postToSandbox({
+        channel: SANDBOX_CHANNEL,
+        instanceId,
+        type: "elaina_sandbox_patch_state",
+        seed,
+        partial: false,
+      });
+    } else {
+      // Incremental light patch: skip cloning multi-MB `lorebookEntries` / `activePreset` / `tavernRegexes`
+      // across all mounted iframes on routine variable or turn updates.
+      postToSandbox({
+        channel: SANDBOX_CHANNEL,
+        instanceId,
+        type: "elaina_sandbox_patch_state",
+        seed: {
+          statData: seed.statData,
+          variables: seed.variables,
+          globalVars: seed.globalVars,
+          chatMessages: seed.chatMessages,
+          currentMessageId: seed.currentMessageId,
+          lastMessageId: seed.lastMessageId,
+          personaName: seed.personaName,
+          stageTheme: seed.stageTheme,
+          cardAccent: seed.cardAccent,
+          charData: seed.charData,
+        },
+        partial: true,
+      });
+    }
   }, [seed, instanceId]);
 
   const diagIssueCount =
@@ -502,19 +695,105 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     (diagnostics?.scriptErrors.length ?? 0) +
     (diagnostics?.tauriLeakDetected ? 1 : 0);
 
+  // Automatic circuit-breaker: only trips on fatal empty/crashed renders after probe confirms
+  // zero usable UI (never trips on healthy cards that render visible controls despite minor warnings).
+  const circuitBreakerReason: string | null = useMemo(() => {
+    if (bypassCircuitBreaker || !health) return null;
+    const hasUsableUi =
+      health.textLen >= 20 || health.visibleElements > 0 || health.rootHeight >= 48;
+    if (hasUsableUi) return null;
+    // Wait for `settled` probe before tripping so slow async remote cards can finish mounting.
+    if (health.phase !== "settled") return null;
+    if (health.scriptErrorCount > 0) {
+      const firstErr = diagnostics?.scriptErrors?.[0] ?? "卡内脚本抛出未捕获异常";
+      return `脚本运行异常导致界面未能渲染（${firstErr}）`;
+    }
+    if (health.phase === "settled" && health.emptyRender) {
+      if (health.missingApiCount > 0) {
+        return `依赖未实现的酒馆扩展接口（${(diagnostics?.missingApis ?? []).slice(0, 3).join(", ")}），界面为空白`;
+      }
+      if (health.failedUrlCount > 0) {
+        return "远程界面脚本或样式未能加载，页面为空白";
+      }
+      return "组件挂载后未渲染出可见内容（可能是纯占位脚本或受限宿主组件）";
+    }
+    return null;
+  }, [bypassCircuitBreaker, health, diagnostics]);
+
   return (
-    <div className="w-full overflow-hidden">
-      <iframe
-        key={instanceId}
-        ref={iframeRef}
-        title={widget.name}
-        scrolling="no"
-        sandbox={sandboxEnv.isIsolatedOrigin ? "allow-scripts allow-same-origin" : "allow-scripts"}
-        src={hostUrl}
-        style={{ height: `${frameHeight}px` }}
-        className={`block w-full border-0 bg-transparent overflow-hidden ${className}`}
-      />
-      {(diagIssueCount > 0 || sandboxEnv.status === "degraded") && (
+    <div ref={containerRef} className="w-full overflow-hidden">
+      {circuitBreakerReason ? (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="rounded-[10px] border border-[#C69A6B]/75 bg-[#FAF2E4]/95 px-3.5 py-3 text-[12px] leading-relaxed text-[#523922] shadow-[0_2px_10px_rgba(72,54,34,0.07)]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5 font-semibold text-[#7A3520]">
+              <span>▲</span>
+              <span className="truncate">
+                「{widget.name}」已自动保护熔断（避免白屏/卡死）
+              </span>
+            </div>
+            <span className="shrink-0 rounded border border-[#C89D72]/60 bg-[#F5E6D0] px-1.5 py-0.5 text-[10px] text-[#7D4B24]">
+              自动降级
+            </span>
+          </div>
+          <p className="mt-1 text-[11.5px] text-[#6D5137] break-words">
+            {circuitBreakerReason}
+          </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            {onFallbackToGrimoire && (
+              <button
+                type="button"
+                onClick={onFallbackToGrimoire}
+                className="rounded-md bg-[#9E3B49] px-2.5 py-1 text-[11px] font-medium text-[#FDF8EE] hover:bg-[#842D39] cursor-pointer"
+              >
+                切至书卷原生视图
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setBypassCircuitBreaker(true);
+                setHealth(null);
+                setLocalRetryNonce((n) => n + 1);
+              }}
+              className="rounded-md border border-[#C4A574]/75 bg-[#FFFBF2] px-2.5 py-1 text-[11px] font-medium text-[#5E452A] hover:border-[#8E6A3A] cursor-pointer"
+            >
+              仍尝试原版（忽略熔断）
+            </button>
+            {diagIssueCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setDiagExpanded((v) => !v)}
+                className="text-[11px] text-[#7D6448] hover:underline cursor-pointer"
+              >
+                {diagExpanded ? "收起诊断 ▴" : "查看诊断详情 ▾"}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : isVisibleToMount ? (
+        <iframe
+          key={instanceId}
+          ref={iframeRef}
+          title={widget.name}
+          scrolling="no"
+          sandbox={sandboxEnv.isIsolatedOrigin ? "allow-scripts allow-same-origin" : "allow-scripts"}
+          src={hostUrl}
+          style={{ height: `${frameHeight}px` }}
+          className={`block w-full border-0 bg-transparent overflow-hidden ${className}`}
+        />
+      ) : (
+        <div
+          style={{ height: `${Math.max(minHeight, 120)}px` }}
+          className="flex items-center justify-center rounded-lg border border-dashed border-[#C5A265]/45 bg-[#FBF6EB]/75 text-[11.5px] text-[#7D684A]"
+        >
+          <span>滚动至此处自动挂载「{widget.name}」……</span>
+        </div>
+      )}
+      {((!circuitBreakerReason && (diagIssueCount > 0 || sandboxEnv.status === "degraded")) ||
+        (circuitBreakerReason && diagExpanded && diagnostics)) && (
         <div className="mt-1 rounded-md border border-[#D4B68C]/70 bg-[#FAF2E2]/90 px-2 py-1 text-[10.5px] text-[#7A542E]">
           <div className="flex items-center justify-between gap-2">
             <button
@@ -572,6 +851,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
 export function buildWidgetSeedContext(params: {
   statData: Record<string, unknown> | null | undefined;
   variables?: Record<string, string>;
+  globalVars?: Record<string, string>;
   turns: Array<{
     role: string;
     userInput?: string | null;
@@ -581,7 +861,14 @@ export function buildWidgetSeedContext(params: {
   }>;
   currentPageIndex: number;
   personaName: string;
+  stageTheme?: TheaterStageSurfaceTheme;
+  cardAccent?: CardAccentPalette | null;
   card?: TheaterCharacterCard | null;
+  worldbooks?: TheaterWorldbook[];
+  activePreset?: TheaterPreset | null;
+  presets?: TheaterPreset[];
+  regexScripts?: TheaterRegexScript[];
+  localGallery?: SandboxLocalGalleryMap | null;
 }): TheaterHtmlWidgetSeedContext {
   const safeStat =
     params.statData && typeof params.statData === "object" ? params.statData : {};
@@ -643,13 +930,70 @@ export function buildWidgetSeedContext(params: {
     }
   }
 
+  const linkedNames: string[] = [];
+  const pushUniqueWb = (name?: string | null) => {
+    const trimmed = (name ?? "").trim();
+    if (!trimmed) return;
+    if (!linkedNames.some((n) => n.toLowerCase() === trimmed.toLowerCase())) {
+      linkedNames.push(trimmed);
+    }
+  };
+  for (const link of params.card?.linkedWorldbooks ?? []) {
+    pushUniqueWb(link);
+  }
+  if (linkedNames.length === 0 && (params.card?.lorebook?.length ?? 0) > 0) {
+    pushUniqueWb(params.card?.name);
+  }
+  const allWbNames: string[] = [];
+  for (const wb of params.worldbooks ?? []) {
+    const trimmed = wb.name?.trim();
+    if (trimmed && !allWbNames.some((n) => n.toLowerCase() === trimmed.toLowerCase())) {
+      allWbNames.push(trimmed);
+    }
+  }
+  for (const name of linkedNames) {
+    if (!allWbNames.some((n) => n.toLowerCase() === name.toLowerCase())) {
+      allWbNames.push(name);
+    }
+  }
+
+  const lorebookEntries: Array<{ book: string; name: string; content: string }> = [];
+  if (params.card?.lorebook && params.card.lorebook.length > 0) {
+    for (const entry of params.card.lorebook) {
+      lorebookEntries.push({
+        book: params.card.name || "",
+        name: entry.name || "",
+        content: entry.content || "",
+      });
+    }
+  }
+  for (const wb of params.worldbooks ?? []) {
+    for (const entry of wb.entries ?? []) {
+      lorebookEntries.push({
+        book: wb.name || "",
+        name: entry.name || "",
+        content: entry.content || "",
+      });
+    }
+  }
+
   return {
     statData: safeStat,
     variables: params.variables ?? {},
+    globalVars: params.globalVars ?? {},
     chatMessages,
     currentMessageId,
     lastMessageId,
     personaName,
+    stageTheme: params.stageTheme ?? "parchment",
+    cardAccent: params.cardAccent ?? null,
+    charWorldbookNames: {
+      primary: linkedNames[0] ?? null,
+      additional: linkedNames.slice(1),
+    },
+    worldbookNames: allWbNames,
+    lorebookEntries,
+    localGallery: params.localGallery ?? null,
     charData: {
       name: params.card?.name ?? "",
       description: params.card?.description ?? "",
@@ -658,5 +1002,41 @@ export function buildWidgetSeedContext(params: {
       first_mes: params.card?.firstMes ?? "",
       alternate_greetings: params.card?.alternateGreetings ?? [],
     },
+    ...(params.activePreset
+      ? {
+          activePreset: {
+            id: params.activePreset.id,
+            name: params.activePreset.name,
+            prompts: (params.activePreset.prompts ?? []).map((p) => ({
+              id: p.id,
+              identifier: p.identifier,
+              name: p.name,
+              role: p.role,
+              content: p.content,
+              enabled: p.enabled,
+              marker: p.marker,
+              injection_position: p.injectionPosition === "in_chat" ? 1 : 0,
+              injection_depth: p.injectionDepth,
+              injection_order: p.injectionOrder,
+            })),
+          },
+        }
+      : {}),
+    ...(params.presets && params.presets.length > 0
+      ? { presetNames: params.presets.map((p) => p.name) }
+      : {}),
+    ...(params.regexScripts && params.regexScripts.length > 0
+      ? {
+          tavernRegexes: params.regexScripts.map((r) => ({
+            id: r.id,
+            script_name: r.name,
+            find_regex: r.findRegex,
+            replace_string: r.replaceString,
+            enabled: r.enabled,
+            markdown_only: r.markdownOnly,
+            prompt_only: r.promptOnly,
+          })),
+        }
+      : {}),
   };
 }

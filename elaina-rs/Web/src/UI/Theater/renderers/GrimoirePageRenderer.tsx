@@ -36,6 +36,16 @@ export interface GrimoirePageRendererProps {
   statusExpanded: boolean;
   onToggleStatusExpanded: () => void;
   onOpenWideStatusModal: () => void;
+  /** Optional empty-prose or prompt-seed guard on CAPUT 1 in Grimoire mode */
+  emptyPlaceholderGuard?: {
+    kind: "interactive_launcher" | "prompt_seed" | "unsupported_placeholder";
+    widgetName?: string;
+    rawSnippet?: string;
+    hasAlternativeOpenings: boolean;
+    onSwitchToTavernCompat?: () => void;
+    onOpenOpeningPicker?: () => void;
+    onGeneratePromptSeed?: () => void;
+  } | null;
 }
 
 /**
@@ -52,7 +62,7 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
   isLiveStreamingTurn,
   revealNonce,
   onBeatRevealDone,
-  onStartEditCurrentPage,
+  onStartEditCurrentPage: _onStartEditCurrentPage,
   typography,
   activeWorldbookGlossTerms,
   frontispieceStatusBlocks,
@@ -61,9 +71,87 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
   statusExpanded,
   onToggleStatusExpanded,
   onOpenWideStatusModal,
+  emptyPlaceholderGuard,
 }) => {
+  const hasVisibleProseContent = parsedRevealedBeats.some(
+    ({ extracted }) =>
+      Boolean(extracted.prose?.trim()) ||
+      (extracted.inlineFoldBlocks?.length ?? 0) > 0 ||
+      (extracted.inlineBannerBlocks?.length ?? 0) > 0,
+  );
   return (
     <>
+      {((!hasVisibleProseContent && !isLiveStreamingTurn) ||
+        emptyPlaceholderGuard?.kind === "prompt_seed") &&
+        emptyPlaceholderGuard && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="my-2 rounded-[11px] border border-[#C8AE82]/80 bg-[#FAF3E4]/95 px-4 py-3.5 text-[12.5px] leading-relaxed text-[#463626] shadow-[0_3px_12px_rgba(72,54,34,0.07)]"
+        >
+          <div className="flex items-center gap-2 font-semibold text-[#2E2118]">
+            <span className="text-[#9E3B49]">✦</span>
+            <span>
+              {emptyPlaceholderGuard.kind === "interactive_launcher"
+                ? `本页为交互式开局入口${emptyPlaceholderGuard.widgetName ? `（「${emptyPlaceholderGuard.widgetName}」）` : ""}，不含纯文本正文`
+                : emptyPlaceholderGuard.kind === "prompt_seed"
+                  ? "本页为 AI 触发型短指令开场白"
+                  : "本页仅包含酒馆宿主脚本占位符，无独立正文"}
+            </span>
+          </div>
+          <p className="mt-1.5 text-[12px] text-[#6B5741]">
+            {emptyPlaceholderGuard.kind === "interactive_launcher"
+              ? "你当前处于「书卷视图」（纯羊皮纸排版，不挂载卡内 HTML/JS 界面），因此该页的正文区为空。切回「酒馆原版」即可正常显示开局选单，或直接改选该卡的正文开场白。"
+              : emptyPlaceholderGuard.kind === "prompt_seed"
+                ? `短指令「${emptyPlaceholderGuard.rawSnippet || ""}」用于触发卡内对应世界书并由模型现场生成开场剧情。点击下方按钮即可立即生成。`
+                : `该开场白原始标记为「${emptyPlaceholderGuard.rawSnippet || "(空)"}」，依赖 SillyTavern 宿主扩展注入页面。${
+                    emptyPlaceholderGuard.hasAlternativeOpenings
+                      ? "该卡另附有可读正文开场白，点击下方按钮即可预览并切换。"
+                      : "你也可以直接在下方输入框写下开场行动开始游玩。"
+                  }`}
+          </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            {emptyPlaceholderGuard.kind === "prompt_seed" &&
+              emptyPlaceholderGuard.onGeneratePromptSeed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    theaterFoley.playClick("brass");
+                    emptyPlaceholderGuard.onGeneratePromptSeed?.();
+                  }}
+                  className="rounded-md bg-[#9E3B49] px-3 py-1 text-[11.5px] font-medium text-[#FDF8EE] hover:bg-[#842D39] cursor-pointer"
+                >
+                  ✦ 按此指令生成开场剧情
+                </button>
+              )}
+            {emptyPlaceholderGuard.kind === "interactive_launcher" &&
+              emptyPlaceholderGuard.onSwitchToTavernCompat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    theaterFoley.playClick("brass");
+                    emptyPlaceholderGuard.onSwitchToTavernCompat?.();
+                  }}
+                  className="rounded-md bg-[#38487E] px-3 py-1 text-[11.5px] font-medium text-[#FDF8EE] hover:bg-[#2C3A68] cursor-pointer"
+                >
+                  切回「酒馆原版」显示交互页
+                </button>
+              )}
+            {emptyPlaceholderGuard.hasAlternativeOpenings &&
+              emptyPlaceholderGuard.onOpenOpeningPicker && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    emptyPlaceholderGuard.onOpenOpeningPicker?.();
+                  }}
+                  className="rounded-md border border-[#B8965E]/70 bg-[#FFFBF2] px-3 py-1 text-[11.5px] font-medium text-[#6C3A28] hover:border-[#9E3B49] hover:text-[#8A2634] cursor-pointer"
+                >
+                  预览并切换其他开场白
+                </button>
+              )}
+          </div>
+        </div>
+      )}
       {parsedRevealedBeats.map(({ beat, extracted }, idx) => {
         const isActive = !isViewingHistory && idx === clampedBeatIndex;
         const proseText = extracted.prose;
@@ -181,11 +269,7 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
               return (
                 <p
                   key={`beat-txt-${beat.sequence}-${sIdx}`}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    onStartEditCurrentPage();
-                  }}
-                  className={`theater-manuscript-para whitespace-pre-wrap ${
+                  className={`theater-manuscript-para whitespace-pre-wrap select-text ${
                     useDropCap ? "drop-cap" : ""
                   } ${isActive ? "newly-arrived text-[#2A1F19]" : "text-[#46382E]"}`}
                 >

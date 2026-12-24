@@ -920,6 +920,18 @@ impl AgentRuntimePort for AppRuntime {
     }
 }
 
+impl AppRuntime {
+    /// Resolves a read-only local gallery image strictly within the card's bound gallery directory.
+    pub fn resolve_theater_gallery_image_file(
+        &self,
+        card_id: &str,
+        rel_path: &str,
+    ) -> Option<PathBuf> {
+        self.theater
+            .resolve_card_gallery_image_file(card_id, rel_path)
+    }
+}
+
 impl CommandHandler for AppRuntime {
     fn handle_command<'a>(
         &'a self,

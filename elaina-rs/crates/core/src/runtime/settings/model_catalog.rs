@@ -72,10 +72,12 @@ impl super::super::AppRuntime {
         let entry = match draft {
             Some(config) => {
                 self.model_catalog
-                    .refresh_with_api_type(
+                    .refresh_with_key_pool(
                         &provider,
                         &config.base_url,
                         &config.api_key,
+                        &config.api_keys,
+                        config.api_key_strategy,
                         config.api_type,
                     )
                     .await?
@@ -99,10 +101,12 @@ impl super::super::AppRuntime {
         for chunk in providers.chunks(MAX_PARALLEL_REFRESHES) {
             let mut handles = Vec::new();
             for (provider, config) in chunk {
-                handles.push(self.model_catalog.refresh_with_api_type(
+                handles.push(self.model_catalog.refresh_with_key_pool(
                     provider,
                     &config.base_url,
                     &config.api_key,
+                    &config.api_keys,
+                    config.api_key_strategy,
                     config.api_type,
                 ));
             }
@@ -131,10 +135,12 @@ impl super::super::AppRuntime {
                 .unwrap_or_else(|_| CatalogProvider::unavailable(provider));
         };
         self.model_catalog
-            .refresh_with_api_type(
+            .refresh_with_key_pool(
                 provider,
                 &provider_config.base_url,
                 &provider_config.api_key,
+                &provider_config.api_keys,
+                provider_config.api_key_strategy,
                 provider_config.api_type,
             )
             .await

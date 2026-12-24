@@ -14,9 +14,15 @@ pub(crate) struct Decoder {
     data: String,
     done: bool,
     anthropic_usage: Option<Value>,
+    allow_tool_calls: bool,
+    next_tool_index: usize,
+    active_tool_index: Option<usize>,
 }
 impl Decoder {
     pub(crate) fn new(api: Api) -> Self {
+        Self::new_with_tools(api, false)
+    }
+    pub(crate) fn new_with_tools(api: Api, allow_tool_calls: bool) -> Self {
         Self {
             api,
             openai: OpenAiSseDecoder::default(),
@@ -24,6 +30,9 @@ impl Decoder {
             data: String::new(),
             done: false,
             anthropic_usage: None,
+            allow_tool_calls,
+            next_tool_index: 0,
+            active_tool_index: None,
         }
     }
     fn is_openai(&self) -> bool {
@@ -114,6 +123,8 @@ impl Decoder {
         let mut delta = String::new();
         let mut reasoning = String::new();
         let mut usage_out: Option<Value> = None;
+        let mut tool_events: Vec<Event> = Vec::new();
+        let mut terminal_err: Option<crate::AppError> = None;
         match self.api {
             Api::OpenaiResponses => match text(&data["type"]) {
                 "response.output_text.delta" | "response.refusal.delta" => {
@@ -132,7 +143,49 @@ impl Decoder {
                     "Responses stream did not complete; check provider status and maximum output",
                 )),
                 "response.output_item.added" if data["item"]["type"] == "function_call" => {
-                    return Err(invalid("Unexpected tool call in final text stream"))
+                    if !self.allow_tool_calls {
+                        return Err(invalid("Unexpected tool call in final text stream"));
+                    }
+                    let tool_index = self.next_tool_index;
+                    self.next_tool_index += 1;
+                    self.active_tool_index = Some(tool_index);
+                    let id = data["item"]["call_id"]
+                        .as_str()
+                        .or_else(|| data["item"]["id"].as_str())
+                        .map(str::to_string);
+                    let name = data["item"]["name"].as_str().map(str::to_string);
+                    let args = data["item"]["arguments"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    tool_events.push(Event::ToolCallDelta {
+                        choice_index: 0,
+                        tool_index,
+                        id,
+                        name,
+                        arguments: args,
+                    });
+                }
+                "response.function_call_arguments.delta" if self.allow_tool_calls => {
+                    let tool_index = self.active_tool_index.unwrap_or_else(|| {
+                        let idx = self.next_tool_index;
+                        self.next_tool_index += 1;
+                        self.active_tool_index = Some(idx);
+                        idx
+                    });
+                    let chunk = text(&data["delta"]);
+                    if !chunk.is_empty() {
+                        tool_events.push(Event::ToolCallDelta {
+                            choice_index: 0,
+                            tool_index,
+                            id: None,
+                            name: None,
+                            arguments: Some(chunk.to_string()),
+                        });
+                    }
+                }
+                "response.output_item.done" => {
+                    self.active_tool_index = None;
                 }
                 _ => (),
             },
@@ -145,14 +198,51 @@ impl Decoder {
                     }
                 }
                 "content_block_delta" => {
-                    delta = text(&data["delta"]["text"]).into();
-                    reasoning = text(&data["delta"]["thinking"]).into();
+                    if data["delta"]["type"] == "input_json_delta" && self.allow_tool_calls {
+                        let tool_index = self.active_tool_index.unwrap_or(0);
+                        let partial = text(&data["delta"]["partial_json"]);
+                        if !partial.is_empty() {
+                            tool_events.push(Event::ToolCallDelta {
+                                choice_index: 0,
+                                tool_index,
+                                id: None,
+                                name: None,
+                                arguments: Some(partial.to_string()),
+                            });
+                        }
+                    } else {
+                        delta = text(&data["delta"]["text"]).into();
+                        reasoning = text(&data["delta"]["thinking"]).into();
+                    }
                 }
                 "content_block_start" => match text(&data["content_block"]["type"]) {
                     "text" => delta = text(&data["content_block"]["text"]).into(),
-                    "tool_use" => return Err(invalid("Unexpected tool call in final text stream")),
+                    "tool_use" => {
+                        if !self.allow_tool_calls {
+                            return Err(invalid("Unexpected tool call in final text stream"));
+                        }
+                        let tool_index = self.next_tool_index;
+                        self.next_tool_index += 1;
+                        self.active_tool_index = Some(tool_index);
+                        let id = data["content_block"]["id"].as_str().map(str::to_string);
+                        let name = data["content_block"]["name"].as_str().map(str::to_string);
+                        let initial_args = data["content_block"]["input"]
+                            .as_object()
+                            .filter(|obj| !obj.is_empty())
+                            .and_then(|_| serde_json::to_string(&data["content_block"]["input"]).ok());
+                        tool_events.push(Event::ToolCallDelta {
+                            choice_index: 0,
+                            tool_index,
+                            id,
+                            name,
+                            arguments: initial_args,
+                        });
+                    }
                     _ => (),
                 },
+                "content_block_stop" => {
+                    self.active_tool_index = None;
+                }
                 "message_delta" => {
                     if let Some(delta_obj) = data["usage"].as_object() {
                         let mut merged = self
@@ -168,7 +258,7 @@ impl Decoder {
                         usage_out = Some(merged_val);
                     }
                     if data["delta"]["stop_reason"] == "max_tokens" {
-                        return Err(invalid("Claude stream reached maximum output tokens"));
+                        terminal_err = Some(invalid("Claude stream reached maximum output tokens"));
                     }
                 }
                 "message_stop" => self.done = true,
@@ -187,8 +277,34 @@ impl Decoder {
                 }
                 let candidate = &data["candidates"][0];
                 for part in array(&candidate["content"]["parts"]) {
-                    if part["functionCall"].is_object() {
-                        return Err(invalid("Unexpected tool call in final text stream"));
+                    if let Some(fc) = part["functionCall"].as_object() {
+                        if !self.allow_tool_calls {
+                            return Err(invalid("Unexpected tool call in final text stream"));
+                        }
+                        let tool_index = self.next_tool_index;
+                        self.next_tool_index += 1;
+                        let id = fc
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| Some(format!("call_{tool_index}")));
+                        let name = fc
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let args_json = match fc.get("args") {
+                            Some(Value::String(s)) => Some(s.clone()),
+                            Some(other) if !other.is_null() => serde_json::to_string(other).ok(),
+                            _ => Some("{}".to_string()),
+                        };
+                        tool_events.push(Event::ToolCallDelta {
+                            choice_index: 0,
+                            tool_index,
+                            id,
+                            name,
+                            arguments: args_json,
+                        });
+                        continue;
                     }
                     if part["thought"] == true {
                         reasoning.push_str(text(&part["text"]));
@@ -197,17 +313,49 @@ impl Decoder {
                     }
                 }
                 if let Some(reason) = candidate["finishReason"].as_str() {
-                    if reason != "STOP" {
-                        return Err(invalid(&format!(
-                            "Gemini stream stopped before normal completion (finishReason: {reason})"
-                        )));
+                    if reason == "FINISH_REASON_UNSPECIFIED" || reason.is_empty() {
+                        // Vertex AI intermediate chunks may emit FINISH_REASON_UNSPECIFIED.
+                    } else {
+                        let ok_reason = reason == "STOP"
+                            || (self.allow_tool_calls
+                                && matches!(reason, "TOOL_CALLS" | "FUNCTION_CALL"));
+                        if !ok_reason {
+                            terminal_err = Some(invalid(&format!(
+                                "Gemini stream stopped before normal completion (finishReason: {reason})"
+                            )));
+                        } else {
+                            self.done = true;
+                        }
                     }
-                    self.done = true;
                 }
             }
             Api::Ollama => {
-                if !array(&data["message"]["tool_calls"]).is_empty() {
-                    return Err(invalid("Unexpected tool call in final text stream"));
+                let calls = array(&data["message"]["tool_calls"]);
+                if !calls.is_empty() {
+                    if !self.allow_tool_calls {
+                        return Err(invalid("Unexpected tool call in final text stream"));
+                    }
+                    for call in calls {
+                        let tool_index = self.next_tool_index;
+                        self.next_tool_index += 1;
+                        let id = call["id"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| Some(format!("call_{tool_index}")));
+                        let name = call["function"]["name"].as_str().map(str::to_string);
+                        let args = match &call["function"]["arguments"] {
+                            Value::String(s) => Some(s.clone()),
+                            other if !other.is_null() => serde_json::to_string(other).ok(),
+                            _ => None,
+                        };
+                        tool_events.push(Event::ToolCallDelta {
+                            choice_index: 0,
+                            tool_index,
+                            id,
+                            name,
+                            arguments: args,
+                        });
+                    }
                 }
                 delta = text(&data["message"]["content"]).into();
                 reasoning = text(&data["message"]["thinking"]).into();
@@ -221,9 +369,10 @@ impl Decoder {
                         }));
                     }
                     if data["done_reason"] == "length" {
-                        return Err(invalid("Ollama stream reached maximum output tokens"));
+                        terminal_err = Some(invalid("Ollama stream reached maximum output tokens"));
+                    } else {
+                        self.done = true;
                     }
-                    self.done = true;
                 }
             }
             _ => unreachable!(),
@@ -240,8 +389,12 @@ impl Decoder {
                 text: delta,
             });
         }
+        events.extend(tool_events);
         if let Some(usage) = usage_out {
             events.push(Event::Usage(usage));
+        }
+        if let Some(err) = terminal_err {
+            return Err(err);
         }
         if self.done {
             events.push(Event::Finish {

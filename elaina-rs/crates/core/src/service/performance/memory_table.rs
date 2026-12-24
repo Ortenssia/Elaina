@@ -31,7 +31,9 @@ pub struct MemoryTableUpdateResult {
     pub cleaned_prose: String,
 }
 
-/// Curated default 4-sheet Grimoire Memory Ledger suitable for any narrative RP card.
+/// Curated default 6-sheet high-detail World & Status Memory Ledger suitable for any RP card.
+/// Captures Scene/Sensory details, Spatial Map/Exits, Character Outfits & Live States,
+/// Inventory & Item Storage, Active Quests/Promises, and Key Events/Foreshadowing.
 pub fn default_theater_memory_tables() -> Vec<TheaterMemoryTable> {
     vec![
         TheaterMemoryTable {
@@ -39,40 +41,164 @@ pub fn default_theater_memory_tables() -> Vec<TheaterMemoryTable> {
             name: "时空与场景".into(),
             columns: vec![
                 "时间".into(),
-                "地点".into(),
-                "氛围/天气".into(),
-                "当前目标".into(),
+                "地点与空间".into(),
+                "环境与天气状态".into(),
+                "在场人物与站位".into(),
+                "当前局势与目标".into(),
             ],
             rows: Vec::new(),
-            note: "记录当前所处时间、地点与场景局势（通常保持 1 行最新状态）".into(),
+            note: "始终保持 1 行最新状态：仅记录客观事实状态（当前时刻、具体子空间、客观天气/照明/环境条件、在场者站位与紧迫目标），严禁照搬正文感官形容词或比喻修辞".into(),
+        },
+        TheaterMemoryTable {
+            id: "tbl_map".into(),
+            name: "地图与区域".into(),
+            columns: vec![
+                "区域/地点名".into(),
+                "所属/方位".into(),
+                "连通路径".into(),
+                "环境特征与设施".into(),
+                "探索状态与隐藏线索".into(),
+            ],
+            rows: Vec::new(),
+            note: "记录已出场或提及的空间地点、相邻通道/出入口、关键设施锁具与探索状态，防止空间拓扑漂移".into(),
         },
         TheaterMemoryTable {
             id: "tbl_characters".into(),
-            name: "人物与关系".into(),
+            name: "人物与实时状态".into(),
             columns: vec![
                 "角色".into(),
-                "身份/特征".into(),
-                "对玩家态度".into(),
-                "近期动向".into(),
+                "外貌/衣装细节".into(),
+                "身心状态与位置".into(),
+                "对玩家态度/数值".into(),
+                "掌握情报与未兑现承诺".into(),
             ],
             rows: Vec::new(),
-            note: "记录已出场重要人物的关系变化、情绪立场与关键承诺".into(),
-        },
-        TheaterMemoryTable {
-            id: "tbl_events".into(),
-            name: "重要事件".into(),
-            columns: vec!["阶段".into(), "事件摘要".into(), "伏笔/后果".into()],
-            rows: Vec::new(),
-            note: "按时间顺序记录已发生的关键剧情节点，避免长对话失忆".into(),
+            note: "按角色去重记录：重点保真当前衣装配饰、伤痕/体态/情绪状态、精确所在位置、信息差（已知/未知）及承诺".into(),
         },
         TheaterMemoryTable {
             id: "tbl_items".into(),
-            name: "物品与约定".into(),
-            columns: vec!["名称".into(), "归属".into(), "状态与用途".into()],
+            name: "背包与物品".into(),
+            columns: vec![
+                "物品名称".into(),
+                "持有者/存放处".into(),
+                "数量与外观细节".into(),
+                "状态/耐久".into(),
+                "效果/来源与线索".into(),
+            ],
             rows: Vec::new(),
-            note: "记录关键道具、信物、契约或未兑现的约定".into(),
+            note: "追踪关键道具、衣物、信物与消耗品的精确归属/存放位置、材质外观细节、完好或消耗状态及来历".into(),
+        },
+        TheaterMemoryTable {
+            id: "tbl_quests".into(),
+            name: "任务与约定".into(),
+            columns: vec![
+                "事项/约定".into(),
+                "相关人物".into(),
+                "触发条件/期限".into(),
+                "当前进度".into(),
+                "潜在代价或奖励".into(),
+            ],
+            rows: Vec::new(),
+            note: "追踪双方约定、委托、限时条件、禁忌规则与待查谜团的当前推进进度".into(),
+        },
+        TheaterMemoryTable {
+            id: "tbl_events".into(),
+            name: "重要事件与伏笔".into(),
+            columns: vec![
+                "时间/阶段".into(),
+                "地点".into(),
+                "关键经过与细节".into(),
+                "已知后果与未解伏笔".into(),
+            ],
+            rows: Vec::new(),
+            note: "按时间顺序留存高信息密度事件：保留具体人名、数字、关键证词、原话线索与未解伏笔".into(),
         },
     ]
+}
+
+/// Non-destructively upgrade an existing session's Memory Tables (e.g. legacy 4-sheet ledger)
+/// to the full high-detail 6-sheet template while preserving every existing row and custom sheet.
+pub fn upgrade_memory_tables_to_six_sheet_template(
+    existing: &[TheaterMemoryTable],
+) -> Vec<TheaterMemoryTable> {
+    if existing.is_empty() {
+        return default_theater_memory_tables();
+    }
+    let defaults = default_theater_memory_tables();
+    let mut upgraded: Vec<TheaterMemoryTable> = Vec::with_capacity(existing.len().max(defaults.len()));
+    let mut consumed_existing = vec![false; existing.len()];
+
+    for def in &defaults {
+        if let Some((idx, old)) = existing
+            .iter()
+            .enumerate()
+            .find(|(i, t)| !consumed_existing[*i] && t.id == def.id)
+        {
+            consumed_existing[idx] = true;
+            let mut merged = old.clone();
+            // Upgrade legacy 4-sheet schemas in place without dropping existing cell data
+            if old.columns.len() < def.columns.len() {
+                let target_len = def.columns.len();
+                merged.name = def.name.clone();
+                merged.note = def.note.clone();
+                let upgraded_rows: Vec<Vec<String>> = old
+                    .rows
+                    .iter()
+                    .map(|row| match def.id.as_str() {
+                        // Legacy tbl_scene: [时间, 地点, 氛围/天气, 当前目标]
+                        // New    tbl_scene: [时间, 地点与空间, 氛围/感官细节, 在场人物与站位, 当前局势与目标]
+                        "tbl_scene" if old.columns.len() == 4 => vec![
+                            row.first().cloned().unwrap_or_default(),
+                            row.get(1).cloned().unwrap_or_default(),
+                            row.get(2).cloned().unwrap_or_default(),
+                            String::new(),
+                            row.get(3).cloned().unwrap_or_default(),
+                        ],
+                        // Legacy tbl_characters: [角色, 身份/特征, 对玩家态度, 近期动向]
+                        // New    tbl_characters: [角色, 外貌/衣装细节, 身心状态与位置, 对玩家态度/数值, 掌握情报与未兑现承诺]
+                        "tbl_characters" if old.columns.len() == 4 => vec![
+                            row.first().cloned().unwrap_or_default(),
+                            row.get(1).cloned().unwrap_or_default(),
+                            row.get(3).cloned().unwrap_or_default(),
+                            row.get(2).cloned().unwrap_or_default(),
+                            String::new(),
+                        ],
+                        // Legacy tbl_items: [名称, 归属, 状态与用途]
+                        // New    tbl_items: [物品名称, 持有者/存放处, 数量与外观细节, 状态/耐久, 效果/来源与线索]
+                        "tbl_items" if old.columns.len() == 3 => vec![
+                            row.first().cloned().unwrap_or_default(),
+                            row.get(1).cloned().unwrap_or_default(),
+                            String::new(),
+                            String::new(),
+                            row.get(2).cloned().unwrap_or_default(),
+                        ],
+                        // Legacy tbl_events: [阶段, 事件摘要, 伏笔/后果]
+                        // New    tbl_events: [时间/阶段, 地点, 关键经过与细节, 已知后果与未解伏笔]
+                        "tbl_events" if old.columns.len() == 3 => vec![
+                            row.first().cloned().unwrap_or_default(),
+                            String::new(),
+                            row.get(1).cloned().unwrap_or_default(),
+                            row.get(2).cloned().unwrap_or_default(),
+                        ],
+                        _ => normalize_row_len(row.clone(), target_len),
+                    })
+                    .collect();
+                merged.columns = def.columns.clone();
+                merged.rows = upgraded_rows;
+            }
+            upgraded.push(merged);
+        } else {
+            upgraded.push(def.clone());
+        }
+    }
+
+    // Append any user-created custom sheets untouched
+    for (idx, old) in existing.iter().enumerate() {
+        if !consumed_existing[idx] {
+            upgraded.push(old.clone());
+        }
+    }
+    upgraded
 }
 
 /// Render all non-empty (or header-only when auto-extract is active) memory sheets into a
@@ -129,16 +255,18 @@ pub fn build_memory_table_update_protocol(tables: &[TheaterMemoryTable]) -> Stri
     }
     format!(
         "# 结构化记忆表册增量更新协议\n\
-         如果本轮剧情发生了新的时间地点变更、人物关系变动、重要事件或关键物品/约定变化，请在正文末尾追加一个隐藏的 `<MemoryTableUpdate>` JSON 数组块（仅输出发生变化的增量操作；无变化则省略该块）：\n\
+         如果本轮剧情发生了新的时间地点变更、地图区域/通道探索、人物衣装或身心状态变动、背包物品转移/消耗、约定进展或关键事件事实，请在正文末尾追加一个隐藏的 `<MemoryTableUpdate>` JSON 数组块（仅输出发生变化的增量操作；无变化则省略该块）：\n\
          可用分表：\n{}\n\
+         严格事实铁律：所有单元格仅记录简洁、客观、可核验的状态事实（时间、地点、物品归属、具体动作、数值/关系变化与未兑现约定）；严禁照搬正文中的感官形容词、比喻、修辞意象或抒情描写（防止下轮出现感官回声循环）。\n\
          格式示例：\n\
          <MemoryTableUpdate>\n\
          [\n\
-           {{\"op\":\"update\",\"table\":\"时空与场景\",\"index\":0,\"row\":[\"黄昏\",\"钟楼图书馆\",\"微雨\",\"寻找古籍\"]}},\n\
-           {{\"op\":\"add\",\"table\":\"重要事件\",\"row\":[\"初遇\",\"与旅人在回廊立下探索约定\",\"待验证的密室钥匙\"]}}\n\
+           {{\"op\":\"patch\",\"table\":\"人物与实时状态\",\"index\":0,\"patch\":{{\"外貌/衣装细节\":\"深蓝长风衣，左腕戴银链\",\"身心状态与位置\":\"情绪平稳、轻度疲惫，位于二楼书房\"}}}},\n\
+           {{\"op\":\"update\",\"table\":\"时空与场景\",\"index\":0,\"row\":[\"21:30·雨夜\",\"钟楼二楼书房\",\"夜间降雨、台灯开启\",\"艾莉坐桌侧，玩家立窗前\",\"核对古籍密文\"]}},\n\
+           {{\"op\":\"add\",\"table\":\"背包与物品\",\"row\":[\"青铜暗格钥匙\",\"玩家外套内袋\",\"1枚·星纹青铜钥匙\",\"完好\",\"艾莉交付，对应钟楼密室\"]}}\n\
          ]\n\
          </MemoryTableUpdate>\n\
-         支持 op：`add`（新增行）、`update`（按行号 index 修改，若表为空则自动新增）、`delete`（按 index 删除）。不要在正文中提及该标签。",
+         支持 op：`patch`（按列名局部修改已有行，最推荐，不覆盖未变动事实）、`add`（新增行）、`update`（整行更新，留空列自动保留原值）、`delete`（按 index 删除）。不要在正文中提及该标签。",
         schema_hints.join("\n")
     )
 }
@@ -245,10 +373,92 @@ pub fn apply_memory_table_json_body(
         match op.as_str() {
             "add" | "insert" | "append" => {
                 if let Some(row) = extract_row_values(obj.get("row").or_else(|| obj.get("values")), &target.columns) {
+                    let norm = normalize_row_len(row, col_len);
                     // Avoid duplicate identical rows
-                    if !target.rows.iter().any(|existing| existing == &row) {
-                        target.rows.push(normalize_row_len(row, col_len));
+                    if !target.rows.iter().any(|existing| existing == &norm) {
+                        target.rows.push(norm);
                         *applied_ops += 1;
+                    }
+                }
+            }
+            "patch" | "merge" => {
+                let patch_map = obj
+                    .get("patch")
+                    .or_else(|| obj.get("fields"))
+                    .or_else(|| obj.get("row"))
+                    .and_then(Value::as_object);
+                if let Some(map) = patch_map {
+                    let idx_opt = obj
+                        .get("index")
+                        .or_else(|| obj.get("rowIndex"))
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize);
+                    let match_key = obj
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .or_else(|| {
+                            target
+                                .columns
+                                .first()
+                                .and_then(|c0| map.get(c0))
+                                .map(json_cell_to_string)
+                                .filter(|s| !s.is_empty())
+                        });
+                    let row_idx = idx_opt
+                        .filter(|&i| i < target.rows.len())
+                        .or_else(|| {
+                            match_key.as_deref().and_then(|k| {
+                                target
+                                    .rows
+                                    .iter()
+                                    .position(|r| r.first().map(|s| s.trim()) == Some(k))
+                            })
+                        });
+                    if let Some(idx) = row_idx {
+                        let existing_row = &mut target.rows[idx];
+                        if existing_row.len() < col_len {
+                            existing_row.resize(col_len, String::new());
+                        }
+                        let mut changed = false;
+                        for (col_name, val) in map {
+                            if let Some(c_idx) = find_column_index(&target.columns, col_name) {
+                                let next_val = json_cell_to_string(val);
+                                if !is_preserve_placeholder(&next_val) {
+                                    let resolved = if is_explicit_clear_token(&next_val) {
+                                        String::new()
+                                    } else {
+                                        next_val
+                                    };
+                                    if existing_row[c_idx] != resolved {
+                                        existing_row[c_idx] = resolved;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                        if changed {
+                            *applied_ops += 1;
+                        }
+                    } else {
+                        // Row not yet present: construct a new row from patch fields
+                        let mut new_row = vec![String::new(); col_len];
+                        let mut any_non_empty = false;
+                        for (col_name, val) in map {
+                            if let Some(c_idx) = find_column_index(&target.columns, col_name) {
+                                let next_val = json_cell_to_string(val);
+                                if !is_preserve_placeholder(&next_val) && !is_explicit_clear_token(&next_val) {
+                                    new_row[c_idx] = next_val;
+                                    any_non_empty = true;
+                                }
+                            }
+                        }
+                        if any_non_empty {
+                            target.rows.push(new_row);
+                            *applied_ops += 1;
+                        }
                     }
                 }
             }
@@ -262,19 +472,20 @@ pub fn apply_memory_table_json_body(
                         .map(|n| n as usize);
                     if let Some(idx) = idx_opt {
                         if idx < target.rows.len() {
-                            target.rows[idx] = norm;
+                            let merged = merge_preserving_details(&target.rows[idx], &norm);
+                            target.rows[idx] = merged;
                             *applied_ops += 1;
                             continue;
                         }
                     }
-                    // Fallback upsert by matching first column key (e.g. character name)
+                    // Fallback upsert by matching first column key (e.g. character/item/location name)
                     if let Some(first_key) = norm.first().map(|s| s.trim()).filter(|s| !s.is_empty()) {
                         if let Some(existing) = target
                             .rows
                             .iter_mut()
                             .find(|r| r.first().map(|s| s.trim()) == Some(first_key))
                         {
-                            *existing = norm;
+                            *existing = merge_preserving_details(existing, &norm);
                             *applied_ops += 1;
                             continue;
                         }
@@ -345,18 +556,22 @@ pub fn build_memory_table_backfill_messages(
         .collect();
 
     let system = format!(
-        "你是一位严谨的奇幻冒险谭档案书记官。请根据提供的近期剧情，更新当前的结构化记忆表册。\n\
+        "你是一位极其注重客观事实准确性的长篇互动小说世界账簿书记官。请通读近期剧情正文，对当前结构化记忆表册输出高精度增量更新。\n\
          主角/搭档：{char_name}；玩家角色：{user_name}。\n\
-         请只输出一个合法的 JSON 数组（不要输出多余解释文字），数组中每项格式为：\n\
-         - {{\"op\":\"update\",\"table\":\"表名\",\"index\":行号,\"row\":[列值...]}}\n\
-         - {{\"op\":\"add\",\"table\":\"表名\",\"row\":[列值...]}}\n\
-         - {{\"op\":\"delete\",\"table\":\"表名\",\"index\":行号}}\n\
+         请只输出一个合法的 JSON 数组（不要输出多余解释或 Markdown 包裹），数组中每项支持：\n\
+         - 局部修改已有行（最推荐，保留未改动列事实）：{{\"op\":\"patch\",\"table\":\"表名\",\"index\":行号,\"patch\":{{\"列名\":\"最新值\"}}}}\n\
+         - 整行更新/按首列去重更新：{{\"op\":\"update\",\"table\":\"表名\",\"index\":行号,\"row\":[列值...]}}\n\
+         - 新增记录：{{\"op\":\"add\",\"table\":\"表名\",\"row\":[列值...]}}\n\
+         - 删除过期/已彻底失效记录：{{\"op\":\"delete\",\"table\":\"表名\",\"index\":行号}}\n\
          可用分表与列定义：\n{}\n\
-         规则：\n\
-         1. 「时空与场景」保持 1 行最新状态（用 update index=0）；\n\
-         2. 「人物与关系」按出场角色去重更新；\n\
-         3. 「重要事件」与「物品与约定」只记录真实发生或明确获得的关键信息，严禁编造；\n\
-         4. 若表格已经准确无需变动，输出 `[]`。",
+         客观事实铁律（禁止文学修辞与感官回声）：\n\
+         0. **去修辞原则**：只记录中立、客观、可核验的实体状态事实（时间、地点、穿戴物品、伤势状态、位置拓扑、具体行动、数值与约定）。**严禁**照搬或改写正文中的感官形容词、比喻、通感、诗意意象或抒情修饰（例如气味/光影/触感修辞句），以防在 `@D1` 注入后诱发正文反复复读同一套感官描写；\n\
+         1. 「时空与场景」始终保持 1 行最新状态（index=0）：客观写明时刻、具体房间/子空间、客观环境与天气条件（如“夜间降雨、室内开灯”）、在场人物与站位、当前紧迫目标；\n\
+         2. 「地图与区域」按地点去重记录：写清所属区域与方位、连通路径/相邻出入口（如“北门→走廊；窗外→阳台”）、关键家具/设施/锁具，以及探索状态与隐藏线索；\n\
+         3. 「人物与实时状态」按角色去重：客观保真当前衣装/配饰/发式/伤势与体态状态（换装、脱衣、沾污或受伤必须立刻更新；未提及变化则保留原事实切勿删空），并记录情绪状态词、精确所在位置、对玩家态度/数值、信息差（已知/未知秘密）和未兑现承诺；\n\
+         4. 「背包与物品」追踪每一件关键道具/衣物/信物/消耗品：写清当前持有者或具体存放处（如“玩家外套内袋”“主卧床头柜”）、数量与客观外观特征、状态（完好/装备中/破损/已消耗）、来源与用途；物品转移或消耗时用 patch 更新而非静默丢失；\n\
+         5. 「任务与约定」与「重要事件与伏笔」务必保留具体人名、数字、关键证词、限时条件与未解伏笔，拒绝空泛概括；严禁编造正文未出现的事实；\n\
+         6. 优先用 `patch` 仅改发生变化的列；若所有分表均已准确无需变动，输出 `[]`。",
         schema_list.join("\n")
     );
 
@@ -382,9 +597,72 @@ fn find_table_mut<'a>(
         return tables.get_mut(pos);
     }
     let lower = key.to_ascii_lowercase();
-    tables
-        .iter_mut()
-        .find(|t| t.name.to_ascii_lowercase().contains(&lower) || lower.contains(&t.name.to_ascii_lowercase()))
+    if let Some(pos) = tables.iter().position(|t| {
+        t.name.to_ascii_lowercase().contains(&lower) || lower.contains(&t.name.to_ascii_lowercase())
+    }) {
+        return tables.get_mut(pos);
+    }
+    // Legacy 4-sheet & semantic alias fallback so old prompts/LLM habits map cleanly to 6-sheet IDs
+    let alias_id = if lower.contains("人物") || lower.contains("角色") {
+        Some("tbl_characters")
+    } else if lower.contains("物品") || lower.contains("背包") || lower.contains("道具") {
+        Some("tbl_items")
+    } else if lower.contains("地图") || lower.contains("区域") || lower.contains("地点") {
+        Some("tbl_map")
+    } else if lower.contains("任务") || lower.contains("约定") || lower.contains("委托") {
+        Some("tbl_quests")
+    } else if lower.contains("事件") || lower.contains("伏笔") {
+        Some("tbl_events")
+    } else if lower.contains("场景") || lower.contains("时空") {
+        Some("tbl_scene")
+    } else {
+        None
+    };
+    alias_id.and_then(|id| tables.iter_mut().find(|t| t.id == id))
+}
+
+fn find_column_index(columns: &[String], key: &str) -> Option<usize> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(idx) = columns.iter().position(|c| c == trimmed) {
+        return Some(idx);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    columns
+        .iter()
+        .position(|c| c.to_ascii_lowercase().contains(&lower) || lower.contains(&c.to_ascii_lowercase()))
+}
+
+fn is_preserve_placeholder(val: &str) -> bool {
+    let t = val.trim();
+    t.is_empty()
+        || matches!(
+            t,
+            "—" | "-" | "不变" | "无变化" | "同前" | "保持不变" | "未变化" | "unchanged"
+        )
+}
+
+fn is_explicit_clear_token(val: &str) -> bool {
+    matches!(val.trim(), "清空" | "[清空]" | "<clear>")
+}
+
+fn merge_preserving_details(existing: &[String], incoming: &[String]) -> Vec<String> {
+    let len = incoming.len().max(existing.len());
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        let inc = incoming.get(i).map(String::as_str).unwrap_or("");
+        let prev = existing.get(i).cloned().unwrap_or_default();
+        if is_preserve_placeholder(inc) {
+            out.push(prev);
+        } else if is_explicit_clear_token(inc) {
+            out.push(String::new());
+        } else {
+            out.push(inc.to_string());
+        }
+    }
+    out
 }
 
 fn extract_row_values(val: Option<&Value>, columns: &[String]) -> Option<Vec<String>> {
@@ -435,47 +713,102 @@ mod tests {
     #[test]
     fn formats_and_mutates_memory_tables_cleanly_and_strips_tags() {
         let mut tables = default_theater_memory_tables();
+        assert_eq!(tables.len(), 6);
         let raw = r#"夜风穿过钟楼回廊，艾莉将青铜钥匙交到你手中。
 <MemoryTableUpdate>
 [
-  {"op":"update","table":"时空与场景","index":0,"row":["深夜","西塔回廊","微雨","开启藏书室暗门"]},
-  {"op":"add","table":"人物与关系","row":["艾莉","同行旅伴","信任","交出青铜钥匙"]},
-  {"op":"add","table":"物品与约定","row":["青铜钥匙","旅人","可开启藏书室暗门"]}
+  {"op":"update","table":"时空与场景","index":0,"row":["深夜","西塔回廊","微雨、石阶湿滑","艾莉与旅人并立","开启藏书室暗门"]},
+  {"op":"add","table":"地图与区域","row":["西塔回廊","钟楼二层西侧","南→楼梯间；北→藏书室暗门","雕花石窗、铜锁暗门","已探索，待开暗门"]},
+  {"op":"add","table":"人物与实时状态","row":["艾莉","深蓝旅人斗篷、银质星尘胸针","警觉略疲，西塔回廊","信任","知晓暗门机关，约定同行"]},
+  {"op":"add","table":"背包与物品","row":["青铜钥匙","旅人外套内袋","1枚·刻有星纹","完好","艾莉交付，可开藏书室暗门"]}
 ]
 </MemoryTableUpdate>"#;
 
         let res = extract_and_apply_memory_table_updates(raw, &tables);
-        assert_eq!(res.applied_ops, 3);
+        assert_eq!(res.applied_ops, 4);
         assert_eq!(res.cleaned_prose, "夜风穿过钟楼回廊，艾莉将青铜钥匙交到你手中。");
         tables = res.updated_tables;
-        assert_eq!(tables[0].rows.len(), 1);
         assert_eq!(tables[0].rows[0][1], "西塔回廊");
-        assert_eq!(tables[1].rows[0][0], "艾莉");
+        assert_eq!(tables[1].rows[0][0], "西塔回廊");
+        assert_eq!(tables[2].rows[0][0], "艾莉");
         assert_eq!(tables[3].rows[0][0], "青铜钥匙");
 
-        // Second turn updates existing character row by key & deletes item row
+        // Second turn uses `patch` on character (preserving outfit detail!) & updates item status
         let raw2 = r#"暗门应声开启，青铜钥匙断在锁芯中。
 <MemoryTableUpdate>
 [
-  {"op":"upsert","table":"人物与关系","row":{"角色":"艾莉","身份/特征":"同行旅伴","对玩家态度":"高度信任","近期动向":"一同踏入暗室"}},
-  {"op":"delete","table":"物品与约定","index":0}
+  {"op":"patch","table":"人物与实时状态","index":0,"patch":{"对玩家态度/数值":"高度信任","身心状态与位置":"振奋，踏入暗室"}},
+  {"op":"update","table":"背包与物品","index":0,"row":["青铜钥匙","暗门锁芯","","断裂损坏",""]}
 ]
 </MemoryTableUpdate>"#;
         let res2 = extract_and_apply_memory_table_updates(raw2, &tables);
         assert_eq!(res2.applied_ops, 2);
-        assert_eq!(res2.updated_tables[1].rows.len(), 1);
-        assert_eq!(res2.updated_tables[1].rows[0][2], "高度信任");
-        assert_eq!(res2.updated_tables[3].rows.len(), 0);
+        let char_sheet = res2.updated_tables.iter().find(|t| t.id == "tbl_characters").unwrap();
+        assert_eq!(char_sheet.rows.len(), 1);
+        assert_eq!(char_sheet.rows[0][1], "深蓝旅人斗篷、银质星尘胸针");
+        assert_eq!(char_sheet.rows[0][3], "高度信任");
+
+        let item_sheet = res2.updated_tables.iter().find(|t| t.id == "tbl_items").unwrap();
+        assert_eq!(item_sheet.rows[0][1], "暗门锁芯");
+        assert_eq!(item_sheet.rows[0][2], "1枚·刻有星纹");
+        assert_eq!(item_sheet.rows[0][3], "断裂损坏");
+        assert_eq!(item_sheet.rows[0][4], "艾莉交付，可开藏书室暗门");
 
         let md = format_memory_tables_for_prompt(&res2.updated_tables, false);
         assert!(md.contains("## 时空与场景"));
+        assert!(md.contains("## 地图与区域"));
         assert!(md.contains("高度信任"));
-        assert!(!md.contains("## 物品与约定"));
+        assert!(!md.contains("## 任务与约定"));
+    }
+
+    #[test]
+    fn upgrades_legacy_four_sheet_tables_without_losing_rows() {
+        let legacy = vec![
+            TheaterMemoryTable {
+                id: "tbl_scene".into(),
+                name: "时空与场景".into(),
+                columns: vec!["时间".into(), "地点".into(), "氛围/天气".into(), "当前目标".into()],
+                rows: vec![vec!["黄昏".into(), "旧书店".into(), "尘香".into(), "寻书".into()]],
+                note: String::new(),
+            },
+            TheaterMemoryTable {
+                id: "tbl_items".into(),
+                name: "物品与约定".into(),
+                columns: vec!["名称".into(), "归属".into(), "状态与用途".into()],
+                rows: vec![vec!["怀表".into(), "玩家".into(), "刻着旧历年份".into()]],
+                note: String::new(),
+            },
+        ];
+        let upgraded = upgrade_memory_tables_to_six_sheet_template(&legacy);
+        assert_eq!(upgraded.len(), 6);
+        assert_eq!(upgraded[0].columns.len(), 5);
+        assert_eq!(upgraded[0].rows[0][1], "旧书店");
+        assert_eq!(upgraded[0].rows[0][4], "寻书");
+        assert_eq!(upgraded[1].id, "tbl_map");
+        let items = upgraded.iter().find(|t| t.id == "tbl_items").unwrap();
+        assert_eq!(items.columns.len(), 5);
+        assert_eq!(items.rows[0][0], "怀表");
+        assert_eq!(items.rows[0][1], "玩家");
+        assert_eq!(items.rows[0][4], "刻着旧历年份");
     }
 
     #[test]
     fn strips_incomplete_streaming_memory_table_tag() {
         let partial = "她停下脚步望向远方。\n<MemoryTableUpdate>\n[{\"op\":\"add\"";
         assert_eq!(strip_memory_table_tags(partial), "她停下脚步望向远方。");
+    }
+
+    #[test]
+    fn memory_table_prompts_forbid_sensory_adjectives_and_rhetorical_imagery() {
+        let tables = default_theater_memory_tables();
+        let proto = build_memory_table_update_protocol(&tables);
+        assert!(proto.contains("严禁照搬正文中的感官形容词"));
+        assert!(proto.contains("比喻"));
+
+        let msgs = build_memory_table_backfill_messages(&tables, &["【角色】测试正文".into()], "伊蕾娜", "旅人");
+        let sys = msgs[0]["content"].as_str().unwrap_or("");
+        assert!(sys.contains("去修辞原则"));
+        assert!(sys.contains("感官形容词"));
+        assert!(sys.contains("比喻"));
     }
 }

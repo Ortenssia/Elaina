@@ -8,6 +8,9 @@
 use regex::RegexBuilder;
 
 use crate::domain::stage::{RegexPlacement, RegexScript};
+use crate::service::performance::cbs_macros::{
+    expand_cbs_macros_stateful_with_seq, CbsContext, CbsRuntimeState,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct RegexRunReport {
@@ -57,19 +60,106 @@ fn validate_boa_js_regex(pattern: &str, flags: &str) -> Result<(), String> {
     })
 }
 
+fn strip_trim_strings(raw: &str, trim_strings: &[String]) -> String {
+    let mut out = raw.to_string();
+    for tok in trim_strings {
+        if !tok.is_empty() {
+            out = out.replace(tok, "");
+        }
+    }
+    out
+}
+
+/// Expands a JS-style `replaceString` (`$$`, `$&`, `$1..$99`, `$<name>`) using trimmed match &
+/// capture strings so SillyTavern `trimStrings` only strip tokens inside matched captures rather
+/// than mutating unrelated prose outside the match.
+fn expand_js_replacement_with_trimmed_captures<'a>(
+    raw_js_replacement: &str,
+    full_match: &str,
+    groups: &[Option<&str>],
+    named_lookup: impl Fn(&str) -> Option<&'a str>,
+    trim_strings: &[String],
+) -> String {
+    let bytes = raw_js_replacement.as_bytes();
+    let mut out = String::with_capacity(raw_js_replacement.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next == b'$' {
+                out.push('$');
+                i += 2;
+                continue;
+            }
+            if next == b'&' {
+                out.push_str(&strip_trim_strings(full_match, trim_strings));
+                i += 2;
+                continue;
+            }
+            if next == b'<' {
+                if let Some(rel_close) = raw_js_replacement[i + 2..].find('>') {
+                    let name = &raw_js_replacement[i + 2..i + 2 + rel_close];
+                    if !name.is_empty()
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    {
+                        if let Some(cap) = named_lookup(name) {
+                            out.push_str(&strip_trim_strings(cap, trim_strings));
+                        }
+                        i = i + 2 + rel_close + 1;
+                        continue;
+                    }
+                }
+            }
+            if next.is_ascii_digit() {
+                let mut end = i + 2;
+                if end < bytes.len() && bytes[end].is_ascii_digit() {
+                    let two_digit: usize = raw_js_replacement[i + 1..end + 1]
+                        .parse()
+                        .unwrap_or(usize::MAX);
+                    if two_digit > 0 && two_digit <= groups.len() {
+                        end += 1;
+                    }
+                }
+                let idx: usize = raw_js_replacement[i + 1..end].parse().unwrap_or(0);
+                if idx == 0 {
+                    out.push_str(&strip_trim_strings(full_match, trim_strings));
+                } else if let Some(Some(cap)) = groups.get(idx - 1) {
+                    out.push_str(&strip_trim_strings(cap, trim_strings));
+                }
+                i = end;
+                continue;
+            }
+        }
+        let ch = raw_js_replacement[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn apply_boa_js_regex(
     input: &str,
     pattern: &str,
     flags: &str,
     raw_replacement: &str,
+    trim_strings: &[String],
 ) -> Result<String, String> {
     let input_js = serde_json::to_string(input).map_err(|e| e.to_string())?;
     let pat_js = serde_json::to_string(pattern).map_err(|e| e.to_string())?;
     let flags_js = serde_json::to_string(flags).map_err(|e| e.to_string())?;
     let repl_js = serde_json::to_string(raw_replacement).map_err(|e| e.to_string())?;
-    let script = format!(
-        "(function() {{ const re = new RegExp({pat_js}, {flags_js}); return ({input_js}).replace(re, {repl_js}); }})()"
-    );
+    let script = if trim_strings.is_empty() {
+        format!(
+            "(function() {{ const re = new RegExp({pat_js}, {flags_js}); return ({input_js}).replace(re, {repl_js}); }})()"
+        )
+    } else {
+        let trims_js = serde_json::to_string(trim_strings).map_err(|e| e.to_string())?;
+        format!(
+            "(function() {{ const re = new RegExp({pat_js}, {flags_js}); const trims = {trims_js}; const tpl = {repl_js}; const trimVal = (s) => {{ let v = String(s ?? ''); for (const t of trims) {{ if (t) v = v.split(t).join(''); }} return v; }}; return ({input_js}).replace(re, function() {{ const full = arguments[0]; const lastArg = arguments[arguments.length - 1]; const hasNamed = lastArg !== null && typeof lastArg === 'object'; const named = hasNamed ? lastArg : null; const groupsEnd = hasNamed ? arguments.length - 3 : arguments.length - 2; const groups = Array.prototype.slice.call(arguments, 1, groupsEnd); return tpl.replace(/\\$(\\$|&|\\d{{1,2}}|<([A-Za-z0-9_]+)>)/g, function(_, tok, namedKey) {{ if (tok === '$') return '$'; if (tok === '&') return trimVal(full); if (namedKey) return named && named[namedKey] !== undefined ? trimVal(named[namedKey]) : ''; const n = Number(tok); if (n === 0) return trimVal(full); return groups[n - 1] !== undefined ? trimVal(groups[n - 1]) : ''; }}); }}); }})()"
+        )
+    };
     with_boa_regex_ctx(|ctx| {
         let val = ctx
             .eval(boa_engine::Source::from_bytes(script.as_bytes()))
@@ -192,24 +282,74 @@ impl CompiledScriptRegex {
         }
     }
 
-    fn apply(&self, input: &str, rust_replacement: &str, raw_js_replacement: &str, global: bool) -> String {
+    fn apply(
+        &self,
+        input: &str,
+        rust_replacement: &str,
+        raw_js_replacement: &str,
+        global: bool,
+        trim_strings: &[String],
+    ) -> String {
+        let has_trims = trim_strings.iter().any(|t| !t.is_empty());
         match self {
             Self::Linear(re) => {
-                if global {
-                    re.replace_all(input, rust_replacement).into_owned()
+                if !has_trims {
+                    if global {
+                        re.replace_all(input, rust_replacement).into_owned()
+                    } else {
+                        re.replace(input, rust_replacement).into_owned()
+                    }
                 } else {
-                    re.replace(input, rust_replacement).into_owned()
+                    let replacer = |caps: &regex::Captures<'_>| {
+                        let full = caps.get(0).map(|m| m.as_str()).unwrap_or("");
+                        let groups: Vec<Option<&str>> = (1..caps.len())
+                            .map(|idx| caps.get(idx).map(|m| m.as_str()))
+                            .collect();
+                        expand_js_replacement_with_trimmed_captures(
+                            raw_js_replacement,
+                            full,
+                            &groups,
+                            |name| caps.name(name).map(|m| m.as_str()),
+                            trim_strings,
+                        )
+                    };
+                    if global {
+                        re.replace_all(input, replacer).into_owned()
+                    } else {
+                        re.replace(input, replacer).into_owned()
+                    }
                 }
             }
             Self::Fancy(re) => {
-                if global {
-                    re.replace_all(input, rust_replacement).into_owned()
+                if !has_trims {
+                    if global {
+                        re.replace_all(input, rust_replacement).into_owned()
+                    } else {
+                        re.replace(input, rust_replacement).into_owned()
+                    }
                 } else {
-                    re.replace(input, rust_replacement).into_owned()
+                    let replacer = |caps: &fancy_regex::Captures<'_>| {
+                        let full = caps.get(0).map(|m| m.as_str()).unwrap_or("");
+                        let groups: Vec<Option<&str>> = (1..caps.len())
+                            .map(|idx| caps.get(idx).map(|m| m.as_str()))
+                            .collect();
+                        expand_js_replacement_with_trimmed_captures(
+                            raw_js_replacement,
+                            full,
+                            &groups,
+                            |name| caps.name(name).map(|m| m.as_str()),
+                            trim_strings,
+                        )
+                    };
+                    if global {
+                        re.replace_all(input, replacer).into_owned()
+                    } else {
+                        re.replace(input, replacer).into_owned()
+                    }
                 }
             }
             Self::BoaJs { pattern, flags } => {
-                apply_boa_js_regex(input, pattern, flags, raw_js_replacement)
+                apply_boa_js_regex(input, pattern, flags, raw_js_replacement, trim_strings)
                     .unwrap_or_else(|_| input.to_string())
             }
         }
@@ -257,6 +397,20 @@ pub fn apply_regex_scripts_with_depth(
     for_display: bool,
     message_depth: Option<usize>,
 ) -> RegexRunReport {
+    apply_regex_scripts_with_context(input, scripts, placement, for_display, message_depth, None)
+}
+
+/// Full SillyTavern-compatible regex script runner supporting depth bounds, CBS macro expansion
+/// inside `replace_string`, and `substitute_regex` (`1`=raw, `2`=escaped) macro expansion inside
+/// `find_regex`.
+pub fn apply_regex_scripts_with_context(
+    input: &str,
+    scripts: &[RegexScript],
+    placement: RegexPlacement,
+    for_display: bool,
+    message_depth: Option<usize>,
+    mut cbs: Option<(&CbsContext<'_>, &mut CbsRuntimeState<'_>, &mut usize)>,
+) -> RegexRunReport {
     let mut current = input.to_string();
     let mut applied_names = Vec::new();
     let mut warnings = Vec::new();
@@ -286,8 +440,25 @@ pub fn apply_regex_scripts_with_depth(
             continue;
         }
 
-        let (pattern, case_insensitive, multi_line, dot_matches_new_line, global) =
+        let (raw_pattern, case_insensitive, multi_line, dot_matches_new_line, global) =
             parse_js_or_plain_regex(script.find_regex.trim());
+        let expanded_pattern_owned: Option<String> =
+            if matches!(script.substitute_regex, 1 | 2) && raw_pattern.contains("{{") {
+                if let Some((ctx, ref mut state, ref mut roll_seq)) = cbs.as_mut() {
+                    Some(expand_find_regex_macros(
+                        raw_pattern,
+                        script.substitute_regex == 2,
+                        ctx,
+                        state,
+                        roll_seq,
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+        let pattern = expanded_pattern_owned.as_deref().unwrap_or(raw_pattern);
 
         let re = match CompiledScriptRegex::compile_cached(
             pattern,
@@ -310,16 +481,33 @@ pub fn apply_regex_scripts_with_depth(
             }
         };
 
-        let js_replacement = expand_match_macro_for_js(&script.replace_string);
-        let rust_replacement = normalize_js_replacement(&js_replacement);
-        let mut next = re.apply(&current, rust_replacement.as_str(), js_replacement.as_str(), global);
-        if next != current && !script.trim_strings.is_empty() {
-            for trim_tok in &script.trim_strings {
-                if !trim_tok.is_empty() {
-                    next = next.replace(trim_tok, "");
-                }
+        let expanded_replace_owned: Option<String> = if script.replace_string.contains("{{") {
+            if let Some((ctx, ref mut state, ref mut roll_seq)) = cbs.as_mut() {
+                Some(expand_cbs_macros_stateful_with_seq(
+                    &script.replace_string,
+                    ctx,
+                    state,
+                    roll_seq,
+                ))
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
+        let replace_source = expanded_replace_owned
+            .as_deref()
+            .unwrap_or(&script.replace_string);
+
+        let js_replacement = expand_match_macro_for_js(replace_source);
+        let rust_replacement = normalize_js_replacement(&js_replacement);
+        let next = re.apply(
+            &current,
+            rust_replacement.as_str(),
+            js_replacement.as_str(),
+            global,
+            &script.trim_strings,
+        );
 
         if next != current {
             current = next;
@@ -336,6 +524,60 @@ pub fn apply_regex_scripts_with_depth(
         applied_names,
         warnings,
     }
+}
+
+fn expand_find_regex_macros(
+    pattern: &str,
+    escape_substituted: bool,
+    ctx: &CbsContext<'_>,
+    state: &mut CbsRuntimeState<'_>,
+    roll_seq: &mut usize,
+) -> String {
+    if !escape_substituted {
+        return expand_cbs_macros_stateful_with_seq(pattern, ctx, state, roll_seq);
+    }
+    let mut out = String::with_capacity(pattern.len());
+    let mut rest = pattern;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let bytes = after.as_bytes();
+        let mut depth = 1usize;
+        let mut i = 0usize;
+        let mut end = None;
+        while i + 1 < bytes.len() {
+            if bytes[i] == b'{' && bytes[i + 1] == b'{' {
+                depth += 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'}' && bytes[i + 1] == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        let Some(close_idx) = end else {
+            out.push_str("{{");
+            rest = after;
+            continue;
+        };
+        let raw_macro = &rest[start..start + 2 + close_idx + 2];
+        let expanded = expand_cbs_macros_stateful_with_seq(raw_macro, ctx, state, roll_seq);
+        if expanded != raw_macro {
+            out.push_str(&regex::escape(&expanded));
+        } else {
+            out.push_str(raw_macro);
+        }
+        rest = &after[close_idx + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn expand_match_macro_for_js(raw: &str) -> String {
@@ -372,7 +614,8 @@ fn parse_js_or_plain_regex(raw: &str) -> (&str, bool, bool, bool, bool) {
     (raw, false, false, false, true)
 }
 
-/// Convert common JS replacement sequences (`$1`, `$&`) into Rust regex syntax (`${1}`, `${0}`).
+/// Convert common JS replacement sequences (`$1`, `$&`, `$<name>`) into Rust regex syntax
+/// (`${1}`, `${0}`, `${name}`).
 fn normalize_js_replacement(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
     let bytes = raw.as_bytes();
@@ -389,6 +632,22 @@ fn normalize_js_replacement(raw: &str) -> String {
                     out.push_str("$$");
                     i += 2;
                     continue;
+                }
+                b'<' => {
+                    if let Some(rel_close) = raw[i + 2..].find('>') {
+                        let name = &raw[i + 2..i + 2 + rel_close];
+                        if !name.is_empty()
+                            && name
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        {
+                            out.push_str("${");
+                            out.push_str(name);
+                            out.push('}');
+                            i = i + 2 + rel_close + 1;
+                            continue;
+                        }
+                    }
                 }
                 b'0'..=b'9' => {
                     let start = i + 1;
@@ -432,6 +691,7 @@ mod tests {
                 min_depth: None,
                 max_depth: None,
                 trim_strings: Vec::new(),
+                substitute_regex: 0,
             },
             RegexScript {
                 id: "wrap_tag".into(),
@@ -446,6 +706,7 @@ mod tests {
                 min_depth: None,
                 max_depth: None,
                 trim_strings: Vec::new(),
+                substitute_regex: 0,
             },
             RegexScript {
                 id: "pcre_lookaround".into(),
@@ -460,6 +721,7 @@ mod tests {
                 min_depth: None,
                 max_depth: None,
                 trim_strings: Vec::new(),
+                substitute_regex: 0,
             },
             RegexScript {
                 id: "pcre_backref".into(),
@@ -474,6 +736,7 @@ mod tests {
                 min_depth: None,
                 max_depth: None,
                 trim_strings: Vec::new(),
+                substitute_regex: 0,
             },
             RegexScript {
                 id: "invalid_syntax".into(),
@@ -488,6 +751,7 @@ mod tests {
                 min_depth: None,
                 max_depth: None,
                 trim_strings: Vec::new(),
+                substitute_regex: 0,
             },
         ];
 
@@ -520,6 +784,7 @@ mod tests {
             min_depth: None,
             max_depth: None,
             trim_strings: Vec::new(),
+            substitute_regex: 0,
         };
         assert!(is_html_ui_regex_script(&html_widget));
 
@@ -550,6 +815,7 @@ mod tests {
             min_depth: None,
             max_depth: None,
             trim_strings: Vec::new(),
+            substitute_regex: 0,
         };
         let report = apply_regex_scripts(
             r#"正常文本 <note>保留括号</note> 以及示例 = "<note>不替换</note>""#,
@@ -581,6 +847,7 @@ mod tests {
                 min_depth: None,
                 max_depth: None,
                 trim_strings: Vec::new(),
+                substitute_regex: 0,
             },
             RegexScript {
                 id: "prune_old_summary".into(),
@@ -595,6 +862,7 @@ mod tests {
                 min_depth: Some(2),
                 max_depth: None,
                 trim_strings: Vec::new(),
+                substitute_regex: 0,
             },
         ];
 
@@ -623,5 +891,109 @@ mod tests {
             Some(2),
         );
         assert_eq!(older.output, "旧正文。");
+    }
+
+    #[test]
+    fn trim_strings_only_strip_matched_captures_without_corrupting_outer_prose() {
+        let scripts = vec![RegexScript {
+            id: "trim_fence_inside_tag".into(),
+            name: "Unwrap Fenced Block".into(),
+            enabled: true,
+            find_regex: "/<panel>([\\s\\S]*?)<\\/panel>/g".into(),
+            replace_string: "<div>$1</div>".into(),
+            placement: vec![RegexPlacement::AiOutput],
+            markdown_only: false,
+            prompt_only: false,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: vec!["```".into()],
+            substitute_regex: 0,
+        }];
+
+        let input = "正文代码块：\n```rust\nfn main() {}\n```\n<panel>```状态内容```</panel>";
+        let report = apply_regex_scripts(input, &scripts, RegexPlacement::AiOutput, false);
+        assert!(
+            report.output.contains("```rust\nfn main() {}\n```"),
+            "outer unrelated code fence must remain intact: {}",
+            report.output
+        );
+        assert!(
+            report.output.contains("<div>状态内容</div>"),
+            "trim_strings must strip fences inside captured group: {}",
+            report.output
+        );
+    }
+
+    #[test]
+    fn supports_js_named_capture_groups_and_cbs_macro_substitution_in_regex() {
+        use std::collections::BTreeMap;
+
+        let ctx = CbsContext {
+            char_name: "顾清澜",
+            user_name: "A.B (1)",
+            session_id: "sess_rx",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            global_vars: &mut global,
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+        let mut roll_seq = 0usize;
+
+        let scripts = vec![
+            RegexScript {
+                id: "meow_escape".into(),
+                name: "思维链标签转义".into(),
+                enabled: true,
+                find_regex: "/<(?<tag>/?think_nya)>/gi".into(),
+                replace_string: "&lt;&#8203;$<tag>&gt;".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "sub_escaped".into(),
+                name: "Escaped User Find + CBS Replace".into(),
+                enabled: true,
+                find_regex: "/{{user}}/g".into(),
+                replace_string: "[{{char}}→{{match}}]".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 2,
+            },
+        ];
+
+        // "AXB (1)" must NOT match escaped "A.B (1)"; literal "A.B (1)" MUST match!
+        let report = apply_regex_scripts_with_context(
+            "<think_nya>hi</think_nya> AXB (1) vs A.B (1)",
+            &scripts,
+            RegexPlacement::AiOutput,
+            false,
+            Some(1),
+            Some((&ctx, &mut state, &mut roll_seq)),
+        );
+        assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
+        assert_eq!(
+            report.output,
+            "&lt;&#8203;think_nya&gt;hi&lt;&#8203;/think_nya&gt; AXB (1) vs [顾清澜→A.B (1)]"
+        );
     }
 }

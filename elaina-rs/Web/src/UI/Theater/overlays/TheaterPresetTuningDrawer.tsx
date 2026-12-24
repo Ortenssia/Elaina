@@ -1,0 +1,251 @@
+import React, { useMemo, useState } from "react";
+import type {
+  TheaterPreset,
+  TheaterRoleMergeStrategy,
+} from "../../../Service/theaterApi";
+import { theaterFoley } from "../theaterFoley";
+
+interface TheaterPresetTuningDrawerProps {
+  open: boolean;
+  preset: TheaterPreset | null;
+  saving?: boolean;
+  onSavePreset: (nextPreset: TheaterPreset) => Promise<void>;
+  onOpenFullCodex: () => void;
+  onClose: () => void;
+}
+
+const ROLE_MERGE_OPTIONS: Array<{
+  value: TheaterRoleMergeStrategy;
+  label: string;
+  desc: string;
+}> = [
+  { value: "native", label: "原生 Native", desc: "保留各条原始 system/user/assistant 角色" },
+  { value: "merge_consecutive", label: "Semi-Strict", desc: "保留首段 system，中后段 system 转 user 并合并连续同角色" },
+  { value: "strict_alternating", label: "Strict", desc: "中后段 system 标 [System Note] 并严格交替角色" },
+  { value: "single_user", label: "Single-User", desc: "将全部中后段指令与对话折入单条 user" },
+];
+
+/**
+ * Top-bar first-class Preset Tuning Drawer (`预设调优台`):
+ * Visually toggle individual prompt entries (e.g. Meowssiah switches, TRANS-AM modes),
+ * adjust Prompt Post-Processing (`roleMerge`), and toggle SPreset without digging into JSON.
+ */
+export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps> = ({
+  open,
+  preset,
+  saving = false,
+  onSavePreset,
+  onOpenFullCodex,
+  onClose,
+}) => {
+  const [query, setQuery] = useState("");
+  const [filterMode, setFilterMode] = useState<"all" | "enabled" | "disabled">("all");
+
+  const toggleablePrompts = useMemo(() => {
+    if (!preset) return [];
+    const q = query.trim().toLowerCase();
+    return preset.prompts
+      .map((blk, idx) => ({ blk, idx }))
+      .filter(({ blk }) => !blk.marker)
+      .filter(({ blk }) => {
+        if (filterMode === "enabled" && !blk.enabled) return false;
+        if (filterMode === "disabled" && blk.enabled) return false;
+        if (!q) return true;
+        return (
+          blk.name.toLowerCase().includes(q) ||
+          blk.identifier.toLowerCase().includes(q) ||
+          blk.content.toLowerCase().includes(q)
+        );
+      });
+  }, [preset, query, filterMode]);
+
+  if (!open || !preset) return null;
+
+  const enabledCount = preset.prompts.filter((p) => !p.marker && p.enabled).length;
+  const totalNonMarker = preset.prompts.filter((p) => !p.marker).length;
+
+  const handleTogglePrompt = (promptIdx: number) => {
+    theaterFoley.playClick("soft");
+    const nextPrompts = preset.prompts.map((p, idx) =>
+      idx === promptIdx ? { ...p, enabled: !p.enabled } : p,
+    );
+    void onSavePreset({ ...preset, prompts: nextPrompts });
+  };
+
+  const handleChangeRoleMerge = (roleMerge: TheaterRoleMergeStrategy) => {
+    theaterFoley.playClick("soft");
+    void onSavePreset({ ...preset, roleMerge });
+  };
+
+  const handleToggleSPreset = () => {
+    theaterFoley.playClick("soft");
+    void onSavePreset({ ...preset, spresetEnabled: preset.spresetEnabled === false });
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`预设调优台 · ${preset.name}`}
+      onClick={onClose}
+      className="fixed inset-0 z-[82] flex justify-end bg-[#1D1714]/45 backdrop-blur-[2px]"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex h-full w-full max-w-[460px] flex-col border-l border-[#C5A265]/55 bg-[#FBF6EB] text-[#2F2418] shadow-[-12px_0_32px_rgba(40,28,16,0.22)]"
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-[#DFCCA8] bg-[#F4EBD7]/90 px-4 py-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-[13.5px] font-semibold truncate">{preset.name}</span>
+              <span className="shrink-0 rounded bg-[#38487E]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#38487E]">
+                {enabledCount} / {totalNonMarker} 已启用
+              </span>
+            </div>
+            <div className="mt-0.5 text-[10.5px] text-[#7D6A50]">
+              预设调优台 · 拨动开关即刻生效并自动落盘
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenFullCodex();
+              }}
+              className="rounded-md border border-[#C5A265]/55 bg-[#FFFDF7] px-2 py-1 text-[11px] text-[#5C4426] hover:bg-[#EFE2C6] cursor-pointer"
+            >
+              高级编辑
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md border border-[#C5A265]/55 bg-[#FFFDF7] px-2 py-1 text-[11px] text-[#7A2A34] hover:bg-[#EFE2C6] cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        {/* Post-Processing + SPreset Quick Controls */}
+        <div className="space-y-2.5 border-b border-[#E4D3B3] bg-[#F7F0E0]/75 px-4 py-3 text-[11px]">
+          <div>
+            <div className="mb-1.5 font-semibold text-[#6E5434]">
+              Prompt 后处理（角色合并策略）
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {ROLE_MERGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleChangeRoleMerge(opt.value)}
+                  title={opt.desc}
+                  className={`rounded-md border px-2 py-1 text-left transition-colors cursor-pointer ${
+                    preset.roleMerge === opt.value
+                      ? "border-[#38487E] bg-[#38487E] text-[#FBF7EE] font-semibold"
+                      : "border-[#D5C2A0] bg-[#FFFDF8] text-[#5C4426] hover:bg-[#F3E8D0]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {preset.spreset && (
+            <div className="flex items-center justify-between rounded-lg border border-[#C5A265]/45 bg-[#FFFDF7] px-3 py-1.5">
+              <div>
+                <div className="font-semibold text-[#5C4426]">SPreset 扩展脚本管线</div>
+                <div className="text-[10px] text-[#85725C]">
+                  含真实对话上下文、持久化 chatMetadata 与虚拟工具流
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleToggleSPreset}
+                className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                  preset.spresetEnabled !== false
+                    ? "bg-[#9E3B49] text-white"
+                    : "bg-[#E7DAC1] text-[#6E5C49]"
+                }`}
+              >
+                {preset.spresetEnabled !== false ? "已启用" : "已暂停"}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Search + Filter */}
+        <div className="flex items-center gap-2 border-b border-[#E4D3B3] px-4 py-2 text-[11px]">
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="筛选条目名称 / 关键词（如 视角、文风、防抢话…）"
+            className="min-w-0 flex-1 rounded-md border border-[#D4C09B] bg-[#FFFDF8] px-2.5 py-1 text-[11.5px] text-[#2F2418] outline-none focus:border-[#38487E]"
+          />
+          <div className="inline-flex shrink-0 rounded-md border border-[#D4C09B] bg-[#FFFDF8] p-0.5 text-[10px]">
+            {(["all", "enabled", "disabled"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setFilterMode(m)}
+                className={`rounded px-1.5 py-0.5 cursor-pointer ${
+                  filterMode === m ? "bg-[#38487E] text-white font-medium" : "text-[#7A6750]"
+                }`}
+              >
+                {m === "all" ? "全部" : m === "enabled" ? "开启" : "关闭"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Prompt Toggle List */}
+        <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-1.5">
+          {toggleablePrompts.length === 0 ? (
+            <div className="py-10 text-center text-[11.5px] text-[#85725C]">
+              没有匹配的预设条目
+            </div>
+          ) : (
+            toggleablePrompts.map(({ blk, idx }) => (
+              <label
+                key={`${blk.id}_${idx}`}
+                className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 transition-colors cursor-pointer ${
+                  blk.enabled
+                    ? "border-[#C5A265]/55 bg-[#FFFDF8]"
+                    : "border-[#E5D7BD]/70 bg-[#F5EDE0]/55 opacity-75"
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={blk.enabled}
+                  disabled={saving}
+                  onChange={() => handleTogglePrompt(idx)}
+                  className="mt-0.5 h-3.5 w-3.5 accent-[#38487E] cursor-pointer"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[12px] font-medium text-[#2F2418]">
+                      {blk.name || blk.identifier}
+                    </span>
+                    <span className="shrink-0 rounded bg-[#EFE4CE] px-1.5 py-0.5 font-mono text-[9.5px] text-[#7A6243]">
+                      {blk.role}
+                      {blk.injectionPosition === "in_chat" ? ` @D${blk.injectionDepth}` : ""}
+                    </span>
+                  </div>
+                  {blk.content.trim() && (
+                    <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[#7B6A55]">
+                      {blk.content.trim().slice(0, 140)}
+                    </div>
+                  )}
+                </div>
+              </label>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

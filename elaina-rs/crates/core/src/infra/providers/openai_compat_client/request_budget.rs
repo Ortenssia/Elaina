@@ -1,12 +1,27 @@
-//! Complete request preflight. Text uses the model's BPE when known; unknown
-//! encodings use conservative UTF-8 byte accounting. JSON/envelope overhead is
-//! intentionally included, not advertised as provider billing-token equality.
+//! Complete request preflight. Text uses the model's BPE when known, falling
+//! back to a process-wide cached `o200k_base` BPE tokenizer (and `chars / 2`
+//! only if `o200k_base` fails or on oversized single fields). JSON/envelope
+//! overhead is intentionally included, not advertised as provider billing-token equality.
 use crate::{AppError, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 const ENVELOPE_RESERVE: usize = 256;
+
+fn fallback_o200k_bpe() -> Option<&'static tiktoken_rs::CoreBPE> {
+    static O200K: OnceLock<Option<tiktoken_rs::CoreBPE>> = OnceLock::new();
+    O200K.get_or_init(|| tiktoken_rs::o200k_base().ok()).as_ref()
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct BudgetOptions {
+    /// Caller already budgeted the message list (e.g. Theater prompt assembler):
+    /// validate payload byte limits, tool links, and media rules, and strip internal
+    /// markers, without silently pruning history or pre-history anchor turns.
+    pub pre_budgeted: bool,
+}
 
 #[derive(Debug)]
 pub(super) struct BudgetReport {
@@ -120,10 +135,42 @@ fn media_reserve(message: &Value) -> Result<usize> {
     Ok(reserve)
 }
 
+fn is_protected_message(message: &Value) -> bool {
+    message
+        .get("_protected")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || message
+            .get("_pre_history")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+}
+
+fn strip_internal_budget_markers(body: &mut Value) {
+    if let Some(messages) = body["messages"].as_array_mut() {
+        for message in messages {
+            if let Some(obj) = message.as_object_mut() {
+                obj.remove("_protected");
+                obj.remove("_pre_history");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn enforce(
     body: &mut Value,
     context: Option<u32>,
     reserved_output: u32,
+) -> Result<BudgetReport> {
+    enforce_with_options(body, context, reserved_output, BudgetOptions::default())
+}
+
+pub(super) fn enforce_with_options(
+    body: &mut Value,
+    context: Option<u32>,
+    reserved_output: u32,
+    options: BudgetOptions,
 ) -> Result<BudgetReport> {
     if payload_size(body) > MAX_REQUEST_BYTES {
         return Err(error(
@@ -133,11 +180,12 @@ pub(super) fn enforce(
         ));
     }
     let model = body["model"].as_str().unwrap_or("");
-    let bpe = tiktoken_rs::bpe_for_model(model).ok();
-    let counting = if bpe.is_some() {
-        "model_bpe_with_envelope_reserve"
-    } else {
-        "conservative_utf8_bytes"
+    let (bpe, counting) = match tiktoken_rs::bpe_for_model(model).ok() {
+        Some(model_bpe) => (Some(model_bpe), "model_bpe_with_envelope_reserve"),
+        None => match fallback_o200k_bpe() {
+            Some(o200k) => (Some(o200k), "o200k_bpe_with_envelope_reserve"),
+            None => (None, "char_half_fallback"),
+        },
     };
     let large_field_fallback = std::cell::Cell::new(false);
     let count = |value: &Value| -> usize {
@@ -145,9 +193,9 @@ pub(super) fn enforce(
         if text.len() > 65_536 {
             // Avoid pathological BPE work on huge unbroken tool/attachment data.
             large_field_fallback.set(true);
-            text.len()
+            text.chars().count() / 2
         } else {
-            bpe.map_or(text.len(), |bpe| bpe.count_ordinary(&text))
+            bpe.map_or_else(|| text.chars().count() / 2, |bpe| bpe.count_ordinary(&text))
         }
     };
     let output = body["max_completion_tokens"]
@@ -162,6 +210,7 @@ pub(super) fn enforce(
     let mut rest = body.clone();
     rest.as_object_mut().unwrap().remove("messages");
     let fixed = count(&rest) + ENVELOPE_RESERVE;
+    let effective_context = if options.pre_budgeted { None } else { context };
     let costs = messages
         .iter()
         .map(|m| {
@@ -193,16 +242,18 @@ pub(super) fn enforce(
     if let Some(last_user) = last_user {
         let mut start = 0;
         while start < last_user
-            && context.is_some_and(|limit| input.saturating_add(output) > limit as usize)
+            && effective_context.is_some_and(|limit| input.saturating_add(output) > limit as usize)
         {
             let end = ((start + 1)..=last_user)
                 .find(|&i| messages[i]["role"] == "user")
                 .unwrap_or(last_user);
-            // Instructions may appear mid-history. Never discard a group that
-            // contains an instruction or leave half a tool exchange behind.
-            let removable = !messages[start..end]
-                .iter()
-                .any(|m| matches!(m["role"].as_str(), Some("system" | "developer")));
+            // Instructions and pre-history anchor turns may appear before or
+            // mid-history. Never discard a group that contains a system/developer
+            // prompt, an explicitly protected anchor, or half a tool exchange.
+            let removable = !messages[start..end].iter().any(|m| {
+                matches!(m["role"].as_str(), Some("system" | "developer"))
+                    || is_protected_message(m)
+            });
             if removable {
                 for i in start..end {
                     keep[i] = false;
@@ -213,12 +264,12 @@ pub(super) fn enforce(
             start = end;
         }
     }
-    if context.is_some_and(|limit| input.saturating_add(output) > limit as usize) {
+    if effective_context.is_some_and(|limit| input.saturating_add(output) > limit as usize) {
         return Err(error(
             "context_budget_exceeded",
             "完整请求超过显式配置的请求上限，请检查请求预算设置（含系统提示和工具信息）",
             json!({
-                "input_tokens":input,"reserved_output_tokens":output,"context_window_tokens":context,"counting":counting
+                "input_tokens":input,"reserved_output_tokens":output,"context_window_tokens":effective_context,"counting":counting
             }),
         ));
     }
@@ -232,8 +283,9 @@ pub(super) fn enforce(
         });
         validate_tool_links(messages)?;
     }
+    strip_internal_budget_markers(body);
     let counting = if bpe.is_some() && large_field_fallback.get() {
-        "model_bpe_with_large_field_byte_fallback"
+        "bpe_with_large_field_char_fallback"
     } else {
         counting
     };

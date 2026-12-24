@@ -1,0 +1,240 @@
+import React from "react";
+import type {
+  TheaterSession,
+  TheaterWorldbook,
+} from "../../../Service/theaterApi";
+import type { TheaterStatusBlock } from "../theaterRichText";
+import {
+  TheaterHtmlWidget,
+  type ExtractedCardHtmlWidget,
+  type TheaterHtmlWidgetSeedContext,
+} from "../TheaterHtmlWidget";
+import { TheaterStatusCard } from "../renderers/theaterRenderPrimitives";
+import { theaterFoley } from "../theaterFoley";
+
+export interface TheaterWideStatusModalProps {
+  sessionId: string | null;
+  turnId: string;
+  cardName: string;
+  effectiveRenderPipeline: "grimoire" | "tavern_compat";
+  leftDossierView: "grimoire" | "card_html";
+  setLeftDossierView: (v: "grimoire" | "card_html") => void;
+  totalFields: number;
+  frontispieceStatusBlocks: TheaterStatusBlock[];
+  statusWidgets: ExtractedCardHtmlWidget[];
+  widgetSeedContext: TheaterHtmlWidgetSeedContext;
+  onClose: () => void;
+  onOpenCompactionSettings: () => void;
+  onUpdateStatData: (nextStat: Record<string, unknown>, merge: boolean) => void;
+  onSetMessage: (mid: number, msg: string, sid?: number) => void;
+  onCreateMessages: (msgs: Array<{ role: "user" | "assistant"; message: string }>) => void;
+  onSendText: (txt: string) => void;
+  onSetInput: (txt: string) => void;
+  onNotice: (msg: string) => void;
+  onFallbackToGrimoire: () => void;
+  onSessionUpdated: (nextSession: TheaterSession) => void;
+  onWorldbooksUpdated: (nextWorldbooks: TheaterWorldbook[]) => void;
+  onGlobalVarsUpdated?: (nextGlobalVars: Record<string, string>) => void;
+  onTriggerContinue: () => void;
+}
+
+export const TheaterWideStatusModal: React.FC<TheaterWideStatusModalProps> = ({
+  sessionId,
+  turnId,
+  cardName,
+  effectiveRenderPipeline,
+  leftDossierView,
+  setLeftDossierView,
+  totalFields,
+  frontispieceStatusBlocks,
+  statusWidgets,
+  widgetSeedContext,
+  onClose,
+  onOpenCompactionSettings,
+  onUpdateStatData,
+  onSetMessage,
+  onCreateMessages,
+  onSendText,
+  onSetInput,
+  onNotice,
+  onFallbackToGrimoire,
+  onSessionUpdated,
+  onWorldbooksUpdated,
+  onGlobalVarsUpdated,
+  onTriggerContinue,
+}) => {
+  const showingCardHtmlHud =
+    effectiveRenderPipeline === "tavern_compat" &&
+    (leftDossierView === "card_html" || frontispieceStatusBlocks.length === 0) &&
+    statusWidgets.length > 0;
+
+  return (
+    <div
+      onClick={() => {
+        theaterFoley.playClick("soft");
+        onClose();
+      }}
+      className="absolute inset-0 z-50 bg-[#141318]/72 flex items-center justify-center p-5"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`w-[min(980px,95vw)] max-h-[90vh] flex flex-col rounded-[14px] border shadow-[0_18px_48px_rgba(16,14,22,0.42)] overflow-hidden ${
+          showingCardHtmlHud
+            ? "border-[#3A384A] bg-[#16151C] text-[#E6E2DC]"
+            : "border-[#C5A265]/75 bg-[#FAF4E7] text-[#2F231D]"
+        }`}
+      >
+        <div
+          className={`flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2 ${
+            showingCardHtmlHud
+              ? "border-[#2D2B3A] bg-[#1D1B26]"
+              : "border-[#DFCEB0] bg-[#F3E8D3]"
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span
+              className={`text-[12.5px] font-semibold truncate ${
+                showingCardHtmlHud ? "text-[#EAE4D9]" : "text-[#5E4122]"
+              }`}
+            >
+              ✦ {cardName} · 状态档案
+              {totalFields > 0 ? `（${totalFields} 项）` : ""}
+            </span>
+            {effectiveRenderPipeline === "tavern_compat" &&
+              statusWidgets.length > 0 &&
+              frontispieceStatusBlocks.length > 0 && (
+                <div className="inline-flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setLeftDossierView("grimoire");
+                    }}
+                    className={`cursor-pointer transition-colors ${
+                      leftDossierView === "grimoire"
+                        ? showingCardHtmlHud
+                          ? "font-semibold text-[#F0D4A0] underline underline-offset-[3px]"
+                          : "font-semibold text-[#7A2A34] underline decoration-[#C5A265]/80 underline-offset-[3px]"
+                        : showingCardHtmlHud
+                          ? "text-[#9C96AA] hover:text-[#EAE4D9]"
+                          : "text-[#867154] hover:text-[#3B2E24]"
+                    }`}
+                  >
+                    羊皮纸档案
+                  </button>
+                  <span className={showingCardHtmlHud ? "text-[#4D4A5E]" : "text-[#C5A265]/60"}>
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setLeftDossierView("card_html");
+                    }}
+                    className={`cursor-pointer transition-colors ${
+                      leftDossierView === "card_html"
+                        ? showingCardHtmlHud
+                          ? "font-semibold text-[#A7B9F8] underline underline-offset-[3px]"
+                          : "font-semibold text-[#38487E] underline decoration-[#38487E]/70 underline-offset-[3px]"
+                        : showingCardHtmlHud
+                          ? "text-[#9C96AA] hover:text-[#EAE4D9]"
+                          : "text-[#867154] hover:text-[#3B2E24]"
+                    }`}
+                  >
+                    卡内原版面板
+                  </button>
+                </div>
+              )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                onClose();
+                onOpenCompactionSettings();
+              }}
+              className={`text-[10.5px] hover:underline cursor-pointer ${
+                showingCardHtmlHud
+                  ? "text-[#9C96AA] hover:text-[#E6E2DC]"
+                  : "text-[#7D684A] hover:text-[#38487E]"
+              }`}
+            >
+              旧状态减脂设置
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                onClose();
+              }}
+              className={`shrink-0 rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                showingCardHtmlHud
+                  ? "border-[#413E52] bg-[#252331] text-[#EAE4D9] hover:bg-[#312E40]"
+                  : "border-[#C5A265]/60 bg-[#FBF6EB] text-[#7A2A34] hover:bg-[#F5EBD6]"
+              }`}
+            >
+              关闭 ✕
+            </button>
+          </div>
+        </div>
+        <div
+          className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden select-text ${
+            showingCardHtmlHud ? "p-0" : "p-4 space-y-3"
+          }`}
+        >
+          {showingCardHtmlHud ? (
+            statusWidgets.slice(0, 1).map((w) => (
+              <TheaterHtmlWidget
+                sessionId={sessionId}
+                key={`wide-widget-${w.id}-${turnId}`}
+                widget={w}
+                seed={widgetSeedContext}
+                minHeight={240}
+                maxHeight={16000}
+                onUpdateStatData={onUpdateStatData}
+                onSetMessage={(mid, msg, sid) => {
+                  onClose();
+                  onSetMessage(mid, msg, sid);
+                }}
+                onCreateMessages={(msgs) => {
+                  onClose();
+                  onCreateMessages(msgs);
+                }}
+                onSendText={(txt) => {
+                  onClose();
+                  onSendText(txt);
+                }}
+                onSetInput={(txt) => {
+                  onClose();
+                  onSetInput(txt);
+                }}
+                onNotice={onNotice}
+                onFallbackToGrimoire={() => {
+                  onClose();
+                  onFallbackToGrimoire();
+                }}
+                onSessionUpdated={onSessionUpdated}
+                onWorldbooksUpdated={onWorldbooksUpdated}
+                onGlobalVarsUpdated={onGlobalVarsUpdated}
+                onTriggerContinue={() => {
+                  onClose();
+                  onTriggerContinue();
+                }}
+              />
+            ))
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {frontispieceStatusBlocks.map((block, bIdx) => (
+                <TheaterStatusCard
+                  key={`wide-modal-status-${turnId}-${bIdx}`}
+                  block={block}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

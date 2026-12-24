@@ -1,10 +1,15 @@
+import type { CardAccentPalette, TheaterStageSurfaceTheme } from "./themeTokens";
+
 export const SANDBOX_CHANNEL = "elaina_sandbox_v1" as const;
 
 export type SandboxRpcMethod =
   | "variables.batch"
   | "messages.batch"
   | "lorebook.batch"
-  | "slash.exec";
+  | "slash.exec"
+  | "generate.raw"
+  | "preset.update"
+  | "regex.update";
 
 export type TavernHostEventName =
   | "message_received"
@@ -24,13 +29,27 @@ export interface SandboxSeedChatMessage {
   data: { stat_data: Record<string, unknown> };
 }
 
+export interface SandboxLocalGalleryMap {
+  cardId: string;
+  byRelPath: Record<string, string>;
+  byFileName: Record<string, string>;
+}
+
 export interface SandboxSeedContext {
   statData: Record<string, unknown>;
   variables: Record<string, string>;
+  globalVars?: Record<string, string>;
   chatMessages: SandboxSeedChatMessage[];
   currentMessageId: number;
   lastMessageId: number;
   personaName: string;
+  stageTheme?: TheaterStageSurfaceTheme;
+  cardAccent?: CardAccentPalette | null;
+  charWorldbookNames?: {
+    primary: string | null;
+    additional: string[];
+  };
+  worldbookNames?: string[];
   charData: {
     name: string;
     description: string;
@@ -39,6 +58,38 @@ export interface SandboxSeedContext {
     first_mes: string;
     alternate_greetings?: string[];
   };
+  activePreset?: {
+    id: string;
+    name: string;
+    prompts: Array<{
+      id: string;
+      identifier: string;
+      name: string;
+      role: string;
+      content: string;
+      enabled: boolean;
+      marker?: boolean;
+      injection_position?: number;
+      injection_depth?: number;
+      injection_order?: number;
+    }>;
+  };
+  presetNames?: string[];
+  tavernRegexes?: Array<{
+    id: string;
+    script_name: string;
+    find_regex: string;
+    replace_string: string;
+    enabled: boolean;
+    markdown_only?: boolean;
+    prompt_only?: boolean;
+  }>;
+  lorebookEntries?: Array<{
+    book: string;
+    name: string;
+    content: string;
+  }>;
+  localGallery?: SandboxLocalGalleryMap | null;
 }
 
 export interface SandboxDiagnosticsSnapshot {
@@ -47,6 +98,18 @@ export interface SandboxDiagnosticsSnapshot {
   scriptErrors: string[];
   loadedVendors: string[];
   tauriLeakDetected: boolean;
+}
+
+export interface SandboxHealthReport {
+  phase: "early" | "settled";
+  textLen: number;
+  visibleElements: number;
+  rootHeight: number;
+  scriptErrorCount: number;
+  missingApiCount: number;
+  failedUrlCount: number;
+  emptyRender: boolean;
+  oversized: boolean;
 }
 
 export type HostToSandboxMessage =
@@ -63,7 +126,8 @@ export type HostToSandboxMessage =
       channel: typeof SANDBOX_CHANNEL;
       instanceId: string;
       type: "elaina_sandbox_patch_state";
-      seed: SandboxSeedContext;
+      seed: Partial<SandboxSeedContext>;
+      partial?: boolean;
     }
   | {
       channel: typeof SANDBOX_CHANNEL;
@@ -80,6 +144,16 @@ export type HostToSandboxMessage =
       type: "elaina_sandbox_host_event";
       eventName: TavernHostEventName | string;
       payload?: unknown;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_sandbox_prompt_ready_request";
+      requestId: string;
+      payload: {
+        chat: Array<Record<string, unknown>>;
+        dryRun?: boolean;
+      };
     };
 
 export type SandboxToHostMessage =
@@ -100,6 +174,19 @@ export type SandboxToHostMessage =
       instanceId: string;
       type: "elaina_sandbox_diagnostics";
       diagnostics: SandboxDiagnosticsSnapshot;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_sandbox_health";
+      health: SandboxHealthReport;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_sandbox_custom_event";
+      eventName: string;
+      payload?: unknown;
     }
   | {
       channel: typeof SANDBOX_CHANNEL;
@@ -137,8 +224,23 @@ export type SandboxToHostMessage =
   | {
       channel: typeof SANDBOX_CHANNEL;
       instanceId: string;
+      type: "elaina_th_script_buttons";
+      scriptId: string;
+      scriptName: string;
+      buttons: Array<{ name: string; visible: boolean }>;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
       type: "elaina_sandbox_rpc_request";
       requestId: string;
       method: SandboxRpcMethod;
       params: Record<string, unknown>;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_sandbox_prompt_ready_response";
+      requestId: string;
+      chat: Array<Record<string, unknown>>;
     };

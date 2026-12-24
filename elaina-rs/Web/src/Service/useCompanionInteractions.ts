@@ -252,7 +252,7 @@ export const useCompanionInteractions = ({
       return;
 
     const textOnlyRoast = (generation: number) => {
-      if (!isProactiveDialogueGenerationCurrent(generation)) return;
+      if (settingsOpenRef.current || !isProactiveDialogueGenerationCurrent(generation)) return;
       void submitUserPrompt(
         `请进行一次定时围观吐槽，风格=${runtimeConfig.companion.roast.style}，长度=${runtimeConfig.companion.roast.length}。不要等待用户提问，直接评价当前状态或桌面陪伴氛围。`,
         {
@@ -284,7 +284,8 @@ export const useCompanionInteractions = ({
         }
 
         if (
-          !isProactiveDialogueGenerationCurrent(generation)
+          settingsOpenRef.current
+          || !isProactiveDialogueGenerationCurrent(generation)
           || !armProactiveVisionFollowUp(generation)
         ) {
           await commandBus.cleanupCapture(capturePath);
@@ -317,7 +318,7 @@ export const useCompanionInteractions = ({
     const runTimedRoast = async () => {
       // Readiness + proactive-mode gates.
       if (submissionLocked || statusText !== "ready") return;
-      if (mediaBusy || settingsOpen) return;
+      if (mediaBusy || settingsOpen || settingsOpenRef.current) return;
       const generation = captureProactiveDialogueGeneration();
       try {
         const proactive = await commandBus.getProactiveMode();
@@ -326,7 +327,7 @@ export const useCompanionInteractions = ({
         console.warn("Timed roast skipped because proactive mode could not be read:", err);
         return;
       }
-      if (!isProactiveDialogueGenerationCurrent(generation)) return;
+      if (settingsOpenRef.current || !isProactiveDialogueGenerationCurrent(generation)) return;
 
       const visualEnabled = visualRoastGrant?.granted === true
         && isModelRouteEnabled(runtimeConfig.vision_primary);
@@ -354,7 +355,7 @@ export const useCompanionInteractions = ({
   ]);
 
   useEffect(() => {
-    if (!windowHovered) {
+    if (!windowHovered || settingsOpen) {
       longHoverGreetingShownRef.current = false;
       return;
     }
@@ -368,7 +369,7 @@ export const useCompanionInteractions = ({
     }
 
     const timer = window.setTimeout(() => {
-      if (statusText === "ready" && !submissionLocked) {
+      if (statusText === "ready" && !submissionLocked && !settingsOpenRef.current) {
         longHoverGreetingShownRef.current = true;
         const greeting = getRandomLongHoverGreeting();
         if (greeting) {
@@ -388,7 +389,7 @@ export const useCompanionInteractions = ({
     }, 3500);
 
     return () => window.clearTimeout(timer);
-  }, [windowHovered, statusText, submissionLocked]);
+  }, [windowHovered, statusText, submissionLocked, settingsOpen]);
 
   return {
     handlePartClick,

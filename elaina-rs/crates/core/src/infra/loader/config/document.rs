@@ -298,6 +298,8 @@ mod image_route_tests {
                 api_type: Default::default(),
                 base_url: "https://relay.example/v1".into(),
                 api_key: "sk-test".into(),
+                api_keys: vec!["sk-backup-1".into(), "sk-backup-2".into()],
+                api_key_strategy: crate::infra::loader::config::ApiKeyRotationStrategy::RoundRobin,
                 timeout_seconds: 30,
                 max_tokens: 2048,
                 temperature: 0.8,
@@ -305,10 +307,25 @@ mod image_route_tests {
         );
         let yaml = encode(&config).unwrap();
         assert!(yaml.contains("enabled_models"));
+        assert!(yaml.contains("api_keys"));
+        assert!(yaml.contains("round_robin"));
         let loaded = decode(&yaml).unwrap();
+        let relay = loaded.providers.get("relay").unwrap();
         assert_eq!(
-            loaded.providers.get("relay").unwrap().enabled_models,
+            relay.enabled_models,
             vec!["claude-sonnet-4".to_string(), "gemini-2.5-pro".to_string()]
+        );
+        assert_eq!(
+            relay.effective_api_keys(),
+            vec![
+                "sk-test".to_string(),
+                "sk-backup-1".to_string(),
+                "sk-backup-2".to_string()
+            ]
+        );
+        assert_eq!(
+            relay.api_key_strategy,
+            crate::infra::loader::config::ApiKeyRotationStrategy::RoundRobin
         );
     }
 }

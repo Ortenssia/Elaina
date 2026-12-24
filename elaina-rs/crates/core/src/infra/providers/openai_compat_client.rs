@@ -24,15 +24,40 @@ use crate::Result;
 
 pub(crate) mod protocol;
 mod request_budget;
-use crate::infra::loader::config::{ModelRequestParameters, ProviderApiType};
+use crate::infra::loader::config::{
+    ApiKeyRotationStrategy, ModelRequestParameters, ProviderApiType,
+};
+use super::key_pool;
 use protocol::streaming::Decoder;
 
-/// Non-streaming multi-turn completion reply preserving reasoning & native usage metadata.
+/// Optional provider-level request overrides injected by Theater presets (e.g. SPreset
+/// `FinalRequestProcessing` / `ToolBindings`).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterRequestExtras {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_config: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_schema: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop: Vec<String>,
+}
+
+/// Non-streaming multi-turn completion reply preserving reasoning, tool calls & native usage metadata.
 #[derive(Debug, Clone)]
 pub struct OneShotChatReply {
     pub content: String,
     pub reasoning: Option<String>,
     pub usage: Option<Value>,
+    pub tool_calls: Vec<Value>,
 }
 
 /// Shared model client; native wire formats are translated at the HTTP boundary.
@@ -44,10 +69,13 @@ pub struct OpenAiCompatClient {
     model_parameters: std::collections::HashMap<String, ModelRequestParameters>,
     base_url: String,
     api_key: String,
+    api_keys: Vec<String>,
+    api_key_strategy: ApiKeyRotationStrategy,
     max_tokens: u32,
     temperature: f64,
     context_window_tokens: Option<u32>,
     reserved_output_tokens: u32,
+    pre_budgeted_messages: Option<bool>,
 }
 
 impl OpenAiCompatClient {
@@ -65,11 +93,28 @@ impl OpenAiCompatClient {
             model_parameters: Default::default(),
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: api_key.trim().to_string(),
+            api_keys: Vec::new(),
+            api_key_strategy: ApiKeyRotationStrategy::Failover,
             max_tokens,
             temperature,
             context_window_tokens: None,
             reserved_output_tokens: 0,
+            pre_budgeted_messages: None,
         }
+    }
+
+    pub fn with_api_keys(
+        mut self,
+        api_keys: Vec<String>,
+        strategy: ApiKeyRotationStrategy,
+    ) -> Self {
+        self.api_keys = api_keys;
+        self.api_key_strategy = strategy;
+        self
+    }
+
+    fn effective_keys(&self) -> Vec<String> {
+        key_pool::normalize_key_pool(&self.api_key, &self.api_keys)
     }
 
     pub fn with_model_parameters(
@@ -130,32 +175,96 @@ impl OpenAiCompatClient {
     }
 
     async fn send_chat(&self, body: Value, operation: &str) -> Result<reqwest::Response> {
-        let body = self.prepare_chat_body(body).await?;
+        let pre_budgeted = self.pre_budgeted_messages.unwrap_or(false);
+        self.send_chat_with_budget_mode(body, operation, pre_budgeted)
+            .await
+    }
+
+    async fn send_chat_with_budget_mode(
+        &self,
+        body: Value,
+        operation: &str,
+        pre_budgeted: bool,
+    ) -> Result<reqwest::Response> {
+        let body = self.prepare_chat_body(body, pre_budgeted).await?;
         let model = body["model"].as_str().unwrap_or_default().to_string();
         let streaming = body["stream"] == true;
         let (endpoint, body) = protocol::request(self.api_type, &self.base_url, &body)?;
         let timeout_secs = self.timeout_seconds_for(&model);
-        let builder = if streaming {
-            self.request_for_streaming_model(endpoint.clone(), &model)
-        } else {
-            self.request_for_model(endpoint.clone(), &model)
-        };
-        let (authed, resolved_secret) =
-            protocol::apply_auth(&self.client, self.api_type, builder, &self.api_key).await?;
-        let req = authed.json(&body);
-        let response = if streaming {
-            tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), req.send())
+        let pool = self.effective_keys();
+        let candidates = key_pool::ordered_candidates(&self.base_url, &pool, self.api_key_strategy);
+        let total = candidates.len();
+        let mut last_err: Option<crate::AppError> = None;
+
+        for (attempt_idx, (slot, candidate_key)) in candidates.into_iter().enumerate() {
+            let has_next = attempt_idx + 1 < total;
+            let builder = if streaming {
+                self.request_for_streaming_model(endpoint.clone(), &model)
+            } else {
+                self.request_for_model(endpoint.clone(), &model)
+            };
+            let (authed, resolved_secret) =
+                match protocol::apply_auth(&self.client, self.api_type, builder, &candidate_key)
+                    .await
+                {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        key_pool::mark_key_failed(&self.base_url, &candidate_key, None);
+                        if has_next {
+                            tracing::warn!(
+                                slot,
+                                total,
+                                "{operation} auth failed for key #{slot}/{total}, rotating to next key"
+                            );
+                            last_err = Some(err);
+                            continue;
+                        }
+                        return Err(err);
+                    }
+                };
+            let req = authed.json(&body);
+            let response = if streaming {
+                tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), req.send())
+                    .await
+                    .map_err(|_| {
+                        crate::AppError::Api(format!(
+                            "[timeout] {operation} timed out waiting for response headers after {timeout_secs}s ({endpoint})"
+                        ))
+                    })??
+            } else {
+                req.send().await?
+            };
+
+            let status = response.status();
+            if status.is_success() {
+                key_pool::mark_key_succeeded(&self.base_url, &candidate_key);
+                return Ok(response);
+            }
+
+            let err = self
+                .response_or_provider_error(response, operation, &pool, resolved_secret.as_deref())
                 .await
-                .map_err(|_| {
-                    crate::AppError::Api(format!(
-                        "[timeout] {operation} timed out waiting for response headers after {timeout_secs}s ({endpoint})"
-                    ))
-                })??
-        } else {
-            req.send().await?
-        };
-        self.response_or_provider_error(response, operation, resolved_secret.as_deref())
-            .await
+                .unwrap_err();
+            if key_pool::is_key_failover_status(status, true) {
+                key_pool::mark_key_failed(&self.base_url, &candidate_key, Some(status.as_u16()));
+                if has_next {
+                    tracing::warn!(
+                        slot,
+                        total,
+                        status = status.as_u16(),
+                        "{operation} key #{slot}/{total} returned HTTP {}, rotating to next key",
+                        status.as_u16()
+                    );
+                    last_err = Some(err);
+                    continue;
+                }
+            }
+            return Err(err);
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            crate::AppError::Api(format!("{operation} failed across all configured API keys"))
+        }))
     }
 
     pub fn with_request_context_budget(
@@ -168,7 +277,15 @@ impl OpenAiCompatClient {
         self
     }
 
-    async fn prepare_chat_body(&self, mut body: Value) -> Result<Value> {
+    /// Mark messages sent through this client as pre-budgeted by the caller (e.g. Theater
+    /// `prompt_assembler`) so `request_budget` validates payload size, tool links, and media
+    /// without silently pruning history or pre-history anchor turns.
+    pub fn with_pre_budgeted_messages(mut self, pre_budgeted: bool) -> Self {
+        self.pre_budgeted_messages = Some(pre_budgeted);
+        self
+    }
+
+    async fn prepare_chat_body(&self, mut body: Value, pre_budgeted: bool) -> Result<Value> {
         static COUNTING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         let permit = COUNTING
             .acquire()
@@ -176,15 +293,17 @@ impl OpenAiCompatClient {
             .map_err(|error| crate::AppError::Other(error.to_string()))?;
         let context = self.context_window_tokens;
         let reserved = self.reserved_output_tokens;
+        let options = request_budget::BudgetOptions { pre_budgeted };
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let report = request_budget::enforce(&mut body, context, reserved)?;
+            let report = request_budget::enforce_with_options(&mut body, context, reserved, options)?;
             tracing::debug!(
                 input_tokens = report.input,
                 reserved_output_tokens = report.output,
                 removed_messages = report.removed,
                 counting = report.counting,
                 context_window_tokens = ?context,
+                pre_budgeted,
                 "LLM request budget checked"
             );
             Ok(body)
@@ -197,6 +316,7 @@ impl OpenAiCompatClient {
         &self,
         response: reqwest::Response,
         operation: &str,
+        pool_keys: &[String],
         extra_secret: Option<&str>,
     ) -> Result<reqwest::Response> {
         let status = response.status();
@@ -205,7 +325,7 @@ impl OpenAiCompatClient {
         }
 
         let body = response.text().await.unwrap_or_default();
-        let redacted = protocol::vertex_auth::redact_secrets(&body, &self.api_key, extra_secret);
+        let redacted = key_pool::redact_pool_secrets(&body, pool_keys, extra_secret);
         let compact = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
         let detail = compact.chars().take(1024).collect::<String>();
         let detail = if detail.is_empty() {
@@ -295,6 +415,18 @@ impl OpenAiCompatClient {
         sampling: Option<&crate::domain::stage::SamplingParams>,
         thinking_mode: Option<&str>,
     ) -> Result<OneShotChatReply> {
+        self.chat_raw_messages_once_with_extras(model, full_messages, sampling, thinking_mode, None)
+            .await
+    }
+
+    pub async fn chat_raw_messages_once_with_extras(
+        &self,
+        model: &str,
+        full_messages: &[Value],
+        sampling: Option<&crate::domain::stage::SamplingParams>,
+        thinking_mode: Option<&str>,
+        extras: Option<&TheaterRequestExtras>,
+    ) -> Result<OneShotChatReply> {
         let max_tokens = sampling
             .and_then(|s| s.max_tokens)
             .unwrap_or_else(|| self.max_tokens_for(model));
@@ -311,35 +443,26 @@ impl OpenAiCompatClient {
             "stream": false,
         });
         if let Some(s) = sampling {
-            if let Some(top_p) = s.top_p {
-                body["top_p"] = json!(top_p);
-            }
-            if let Some(top_k) = s.top_k {
-                if top_k > 0 {
-                    body["top_k"] = json!(top_k);
-                }
-            }
-            if let Some(fp) = s.frequency_penalty {
-                body["frequency_penalty"] = json!(fp);
-            }
-            if let Some(pp) = s.presence_penalty {
-                body["presence_penalty"] = json!(pp);
-            }
-            if !s.stop.is_empty() {
-                body["stop"] = json!(s.stop);
-            }
+            apply_sampling_params(&mut body, s);
         }
         let effective_thinking = sampling
             .and_then(|s| s.thinking_mode.as_deref())
             .filter(|s| !s.trim().is_empty())
             .or(thinking_mode);
         apply_thinking_mode(&mut body, effective_thinking);
+        if let Some(ex) = extras {
+            apply_theater_request_extras(&mut body, ex);
+        }
 
-        let resp = self.send_chat(body, "One-shot theater chat").await?;
+        let pre_budgeted = self.pre_budgeted_messages.unwrap_or(true);
+        let resp = self
+            .send_chat_with_budget_mode(body, "One-shot theater chat", pre_budgeted)
+            .await?;
         let data = protocol::response(self.api_type, resp.json().await?)?;
         let content = extract_text(&data);
         let reasoning = data["choices"][0]["message"]["reasoning_content"]
             .as_str()
+            .or_else(|| data["choices"][0]["message"]["reasoning"].as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
@@ -348,10 +471,15 @@ impl OpenAiCompatClient {
         } else {
             None
         };
+        let tool_calls = data["choices"][0]["message"]["tool_calls"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         Ok(OneShotChatReply {
             content,
             reasoning,
             usage,
+            tool_calls,
         })
     }
 
@@ -363,6 +491,24 @@ impl OpenAiCompatClient {
         full_messages: &[Value],
         sampling: Option<&crate::domain::stage::SamplingParams>,
         thinking_mode: Option<&str>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatStreamEvent>> + Send>>> {
+        self.chat_raw_messages_event_stream_with_extras(
+            model,
+            full_messages,
+            sampling,
+            thinking_mode,
+            None,
+        )
+        .await
+    }
+
+    pub async fn chat_raw_messages_event_stream_with_extras(
+        &self,
+        model: &str,
+        full_messages: &[Value],
+        sampling: Option<&crate::domain::stage::SamplingParams>,
+        thinking_mode: Option<&str>,
+        extras: Option<&TheaterRequestExtras>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatStreamEvent>> + Send>>> {
         let max_tokens = sampling
             .and_then(|s| s.max_tokens)
@@ -391,49 +537,65 @@ impl OpenAiCompatClient {
             body["stream_options"] = json!({ "include_usage": true });
         }
         if let Some(s) = sampling {
-            if let Some(top_p) = s.top_p {
-                body["top_p"] = json!(top_p);
-            }
-            if let Some(top_k) = s.top_k {
-                if top_k > 0 {
-                    body["top_k"] = json!(top_k);
-                }
-            }
-            if let Some(fp) = s.frequency_penalty {
-                body["frequency_penalty"] = json!(fp);
-            }
-            if let Some(pp) = s.presence_penalty {
-                body["presence_penalty"] = json!(pp);
-            }
-            if !s.stop.is_empty() {
-                body["stop"] = json!(s.stop);
-            }
+            apply_sampling_params(&mut body, s);
         }
         let effective_thinking = sampling
             .and_then(|s| s.thinking_mode.as_deref())
             .filter(|s| !s.trim().is_empty())
             .or(thinking_mode);
         apply_thinking_mode(&mut body, effective_thinking);
+        if let Some(ex) = extras {
+            apply_theater_request_extras(&mut body, ex);
+        }
 
-        let resp = match self.send_chat(body.clone(), "Streaming theater chat").await {
+        let pre_budgeted = self.pre_budgeted_messages.unwrap_or(true);
+        let resp = match self
+            .send_chat_with_budget_mode(body.clone(), "Streaming theater chat", pre_budgeted)
+            .await
+        {
             Ok(r) => r,
-            Err(err) if added_stream_options => {
-                // Retry once without `stream_options` for strict OpenAI-compatible proxies.
-                tracing::debug!("Retrying theater stream without stream_options after error: {err}");
+            Err(err) if added_stream_options || body.get("tool_choice").is_some_and(|v| v != "auto") => {
+                let err_lower = err.to_string().to_ascii_lowercase();
                 let mut fallback_body = body;
-                if let Some(obj) = fallback_body.as_object_mut() {
-                    obj.remove("stream_options");
+                let mut changed = false;
+                if added_stream_options
+                    && !err_lower.contains("tool_choice")
+                    && !err_lower.contains("reasoning_content")
+                {
+                    if let Some(obj) = fallback_body.as_object_mut() {
+                        obj.remove("stream_options");
+                        changed = true;
+                    }
                 }
-                self.send_chat(fallback_body, "Streaming theater chat").await?
+                if err_lower.contains("tool_choice")
+                    && fallback_body.get("tool_choice").is_some_and(|v| v != "auto")
+                {
+                    fallback_body["tool_choice"] = json!("auto");
+                    changed = true;
+                }
+                if changed {
+                    tracing::debug!("Retrying theater stream with compatibility fallback after error: {err}");
+                    self.send_chat_with_budget_mode(
+                        fallback_body,
+                        "Streaming theater chat",
+                        pre_budgeted,
+                    )
+                    .await?
+                } else {
+                    return Err(err);
+                }
             }
             Err(err) => return Err(err),
         };
+        let allow_tool_calls = extras
+            .and_then(|ex| ex.tools.as_ref())
+            .is_some_and(|t| !t.is_empty());
         let idle_timeout_secs = self.timeout_seconds_for(model);
         let source = Box::pin(resp.bytes_stream());
         let stream = stream::unfold(
             (
                 source,
-                Decoder::new(self.api_type),
+                Decoder::new_with_tools(self.api_type, allow_tool_calls),
                 VecDeque::<Result<ChatStreamEvent>>::new(),
                 false,
                 idle_timeout_secs,
@@ -702,6 +864,63 @@ impl OpenAiCompatClient {
 
     // ── Embeddings ─────────────────────────────────────────────
 
+    async fn send_json_with_pool(
+        &self,
+        endpoint: &str,
+        model: &str,
+        body: &Value,
+        operation: &str,
+    ) -> Result<reqwest::Response> {
+        let pool = self.effective_keys();
+        let candidates = key_pool::ordered_candidates(&self.base_url, &pool, self.api_key_strategy);
+        let total = candidates.len();
+        let mut last_err: Option<crate::AppError> = None;
+
+        for (attempt_idx, (slot, candidate_key)) in candidates.into_iter().enumerate() {
+            let has_next = attempt_idx + 1 < total;
+            let (authed, resolved_secret) = match protocol::apply_auth(
+                &self.client,
+                self.api_type,
+                self.request_for_model(endpoint.to_string(), model),
+                &candidate_key,
+            )
+            .await
+            {
+                Ok(pair) => pair,
+                Err(err) => {
+                    key_pool::mark_key_failed(&self.base_url, &candidate_key, None);
+                    if has_next {
+                        last_err = Some(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
+            };
+            let response = authed.json(body).send().await?;
+            let status = response.status();
+            if status.is_success() {
+                key_pool::mark_key_succeeded(&self.base_url, &candidate_key);
+                return Ok(response);
+            }
+            let err = self
+                .response_or_provider_error(response, operation, &pool, resolved_secret.as_deref())
+                .await
+                .unwrap_err();
+            if key_pool::is_key_failover_status(status, true) {
+                key_pool::mark_key_failed(&self.base_url, &candidate_key, Some(status.as_u16()));
+                if has_next {
+                    tracing::warn!(slot, total, status = status.as_u16(), "{operation} rotating key");
+                    last_err = Some(err);
+                    continue;
+                }
+            }
+            return Err(err);
+        }
+        Err(last_err.unwrap_or_else(|| {
+            crate::AppError::Api(format!("{operation} failed across all configured API keys"))
+        }))
+    }
+
     pub async fn embeddings(&self, model: &str, input: &str) -> Result<Vec<f32>> {
         if matches!(
             self.api_type,
@@ -716,16 +935,8 @@ impl OpenAiCompatClient {
             protocol::embeddings_request(self.api_type, &self.base_url, model, &[input])?;
         // Preserve the scalar request shape used by existing compatible services.
         body["input"] = json!(input);
-        let (authed, resolved_secret) = protocol::apply_auth(
-            &self.client,
-            self.api_type,
-            self.request_for_model(endpoint, model),
-            &self.api_key,
-        )
-        .await?;
-        let response = authed.json(&body).send().await?;
         let response = self
-            .response_or_provider_error(response, "Embeddings", resolved_secret.as_deref())
+            .send_json_with_pool(&endpoint, model, &body, "Embeddings")
             .await?;
         Ok(parse_embeddings_batch_response(&response.json().await?, 1)?.remove(0))
     }
@@ -737,16 +948,8 @@ impl OpenAiCompatClient {
         }
         let (endpoint, body) =
             protocol::embeddings_request(self.api_type, &self.base_url, model, inputs)?;
-        let (authed, resolved_secret) = protocol::apply_auth(
-            &self.client,
-            self.api_type,
-            self.request_for_model(endpoint, model),
-            &self.api_key,
-        )
-        .await?;
-        let response = authed.json(&body).send().await?;
         let response = self
-            .response_or_provider_error(response, "Embeddings", resolved_secret.as_deref())
+            .send_json_with_pool(&endpoint, model, &body, "Embeddings")
             .await?;
         let data = protocol::embeddings_response(self.api_type, response.json().await?)?;
         parse_embeddings_batch_response(&data, inputs.len())
@@ -764,6 +967,32 @@ impl OpenAiCompatClient {
 }
 
 // ── Helpers ─────────────────────────────────────────────────────
+
+fn apply_sampling_params(body: &mut Value, s: &crate::domain::stage::SamplingParams) {
+    if let Some(top_p) = s.top_p {
+        body["top_p"] = json!(top_p);
+    }
+    if let Some(top_k) = s.top_k {
+        if top_k > 0 {
+            body["top_k"] = json!(top_k);
+        }
+    }
+    if let Some(fp) = s.frequency_penalty {
+        body["frequency_penalty"] = json!(fp);
+    }
+    if let Some(pp) = s.presence_penalty {
+        body["presence_penalty"] = json!(pp);
+    }
+    if let Some(rp) = s.repetition_penalty.filter(|v| v.is_finite() && *v > 0.0) {
+        body["repetition_penalty"] = json!(rp);
+    }
+    if let Some(mp) = s.min_p.filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0) {
+        body["min_p"] = json!(mp);
+    }
+    if !s.stop.is_empty() {
+        body["stop"] = json!(s.stop);
+    }
+}
 
 fn apply_thinking_mode(body: &mut Value, thinking_mode: Option<&str>) {
     if let Some(mode @ ("enabled" | "disabled")) = thinking_mode {
@@ -841,6 +1070,53 @@ fn parse_embeddings_batch_response(data: &Value, expected_len: usize) -> Result<
             })
         })
         .collect()
+}
+
+fn apply_theater_request_extras(body: &mut Value, extras: &TheaterRequestExtras) {
+    if let Some(ref tools) = extras.tools {
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
+        }
+    }
+    if let Some(ref choice) = extras.tool_choice {
+        if !choice.is_null() {
+            body["tool_choice"] = choice.clone();
+        }
+    }
+    if let Some(ref cfg) = extras.tool_config {
+        if !cfg.is_null() {
+            body["toolConfig"] = cfg.clone();
+        }
+    }
+    if let Some(ref rf) = extras.response_format {
+        if !rf.is_null() {
+            body["response_format"] = rf.clone();
+        }
+    }
+    if let Some(ref js) = extras.json_schema {
+        if !js.is_null() {
+            body["json_schema"] = js.clone();
+        }
+    }
+    if let Some(ref effort) = extras.reasoning_effort {
+        if !effort.trim().is_empty() {
+            body["reasoning_effort"] = json!(effort);
+        }
+    }
+    if !extras.stop.is_empty() {
+        let mut merged_stop = body["stop"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for s in &extras.stop {
+            if !s.is_empty() && !merged_stop.iter().any(|v| v.as_str() == Some(s.as_str())) {
+                merged_stop.push(json!(s));
+            }
+        }
+        if !merged_stop.is_empty() {
+            body["stop"] = json!(merged_stop);
+        }
+    }
 }
 
 fn extract_text(data: &Value) -> String {

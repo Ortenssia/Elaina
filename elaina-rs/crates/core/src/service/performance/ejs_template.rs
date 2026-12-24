@@ -51,6 +51,7 @@ pub struct EjsEvalSession<'a> {
     stat_data: Option<&'a Value>,
     global_vars: &'a BTreeMap<String, String>,
     lorebook_entries: &'a [LorebookEntry],
+    lorebook_book_names: &'a [String],
     preset_prompts: &'a [PromptBlock],
     history_messages: &'a [String],
     js_ctx: Option<Context>,
@@ -78,11 +79,17 @@ impl<'a> EjsEvalSession<'a> {
             stat_data,
             global_vars,
             lorebook_entries,
+            lorebook_book_names: &[],
             preset_prompts,
             history_messages,
             js_ctx: None,
             init_error: None,
         }
+    }
+
+    pub fn with_lorebook_book_names(mut self, names: &'a [String]) -> Self {
+        self.lorebook_book_names = names;
+        self
     }
 
     fn ensure_initialized(&mut self) -> Result<&mut Context, String> {
@@ -93,13 +100,20 @@ impl<'a> EjsEvalSession<'a> {
             let lore_payload: Vec<Value> = self
                 .lorebook_entries
                 .iter()
-                .map(|entry| {
+                .enumerate()
+                .map(|(idx, entry)| {
                     let compiled = if entry.content.contains("<%") {
                         Value::String(compile_ejs_to_js_body(&entry.content))
                     } else {
                         Value::Null
                     };
+                    let book = self
+                        .lorebook_book_names
+                        .get(idx)
+                        .map(String::as_str)
+                        .unwrap_or("");
                     json!({
+                        "book": book,
                         "name": entry.name,
                         "content": entry.content,
                         "compiled": compiled,
@@ -182,6 +196,18 @@ impl<'a> EjsEvalSession<'a> {
         template: &str,
         local_vars: &mut BTreeMap<String, String>,
     ) -> EjsEvalResult {
+        let mut global_copy = self.global_vars.clone();
+        self.evaluate_with_globals(template, local_vars, &mut global_copy)
+    }
+
+    /// Evaluate an EJS template while synchronizing BOTH `local_vars` and `global_vars`
+    /// bidirectionally between CBS macros and the sandboxed Boa JS context.
+    pub fn evaluate_with_globals(
+        &mut self,
+        template: &str,
+        local_vars: &mut BTreeMap<String, String>,
+        global_vars: &mut BTreeMap<String, String>,
+    ) -> EjsEvalResult {
         if !template.contains("<%") {
             return EjsEvalResult {
                 output: template.to_string(),
@@ -194,6 +220,7 @@ impl<'a> EjsEvalSession<'a> {
         let compiled_json =
             serde_json::to_string(&compiled_body).unwrap_or_else(|_| "\"\"".to_string());
         let local_json = serde_json::to_string(local_vars).unwrap_or_else(|_| "{}".to_string());
+        let global_json = serde_json::to_string(global_vars).unwrap_or_else(|_| "{}".to_string());
 
         let js_ctx = match self.ensure_initialized() {
             Ok(ctx) => ctx,
@@ -206,7 +233,8 @@ impl<'a> EjsEvalSession<'a> {
             }
         };
 
-        let call_script = format!("globalThis.__elainaEjsRun({compiled_json}, {local_json})");
+        let call_script =
+            format!("globalThis.__elainaEjsRun({compiled_json}, {local_json}, {global_json})");
         let eval_res = js_ctx.eval(Source::from_bytes(call_script.as_bytes()));
         let raw_json = match eval_res {
             Ok(val) => match val.to_string(js_ctx) {
@@ -246,6 +274,15 @@ impl<'a> EjsEvalSession<'a> {
                     other => other.to_string(),
                 };
                 local_vars.insert(k.clone(), s);
+            }
+        }
+        if let Some(obj) = parsed.get("globalVars").and_then(Value::as_object) {
+            for (k, v) in obj {
+                let s = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                global_vars.insert(k.clone(), s);
             }
         }
 
@@ -320,6 +357,8 @@ const charName = char;
 const userName = user;
 const lastUserMessage = {last_user_json};
 const lastCharMessage = {last_char_json};
+const lastMessage = (__history.length > 0 ? String(__history[__history.length - 1] || "") : (lastUserMessage || lastCharMessage));
+const lastMessageId = __history.length > 0 ? __history.length - 1 : -1;
 const stat_data = __statData;
 const variables = {{ stat_data: __statData }};
 
@@ -397,6 +436,67 @@ function __hasPath(obj, path) {{
   return __getPath(obj, path, sentinel) !== sentinel;
 }}
 
+function __isEqual(a, b) {{
+  if (a === b) return true;
+  if (Number.isNaN(a) && Number.isNaN(b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {{
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!__isEqual(a[i], b[i])) return false;
+    return true;
+  }}
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) {{
+    const k = ka[i];
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !__isEqual(a[k], b[k])) return false;
+  }}
+  return true;
+}}
+
+function __matches(src) {{
+  return (obj) => {{
+    if (!obj || typeof obj !== "object") return false;
+    for (const k of Object.keys(src)) {{
+      if (!__isEqual(obj[k], src[k])) return false;
+    }}
+    return true;
+  }};
+}}
+
+function __iteratee(fn) {{
+  if (typeof fn === "function") return fn;
+  if (fn === null || fn === undefined) return (v) => v;
+  if (typeof fn === "string") return (v) => __getPath(v, fn);
+  if (Array.isArray(fn) && fn.length >= 2) return (v) => __isEqual(__getPath(v, fn[0]), fn[1]);
+  if (typeof fn === "object") return __matches(fn);
+  return (v) => v;
+}}
+
+function __toEntries(col) {{
+  if (!col) return [];
+  if (Array.isArray(col)) return col.map((v, i) => [i, v]);
+  if (typeof col === "object") return Object.entries(col);
+  return [];
+}}
+
+function __toValues(col) {{
+  if (!col) return [];
+  if (Array.isArray(col)) return col;
+  if (typeof col === "object") return Object.values(col);
+  return [];
+}}
+
+function __words(s) {{
+  return String(s || "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[^A-Za-z0-9\u4e00-\u9fff]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}}
+
 const _ = {{
   get: __getPath,
   set: __setPath,
@@ -408,13 +508,47 @@ const _ = {{
     return false;
   }},
   isNil: (v) => v === null || v === undefined,
+  isNull: (v) => v === null,
+  isUndefined: (v) => v === undefined,
+  isBoolean: (v) => typeof v === "boolean",
+  isFunction: (v) => typeof v === "function",
   isObject: (v) => v !== null && (typeof v === "object" || typeof v === "function"),
+  isPlainObject: (v) => v !== null && typeof v === "object" && !Array.isArray(v),
   isArray: Array.isArray,
   isNumber: (v) => typeof v === "number" && !Number.isNaN(v),
+  isFinite: (v) => typeof v === "number" && Number.isFinite(v),
   isString: (v) => typeof v === "string",
+  isEqual: __isEqual,
+  clone: (v) => Array.isArray(v) ? v.slice() : (v && typeof v === "object" ? Object.assign({{}}, v) : v),
   cloneDeep: (v) => v === undefined ? undefined : JSON.parse(JSON.stringify(v)),
   clamp: (n, lo, hi) => Math.min(Math.max(Number(n), Number(lo)), Number(hi)),
   assign: Object.assign,
+  defaults: (target, ...sources) => {{
+    const out = target && typeof target === "object" ? target : {{}};
+    for (const src of sources) {{
+      if (src && typeof src === "object") {{
+        for (const k of Object.keys(src)) {{
+          if (out[k] === undefined) out[k] = src[k];
+        }}
+      }}
+    }}
+    return out;
+  }},
+  defaultsDeep: (target, ...sources) => {{
+    const out = target && typeof target === "object" ? target : {{}};
+    for (const src of sources) {{
+      if (src && typeof src === "object") {{
+        for (const k of Object.keys(src)) {{
+          if (out[k] === undefined) {{
+            out[k] = _.cloneDeep(src[k]);
+          }} else if (out[k] && typeof out[k] === "object" && !Array.isArray(out[k]) && src[k] && typeof src[k] === "object" && !Array.isArray(src[k])) {{
+            _.defaultsDeep(out[k], src[k]);
+          }}
+        }}
+      }}
+    }}
+    return out;
+  }},
   merge: (target, ...sources) => {{
     for (const src of sources) {{
       if (src && typeof src === "object") {{
@@ -432,16 +566,310 @@ const _ = {{
   keys: (v) => (v && typeof v === "object") ? Object.keys(v) : [],
   values: (v) => (v && typeof v === "object") ? Object.values(v) : [],
   entries: (v) => (v && typeof v === "object") ? Object.entries(v) : [],
+  toPairs: (v) => (v && typeof v === "object") ? Object.entries(v) : [],
+  fromPairs: (pairs) => {{
+    const out = {{}};
+    if (Array.isArray(pairs)) {{
+      for (const p of pairs) if (Array.isArray(p) && p.length >= 2) out[p[0]] = p[1];
+    }}
+    return out;
+  }},
+  size: (v) => {{
+    if (v === null || v === undefined) return 0;
+    if (typeof v === "string" || Array.isArray(v)) return v.length;
+    if (typeof v === "object") return Object.keys(v).length;
+    return 0;
+  }},
+  filter: (col, pred) => {{
+    const fn = __iteratee(pred);
+    const out = [];
+    for (const [k, v] of __toEntries(col)) if (fn(v, k, col)) out.push(v);
+    return out;
+  }},
+  reject: (col, pred) => {{
+    const fn = __iteratee(pred);
+    const out = [];
+    for (const [k, v] of __toEntries(col)) if (!fn(v, k, col)) out.push(v);
+    return out;
+  }},
+  map: (col, iter) => {{
+    const fn = __iteratee(iter);
+    const out = [];
+    for (const [k, v] of __toEntries(col)) out.push(fn(v, k, col));
+    return out;
+  }},
+  flatMap: (col, iter) => {{
+    const fn = __iteratee(iter);
+    const out = [];
+    for (const [k, v] of __toEntries(col)) {{
+      const r = fn(v, k, col);
+      if (Array.isArray(r)) out.push(...r);
+      else out.push(r);
+    }}
+    return out;
+  }},
+  find: (col, pred) => {{
+    const fn = __iteratee(pred);
+    for (const [k, v] of __toEntries(col)) if (fn(v, k, col)) return v;
+    return undefined;
+  }},
+  findLast: (col, pred) => {{
+    const fn = __iteratee(pred);
+    const list = __toEntries(col);
+    for (let i = list.length - 1; i >= 0; i--) {{
+      if (fn(list[i][1], list[i][0], col)) return list[i][1];
+    }}
+    return undefined;
+  }},
+  findIndex: (arr, pred) => {{
+    if (!Array.isArray(arr)) return -1;
+    const fn = __iteratee(pred);
+    for (let i = 0; i < arr.length; i++) if (fn(arr[i], i, arr)) return i;
+    return -1;
+  }},
+  some: (col, pred) => {{
+    const fn = __iteratee(pred);
+    for (const [k, v] of __toEntries(col)) if (fn(v, k, col)) return true;
+    return false;
+  }},
+  every: (col, pred) => {{
+    const fn = __iteratee(pred);
+    for (const [k, v] of __toEntries(col)) if (!fn(v, k, col)) return false;
+    return true;
+  }},
+  forEach: (col, iter) => {{
+    if (typeof iter !== "function") return col;
+    for (const [k, v] of __toEntries(col)) {{
+      if (iter(v, k, col) === false) break;
+    }}
+    return col;
+  }},
+  each: (col, iter) => _.forEach(col, iter),
+  reduce: (col, iter, acc) => {{
+    const entries = __toEntries(col);
+    let i = 0;
+    let res = acc;
+    if (arguments.length < 3) {{
+      if (entries.length === 0) return undefined;
+      res = entries[0][1];
+      i = 1;
+    }}
+    for (; i < entries.length; i++) res = iter(res, entries[i][1], entries[i][0], col);
+    return res;
+  }},
+  pick: (obj, ...paths) => {{
+    const out = {{}};
+    if (!obj || typeof obj !== "object") return out;
+    const flat = paths.reduce((a, p) => a.concat(Array.isArray(p) ? p : [p]), []);
+    for (const k of flat) {{
+      if (Object.prototype.hasOwnProperty.call(obj, k)) out[k] = obj[k];
+    }}
+    return out;
+  }},
+  omit: (obj, ...paths) => {{
+    const out = {{}};
+    if (!obj || typeof obj !== "object") return out;
+    const drop = new Set(paths.reduce((a, p) => a.concat(Array.isArray(p) ? p : [p]), []).map(String));
+    for (const k of Object.keys(obj)) {{
+      if (!drop.has(k)) out[k] = obj[k];
+    }}
+    return out;
+  }},
+  uniq: (arr) => Array.isArray(arr) ? Array.from(new Set(arr)) : [],
+  uniqBy: (arr, iter) => {{
+    if (!Array.isArray(arr)) return [];
+    const fn = __iteratee(iter);
+    const seen = new Set();
+    const out = [];
+    for (const v of arr) {{
+      const k = fn(v);
+      if (!seen.has(k)) {{ seen.add(k); out.push(v); }}
+    }}
+    return out;
+  }},
+  sortBy: (col, ...iteratees) => {{
+    const fns = iteratees.reduce((a, p) => a.concat(Array.isArray(p) ? p : [p]), []).map(__iteratee);
+    return __toValues(col).slice().sort((a, b) => {{
+      for (const fn of fns) {{
+        const va = fn(a), vb = fn(b);
+        if (va < vb) return -1;
+        if (va > vb) return 1;
+      }}
+      return 0;
+    }});
+  }},
+  orderBy: (col, iteratees, orders) => {{
+    const fns = (Array.isArray(iteratees) ? iteratees : [iteratees]).map(__iteratee);
+    const ords = Array.isArray(orders) ? orders : [orders || "asc"];
+    return __toValues(col).slice().sort((a, b) => {{
+      for (let i = 0; i < fns.length; i++) {{
+        const va = fns[i](a), vb = fns[i](b);
+        const dir = String(ords[i] || "asc").toLowerCase() === "desc" ? -1 : 1;
+        if (va < vb) return -1 * dir;
+        if (va > vb) return 1 * dir;
+      }}
+      return 0;
+    }});
+  }},
+  groupBy: (col, iter) => {{
+    const fn = __iteratee(iter);
+    const out = {{}};
+    for (const v of __toValues(col)) {{
+      const k = String(fn(v));
+      if (!out[k]) out[k] = [];
+      out[k].push(v);
+    }}
+    return out;
+  }},
+  keyBy: (col, iter) => {{
+    const fn = __iteratee(iter);
+    const out = {{}};
+    for (const v of __toValues(col)) out[String(fn(v))] = v;
+    return out;
+  }},
+  countBy: (col, iter) => {{
+    const fn = __iteratee(iter);
+    const out = {{}};
+    for (const v of __toValues(col)) {{
+      const k = String(fn(v));
+      out[k] = (out[k] || 0) + 1;
+    }}
+    return out;
+  }},
+  partition: (col, pred) => {{
+    const fn = __iteratee(pred);
+    const t = [], f = [];
+    for (const [k, v] of __toEntries(col)) (fn(v, k, col) ? t : f).push(v);
+    return [t, f];
+  }},
+  flatten: (arr) => Array.isArray(arr) ? arr.reduce((a, b) => a.concat(b), []) : [],
+  flattenDeep: (arr) => Array.isArray(arr) ? arr.reduce((a, b) => a.concat(Array.isArray(b) ? _.flattenDeep(b) : b), []) : [],
+  compact: (arr) => Array.isArray(arr) ? arr.filter(Boolean) : [],
+  chunk: (arr, size) => {{
+    const n = Math.max(1, Number(size) || 1);
+    if (!Array.isArray(arr)) return [];
+    const out = [];
+    for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
+    return out;
+  }},
+  take: (arr, n) => Array.isArray(arr) ? arr.slice(0, n === undefined ? 1 : Math.max(0, Number(n))) : [],
+  takeRight: (arr, n) => {{
+    if (!Array.isArray(arr)) return [];
+    const c = n === undefined ? 1 : Math.max(0, Number(n));
+    return c === 0 ? [] : arr.slice(-c);
+  }},
+  drop: (arr, n) => Array.isArray(arr) ? arr.slice(n === undefined ? 1 : Math.max(0, Number(n))) : [],
+  dropRight: (arr, n) => {{
+    if (!Array.isArray(arr)) return [];
+    const c = n === undefined ? 1 : Math.max(0, Number(n));
+    return arr.slice(0, Math.max(0, arr.length - c));
+  }},
+  head: (arr) => Array.isArray(arr) && arr.length ? arr[0] : undefined,
+  first: (arr) => Array.isArray(arr) && arr.length ? arr[0] : undefined,
+  last: (arr) => Array.isArray(arr) && arr.length ? arr[arr.length - 1] : undefined,
+  tail: (arr) => Array.isArray(arr) ? arr.slice(1) : [],
+  initial: (arr) => Array.isArray(arr) ? arr.slice(0, -1) : [],
+  zip: (...arrs) => {{
+    const len = arrs.reduce((m, a) => Math.max(m, Array.isArray(a) ? a.length : 0), 0);
+    const out = [];
+    for (let i = 0; i < len; i++) out.push(arrs.map((a) => Array.isArray(a) ? a[i] : undefined));
+    return out;
+  }},
+  intersection: (...arrs) => {{
+    if (!arrs.length || !Array.isArray(arrs[0])) return [];
+    return _.uniq(arrs[0]).filter((v) => arrs.slice(1).every((a) => Array.isArray(a) && a.includes(v)));
+  }},
+  difference: (arr, ...others) => {{
+    if (!Array.isArray(arr)) return [];
+    const drop = new Set(others.reduce((a, b) => a.concat(Array.isArray(b) ? b : []), []));
+    return arr.filter((v) => !drop.has(v));
+  }},
+  union: (...arrs) => _.uniq(arrs.reduce((a, b) => a.concat(Array.isArray(b) ? b : []), [])),
+  without: (arr, ...vals) => Array.isArray(arr) ? arr.filter((v) => !vals.includes(v)) : [],
   includes: (col, val) => {{
     if (typeof col === "string" || Array.isArray(col)) return col.includes(val);
     if (col && typeof col === "object") return Object.values(col).includes(val);
     return false;
   }},
+  range: (start, end, step) => {{
+    let s = Number(start), e = end === undefined ? s : Number(end);
+    if (end === undefined) s = 0;
+    const st = step === undefined ? (s < e ? 1 : -1) : Number(step);
+    if (st === 0) return [];
+    const out = [];
+    for (let v = s; st > 0 ? v < e : v > e; v += st) {{
+      out.push(v);
+      if (out.length >= 10000) break;
+    }}
+    return out;
+  }},
+  sample: (col) => {{
+    const vals = __toValues(col);
+    return vals.length ? vals[Math.floor(Math.random() * vals.length)] : undefined;
+  }},
+  shuffle: (col) => {{
+    const vals = __toValues(col).slice();
+    for (let i = vals.length - 1; i > 0; i--) {{
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = vals[i]; vals[i] = vals[j]; vals[j] = tmp;
+    }}
+    return vals;
+  }},
   sum: (arr) => Array.isArray(arr) ? arr.reduce((a, b) => a + Number(b || 0), 0) : 0,
+  sumBy: (col, iter) => {{
+    const fn = __iteratee(iter);
+    return __toValues(col).reduce((a, b) => a + Number(fn(b) || 0), 0);
+  }},
   mean: (arr) => Array.isArray(arr) && arr.length ? _.sum(arr) / arr.length : 0,
+  meanBy: (col, iter) => {{
+    const vals = __toValues(col);
+    return vals.length ? _.sumBy(vals, iter) / vals.length : 0;
+  }},
   min: (arr) => Array.isArray(arr) && arr.length ? Math.min(...arr.map(Number)) : undefined,
+  minBy: (col, iter) => {{
+    const fn = __iteratee(iter);
+    let best, bestK;
+    for (const v of __toValues(col)) {{
+      const k = fn(v);
+      if (best === undefined || k < bestK) {{ best = v; bestK = k; }}
+    }}
+    return best;
+  }},
   max: (arr) => Array.isArray(arr) && arr.length ? Math.max(...arr.map(Number)) : undefined,
+  maxBy: (col, iter) => {{
+    const fn = __iteratee(iter);
+    let best, bestK;
+    for (const v of __toValues(col)) {{
+      const k = fn(v);
+      if (best === undefined || k > bestK) {{ best = v; bestK = k; }}
+    }}
+    return best;
+  }},
   round: (n, p) => {{ const f = Math.pow(10, p || 0); return Math.round(Number(n) * f) / f; }},
+  truncate: (s, opts) => {{
+    const str = String(s || "");
+    const len = opts && typeof opts.length === "number" ? opts.length : 30;
+    const om = opts && typeof opts.omission === "string" ? opts.omission : "...";
+    return str.length <= len ? str : str.slice(0, Math.max(0, len - om.length)) + om;
+  }},
+  capitalize: (s) => {{ const str = String(s || ""); return str ? str[0].toUpperCase() + str.slice(1).toLowerCase() : ""; }},
+  upperFirst: (s) => {{ const str = String(s || ""); return str ? str[0].toUpperCase() + str.slice(1) : ""; }},
+  lowerFirst: (s) => {{ const str = String(s || ""); return str ? str[0].toLowerCase() + str.slice(1) : ""; }},
+  camelCase: (s) => __words(s).map((w, i) => i === 0 ? w.toLowerCase() : w[0].toUpperCase() + w.slice(1).toLowerCase()).join(""),
+  snakeCase: (s) => __words(s).map((w) => w.toLowerCase()).join("_"),
+  kebabCase: (s) => __words(s).map((w) => w.toLowerCase()).join("-"),
+  startCase: (s) => __words(s).map((w) => w[0].toUpperCase() + w.slice(1)).join(" "),
+  trim: (s) => String(s || "").trim(),
+  trimStart: (s) => String(s || "").trimStart(),
+  trimEnd: (s) => String(s || "").trimEnd(),
+  padStart: (s, n, ch) => String(s || "").padStart(Number(n) || 0, ch === undefined ? " " : String(ch)),
+  padEnd: (s, n, ch) => String(s || "").padEnd(Number(n) || 0, ch === undefined ? " " : String(ch)),
+  repeat: (s, n) => String(s || "").repeat(Math.max(0, Number(n) || 0)),
+  escape: (s) => String(s || "").replace(/[&<>"']/g, (c) => ({{ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }}[c])),
+  unescape: (s) => String(s || "").replace(/&(amp|lt|gt|quot);|&#39;/g, (m, k) => k ? ({{ amp: "&", lt: "<", gt: ">", quot: '"' }}[k]) : "'"),
+  noop: () => undefined,
+  identity: (v) => v,
+  constant: (v) => () => v,
 }};
 
 function __coerceVar(val) {{
@@ -515,6 +943,85 @@ function decvar(path, delta) {{
   return incvar(path, -(Number.isNaN(step) ? 1 : step));
 }}
 
+function getLastMessageId() {{
+  return lastMessageId;
+}}
+
+function substituteParams(raw) {{
+  let s = String(raw === null || raw === undefined ? "" : raw);
+  if (s.includes("{{{{")) {{
+    s = s.replace(/\{{\{{([\s\S]*?)\}}\}}/g, (whole, inner) => {{
+      const tok = String(inner || "").trim();
+      const low = tok.toLowerCase();
+      if (tok.startsWith("//")) return "";
+      if (low === "char") return String(char || "");
+      if (low === "user") return String(user || "");
+      if (low === "lastusermessage") return String(lastUserMessage || "");
+      if (low === "lastcharmessage") return String(lastCharMessage || "");
+      if (low === "lastmessage") return String(lastMessage || "");
+      if (low === "lastmessageid") return String(lastMessageId);
+      if (low === "newline") return "\n";
+      if (low.startsWith("getvar::")) {{
+        const rest = tok.slice("getvar::".length);
+        const parts = rest.split("::");
+        const v = getvar(parts[0].trim(), {{ defaults: parts.length > 1 ? parts.slice(1).join("::") : "" }});
+        return v === undefined || v === null ? "" : String(v);
+      }}
+      if (low.startsWith("getglobalvar::")) {{
+        const rest = tok.slice("getglobalvar::".length);
+        const parts = rest.split("::");
+        const v = getGlobalVar(parts[0].trim(), {{ defaults: parts.length > 1 ? parts.slice(1).join("::") : "" }});
+        return v === undefined || v === null ? "" : String(v);
+      }}
+      return whole;
+    }});
+  }}
+  if (s.includes("<")) {{
+    s = s.replace(/<user>/gi, String(user || "")).replace(/<char>/gi, String(char || ""));
+  }}
+  return s;
+}}
+
+function getChatMessages(range) {{
+  const len = __history.length;
+  if (len === 0) return [];
+  const makeMsg = (idx) => ({{
+    message_id: idx,
+    message: String(__history[idx] || ""),
+    mes: String(__history[idx] || ""),
+  }});
+  if (range === undefined || range === null || range === "") {{
+    return __history.map((_, idx) => makeMsg(idx));
+  }}
+  let start = 0;
+  let end = len - 1;
+  if (typeof range === "number") {{
+    const idx = range < 0 ? len + range : range;
+    if (idx < 0 || idx >= len) return [];
+    return [makeMsg(idx)];
+  }}
+  const spec = substituteParams(String(range)).trim();
+  const rangeMatch = spec.match(/^(-?\d+)\s*-\s*(-?\d+)$/);
+  if (rangeMatch) {{
+    let a = Number(rangeMatch[1]);
+    let b = Number(rangeMatch[2]);
+    if (a < 0) a = len + a;
+    if (b < 0) b = len + b;
+    start = Math.max(0, Math.min(a, b));
+    end = Math.min(len - 1, Math.max(a, b));
+  }} else if (/^-?\d+$/.test(spec)) {{
+    const n = Number(spec);
+    const idx = n < 0 ? len + n : n;
+    if (idx < 0 || idx >= len) return [];
+    return [makeMsg(idx)];
+  }}
+  const out = [];
+  for (let i = start; i <= end; i++) {{
+    out.push(makeMsg(i));
+  }}
+  return out;
+}}
+
 function getmessage(index) {{
   const len = __history.length;
   if (len === 0) return "";
@@ -561,8 +1068,10 @@ function __evalNestedCompiled(found) {{
   try {{
     const __nestedFn = new Function(
       "__print", "print", "echo", "getvar", "setvar", "setLocalVar", "getGlobalVar", "setGlobalVar",
-      "incvar", "decvar", "getwi", "getpreset", "getPresetPrompt", "getmessage", "getChatMessage", "matchKeys",
-      "variables", "stat_data", "char", "user", "charName", "userName", "lastUserMessage", "lastCharMessage", "_",
+      "incvar", "decvar", "getwi", "getpreset", "getPresetPrompt", "getmessage", "getChatMessage",
+      "getChatMessages", "getLastMessageId", "substituteParams", "matchKeys",
+      "variables", "stat_data", "char", "user", "charName", "userName",
+      "lastUserMessage", "lastCharMessage", "lastMessage", "lastMessageId", "_",
       found.compiled
     );
     let __nestedOut = "";
@@ -574,8 +1083,10 @@ function __evalNestedCompiled(found) {{
     }};
     __nestedFn(
       __np, __np, __np, getvar, setvar, setLocalVar, getGlobalVar, setGlobalVar,
-      incvar, decvar, getwi, getpreset, getPresetPrompt, getmessage, getChatMessage, matchKeys,
-      variables, stat_data, char, user, charName, userName, lastUserMessage, lastCharMessage, _
+      incvar, decvar, getwi, getpreset, getPresetPrompt, getmessage, getChatMessage,
+      getChatMessages, getLastMessageId, substituteParams, matchKeys,
+      variables, stat_data, char, user, charName, userName,
+      lastUserMessage, lastCharMessage, lastMessage, lastMessageId, _
     );
     return __nestedOut;
   }} catch (_e) {{
@@ -585,17 +1096,49 @@ function __evalNestedCompiled(found) {{
   }}
 }}
 
-function getwi(_bookName, entryName) {{
-  const target = String(entryName || "").trim();
-  if (!target) return "";
-  let found = __lorebook.find((e) => e.name === target);
+function __findLoreEntry(pool, target) {{
+  let found = pool.find((e) => e.name === target);
   if (!found) {{
     const lower = target.toLowerCase();
-    found = __lorebook.find((e) => e.name.trim().toLowerCase() === lower);
+    found = pool.find((e) => String(e.name || "").trim().toLowerCase() === lower);
   }}
   if (!found) {{
     const lower = target.toLowerCase();
-    found = __lorebook.find((e) => e.name.toLowerCase().includes(lower));
+    found = pool.find((e) => String(e.name || "").toLowerCase().includes(lower));
+  }}
+  return found || null;
+}}
+
+function getwi(bookName, entryName) {{
+  let rawBook = "";
+  let target = "";
+  if (arguments.length === 1 || entryName === undefined) {{
+    target = String(bookName || "").trim();
+  }} else {{
+    rawBook = bookName === null || bookName === undefined ? "" : String(bookName).trim();
+    target = String(entryName || "").trim();
+  }}
+  if (!target) return "";
+  let found = null;
+  if (rawBook && rawBook !== "null" && rawBook !== "undefined") {{
+    const lowerBook = rawBook.toLowerCase();
+    let scoped = __lorebook.filter((e) => String(e.book || "").trim() === rawBook);
+    if (scoped.length === 0) {{
+      scoped = __lorebook.filter(
+        (e) => String(e.book || "").trim().toLowerCase() === lowerBook
+      );
+    }}
+    if (scoped.length === 0) {{
+      scoped = __lorebook.filter(
+        (e) => String(e.book || "").toLowerCase().includes(lowerBook)
+      );
+    }}
+    if (scoped.length > 0) {{
+      found = __findLoreEntry(scoped, target);
+    }}
+  }}
+  if (!found) {{
+    found = __findLoreEntry(__lorebook, target);
   }}
   if (!found) return "";
   return __evalNestedCompiled(found);
@@ -618,7 +1161,7 @@ function getpreset(nameOrId) {{
 }}
 const getPresetPrompt = getpreset;
 
-globalThis.__elainaEjsRun = function(__compiledBody, __incomingLocalVars) {{
+globalThis.__elainaEjsRun = function(__compiledBody, __incomingLocalVars, __incomingGlobalVars) {{
   for (const k of Object.keys(__localVars)) delete __localVars[k];
   for (const k of Object.keys(variables)) {{
     if (k !== "stat_data") delete variables[k];
@@ -627,6 +1170,12 @@ globalThis.__elainaEjsRun = function(__compiledBody, __incomingLocalVars) {{
     for (const [k, v] of Object.entries(__incomingLocalVars)) {{
       __localVars[k] = v;
       variables[k] = v;
+    }}
+  }}
+  if (__incomingGlobalVars && typeof __incomingGlobalVars === "object") {{
+    for (const k of Object.keys(__globalVars)) delete __globalVars[k];
+    for (const [k, v] of Object.entries(__incomingGlobalVars)) {{
+      __globalVars[k] = v;
     }}
   }}
   variables.stat_data = __statData;
@@ -642,19 +1191,23 @@ globalThis.__elainaEjsRun = function(__compiledBody, __incomingLocalVars) {{
   try {{
     const __fn = new Function(
       "__print", "print", "echo", "getvar", "setvar", "setLocalVar", "getGlobalVar", "setGlobalVar",
-      "incvar", "decvar", "getwi", "getpreset", "getPresetPrompt", "getmessage", "getChatMessage", "matchKeys",
-      "variables", "stat_data", "char", "user", "charName", "userName", "lastUserMessage", "lastCharMessage", "_",
+      "incvar", "decvar", "getwi", "getpreset", "getPresetPrompt", "getmessage", "getChatMessage",
+      "getChatMessages", "getLastMessageId", "substituteParams", "matchKeys",
+      "variables", "stat_data", "char", "user", "charName", "userName",
+      "lastUserMessage", "lastCharMessage", "lastMessage", "lastMessageId", "_",
       __compiledBody
     );
     __fn(
       __print, __print, __print, getvar, setvar, setLocalVar, getGlobalVar, setGlobalVar,
-      incvar, decvar, getwi, getpreset, getPresetPrompt, getmessage, getChatMessage, matchKeys,
-      variables, stat_data, char, user, charName, userName, lastUserMessage, lastCharMessage, _
+      incvar, decvar, getwi, getpreset, getPresetPrompt, getmessage, getChatMessage,
+      getChatMessages, getLastMessageId, substituteParams, matchKeys,
+      variables, stat_data, char, user, charName, userName,
+      lastUserMessage, lastCharMessage, lastMessage, lastMessageId, _
     );
   }} catch (e) {{
     __err = (e && e.message) ? String(e.message) : String(e);
   }}
-  return JSON.stringify({{ out: __out, err: __err, localVars: __localVars }});
+  return JSON.stringify({{ out: __out, err: __err, localVars: __localVars, globalVars: __globalVars }});
 }};
 }})();"#
     )
@@ -860,7 +1413,7 @@ fn rewrite_sync_awaits(code: &str) -> String {
     }
     static AWAIT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"\bawait\s+(getwi|getvar|setvar|setLocalVar|getGlobalVar|setGlobalVar|incvar|decvar|getpreset|getPresetPrompt|getmessage|getChatMessage|matchKeys)\b",
+            r"\bawait\s+(getwi|getvar|setvar|setLocalVar|getGlobalVar|setGlobalVar|incvar|decvar|getpreset|getPresetPrompt|getmessage|getChatMessage|getChatMessages|getLastMessageId|substituteParams|matchKeys)\b",
         )
         .expect("valid await rewrite regex")
     });
@@ -1048,5 +1601,126 @@ _%>片段：<%- await getpreset('文风片段') %>|末句：<%= await getmessage
         assert!(r2.evaluated);
         assert!(r2.warnings.is_empty(), "warnings: {:?}", r2.warnings);
         assert_eq!(r2.output, "Traveler:2:ok");
+    }
+
+    #[test]
+    fn getwi_filters_by_worldbook_name_before_fallback() {
+        let entries = vec![
+            sample_entry("初始化", "来自星港卷的内容", false),
+            sample_entry("初始化", "来自荒原卷的内容", false),
+        ];
+        let book_names = vec!["星港卷".to_string(), "荒原卷".to_string()];
+        let mut local = BTreeMap::new();
+        let global = BTreeMap::new();
+        let mut session = EjsEvalSession::new(
+            "艾莉",
+            "旅人",
+            "",
+            "",
+            None,
+            &global,
+            &entries,
+            &[],
+            &[],
+        )
+        .with_lorebook_book_names(&book_names);
+
+        let res = session.evaluate(
+            "<%- await getwi('荒原卷', '初始化') %>|<%- await getwi('星港卷', '初始化') %>|<%- await getwi(null, '初始化') %>",
+            &mut local,
+        );
+        assert!(res.evaluated);
+        assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+        assert_eq!(res.output, "来自荒原卷的内容|来自星港卷的内容|来自星港卷的内容");
+    }
+
+    #[test]
+    fn lodash_collection_and_object_helpers_work_in_ejs() {
+        let stat = json!({
+            "npcs": [
+                { "name": "薇薇安", "present": true, "affection": 82, "role": "mage" },
+                { "name": "克莱尔", "present": false, "affection": 40, "role": "knight" },
+                { "name": "艾莉", "present": true, "affection": 95, "role": "mage" }
+            ]
+        });
+        let mut local = BTreeMap::new();
+        let global = BTreeMap::new();
+        let mut ctx = EjsEvalContext {
+            char_name: "艾莉",
+            user_name: "旅人",
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: Some(&stat),
+            local_vars: &mut local,
+            global_vars: &global,
+            lorebook_entries: &[],
+            preset_prompts: &[],
+            history_messages: &[],
+        };
+        let tpl = r#"<%_
+const present = _.filter(stat_data.npcs, { present: true });
+const sorted = _.orderBy(present, ['affection'], ['desc']);
+const names = _.map(sorted, 'name').join(',');
+const top = _.pick(sorted[0], ['name', 'role']);
+const sum = _.sumBy(present, 'affection');
+const grouped = _.groupBy(stat_data.npcs, 'role');
+_%>在场:<%= names %>|首:<%= top.name %>(<%= top.role %>)|总:<%= sum %>|法师数:<%= _.size(grouped.mage) %>|eq:<%= _.isEqual([1,2],[1,2]) %>"#;
+        let res = evaluate_ejs_template(tpl, &mut ctx);
+        assert!(res.evaluated);
+        assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+        assert_eq!(res.output, "在场:艾莉,薇薇安|首:艾莉(mage)|总:177|法师数:2|eq:true");
+    }
+
+    #[test]
+    fn supports_one_arg_getwi_global_vars_writeback_and_st_globals() {
+        let entries = vec![sample_entry(
+            "阶段1_极度抗拒期",
+            "顾清澜仍对<%= user %>保持戒备。",
+            false,
+        )];
+        let history = vec![
+            "第0句开场".to_string(),
+            "第1句用户输入".to_string(),
+            "第2句回复".to_string(),
+        ];
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        global.insert("seed_g".into(), "init_v".into());
+        let global_snapshot = global.clone();
+
+        let mut session = EjsEvalSession::new(
+            "顾清澜",
+            "龙傲天",
+            "第1句用户输入",
+            "第2句回复",
+            None,
+            &global_snapshot,
+            &entries,
+            &[],
+            &history,
+        );
+
+        let r1 = session.evaluate_with_globals(
+            "<% setGlobalVar('ejs_flag', 'yes'); %><%- await getwi('阶段1_极度抗拒期') %>|id=<%= lastMessageId %>/<%= getLastMessageId() %>|last=<%= lastMessage %>|range=<%= getChatMessages('1-{{lastMessageId}}').map(m => m.message).join('+') %>|sub=<%= substituteParams('{{char}}&{{user}}') %>",
+            &mut local,
+            &mut global,
+        );
+        assert!(r1.evaluated);
+        assert!(r1.warnings.is_empty(), "warnings: {:?}", r1.warnings);
+        assert_eq!(
+            r1.output,
+            "顾清澜仍对龙傲天保持戒备。|id=2/2|last=第2句回复|range=第1句用户输入+第2句回复|sub=顾清澜&龙傲天"
+        );
+        assert_eq!(global.get("ejs_flag").map(String::as_str), Some("yes"));
+
+        // CBS mutating global_vars between EJS evaluations must be visible in the next EJS call
+        global.insert("cbs_global".into(), "from_cbs".into());
+        let r2 = session.evaluate_with_globals(
+            "<%= getGlobalVar('cbs_global') %>/<%= getGlobalVar('ejs_flag') %>",
+            &mut local,
+            &mut global,
+        );
+        assert!(r2.warnings.is_empty(), "warnings: {:?}", r2.warnings);
+        assert_eq!(r2.output, "from_cbs/yes");
     }
 }

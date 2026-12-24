@@ -81,6 +81,8 @@ async fn handbook_protocol_saves_rejects_remote_writes_and_deduplicates_jobs() {
         ProviderConfig {
             base_url: format!("http://{address}/v1"),
             api_key: String::new(),
+            api_keys: Vec::new(),
+            api_key_strategy: Default::default(),
             timeout_seconds: 5,
             model_parameters: Default::default(),
             enabled_models: Vec::new(),

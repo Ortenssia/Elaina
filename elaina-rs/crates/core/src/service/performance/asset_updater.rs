@@ -28,7 +28,7 @@ use crate::domain::stage::{CharacterCard, TheaterPreset, Worldbook};
 use crate::{AppError, Result};
 
 pub const MAX_REMOTE_CARD_BYTES: usize = 32 * 1024 * 1024;
-pub const MAX_REMOTE_JSON_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_REMOTE_JSON_BYTES: usize = 32 * 1024 * 1024;
 const REMOTE_TIMEOUT_SECS: u64 = 15;
 const MAX_REDIRECT_HOPS: usize = 5;
 const MAX_BACKUPS_PER_ASSET: usize = 10;
@@ -404,6 +404,8 @@ pub fn validate_public_http_url(raw_url: &str) -> Result<reqwest::Url> {
     let host = parsed
         .host_str()
         .ok_or_else(|| AppError::Parse("更新地址缺少主机名".into()))?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
         .trim_end_matches('.')
         .to_ascii_lowercase();
     if host.is_empty()
@@ -427,9 +429,18 @@ pub fn validate_public_http_url(raw_url: &str) -> Result<reqwest::Url> {
 }
 
 async fn validate_resolved_host_ips(url: &reqwest::Url) -> Result<()> {
-    let host = url
+    let raw_host = url
         .host_str()
         .ok_or_else(|| AppError::Parse("更新地址缺少主机名".into()))?;
+    let host = raw_host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if is_forbidden_ip(ip) {
+            return Err(AppError::PermissionDenied(format!(
+                "安全拦截：禁止访问回环或私网 IP '{ip}'"
+            )));
+        }
+        return Ok(());
+    }
     let port = url.port_or_known_default().unwrap_or(443);
     let addrs = tokio::net::lookup_host((host, port))
         .await
@@ -536,18 +547,21 @@ pub async fn fetch_remote_bytes_ssrf_safe(
             .and_then(|v| v.to_str().ok())
             .map(ToOwned::to_owned);
 
-        let bytes = resp
-            .bytes()
+        let mut resp = resp;
+        let mut raw_vec = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map_err(|e| AppError::Other(format!("读取更新响应体失败: {e}")))?;
-        if bytes.len() > max_bytes {
-            return Err(AppError::Parse(format!(
-                "更新文件体积 {} 字节超出上限 {} 字节",
-                bytes.len(),
-                max_bytes
-            )));
+            .map_err(|e| AppError::Other(format!("读取更新响应体失败: {e}")))?
+        {
+            if raw_vec.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(AppError::Parse(format!(
+                    "更新文件体积超出上限 {} 字节",
+                    max_bytes
+                )));
+            }
+            raw_vec.extend_from_slice(&chunk);
         }
-        let raw_vec = bytes.to_vec();
         let sha = sha256_hex(&raw_vec);
         return Ok(FetchedPayload {
             not_modified: false,
@@ -1094,6 +1108,7 @@ mod tests {
             lorebook: vec![],
             linked_worldbooks: vec![],
             regex_scripts: vec![],
+            tavern_helper_scripts: vec![],
         };
         let mut incoming_card = existing_card.clone();
         incoming_card.id = "card_different_hash".into();

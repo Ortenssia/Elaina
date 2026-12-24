@@ -12,6 +12,7 @@ interface LayoutRow {
   parentLane: number | null;
   siblingIndex: number;
   siblingCount: number;
+  hasChildren: boolean;
   onActivePath: boolean;
   isCurrentPage: boolean;
 }
@@ -37,7 +38,7 @@ interface TheaterBranchTreeProps {
   currentPageNodeId?: string | null;
   busy: boolean;
   onSelectNode: (nodeId: string, followLatestDescendant: boolean) => void;
-  onDeleteNode: (nodeId: string) => void;
+  onDeleteNode: (nodeId: string, mode?: "single" | "prune") => void;
 }
 
 const ROW_HEIGHT = 82;
@@ -121,6 +122,7 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
       visited.add(node.id);
       maxUsedLane = Math.max(maxUsedLane, lane);
 
+      const rawChildren = childrenMap.get(node.id) ?? [];
       const myRow = ordered.length;
       ordered.push({
         node,
@@ -131,11 +133,11 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
         parentLane,
         siblingIndex,
         siblingCount,
+        hasChildren: rawChildren.length > 0,
         onActivePath: activePathSet.has(node.id),
         isCurrentPage: node.id === currentPageNodeId,
       });
 
-      const rawChildren = childrenMap.get(node.id) ?? [];
       // Put active-path child first so it continues straight along the same lane
       const sortedChildren = [...rawChildren].sort((a, b) => {
         const aAct = activePathSet.has(a.id) ? 0 : 1;
@@ -172,6 +174,36 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
     return { rows: ordered, maxLane: maxUsedLane };
   }, [nodes, activeLeafId, currentPageNodeId]);
 
+  const currentPageRowIdx = useMemo(
+    () => rows.findIndex((r) => r.isCurrentPage),
+    [rows],
+  );
+
+  const scrollToCurrentPage = () => {
+    const el = scrollContainerRef.current;
+    if (!el || currentPageRowIdx < 0) return;
+    const targetTop = Math.max(
+      0,
+      currentPageRowIdx * ROW_HEIGHT - Math.max(0, (el.clientHeight - ROW_HEIGHT) / 2),
+    );
+    el.scrollTo({ top: targetTop, behavior: "smooth" });
+  };
+
+  // Auto-scroll to the active page once when the branch tree opens
+  const didInitialScrollRef = useRef(false);
+  useEffect(() => {
+    if (didInitialScrollRef.current || currentPageRowIdx < 0) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    didInitialScrollRef.current = true;
+    const targetTop = Math.max(
+      0,
+      currentPageRowIdx * ROW_HEIGHT - Math.max(0, (el.clientHeight - ROW_HEIGHT) / 2),
+    );
+    el.scrollTop = targetTop;
+    setScrollTop(targetTop);
+  }, [currentPageRowIdx]);
+
   if (rows.length === 0) {
     return (
       <div className="py-10 text-center font-serif text-xs text-[#7A6A5B]">
@@ -204,11 +236,27 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
   );
 
   return (
-    <div
-      ref={scrollContainerRef}
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-      className="relative flex-1 overflow-y-auto overflow-x-hidden pr-1"
-    >
+    <div className="flex min-h-0 flex-1 flex-col">
+      {currentPageRowIdx >= 0 && (
+        <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[#7D684A]">
+          <span>共 {rows.length} 个分支节点（当前第 {rows[currentPageRowIdx].depth + 1} 幕）</span>
+          <button
+            type="button"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              scrollToCurrentPage();
+            }}
+            className="rounded-full border border-[#C5A265]/55 bg-[#FBF6EA] px-2.5 py-0.5 text-[10.5px] font-medium text-[#7A2A34] hover:bg-[#F2E4D3] cursor-pointer"
+          >
+            定位当前页
+          </button>
+        </div>
+      )}
+      <div
+        ref={scrollContainerRef}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        className="relative flex-1 overflow-y-auto overflow-x-hidden pr-1"
+      >
       <div className="relative" style={{ height: `${totalHeight}px` }}>
         {/* SVG Botanical Branch Connectors */}
         <svg
@@ -328,16 +376,30 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
                   >
                     {isConfirmingDelete ? (
                       <>
+                        {item.hasChildren && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              onDeleteNode(item.node.id, "single");
+                            }}
+                            className="text-[#38487E] font-semibold hover:underline cursor-pointer"
+                            title="只删除此节点本身，保留其后续子节点"
+                          >
+                            仅删此章
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() => {
                             setConfirmDeleteId(null);
-                            onDeleteNode(item.node.id);
+                            onDeleteNode(item.node.id, "prune");
                           }}
                           className="text-[#9E3B49] font-semibold hover:underline cursor-pointer"
                         >
-                          确认剪枝
+                          {item.hasChildren ? "剪除分支" : "确认删除"}
                         </button>
                         <button
                           type="button"
@@ -388,6 +450,7 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
           );
         })}
       </div>
+    </div>
     </div>
   );
 });

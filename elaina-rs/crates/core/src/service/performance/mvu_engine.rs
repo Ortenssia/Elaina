@@ -343,9 +343,101 @@ fn split_variable_path(path: &str) -> Vec<String> {
     segments
 }
 
-/// Parse `<UpdateVariable>` / `<updatevariable>` / `<JSONPatch>` blocks from raw LLM output,
-/// apply all JSON Patch & `_.set`/`_.add`/`_.assign`/`_.insert`/`_.remove` operations onto
-/// `base_stat_data`, and return the updated tree plus prose stripped of MVU control tags.
+/// Match opening tags like `<UpdateVariable>`, `<update_variable>`, `<GlobalUpdateVariable_nsfw_body>`,
+/// `<JSONPatch>`, `<GVUJSONPatch>`, or `<CustomUpdateVariable attr="1">` (case-insensitive).
+fn update_variable_open_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)<([A-Za-z0-9_-]*(?:UpdateVariable|update_variable)[A-Za-z0-9_-]*)(?:\s[^>]*)?>",
+        )
+        .expect("valid update variable open regex")
+    })
+}
+
+fn json_patch_open_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)<([A-Za-z0-9_-]*JSONPatch[A-Za-z0-9_-]*)(?:\s[^>]*)?>")
+            .expect("valid jsonpatch open regex")
+    })
+}
+
+fn find_paired_blocks_by_open_re(text: &str, re: &Regex) -> Vec<(usize, usize, usize, usize)> {
+    let mut blocks = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let Some(caps) = re.captures(&text[cursor..]) else {
+            break;
+        };
+        let Some(whole) = caps.get(0) else {
+            break;
+        };
+        let Some(tag_match) = caps.get(1) else {
+            break;
+        };
+        let block_start = cursor + whole.start();
+        let body_start = cursor + whole.end();
+        if let Some((body_end, block_end)) =
+            find_matching_close_tag(text, body_start, tag_match.as_str())
+        {
+            blocks.push((block_start, block_end, body_start, body_end));
+            cursor = block_end;
+        } else {
+            cursor = body_start;
+        }
+    }
+    blocks
+}
+
+fn find_matching_close_tag(text: &str, search_from: usize, tag_name: &str) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let tag_bytes = tag_name.as_bytes();
+    let mut pos = search_from;
+    while pos + 2 + tag_bytes.len() < bytes.len() {
+        let rel = text[pos..].find("</")?;
+        let open_close = pos + rel;
+        let name_start = open_close + 2;
+        let name_end = name_start + tag_bytes.len();
+        if name_end <= bytes.len() && bytes[name_start..name_end].eq_ignore_ascii_case(tag_bytes) {
+            let mut cursor = name_end;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if cursor < bytes.len() && bytes[cursor] == b'>' {
+                return Some((open_close, cursor + 1));
+            }
+        }
+        pos = open_close + 2;
+    }
+    None
+}
+
+/// Returns `(block_start, block_end, body_start, body_end)` for every closed
+/// `<*UpdateVariable*>...</*UpdateVariable*>` / `<*update_variable*>...</*update_variable*>` block.
+fn find_paired_update_variable_blocks(text: &str) -> Vec<(usize, usize, usize, usize)> {
+    find_paired_blocks_by_open_re(text, update_variable_open_re())
+}
+
+/// Returns `(block_start, block_end, body_start, body_end)` for every closed
+/// `<*JSONPatch*>...</*JSONPatch*>` block (including `<JSONPatch>` and `<GVUJSONPatch>`).
+fn find_paired_json_patch_blocks(text: &str) -> Vec<(usize, usize, usize, usize)> {
+    find_paired_blocks_by_open_re(text, json_patch_open_re())
+}
+
+/// Returns `true` when `raw` contains any MVU mutation block (`<*UpdateVariable*>`,
+/// `<*update_variable*>`, or `<*JSONPatch*>`).
+pub fn has_mvu_update_block(raw: &str) -> bool {
+    if !raw.contains('<') {
+        return false;
+    }
+    update_variable_open_re().is_match(raw) || json_patch_open_re().is_match(raw)
+}
+
+/// Parse `<UpdateVariable>` / `<updatevariable>` / `<GlobalUpdateVariable_*>` / `<*JSONPatch*>`
+/// blocks from raw LLM output, apply all JSON Patch & `_.set`/`_.add`/`_.assign`/`_.insert`/
+/// `_.remove` operations onto `base_stat_data`, and return the updated tree plus prose stripped
+/// of MVU control tags.
 pub fn extract_and_apply_mvu_updates(raw_output: &str, base_stat_data: &Value) -> MvuUpdateResult {
     let mut updated = if base_stat_data.is_object() {
         base_stat_data.clone()
@@ -355,22 +447,30 @@ pub fn extract_and_apply_mvu_updates(raw_output: &str, base_stat_data: &Value) -
     let mut changed_paths = Vec::new();
     let mut applied_ops = 0usize;
 
-    static UPDATE_BLOCK_RE: OnceLock<Regex> = OnceLock::new();
-    let block_re = UPDATE_BLOCK_RE.get_or_init(|| {
-        Regex::new(
-            r"(?is)(?:<UpdateVariable(?:\s[^>]*)?>([\s\S]*?)</UpdateVariable>|<update_variable(?:\s[^>]*)?>([\s\S]*?)</update_variable>|<JSONPatch(?:\s[^>]*)?>([\s\S]*?)</JSONPatch>)",
-        )
-        .expect("valid mvu block regex")
-    });
+    let paired_blocks = find_paired_update_variable_blocks(raw_output);
+    for &(_, _, body_start, body_end) in &paired_blocks {
+        apply_mvu_block_body(
+            &raw_output[body_start..body_end],
+            &mut updated,
+            &mut changed_paths,
+            &mut applied_ops,
+        );
+    }
 
-    for caps in block_re.captures_iter(raw_output) {
-        let body = caps
-            .get(1)
-            .or_else(|| caps.get(2))
-            .or_else(|| caps.get(3))
-            .map(|m| m.as_str())
-            .unwrap_or("");
-        apply_mvu_block_body(body, &mut updated, &mut changed_paths, &mut applied_ops);
+    // Also parse standalone `<*JSONPatch*>...</*JSONPatch*>` blocks outside any paired UpdateVariable block.
+    for (block_start, block_end, body_start, body_end) in find_paired_json_patch_blocks(raw_output) {
+        let inside_update_block = paired_blocks
+            .iter()
+            .any(|&(start, end, _, _)| block_start >= start && block_end <= end);
+        if inside_update_block {
+            continue;
+        }
+        apply_mvu_block_body(
+            &raw_output[body_start..body_end],
+            &mut updated,
+            &mut changed_paths,
+            &mut applied_ops,
+        );
     }
 
     let cleaned_prose = strip_mvu_tags_for_display_and_history(raw_output);
@@ -391,14 +491,8 @@ fn apply_mvu_block_body(
     // 1. Extract any JSON Patch arrays (`[{ "op": ..., "path": ... }]`) inside `<JSONPatch>` or ```json or raw body
     let mut json_candidates: Vec<String> = Vec::new();
 
-    static JP_TAG_RE: OnceLock<Regex> = OnceLock::new();
-    let jp_tag_re = JP_TAG_RE.get_or_init(|| {
-        Regex::new(r"(?is)<JSONPatch(?:\s[^>]*)?>([\s\S]*?)</JSONPatch>").expect("valid jp regex")
-    });
-    for caps in jp_tag_re.captures_iter(body) {
-        if let Some(m) = caps.get(1) {
-            json_candidates.push(m.as_str().trim().to_string());
-        }
+    for (_, _, body_start, body_end) in find_paired_json_patch_blocks(body) {
+        json_candidates.push(body[body_start..body_end].trim().to_string());
     }
 
     static FENCE_JSON_RE: OnceLock<Regex> = OnceLock::new();
@@ -413,10 +507,34 @@ fn apply_mvu_block_body(
     }
 
     if json_candidates.is_empty() {
-        if let (Some(start), Some(end)) = (body.find('['), body.rfind(']')) {
-            if end > start {
-                json_candidates.push(body[start..=end].to_string());
+        // Scan for valid JSON arrays starting with `[{` so commentary like `[检查状态]`
+        // inside `<Analysis>` or notes never prevents extracting the JSONPatch array.
+        let bytes = body.as_bytes();
+        let mut pos = 0usize;
+        while pos < bytes.len() {
+            let Some(rel) = body[pos..].find('[') else {
+                break;
+            };
+            let arr_start = pos + rel;
+            let mut look = arr_start + 1;
+            while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                look += 1;
             }
+            if look < bytes.len() && bytes[look] == b'{' {
+                let mut stream =
+                    serde_json::Deserializer::from_str(&body[arr_start..]).into_iter::<Value>();
+                if let Some(Ok(Value::Array(ops))) = stream.next() {
+                    for op_val in ops {
+                        if let Some(path) = apply_single_json_patch_op(stat_data, &op_val) {
+                            changed_paths.push(path);
+                            *applied_ops += 1;
+                        }
+                    }
+                    pos = arr_start + stream.byte_offset().max(1);
+                    continue;
+                }
+            }
+            pos = arr_start + 1;
         }
     }
 
@@ -457,6 +575,15 @@ fn apply_mvu_block_body(
     }
 }
 
+fn json_value_to_f64(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::Array(arr) => arr.first().and_then(json_value_to_f64),
+        Value::String(s) => s.trim().trim_start_matches('+').parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
 fn apply_single_json_patch_op(stat_data: &mut Value, op_val: &Value) -> Option<String> {
     let op = op_val.get("op")?.as_str()?.trim().to_ascii_lowercase();
     let raw_path = op_val.get("path")?.as_str()?.trim();
@@ -464,9 +591,31 @@ fn apply_single_json_patch_op(stat_data: &mut Value, op_val: &Value) -> Option<S
         return None;
     }
     match op.as_str() {
-        "replace" | "add" => {
+        "replace" | "add" | "insert" => {
             let val = op_val.get("value")?.clone();
+            if let Some(arr_path) = raw_path.strip_suffix("/-") {
+                if !arr_path.is_empty() && get_stat_data_path(stat_data, arr_path).is_none() {
+                    let _ = set_stat_data_path(stat_data, arr_path, Value::Array(Vec::new()));
+                }
+            }
             if set_stat_data_path(stat_data, raw_path, val) {
+                Some(raw_path.to_string())
+            } else {
+                None
+            }
+        }
+        "delta" => {
+            let delta = json_value_to_f64(op_val.get("value")?)?;
+            let current = get_stat_data_path(stat_data, raw_path)
+                .and_then(json_value_to_f64)
+                .unwrap_or(0.0);
+            let next = current + delta;
+            let next_val = if next.fract().abs() < 1e-9 {
+                Value::from(next.round() as i64)
+            } else {
+                Value::from(next)
+            };
+            if set_stat_data_path(stat_data, raw_path, next_val) {
                 Some(raw_path.to_string())
             } else {
                 None
@@ -689,24 +838,45 @@ fn parse_js_literal(raw: &str) -> Option<Value> {
     serde_yaml::from_str::<Value>(cleaned).ok()
 }
 
-/// Strip MVU mutation tags and frontend placeholder tags from narrative prose & old history.
+fn remove_spans(text: &str, spans: &[(usize, usize, usize, usize)]) -> String {
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    let mut stripped = String::with_capacity(text.len());
+    let mut last = 0usize;
+    for &(start, end, _, _) in spans {
+        if start > last {
+            stripped.push_str(&text[last..start]);
+        }
+        last = end;
+    }
+    if last < text.len() {
+        stripped.push_str(&text[last..]);
+    }
+    stripped
+}
+
+/// Strip MVU mutation tags (`<UpdateVariable>`, `<GlobalUpdateVariable_*>`, `<*UpdateVariable*>`,
+/// `<JSONPatch>`, `<GVUJSONPatch>`) and frontend placeholder tags from narrative prose & old history.
 pub fn strip_mvu_tags_for_display_and_history(text: &str) -> String {
     static MVU_STRIP_PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     let patterns = MVU_STRIP_PATTERNS.get_or_init(|| {
         [
-            r"(?is)<UpdateVariable(?:\s[^>]*)?>[\s\S]*?</UpdateVariable>",
-            r"(?is)<update_variable(?:\s[^>]*)?>[\s\S]*?</update_variable>",
-            r"(?is)<JSONPatch(?:\s[^>]*)?>[\s\S]*?</JSONPatch>",
-            r"(?is)<StatusPlaceHolderImpl\s*/?>",
+            r"(?is)<[A-Za-z0-9_-]*StatusPlaceHolderImpl[A-Za-z0-9_-]*\s*/?>",
             r"(?is)<CreateCardPlaceHolder\s*/?>",
-            r"(?is)<UpdateVariable(?:\s[^>]*)?>[\s\S]*$",
-            r"(?is)<update_variable(?:\s[^>]*)?>[\s\S]*$",
+            r"(?is)<[A-Za-z0-9_-]*(?:UpdateVariable|update_variable)[A-Za-z0-9_-]*(?:\s[^>]*)?>[\s\S]*$",
+            r"(?is)<[A-Za-z0-9_-]*JSONPatch[A-Za-z0-9_-]*(?:\s[^>]*)?>[\s\S]*$",
         ]
         .iter()
         .filter_map(|p| Regex::new(p).ok())
         .collect()
     });
-    let mut out = text.to_string();
+    let mut out = if text.contains('<') {
+        let after_uv = remove_spans(text, &find_paired_update_variable_blocks(text));
+        remove_spans(&after_uv, &find_paired_json_patch_blocks(&after_uv))
+    } else {
+        text.to_string()
+    };
     for re in patterns {
         if re.is_match(&out) {
             out = re.replace_all(&out, "").into_owned();
@@ -816,6 +986,89 @@ _.set('旅伴.心情', '欣喜');
         assert_eq!(
             get_stat_data_path(&res.updated_stat_data, "旅伴.物品.1"),
             Some(&Value::String("旅途徽章".into()))
+        );
+    }
+
+    #[test]
+    fn applies_and_strips_global_and_suffixed_update_variable_tags() {
+        let base = serde_json::json!({
+            "body": { "state": "calm", "stage": 0 }
+        });
+        let llm_output = r#"<GlobalUpdateVariable_nsfw_body>
+<Analysis>[检查状态] 推进阶段</Analysis>
+[{"op":"replace","path":"/body/state","value":"flushed"},{"op":"replace","path":"/body/stage","value":2}]
+</GlobalUpdateVariable_nsfw_body>
+
+夜风吹过窗棂，她轻轻别过脸去。"#;
+
+        assert!(has_mvu_update_block(llm_output));
+        let res = extract_and_apply_mvu_updates(llm_output, &base);
+        assert_eq!(res.applied_ops, 2);
+        assert_eq!(res.cleaned_prose, "夜风吹过窗棂，她轻轻别过脸去。");
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "body.state"),
+            Some(&Value::String("flushed".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "body.stage"),
+            Some(&Value::from(2))
+        );
+
+        let streaming = "窗外细雨落下。\n<GlobalUpdateVariable_nsfw_body>\n[{\"op\":\"replace\"";
+        assert_eq!(
+            strip_mvu_tags_for_display_and_history(streaming),
+            "窗外细雨落下。"
+        );
+    }
+
+    #[test]
+    fn applies_mvu_json_patch_delta_and_insert_ops_including_tuples() {
+        let base = serde_json::json!({
+            "顾清澜": {
+                "情欲值": [10, "0-100"],
+                "好感度": 5,
+                "记忆列表": ["初见"]
+            }
+        });
+        let llm_output = r#"她微微垂下眼帘。
+<UpdateVariable>
+<JSONPatch>
+[
+  { "op": "delta", "path": "/顾清澜/情欲值", "value": 15 },
+  { "op": "delta", "path": "/顾清澜/好感度", "value": "-2" },
+  { "op": "insert", "path": "/顾清澜/记忆列表/-", "value": "雨夜同伞" },
+  { "op": "insert", "path": "/顾清澜/当前心情", "value": "克制" },
+  { "op": "insert", "path": "/顾清澜/新物品/-", "value": "丝巾" }
+]
+</JSONPatch>
+</UpdateVariable>"#;
+
+        let res = extract_and_apply_mvu_updates(llm_output, &base);
+        assert_eq!(res.applied_ops, 5);
+        assert_eq!(res.cleaned_prose, "她微微垂下眼帘。");
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "顾清澜.情欲值.0"),
+            Some(&Value::from(25))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "顾清澜.情欲值.1"),
+            Some(&Value::String("0-100".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "顾清澜.好感度"),
+            Some(&Value::from(3))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "顾清澜.记忆列表.1"),
+            Some(&Value::String("雨夜同伞".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "顾清澜.当前心情"),
+            Some(&Value::String("克制".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "顾清澜.新物品.0"),
+            Some(&Value::String("丝巾".into()))
         );
     }
 }

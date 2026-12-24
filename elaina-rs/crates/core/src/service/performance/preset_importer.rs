@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 use crate::domain::memory::semantic::stable_text_hash;
 use crate::domain::stage::{
     InjectionPosition, LorebookEntry, LorebookPosition, OutputProtocolMode, PrefillMode,
-    PromptBlock, PromptRole, RegexScript, RoleMergeStrategy, SamplingParams, TheaterPreset,
-    Worldbook,
+    PromptBlock, PromptRole, RegexScript, RoleMergeStrategy, SPresetChatSquash,
+    SPresetForcedPostProcessing, SPresetOutputPreprocessing, SPresetScriptHook,
+    SPresetToolBinding, SamplingParams, TheaterPreset, TheaterSPresetConfig, Worldbook,
 };
 use crate::service::performance::chara_card::{
     extract_card_regex_scripts, parse_lore_position, parse_lore_role,
@@ -75,6 +76,15 @@ pub fn import_sillytavern_preset_json(
         .or_else(|| root.get("pres_pen"))
         .and_then(Value::as_f64)
         .map(|v| v as f32);
+    let repetition_penalty = root
+        .get("repetition_penalty")
+        .or_else(|| root.get("rep_pen"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let min_p = root
+        .get("min_p")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0);
     let max_tokens = root
         .get("openai_max_tokens")
         .or_else(|| root.get("max_tokens"))
@@ -86,8 +96,8 @@ pub fn import_sillytavern_preset_json(
         .get("openai_max_context")
         .or_else(|| root.get("max_context"))
         .and_then(Value::as_u64)
-        .map(|tok| ((tok as usize).saturating_mul(3)).clamp(4_000, 240_000))
-        .unwrap_or(96_000);
+        .map(|tok| ((tok as usize).saturating_mul(3)).clamp(4_000, 3_000_000))
+        .unwrap_or(384_000);
 
     let assistant_prefill = root
         .get("assistant_prefill")
@@ -101,14 +111,27 @@ pub fn import_sillytavern_preset_json(
         PrefillMode::AssistantMessage
     };
 
-    let role_merge = if root
-        .get("squash_system_messages")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    let role_merge = match root
+        .get("prompt_post_processing")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
     {
-        RoleMergeStrategy::StrictAlternating
-    } else {
-        RoleMergeStrategy::Native
+        Some("strict" | "strict-tools") => RoleMergeStrategy::StrictAlternating,
+        Some("semi" | "semi-tools" | "merge" | "merge-tools") => RoleMergeStrategy::MergeConsecutive,
+        Some("single" | "single-tools") => RoleMergeStrategy::SingleUser,
+        Some("none") => RoleMergeStrategy::Native,
+        _ => {
+            if root
+                .get("squash_system_messages")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                RoleMergeStrategy::StrictAlternating
+            } else {
+                RoleMergeStrategy::Native
+            }
+        }
     };
 
     // Parse SillyTavern `prompts` + `prompt_order` (character_id 100001 is ST global default order)
@@ -207,6 +230,10 @@ pub fn import_sillytavern_preset_json(
     }
 
     let regex_scripts = extract_card_regex_scripts(&root);
+    let spreset = extract_spreset_config(&root);
+    let tavern_helper_scripts =
+        crate::domain::stage::extract_tavern_helper_scripts(root.get("extensions"));
+    let spreset_enabled = spreset.is_some();
     let id = format!(
         "preset_{}",
         &stable_text_hash(&format!("{name}|{}", ordered_prompts.len()))[..10]
@@ -215,7 +242,11 @@ pub fn import_sillytavern_preset_json(
     Ok(TheaterPreset {
         id,
         name,
-        description: "从 SillyTavern 预设 JSON 导入".to_string(),
+        description: if spreset.is_some() {
+            "从 SillyTavern 预设 JSON 导入（含 SPreset 扩展管线）".to_string()
+        } else {
+            "从 SillyTavern 预设 JSON 导入".to_string()
+        },
         builtin: false,
         output_mode: OutputProtocolMode::DirectNarrative,
         role_merge,
@@ -227,6 +258,8 @@ pub fn import_sillytavern_preset_json(
             top_k,
             frequency_penalty,
             presence_penalty,
+            repetition_penalty,
+            min_p,
             max_tokens,
             context_budget_chars,
             stop: Vec::new(),
@@ -240,8 +273,176 @@ pub fn import_sillytavern_preset_json(
         lorebook_scan_depth: 4,
         prompts: ordered_prompts,
         regex_scripts,
+        tavern_helper_scripts,
+        spreset,
+        spreset_enabled,
         updated_at: chrono::Utc::now().to_rfc3339(),
     })
+}
+
+fn extract_spreset_config(root: &Value) -> Option<TheaterSPresetConfig> {
+    let sp = root.get("extensions")?.get("SPreset")?.as_object()?;
+    let chat_squash = sp
+        .get("ChatSquash")
+        .and_then(Value::as_object)
+        .map(|cs| SPresetChatSquash {
+            enabled: cs.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+            role: cs
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("system")
+                .to_string(),
+            user_prefix: cs
+                .get("user_prefix")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            user_suffix: cs
+                .get("user_suffix")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            char_prefix: cs
+                .get("char_prefix")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            char_suffix: cs
+                .get("char_suffix")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            enable_stop_string: cs
+                .get("enable_stop_string")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            stop_string: cs
+                .get("stop_string")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            enable_squashed_separator: cs
+                .get("enable_squashed_separator")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            squashed_separator_string: cs
+                .get("squashed_separator_string")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        })
+        .unwrap_or_default();
+
+    let mut tool_bindings = std::collections::BTreeMap::new();
+    if let Some(tb_map) = sp.get("ToolBindings").and_then(Value::as_object) {
+        for (slot_id, item) in tb_map {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let form = obj.get("form").and_then(Value::as_object);
+            let name = obj
+                .get("resolvedName")
+                .and_then(Value::as_str)
+                .or_else(|| form.and_then(|f| f.get("name").and_then(Value::as_str)))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let description = form
+                .and_then(|f| f.get("description").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string();
+            let parameters = form.and_then(|f| f.get("parameters")).cloned();
+            let code = obj
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            let stealth = form
+                .and_then(|f| f.get("stealth").and_then(Value::as_bool))
+                .unwrap_or(false);
+            if !name.is_empty() || !code.trim().is_empty() {
+                tool_bindings.insert(
+                    slot_id.clone(),
+                    SPresetToolBinding {
+                        enabled,
+                        name,
+                        description,
+                        parameters,
+                        code,
+                        stealth,
+                    },
+                );
+            }
+        }
+    }
+
+    let final_request_processing = sp
+        .get("FinalRequestProcessing")
+        .and_then(Value::as_object)
+        .map(|frp| SPresetScriptHook {
+            enabled: frp.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+            script: frp
+                .get("script")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        })
+        .unwrap_or_default();
+
+    let output_preprocessing = sp
+        .get("OutputPreprocessing")
+        .and_then(Value::as_object)
+        .map(|op| {
+            let tcf = op
+                .get("toolCallFormatter")
+                .and_then(Value::as_object)
+                .map(|f| SPresetScriptHook {
+                    enabled: f.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+                    script: f
+                        .get("script")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                })
+                .unwrap_or_default();
+            SPresetOutputPreprocessing {
+                enabled: op.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+                script: op
+                    .get("script")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                consume_tool_calls: op
+                    .get("consumeToolCalls")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                tool_call_formatter: tcf,
+            }
+        })
+        .unwrap_or_default();
+
+    let forced_post_processing = sp
+        .get("ForcedPostProcessing")
+        .and_then(Value::as_object)
+        .map(|fp| SPresetForcedPostProcessing {
+            enabled: fp.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+            mode: fp
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        })
+        .unwrap_or_default();
+
+    let cfg = TheaterSPresetConfig {
+        chat_squash,
+        tool_bindings,
+        final_request_processing,
+        output_preprocessing,
+        forced_post_processing,
+    };
+    cfg.has_any_feature().then_some(cfg)
 }
 
 fn select_st_prompt_order(root: &Value) -> Option<&Vec<Value>> {
@@ -568,7 +769,10 @@ fn parse_sillytavern_worldbook_value(
                 .unwrap_or(100) as i32;
             let position = parse_lore_position(item);
             let depth = item
-                .get("depth")
+                .get("extensions")
+                .and_then(|e| e.get("depth"))
+                .filter(|v| !v.is_null())
+                .or_else(|| item.get("depth").filter(|v| !v.is_null()))
                 .and_then(Value::as_u64)
                 .unwrap_or(4) as usize;
             let role = parse_lore_role(item);
@@ -690,7 +894,7 @@ fn parse_sillytavern_worldbook_value(
         name,
         description,
         enabled_globally: false,
-        use_semantic: true,
+        use_semantic: false,
         scan_depth: 8,
         max_entries: 32,
         max_chars: 24_000,
@@ -903,7 +1107,7 @@ mod tests {
             }]
         }"#;
         let preset = import_sillytavern_preset_json(preset_json, None).expect("preset import");
-        assert_eq!(preset.sampling.context_budget_chars, 96_000);
+        assert_eq!(preset.sampling.context_budget_chars, 384_000);
         assert!(preset.prompts.iter().any(|p| p.identifier == "postHistory" && p.enabled));
         assert!(preset
             .prompts
@@ -951,5 +1155,86 @@ mod tests {
         assert_eq!(bundle.regex_scripts.len(), 1);
         assert!(!bundle.regex_scripts[0].enabled);
         assert!(bundle.regex_scripts[0].name.starts_with("[GVU] "));
+    }
+
+    #[test]
+    fn imports_large_context_cap_rep_pen_min_p_and_deterministic_worldbook_default() {
+        let preset_json = r#"{
+            "name": "LongContext Relay Preset",
+            "openai_max_context": 1000000,
+            "rep_pen": 1.12,
+            "min_p": 0.05,
+            "prompts": [
+                {"identifier": "main", "name": "Main", "role": "system", "content": "Main."},
+                {"identifier": "chatHistory", "name": "History", "marker": true}
+            ]
+        }"#;
+        let preset = import_sillytavern_preset_json(preset_json, None).expect("preset import");
+        assert_eq!(preset.sampling.context_budget_chars, 3_000_000);
+        assert_eq!(preset.sampling.repetition_penalty, Some(1.12));
+        assert_eq!(preset.sampling.min_p, Some(0.05));
+
+        let preset_zero_json = r#"{
+            "name": "Zero Sampling Preset",
+            "openai_max_context": 2000000,
+            "repetition_penalty": 0.0,
+            "min_p": 0.0,
+            "prompts": [
+                {"identifier": "chatHistory", "name": "History", "marker": true}
+            ]
+        }"#;
+        let preset_zero =
+            import_sillytavern_preset_json(preset_zero_json, None).expect("zero preset import");
+        assert_eq!(preset_zero.sampling.context_budget_chars, 3_000_000);
+        assert_eq!(preset_zero.sampling.repetition_penalty, None);
+        assert_eq!(preset_zero.sampling.min_p, None);
+
+        let wb_json = r#"{
+            "name": "Deterministic Lore",
+            "entries": {
+                "0": {
+                    "uid": 0,
+                    "key": ["银月"],
+                    "content": "银月之塔耸立在港湾西侧。"
+                }
+            }
+        }"#;
+        let wb = import_sillytavern_worldbook_json(wb_json, None).expect("worldbook import");
+        assert!(!wb.use_semantic, "imported worldbooks must default use_semantic to false");
+    }
+
+    #[test]
+    fn parses_worldinfo_reasoning_regex_placements_and_substitute_regex() {
+        let preset_json = r#"{
+            "name": "Regex Placement Fidelity",
+            "prompts": [
+                {"identifier": "chatHistory", "name": "History", "marker": true}
+            ],
+            "extensions": {
+                "regex_scripts": [{
+                    "id": "rx_ny_1",
+                    "scriptName": "Ny-结构越狱",
+                    "findRegex": "/{{user}}/g",
+                    "replaceString": "旅人",
+                    "placement": [1, 2, 5, 6],
+                    "substituteRegex": 2,
+                    "promptOnly": true,
+                    "disabled": false
+                }]
+            }
+        }"#;
+        let preset = import_sillytavern_preset_json(preset_json, None).expect("preset import");
+        assert_eq!(preset.regex_scripts.len(), 1);
+        let rx = &preset.regex_scripts[0];
+        assert_eq!(
+            rx.placement,
+            vec![
+                crate::domain::stage::RegexPlacement::UserInput,
+                crate::domain::stage::RegexPlacement::AiOutput,
+                crate::domain::stage::RegexPlacement::WorldInfo,
+                crate::domain::stage::RegexPlacement::Reasoning,
+            ]
+        );
+        assert_eq!(rx.substitute_regex, 2);
     }
 }

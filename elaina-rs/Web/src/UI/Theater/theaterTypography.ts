@@ -14,6 +14,8 @@ export type TheaterSemanticRole =
 export interface TheaterRoleStyle {
   color: string;
   bold: boolean;
+  /** Optional explicit CSS font-weight override (e.g., 500 for real WenKai Medium dialogue). */
+  fontWeight?: number;
   italic: boolean;
   underline: boolean;
   subtleBg: boolean;
@@ -54,6 +56,12 @@ export interface TheaterTypographyConfig {
   inferActionDialogue: boolean;
   worldbookGlossEnabled: boolean;
   worldbookGlossColor: string;
+  /** Optional static system-prefix hint asking external presets to wrap items/terms in `『』` and scenes in `【】` */
+  injectTypographyGuide: boolean;
+  /** Tactile interaction foley sound-pack profile (`study` / `minimal` / `silent` or custom pack ID) */
+  foleyProfile: string;
+  /** Master interaction foley volume (`0.0..=1.0`) */
+  foleyVolume: number;
   showModelLogo: boolean;
   showMetricsFooter: boolean;
   showLeftStatusPanel: boolean;
@@ -187,6 +195,9 @@ export function createDefaultTypographyConfig(): TheaterTypographyConfig {
     inferActionDialogue: true,
     worldbookGlossEnabled: true,
     worldbookGlossColor: base.worldbookGlossColor,
+    injectTypographyGuide: false,
+    foleyProfile: "study",
+    foleyVolume: 0.65,
     showModelLogo: true,
     showMetricsFooter: true,
     showLeftStatusPanel: true,
@@ -258,6 +269,18 @@ export function loadTheaterTypographyConfig(): TheaterTypographyConfig {
         typeof parsed.worldbookGlossColor === "string" && parsed.worldbookGlossColor.trim()
           ? parsed.worldbookGlossColor
           : fallback.worldbookGlossColor,
+      injectTypographyGuide:
+        typeof parsed.injectTypographyGuide === "boolean"
+          ? parsed.injectTypographyGuide
+          : fallback.injectTypographyGuide,
+      foleyProfile:
+        typeof parsed.foleyProfile === "string" && parsed.foleyProfile.trim()
+          ? parsed.foleyProfile.trim()
+          : fallback.foleyProfile,
+      foleyVolume:
+        typeof parsed.foleyVolume === "number" && Number.isFinite(parsed.foleyVolume)
+          ? Math.max(0, Math.min(1, parsed.foleyVolume))
+          : fallback.foleyVolume,
       showModelLogo:
         typeof parsed.showModelLogo === "boolean" ? parsed.showModelLogo : fallback.showModelLogo,
       showMetricsFooter:

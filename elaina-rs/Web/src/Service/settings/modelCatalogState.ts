@@ -10,8 +10,16 @@ export function normalizeModelEndpoint(baseUrl: string): string {
 }
 
 // This key lives only in memory; never log or persist it.
+export const primaryProviderApiKey = (config?: ProviderConfig): string => {
+  if (!config) return "";
+  const primary = config.api_key?.trim() ?? "";
+  if (primary) return primary;
+  const extras = Array.isArray(config.api_keys) ? config.api_keys : [];
+  return extras.map((k) => k.trim()).find(Boolean) ?? "";
+};
+
 export const connectionKey = (config?: ProviderConfig) => config
-  ? `${normalizeModelEndpoint(config.base_url)}\n${config.api_key.trim()}${config.api_type && config.api_type !== "openai_chat" ? `\n${config.api_type}` : ""}` : "";
+  ? `${normalizeModelEndpoint(config.base_url)}\n${primaryProviderApiKey(config)}${config.api_type && config.api_type !== "openai_chat" ? `\n${config.api_type}` : ""}` : "";
 
 export async function modelCatalogSourceId(config: ProviderConfig): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(connectionKey(config)));

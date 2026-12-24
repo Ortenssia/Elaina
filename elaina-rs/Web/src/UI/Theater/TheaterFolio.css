@@ -50,7 +50,40 @@
   z-index: 5;
 }
 
+/* Full-width stage mode (auto-enabled in Tavern Compat to give card UIs 100% horizontal viewport) */
+.theater-book-spread.no-left-folio {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.theater-book-spread.no-left-folio .theater-folio-right {
+  border-radius: 11px;
+  box-shadow: none;
+}
+
+.theater-book-spread.no-left-folio .theater-folio-right::before {
+  display: none;
+}
+
+.theater-book-spread.no-left-folio .theater-bookmark-rail {
+  left: -4px;
+}
+
+.theater-book-spread.no-left-folio.has-status-dock {
+  grid-template-columns: minmax(0, 1fr) clamp(310px, 31%, 420px);
+}
+
+.theater-book-spread.no-left-folio.has-status-dock .theater-folio-right {
+  border-radius: 11px 0 0 11px;
+}
+
 /* TavernCompat clean neutral surface decoupled from Grimoire parchment gradients & spine shadow */
+.theater-book-spread.tavern-canvas-stage {
+  border-color: rgba(140, 140, 148, 0.22);
+  background: transparent;
+  box-shadow: none;
+  border-radius: 10px;
+}
+
 .theater-folio-right.tavern-compat-surface {
   background-color: #faf9f7;
   background-image: none;
@@ -58,6 +91,23 @@
 }
 .theater-folio-right.tavern-compat-surface::before {
   background: rgba(180, 174, 166, 0.35);
+}
+
+/* Flat modern un-tilted composer bar for TavernCompat Canvas mode (zero parchment skew or quill SVG) */
+.theater-quill-desk.is-clean-modern {
+  margin-top: 4px;
+}
+.theater-quill-desk.is-clean-modern .theater-deckle-shell {
+  transform: none !important;
+  border-radius: 10px;
+  border: 1px solid rgba(135, 135, 145, 0.28);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  padding: 6px 10px;
+}
+.theater-quill-desk.is-clean-modern .theater-deckle-bg,
+.theater-quill-desk.is-clean-modern .theater-floating-quill {
+  display: none !important;
 }
 
 /* Calm, High-Readability Editorial Leaf Transition (manuscript glides cleanly; header & quill stay rock-steady) */
@@ -217,13 +267,58 @@
   height: 5px;
   transform: translate(-50%, -50%) rotate(45deg);
   background: #f6efe2;
-  border: 1px solid rgba(168, 134, 82, 0.72);
-  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  border: 1px solid rgba(168, 134, 82, 0.78);
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.theater-bookmark-node-dot.compact {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  transform: translate(-50%, -50%);
+}
+
+.theater-bookmark-node-dot.dense {
+  width: 5px;
+  height: 1.5px;
+  border-radius: 9999px;
+  border: 0;
+  background: rgba(168, 134, 82, 0.52);
+  transform: translate(-50%, -50%);
+}
+
+.theater-bookmark-node-dot.anchor {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 1px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  border: 1px solid rgba(142, 99, 44, 0.88);
+  background: #f8efd8;
 }
 
 .theater-bookmark-node-dot.passed {
-  background: rgba(158, 59, 73, 0.52);
-  border-color: rgba(158, 59, 73, 0.75);
+  background: rgba(158, 59, 73, 0.56);
+  border-color: rgba(158, 59, 73, 0.82);
+}
+
+.theater-bookmark-node-dot.archived {
+  background: rgba(168, 148, 118, 0.42);
+  border-color: rgba(145, 124, 92, 0.65);
+}
+
+.theater-bookmark-node-dot.branched {
+  box-shadow: 0 0 0 1.5px rgba(56, 72, 126, 0.45);
+}
+
+.theater-bookmark-node-dot.has-cg {
+  box-shadow: 0 0 0 1.5px rgba(197, 148, 56, 0.68);
+}
+
+.theater-bookmark-node-dot.hovered {
+  transform: translate(-50%, -50%) rotate(45deg) scale(1.45);
+  background: #9e3b49;
+  border-color: #fbf5e8;
+  z-index: 3;
 }
 
 .theater-bookmark-thumb {
@@ -308,6 +403,8 @@
 }
 
 .theater-manuscript-para {
+  font-family: var(--font-serif);
+  font-synthesis-weight: none;
   margin: 0 0 10px;
   text-align: justify;
 }
@@ -426,6 +523,39 @@
   opacity: 0.30;
 }
 
+/* Compact flat composer for Tavern Compat vertical space maximization */
+.theater-quill-desk.is-compact {
+  transform: none !important;
+  margin-top: 0;
+}
+
+.theater-quill-desk.is-compact .theater-deckle-shell {
+  padding: 5px 10px 4px 11px;
+  box-shadow: 0 2px 8px rgba(72, 52, 32, 0.08);
+}
+
+.theater-quill-desk.is-compact .theater-deckle-bg {
+  clip-path: none;
+  border-radius: 8px;
+}
+
+.theater-quill-desk.is-compact .theater-floating-quill {
+  display: none;
+}
+
+.theater-quill-desk.is-compact .theater-stationery-textarea,
+.theater-quill-desk.is-compact .theater-caret-mirror {
+  font-size: 13.5px;
+  line-height: 20px;
+  padding: 1px 6px 1px 2px;
+}
+
+.theater-quill-desk.is-compact .theater-stationery-textarea {
+  min-height: 26px;
+  max-height: 68px;
+  caret-color: #7c2432;
+}
+
 .theater-deckle-shell {
   position: relative;
   padding: 8px 13px 6px 15px;
@@ -542,6 +672,18 @@
 .theater-wax-seal:disabled {
   opacity: 0.42;
   cursor: not-allowed;
+}
+
+.theater-wax-seal.is-stop {
+  color: #8b2b39;
+  padding: 2px 6px;
+  border-radius: 9999px;
+  background: rgba(158, 59, 73, 0.08);
+  border: 1px solid rgba(158, 59, 73, 0.34);
+}
+
+.theater-wax-seal.is-stop:hover:not(:disabled) {
+  background: rgba(158, 59, 73, 0.16);
 }
 
 /* Storybook Parchment Status Card */
@@ -1068,3 +1210,460 @@
     caret-color: #7c2432;
   }
 }
+
+/* ============================================================================
+ * Layer 3: Dockable Right-Side Card HUD Wing (`状态翼栏`)
+ * ============================================================================ */
+
+.theater-book-spread.has-status-dock {
+  grid-template-columns: clamp(200px, 20%, 252px) minmax(0, 1fr) clamp(310px, 31%, 420px);
+}
+
+.theater-book-spread.has-status-dock .theater-folio-right {
+  border-radius: 0;
+}
+
+.theater-folio-dock {
+  position: relative;
+  border-radius: 0 11px 11px 0;
+  border-left: 1px solid rgba(197, 162, 101, 0.36);
+  background: #f7f0e2;
+  color: #2f231d;
+  contain: layout style;
+}
+
+@media (max-width: 1024px) {
+  .theater-book-spread.has-status-dock {
+    grid-template-columns: clamp(200px, 24%, 250px) minmax(0, 1fr);
+  }
+  .theater-folio-dock {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(390px, 88%);
+    z-index: 38;
+    box-shadow: -14px 0 36px rgba(42, 28, 16, 0.24);
+  }
+}
+
+/* ============================================================================
+ * Layer 2: Per-Card Stage Surface Themes (`parchment` / `nocturne` / `vellum`)
+ * ============================================================================ */
+
+/* 1. Vellum (`素白画纸`): low-saturation clean studio paper for anime/modern light-frontend cards */
+.theater-stage-root[data-stage-theme="vellum"] {
+  background: #f2f1ee !important;
+  background-image: none !important;
+  border-color: rgba(154, 150, 144, 0.42) !important;
+  color: #252321 !important;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.85),
+    0 18px 42px rgba(28, 26, 24, 0.14) !important;
+}
+
+.theater-stage-root[data-stage-theme="vellum"] .theater-book-spread {
+  border-color: rgba(162, 158, 152, 0.36);
+  background: #f8f7f5;
+  box-shadow: 0 4px 16px rgba(28, 26, 24, 0.06);
+}
+
+.theater-stage-root[data-stage-theme="vellum"] .theater-folio-left,
+.theater-stage-root[data-stage-theme="vellum"] .theater-folio-dock {
+  background-color: #f6f5f2;
+  background-image: none;
+  box-shadow: none;
+  border-color: rgba(168, 164, 158, 0.3);
+}
+
+.theater-stage-root[data-stage-theme="vellum"] .theater-folio-right,
+.theater-stage-root[data-stage-theme="vellum"] .theater-folio-right.tavern-compat-surface {
+  background-color: #fcfbf9;
+  background-image: none;
+  box-shadow: none;
+}
+
+.theater-stage-root[data-stage-theme="vellum"] .theater-folio-right::before {
+  background: rgba(176, 172, 166, 0.34);
+}
+
+.theater-stage-root[data-stage-theme="vellum"] .theater-quill-desk {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(248, 247, 245, 0.98));
+  border-color: rgba(168, 164, 158, 0.42);
+}
+
+/* 2. Nocturne (`暮夜墨卷`): warm obsidian dark mode for dark/cyber/RPG frontend cards */
+.theater-stage-root[data-stage-theme="nocturne"] {
+  background: #141211 !important;
+  background-image: none !important;
+  border-color: rgba(205, 174, 122, 0.28) !important;
+  color: #eae3d7 !important;
+  color-scheme: dark;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 246, 230, 0.06),
+    0 22px 54px rgba(0, 0, 0, 0.56) !important;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] header {
+  border-bottom-color: rgba(205, 174, 122, 0.18) !important;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] header h1 {
+  color: #efe7da !important;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-marginalia-btn {
+  color: #c8beae;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-marginalia-btn:hover,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-marginalia-btn.active {
+  color: #f3d7a8;
+  background: rgba(205, 174, 122, 0.12);
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-book-spread {
+  border-color: rgba(205, 174, 122, 0.22);
+  background: #1a1715;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.44);
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-folio-left {
+  background-color: #191614;
+  background-image: linear-gradient(180deg, rgba(255, 244, 224, 0.025), rgba(0, 0, 0, 0.16));
+  color: #eae3d7;
+  box-shadow: inset -10px 0 18px -12px rgba(0, 0, 0, 0.5);
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-folio-left > div {
+  background-color: #1d1917 !important;
+  border-color: rgba(205, 174, 122, 0.24) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 246, 230, 0.04) !important;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-folio-right,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-folio-right.tavern-compat-surface {
+  background-color: #1f1c19;
+  background-image: none;
+  color: #eae3d7;
+  box-shadow: none;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-folio-right::before {
+  background: rgba(205, 174, 122, 0.18);
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-folio-dock {
+  background-color: #191614;
+  border-left-color: rgba(205, 174, 122, 0.22);
+  color: #eae3d7;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-manuscript-para {
+  color: #ece5d9 !important;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-manuscript-para span[style] {
+  filter: brightness(1.32) saturate(0.92);
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-quill-desk {
+  background: linear-gradient(180deg, rgba(35, 31, 28, 0.96), rgba(27, 24, 21, 0.98)) !important;
+  border-color: rgba(205, 174, 122, 0.28) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38) !important;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-stationery-textarea {
+  color: #efe8dc !important;
+  caret-color: #e6a89c;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-stationery-textarea::placeholder {
+  color: #8f8476 !important;
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-bookmark-node-dot {
+  background: #24201c;
+  border-color: rgba(205, 174, 122, 0.5);
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-bookmark-node-dot.passed {
+  background: rgba(212, 110, 122, 0.65);
+  border-color: rgba(232, 140, 150, 0.85);
+}
+
+.theater-stage-root[data-stage-theme="nocturne"] .theater-scroll::-webkit-scrollbar-thumb {
+  background: rgba(205, 174, 122, 0.24);
+}
+
+/* ============================================================================
+ * Wave A: Adaptive Card Chameleon & Zero-Parchment Tavern Compat Shell
+ * (Strictly scoped to non-parchment tavern_compat / adaptive surfaces;
+ *  zero visual impact on Grimoire parchment/brass/quill aesthetics!)
+ * ============================================================================ */
+
+/* Adaptive narrative prose: preserves the user's artistic literary serif font (`LXGW WenKai`)
+   while adopting clean neutral ink without warm parchment brown or four-ink burgundy clash. */
+.tavern-modern-prose {
+  font-family: var(--font-serif);
+  font-synthesis-weight: none;
+  color: #1f2328;
+}
+
+/* Comfortable centered reading column for `tavern_compat` narrative prose (~30–40 CJK chars/line).
+   Card HTML widgets (Shadow DOM light widgets, sandbox iframes, status/option panels) stay full width. */
+.tavern-prose-column {
+  width: 100%;
+  max-width: 42em;
+  margin-inline: auto;
+}
+
+.theater-stage-root[data-adaptive-dark="1"] .tavern-modern-prose,
+.theater-stage-root[data-stage-theme="nocturne"] .tavern-modern-prose {
+  color: #e5e7eb;
+}
+
+/* 3a. Adaptive Light (`porcelain white`: #F7F8FA outer / #FFFFFF inner, zero yellow/brass) */
+.theater-stage-root[data-stage-theme="adaptive"] {
+  background: #f7f8fa !important;
+  background-image: none !important;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.28)) !important;
+  color: #1f2328 !important;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.92),
+    0 16px 40px rgba(15, 23, 42, 0.12) !important;
+}
+
+.theater-stage-root[data-stage-theme="adaptive"] .theater-book-spread {
+  border-color: var(--card-border, rgba(148, 163, 184, 0.26));
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+.theater-stage-root[data-stage-theme="adaptive"] .theater-folio-left,
+.theater-stage-root[data-stage-theme="adaptive"] .theater-folio-dock {
+  background-color: #f9fafb;
+  background-image: none;
+  box-shadow: none;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.24));
+  color: #1f2328;
+}
+
+.theater-stage-root[data-stage-theme="adaptive"] .theater-folio-right,
+.theater-stage-root[data-stage-theme="adaptive"] .theater-folio-right.tavern-compat-surface {
+  background-color: #ffffff;
+  background-image: none;
+  box-shadow: none;
+  color: #1f2328;
+}
+
+.theater-stage-root[data-stage-theme="adaptive"] .theater-folio-right::before {
+  background: var(--card-border, rgba(148, 163, 184, 0.28));
+}
+
+/* 3b. Adaptive Dark (`deep neutral slate`: #141518 outer / #1B1D22 inner, zero brass) */
+.theater-stage-root[data-stage-theme="adaptive"][data-adaptive-dark="1"] {
+  background: #141518 !important;
+  background-image: none !important;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.22)) !important;
+  color: #e5e7eb !important;
+  color-scheme: dark;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+    0 22px 54px rgba(0, 0, 0, 0.56) !important;
+}
+
+.theater-stage-root[data-stage-theme="adaptive"][data-adaptive-dark="1"] header {
+  border-bottom-color: var(--card-border, rgba(148, 163, 184, 0.18)) !important;
+}
+
+.theater-stage-root[data-stage-theme="adaptive"][data-adaptive-dark="1"] header h1 {
+  color: #f3f4f6 !important;
+}
+
+.theater-stage-root[data-stage-theme="adaptive"][data-adaptive-dark="1"] .theater-book-spread {
+  border-color: var(--card-border, rgba(148, 163, 184, 0.20));
+  background: #1b1d22;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+}
+
+.theater-stage-root[data-stage-theme="adaptive"][data-adaptive-dark="1"] .theater-folio-left,
+.theater-stage-root[data-stage-theme="adaptive"][data-adaptive-dark="1"] .theater-folio-dock {
+  background-color: #17191e;
+  background-image: none;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.20));
+  color: #e5e7eb;
+}
+
+.theater-stage-root[data-stage-theme="adaptive"][data-adaptive-dark="1"] .theater-folio-right,
+.theater-stage-root[data-stage-theme="adaptive"][data-adaptive-dark="1"] .theater-folio-right.tavern-compat-surface {
+  background-color: #1b1d22;
+  background-image: none;
+  color: #e5e7eb;
+  box-shadow: none;
+}
+
+.theater-stage-root[data-stage-theme="adaptive"][data-adaptive-dark="1"] .theater-folio-right::before {
+  background: var(--card-border, rgba(148, 163, 184, 0.20));
+}
+
+/* Modern Tavern Chrome (`adaptive` / `vellum` / `nocturne` in `tavern_compat`) */
+.theater-stage-root.theater-modern-stage .theater-marginalia-btn {
+  font-family: var(--font-sans);
+  letter-spacing: 0.01em;
+  color: #6b7280;
+}
+
+.theater-stage-root.theater-modern-stage .theater-marginalia-btn:hover:not(:disabled) {
+  color: #111827;
+  border-bottom-color: var(--card-accent, #4b5563);
+}
+
+.theater-stage-root.theater-modern-stage .theater-marginalia-btn.active {
+  color: var(--card-accent-ink, #111827);
+  border-bottom-color: var(--card-accent, #4b5563);
+}
+
+.theater-stage-root.theater-modern-stage[data-adaptive-dark="1"] .theater-marginalia-btn {
+  color: #9ca3af;
+}
+
+.theater-stage-root.theater-modern-stage[data-adaptive-dark="1"] .theater-marginalia-btn:hover:not(:disabled),
+.theater-stage-root.theater-modern-stage[data-adaptive-dark="1"] .theater-marginalia-btn.active {
+  color: var(--card-accent-ink, #f3f4f6);
+  border-bottom-color: var(--card-accent, #9ca3af);
+}
+
+/* De-stationery modern composer & subtle toolkit pills */
+.theater-stage-root.theater-modern-stage .theater-quill-desk.is-clean-modern .theater-deckle-shell {
+  border-radius: 12px;
+  border: 1px solid var(--card-border, rgba(148, 163, 184, 0.30));
+  background: #ffffff;
+  color: #1f2328;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  padding: 7px 11px 6px;
+}
+
+.theater-stage-root.theater-modern-stage[data-adaptive-dark="1"] .theater-quill-desk.is-clean-modern .theater-deckle-shell {
+  background: #20232a;
+  color: #f3f4f6;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.24));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+.theater-stage-root.theater-modern-stage .theater-stationery-textarea {
+  font-family: var(--font-sans);
+  color: #1f2328;
+  caret-color: var(--card-accent, #374151);
+}
+
+.theater-stage-root.theater-modern-stage .theater-stationery-textarea::placeholder {
+  color: #9ca3af;
+  font-style: normal;
+}
+
+.theater-stage-root.theater-modern-stage[data-adaptive-dark="1"] .theater-stationery-textarea {
+  color: #f3f4f6;
+  caret-color: var(--card-accent, #e5e7eb);
+}
+
+.theater-stage-root.theater-modern-stage[data-adaptive-dark="1"] .theater-stationery-textarea::placeholder {
+  color: #6b7280;
+}
+
+.theater-modern-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  border-radius: 9999px;
+  border: 1px solid var(--card-border, rgba(148, 163, 184, 0.32));
+  background: var(--card-tint, rgba(107, 114, 128, 0.05));
+  padding: 3px 9px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  color: #4b5563;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.theater-modern-pill:hover:not(:disabled) {
+  border-color: var(--card-accent, #6b7280);
+  color: var(--card-accent-ink, #111827);
+}
+
+.theater-modern-pill.is-active {
+  border-color: var(--card-accent, #4b5563);
+  background: var(--card-accent, #374151);
+  color: #ffffff;
+}
+
+.theater-stage-root[data-adaptive-dark="1"] .theater-modern-pill {
+  color: #d1d5db;
+}
+
+.theater-stage-root[data-adaptive-dark="1"] .theater-modern-pill:hover:not(:disabled) {
+  color: var(--card-accent-ink, #f9fafb);
+}
+
+.theater-stage-root[data-adaptive-dark="1"] .theater-modern-pill.is-active {
+  color: #111827;
+}
+
+.theater-modern-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: none;
+  border-radius: 9999px;
+  padding: 4px 14px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+  background-color: var(--card-accent, #374151);
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.12s ease;
+}
+
+.theater-modern-send-btn:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.theater-modern-send-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.theater-modern-send-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.theater-modern-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 9999px;
+  border: 1px solid rgba(220, 38, 38, 0.42);
+  background: rgba(220, 38, 38, 0.10);
+  padding: 4px 12px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: #dc2626;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.theater-modern-stop-btn:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.18);
+}
+
+.theater-stage-root[data-adaptive-dark="1"] .theater-modern-stop-btn {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.14);
+}
+
+

@@ -2,25 +2,130 @@ import { SandboxDiagnosticsCollector } from "./diagnostics";
 import {
   configureSandboxProxyRouter,
   resolveRemoteUrl,
+  rewriteCssUrls,
   rewriteSandboxResourceUrl,
   type SandboxProxyConfig,
 } from "./proxyRouter";
 import { SandboxRpcClient } from "./rpcClient";
 import { installTavernBridge, type InstalledTavernBridge } from "./tavernBridge";
-import type { HostToSandboxMessage, SandboxSeedContext } from "./types";
+import {
+  resolveSmartThemeTokens,
+  type CardAccentPalette,
+  type TheaterStageSurfaceTheme,
+} from "./themeTokens";
+import type {
+  HostToSandboxMessage,
+  SandboxHealthReport,
+  SandboxSeedContext,
+} from "./types";
 import {
   detectRequiredVendors,
   ensureSandboxVendorLoaded,
   ensureSandboxVendors,
 } from "./vendorLoader";
 
+function applySandboxStageTheme(
+  stageTheme?: TheaterStageSurfaceTheme,
+  cardAccent?: CardAccentPalette | null,
+): void {
+  const spec = resolveSmartThemeTokens(stageTheme, cardAccent);
+  const docEl = document.documentElement;
+  docEl.dataset.theme = spec.dataTheme;
+  docEl.dataset.elainaStageTheme = stageTheme ?? "parchment";
+  docEl.style.colorScheme = spec.colorScheme;
+  for (const [key, val] of Object.entries(spec.vars)) {
+    docEl.style.setProperty(key, val);
+  }
+  // Keep default transparent background & SmartTheme text color in a low-specificity
+  // `<style>` tag BEFORE card styles so full-page dark cards (e.g., `body { background: ... }`)
+  // are never clobbered by inline `body.style.background = "transparent"`.
+  if (document.head) {
+    let baseStyle = document.getElementById("elaina-base-theme") as HTMLStyleElement | null;
+    if (!baseStyle) {
+      baseStyle = document.createElement("style");
+      baseStyle.id = "elaina-base-theme";
+      document.head.insertBefore(baseStyle, document.head.firstChild);
+    }
+    baseStyle.textContent =
+      `html, body { margin: 0; padding: 0; background: transparent; color: ${spec.vars["--SmartThemeBodyColor"]}; }`;
+  }
+  // Notify theme-aware presets (e.g. Meowssiah CatGod Oracle) cleanly via postMessage.
+  try {
+    window.postMessage({ type: "catgod-oracle:theme", theme: spec.dataTheme }, "*");
+  } catch {
+    // ignore
+  }
+}
+
+function ensureAutoHeightLayoutClamp(isFixedViewportCard = false): void {
+  if (!document.head) return;
+  let clamp = document.getElementById("elaina-layout-clamp") as HTMLStyleElement | null;
+  if (!clamp) {
+    clamp = document.createElement("style");
+    clamp.id = "elaina-layout-clamp";
+  }
+  // Distinguish explicit full-viewport centered app cards from flowing document cards:
+  // - Flow cards clamp `html, body` AND common inner `100vh` wrappers so iframe growth cannot loop.
+  // - Fixed-viewport cards keep a clean bounded viewport stage without collapsing centered flex cards.
+  clamp.textContent = isFixedViewportCard
+    ? "html, body { min-height: 0 !important; }"
+    : "html, body { height: auto !important; min-height: 0 !important; } #elaina-sandbox-root > *, #app, #root, .app-container, .container { min-height: 0 !important; }";
+  document.head.appendChild(clamp);
+}
+
+function measureSandboxHealth(
+  root: HTMLElement | null,
+  diagnostics: SandboxDiagnosticsCollector,
+  phase: "early" | "settled",
+): SandboxHealthReport {
+  const snap = diagnostics.getSnapshot();
+  let textLen = 0;
+  let visibleElements = 0;
+  let rootHeight = 0;
+
+  if (root) {
+    const isSelfErrorBanner = Boolean(root.querySelector("[data-elaina-error-banner='1']"));
+    if (!isSelfErrorBanner) {
+      textLen = (root.innerText || "").trim().length;
+      const interactiveOrMedia = root.querySelectorAll(
+        "button, a, input, select, textarea, img, svg, canvas, table, iframe",
+      );
+      for (const el of Array.from(interactiveOrMedia)) {
+        const style = window.getComputedStyle(el);
+        if (style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0") {
+          visibleElements += 1;
+        }
+      }
+      rootHeight = Math.ceil(
+        Math.max(root.getBoundingClientRect().height, root.scrollHeight),
+      );
+    }
+  }
+
+  const emptyRender = textLen === 0 && visibleElements === 0 && rootHeight < 20;
+  const oversized = rootHeight > 14000;
+
+  return {
+    phase,
+    textLen,
+    visibleElements,
+    rootHeight,
+    scriptErrorCount: snap.scriptErrors.length,
+    missingApiCount: snap.missingApis.length,
+    failedUrlCount: snap.failedUrls.length,
+    emptyRender,
+    oversized,
+  };
+}
+
 function reportHeight(rpc: SandboxRpcClient): void {
   try {
     const root = document.getElementById("elaina-sandbox-root");
     const rootRectH = root ? Math.ceil(root.getBoundingClientRect().height) : 0;
     const rootScrollH = root ? root.scrollHeight : 0;
+    const rootH = Math.max(rootRectH, rootScrollH);
     const bodyScrollH = document.body ? document.body.scrollHeight : 0;
-    const h = Math.max(rootRectH, rootScrollH, bodyScrollH);
+    const h = rootH > 0 ? rootH : bodyScrollH;
     if (h > 0) {
       rpc.post({ type: "elaina_iframe_height", height: Math.ceil(h) });
     }
@@ -97,6 +202,94 @@ function neutralizeTauriGlobals(): boolean {
   return !invokeNeutralized && !isIsolatedOrigin && typeof internals?.invoke === "function";
 }
 
+/**
+ * Installs a strictly sandbox-local virtual `#send_textarea` + `#send_but` shim so legacy
+ * SillyTavern card scripts that attempt `window.parent.document.getElementById('send_textarea')`
+ * or `send_but.click()` route safely through whitelisted `/setinput` & `/send` RPC messages
+ * without ever touching the cross-origin host DOM.
+ */
+function installVirtualParentDomShim(rpc: SandboxRpcClient): void {
+  const win = window as unknown as Record<string, unknown>;
+  if (win.__elainaVirtualParentDoc) return;
+
+  const textarea = document.createElement("textarea");
+  textarea.id = "send_textarea";
+  const sendButton = document.createElement("button");
+  sendButton.id = "send_but";
+
+  let setInputTimer: number | null = null;
+  let lastDraft = "";
+
+  const clearPendingInputTimer = () => {
+    if (setInputTimer !== null) {
+      window.clearTimeout(setInputTimer);
+      setInputTimer = null;
+    }
+  };
+
+  const scheduleSetInput = () => {
+    lastDraft = textarea.value || "";
+    clearPendingInputTimer();
+    setInputTimer = window.setTimeout(() => {
+      setInputTimer = null;
+      const text = textarea.value.trim();
+      if (text) {
+        rpc.post({ type: "elaina_th_trigger_slash", command: `/setinput ${text}` });
+      }
+    }, 60);
+  };
+
+  textarea.addEventListener("input", scheduleSetInput);
+  textarea.addEventListener("change", scheduleSetInput);
+
+  sendButton.addEventListener("click", () => {
+    clearPendingInputTimer();
+    const text = (textarea.value || lastDraft).trim();
+    textarea.value = "";
+    lastDraft = "";
+    if (text) {
+      rpc.post({ type: "elaina_th_trigger_slash", command: `/send ${text}` });
+    } else {
+      rpc.post({ type: "elaina_th_trigger_slash", command: "/trigger" });
+    }
+  });
+
+  win.__elainaConsumeVirtualComposer = () => {
+    clearPendingInputTimer();
+    const text = (textarea.value || lastDraft).trim();
+    textarea.value = "";
+    lastDraft = "";
+    return text;
+  };
+
+  win.__elainaVirtualParentDoc = {
+    getElementById(id: string) {
+      if (id === "send_textarea") return textarea;
+      if (id === "send_but") return sendButton;
+      return document.getElementById(id);
+    },
+    querySelector(sel: string) {
+      if (sel === "#send_textarea" || sel === "textarea#send_textarea") return textarea;
+      if (sel === "#send_but" || sel === "#send_but_sheld" || sel === "button#send_but") return sendButton;
+      return document.querySelector(sel);
+    },
+  };
+}
+
+function rewriteLegacyParentDomScript(source: string): string {
+  if (!source) return source;
+  const touchesLegacyComposer =
+    /send_textarea|send_but|SillyTavern/.test(source) &&
+    /(?:window\.)?(?:parent|top)\??\.(?:document|SillyTavern)\b/.test(source);
+  if (!touchesLegacyComposer) return source;
+  return source
+    .replace(/\bwindow\.(?:parent|top)\??\.document\b/g, "window.__elainaVirtualParentDoc")
+    .replace(/(?<![.\w$])(?:parent|top)\??\.document\b/g, "window.__elainaVirtualParentDoc")
+    .replace(/\bwindow\.(?:parent|top)\??\.SillyTavern\b/g, "window.SillyTavern")
+    .replace(/\bwindow\.(?:parent|top)\??\.HTMLTextAreaElement\b/g, "window.HTMLTextAreaElement")
+    .replace(/\bwindow\.(?:parent|top)\??\.Event\b/g, "window.Event");
+}
+
 function renderLoadError(
   targetEl: Element,
   url: string,
@@ -111,6 +304,16 @@ function renderLoadError(
     `<div style="font-size:11.5px;opacity:0.82;margin-top:4px;">原因：${esc(detail || "网络受限或远端资源不可达")}</div>` +
     "</div>";
   reportHeight(rpc);
+}
+
+function hasTopLevelEsmSyntax(source: string): boolean {
+  if (!source) return false;
+  return (
+    /(?:^|[\r\n;])[ \t]*import[ \t]+(?:['"]|[*{\w$])/.test(source) ||
+    /(?:^|[\r\n;])[ \t]*export[ \t]+(?:default|const|let|var|async[ \t]+function|function|class|\{)/.test(
+      source,
+    )
+  );
 }
 
 async function mountHtmlFragmentInto(
@@ -149,14 +352,15 @@ async function mountHtmlFragmentInto(
       }
     } else {
       const st = document.createElement("style");
-      st.textContent = node.textContent || "";
+      st.textContent = rewriteCssUrls(node.textContent || "", proxyConfig, baseUrl);
       document.head.appendChild(st);
     }
   }
+  ensureAutoHeightLayoutClamp();
 
   const container = doc.body || doc.documentElement;
-  // Rewrite relative asset URLs before mounting.
-  for (const el of Array.from(container.querySelectorAll("[src], [href]"))) {
+  // Rewrite relative asset URLs, inline styles, and local gallery overrides before mounting.
+  for (const el of Array.from(container.querySelectorAll("[src], [href], [style]"))) {
     if (el.tagName === "SCRIPT") continue;
     if (el.hasAttribute("src")) {
       const rawSrc = el.getAttribute("src");
@@ -170,6 +374,13 @@ async function mountHtmlFragmentInto(
       if (rawHref) {
         const rewritten = rewriteSandboxResourceUrl(rawHref, proxyConfig, baseUrl);
         if (rewritten.url) el.setAttribute("href", rewritten.url);
+      }
+    }
+    if (el.hasAttribute("style")) {
+      const rawStyle = el.getAttribute("style");
+      if (rawStyle && rawStyle.includes("url(")) {
+        const rewrittenStyle = rewriteCssUrls(rawStyle, proxyConfig, baseUrl);
+        if (rewrittenStyle !== rawStyle) el.setAttribute("style", rewrittenStyle);
       }
     }
   }
@@ -195,6 +406,7 @@ async function mountHtmlFragmentInto(
   patchJqueryLoad();
 
   targetEl.innerHTML = container.innerHTML;
+  scanSandboxMediaSubtree(targetEl, proxyConfig, baseUrl, diagnostics, rpc);
   reportHeight(rpc);
 
   // Execute scripts sequentially in original document order.
@@ -232,13 +444,23 @@ async function mountHtmlFragmentInto(
         document.body.appendChild(el);
       });
     } else {
-      const body = orig.textContent || "";
+      const rawBody = orig.textContent || "";
+      const body = rewriteLegacyParentDomScript(rawBody);
       if (/\bVue\b/.test(body)) {
         await ensureSandboxVendorLoaded("vue", proxyConfig.vendorBasePath, diagnostics);
       }
       const el = document.createElement("script");
       for (const attr of Array.from(orig.attributes)) {
         el.setAttribute(attr.name, attr.value);
+      }
+      const normalizedType = (el.type || "").trim().toLowerCase();
+      if (
+        (!normalizedType ||
+          normalizedType === "text/javascript" ||
+          normalizedType === "application/javascript") &&
+        hasTopLevelEsmSyntax(body)
+      ) {
+        el.type = "module";
       }
       el.textContent = body;
       try {
@@ -250,9 +472,201 @@ async function mountHtmlFragmentInto(
     }
   }
 
+  // Replay DOMContentLoaded (bubbles document -> window) and load so dynamically mounted
+  // SillyTavern widgets that bootstrap inside `DOMContentLoaded` listeners actually initialize.
+  try {
+    document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true, cancelable: true }));
+    window.dispatchEvent(new Event("load"));
+  } catch (err) {
+    diagnostics.recordScriptError(err instanceof Error ? err.message : String(err));
+  }
+
   reportHeight(rpc);
   window.setTimeout(() => reportHeight(rpc), 150);
   window.setTimeout(() => reportHeight(rpc), 550);
+}
+
+function isCompactImageBox(img: HTMLImageElement): boolean {
+  const rect = img.getBoundingClientRect();
+  const cs = window.getComputedStyle(img);
+  const maxW = parseFloat(cs.maxWidth);
+  const maxH = parseFloat(cs.maxHeight);
+  const inlineW = parseFloat(img.style.width);
+  const inlineH = parseFloat(img.style.height);
+  const attrW = Number(img.getAttribute("width"));
+  const attrH = Number(img.getAttribute("height"));
+
+  if (
+    (Number.isFinite(attrW) && attrW > 0 && attrW <= 64) ||
+    (Number.isFinite(attrH) && attrH > 0 && attrH <= 64) ||
+    (Number.isFinite(inlineW) && inlineW > 0 && inlineW <= 64) ||
+    (Number.isFinite(inlineH) && inlineH > 0 && inlineH <= 64) ||
+    (Number.isFinite(maxW) && maxW > 0 && maxW <= 64) ||
+    (Number.isFinite(maxH) && maxH > 0 && maxH <= 64)
+  ) {
+    return true;
+  }
+
+  // Chromium's unstyled broken-image icon is <= 24px; explicit CSS sizing in (24, 64] indicates a small avatar/icon.
+  if (
+    (rect.width > 24 && rect.width <= 64) ||
+    (rect.height > 24 && rect.height <= 64)
+  ) {
+    return true;
+  }
+
+  const parent = img.parentElement;
+  if (parent) {
+    const pRect = parent.getBoundingClientRect();
+    const pCs = window.getComputedStyle(parent);
+    const pMaxW = parseFloat(pCs.maxWidth);
+    const pMaxH = parseFloat(pCs.maxHeight);
+    if (
+      (pRect.width > 0 && pRect.width <= 64) ||
+      (Number.isFinite(pMaxW) && pMaxW > 0 && pMaxW <= 64) ||
+      (Number.isFinite(pMaxH) && pMaxH > 0 && pMaxH <= 64)
+    ) {
+      return true;
+    }
+    const pBorderRadius = pCs.borderRadius || "";
+    const pLooksCircular =
+      /(?:4\d|50|100)%|999/.test(pBorderRadius) ||
+      /avatar|icon|badge|thumb|emoji/i.test(`${parent.className} ${img.className}`);
+    if (pLooksCircular && pRect.height > 0 && pRect.height <= 64) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function bindSandboxImageElement(
+  img: HTMLImageElement,
+  proxyConfig: SandboxProxyConfig,
+  baseUrl: string | undefined,
+  diagnostics: SandboxDiagnosticsCollector,
+  rpc: SandboxRpcClient,
+): void {
+  img.referrerPolicy = "no-referrer";
+  const currentSrc = img.getAttribute("src") || "";
+  if (currentSrc && img.dataset.elainaRewrittenSrc !== currentSrc) {
+    const rewritten = rewriteSandboxResourceUrl(currentSrc, proxyConfig, baseUrl);
+    if (rewritten.url && rewritten.url !== currentSrc) {
+      img.dataset.elainaRewrittenSrc = rewritten.url;
+      img.setAttribute("src", rewritten.url);
+    } else {
+      img.dataset.elainaRewrittenSrc = currentSrc;
+    }
+  }
+
+  if (img.dataset.elainaRetryBound === "1") return;
+  img.dataset.elainaRetryBound = "1";
+  let retryAttempt = 0;
+
+  img.addEventListener("load", () => {
+    img.style.display = "";
+    const nextEl = img.nextElementSibling;
+    if (nextEl?.getAttribute("data-elaina-sandbox-img-retry") === "1") {
+      nextEl.remove();
+    }
+  });
+
+  img.addEventListener("error", () => {
+    const activeSrc = img.getAttribute("src") || "";
+    if (activeSrc) diagnostics.recordFailedUrl(resolveRemoteUrl(activeSrc, baseUrl));
+    const compact = isCompactImageBox(img);
+    img.style.display = "none";
+    if (img.nextElementSibling?.getAttribute("data-elaina-sandbox-img-retry") === "1") return;
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.setAttribute("data-elaina-sandbox-img-retry", "1");
+    if (compact) {
+      chip.setAttribute("data-elaina-sandbox-img-retry-compact", "1");
+      chip.title = "加载失败，点击重试";
+      chip.setAttribute("aria-label", "加载失败，点击重试");
+      chip.textContent = "↻";
+      chip.style.cssText =
+        "display:inline-flex;align-items:center;justify-content:center;width:100%;height:100%;min-width:20px;min-height:20px;max-width:64px;max-height:64px;margin:0;padding:0;border-radius:9999px;border:1px solid rgba(197,162,101,0.52);background:rgba(250,243,228,0.88);color:#7A542E;font-size:14px;line-height:1;cursor:pointer;box-sizing:border-box;";
+    } else {
+      chip.title = "加载失败，点击重试";
+      chip.textContent = `▲ 立绘加载超时${img.alt ? `（${img.alt}）` : ""} · 点击重试`;
+      chip.style.cssText =
+        "display:inline-flex;align-items:center;gap:4px;margin:4px;padding:4px 8px;border-radius:6px;border:1px solid rgba(197,162,101,0.55);background:rgba(250,243,228,0.92);color:#7A542E;font-size:11px;cursor:pointer;";
+    }
+    chip.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      retryAttempt += 1;
+      chip.remove();
+      img.style.display = "";
+      const retryBase = (img.getAttribute("src") || activeSrc).replace(/[?&]_r=\d+_\d+$/i, "");
+      if (retryBase) {
+        const sep = retryBase.includes("?") ? "&" : "?";
+        const nextUrl = `${retryBase}${sep}_r=${Date.now()}_${retryAttempt}`;
+        img.dataset.elainaRewrittenSrc = nextUrl;
+        img.setAttribute("src", nextUrl);
+      }
+    });
+    img.parentElement?.insertBefore(chip, img.nextSibling);
+    reportHeight(rpc);
+  });
+}
+
+function rewriteElementInlineStyleAttr(
+  el: HTMLElement,
+  proxyConfig: SandboxProxyConfig,
+  baseUrl: string | undefined,
+): void {
+  const rawStyle = el.getAttribute("style");
+  if (!rawStyle || !rawStyle.includes("url(")) return;
+  if (el.dataset.elainaRewrittenStyle === rawStyle) return;
+  const rewritten = rewriteCssUrls(rawStyle, proxyConfig, baseUrl);
+  if (rewritten !== rawStyle) {
+    el.dataset.elainaRewrittenStyle = rewritten;
+    el.setAttribute("style", rewritten);
+  } else {
+    el.dataset.elainaRewrittenStyle = rawStyle;
+  }
+}
+
+function scanSandboxMediaSubtree(
+  container: ParentNode | Element,
+  proxyConfig: SandboxProxyConfig,
+  baseUrl: string | undefined,
+  diagnostics: SandboxDiagnosticsCollector,
+  rpc: SandboxRpcClient,
+): void {
+  if (container instanceof HTMLImageElement) {
+    bindSandboxImageElement(container, proxyConfig, baseUrl, diagnostics, rpc);
+  } else if (container instanceof HTMLStyleElement) {
+    const rawCss = container.textContent || "";
+    if (rawCss.includes("url(") && container.dataset.elainaRewrittenCss !== rawCss) {
+      const nextCss = rewriteCssUrls(rawCss, proxyConfig, baseUrl);
+      container.dataset.elainaRewrittenCss = nextCss;
+      if (nextCss !== rawCss) container.textContent = nextCss;
+    }
+  } else if (container instanceof HTMLElement && container.hasAttribute("style")) {
+    rewriteElementInlineStyleAttr(container, proxyConfig, baseUrl);
+  }
+  if ("querySelectorAll" in container) {
+    for (const img of Array.from(container.querySelectorAll("img"))) {
+      bindSandboxImageElement(img as HTMLImageElement, proxyConfig, baseUrl, diagnostics, rpc);
+    }
+    for (const el of Array.from(container.querySelectorAll("[style]"))) {
+      if (el instanceof HTMLElement) {
+        rewriteElementInlineStyleAttr(el, proxyConfig, baseUrl);
+      }
+    }
+    for (const st of Array.from(container.querySelectorAll("style"))) {
+      if (st instanceof HTMLStyleElement) {
+        const rawCss = st.textContent || "";
+        if (rawCss.includes("url(") && st.dataset.elainaRewrittenCss !== rawCss) {
+          const nextCss = rewriteCssUrls(rawCss, proxyConfig, baseUrl);
+          st.dataset.elainaRewrittenCss = nextCss;
+          if (nextCss !== rawCss) st.textContent = nextCss;
+        }
+      }
+    }
+  }
 }
 
 export function bootSandboxHost(): void {
@@ -271,6 +685,8 @@ export function bootSandboxHost(): void {
   diagnostics.markTauriLeak(tauriLeak);
 
   let bridge: InstalledTavernBridge | null = null;
+  let activeStageTheme: TheaterStageSurfaceTheme | undefined;
+  let activeCardAccent: CardAccentPalette | null | undefined;
   let activeProxyConfig: SandboxProxyConfig = {
     proxyAvailable: false,
     vendorBasePath: "/vendor",
@@ -294,17 +710,23 @@ export function bootSandboxHost(): void {
       !root.innerText.trim() &&
       !root.querySelector("img, svg, canvas")
     ) {
-      const snap = diagnostics.getSnapshot();
-      const esc = (s: string) => s.replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      const failedHint =
-        snap.failedUrls.length > 0
-          ? `<div style="margin-top:4px;font-size:11px;opacity:0.82;word-break:break-all;">未成功加载的资源：${esc(snap.failedUrls.join(", "))}</div>`
-          : "";
-      root.innerHTML =
-        '<div style="margin:10px;padding:10px 12px;border:1px solid rgba(180,120,76,0.5);border-radius:8px;background:#FBF4E7;color:#6E3822;font-size:12px;">' +
-        `▲ 卡内前端脚本异常：${esc(msg)}${failedHint}` +
-        "</div>";
+      // Non-destructively append diagnostic banner (preserving `#app` for async mounts) and report health.
+      if (!root.querySelector("[data-elaina-error-banner='1']")) {
+        const snap = diagnostics.getSnapshot();
+        const banner = document.createElement("div");
+        banner.setAttribute("data-elaina-error-banner", "1");
+        banner.style.cssText =
+          "margin:10px;padding:10px 12px;border:1px solid rgba(180,120,76,0.5);border-radius:8px;background:#FBF4E7;color:#6E3822;font-size:12px;";
+        banner.textContent = `▲ 卡内前端脚本异常：${msg}${
+          snap.failedUrls.length > 0 ? `（未加载资源：${snap.failedUrls.join(", ")}）` : ""
+        }`;
+        root.appendChild(banner);
+      }
       reportHeight(rpc);
+      rpc.post({
+        type: "elaina_sandbox_health",
+        health: measureSandboxHealth(root, diagnostics, "early"),
+      });
     }
   });
 
@@ -373,10 +795,18 @@ export function bootSandboxHost(): void {
     proxyAvailable: boolean,
     vendorBasePath: string,
   ) => {
-    activeProxyConfig = { proxyAvailable, vendorBasePath };
+    activeProxyConfig = {
+      proxyAvailable,
+      vendorBasePath,
+      localGallery: seed.localGallery ?? null,
+    };
     configureSandboxProxyRouter(activeProxyConfig);
+    activeStageTheme = seed.stageTheme;
+    activeCardAccent = seed.cardAccent;
+    applySandboxStageTheme(activeStageTheme, activeCardAccent);
 
     if (!bridge) {
+      installVirtualParentDomShim(rpc);
       bridge = installTavernBridge(seed, rpc, diagnostics);
     } else {
       bridge.patchSeed(seed);
@@ -400,24 +830,99 @@ export function bootSandboxHost(): void {
       }
     }
     if (typeof MutationObserver !== "undefined" && !mutationObserver && root) {
-      mutationObserver = new MutationObserver(scheduleReportHeight);
+      mutationObserver = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === "attributes" && m.target instanceof HTMLElement) {
+            if (m.attributeName === "src" && m.target instanceof HTMLImageElement) {
+              bindSandboxImageElement(m.target, activeProxyConfig, undefined, diagnostics, rpc);
+            } else if (m.attributeName === "style") {
+              rewriteElementInlineStyleAttr(m.target, activeProxyConfig, undefined);
+            }
+          } else if (m.type === "childList") {
+            for (const added of Array.from(m.addedNodes)) {
+              if (added instanceof Element) {
+                scanSandboxMediaSubtree(added, activeProxyConfig, undefined, diagnostics, rpc);
+              }
+            }
+          }
+        }
+        scheduleReportHeight();
+      });
       mutationObserver.observe(root, {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["style", "class", "open", "hidden"],
+        attributeFilter: ["style", "class", "open", "hidden", "src"],
       });
     }
     rpc.post({ type: "elaina_sandbox_diagnostics", diagnostics: diagnostics.getSnapshot() });
+    window.setTimeout(() => {
+      rpc.post({
+        type: "elaina_sandbox_health",
+        health: measureSandboxHealth(root, diagnostics, "early"),
+      });
+    }, 900);
+    window.setTimeout(() => {
+      rpc.post({
+        type: "elaina_sandbox_health",
+        health: measureSandboxHealth(root, diagnostics, "settled"),
+      });
+    }, 4500);
   };
 
   rpc.listen((msg: HostToSandboxMessage) => {
     if (msg.type === "elaina_sandbox_mount") {
       void handleMount(msg.html, msg.seed, msg.proxyAvailable, msg.vendorBasePath);
     } else if (msg.type === "elaina_sandbox_patch_state") {
-      bridge?.patchSeed(msg.seed);
+      if (msg.seed.stageTheme !== undefined || "cardAccent" in msg.seed) {
+        if (msg.seed.stageTheme !== undefined) activeStageTheme = msg.seed.stageTheme;
+        if ("cardAccent" in msg.seed) activeCardAccent = msg.seed.cardAccent;
+        applySandboxStageTheme(activeStageTheme, activeCardAccent);
+      }
+      if ("localGallery" in msg.seed) {
+        const prevGalleryKey = JSON.stringify(activeProxyConfig.localGallery ?? null);
+        const nextGalleryKey = JSON.stringify(msg.seed.localGallery ?? null);
+        if (prevGalleryKey !== nextGalleryKey) {
+          activeProxyConfig = {
+            ...activeProxyConfig,
+            localGallery: msg.seed.localGallery ?? null,
+          };
+          configureSandboxProxyRouter(activeProxyConfig);
+          if (root) {
+            scanSandboxMediaSubtree(root, activeProxyConfig, undefined, diagnostics, rpc);
+          }
+        }
+      }
+      bridge?.patchSeed(msg.seed, Boolean(msg.partial));
     } else if (msg.type === "elaina_sandbox_host_event") {
       bridge?.emitEvent(msg.eventName, msg.payload);
+    } else if (msg.type === "elaina_sandbox_prompt_ready_request") {
+      const reqId = msg.requestId;
+      const fallbackChat = Array.isArray(msg.payload?.chat) ? msg.payload.chat : [];
+      if (!bridge?.runPromptReadyHook) {
+        rpc.post({
+          type: "elaina_sandbox_prompt_ready_response",
+          requestId: reqId,
+          chat: fallbackChat,
+        });
+        return;
+      }
+      void bridge
+        .runPromptReadyHook(msg.payload)
+        .then((mutatedChat) => {
+          rpc.post({
+            type: "elaina_sandbox_prompt_ready_response",
+            requestId: reqId,
+            chat: Array.isArray(mutatedChat) ? mutatedChat : fallbackChat,
+          });
+        })
+        .catch(() => {
+          rpc.post({
+            type: "elaina_sandbox_prompt_ready_response",
+            requestId: reqId,
+            chat: fallbackChat,
+          });
+        });
     }
   });
 

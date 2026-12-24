@@ -8,8 +8,8 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 pub const MAX_CHARACTER_CARD_FILE_BYTES: usize = 64 * 1024 * 1024;
-pub const MAX_CHARACTER_CARD_JSON_BYTES: usize = 16 * 1024 * 1024;
-const MAX_METADATA_TEXT_BYTES: usize = 24 * 1024 * 1024;
+pub const MAX_CHARACTER_CARD_JSON_BYTES: usize = 32 * 1024 * 1024;
+const MAX_METADATA_TEXT_BYTES: usize = 48 * 1024 * 1024;
 const MAX_CONTAINER_CHUNKS: usize = 4096;
 const MAX_EXIF_DIRECTORIES: usize = 16;
 const MAX_EXIF_ENTRIES: usize = 512;
@@ -46,7 +46,7 @@ pub fn decode_character_card_file(bytes: &[u8]) -> Result<Value> {
 fn decode_json(bytes: &[u8]) -> Result<Value> {
     ensure!(
         bytes.len() <= MAX_CHARACTER_CARD_JSON_BYTES,
-        "Character-card JSON exceeds the 16 MiB limit"
+        "Character-card JSON exceeds the 32 MiB limit"
     );
     let value: Value =
         serde_json::from_slice(bytes).context("Invalid character-card UTF-8 JSON")?;
@@ -57,7 +57,7 @@ fn decode_json(bytes: &[u8]) -> Result<Value> {
 fn decode_card_text(bytes: &[u8]) -> Result<Value> {
     ensure!(
         bytes.len() <= MAX_METADATA_TEXT_BYTES,
-        "Character-card encoded metadata exceeds the 24 MiB limit"
+        "Character-card encoded metadata exceeds the 48 MiB limit"
     );
     let encoded = bytes
         .iter()
@@ -66,7 +66,7 @@ fn decode_card_text(bytes: &[u8]) -> Result<Value> {
         .collect::<Vec<_>>();
     ensure!(
         encoded.len() <= MAX_CHARACTER_CARD_JSON_BYTES.div_ceil(3) * 4,
-        "Character-card encoded JSON exceeds the 16 MiB decoded limit"
+        "Character-card encoded JSON exceeds the 32 MiB decoded limit"
     );
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(encoded)
@@ -108,7 +108,7 @@ fn inflate_text(bytes: &[u8]) -> Result<Vec<u8>> {
         let produced = (decoder.total_out() - output_before) as usize;
         ensure!(
             output.len() + produced <= MAX_METADATA_TEXT_BYTES,
-            "Decompressed character-card metadata exceeds the 24 MiB limit"
+            "Decompressed character-card metadata exceeds the 48 MiB limit"
         );
         output.extend_from_slice(&buffer[..produced]);
         if status == flate2::Status::StreamEnd {
@@ -156,7 +156,7 @@ fn png_text(kind: &[u8], data: &[u8]) -> Result<Option<(PngCardKey, Vec<u8>)>> {
         b"tEXt" => {
             ensure!(
                 rest.len() <= MAX_METADATA_TEXT_BYTES,
-                "Character-card encoded metadata exceeds the 24 MiB limit"
+                "Character-card encoded metadata exceeds the 48 MiB limit"
             );
             rest.to_vec()
         }
@@ -182,7 +182,7 @@ fn png_text(kind: &[u8], data: &[u8]) -> Result<Option<(PngCardKey, Vec<u8>)>> {
             } else {
                 ensure!(
                     text.len() <= MAX_METADATA_TEXT_BYTES,
-                    "Character-card encoded metadata exceeds the 24 MiB limit"
+                    "Character-card encoded metadata exceeds the 48 MiB limit"
                 );
                 text.to_vec()
             }
@@ -191,7 +191,7 @@ fn png_text(kind: &[u8], data: &[u8]) -> Result<Option<(PngCardKey, Vec<u8>)>> {
     };
     ensure!(
         text.len() <= MAX_METADATA_TEXT_BYTES,
-        "Character-card encoded metadata exceeds the 24 MiB limit"
+        "Character-card encoded metadata exceeds the 48 MiB limit"
     );
     Ok(Some((key, text)))
 }
@@ -359,7 +359,7 @@ impl Endian {
 fn user_comment_text(bytes: &[u8], endian: Endian) -> Result<Vec<u8>> {
     ensure!(
         bytes.len() <= MAX_METADATA_TEXT_BYTES + 8,
-        "EXIF character-card comment exceeds the 24 MiB limit"
+        "EXIF character-card comment exceeds the 48 MiB limit"
     );
     let text = if let Some(text) = bytes.strip_prefix(b"UNICODE\0") {
         let (endian, text) = if let Some(text) = text.strip_prefix(b"\xff\xfe") {
@@ -838,7 +838,7 @@ mod tests {
         assert!(decode_character_card_file(&large_json)
             .unwrap_err()
             .to_string()
-            .contains("16 MiB"));
+            .contains("32 MiB"));
         assert!(
             decode_character_card_file(&vec![0; MAX_CHARACTER_CARD_FILE_BYTES + 1])
                 .unwrap_err()

@@ -39,6 +39,7 @@ import {
   shouldAddCapabilityBubble,
 } from "./Service/capabilityBubbleLifecycle";
 import { normalizeEmotionDecorationStyle, normalizeMascotRenderScale } from "./Service/tts";
+import { invalidateDelayedProactiveDialogue } from "./Service/proactiveVisionRouting";
 
 const ProviderSetupWindow = React.lazy(() => import("./UI/Settings/ProviderSetupWindow"));
 const SettingsWindow = React.lazy(() => import("./UI/Settings/SettingsWindowHost"));
@@ -472,6 +473,7 @@ function MainWindow() {
     dismissCapabilityBubble,
     clearAllCapabilityBubbles,
     voiceEnabled,
+    companionAudioMuted: theaterWindowOpen,
     onSkinChanged: (path, _isPreview) => {
       // Update runtime snapshot so MascotCanvas remounts with the current effective skin
       invalidateMascotPrewarmCache();
@@ -518,7 +520,7 @@ function MainWindow() {
     setMotionGroup,
     setStatusText,
     speakText: companionVoice.speakText,
-    settingsOpen: showSettings,
+    settingsOpen: showSettings || settingsWindowOpen || theaterWindowOpen,
     mediaBusy,
     visualRoastGrant,
     showNotice: showSystemNotice,
@@ -538,6 +540,22 @@ function MainWindow() {
     companionEventBridge.retireCompanionSpeech(action.kind);
     void commandBus.interruptDialogue(request);
   };
+
+  // Silence any active companion speech or pending proactive dialogue immediately
+  // whenever Theater ("妮可冒险谭") opens in-place so companion voice never speaks over Theater.
+  const prevTheaterWindowOpenRef = useRef(theaterWindowOpen);
+  useEffect(() => {
+    const wasOpen = prevTheaterWindowOpenRef.current;
+    prevTheaterWindowOpenRef.current = theaterWindowOpen;
+    if (!theaterWindowOpen || wasOpen) return;
+    invalidateDelayedProactiveDialogue();
+    const activeTurnId = dialogueStream.getCurrentTurnId();
+    companionEventBridge.retireCompanionSpeech("window_change");
+    if (activeTurnId || submissionLocked) {
+      const request = companionAudio.getInterruptionRequest("polite_stop");
+      void commandBus.interruptDialogue(request);
+    }
+  }, [theaterWindowOpen, companionAudio, companionEventBridge, dialogueStream, submissionLocked]);
 
   // Structural guarantee: an idle visible bubble with no active audio or turn
   // in flight must always have an armed auto-hide timer (paused while hovered).
@@ -802,15 +820,16 @@ export default function App() {
           // `MaShanZheng-Regular.ttf` (5.86 MB) is lazy-loaded inside `LumosHandbook` on demand;
           // unused `ZCOOLXiaoWei-Regular.ttf` (6.31 MB) is skipped (-12.17 MB startup font I/O).
           const specs = [
-            { family: "LXGW WenKai", file: "LXGWWenKai-Regular.ttf" },
-            { family: "Cinzel Decorative", file: "CinzelDecorative-Bold.ttf" },
+            { family: "LXGW WenKai", file: "LXGWWenKai-Regular.ttf", weight: "400" },
+            { family: "LXGW WenKai", file: "LXGWWenKai-Medium.ttf", weight: "500" },
+            { family: "Cinzel Decorative", file: "CinzelDecorative-Bold.ttf", weight: "700" },
           ];
           await Promise.allSettled(
-            specs.map(async ({ family, file }) => {
+            specs.map(async ({ family, file, weight }) => {
               const url = convertFileSrc(`${fontDir}/${file}`);
               const face = new FontFace(family, `url("${url}") format("truetype")`, {
                 style: "normal",
-                weight: "100 900",
+                weight,
                 display: "swap",
               });
               const loaded = await face.load();

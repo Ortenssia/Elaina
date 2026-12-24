@@ -372,6 +372,8 @@ mod tests {
             ProviderConfig {
                 base_url: format!("http://{addr}/v1"),
                 api_key: String::new(),
+                api_keys: Vec::new(),
+                api_key_strategy: Default::default(),
                 timeout_seconds: 5,
                 model_parameters: Default::default(),
                 enabled_models: Vec::new(),

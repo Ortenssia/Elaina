@@ -134,61 +134,68 @@ impl HybridLorebookRetriever {
         options: LorebookMatchOptions,
         temporal_state: Option<&mut LorebookTemporalState>,
     ) -> Vec<LorebookMatch> {
-        let query_slice = match options.default_scan_depth.filter(|&d| d > 0) {
-            Some(depth) if depth < turn_texts.len() => &turn_texts[turn_texts.len() - depth..],
-            _ => turn_texts,
-        };
-        let mut query_parts = Vec::with_capacity(query_slice.len() + 1);
-        for part in query_slice {
-            let trimmed = part.trim();
-            if !trimmed.is_empty() {
-                query_parts.push(trimmed);
-            }
-        }
-        let user_trimmed = current_user_text.trim();
-        if !user_trimmed.is_empty() {
-            query_parts.push(user_trimmed);
-        }
-        let combined_query = query_parts.join("\n");
-
         let mut semantic_scores = HashMap::new();
-        if let Some(embedder) = &self.local_e5 {
-            if embedder.is_ready() && !combined_query.is_empty() && !entries.is_empty() {
-                let active: Vec<&LorebookEntry> = entries
-                    .iter()
-                    .filter(|e| e.enabled && !e.constant && !e.content.trim().is_empty())
-                    .collect();
-                if !active.is_empty() {
-                    let mut cached_vecs: HashMap<&str, Vec<f32>> = HashMap::new();
-                    let mut missing: Vec<(&LorebookEntry, u64)> = Vec::new();
-                    for entry in &active {
-                        let trimmed = entry.content.trim();
-                        let hash = lore_content_hash(trimmed);
-                        if let Some(vec) = self.cache.as_ref().and_then(|c| c.get(&entry.id, hash)) {
-                            cached_vecs.insert(entry.id.as_str(), vec);
-                        } else {
-                            missing.push((entry, hash));
-                        }
+        if options.use_semantic {
+            if let Some(embedder) = &self.local_e5 {
+                let query_slice = match options.default_scan_depth.filter(|&d| d > 0) {
+                    Some(depth) if depth < turn_texts.len() => {
+                        &turn_texts[turn_texts.len() - depth..]
                     }
-
-                    let mut texts = Vec::with_capacity(missing.len() + 1);
-                    texts.push(format!("query: {combined_query}"));
-                    for (entry, _) in &missing {
-                        texts.push(format!("passage: {}", entry.content.trim()));
+                    _ => turn_texts,
+                };
+                let mut query_parts = Vec::with_capacity(query_slice.len() + 1);
+                for part in query_slice {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() {
+                        query_parts.push(trimmed);
                     }
-                    if let Ok(vectors) = embedder.embed_batch(&texts).await {
-                        if vectors.len() == texts.len() {
-                            let query_vec = &vectors[0];
-                            for ((entry, hash), vec) in missing.iter().zip(vectors[1..].iter()) {
-                                let score = cosine_similarity(query_vec, vec);
-                                semantic_scores.insert(entry.id.clone(), score);
-                                if let Some(cache) = &self.cache {
-                                    cache.insert(entry.id.clone(), *hash, vec.clone());
-                                }
+                }
+                let user_trimmed = current_user_text.trim();
+                if !user_trimmed.is_empty() {
+                    query_parts.push(user_trimmed);
+                }
+                let combined_query = query_parts.join("\n");
+                if embedder.is_ready() && !combined_query.is_empty() && !entries.is_empty() {
+                    let active: Vec<&LorebookEntry> = entries
+                        .iter()
+                        .filter(|e| e.enabled && !e.constant && !e.content.trim().is_empty())
+                        .collect();
+                    if !active.is_empty() {
+                        let mut cached_vecs: HashMap<&str, Vec<f32>> = HashMap::new();
+                        let mut missing: Vec<(&LorebookEntry, u64)> = Vec::new();
+                        for entry in &active {
+                            let trimmed = entry.content.trim();
+                            let hash = lore_content_hash(trimmed);
+                            if let Some(vec) =
+                                self.cache.as_ref().and_then(|c| c.get(&entry.id, hash))
+                            {
+                                cached_vecs.insert(entry.id.as_str(), vec);
+                            } else {
+                                missing.push((entry, hash));
                             }
-                            for (entry_id, vec) in &cached_vecs {
-                                let score = cosine_similarity(query_vec, vec);
-                                semantic_scores.insert((*entry_id).to_string(), score);
+                        }
+
+                        let mut texts = Vec::with_capacity(missing.len() + 1);
+                        texts.push(format!("query: {combined_query}"));
+                        for (entry, _) in &missing {
+                            texts.push(format!("passage: {}", entry.content.trim()));
+                        }
+                        if let Ok(vectors) = embedder.embed_batch(&texts).await {
+                            if vectors.len() == texts.len() {
+                                let query_vec = &vectors[0];
+                                for ((entry, hash), vec) in
+                                    missing.iter().zip(vectors[1..].iter())
+                                {
+                                    let score = cosine_similarity(query_vec, vec);
+                                    semantic_scores.insert(entry.id.clone(), score);
+                                    if let Some(cache) = &self.cache {
+                                        cache.insert(entry.id.clone(), *hash, vec.clone());
+                                    }
+                                }
+                                for (entry_id, vec) in &cached_vecs {
+                                    let score = cosine_similarity(query_vec, vec);
+                                    semantic_scores.insert((*entry_id).to_string(), score);
+                                }
                             }
                         }
                     }
@@ -264,5 +271,55 @@ mod tests {
         assert_eq!(cache.get("e1", h1), Some(vec![0.5, 0.5]));
         assert_eq!(cache.get("e1", h2), None);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn default_options_use_strictly_deterministic_matching() {
+        use crate::domain::stage::{LorebookPosition, PromptRole};
+        let retriever = HybridLorebookRetriever::keyword_only();
+        let entries = vec![LorebookEntry {
+            id: "harbor".into(),
+            name: "港湾".into(),
+            keys: vec!["特定暗号".into()],
+            secondary_keys: Vec::new(),
+            content: "海雾在黄昏升起。".into(),
+            priority: 20,
+            order: 100,
+            position: LorebookPosition::AfterChar,
+            depth: 4,
+            role: PromptRole::System,
+            enabled: true,
+            constant: false,
+            selective: false,
+            use_regex: false,
+            recursive: true,
+            prevent_recursion: false,
+            case_sensitive: false,
+            match_whole_words: false,
+            scan_depth: None,
+            selective_logic: crate::domain::stage::LorebookSelectiveLogic::AndAny,
+            exclude_recursion: false,
+            sticky: None,
+            cooldown: None,
+            delay: None,
+            use_probability: false,
+            probability: 100,
+            group: String::new(),
+            group_weight: 100,
+            extensions: None,
+        }];
+        let opts = LorebookMatchOptions::default();
+        assert!(!opts.use_semantic);
+        let missed = retriever
+            .retrieve_with_options(
+                &entries,
+                &[],
+                "海雾弥漫的傍晚港口",
+                LorebookBudget::default(),
+                opts,
+                None,
+            )
+            .await;
+        assert!(missed.is_empty());
     }
 }

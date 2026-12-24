@@ -1,16 +1,29 @@
 import type { TheaterRegexScript } from "../../../Service/theaterApi";
-import { extractTheaterThinkingBlocks } from "../theaterRichText";
+import {
+  expandLegacyAngleMacros,
+  extractTheaterThinkingBlocks,
+  stripRawVariableUpdateBlocks,
+} from "../theaterRichText";
 
 export interface TavernCompatHtmlWidgetItem {
   id: string;
   name: string;
   html: string;
   isStatusWidget: boolean;
+  placement?: "before_prose" | "after_prose";
+  /** True when the widget is pure HTML+CSS with no executable scripts or inline event handlers. */
+  isStaticLightHtml?: boolean;
 }
+
+export type TavernCompatPageBlock =
+  | { kind: "prose"; text: string }
+  | { kind: "widget"; widget: TavernCompatHtmlWidgetItem };
 
 export interface TavernCompatPreparedPage {
   prose: string;
   thinkingText?: string;
+  /** Ordered interleaved stream of prose segments and inline light-frontend widgets. */
+  blocks: TavernCompatPageBlock[];
   inlineWidgets: TavernCompatHtmlWidgetItem[];
   statusWidgets: TavernCompatHtmlWidgetItem[];
 }
@@ -43,6 +56,66 @@ function unwrapHtmlCodeFence(raw: string): string {
   return trimmed;
 }
 
+/**
+ * Detects styled block/collapsible light-HTML regex outputs (e.g. TRANS-AM `<details class="transam-fold" style="...">`,
+ * `<div class="transam-time-badge" style="...">`, `<details class="tw-fold">`, styled `<table>`) that do not carry
+ * a `<style>` tag yet must NOT be flattened into bare text by `parseTheaterInlineRuns`.
+ */
+function isStyledLightHtmlBlockString(raw: string): boolean {
+  const s = (raw || "").trim();
+  if (!s.includes("<")) return false;
+  if (/<details\b/i.test(s) && /<summary\b/i.test(s)) return true;
+  if (/<table\b[^>]*>/i.test(s) && /<tr\b/i.test(s)) return true;
+  if (
+    /<(?:div|section|article|aside|header|footer|blockquote)\b[^>]*(?:style\s*=|class\s*=)/i.test(s) &&
+    /<\/(?:div|section|article|aside|header|footer|blockquote)>/i.test(s)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isStaticLightHtmlMarkup(html: string): boolean {
+  const lower = (html ?? "").toLowerCase();
+  if (!lower.trim()) return false;
+  if (/<script\b|<iframe\b|<object\b|<embed\b/i.test(lower)) return false;
+  if (/\son[a-z]{2,20}\s*=/i.test(lower)) return false;
+  if (/javascript\s*:/i.test(lower)) return false;
+  if (/\b(?:v-if|v-for|v-model|@click|:class|:style)=/i.test(lower)) return false;
+  // Route cards declaring external WebFont/CSS `@import` into the isolated `elaina-sandbox` iframe
+  // so `/proxy` can load external fonts without main-origin network fetches.
+  if (/@import\s+(?:url\s*\(|["'])/i.test(lower)) return false;
+  return true;
+}
+
+/**
+ * Detects prose segments containing author-styled inline HTML (`<span style/class>`, `<mark>`,
+ * `<ruby>`, `<details>`, `<kbd>`, `<font>`, etc.) so `TavernCompatRenderer` renders them through
+ * sanitized Shadow DOM preserving exact author CSS colors & box models instead of stripping tags
+ * or recoloring via `adaptColorForParchment`.
+ */
+export function hasRichInlineStyledHtml(text: string): boolean {
+  if (!text || !text.includes("<")) return false;
+  return (
+    /<(?:span|mark|kbd|font|code|a|small|sub|sup|p|div|section|blockquote|details)\b[^>]*(?:style\s*=|class\s*=|data-[a-z0-9_-]+\s*=)/i.test(
+      text,
+    ) || /<(?:ruby|mark|details|table)\b/i.test(text)
+  );
+}
+
+export function scriptProducesHtmlSkinWidget(script: TheaterRegexScript): boolean {
+  if (!script?.enabled || !script.markdownOnly || !script.findRegex?.trim()) return false;
+  if (script.promptOnly && !script.markdownOnly) return false;
+  if (
+    script.placement &&
+    script.placement.length > 0 &&
+    !script.placement.includes("ai_output")
+  ) {
+    return false;
+  }
+  return isFullHtmlWidgetString(script.replaceString);
+}
+
 function isFullHtmlWidgetString(replaceString: string): boolean {
   const lower = (replaceString ?? "").toLowerCase();
   return (
@@ -56,10 +129,22 @@ function isFullHtmlWidgetString(replaceString: string): boolean {
   );
 }
 
+function isInlineImageHtmlString(replaceString: string): boolean {
+  const lower = (replaceString ?? "").toLowerCase();
+  if (!lower.includes("<")) return false;
+  return (
+    /<img\b/i.test(lower) ||
+    /role\s*=\s*["']img["']/i.test(lower) ||
+    /background(?:-image)?\s*:[^;"']*url\(/i.test(lower) ||
+    lower.includes("data:image/")
+  );
+}
+
 function isHtmlUiString(replaceString: string): boolean {
   const lower = (replaceString ?? "").toLowerCase();
   return (
     isFullHtmlWidgetString(replaceString) ||
+    isInlineImageHtmlString(replaceString) ||
     lower.includes("<div") ||
     lower.includes("<table") ||
     lower.includes("<svg")
@@ -67,7 +152,16 @@ function isHtmlUiString(replaceString: string): boolean {
 }
 
 function looksLikeStatusScript(script: TheaterRegexScript): boolean {
-  const combined = `${script.name ?? ""} ${script.findRegex ?? ""}`.toLowerCase();
+  const findLower = (script.findRegex ?? "").toLowerCase();
+  const combined = `${script.name ?? ""} ${findLower}`.toLowerCase();
+  const isExplicitStatusTag =
+    findLower.includes("statusplaceholderimpl") ||
+    findLower.includes("status_bar") ||
+    findLower.includes("statusbar") ||
+    findLower.includes("状态栏");
+  if (!isExplicitStatusTag && /插图|图库|gallery|\bcg\b/i.test(combined)) {
+    return false;
+  }
   return (
     combined.includes("statusplaceholderimpl") ||
     combined.includes("状态栏") ||
@@ -82,9 +176,10 @@ function isMvuVariableUpdateDebugScript(script: TheaterRegexScript): boolean {
   const findLower = (script.findRegex ?? "").toLowerCase();
   if (findLower.includes("statusplaceholderimpl")) return false;
   const targetsUpdateTag =
-    /<\s*\(?\s*(?:global)?update(?:\(\?:)?variable|<jsonpatch\b/i.test(findLower) ||
+    /<\s*\(?\s*[a-z0-9_-]*update(?:\(\?:)?variable|<[a-z0-9_-]*jsonpatch\b/i.test(findLower) ||
     findLower.includes("update(?:variable)?") ||
-    findLower.includes("updatevariable");
+    findLower.includes("updatevariable") ||
+    findLower.includes("jsonpatch");
   if (!targetsUpdateTag) return false;
   return (
     nameLower.includes("变量更新") ||
@@ -94,12 +189,19 @@ function isMvuVariableUpdateDebugScript(script: TheaterRegexScript): boolean {
 }
 
 function stripRawMvuProtocolTags(text: string): string {
-  return text
-    .replace(/<(?:Global)?UpdateVariable\b[^>]*>[\s\S]*?<\/(?:Global)?UpdateVariable>/gi, "")
-    .replace(/<JSONPatch\b[^>]*>[\s\S]*?<\/JSONPatch>/gi, "")
-    .replace(/<StatusPlaceHolderImpl\s*\/?>/gi, "")
+  return stripRawVariableUpdateBlocks(text)
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<game\b[^>]*>([\s\S]*?)<\/game>/gi, "$1")
+    .replace(/<\/?game\b[^>]*>/gi, "")
+    .replace(/<正文\s*>([\s\S]*?)<\/正文\s*>/g, "$1")
+    .replace(/<\/?正文\s*>/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
+
+const WIDGET_SENTINEL_PREFIX = "@@ELAINA_TAVERN_WIDGET_";
+const WIDGET_SENTINEL_RE = /@@ELAINA_TAVERN_WIDGET_(\d+)@@/g;
 
 function extractRawEmbeddedHtmlBlocks(
   text: string,
@@ -108,49 +210,42 @@ function extractRawEmbeddedHtmlBlocks(
   let working = text;
   let embeddedIndex = 0;
 
+  const pushEmbedded = (idPrefix: string, name: string, trimmed: string): string => {
+    embeddedIndex += 1;
+    const slotIdx = inlineWidgets.length;
+    inlineWidgets.push({
+      id: `${idPrefix}_${embeddedIndex}`,
+      name,
+      html: trimmed,
+      isStatusWidget: false,
+      isStaticLightHtml: isStaticLightHtmlMarkup(trimmed),
+    });
+    return `\n\n${WIDGET_SENTINEL_PREFIX}${slotIdx}@@\n\n`;
+  };
+
   // 1. Fenced ```html / ```htm interactive blocks embedded directly in card prose/firstMes.
   working = working.replace(/```(?:html|htm)[ \t]*\r?\n([\s\S]*?)\r?\n?```/gi, (full, body: string) => {
     const trimmed = body.trim();
     if (!trimmed || !isHtmlUiString(trimmed)) return full;
-    embeddedIndex += 1;
-    inlineWidgets.push({
-      id: `raw_fenced_${embeddedIndex}`,
-      name: "卡内 HTML 面板",
-      html: trimmed,
-      isStatusWidget: false,
-    });
-    return "";
+    return pushEmbedded("raw_fenced", "卡内 HTML 面板", trimmed);
   });
 
   // 2. Full standalone HTML documents embedded directly without markdown fencing.
   working = working.replace(/(?:<!doctype\s+html[^>]*>\s*)?<html\b[\s\S]*?<\/html>/gi, (match) => {
     const trimmed = match.trim();
     if (!trimmed) return "";
-    embeddedIndex += 1;
-    inlineWidgets.push({
-      id: `raw_doc_${embeddedIndex}`,
-      name: "卡内原版页面",
-      html: trimmed,
-      isStatusWidget: false,
-    });
-    return "";
+    return pushEmbedded("raw_doc", "卡内原版页面", trimmed);
   });
 
   // 3. Unfenced <style>...</style> + block HTML/JS fragments embedded directly in card content.
   if (
+    !working.includes(WIDGET_SENTINEL_PREFIX) &&
     /<style[\s>][\s\S]*?<\/style>/i.test(working) &&
     /(?:<(?:div|section|table|main|article|form|button)\b|<script[\s>])/i.test(working)
   ) {
     const trimmed = working.trim();
     if (trimmed) {
-      embeddedIndex += 1;
-      inlineWidgets.push({
-        id: `raw_styled_${embeddedIndex}`,
-        name: "卡内交互排版",
-        html: trimmed,
-        isStatusWidget: false,
-      });
-      return "";
+      return pushEmbedded("raw_styled", "卡内交互排版", trimmed);
     }
   }
 
@@ -164,24 +259,105 @@ function extractRawEmbeddedHtmlBlocks(
  * - Evaluates display-side (`markdownOnly` / `ai_output`) regex scripts directly, routing
  *   HTML/CSS/JS widgets into sandbox frames while keeping surrounding prose intact.
  */
+function expandDisplayReplaceMacros(
+  replaceString: string | null | undefined,
+  charName?: string,
+  userName?: string,
+): string {
+  let out = (replaceString ?? "").replace(/\{\{match\}\}/gi, "$$&");
+  if (charName) {
+    const safeChar = charName.replace(/\$/g, "$$$$");
+    out = out.replace(/\{\{char\}\}/gi, safeChar);
+  }
+  if (userName) {
+    const safeUser = userName.replace(/\$/g, "$$$$");
+    out = out.replace(/\{\{user\}\}/gi, safeUser);
+  }
+  return out;
+}
+
+function stripTrimStrings(val: string, trimStrings?: string[] | null): string {
+  if (!val || !trimStrings || trimStrings.length === 0) return val;
+  let out = val;
+  for (const tok of trimStrings) {
+    if (tok) {
+      out = out.split(tok).join("");
+    }
+  }
+  return out;
+}
+
+/**
+ * Applies a single matched regex replacement using SillyTavern semantics:
+ * - Expands `{{match}}`, `{{char}}`, `{{user}}`.
+ * - When `trimStrings` is non-empty, strips tokens ONLY from the matched string and capture
+ *   groups (`$&`, `$1..$n`) before substituting into `replaceString` (never globally mutating
+ *   unrelated prose outside the match).
+ */
+function applyDisplayRegexReplacement(
+  fullMatch: string,
+  singleRe: RegExp,
+  replaceString: string | null | undefined,
+  trimStrings: string[] | undefined,
+  charName?: string,
+  userName?: string,
+): string {
+  const normalizedReplace = expandDisplayReplaceMacros(replaceString, charName, userName);
+  const activeTrims = (trimStrings ?? []).filter((t) => Boolean(t));
+  if (activeTrims.length === 0) {
+    return fullMatch.replace(singleRe, normalizedReplace);
+  }
+  return fullMatch.replace(singleRe, (...args: unknown[]) => {
+    const matched = String(args[0] ?? "");
+    // `String.prototype.replace` passes `(match, ...captures, offset, string, groups?)`
+    let capEnd = args.length - 2;
+    if (capEnd > 1 && typeof args[args.length - 1] === "object" && args[args.length - 1] !== null) {
+      capEnd = args.length - 3;
+    }
+    const captures = args.slice(1, Math.max(1, capEnd));
+    return normalizedReplace.replace(/\$(\$|&|\d{1,2})/g, (_, tok: string) => {
+      if (tok === "$") return "$";
+      if (tok === "&") return stripTrimStrings(matched, activeTrims);
+      const n = Number(tok);
+      if (n === 0) return stripTrimStrings(matched, activeTrims);
+      const cap = captures[n - 1];
+      return cap !== undefined && cap !== null ? stripTrimStrings(String(cap), activeTrims) : "";
+    });
+  });
+}
+
 export function prepareTavernCompatPageContent(params: {
   rawSource: string;
   scripts?: TheaterRegexScript[] | null;
   statData?: Record<string, unknown> | null;
+  charName?: string;
+  userName?: string;
+  /** Floor depth from the newest floor (`0` = active/latest floor, `>= 1` = historical floors). */
+  floorDepth?: number;
 }): TavernCompatPreparedPage {
   const thinkingSplit = extractTheaterThinkingBlocks(params.rawSource ?? "");
   const thinkingText = thinkingSplit.thinkingText?.trim() || undefined;
-  let working = thinkingSplit.prose;
+  let working = expandLegacyAngleMacros(
+    thinkingSplit.prose,
+    params.userName,
+    params.charName,
+  );
 
   const inlineWidgets: TavernCompatHtmlWidgetItem[] = [];
   const statusWidgets: TavernCompatHtmlWidgetItem[] = [];
   const scripts = params.scripts ?? [];
   const hasStatData = Boolean(params.statData && Object.keys(params.statData).length > 0);
+  const floorDepth =
+    typeof params.floorDepth === "number" && Number.isFinite(params.floorDepth) && params.floorDepth >= 0
+      ? Math.floor(params.floorDepth)
+      : 0;
 
   for (let idx = 0; idx < scripts.length; idx++) {
     const script = scripts[idx];
     if (!script.enabled || !script.findRegex?.trim()) continue;
     if (script.promptOnly && !script.markdownOnly) continue;
+    if (typeof script.minDepth === "number" && floorDepth < script.minDepth) continue;
+    if (typeof script.maxDepth === "number" && floorDepth > script.maxDepth) continue;
     if (
       script.placement &&
       script.placement.length > 0 &&
@@ -209,66 +385,149 @@ export function prepareTavernCompatPageContent(params: {
     const isWidget =
       Boolean(script.markdownOnly) &&
       (isFullHtmlWidgetString(script.replaceString) ||
+        isInlineImageHtmlString(script.replaceString) ||
+        isStyledLightHtmlBlockString(script.replaceString) ||
         (isStatus && isHtmlUiString(script.replaceString)));
 
     if (isWidget) {
-      let matchSource = working;
-      let match = re.exec(matchSource);
-      if (
-        !match &&
-        isStatus &&
-        hasStatData &&
-        script.findRegex.toLowerCase().includes("statusplaceholderimpl")
-      ) {
-        matchSource = "<StatusPlaceHolderImpl/>";
-        re.lastIndex = 0;
-        match = re.exec(matchSource);
-      }
-      if (match) {
-        try {
-          const singleRe = new RegExp(re.source, re.flags.replace("g", ""));
-          const replacedFragment = match[0].replace(singleRe, script.replaceString);
+      try {
+        const globalFlags = re.flags.includes("g") ? re.flags : `${re.flags}g`;
+        const globalRe = new RegExp(re.source, globalFlags);
+        const singleRe = new RegExp(re.source, re.flags.replace("g", ""));
+        let matchedCount = 0;
+        const maxMatchesPerScript = 24;
+
+        working = working.replace(globalRe, (fullMatch) => {
+          if (matchedCount >= maxMatchesPerScript) return fullMatch;
+          const replacedFragment = applyDisplayRegexReplacement(
+            fullMatch,
+            singleRe,
+            script.replaceString,
+            script.trimStrings,
+            params.charName,
+            params.userName,
+          );
           const cleanedHtml = unwrapHtmlCodeFence(replacedFragment);
+          matchedCount += 1;
+          if (!cleanedHtml) return "";
+
+          const suffix = matchedCount > 1 ? `_${matchedCount}` : "";
+          const widget: TavernCompatHtmlWidgetItem = {
+            id: `${script.id || idx}_${isStatus ? "status" : "inline"}${suffix}`,
+            name: script.name?.trim() || (isStatus ? "卡内状态面板" : "卡内交互组件"),
+            html: cleanedHtml,
+            isStatusWidget: isStatus,
+            isStaticLightHtml: !isStatus && isStaticLightHtmlMarkup(cleanedHtml),
+          };
+          if (isStatus) {
+            statusWidgets.push(widget);
+            return "";
+          }
+          const slotIdx = inlineWidgets.length;
+          inlineWidgets.push(widget);
+          return `\n\n${WIDGET_SENTINEL_PREFIX}${slotIdx}@@\n\n`;
+        });
+
+        // Synthesize `<StatusPlaceHolderImpl/>` widget when MVU `statData` is present on the floor.
+        if (
+          matchedCount === 0 &&
+          isStatus &&
+          hasStatData &&
+          script.findRegex.toLowerCase().includes("statusplaceholderimpl")
+        ) {
+          const synthetic = applyDisplayRegexReplacement(
+            "<StatusPlaceHolderImpl/>",
+            singleRe,
+            script.replaceString,
+            script.trimStrings,
+            params.charName,
+            params.userName,
+          );
+          const cleanedHtml = unwrapHtmlCodeFence(synthetic);
           if (cleanedHtml) {
-            const widget: TavernCompatHtmlWidgetItem = {
-              id: `${script.id || idx}_${isStatus ? "status" : "inline"}`,
-              name: script.name?.trim() || (isStatus ? "卡内状态面板" : "卡内交互组件"),
+            statusWidgets.push({
+              id: `${script.id || idx}_status`,
+              name: script.name?.trim() || "卡内状态面板",
               html: cleanedHtml,
-              isStatusWidget: isStatus,
-            };
-            if (isStatus) {
-              statusWidgets.push(widget);
-            } else {
-              inlineWidgets.push(widget);
-            }
+              isStatusWidget: true,
+              isStaticLightHtml: false,
+            });
           }
-          // Remove raw matched tags from prose so card protocol markup does not leak below/above the iframe.
-          const stripRe = parseDisplayRegex(script.findRegex);
-          if (stripRe) {
-            working = working.replace(stripRe, "");
-          }
-        } catch {
-          // ignore malformed replacement gracefully
         }
+      } catch {
+        // ignore malformed replacement gracefully
       }
       continue;
     }
 
     // Standard non-widget display regex replacement (preserving card-authored text/markdown transforms).
     try {
-      const replacement = (script.replaceString ?? "").replace(/\{\{match\}\}/gi, "$$&");
-      working = working.replace(re, replacement);
+      const singleRe = new RegExp(re.source, re.flags.replace("g", ""));
+      working = working.replace(re, (fullMatch) =>
+        applyDisplayRegexReplacement(
+          fullMatch,
+          singleRe,
+          script.replaceString,
+          script.trimStrings,
+          params.charName,
+          params.userName,
+        ),
+      );
     } catch {
       // ignore malformed runtime replacement gracefully
     }
   }
 
-  working = stripRawMvuProtocolTags(working);
+  working = expandLegacyAngleMacros(
+    stripRawMvuProtocolTags(working),
+    params.userName,
+    params.charName,
+  );
   working = extractRawEmbeddedHtmlBlocks(working, inlineWidgets);
 
+  // Split sentinel-annotated `working` into an ordered interleaved stream of prose + widgets,
+  // and annotate each widget's coarse placement (`before_prose` / `after_prose`) for callers.
+  const blocks: TavernCompatPageBlock[] = [];
+  const proseParts: string[] = [];
+  let seenProse = false;
+  let cursor = 0;
+  WIDGET_SENTINEL_RE.lastIndex = 0;
+  let sm: RegExpExecArray | null;
+  while ((sm = WIDGET_SENTINEL_RE.exec(working)) !== null) {
+    const chunk = working
+      .slice(cursor, sm.index)
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    if (chunk) {
+      blocks.push({ kind: "prose", text: chunk });
+      proseParts.push(chunk);
+      seenProse = true;
+    }
+    const wIdx = Number(sm[1]);
+    const widget = inlineWidgets[wIdx];
+    if (widget) {
+      widget.placement = seenProse ? "after_prose" : "before_prose";
+      blocks.push({ kind: "widget", widget });
+    }
+    cursor = sm.index + sm[0].length;
+  }
+  const tailChunk = working
+    .slice(cursor)
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (tailChunk) {
+    blocks.push({ kind: "prose", text: tailChunk });
+    proseParts.push(tailChunk);
+  }
+
   return {
-    prose: working,
+    prose: proseParts.join("\n\n").trim(),
     thinkingText,
+    blocks,
     inlineWidgets,
     statusWidgets,
   };

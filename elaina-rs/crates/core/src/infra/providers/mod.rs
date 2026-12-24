@@ -3,6 +3,7 @@ pub mod deepseek_search;
 pub mod image_generation;
 pub mod catalog;
 pub mod client_factory;
+pub mod key_pool;
 pub mod model_catalog;
 pub mod openai_compat_client;
 pub mod openai_stream;

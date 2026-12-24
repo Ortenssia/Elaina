@@ -134,6 +134,8 @@ interface CompanionEventBridgeOptions {
   onSkinCacheRefreshed?: (path: string) => void;
   onCharacterChanged?: (id: string) => void;
   voiceEnabled: boolean;
+  /** True while an in-place modal such as Theater owns the audio surface; silences background companion voice/proactive playback. */
+  companionAudioMuted?: boolean;
 }
 
 const VOICE_OUTCOME_WATCHDOG_MS = 15000;
@@ -166,6 +168,7 @@ export const useCompanionEventBridge = ({
   onSkinCacheRefreshed,
   onCharacterChanged,
   voiceEnabled,
+  companionAudioMuted = false,
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
   const sessionIdRef = useRef(sessionId);
@@ -182,6 +185,8 @@ export const useCompanionEventBridge = ({
   const latestOriginRef = useRef<string>("unknown");
   const voiceOutcomeConsumedRef = useRef<boolean>(false);
   const voiceEnabledRef = useRef(voiceEnabled);
+  const companionAudioMutedRef = useRef(companionAudioMuted);
+  companionAudioMutedRef.current = companionAudioMuted;
   const finishDialogueTurnRef = useRef(finishDialogueTurn);
   const scheduleDialogueIdleFinishRef = useRef(scheduleDialogueIdleFinish);
   const reserveSubmissionLockRef = useRef(reserveSubmissionLock);
@@ -294,7 +299,7 @@ export const useCompanionEventBridge = ({
 
   const finishPendingDialogueTurn = (voiceOverride?: VoiceTextOverride) => {
     resetVoiceTextGate();
-    finishDialogueTurnRef.current(true, voiceOverride);
+    finishDialogueTurnRef.current(!companionAudioMutedRef.current, voiceOverride);
   };
 
   const completeIncrementalPlayback = (
@@ -350,11 +355,13 @@ export const useCompanionEventBridge = ({
     visionContext?: string,
   ) => {
     try {
+      if (companionAudioMutedRef.current) return;
       const generation = takeProactiveVisionFollowUpGeneration();
       if (generation === null) return;
       const proactive = await commandBus.getProactiveMode();
       if (
         proactive.mode !== "companion"
+        || companionAudioMutedRef.current
         || !isProactiveDialogueGenerationCurrent(generation)
       ) return;
       showSystemNotice(noticeText, 2500);
@@ -682,7 +689,7 @@ export const useCompanionEventBridge = ({
       }
       const playbackTurnId = effect.turnId;
 
-      if (!effect.ttsWavPath || !voiceEnabledRef.current) {
+      if (!effect.ttsWavPath || !voiceEnabledRef.current || companionAudioMutedRef.current) {
         if (activeSpeechOperationIdRef.current === effect.operationId) {
           activeSpeechOperationIdRef.current = null;
           activeSpeechIntentEpochRef.current = null;
@@ -787,8 +794,8 @@ export const useCompanionEventBridge = ({
       if (activeSpeechOperationIdRef.current !== effect.operationId) return;
       const inc = incrementalRef.current;
       if (!inc || inc.speechId !== effect.operationId) return;
-      if (!voiceEnabledRef.current) {
-        retireCompanionSpeech("voice_disabled");
+      if (!voiceEnabledRef.current || companionAudioMutedRef.current) {
+        retireCompanionSpeech(companionAudioMutedRef.current ? "window_change" : "voice_disabled");
         return;
       }
       if (!effect.ttsSegmentWavPath) return;

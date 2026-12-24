@@ -2,6 +2,7 @@
 //! (Surface A) and Visual Novel RP Theater (Surface B).
 
 pub mod beat_stream;
+pub mod card_workshop;
 pub mod cbs_macros;
 pub mod chara_card;
 pub mod asset_updater;
@@ -27,6 +28,12 @@ pub use asset_updater::{
     UpdateSourceKind, MAX_REMOTE_CARD_BYTES, MAX_REMOTE_JSON_BYTES,
 };
 pub use beat_stream::{stage_beat_from_companion_beat, StageBeatStreamParser, StageStreamOutput};
+pub use card_workshop::{
+    build_card_copilot_messages, build_chara_card_spec_value, encode_chara_card_png,
+    export_card_workspace_dir, export_chara_card_json, import_card_workspace_dir,
+    lint_character_card, parse_card_copilot_reply, CardCopilotProposal, CardCopilotResponse,
+    CardLintIssue, CardLintReport, CardTokenBudget, CardWorkspaceSyncReport,
+};
 pub use cbs_macros::{expand_cbs_macros, expand_cbs_macros_stateful, CbsContext, CbsRuntimeState};
 pub use chara_card::{
     parse_chara_card_bytes, parse_chara_card_json, parse_chara_card_png, parse_imported_card_bytes,
@@ -42,7 +49,8 @@ pub use memory_table::{
     apply_memory_table_json_body, build_memory_table_backfill_messages,
     build_memory_table_update_protocol, default_theater_memory_tables,
     extract_and_apply_memory_table_updates, format_memory_tables_for_prompt,
-    strip_memory_table_tags, MemoryTableUpdateResult, TheaterMemoryTable,
+    strip_memory_table_tags, upgrade_memory_tables_to_six_sheet_template, MemoryTableUpdateResult,
+    TheaterMemoryTable,
 };
 pub use mvu_engine::{
     extract_and_apply_mvu_updates, extract_init_stat_data, format_stat_data_for_prompt,
@@ -57,8 +65,9 @@ pub use preset_importer::{
 pub use prompt_assembler::{
     assemble_theater_prompt, combine_thinking_texts, estimate_prompt_tokens,
     extract_stream_preview_and_thinking, extract_thinking_blocks, parse_direct_narrative_output,
-    strip_direct_narrative_tags_for_stream, strip_status_blocks_for_prompt, AssembledPrompt,
-    AttributedLoreHit, HistoryTurnPair, PromptAssemblyInput,
+    recover_escaped_body_from_thinking_wrapper, strip_direct_narrative_tags_for_stream,
+    strip_status_blocks_for_prompt, AssembledPrompt, AttributedLoreHit, HistoryTurnPair,
+    PromptAssemblyInput, StreamPreviewState,
 };
 pub use regex_engine::{
     apply_regex_scripts, apply_regex_scripts_with_depth, is_html_ui_regex_script, RegexRunReport,

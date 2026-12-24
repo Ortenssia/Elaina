@@ -1,0 +1,870 @@
+/**
+ * Isolated V8 SPreset Runtime executing inside `elaina-sandbox` (`sandbox/host.html?mode=preset`).
+ *
+ * Security invariants:
+ * - Runs strictly in the cross-origin `elaina-sandbox` iframe (`sandbox="allow-scripts"`),
+ *   with Tauri globals neutralized before boot.
+ * - Never touches real `window.top` (a virtual `sandboxWindowProxy` intercepts `.top`,
+ *   `.parent`, `.localStorage`, `.SillyTavern`, `.TavernHelper`, and `CustomEvent` dispatch).
+ * - Never loads remote `<script src="https://...">` URLs.
+ */
+
+import { createEjsTemplateRuntime } from "./ejsRuntime";
+
+export const PRESET_RUNTIME_CHANNEL = "elaina_preset_runtime_v1";
+
+export interface SPresetScriptHookPayload {
+  enabled: boolean;
+  script: string;
+}
+
+export interface SPresetToolBindingPayload {
+  enabled: boolean;
+  name: string;
+  description: string;
+  parameters?: unknown;
+  code: string;
+  stealth: boolean;
+}
+
+export interface SPresetOutputPreprocessingPayload {
+  enabled: boolean;
+  script: string;
+  consumeToolCalls: boolean;
+  toolCallFormatter: SPresetScriptHookPayload;
+}
+
+export interface SPresetChatSquashPayload {
+  enabled: boolean;
+  role: string;
+  userPrefix: string;
+  userSuffix: string;
+  charPrefix: string;
+  charSuffix: string;
+  enableStopString: boolean;
+  stopString: string;
+  enableSquashedSeparator: boolean;
+  squashedSeparatorString: string;
+}
+
+export interface SPresetConfigPayload {
+  chatSquash: SPresetChatSquashPayload;
+  toolBindings: Record<string, SPresetToolBindingPayload>;
+  finalRequestProcessing: SPresetScriptHookPayload;
+  outputPreprocessing: SPresetOutputPreprocessingPayload;
+  forcedPostProcessing: { enabled: boolean; mode: string };
+}
+
+export interface PresetRuntimeContext {
+  chatId: string;
+  charName: string;
+  userName: string;
+  chat?: Array<Record<string, unknown>>;
+  chatMetadata?: Record<string, unknown>;
+  chatCompletionSettings?: Record<string, unknown>;
+  variables?: Record<string, unknown>;
+  globalVars?: Record<string, unknown>;
+  statData?: Record<string, unknown>;
+  lorebookEntries?: Array<{ book: string; name: string; content: string }>;
+}
+
+interface VirtualStorage {
+  storage: Storage;
+  load(entries: Record<string, string>): void;
+  drainMutations(): Record<string, string | null>;
+  snapshot(): Record<string, string>;
+}
+
+function createVirtualStorage(): VirtualStorage {
+  const data = new Map<string, string>();
+  const dirty = new Map<string, string | null>();
+
+  const api = {
+    get length() {
+      return data.size;
+    },
+    key(index: number): string | null {
+      const keys = Array.from(data.keys());
+      return index >= 0 && index < keys.length ? keys[index] : null;
+    },
+    getItem(key: string): string | null {
+      const k = String(key);
+      return data.has(k) ? data.get(k)! : null;
+    },
+    setItem(key: string, value: string): void {
+      const k = String(key);
+      const v = String(value);
+      data.set(k, v);
+      dirty.set(k, v);
+    },
+    removeItem(key: string): void {
+      const k = String(key);
+      if (data.delete(k)) {
+        dirty.set(k, null);
+      }
+    },
+    clear(): void {
+      for (const k of data.keys()) {
+        dirty.set(k, null);
+      }
+      data.clear();
+    },
+  };
+
+  const storage = new Proxy(api as unknown as Storage, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && !(prop in target)) {
+        return data.has(prop) ? data.get(prop) : undefined;
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === "function" ? val.bind(target) : val;
+    },
+    set(target, prop, value) {
+      if (typeof prop === "string" && !(prop in target)) {
+        api.setItem(prop, String(value));
+        return true;
+      }
+      return false;
+    },
+    deleteProperty(_target, prop) {
+      if (typeof prop === "string") {
+        api.removeItem(prop);
+        return true;
+      }
+      return false;
+    },
+  });
+
+  return {
+    storage,
+    load(entries: Record<string, string>) {
+      data.clear();
+      dirty.clear();
+      for (const [k, v] of Object.entries(entries ?? {})) {
+        data.set(k, String(v));
+      }
+    },
+    drainMutations() {
+      const out: Record<string, string | null> = {};
+      for (const [k, v] of dirty.entries()) {
+        out[k] = v;
+      }
+      dirty.clear();
+      return out;
+    },
+    snapshot() {
+      const out: Record<string, string> = {};
+      for (const [k, v] of data.entries()) {
+        out[k] = v;
+      }
+      return out;
+    },
+  };
+}
+
+function quickHash(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${text.length}:${h >>> 0}`;
+}
+
+function createSandboxEnvironment(
+  vLocal: VirtualStorage,
+  vSession: VirtualStorage,
+  contextRef: { current: PresetRuntimeContext },
+  liveStateRef: {
+    chatMetadata: Record<string, unknown>;
+    variables: Record<string, unknown>;
+    globalVars: Record<string, unknown>;
+    statData: Record<string, unknown>;
+  },
+) {
+  const events = new EventTarget();
+  const bag: Record<PropertyKey, unknown> = Object.create(null);
+
+  const hydrateMap = (src?: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    if (!src || typeof src !== "object") return out;
+    for (const [k, v] of Object.entries(src)) {
+      if (typeof v === "string") {
+        const trimmed = v.trim();
+        if (
+          (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+          (trimmed.startsWith("[") && trimmed.endsWith("]"))
+        ) {
+          try {
+            out[k] = JSON.parse(trimmed);
+            continue;
+          } catch {
+            // keep string
+          }
+        }
+      }
+      out[k] = v;
+    }
+    return out;
+  };
+
+  const stShim = {
+    getContext: () => ({
+      chatId: contextRef.current.chatId,
+      getCurrentChatId: () => contextRef.current.chatId,
+      name1: contextRef.current.userName,
+      name2: contextRef.current.charName,
+      chat: Array.isArray(contextRef.current.chat) ? contextRef.current.chat : [],
+      chatMetadata: liveStateRef.chatMetadata,
+      chatCompletionSettings:
+        contextRef.current.chatCompletionSettings &&
+        typeof contextRef.current.chatCompletionSettings === "object"
+          ? contextRef.current.chatCompletionSettings
+          : { prompts: [], prompt_order: [] },
+      extensionSettings: {},
+      saveMetadata: () => Promise.resolve(),
+      saveMetadataDebounced: () => {},
+    }),
+    extensionSettings: {},
+    saveSettingsDebounced: () => {},
+    saveMetadata: () => Promise.resolve(),
+    saveMetadataDebounced: () => {},
+  };
+
+  const thShim = {
+    getVariables: (opt?: { type?: string }) => {
+      const kind = String(opt?.type ?? "chat").toLowerCase();
+      if (kind === "global") return { ...hydrateMap(liveStateRef.globalVars) };
+      if (kind === "message") return { stat_data: { ...liveStateRef.statData } };
+      return { ...hydrateMap(liveStateRef.variables), stat_data: { ...liveStateRef.statData } };
+    },
+    getChatMessages: (range?: number | string) => {
+      const list = Array.isArray(contextRef.current.chat) ? contextRef.current.chat : [];
+      if (typeof range === "number") {
+        const idx = range < 0 ? list.length + range : range;
+        return idx >= 0 && idx < list.length ? [list[idx]] : [];
+      }
+      if (typeof range === "string" && /^-?\d+$/.test(range.trim())) {
+        const n = Number(range.trim());
+        const idx = n < 0 ? list.length + n : n;
+        return idx >= 0 && idx < list.length ? [list[idx]] : [];
+      }
+      return list;
+    },
+    getLastMessageId: () =>
+      Math.max(0, (Array.isArray(contextRef.current.chat) ? contextRef.current.chat.length : 1) - 1),
+  };
+
+  const ejsShim = createEjsTemplateRuntime({
+    getVariables: (scope) => {
+      if (scope === "global") return { ...hydrateMap(liveStateRef.globalVars) };
+      if (scope === "message") return { stat_data: { ...liveStateRef.statData } };
+      return { ...hydrateMap(liveStateRef.variables), stat_data: { ...liveStateRef.statData } };
+    },
+    setVariable: (path, value, scope) => {
+      if (scope === "global") liveStateRef.globalVars[path] = value;
+      else liveStateRef.variables[path] = value;
+    },
+    getStatData: () => liveStateRef.statData,
+    getCharName: () => contextRef.current.charName,
+    getUserName: () => contextRef.current.userName,
+    getHistoryMessages: () =>
+      (Array.isArray(contextRef.current.chat) ? contextRef.current.chat : []).map((m) =>
+        String((m as { mes?: unknown; message?: unknown }).mes ?? (m as { message?: unknown }).message ?? ""),
+      ),
+    getLastUserMessage: () => {
+      const list = Array.isArray(contextRef.current.chat) ? contextRef.current.chat : [];
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const m = list[i] as { is_user?: boolean; role?: string; mes?: unknown; message?: unknown };
+        if (m?.is_user === true || m?.role === "user") {
+          return String(m.mes ?? m.message ?? "");
+        }
+      }
+      return "";
+    },
+    getLastCharMessage: () => {
+      const list = Array.isArray(contextRef.current.chat) ? contextRef.current.chat : [];
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const m = list[i] as { is_user?: boolean; role?: string; mes?: unknown; message?: unknown };
+        if (m && m.is_user !== true && m.role !== "user") {
+          return String(m.mes ?? m.message ?? "");
+        }
+      }
+      return "";
+    },
+    getLorebookEntries: () =>
+      Array.isArray(contextRef.current.lorebookEntries) ? contextRef.current.lorebookEntries : [],
+    getPresetPrompt: (nameOrId) => {
+      const target = String(nameOrId || "").trim().toLowerCase();
+      const prompts = Array.isArray(
+        (contextRef.current.chatCompletionSettings as { prompts?: unknown } | undefined)?.prompts,
+      )
+        ? ((contextRef.current.chatCompletionSettings as { prompts: Array<Record<string, unknown>> })
+            .prompts)
+        : [];
+      const found = prompts.find(
+        (p) =>
+          String(p.name ?? "").trim().toLowerCase() === target ||
+          String(p.identifier ?? "").trim().toLowerCase() === target,
+      );
+      return found ? String(found.content ?? "") : "";
+    },
+  });
+
+  const winProxy: Record<PropertyKey, unknown> = new Proxy(bag, {
+    get(target, prop) {
+      if (prop === "window" || prop === "self" || prop === "globalThis" || prop === "top" || prop === "parent") {
+        return winProxy;
+      }
+      if (prop === "localStorage") return vLocal.storage;
+      if (prop === "sessionStorage") return vSession.storage;
+      if (prop === "SillyTavern") return stShim;
+      if (prop === "TavernHelper") return thShim;
+      if (prop === "EjsTemplate") return ejsShim;
+      if (prop === "CustomEvent") return CustomEvent;
+      if (prop === "Event") return Event;
+      if (prop === "dispatchEvent") return events.dispatchEvent.bind(events);
+      if (prop === "addEventListener") return events.addEventListener.bind(events);
+      if (prop === "removeEventListener") return events.removeEventListener.bind(events);
+      if (prop in target) return target[prop];
+      const hostVal = Reflect.get(globalThis, prop);
+      if (typeof hostVal === "function") {
+        // Keep constructors (Object, Array, RegExp, Map, Set, Date, JSON, Promise, etc.) intact
+        const name = (hostVal as { name?: string }).name ?? "";
+        if (name && /^[A-Z]/.test(name)) return hostVal;
+        return hostVal.bind(globalThis);
+      }
+      return hostVal;
+    },
+    set(target, prop, value) {
+      target[prop] = value;
+      return true;
+    },
+    has(target, prop) {
+      return prop in target || prop in globalThis;
+    },
+    deleteProperty(target, prop) {
+      delete target[prop];
+      return true;
+    },
+  });
+
+  return { winProxy, bag, stShim, thShim, ejsShim };
+}
+
+function hydrateKnownOracleState(
+  vLocal: VirtualStorage,
+  bag: Record<PropertyKey, unknown>,
+): void {
+  const raw = vLocal.storage.getItem("CatGod_Oracle_State");
+  if (!raw) {
+    delete bag.CatGodOracle;
+    return;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      bag.CatGodOracle = {
+        active: true,
+        state: parsed,
+      };
+    }
+  } catch {
+    // Ignore malformed JSON in user storage
+  }
+}
+
+function applyChatSquash(
+  request: Record<string, unknown>,
+  cs: SPresetChatSquashPayload,
+): void {
+  if (!cs?.enabled || !Array.isArray(request.messages)) return;
+  const msgs = request.messages as Array<{ role?: string; content?: unknown }>;
+  const sep = cs.enableSquashedSeparator && cs.squashedSeparatorString
+    ? `\n${cs.squashedSeparatorString}\n`
+    : "\n\n";
+  const parts: string[] = [];
+  for (const m of msgs) {
+    const text = typeof m.content === "string" ? m.content : "";
+    if (!text.trim()) continue;
+    if (m.role === "user") {
+      parts.push(`${cs.userPrefix || ""}${text}${cs.userSuffix || ""}`);
+    } else if (m.role === "assistant") {
+      parts.push(`${cs.charPrefix || ""}${text}${cs.charSuffix || ""}`);
+    } else {
+      parts.push(text);
+    }
+  }
+  request.messages = [
+    {
+      role: cs.role === "user" ? "user" : "system",
+      content: parts.join(sep),
+    },
+  ];
+  if (cs.enableStopString && cs.stopString.trim()) {
+    try {
+      const parsed = JSON.parse(cs.stopString);
+      if (Array.isArray(parsed)) {
+        const existing = Array.isArray(request.stop) ? (request.stop as string[]) : [];
+        request.stop = [...new Set([...existing, ...parsed.map(String)])];
+      }
+    } catch {
+      // Ignore invalid stop_string JSON
+    }
+  }
+}
+
+function resolveToolBindingDefinition(
+  binding: SPresetToolBindingPayload,
+  compileAndRun: <T>(source: string, isBody: boolean) => T,
+  warnings: string[],
+): Record<string, unknown> | null {
+  if (!binding.enabled) return null;
+  if (
+    binding.name &&
+    binding.parameters &&
+    typeof binding.parameters === "object" &&
+    !Array.isArray(binding.parameters)
+  ) {
+    return {
+      type: "function",
+      function: {
+        name: binding.name,
+        description: binding.description || "",
+        parameters: binding.parameters,
+      },
+    };
+  }
+  if (binding.code.trim()) {
+    try {
+      const spec = compileAndRun<Record<string, unknown>>(binding.code, true);
+      if (spec && typeof spec === "object" && typeof spec.name === "string") {
+        return {
+          type: "function",
+          function: {
+            name: spec.name,
+            description: typeof spec.description === "string" ? spec.description : "",
+            parameters: spec.parameters ?? { type: "object", properties: {} },
+          },
+        };
+      }
+    } catch (err) {
+      warnings.push(`ToolBinding(${binding.name || "unnamed"}) 编译失败: ${String(err)}`);
+    }
+  }
+  return null;
+}
+
+function neutralizeTauriGlobalsInPresetRuntime(): void {
+  const win = window as unknown as Record<string, unknown>;
+  for (const key of ["__TAURI__", "__TAURI_IPC__", "__TAURI_METADATA__", "__TAURI_INTERNALS__"]) {
+    try {
+      delete win[key];
+    } catch {
+      try {
+        Object.defineProperty(win, key, {
+          value: undefined,
+          writable: false,
+          configurable: false,
+        });
+      } catch {
+        // Protected by cross-origin sandbox
+      }
+    }
+  }
+}
+
+export function bootPresetRuntime(): void {
+  neutralizeTauriGlobalsInPresetRuntime();
+
+  const vLocal = createVirtualStorage();
+  const vSession = createVirtualStorage();
+  const contextRef: { current: PresetRuntimeContext } = {
+    current: { chatId: "", charName: "", userName: "" },
+  };
+  const liveStateRef = {
+    chatMetadata: {} as Record<string, unknown>,
+    variables: {} as Record<string, unknown>,
+    globalVars: {} as Record<string, unknown>,
+    statData: {} as Record<string, unknown>,
+  };
+  const { winProxy, bag, stShim, thShim, ejsShim } = createSandboxEnvironment(
+    vLocal,
+    vSession,
+    contextRef,
+    liveStateRef,
+  );
+
+  const fnCache = new Map<string, unknown>();
+  let streamingOutputState: Record<string, unknown> = {};
+
+  function compileExpression<T>(source: string, isFunctionBody = false): T {
+    const key = `${isFunctionBody ? "B" : "E"}:${quickHash(source)}`;
+    if (fnCache.has(key)) {
+      return fnCache.get(key) as T;
+    }
+    const normalizedSource = isFunctionBody
+      ? source
+      : source.trim().replace(/;+\s*$/, "");
+    const wrapperBody = isFunctionBody
+      ? normalizedSource
+      : `return (\n${normalizedSource}\n);`;
+    const factory = new Function(
+      "window",
+      "self",
+      "globalThis",
+      "localStorage",
+      "sessionStorage",
+      "SillyTavern",
+      "TavernHelper",
+      "EjsTemplate",
+      wrapperBody,
+    );
+    const evaluated = factory(
+      winProxy,
+      winProxy,
+      winProxy,
+      vLocal.storage,
+      vSession.storage,
+      stShim,
+      thShim,
+      ejsShim,
+    ) as T;
+    if (fnCache.size > 32) {
+      const oldest = fnCache.keys().next().value;
+      if (oldest) fnCache.delete(oldest);
+    }
+    fnCache.set(key, evaluated);
+    return evaluated;
+  }
+
+  async function handlePrepareRequest(payload: {
+    spreset: SPresetConfigPayload;
+    request: Record<string, unknown>;
+    storage: Record<string, string>;
+    context: PresetRuntimeContext;
+  }) {
+    const warnings: string[] = [];
+    const clonedChat: Array<Record<string, unknown>> = Array.isArray(payload.context?.chat)
+      ? payload.context.chat.map((item) => {
+          if (!item || typeof item !== "object") return {};
+          const rawExtra = (item as { extra?: unknown }).extra;
+          const extraClone =
+            rawExtra && typeof rawExtra === "object" && !Array.isArray(rawExtra)
+              ? JSON.parse(JSON.stringify(rawExtra))
+              : {};
+          return { ...item, extra: extraClone };
+        })
+      : [];
+    const initialChatExtras = clonedChat.map((item, idx) => {
+      const turnId =
+        typeof item.turn_id === "string" && item.turn_id.trim()
+          ? item.turn_id.trim()
+          : typeof item.turnId === "string" && item.turnId.trim()
+            ? item.turnId.trim()
+            : `floor_${idx}`;
+      return {
+        key: turnId,
+        json: JSON.stringify(item.extra ?? {}),
+      };
+    });
+    contextRef.current = {
+      ...(payload.context ?? { chatId: "", charName: "", userName: "" }),
+      chat: clonedChat,
+    };
+    const initialMetaJson = JSON.stringify(payload.context?.chatMetadata ?? {});
+    liveStateRef.chatMetadata =
+      payload.context?.chatMetadata && typeof payload.context.chatMetadata === "object"
+        ? JSON.parse(initialMetaJson)
+        : {};
+    liveStateRef.variables =
+      payload.context?.variables && typeof payload.context.variables === "object"
+        ? { ...payload.context.variables }
+        : {};
+    liveStateRef.globalVars =
+      payload.context?.globalVars && typeof payload.context.globalVars === "object"
+        ? { ...payload.context.globalVars }
+        : {};
+    liveStateRef.statData =
+      payload.context?.statData && typeof payload.context.statData === "object"
+        ? JSON.parse(JSON.stringify(payload.context.statData))
+        : {};
+    vLocal.load(payload.storage ?? {});
+    hydrateKnownOracleState(vLocal, bag);
+    delete bag.__catgodFinalSentPayload;
+
+    let req: Record<string, unknown> = JSON.parse(JSON.stringify(payload.request ?? {}));
+    const sp = payload.spreset;
+
+    // 1. Register enabled ToolBindings into `request.tools`
+    const boundTools: Record<string, unknown>[] = [];
+    for (const binding of Object.values(sp.toolBindings ?? {})) {
+      const def = resolveToolBindingDefinition(binding, compileExpression, warnings);
+      if (def) boundTools.push(def);
+    }
+    if (boundTools.length > 0) {
+      const existing = Array.isArray(req.tools) ? (req.tools as Record<string, unknown>[]) : [];
+      req.tools = [...existing, ...boundTools];
+    }
+
+    // 2. Optional ChatSquash
+    if (sp.chatSquash?.enabled) {
+      applyChatSquash(req, sp.chatSquash);
+    }
+
+    // 3. FinalRequestProcessing
+    if (sp.finalRequestProcessing?.enabled && sp.finalRequestProcessing.script?.trim()) {
+      const fn = compileExpression<
+        (arg: { request: Record<string, unknown> }) => Promise<Record<string, unknown>> | Record<string, unknown>
+      >(sp.finalRequestProcessing.script, false);
+      if (typeof fn === "function") {
+        const result = await fn({ request: req });
+        if (result && typeof result === "object") {
+          req = result;
+        }
+      } else {
+        warnings.push("FinalRequestProcessing 未返回可执行函数，已回退原始请求");
+      }
+    }
+
+    const storageMutations = vLocal.drainMutations();
+    let chatMetadata: Record<string, unknown> | undefined;
+    let chatMetadataChanged = false;
+    try {
+      const nextMetaJson = JSON.stringify(liveStateRef.chatMetadata);
+      if (nextMetaJson !== initialMetaJson) {
+        chatMetadata = JSON.parse(nextMetaJson);
+        chatMetadataChanged = true;
+      }
+    } catch {
+      // ignore non-serializable metadata mutations
+    }
+
+    // Collect any `chat[idx].extra` mutations performed by `FinalRequestProcessing` so the
+    // backend persists them onto the corresponding `TheaterStoryNode` / `TheaterTurn`.
+    const chatExtraUpdates: Record<string, Record<string, unknown>> = {};
+    let hasChatExtraUpdates = false;
+    const liveChat = Array.isArray(contextRef.current.chat) ? contextRef.current.chat : [];
+    for (let i = 0; i < liveChat.length; i += 1) {
+      const item = liveChat[i];
+      if (!item || typeof item !== "object") continue;
+      const extraVal = (item as { extra?: unknown }).extra;
+      if (!extraVal || typeof extraVal !== "object" || Array.isArray(extraVal)) continue;
+      const key =
+        i < initialChatExtras.length
+          ? initialChatExtras[i].key
+          : typeof item.turn_id === "string" && item.turn_id.trim()
+            ? item.turn_id.trim()
+            : typeof item.turnId === "string" && item.turnId.trim()
+              ? item.turnId.trim()
+              : `floor_${i}`;
+      const prevJson = i < initialChatExtras.length ? initialChatExtras[i].json : "{}";
+      try {
+        const nextJson = JSON.stringify(extraVal);
+        if (nextJson !== prevJson) {
+          chatExtraUpdates[key] = JSON.parse(nextJson) as Record<string, unknown>;
+          hasChatExtraUpdates = true;
+        }
+      } catch {
+        // ignore non-serializable extra mutations
+      }
+    }
+
+    // Also attach a transient transport envelope onto `chatMetadata` when `chat[idx].extra`
+    // mutated, so callers that only forward `chatMetadata` (without explicit `chatExtraUpdates`)
+    // deliver the diffs to Rust, where `parse_prepared_request_override` strips the internal keys.
+    if (hasChatExtraUpdates) {
+      const baseMeta = chatMetadata ?? {};
+      chatMetadata = {
+        ...baseMeta,
+        __elaina_chat_extra_updates__: chatExtraUpdates,
+        ...(!chatMetadataChanged ? { __elaina_meta_unchanged__: true } : {}),
+      };
+    }
+
+    const telemetry =
+      (bag.__catgodFinalSentPayload as { telemetry?: unknown } | undefined)?.telemetry ?? null;
+
+    return {
+      request: req,
+      storageMutations,
+      ...(chatMetadata ? { chatMetadata } : {}),
+      ...(hasChatExtraUpdates ? { chatExtraUpdates } : {}),
+      telemetry,
+      warnings,
+    };
+  }
+
+  function handleFormatOutput(payload: {
+    spreset: SPresetConfigPayload;
+    calls: Array<Record<string, unknown>>;
+    buffer: string;
+    final: boolean;
+    resetState?: boolean;
+  }) {
+    const warnings: string[] = [];
+    if (payload.resetState) {
+      streamingOutputState = {};
+    }
+    const op = payload.spreset?.outputPreprocessing;
+    let text = String(payload.buffer ?? "");
+    let consumedToolCalls = false;
+
+    if (
+      op?.enabled &&
+      op.consumeToolCalls &&
+      op.toolCallFormatter?.enabled &&
+      op.toolCallFormatter.script?.trim() &&
+      Array.isArray(payload.calls) &&
+      payload.calls.length > 0
+    ) {
+      try {
+        const fmt = compileExpression<
+          (arg: { calls: Array<Record<string, unknown>>; defaultText: string }) => string
+        >(op.toolCallFormatter.script, false);
+        if (typeof fmt === "function") {
+          const normalizedCalls = payload.calls.map((c) => {
+            const fnObj =
+              c && typeof c === "object" && c.function && typeof c.function === "object"
+                ? (c.function as Record<string, unknown>)
+                : undefined;
+            const resolvedName =
+              typeof c?.name === "string" && c.name
+                ? c.name
+                : typeof fnObj?.name === "string"
+                  ? fnObj.name
+                  : "";
+            const resolvedArgs =
+              c?.arguments !== undefined
+                ? c.arguments
+                : fnObj?.arguments !== undefined
+                  ? fnObj.arguments
+                  : "";
+            return {
+              ...c,
+              name: resolvedName,
+              arguments: resolvedArgs,
+              function: {
+                ...(fnObj ?? {}),
+                name: resolvedName,
+                arguments: resolvedArgs,
+              },
+            };
+          });
+          const formatted = fmt({
+            calls: normalizedCalls,
+            defaultText: text,
+          });
+          if (typeof formatted === "string") {
+            text = formatted;
+            consumedToolCalls = true;
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/passthrough/i.test(msg)) {
+          warnings.push(`toolCallFormatter 执行失败: ${msg}`);
+        }
+      }
+    }
+
+    if (op?.enabled && op.script?.trim()) {
+      try {
+        const post = compileExpression<
+          (arg: {
+            buffer: string;
+            final: boolean;
+            state: Record<string, unknown>;
+          }) => { output?: string; hold?: string; state?: Record<string, unknown> } | string
+        >(op.script, false);
+        if (typeof post === "function") {
+          const res = post({
+            buffer: text,
+            final: Boolean(payload.final),
+            state: streamingOutputState,
+          });
+          if (typeof res === "string") {
+            text = res;
+          } else if (res && typeof res === "object") {
+            if (typeof res.output === "string") {
+              text = res.output;
+            }
+            if (res.state && typeof res.state === "object") {
+              streamingOutputState = res.state;
+            }
+          }
+        }
+      } catch (err) {
+        warnings.push(`OutputPreprocessing 执行失败: ${String(err)}`);
+      }
+    }
+
+    if (payload.final) {
+      streamingOutputState = {};
+    }
+
+    return {
+      output: text,
+      consumedToolCalls,
+      warnings,
+    };
+  }
+
+  window.addEventListener("message", (event: MessageEvent) => {
+    const data = event.data;
+    if (!data || typeof data !== "object" || data.channel !== PRESET_RUNTIME_CHANNEL) {
+      return;
+    }
+    const { id, action, payload } = data as {
+      id: string;
+      action: string;
+      payload: unknown;
+    };
+    const reply = (ok: boolean, result?: unknown, error?: string) => {
+      window.parent.postMessage(
+        {
+          channel: PRESET_RUNTIME_CHANNEL,
+          type: "response",
+          id,
+          ok,
+          result,
+          error,
+        },
+        "*",
+      );
+    };
+
+    if (action === "spreset_reset_state") {
+      streamingOutputState = {};
+      reply(true, { reset: true });
+      return;
+    }
+
+    if (action === "spreset_prepare_request") {
+      void handlePrepareRequest(payload as Parameters<typeof handlePrepareRequest>[0])
+        .then((res) => reply(true, res))
+        .catch((err) => reply(false, undefined, err instanceof Error ? err.message : String(err)));
+      return;
+    }
+
+    if (action === "spreset_format_output") {
+      try {
+        const res = handleFormatOutput(payload as Parameters<typeof handleFormatOutput>[0]);
+        reply(true, res);
+      } catch (err) {
+        reply(false, undefined, err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
+    reply(false, undefined, `Unknown preset runtime action: ${String(action)}`);
+  });
+
+  window.parent.postMessage(
+    {
+      channel: PRESET_RUNTIME_CHANNEL,
+      type: "ready",
+    },
+    "*",
+  );
+}

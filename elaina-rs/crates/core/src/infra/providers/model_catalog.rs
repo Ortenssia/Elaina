@@ -327,17 +327,74 @@ impl ModelCatalogStore {
         api_key: &str,
         api_type: ProviderApiType,
     ) -> Result<CatalogProvider> {
+        self.refresh_with_key_pool(
+            provider,
+            base_url,
+            api_key,
+            &[],
+            crate::infra::loader::config::ApiKeyRotationStrategy::Failover,
+            api_type,
+        )
+        .await
+    }
+
+    pub async fn refresh_with_key_pool(
+        &self,
+        provider: &str,
+        base_url: &str,
+        api_key: &str,
+        extra_api_keys: &[String],
+        strategy: crate::infra::loader::config::ApiKeyRotationStrategy,
+        api_type: ProviderApiType,
+    ) -> Result<CatalogProvider> {
         let token = crate::interface::new_protocol_id("model-refresh");
+        let primary = if !api_key.trim().is_empty() {
+            api_key.trim()
+        } else {
+            extra_api_keys
+                .iter()
+                .map(String::as_str)
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .unwrap_or("")
+        };
         self.mutate(|snapshot| {
             let entry = snapshot
                 .providers
                 .entry(provider.to_string())
                 .or_insert_with(|| CatalogProvider::empty(""));
-            bind_source_with_api_type(entry, base_url, api_key, api_type);
+            bind_source_with_api_type(entry, base_url, primary, api_type);
             entry.refresh_token = token.clone();
             Ok(())
         })?;
-        let result = fetch_provider_models_with_api_type(base_url, api_key, api_type).await;
+        let pool = super::key_pool::normalize_key_pool(api_key, extra_api_keys);
+        let candidates = super::key_pool::ordered_candidates(base_url, &pool, strategy);
+        let total = candidates.len();
+        let mut result = Err(AppError::Api("未配置可用密钥".into()));
+        for (idx, (_slot, candidate_key)) in candidates.into_iter().enumerate() {
+            match fetch_provider_models_with_api_type(base_url, &candidate_key, api_type).await {
+                Ok(models) => {
+                    super::key_pool::mark_key_succeeded(base_url, &candidate_key);
+                    result = Ok(models);
+                    break;
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    let is_key_err = msg.contains("HTTP 401")
+                        || msg.contains("HTTP 402")
+                        || msg.contains("HTTP 403")
+                        || msg.contains("HTTP 429");
+                    if is_key_err {
+                        let code = if msg.contains("429") { Some(429) } else { Some(401) };
+                        super::key_pool::mark_key_failed(base_url, &candidate_key, code);
+                    }
+                    result = Err(err);
+                    if !is_key_err || idx + 1 >= total {
+                        break;
+                    }
+                }
+            }
+        }
         self.mutate(|snapshot| {
             let entry = snapshot
                 .providers

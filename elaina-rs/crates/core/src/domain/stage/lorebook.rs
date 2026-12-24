@@ -4,6 +4,9 @@ use super::{LorebookEntry, LorebookPosition, LorebookSelectiveLogic, PromptRole}
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// Minimum cosine similarity floor for opt-in E5 semantic-only Lorebook activation.
+pub const MIN_SEMANTIC_ACTIVATION_THRESHOLD: f32 = 0.80;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LorebookBudget {
     pub max_entries: usize,
@@ -17,7 +20,7 @@ impl Default for LorebookBudget {
         Self {
             max_entries: 32,
             max_chars: 24_000,
-            semantic_threshold: 0.42,
+            semantic_threshold: MIN_SEMANTIC_ACTIVATION_THRESHOLD,
             recursive_depth: 2,
         }
     }
@@ -42,7 +45,7 @@ pub struct LorebookTemporalState {
     pub entries: BTreeMap<String, LorebookEntryTemporal>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct LorebookMatchOptions {
     /// 1-based branch turn index for `delay`, `sticky`, and `cooldown` checks (`0` = stateless).
     pub current_turn: usize,
@@ -50,6 +53,13 @@ pub struct LorebookMatchOptions {
     pub default_scan_depth: Option<usize>,
     /// Seed for `use_probability` and `group_weight` draws.
     pub roll_seed: u64,
+    /// Opt-in semantic similarity fallback. Defaults to `false` (strictly deterministic
+    /// keyword/regex/recursive/sticky/constant matching with zero semantic-only activations).
+    pub use_semantic: bool,
+    /// Optional character name for expanding `{{char}}` inside lorebook keys/secondary_keys.
+    pub char_name: Option<String>,
+    /// Optional user persona name for expanding `{{user}}` inside lorebook keys/secondary_keys.
+    pub user_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,9 +185,16 @@ pub fn match_lorebook_entries_with_options(
                 .or_insert_with(|| compose_scan_window(turn_texts, current_user_text, Some(depth))),
             None => &default_window,
         };
-        let keyword_hit = entry_keys_match(entry, window_raw, window_lower);
-        let sem_score = semantic_scores.get(&entry.id).copied().unwrap_or(0.0);
-        let semantic_hit = sem_score >= budget.semantic_threshold;
+        let keyword_hit = entry_keys_match(entry, window_raw, window_lower, &options);
+        let sem_score = if options.use_semantic {
+            semantic_scores.get(&entry.id).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let effective_semantic_threshold = budget
+            .semantic_threshold
+            .max(MIN_SEMANTIC_ACTIVATION_THRESHOLD);
+        let semantic_hit = options.use_semantic && sem_score >= effective_semantic_threshold;
 
         if !entry.constant && !sticky_hit && !keyword_hit && !semantic_hit {
             continue;
@@ -244,7 +261,7 @@ pub fn match_lorebook_entries_with_options(
             {
                 continue;
             }
-            if entry_keys_match(entry, &rec_raw, &rec_lower) && passes_probability(entry) {
+            if entry_keys_match(entry, &rec_raw, &rec_lower, &options) && passes_probability(entry) {
                 matched_ids.insert(entry.id.clone());
                 let content = entry.content.trim().to_string();
                 if !entry.prevent_recursion {
@@ -330,11 +347,16 @@ pub fn match_lorebook_entries_with_options(
             .collect();
     }
 
-    // Budget selection sorts by constant -> sticky -> priority -> score -> id.
+    // Budget selection sorts by:
+    // constant -> sticky -> deterministic (keyword/regex/recursion) -> semantic-only -> priority -> score -> id.
+    let is_deterministic = |m: &LorebookMatch| {
+        m.constant || m.matched_by_sticky || m.matched_by_keyword || m.matched_by_recursion
+    };
     candidates.sort_by(|a, b| {
         b.constant
             .cmp(&a.constant)
             .then_with(|| b.matched_by_sticky.cmp(&a.matched_by_sticky))
+            .then_with(|| is_deterministic(b).cmp(&is_deterministic(a)))
             .then_with(|| b.priority.cmp(&a.priority))
             .then_with(|| b.score.total_cmp(&a.score))
             .then_with(|| a.id.cmp(&b.id))
@@ -442,22 +464,87 @@ fn pick_group_winner(weights: &[(usize, u32)], seed: u64, group_key: &str, turn:
     weights[0].0
 }
 
-fn entry_keys_match(entry: &LorebookEntry, window_raw: &str, window_lower: &str) -> bool {
+fn expand_lorebook_key_macros<'a>(
+    key: &'a str,
+    escape_for_regex: bool,
+    options: &LorebookMatchOptions,
+) -> std::borrow::Cow<'a, str> {
+    if !key.contains("{{") {
+        return std::borrow::Cow::Borrowed(key);
+    }
+    let mut out = String::with_capacity(key.len());
+    let mut rest = key;
+    let mut changed = false;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let tok = after[..end].trim();
+        let replacement = if tok.eq_ignore_ascii_case("char") {
+            options
+                .char_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        } else if tok.eq_ignore_ascii_case("user") {
+            options
+                .user_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        if let Some(val) = replacement {
+            changed = true;
+            if escape_for_regex {
+                out.push_str(&regex::escape(val));
+            } else {
+                out.push_str(val);
+            }
+        } else {
+            out.push_str("{{");
+            out.push_str(&after[..end]);
+            out.push_str("}}");
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    if changed {
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(key)
+    }
+}
+
+fn entry_keys_match(
+    entry: &LorebookEntry,
+    window_raw: &str,
+    window_lower: &str,
+    options: &LorebookMatchOptions,
+) -> bool {
+    let match_key = |raw_key: &str| {
+        let is_regex_key = entry.use_regex || parse_js_regex_literal(raw_key).is_some();
+        let expanded = expand_lorebook_key_macros(raw_key, is_regex_key, options);
+        key_matches(
+            expanded.as_ref(),
+            entry.use_regex,
+            entry.case_sensitive,
+            entry.match_whole_words,
+            window_raw,
+            window_lower,
+        )
+    };
     let primary_hit = entry
         .keys
         .iter()
         .map(|key| key.trim())
         .filter(|key| !key.is_empty())
-        .any(|key| {
-            key_matches(
-                key,
-                entry.use_regex,
-                entry.case_sensitive,
-                entry.match_whole_words,
-                window_raw,
-                window_lower,
-            )
-        });
+        .any(match_key);
     if !primary_hit {
         return false;
     }
@@ -473,21 +560,11 @@ fn entry_keys_match(entry: &LorebookEntry, window_raw: &str, window_lower: &str)
     if sec_keys.is_empty() {
         return true;
     }
-    let sec_matches = |key: &str| {
-        key_matches(
-            key,
-            entry.use_regex,
-            entry.case_sensitive,
-            entry.match_whole_words,
-            window_raw,
-            window_lower,
-        )
-    };
     match entry.selective_logic {
-        LorebookSelectiveLogic::AndAny => sec_keys.iter().any(|k| sec_matches(k)),
-        LorebookSelectiveLogic::AndAll => sec_keys.iter().all(|k| sec_matches(k)),
-        LorebookSelectiveLogic::NotAny => !sec_keys.iter().any(|k| sec_matches(k)),
-        LorebookSelectiveLogic::NotAll => !sec_keys.iter().all(|k| sec_matches(k)),
+        LorebookSelectiveLogic::AndAny => sec_keys.iter().any(|k| match_key(k)),
+        LorebookSelectiveLogic::AndAll => sec_keys.iter().all(|k| match_key(k)),
+        LorebookSelectiveLogic::NotAny => !sec_keys.iter().any(|k| match_key(k)),
+        LorebookSelectiveLogic::NotAll => !sec_keys.iter().all(|k| match_key(k)),
     }
 }
 
@@ -642,17 +719,17 @@ mod tests {
     }
 
     #[test]
-    fn matches_constant_keyword_and_semantic_entries_within_budget() {
+    fn default_deterministic_matching_never_activates_semantic_only_entries() {
         let mut constant = entry("const", &[], "World rule: magic obeys conservation.", 5);
         constant.constant = true;
         let kw = entry("guild", &["魔法协会", "guild"], "The Magic Guild sits on the hill.", 20);
-        let sem = entry("harbor", &["unmatched_key"], "Harbor fog rises at dusk.", 15);
+        let sem = entry("harbor", &["unmatched_key"], "Harbor fog rises at dusk.", 99);
         let mut selective = entry("secret", &["key"], "Hidden vault behind the clock.", 30);
         selective.selective = true;
         selective.secondary_keys = vec!["midnight".into()];
 
         let mut scores = HashMap::new();
-        scores.insert("harbor".into(), 0.78);
+        scores.insert("harbor".into(), 0.96);
 
         let matched = match_lorebook_entries(
             &[kw, sem, constant, selective],
@@ -661,15 +738,83 @@ mod tests {
             LorebookBudget {
                 max_entries: 4,
                 max_chars: 500,
-                semantic_threshold: 0.45,
+                semantic_threshold: 0.42,
                 recursive_depth: 1,
             },
         );
         let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["const", "guild", "harbor"]);
+        assert_eq!(ids, vec!["const", "guild"]);
         assert!(matched[0].constant);
         assert!(matched[1].matched_by_keyword);
+        assert!(matched.iter().all(|m| !m.matched_by_semantic));
+    }
+
+    #[test]
+    fn opt_in_semantic_enforces_080_floor_and_prioritizes_deterministic_hits_first() {
+        let kw_low_prio = entry("kw_low", &["lantern"], "Lantern lore.", 5);
+        let rec_low_prio = entry("rec_low", &["Lantern lore"], "Recursive lantern lore.", 1);
+        let sem_below_floor = entry("sem_noisy", &["never_hit"], "Noisy false positive.", 100);
+        let sem_high = entry("sem_strong", &["also_never_hit"], "Strong semantic match.", 100);
+
+        let mut scores = HashMap::new();
+        scores.insert("sem_noisy".into(), 0.78);
+        scores.insert("sem_strong".into(), 0.85);
+
+        let opts = LorebookMatchOptions {
+            use_semantic: true,
+            ..Default::default()
+        };
+
+        // Even with legacy 0.42 threshold in budget, 0.78 must NOT activate;
+        // and deterministic keyword + recursive hits (priority 5 & 1) must beat
+        // semantic-only hit (priority 100) for budget ordering.
+        let matched = match_lorebook_entries_with_options(
+            &[
+                sem_noisy_clone(&sem_below_floor),
+                sem_high.clone(),
+                kw_low_prio.clone(),
+                rec_low_prio.clone(),
+            ],
+            &[],
+            "She lit the lantern.",
+            &scores,
+            LorebookBudget {
+                max_entries: 3,
+                max_chars: 500,
+                semantic_threshold: 0.42,
+                recursive_depth: 1,
+            },
+            opts.clone(),
+            None,
+        );
+        let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["kw_low", "rec_low", "sem_strong"]);
+        assert!(matched[0].matched_by_keyword);
+        assert!(matched[1].matched_by_recursion);
         assert!(matched[2].matched_by_semantic);
+
+        // With max_entries = 2, semantic-only entry (priority 100) must NOT crowd out
+        // either deterministic keyword or recursive hits (priority 5 & 1).
+        let tight = match_lorebook_entries_with_options(
+            &[sem_below_floor, sem_high, kw_low_prio, rec_low_prio],
+            &[],
+            "She lit the lantern.",
+            &scores,
+            LorebookBudget {
+                max_entries: 2,
+                max_chars: 500,
+                semantic_threshold: 0.42,
+                recursive_depth: 1,
+            },
+            opts,
+            None,
+        );
+        let tight_ids: Vec<&str> = tight.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(tight_ids, vec!["kw_low", "rec_low"]);
+    }
+
+    fn sem_noisy_clone(e: &LorebookEntry) -> LorebookEntry {
+        e.clone()
     }
 
     #[test]
@@ -842,6 +987,8 @@ mod tests {
                 current_turn: 1,
                 default_scan_depth: Some(4),
                 roll_seed: 42,
+                use_semantic: false,
+                ..Default::default()
             },
             Some(&mut temporal),
         );
@@ -863,6 +1010,8 @@ mod tests {
                 current_turn: 3,
                 default_scan_depth: Some(4),
                 roll_seed: 42,
+                use_semantic: false,
+                ..Default::default()
             },
             Some(&mut temporal),
         );
@@ -880,6 +1029,8 @@ mod tests {
                 current_turn: 4,
                 default_scan_depth: Some(4),
                 roll_seed: 42,
+                use_semantic: false,
+                ..Default::default()
             },
             Some(&mut temporal),
         );
@@ -896,6 +1047,8 @@ mod tests {
                 current_turn: 6,
                 default_scan_depth: Some(4),
                 roll_seed: 42,
+                use_semantic: false,
+                ..Default::default()
             },
             Some(&mut temporal),
         );
@@ -921,9 +1074,35 @@ mod tests {
                 current_turn: 5,
                 default_scan_depth: Some(4),
                 roll_seed: 1,
+                use_semantic: false,
+                ..Default::default()
             },
             None,
         );
         assert!(capped.is_empty(), "default_scan_depth=4 must ignore turn 1 of 5");
+    }
+
+    #[test]
+    fn expands_char_and_user_macros_inside_lorebook_keys() {
+        let mut room = entry("user_room", &["{{user}}的房间"], "房间里挂着旅途地图。", 20);
+        room.selective = true;
+        room.secondary_keys = vec!["{{char}}".into()];
+
+        let matched = match_lorebook_entries_with_options(
+            &[room],
+            &[],
+            "顾清澜走进了龙傲天的房间。",
+            &HashMap::new(),
+            LorebookBudget::default(),
+            LorebookMatchOptions {
+                char_name: Some("顾清澜".into()),
+                user_name: Some("龙傲天".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, "user_room");
+        assert!(matched[0].matched_by_keyword);
     }
 }

@@ -1624,6 +1624,38 @@ export const commandBus = {
       render_mode: renderMode,
     }),
 
+  listTheaterCardGalleryFiles: <T = unknown>(cardId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+      scope: "theater_card_gallery_files",
+      card_id: cardId,
+    }),
+
+  setTheaterCardGalleryDir: <T = unknown>(cardId: string, dirPath: string | null) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_set_card_gallery_dir",
+      card_id: cardId,
+      dir_path: dirPath,
+    }),
+
+  openTheaterCardGalleryDir: <T = unknown>(cardId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_open_card_gallery_dir",
+      card_id: cardId,
+    }),
+
+  downloadTheaterCardGalleryImages: <T = unknown>(cardId: string, urls: string[]) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_download_card_gallery_images",
+      card_id: cardId,
+      urls,
+    }),
+
+  setTheaterTypographyGuide: <T = unknown>(enabled: boolean) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_set_typography_guide",
+      enabled,
+    }),
+
   updateTheaterSettings: <T = unknown>(
     sessionId: string,
     opts: {
@@ -1851,11 +1883,73 @@ export const commandBus = {
       keep_turns: keepTurns,
     }),
 
+  getTheaterPresetStorage: (presetId: string) =>
+    dispatchProtocolPayload<{ presetId: string; entries: Record<string, string> }>(
+      "runtime.elaina",
+      "settings_read",
+      {
+        scope: "theater_preset_storage",
+        preset_id: presetId,
+      },
+    ),
+
+  setTheaterPresetStorage: (presetId: string, entries: Record<string, string>) =>
+    dispatchProtocolPayload<{ presetId: string; entries: Record<string, string> }>(
+      "runtime.elaina",
+      "settings_write",
+      {
+        action: "theater_set_preset_storage",
+        preset_id: presetId,
+        entries,
+      },
+    ),
+
+  prepareTheaterTurn: <T = unknown>(params: {
+    sessionId: string;
+    mode?: "normal" | "regenerate" | "continue";
+    text?: string;
+    parentNodeId?: string | null;
+    nodeId?: string | null;
+    guidedInstruction?: string | null;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_prepare_turn",
+      session_id: params.sessionId,
+      mode: params.mode ?? "normal",
+      text: params.text ?? "",
+      ...(params.parentNodeId !== undefined ? { parent_node_id: params.parentNodeId } : {}),
+      ...(params.nodeId ? { node_id: params.nodeId } : {}),
+      ...(params.guidedInstruction && params.guidedInstruction.trim()
+        ? { guided_instruction: params.guidedInstruction.trim() }
+        : {}),
+    }),
+
+  finalizeTheaterTurn: <T = unknown>(params: {
+    pendingToken: string;
+    processedText: string;
+    storageMutations?: Record<string, string | null>;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_finalize_turn",
+      pending_token: params.pendingToken,
+      processed_text: params.processedText,
+      ...(params.storageMutations && Object.keys(params.storageMutations).length > 0
+        ? { storage_mutations: params.storageMutations }
+        : {}),
+    }),
+
   sendTheaterTurn: <T = unknown>(
     sessionId: string,
     text: string,
     parentNodeId?: string | null,
     guidedInstruction?: string | null,
+    opts?: {
+      preparedRequest?: Record<string, unknown> | null;
+      storageMutations?: Record<string, string | null>;
+      chatMetadata?: Record<string, unknown>;
+      deferOutputPreprocess?: boolean;
+      prepareToken?: string;
+    },
   ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_send_turn",
@@ -1865,6 +1959,13 @@ export const commandBus = {
       ...(guidedInstruction && guidedInstruction.trim()
         ? { guided_instruction: guidedInstruction.trim() }
         : {}),
+      ...(opts?.preparedRequest ? { prepared_request: opts.preparedRequest } : {}),
+      ...(opts?.storageMutations && Object.keys(opts.storageMutations).length > 0
+        ? { storage_mutations: opts.storageMutations }
+        : {}),
+      ...(opts?.chatMetadata ? { chat_metadata: opts.chatMetadata } : {}),
+      ...(opts?.deferOutputPreprocess ? { defer_output_preprocess: true } : {}),
+      ...(opts?.prepareToken ? { prepare_token: opts.prepareToken } : {}),
     }),
 
   impersonateTheaterReply: <T = unknown>(sessionId: string, hint?: string | null) =>
@@ -1872,6 +1973,17 @@ export const commandBus = {
       action: "theater_impersonate",
       session_id: sessionId,
       ...(hint && hint.trim() ? { hint: hint.trim() } : {}),
+    }),
+
+  generateTheaterSparks: <T = unknown>(
+    sessionId: string,
+    opts?: { nodeId?: string | null; styleHint?: string | null },
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_generate_sparks",
+      session_id: sessionId,
+      ...(opts?.nodeId ? { node_id: opts.nodeId } : {}),
+      ...(opts?.styleHint && opts.styleHint.trim() ? { style_hint: opts.styleHint.trim() } : {}),
     }),
 
   updateTheaterMemoryTables: <T = unknown>(
@@ -1882,6 +1994,7 @@ export const commandBus = {
       autoExtract?: boolean;
       updateMode?: "sidecar" | "inline" | "manual";
       initDefault?: boolean;
+      upgradeTemplate?: boolean;
     },
   ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
@@ -1892,12 +2005,81 @@ export const commandBus = {
       ...(opts.autoExtract !== undefined ? { auto_extract: opts.autoExtract } : {}),
       ...(opts.updateMode !== undefined ? { update_mode: opts.updateMode } : {}),
       ...(opts.initDefault ? { init_default: true } : {}),
+      ...(opts.upgradeTemplate ? { upgrade_template: true } : {}),
     }),
 
   refreshTheaterMemoryTables: <T = unknown>(sessionId: string) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_refresh_memory_tables",
       session_id: sessionId,
+    }),
+
+  saveTheaterCard: <T = unknown>(card: unknown, avatarBase64?: string | null) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_save_card",
+      card,
+      ...(avatarBase64 ? { avatar_base64: avatarBase64 } : {}),
+    }),
+
+  duplicateTheaterCard: <T = unknown>(cardId: string, newName?: string | null) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_duplicate_card",
+      card_id: cardId,
+      ...(newName && newName.trim() ? { new_name: newName.trim() } : {}),
+    }),
+
+  lintTheaterCard: <T = unknown>(card: unknown) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_lint_card",
+      card,
+    }),
+
+  exportTheaterCard: <T = unknown>(card: unknown, format: "png" | "json_v3" | "json_v2") =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_export_card",
+      card,
+      format,
+    }),
+
+  chatTheaterCardCopilot: <T = unknown>(params: {
+    card: unknown;
+    history: Array<{ role: "user" | "assistant"; content: string }>;
+    message: string;
+    materialExcerpt?: string | null;
+    providerOverride?: string | null;
+    modelOverride?: string | null;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_copilot_chat",
+      card: params.card,
+      history: params.history,
+      message: params.message,
+      ...(params.materialExcerpt?.trim() ? { material_excerpt: params.materialExcerpt.trim() } : {}),
+      ...(params.providerOverride?.trim()
+        ? { provider_override: params.providerOverride.trim() }
+        : {}),
+      ...(params.modelOverride?.trim() ? { model_override: params.modelOverride.trim() } : {}),
+    }),
+
+  generateTheaterCardCover: <T = unknown>(cardId: string, prompt: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_generate_card_cover",
+      card_id: cardId,
+      prompt,
+    }),
+
+  exportTheaterCardWorkspace: <T = unknown>(card: unknown, directory: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_export_card_workspace",
+      card,
+      directory,
+    }),
+
+  importTheaterCardWorkspace: <T = unknown>(directory: string, cardId?: string | null) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_import_card_workspace",
+      directory,
+      ...(cardId ? { card_id: cardId } : {}),
     }),
 
   saveTheaterSubscription: <T = unknown>(subscription: unknown) =>
@@ -1974,25 +2156,70 @@ export const commandBus = {
       follow_latest_descendant: followLatestDescendant,
     }),
 
-  deleteTheaterNode: <T = unknown>(sessionId: string, nodeId: string) =>
+  deleteTheaterNode: <T = unknown>(
+    sessionId: string,
+    nodeId: string,
+    mode: "prune" | "single" = "prune",
+  ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_delete_node",
       session_id: sessionId,
       node_id: nodeId,
+      mode,
     }),
 
-  regenerateTheaterNode: <T = unknown>(sessionId: string, nodeId: string) =>
+  regenerateTheaterNode: <T = unknown>(
+    sessionId: string,
+    nodeId: string,
+    opts?: {
+      preparedRequest?: Record<string, unknown> | null;
+      storageMutations?: Record<string, string | null>;
+      chatMetadata?: Record<string, unknown>;
+      deferOutputPreprocess?: boolean;
+      prepareToken?: string;
+    },
+  ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_regenerate_node",
       session_id: sessionId,
       node_id: nodeId,
+      ...(opts?.preparedRequest ? { prepared_request: opts.preparedRequest } : {}),
+      ...(opts?.storageMutations && Object.keys(opts.storageMutations).length > 0
+        ? { storage_mutations: opts.storageMutations }
+        : {}),
+      ...(opts?.chatMetadata ? { chat_metadata: opts.chatMetadata } : {}),
+      ...(opts?.deferOutputPreprocess ? { defer_output_preprocess: true } : {}),
+      ...(opts?.prepareToken ? { prepare_token: opts.prepareToken } : {}),
     }),
 
-  continueTheaterNode: <T = unknown>(sessionId: string, nodeId: string) =>
+  continueTheaterNode: <T = unknown>(
+    sessionId: string,
+    nodeId: string,
+    opts?: {
+      preparedRequest?: Record<string, unknown> | null;
+      storageMutations?: Record<string, string | null>;
+      chatMetadata?: Record<string, unknown>;
+      deferOutputPreprocess?: boolean;
+      prepareToken?: string;
+    },
+  ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_continue_node",
       session_id: sessionId,
       node_id: nodeId,
+      ...(opts?.preparedRequest ? { prepared_request: opts.preparedRequest } : {}),
+      ...(opts?.storageMutations && Object.keys(opts.storageMutations).length > 0
+        ? { storage_mutations: opts.storageMutations }
+        : {}),
+      ...(opts?.chatMetadata ? { chat_metadata: opts.chatMetadata } : {}),
+      ...(opts?.deferOutputPreprocess ? { defer_output_preprocess: true } : {}),
+      ...(opts?.prepareToken ? { prepare_token: opts.prepareToken } : {}),
+    }),
+
+  cancelTheaterTurn: (sessionId: string) =>
+    dispatchProtocolPayload<{ cancelled: boolean }>("runtime.elaina", "settings_write", {
+      action: "theater_cancel_turn",
+      session_id: sessionId,
     }),
 
   updateTheaterStatData: <T = unknown>(
@@ -2039,6 +2266,38 @@ export const commandBus = {
       action: "theater_bridge_lorebook_batch",
       session_id: sessionId,
       ops,
+    }),
+
+  theaterBridgeGenerateRaw: <T = unknown>(
+    sessionId: string,
+    options: Record<string, unknown>,
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_bridge_generate_raw",
+      session_id: sessionId,
+      options,
+    }),
+
+  theaterBridgeUpdatePreset: <T = unknown>(
+    sessionId: string,
+    presetName: string | undefined,
+    preset: Record<string, unknown>,
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_bridge_update_preset",
+      session_id: sessionId,
+      preset_name: presetName,
+      preset,
+    }),
+
+  theaterBridgeUpdateRegexes: <T = unknown>(
+    sessionId: string,
+    regexes: Array<Record<string, unknown>>,
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_bridge_update_regexes",
+      session_id: sessionId,
+      regexes,
     }),
 
   executeTheaterSlash: <T = unknown>(

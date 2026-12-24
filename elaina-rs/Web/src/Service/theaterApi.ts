@@ -40,7 +40,11 @@ export type TheaterPromptRole = "system" | "user" | "assistant";
 export type TheaterLorebookPosition = "before_char" | "after_char" | "at_depth";
 export type TheaterInjectionPosition = "relative" | "in_chat";
 export type TheaterOutputProtocolMode = "direct_narrative" | "director_ndjson";
-export type TheaterRoleMergeStrategy = "native" | "merge_consecutive" | "strict_alternating";
+export type TheaterRoleMergeStrategy =
+  | "native"
+  | "merge_consecutive"
+  | "strict_alternating"
+  | "single_user";
 export type TheaterPrefillMode = "disabled" | "assistant_message" | "fallback_user_hint";
 export type TheaterRegexPlacement = "user_input" | "ai_output" | "prompt_only";
 export type TheaterRenderMode = "auto" | "grimoire" | "tavern_compat";
@@ -117,6 +121,83 @@ export interface TheaterPromptBlock {
   injectionOrder: number;
 }
 
+export interface TheaterSPresetScriptHook {
+  enabled: boolean;
+  script: string;
+}
+
+export interface TheaterSPresetToolBinding {
+  enabled: boolean;
+  name: string;
+  description: string;
+  parameters?: unknown;
+  code: string;
+  stealth: boolean;
+}
+
+export interface TheaterSPresetOutputPreprocessing {
+  enabled: boolean;
+  script: string;
+  consumeToolCalls: boolean;
+  toolCallFormatter: TheaterSPresetScriptHook;
+}
+
+export interface TheaterSPresetChatSquash {
+  enabled: boolean;
+  role: string;
+  userPrefix: string;
+  userSuffix: string;
+  charPrefix: string;
+  charSuffix: string;
+  enableStopString: boolean;
+  stopString: string;
+  enableSquashedSeparator: boolean;
+  squashedSeparatorString: string;
+}
+
+export interface TheaterSPresetConfig {
+  chatSquash: TheaterSPresetChatSquash;
+  toolBindings: Record<string, TheaterSPresetToolBinding>;
+  finalRequestProcessing: TheaterSPresetScriptHook;
+  outputPreprocessing: TheaterSPresetOutputPreprocessing;
+  forcedPostProcessing: { enabled: boolean; mode: string };
+}
+
+export function isSPresetRequestActive(preset: TheaterPreset | null | undefined): boolean {
+  if (!preset || preset.spresetEnabled === false || !preset.spreset) return false;
+  const sp = preset.spreset;
+  return (
+    (sp.finalRequestProcessing?.enabled && Boolean(sp.finalRequestProcessing.script?.trim())) ||
+    Boolean(sp.chatSquash?.enabled) ||
+    Object.values(sp.toolBindings ?? {}).some((t) => t.enabled)
+  );
+}
+
+export function isSPresetOutputActive(preset: TheaterPreset | null | undefined): boolean {
+  if (!preset || preset.spresetEnabled === false || !preset.spreset) return false;
+  const op = preset.spreset.outputPreprocessing;
+  if (!op?.enabled) return false;
+  return (
+    Boolean(op.script?.trim()) ||
+    Boolean(op.consumeToolCalls && op.toolCallFormatter?.enabled && op.toolCallFormatter.script?.trim())
+  );
+}
+
+export interface TheaterTavernHelperButton {
+  name: string;
+  visible: boolean;
+}
+
+export interface TheaterTavernHelperScript {
+  id: string;
+  name: string;
+  content: string;
+  info?: string;
+  enabled: boolean;
+  buttons?: TheaterTavernHelperButton[];
+  dataJson?: string | null;
+}
+
 export interface TheaterPreset {
   id: string;
   name: string;
@@ -134,6 +215,9 @@ export interface TheaterPreset {
   lorebookScanDepth?: number;
   prompts: TheaterPromptBlock[];
   regexScripts: TheaterRegexScript[];
+  tavernHelperScripts?: TheaterTavernHelperScript[];
+  spreset?: TheaterSPresetConfig | null;
+  spresetEnabled?: boolean;
   updatedAt: string;
 }
 
@@ -204,6 +288,7 @@ export interface TheaterCharacterCard {
   lorebook: TheaterLorebookEntry[];
   linkedWorldbooks?: string[];
   regexScripts?: TheaterRegexScript[];
+  tavernHelperScripts?: TheaterTavernHelperScript[];
 }
 
 export interface TheaterTurnMetrics {
@@ -470,6 +555,109 @@ export interface TheaterAssetBackupEntry {
   sizeBytes: number;
 }
 
+export interface TheaterCardTokenBudget {
+  description: number;
+  personality: number;
+  scenario: number;
+  systemPrompt: number;
+  postHistoryInstructions: number;
+  mesExample: number;
+  firstMes: number;
+  constantLorebook: number;
+  selectiveLorebook: number;
+  alwaysOnTotal: number;
+  totalWithSelective: number;
+}
+
+export interface TheaterCardLintIssue {
+  severity: "error" | "warn" | "info";
+  section: "basic" | "greetings" | "worldbook" | "regex" | "cover";
+  message: string;
+  suggestion: string;
+}
+
+export interface TheaterCardLintReport {
+  tokenBudget: TheaterCardTokenBudget;
+  issues: TheaterCardLintIssue[];
+  errorCount: number;
+  warnCount: number;
+}
+
+export interface TheaterCardCopilotProposal {
+  id: string;
+  op:
+    | "set_field"
+    | "set_tags"
+    | "add_greeting"
+    | "update_greeting"
+    | "upsert_lorebook"
+    | "delete_lorebook"
+    | "upsert_regex"
+    | string;
+  summary: string;
+  field?: string;
+  value?: string;
+  index?: number;
+  tags?: string[];
+  lorebookEntry?: Partial<TheaterLorebookEntry>;
+  regexScript?: Partial<TheaterRegexScript>;
+  targetId?: string;
+}
+
+export interface TheaterCardCopilotResponse {
+  reply: string;
+  proposals: TheaterCardCopilotProposal[];
+  modelUsed: string;
+}
+
+export interface TheaterCardExportResult {
+  format: "png" | "json_v3" | "json_v2";
+  filename: string;
+  mimeType: string;
+  base64?: string;
+  text?: string;
+  bytes?: number;
+}
+
+export interface TheaterCardWorkspaceSyncReport {
+  directory: string;
+  filesWritten: number;
+  lorebookFiles: number;
+  greetingFiles: number;
+}
+
+export interface TheaterGalleryFileEntry {
+  fileName: string;
+  relativePath: string;
+  fullPath: string;
+  sizeBytes: number;
+}
+
+export interface TheaterCardGalleryScan {
+  cardId: string;
+  defaultDir: string;
+  customDir?: string | null;
+  effectiveDir: string;
+  exists: boolean;
+  files: TheaterGalleryFileEntry[];
+}
+
+export interface TheaterGalleryDownloadFailure {
+  url: string;
+  reason: string;
+}
+
+export interface TheaterGalleryDownloadReport {
+  cardId: string;
+  effectiveDir: string;
+  requested: number;
+  downloaded: number;
+  skipped: number;
+  failed: number;
+  failures: TheaterGalleryDownloadFailure[];
+  scan: TheaterCardGalleryScan;
+}
+
 export interface TheaterStateSnapshot {
   cards: TheaterCharacterCard[];
   sessions: TheaterSessionSummary[];
@@ -482,18 +670,45 @@ export interface TheaterStateSnapshot {
   defaultPersonaId?: string | null;
   globalVars?: Record<string, string>;
   cardRenderModePrefs?: Record<string, TheaterRenderMode>;
+  injectTypographyGuide?: boolean;
   subscriptions?: TheaterAssetSubscription[];
   activeAudioSurface?: string | null;
 }
 
+export interface TheaterPreparedTurnResponse {
+  prepareToken?: string;
+  presetId: string;
+  presetName: string;
+  spresetEnabled: boolean;
+  spreset?: TheaterSPresetConfig | null;
+  storage: Record<string, string>;
+  request: Record<string, unknown>;
+  trace: TheaterPromptAssemblyTrace;
+  context: {
+    chatId: string;
+    charName: string;
+    userName: string;
+  };
+}
+
 export interface TheaterSendTurnResponse {
   session: TheaterSession;
-  latestTurn: TheaterTurn;
+  latestTurn: TheaterTurn | null;
   sceneStatus?: string | null;
   loreMatched: number;
   promptTrace?: TheaterPromptAssemblyTrace | null;
   streamWarning?: string | null;
   metrics?: TheaterTurnMetrics | null;
+  cancelled?: boolean;
+  partialSaved?: boolean;
+  needsOutputPreprocess?: boolean;
+  pendingToken?: string;
+  presetId?: string;
+  rawText?: string;
+  existingProse?: string;
+  reasoningRaw?: string;
+  toolCalls?: Array<Record<string, unknown>>;
+  continued?: boolean;
   memoryWriteTarget: "companion_shared" | "theater_isolated";
 }
 
@@ -846,24 +1061,59 @@ export const theaterApi = {
       renderMode: TheaterRenderMode;
       cardRenderModePrefs: Record<string, TheaterRenderMode>;
     }>(cardId, renderMode),
+  setTypographyGuide: (enabled: boolean) =>
+    commandBus.setTheaterTypographyGuide<{ injectTypographyGuide: boolean }>(enabled),
   acquireAudioLease: () => commandBus.manageTheaterAudioLease("acquire"),
   releaseAudioLease: (token: number) => commandBus.manageTheaterAudioLease("release", token),
   rewind: (sessionId: string, keepTurns: number) =>
     commandBus.rewindTheaterSession<TheaterSession>(sessionId, keepTurns),
+  getPresetStorage: (presetId: string) => commandBus.getTheaterPresetStorage(presetId),
+  setPresetStorage: (presetId: string, entries: Record<string, string>) =>
+    commandBus.setTheaterPresetStorage(presetId, entries),
+  prepareTurn: (params: {
+    sessionId: string;
+    mode?: "normal" | "regenerate" | "continue";
+    text?: string;
+    parentNodeId?: string | null;
+    nodeId?: string | null;
+    guidedInstruction?: string | null;
+  }) => commandBus.prepareTheaterTurn<TheaterPreparedTurnResponse>(params),
+  finalizeTurn: (params: {
+    pendingToken: string;
+    processedText: string;
+    storageMutations?: Record<string, string | null>;
+  }) => commandBus.finalizeTheaterTurn<TheaterSendTurnResponse>(params),
   sendTurn: (
     sessionId: string,
     text: string,
     parentNodeId?: string | null,
     guidedInstruction?: string | null,
+    opts?: {
+      preparedRequest?: Record<string, unknown> | null;
+      storageMutations?: Record<string, string | null>;
+      chatMetadata?: Record<string, unknown>;
+      deferOutputPreprocess?: boolean;
+      prepareToken?: string;
+    },
   ) =>
     commandBus.sendTheaterTurn<TheaterSendTurnResponse>(
       sessionId,
       text,
       parentNodeId,
       guidedInstruction,
+      opts,
     ),
   impersonate: (sessionId: string, hint?: string | null) =>
     commandBus.impersonateTheaterReply<{ draft: string }>(sessionId, hint),
+  generateSparks: (
+    sessionId: string,
+    opts?: { nodeId?: string | null; styleHint?: string | null },
+  ) =>
+    commandBus.generateTheaterSparks<{
+      sparks: string[];
+      modelUsed: string;
+      session: TheaterSession;
+    }>(sessionId, opts),
   updateMemoryTables: (
     sessionId: string,
     opts: {
@@ -872,6 +1122,7 @@ export const theaterApi = {
       autoExtract?: boolean;
       updateMode?: TheaterMemoryTableUpdateMode;
       initDefault?: boolean;
+      upgradeTemplate?: boolean;
     },
   ) => commandBus.updateTheaterMemoryTables<TheaterSession>(sessionId, opts),
   saveSubscription: (subscription: TheaterAssetSubscription) =>
@@ -902,6 +1153,31 @@ export const theaterApi = {
     commandBus.refreshTheaterMemoryTables<{ session: TheaterSession; appliedOps: number }>(
       sessionId,
     ),
+  saveCard: (card: TheaterCharacterCard, avatarBase64?: string | null) =>
+    commandBus.saveTheaterCard<TheaterCharacterCard>(card, avatarBase64),
+  duplicateCard: (cardId: string, newName?: string | null) =>
+    commandBus.duplicateTheaterCard<TheaterCharacterCard>(cardId, newName),
+  lintCard: (card: TheaterCharacterCard) =>
+    commandBus.lintTheaterCard<TheaterCardLintReport>(card),
+  exportCard: (card: TheaterCharacterCard, format: "png" | "json_v3" | "json_v2") =>
+    commandBus.exportTheaterCard<TheaterCardExportResult>(card, format),
+  copilotChat: (params: {
+    card: TheaterCharacterCard;
+    history: Array<{ role: "user" | "assistant"; content: string }>;
+    message: string;
+    materialExcerpt?: string | null;
+    providerOverride?: string | null;
+    modelOverride?: string | null;
+  }) => commandBus.chatTheaterCardCopilot<TheaterCardCopilotResponse>(params),
+  generateCardCover: (cardId: string, prompt: string) =>
+    commandBus.generateTheaterCardCover<{ card: TheaterCharacterCard; avatarPath: string }>(
+      cardId,
+      prompt,
+    ),
+  exportCardWorkspace: (card: TheaterCharacterCard, directory: string) =>
+    commandBus.exportTheaterCardWorkspace<TheaterCardWorkspaceSyncReport>(card, directory),
+  importCardWorkspace: (directory: string, cardId?: string | null) =>
+    commandBus.importTheaterCardWorkspace<TheaterCharacterCard>(directory, cardId),
   editNode: (
     sessionId: string,
     nodeId: string,
@@ -909,12 +1185,32 @@ export const theaterApi = {
   ) => commandBus.editTheaterNode<TheaterSession>(sessionId, nodeId, opts),
   selectNode: (sessionId: string, nodeId: string, followLatestDescendant = true) =>
     commandBus.selectTheaterNode<TheaterSession>(sessionId, nodeId, followLatestDescendant),
-  deleteNode: (sessionId: string, nodeId: string) =>
-    commandBus.deleteTheaterNode<TheaterSession>(sessionId, nodeId),
-  regenerateNode: (sessionId: string, nodeId: string) =>
-    commandBus.regenerateTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId),
-  continueNode: (sessionId: string, nodeId: string) =>
-    commandBus.continueTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId),
+  deleteNode: (sessionId: string, nodeId: string, mode: "prune" | "single" = "prune") =>
+    commandBus.deleteTheaterNode<TheaterSession>(sessionId, nodeId, mode),
+  regenerateNode: (
+    sessionId: string,
+    nodeId: string,
+    opts?: {
+      preparedRequest?: Record<string, unknown> | null;
+      storageMutations?: Record<string, string | null>;
+      chatMetadata?: Record<string, unknown>;
+      deferOutputPreprocess?: boolean;
+      prepareToken?: string;
+    },
+  ) => commandBus.regenerateTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId, opts),
+  continueNode: (
+    sessionId: string,
+    nodeId: string,
+    opts?: {
+      preparedRequest?: Record<string, unknown> | null;
+      storageMutations?: Record<string, string | null>;
+      chatMetadata?: Record<string, unknown>;
+      deferOutputPreprocess?: boolean;
+      prepareToken?: string;
+    },
+  ) => commandBus.continueTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId, opts),
+  cancelTurn: (sessionId: string) =>
+    commandBus.cancelTheaterTurn(sessionId),
   updateStatData: (
     sessionId: string,
     statData: Record<string, unknown>,
@@ -946,6 +1242,32 @@ export const theaterApi = {
       mutated: boolean;
       results: unknown[];
     }>(sessionId, ops),
+  bridgeGenerateRaw: (sessionId: string, options: Record<string, unknown>) =>
+    commandBus.theaterBridgeGenerateRaw<{
+      text: string;
+      model?: string;
+    }>(sessionId, options),
+  bridgeUpdatePreset: (
+    sessionId: string,
+    presetName: string | undefined,
+    preset: Record<string, unknown>,
+  ) =>
+    commandBus.theaterBridgeUpdatePreset<{
+      ok: boolean;
+      mutated: boolean;
+      preset: TheaterPreset;
+    }>(sessionId, presetName, preset),
+  bridgeUpdateRegexes: (
+    sessionId: string,
+    regexes: Array<Record<string, unknown>>,
+  ) =>
+    commandBus.theaterBridgeUpdateRegexes<{
+      ok: boolean;
+      mutated: boolean;
+      card?: TheaterCharacterCard | null;
+      preset?: TheaterPreset | null;
+      globalRegexScripts?: TheaterRegexScript[];
+    }>(sessionId, regexes),
   executeSlash: (sessionId: string, command: string, executeGeneration = false) =>
     commandBus.executeTheaterSlash<{
       pipeOutput: string;
@@ -963,6 +1285,14 @@ export const theaterApi = {
     commandBus.draftTheaterCgPrompt<TheaterDraftCgPromptResponse>(sessionId, turnId),
   generateCg: (sessionId: string, turnId: string, opts?: TheaterGenerateCgOptions) =>
     commandBus.generateTheaterCg<TheaterGenerateCgResponse>(sessionId, turnId, opts),
+  listCardGalleryFiles: (cardId: string) =>
+    commandBus.listTheaterCardGalleryFiles<TheaterCardGalleryScan>(cardId),
+  setCardGalleryDir: (cardId: string, dirPath: string | null) =>
+    commandBus.setTheaterCardGalleryDir<TheaterCardGalleryScan>(cardId, dirPath),
+  openCardGalleryDir: (cardId: string) =>
+    commandBus.openTheaterCardGalleryDir<{ directory: string }>(cardId),
+  downloadCardGalleryImages: (cardId: string, urls: string[]) =>
+    commandBus.downloadTheaterCardGalleryImages<TheaterGalleryDownloadReport>(cardId, urls),
 };
 
 export async function fileToBase64(file: File): Promise<string> {

@@ -1,7 +1,10 @@
 //! Domain contracts for Theater Presets, Prompt Stacks, Worldbooks, Regex Scripts,
 //! and Prompt Assembly Diagnostics (SillyTavern-compatible Codex).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::LorebookEntry;
 
@@ -77,10 +80,12 @@ impl Default for OutputProtocolMode {
 pub enum RoleMergeStrategy {
     /// Send messages as assembled (system/user/assistant roles preserved).
     Native,
-    /// Merge adjacent messages with the same role into one message.
+    /// SillyTavern Semi-Strict: keep leading system, convert mid-chat system to user, merge adjacent same-role.
     MergeConsecutive,
-    /// Merge all leading system messages into one system prompt and alternate user/assistant.
+    /// SillyTavern Strict: keep leading system, convert mid-chat system to user with boundary marker, alternate roles.
     StrictAlternating,
+    /// SillyTavern Single-User: fold all conversation blocks into one user prompt under leading system.
+    SingleUser,
 }
 
 impl Default for RoleMergeStrategy {
@@ -120,6 +125,10 @@ pub struct SamplingParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence_penalty: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repetition_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     #[serde(default = "default_context_budget_chars")]
     pub context_budget_chars: usize,
@@ -143,6 +152,8 @@ impl Default for SamplingParams {
             top_k: None,
             frequency_penalty: None,
             presence_penalty: None,
+            repetition_penalty: None,
+            min_p: None,
             max_tokens: Some(2400),
             context_budget_chars: default_context_budget_chars(),
             stop: Vec::new(),
@@ -258,6 +269,8 @@ pub enum RegexPlacement {
     UserInput,
     AiOutput,
     PromptOnly,
+    WorldInfo,
+    Reasoning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +299,14 @@ pub struct RegexScript {
     pub max_depth: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trim_strings: Vec<String>,
+    /// SillyTavern `substituteRegex`: 0 = None, 1 = Raw macro substitution in `findRegex`,
+    /// 2 = Escaped regex macro substitution in `findRegex`.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub substitute_regex: u8,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }
 
 fn default_true() -> bool {
@@ -326,6 +347,275 @@ fn default_order() -> i32 {
     100
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SPresetScriptHook {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub script: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SPresetToolBinding {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<Value>,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub stealth: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SPresetOutputPreprocessing {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub script: String,
+    #[serde(default)]
+    pub consume_tool_calls: bool,
+    #[serde(default)]
+    pub tool_call_formatter: SPresetScriptHook,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SPresetChatSquash {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub user_prefix: String,
+    #[serde(default)]
+    pub user_suffix: String,
+    #[serde(default)]
+    pub char_prefix: String,
+    #[serde(default)]
+    pub char_suffix: String,
+    #[serde(default)]
+    pub enable_stop_string: bool,
+    #[serde(default)]
+    pub stop_string: String,
+    #[serde(default)]
+    pub enable_squashed_separator: bool,
+    #[serde(default)]
+    pub squashed_separator_string: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SPresetForcedPostProcessing {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: String,
+}
+
+/// Preserved `extensions.SPreset` runtime contract imported from SillyTavern presets
+/// (executed inside Elaina's isolated `elaina-sandbox` V8 preset runtime).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterSPresetConfig {
+    #[serde(default)]
+    pub chat_squash: SPresetChatSquash,
+    #[serde(default)]
+    pub tool_bindings: BTreeMap<String, SPresetToolBinding>,
+    #[serde(default)]
+    pub final_request_processing: SPresetScriptHook,
+    #[serde(default)]
+    pub output_preprocessing: SPresetOutputPreprocessing,
+    #[serde(default)]
+    pub forced_post_processing: SPresetForcedPostProcessing,
+}
+
+impl TheaterSPresetConfig {
+    pub fn has_any_feature(&self) -> bool {
+        self.chat_squash.enabled
+            || !self.tool_bindings.is_empty()
+            || !self.final_request_processing.script.trim().is_empty()
+            || !self.output_preprocessing.script.trim().is_empty()
+            || !self.output_preprocessing.tool_call_formatter.script.trim().is_empty()
+    }
+
+    pub fn is_request_hook_active(&self) -> bool {
+        (self.final_request_processing.enabled
+            && !self.final_request_processing.script.trim().is_empty())
+            || self.chat_squash.enabled
+            || self.tool_bindings.values().any(|t| t.enabled)
+    }
+
+    pub fn is_output_hook_active(&self) -> bool {
+        self.output_preprocessing.enabled
+            && (!self.output_preprocessing.script.trim().is_empty()
+                || (self.output_preprocessing.consume_tool_calls
+                    && self.output_preprocessing.tool_call_formatter.enabled
+                    && !self
+                        .output_preprocessing
+                        .tool_call_formatter
+                        .script
+                        .trim()
+                        .is_empty()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TavernHelperButton {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TavernHelperScript {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub info: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<TavernHelperButton>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_json: Option<String>,
+}
+
+/// Extract SillyTavern `extensions.tavern_helper` scripts from either object (`{ scripts: [...] }`)
+/// or tuple-array (`[["scripts", [...]]]`) representations.
+pub fn extract_tavern_helper_scripts(extensions: Option<&serde_json::Value>) -> Vec<TavernHelperScript> {
+    let Some(ext) = extensions else {
+        return Vec::new();
+    };
+    let Some(th) = ext.get("tavern_helper") else {
+        return Vec::new();
+    };
+    let scripts_val = if let Some(arr) = th.as_array() {
+        arr.iter().find_map(|pair| {
+            let items = pair.as_array()?;
+            (items.first()?.as_str() == Some("scripts")).then(|| items.get(1))?
+        })
+    } else if let Some(obj) = th.as_object() {
+        obj.get("scripts")
+    } else {
+        None
+    };
+    let Some(list) = scripts_val.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (idx, item) in list.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let item_type = obj.get("type").and_then(serde_json::Value::as_str).unwrap_or("script");
+        if item_type == "folder" {
+            // Flatten folder scripts cleanly so nested script bundles also run.
+            if let Some(children) = obj.get("scripts").and_then(serde_json::Value::as_array) {
+                for (cidx, child) in children.iter().enumerate() {
+                    if let Some(parsed) = parse_single_tavern_helper_script(child, idx * 100 + cidx) {
+                        out.push(parsed);
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(parsed) = parse_single_tavern_helper_script(item, idx) {
+            out.push(parsed);
+        }
+    }
+    out
+}
+
+fn parse_single_tavern_helper_script(
+    item: &serde_json::Value,
+    idx: usize,
+) -> Option<TavernHelperScript> {
+    let obj = item.as_object()?;
+    let content = obj
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if content.trim().is_empty() {
+        return None;
+    }
+    let id = obj
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("th_script_{idx}"));
+    let name = obj
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("卡内脚本 #{idx}"));
+    let info = obj
+        .get("info")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let enabled = obj
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let buttons = obj
+        .get("button")
+        .and_then(|b| b.get("buttons"))
+        .or_else(|| obj.get("buttons"))
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|b| {
+                    let bobj = b.as_object()?;
+                    let bname = bobj.get("name")?.as_str()?.trim().to_string();
+                    if bname.is_empty() {
+                        return None;
+                    }
+                    let visible = bobj
+                        .get("visible")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(true);
+                    Some(TavernHelperButton {
+                        name: bname,
+                        visible,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let data_json = obj
+        .get("data")
+        .filter(|v| !v.is_null() && v.as_object().is_none_or(|m| !m.is_empty()))
+        .and_then(|v| serde_json::to_string(v).ok());
+    Some(TavernHelperScript {
+        id,
+        name,
+        content,
+        info,
+        enabled,
+        buttons,
+        data_json,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TheaterPreset {
@@ -359,6 +649,12 @@ pub struct TheaterPreset {
     pub prompts: Vec<PromptBlock>,
     #[serde(default)]
     pub regex_scripts: Vec<RegexScript>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tavern_helper_scripts: Vec<TavernHelperScript>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spreset: Option<TheaterSPresetConfig>,
+    #[serde(default = "default_true")]
+    pub spreset_enabled: bool,
     #[serde(default)]
     pub updated_at: String,
 }
@@ -392,7 +688,7 @@ pub struct Worldbook {
     pub description: String,
     #[serde(default)]
     pub enabled_globally: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub use_semantic: bool,
     #[serde(default = "default_scan_depth")]
     pub scan_depth: usize,
@@ -858,6 +1154,9 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
             },
         ],
         regex_scripts: Vec::new(),
+        tavern_helper_scripts: Vec::new(),
+        spreset: None,
+        spreset_enabled: true,
         updated_at: String::new(),
     }
 }
@@ -871,4 +1170,43 @@ pub fn default_director_ndjson_preset() -> TheaterPreset {
     preset.sampling.temperature = Some(0.82);
     preset.sampling.max_tokens = Some(1400);
     preset
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worldbook_defaults_use_semantic_to_false() {
+        let wb: Worldbook = serde_json::from_value(serde_json::json!({
+            "id": "wb_test",
+            "name": "External Lore"
+        }))
+        .expect("deserialize worldbook");
+        assert!(
+            !wb.use_semantic,
+            "external worldbooks must default use_semantic to false for deterministic matching"
+        );
+    }
+
+    #[test]
+    fn sampling_params_roundtrip_repetition_penalty_and_min_p() {
+        let params = SamplingParams {
+            repetition_penalty: Some(1.12),
+            min_p: Some(0.05),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&params).expect("serialize SamplingParams");
+        assert_eq!(encoded["repetitionPenalty"], serde_json::json!(1.12));
+        assert_eq!(encoded["minP"], serde_json::json!(0.05));
+        let decoded: SamplingParams =
+            serde_json::from_value(encoded).expect("deserialize SamplingParams");
+        assert_eq!(decoded.repetition_penalty, Some(1.12));
+        assert_eq!(decoded.min_p, Some(0.05));
+
+        let legacy: SamplingParams = serde_json::from_value(serde_json::json!({}))
+            .expect("deserialize legacy SamplingParams");
+        assert_eq!(legacy.repetition_penalty, None);
+        assert_eq!(legacy.min_p, None);
+    }
 }

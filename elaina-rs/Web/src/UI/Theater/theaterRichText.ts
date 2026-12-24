@@ -48,6 +48,7 @@ export interface ExtractedTheaterContent {
   prose: string;
   statusBlocks: TheaterStatusBlock[];
   thinkingText?: string;
+  nativeSparks?: string[];
   inlineHtmlBlocks?: TheaterInlineHtmlBlock[];
   inlineFoldBlocks?: TheaterInlineFoldBlock[];
   inlineBannerBlocks?: TheaterInlineBannerBlock[];
@@ -61,11 +62,14 @@ export type TheaterRunSemantic =
   | "location"
   | "bookTitle";
 
+export type TheaterGlossCategory = "worldbook" | "item" | "location" | "character";
+
 export interface TheaterWorldbookGlossTerm {
   term: string;
   entryName: string;
   worldbookName: string;
   content: string;
+  category?: TheaterGlossCategory;
 }
 
 export interface TheaterTextRun {
@@ -83,11 +87,17 @@ export interface TheaterTextRun {
   isLineBreak?: boolean;
   /** Standalone `【...】` scene/location header line */
   isHeadingLine?: boolean;
-  /** Matched active Worldbook entry for inline dotted underline + hover gloss */
+  /** Inline story illustration parsed from Markdown `![alt](url)` or bare `<img src="...">` */
+  inlineImage?: {
+    url: string;
+    alt: string;
+  };
+  /** Matched active Worldbook / session entity for inline tinted underline + hover gloss */
   worldbookGloss?: {
     entryName: string;
     worldbookName: string;
     content: string;
+    category?: TheaterGlossCategory;
   };
 }
 
@@ -481,9 +491,154 @@ function parseStatusSections(body: string, defaultTitle = "状态栏"): TheaterS
   return sections;
 }
 
+function unescapeBasicHtmlEntities(input: string): string {
+  return input
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&");
+}
+
 /**
- * Extracts `<think>...</think>`, `<thinking>...</thinking>`, and `<thought>...</thought>`
- * blocks (including unclosed trailing blocks mid-stream) from raw narrative text.
+ * Mirrors backend `recover_escaped_body_from_thinking_wrapper`: when a model stuffs the entire
+ * chapter (`</think_nya>` + `<game_content>` + `<options>`) into the single `think_nya` tool
+ * parameter and SPreset `toolCallFormatter` HTML-escapes it, recover the prose even during live
+ * streaming so it never dumps into `思绪折页` before finalization.
+ */
+function recoverEscapedBodyFromThinkingWrapper(rawText: string): string {
+  if (!rawText || !rawText.includes("&lt;") || !rawText.includes("<")) {
+    return rawText;
+  }
+  const closedRe =
+    /<(think_nya~?|report_nya~?|thinking|thought|think)(?:\s[^>]*)?>([\s\S]*?)<\/\1>(?:\s*<!--\s*<\/think>\s*-->)?/gi;
+  const openRe = /<(think_nya~?|report_nya~?|thinking|thought|think)(?:\s[^>]*)?>([\s\S]*)$/i;
+
+  const blocks: string[] = [];
+  let remainder = rawText.replace(closedRe, (_m, _tag: string, inner: string) => {
+    blocks.push(inner);
+    return "";
+  });
+  remainder = remainder.replace(openRe, (_m, _tag: string, inner: string) => {
+    blocks.push(inner);
+    return "";
+  });
+  if (blocks.length === 0) return rawText;
+
+  const outerVisible = remainder.replace(/<!--[\s\S]*?-->/g, "").trim();
+  if (outerVisible.length > 0) return rawText;
+
+  const escapedCloseRe = /&lt;\/(?:think_nya~?|report_nya~?|think|thinking|thought)&gt;/gi;
+  const escapedBodyOpenRe = /(?:^|\n)[ \t]*&lt;(?:game_content|game|story_body)\b[^&\n]*&gt;/gim;
+  const escapedBodyCloseRe = /&lt;\/(?:game_content|game|story_body)&gt;/i;
+
+  const preservedThinking: string[] = [];
+  let recoveredEscapedBody: string | null = null;
+
+  for (const inner of blocks) {
+    if (recoveredEscapedBody !== null) {
+      if (inner.trim()) preservedThinking.push(inner.trim());
+      continue;
+    }
+
+    let split: [string, string] | null = null;
+    escapedCloseRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = escapedCloseRe.exec(inner)) !== null) {
+      if (m.index > 0 && inner[m.index - 1] === "`") continue;
+      const tail = inner.slice(m.index + m[0].length);
+      if (tail.trim()) {
+        split = [inner.slice(0, m.index), tail];
+        break;
+      }
+    }
+
+    if (!split) {
+      escapedBodyOpenRe.lastIndex = 0;
+      while ((m = escapedBodyOpenRe.exec(inner)) !== null) {
+        const tagOffset = m[0].indexOf("&lt;");
+        if (tagOffset < 0) continue;
+        const cut = m.index + tagOffset;
+        const tail = inner.slice(cut);
+        const afterOpen = inner.slice(m.index + m[0].length).trim();
+        if (escapedBodyCloseRe.test(tail) || afterOpen.length >= 40) {
+          split = [inner.slice(0, cut), tail];
+          break;
+        }
+      }
+    }
+
+    if (split) {
+      if (split[0].trim()) preservedThinking.push(split[0].trim());
+      recoveredEscapedBody = split[1];
+    } else if (inner.trim()) {
+      preservedThinking.push(inner.trim());
+    }
+  }
+
+  if (recoveredEscapedBody === null) return rawText;
+  const body = unescapeBasicHtmlEntities(recoveredEscapedBody)
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(?:game_content|story_body)\b[^>]*>/gi, "<game>")
+    .replace(/<\/(?:game_content|story_body)>/gi, "</game>")
+    .trim();
+  if (!body) return rawText;
+
+  if (preservedThinking.length === 0) return body;
+  return `<think_nya>\n${preservedThinking.join("\n\n")}\n</think_nya>\n${body}`;
+}
+
+/**
+ * Expands legacy SillyTavern exact angle-bracket macros `<user>` and `<char>` (case-insensitive)
+ * without touching HTML tags like `<user-card>` or `<character>`.
+ */
+export function expandLegacyAngleMacros(
+  text: string,
+  userName?: string,
+  charName?: string,
+): string {
+  if (!text || !text.includes("<")) return text;
+  let out = text;
+  const safeUser = (userName ?? "").trim();
+  const safeChar = (charName ?? "").trim();
+  if (safeUser) {
+    out = out.replace(/<user>/gi, () => safeUser);
+  }
+  if (safeChar) {
+    out = out.replace(/<char>/gi, () => safeChar);
+  }
+  return out;
+}
+
+/**
+ * Strips raw MVU/GVU variable-update protocol blocks (`<UpdateVariable>`,
+ * `<GlobalUpdateVariable_nsfw_body>`, `<*UpdateVariable*>`, `<*update_variable*>`,
+ * `<*JSONPatch*>`, self-closing StatusPlaceHolderImpl markers, and unclosed trailing
+ * variants during streaming) plus `<cot>` / `<*_cot>` fallback tags so raw variable
+ * JSON never leaks into prose.
+ */
+export function stripRawVariableUpdateBlocks(text: string): string {
+  if (!text || !text.includes("<")) return text;
+  return text
+    .replace(
+      /<([A-Za-z0-9_-]*Update_?Variable[A-Za-z0-9_-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+      "",
+    )
+    .replace(/<[A-Za-z0-9_-]*Update_?Variable[A-Za-z0-9_-]*\b[^>]*>[\s\S]*$/i, "")
+    .replace(
+      /<([A-Za-z0-9_-]*JSONPatch[A-Za-z0-9_-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+      "",
+    )
+    .replace(/<[A-Za-z0-9_-]*JSONPatch[A-Za-z0-9_-]*\b[^>]*>[\s\S]*$/i, "")
+    .replace(/<[A-Za-z0-9_-]*StatusPlaceHolderImpl[A-Za-z0-9_-]*\s*\/?>/gi, "")
+    .replace(/<(cot|[A-Za-z0-9_-]+_cot)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<(?:cot|[A-Za-z0-9_-]+_cot)\b[^>]*>[\s\S]*$/i, "");
+}
+
+/**
+ * Extracts `<think>`, `<thinking>`, `<thought>`, `<think_nya~?>`, `<report_nya~?>`,
+ * `<cot>`, and `<*_cot>` blocks (including unclosed trailing blocks mid-stream)
+ * from raw narrative text.
  */
 export function extractTheaterThinkingBlocks(rawText: string): {
   prose: string;
@@ -491,11 +646,11 @@ export function extractTheaterThinkingBlocks(rawText: string): {
 } {
   if (!rawText) return { prose: "" };
   const chunks: string[] = [];
-  let prose = rawText;
+  let prose = recoverEscapedBodyFromThinkingWrapper(rawText);
 
-  // Closed thinking blocks
+  // Closed thinking blocks (standard + preset CoT variants like Meowssiah `<think_nya>` & `<cot>`/`<*_cot>`)
   prose = prose.replace(
-    /<(think|thinking|thought)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/gi,
+    /<(think_nya~?|report_nya~?|thinking|thought|think|cot|[a-zA-Z0-9_-]+_cot)(?:\s[^>]*)?>([\s\S]*?)<\/\1>(?:\s*<!--\s*<\/(?:think|cot)>\s*-->)?/gi,
     (_m, _tag: string, inner: string) => {
       const body = inner.trim();
       if (body) chunks.push(body);
@@ -505,7 +660,7 @@ export function extractTheaterThinkingBlocks(rawText: string): {
 
   // Unclosed trailing thinking block (streaming or truncated)
   prose = prose.replace(
-    /<(think|thinking|thought)(?:\s[^>]*)?>([\s\S]*)$/i,
+    /<(think_nya~?|report_nya~?|thinking|thought|think|cot|[a-zA-Z0-9_-]+_cot)(?:\s[^>]*)?>([\s\S]*)$/i,
     (_m, _tag: string, inner: string) => {
       const body = inner.trim();
       if (body) chunks.push(body);
@@ -513,10 +668,60 @@ export function extractTheaterThinkingBlocks(rawText: string): {
     },
   );
 
+  prose = prose.replace(/^(?:[ \t]*\r?\n)+/, "");
+
   return {
     prose,
     thinkingText: chunks.length > 0 ? chunks.join("\n\n") : undefined,
   };
+}
+
+/**
+ * Extracts structured continuation sparks/options emitted natively by presets
+ * (`<sparks>`, `<options><option>...</option></options>`, `<choices>`, `<suggestions>`).
+ */
+export function extractTheaterNativeSparks(rawText: string): string[] {
+  if (!rawText || !rawText.includes("<")) return [];
+  const blockMatch = rawText.match(
+    /<(sparks|options|choices|suggestions)\b[^>]*>([\s\S]*?)<\/\1>/i,
+  );
+  if (!blockMatch) return [];
+  const inner = (blockMatch[2] ?? "").trim();
+  if (!inner) return [];
+
+  if (inner.startsWith("[")) {
+    try {
+      const arr = JSON.parse(inner);
+      if (Array.isArray(arr)) {
+        return arr
+          .map((item) => String(item ?? "").trim())
+          .filter(Boolean)
+          .slice(0, 4);
+      }
+    } catch {
+      // fall through to tag/line parsing
+    }
+  }
+
+  const tagged: string[] = [];
+  const itemRe = /<(option|choice|item)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(inner)) !== null) {
+    const cleaned = htmlFragmentToCleanText(m[2] ?? "", false);
+    if (cleaned) tagged.push(cleaned);
+    if (tagged.length >= 4) break;
+  }
+  if (tagged.length > 0) return tagged;
+
+  return inner
+    .split(/\r?\n|\||｜/)
+    .map((line) =>
+      htmlFragmentToCleanText(line, false)
+        .replace(/^[-*•\d]+[.、)\s]+/, "")
+        .trim(),
+    )
+    .filter(Boolean)
+    .slice(0, 4);
 }
 
 function extractUnfencedBoxStatusBlocks(
@@ -913,6 +1118,7 @@ export function extractTheaterStatusBlocks(
   mode: TheaterStatusExtractMode = "auto",
   extractHtmlWidgets = true,
   displayRegexScripts?: TheaterDisplayRegexScriptLike[] | null,
+  macroNames?: { userName?: string; charName?: string },
 ): ExtractedTheaterContent {
   if (!rawText) return { prose: "", statusBlocks: [] };
   const statusBlocks: TheaterStatusBlock[] = [];
@@ -920,18 +1126,82 @@ export function extractTheaterStatusBlocks(
   const inlineFoldBlocks: TheaterInlineFoldBlock[] = [];
   const inlineBannerBlocks: TheaterInlineBannerBlock[] = [];
 
+  // Extract thinking blocks & native preset options BEFORE display regexes strip full-HTML widgets
+  // (e.g. Meowssiah's `<think_nya>` & `<options>/<summary>/<comment>` regexes) so Grimoire keeps
+  // the user's thinking trace, continuation choices, and parchment foldouts intact.
+  const preThink = extractTheaterThinkingBlocks(rawText);
+  const nativeSparks = extractTheaterNativeSparks(preThink.prose);
+  let workingInput = macroNames
+    ? expandLegacyAngleMacros(preThink.prose, macroNames.userName, macroNames.charName)
+    : preThink.prose;
+
+  if (mode !== "preserve_raw") {
+    // Strip raw MVU/GVU variable update blocks & `<cot>`/`<*_cot>` noise cleanly
+    workingInput = stripRawVariableUpdateBlocks(workingInput);
+
+    // Unwrap `<game>...</game>` and standalone `<正文>...</正文>` prose wrappers cleanly (preserving inner text).
+    workingInput = workingInput
+      .replace(/<game\b[^>]*>([\s\S]*?)<\/game>/gi, "$1")
+      .replace(/<\/?game\b[^>]*>/gi, "")
+      .replace(/<正文\s*>([\s\S]*?)<\/正文\s*>/g, "$1")
+      .replace(/<\/?正文\s*>/g, "");
+
+    // Strip `<options>/<choices>/<suggestions>` from Grimoire prose once harvested into `nativeSparks`.
+    if (nativeSparks.length > 0) {
+      workingInput = workingInput.replace(
+        /<(options|choices|suggestions)\b[^>]*>[\s\S]*?<\/\1>/gi,
+        "",
+      );
+    }
+
+    // Fold standalone preset `<summary>...</summary>` (outside `<details>`) and `<comment>...</comment>`
+    // into clean Grimoire parchment foldouts before preset HTML-widget regexes delete them.
+    workingInput = workingInput.replace(
+      /(?<!<details\b[^>]*>\s*)<summary\b[^>]*>([\s\S]*?)<\/summary>/gi,
+      (_m, inner: string) => {
+        const body = htmlFragmentToCleanText(inner, true);
+        if (!body) return "";
+        const idx = inlineFoldBlocks.length;
+        inlineFoldBlocks.push({
+          id: `fold_summary_${idx}`,
+          summary: "本幕小结",
+          body,
+        });
+        return `\n\n@@ELAINA_FOLD_BLOCK_${idx}@@\n\n`;
+      },
+    );
+    workingInput = workingInput.replace(
+      /<comment\b[^>]*>([\s\S]*?)<\/comment>/gi,
+      (_m, inner: string) => {
+        const body = htmlFragmentToCleanText(inner, true);
+        if (!body) return "";
+        const idx = inlineFoldBlocks.length;
+        inlineFoldBlocks.push({
+          id: `fold_comment_${idx}`,
+          summary: "作者附注",
+          body,
+        });
+        return `\n\n@@ELAINA_FOLD_BLOCK_${idx}@@\n\n`;
+      },
+    );
+  }
+
   // Preserve closed structured JSON protocol blocks as readable parchment foldouts
   // before preset fallback regexes replace them with "unmounted helper" stubs.
   const withJsonPreserved =
     mode === "preserve_raw"
-      ? rawText
-      : extractClosedJsonProtocolBlocks(rawText, inlineFoldBlocks);
+      ? workingInput
+      : extractClosedJsonProtocolBlocks(workingInput, inlineFoldBlocks);
 
   const preprocessed =
     displayRegexScripts && displayRegexScripts.length > 0
       ? applyTheaterDisplayRegexScripts(withJsonPreserved, displayRegexScripts)
       : withJsonPreserved;
-  const thinkExtracted = extractTheaterThinkingBlocks(preprocessed);
+  const postThink = extractTheaterThinkingBlocks(preprocessed);
+  const combinedThinking = [preThink.thinkingText, postThink.thinkingText]
+    .filter((s): s is string => Boolean(s?.trim()))
+    .join("\n\n") || undefined;
+  const thinkExtracted = { prose: postThink.prose, thinkingText: combinedThinking };
   let prose = thinkExtracted.prose;
 
   const pushInlineHtml = (rawHtml: string): string => {
@@ -1186,11 +1456,16 @@ export function extractTheaterStatusBlocks(
     },
   );
 
-  prose = prose.replace(/\n{3,}/g, "\n\n").trim();
+  prose = stripRawVariableUpdateBlocks(prose)
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
   return {
     prose,
     statusBlocks,
     ...(thinkExtracted.thinkingText ? { thinkingText: thinkExtracted.thinkingText } : {}),
+    ...(nativeSparks.length > 0 ? { nativeSparks } : {}),
     ...(inlineHtmlBlocks.length > 0 ? { inlineHtmlBlocks } : {}),
     ...(inlineFoldBlocks.length > 0 ? { inlineFoldBlocks } : {}),
     ...(inlineBannerBlocks.length > 0 ? { inlineBannerBlocks } : {}),
@@ -1295,7 +1570,7 @@ function tokenizeMarkdownSegment(
   const normalized = segment.replace(/(^|\n)#{1,4}\s+([^\n]+)/g, "$1**$2**");
 
   const pattern =
-    /(\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|「[^」\n]+?」|“[^”\n]+?”|"(?!\s)[^"\n]{2,}?(?<!\s)"|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉|（(?:[^（）()\n]|（[^（）\n]*）|\([^()\n]*\)){2,}?）|\((?:[^()\n（）]|（[^（）\n]*）|\([^()\n]*\)){2,}?\))/g;
+    /(!\[[^\]]*\]\((?:https?:\/\/|data:image\/|\/|assets\/)[^)\s]+(?:\s+"[^"]*")?\)|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|「[^」\n]+?」|“[^”\n]+?”|「(?:[^」“”"\n]|“[^”\n]*”)+?[”"]|“(?:[^”「」"\n]|「[^」\n]*」)+?[」"]|"(?!\s)[^"\n]{2,}?(?<!\s)"|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉|（(?:[^（）()\n]|（[^（）\n]*）|\([^()\n]*\)){2,}?）|\((?:[^()\n（）]|（[^（）\n]*）|\([^()\n]*\)){2,}?\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -1308,7 +1583,18 @@ function tokenizeMarkdownSegment(
       });
     }
     const token = match[0];
-    if (
+    if (token.startsWith("![")) {
+      const imgMatch = token.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
+      if (imgMatch && !/^(?:javascript|vbscript):/i.test(imgMatch[2])) {
+        out.push({
+          text: "",
+          inlineImage: {
+            url: imgMatch[2].trim(),
+            alt: imgMatch[1].trim(),
+          },
+        });
+      }
+    } else if (
       (token.startsWith("**") && token.endsWith("**")) ||
       (token.startsWith("__") && token.endsWith("__"))
     ) {
@@ -1373,6 +1659,225 @@ const worldbookMatcherCache = new WeakMap<
   CompiledWorldbookGlossMatcher | null
 >();
 
+const GENERIC_GLOSS_STOPWORDS = new Set([
+  "无",
+  "没有",
+  "暂无",
+  "未知",
+  "正常",
+  "默认",
+  "普通",
+  "一般",
+  "当前",
+  "目前",
+  "现在",
+  "自己",
+  "对方",
+  "我们",
+  "你们",
+  "他们",
+  "她们",
+  "主角",
+  "玩家",
+  "其他",
+  "其它",
+  "物品",
+  "道具",
+  "装备",
+  "背包",
+  "地点",
+  "位置",
+  "状态",
+  "技能",
+  "无变化",
+  "none",
+  "null",
+  "unknown",
+  "normal",
+  "default",
+]);
+
+function normalizeEntityGlossCandidate(raw: string): string {
+  return raw
+    .replace(/^[•·▪\-*✦◆『「【《(“"'\s]+/, "")
+    .replace(/[』」】》)”"'\s]+$/, "")
+    .replace(/\s*[x×*]\s*\d+$/i, "")
+    .replace(/\s*[（(][^（）()]{1,12}[)）]\s*$/, "")
+    .trim();
+}
+
+function classifyEntityCategoryByLabel(label: string): TheaterGlossCategory | null {
+  if (
+    /(物品|道具|背包|装备|宝物|武器|饰品|衣装|服饰|穿着|携带|持有|道具栏|技能|法术|魔法|能力|item|inventory|bag|equip|weapon|skill|outfit)/i.test(
+      label,
+    )
+  ) {
+    return "item";
+  }
+  if (/(地点|场景|区域|地图|位置|所在|房间|地标|location|place|scene|area)/i.test(label)) {
+    return "location";
+  }
+  if (/(人物|角色|同伴|关系|npc|character|companion|bond)/i.test(label)) {
+    return "character";
+  }
+  return null;
+}
+
+/**
+ * Extracts zero-token inline gloss terms from structured session Memory Tables
+ * (`memoryTables`) and MVU `statData` so newly acquired items, spells, locations,
+ * and tracked characters automatically receive subtle semantic tinting & hover cards
+ * in prose without extra LLM calls.
+ */
+export function extractSessionEntityGlossTerms(params: {
+  memoryTables?: Array<{ name: string; columns: string[]; rows: string[][] }> | null;
+  statData?: Record<string, unknown> | null;
+}): TheaterWorldbookGlossTerm[] {
+  const out: TheaterWorldbookGlossTerm[] = [];
+
+  const pushTerm = (
+    rawTerm: string,
+    entryName: string,
+    sourceName: string,
+    content: string,
+    category: TheaterGlossCategory,
+  ) => {
+    const clean = normalizeEntityGlossCandidate(rawTerm);
+    if (clean.length < 2 || clean.length > 24) return;
+    if (/[。！？!?\n]/.test(clean)) return;
+    if (/^\d+(?:\.\d+)?%?$/.test(clean)) return;
+    if (GENERIC_GLOSS_STOPWORDS.has(clean.toLowerCase())) return;
+    out.push({
+      term: clean,
+      entryName: entryName.trim() || clean,
+      worldbookName: sourceName,
+      content: content.trim() || clean,
+      category,
+    });
+  };
+
+  // 1. Memory Tables (`memoryTables`)
+  for (const table of params.memoryTables ?? []) {
+    const tableCategory = classifyEntityCategoryByLabel(table.name);
+    const cols = table.columns ?? [];
+    const primaryColIdx = Math.max(
+      0,
+      cols.findIndex((c) =>
+        /(名称|物品|道具|地点|场景|角色|人物|姓名|技能|法术|条目|name|item|title|location)/i.test(
+          c,
+        ),
+      ),
+    );
+    const colCategory =
+      tableCategory ?? classifyEntityCategoryByLabel(cols[primaryColIdx] ?? "");
+    if (!colCategory) continue;
+
+    for (const row of table.rows ?? []) {
+      const primaryCell = (row[primaryColIdx] ?? "").trim();
+      if (!primaryCell) continue;
+      const details = cols
+        .map((c, idx) => {
+          const v = (row[idx] ?? "").trim();
+          return v && idx !== primaryColIdx ? `${c}：${v}` : "";
+        })
+        .filter(Boolean)
+        .join("\n");
+      const candidates = primaryCell
+        .split(/[、,，/｜|]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const cand of candidates) {
+        pushTerm(
+          cand,
+          cand,
+          `记忆表册 · ${table.name}`,
+          details || `${table.name}记录：${primaryCell}`,
+          colCategory,
+        );
+      }
+    }
+  }
+
+  // 2. MVU `statData` recursive scan for items/equipment/skills/locations
+  const walkStatData = (obj: Record<string, unknown>, ownerPrefix: string, depth: number) => {
+    if (depth > 4) return;
+    for (const [rawKey, rawVal] of Object.entries(obj)) {
+      if (!rawKey || rawKey.startsWith("$")) continue;
+      const unwrapped = unwrapMvuTupleValue(rawVal);
+      const tupleDesc =
+        Array.isArray(rawVal) && rawVal.length === 2 && typeof rawVal[1] === "string"
+          ? rawVal[1].trim()
+          : "";
+      const keyCat = classifyEntityCategoryByLabel(rawKey);
+      const sourceLabel = ownerPrefix ? `状态档案 · ${ownerPrefix}` : "状态档案";
+
+      if (keyCat === "item" || keyCat === "location") {
+        if (typeof unwrapped === "string") {
+          const pieces =
+            keyCat === "item"
+              ? unwrapped.split(/[、,，;；/｜|\n]/)
+              : [unwrapped];
+          for (const piece of pieces) {
+            pushTerm(
+              piece,
+              piece,
+              sourceLabel,
+              tupleDesc ? `${rawKey}：${piece}\n${tupleDesc}` : `${rawKey}：${piece}`,
+              keyCat,
+            );
+          }
+          continue;
+        }
+        if (Array.isArray(unwrapped)) {
+          for (const elem of unwrapped) {
+            const inner = unwrapMvuTupleValue(elem);
+            if (typeof inner === "string") {
+              pushTerm(inner, inner, sourceLabel, `${rawKey}：${inner}`, keyCat);
+            } else if (inner && typeof inner === "object" && !Array.isArray(inner)) {
+              const rec = inner as Record<string, unknown>;
+              const nameVal = rec.name ?? rec.title ?? rec.物品 ?? rec.名称;
+              if (typeof nameVal === "string") {
+                const desc = Object.entries(rec)
+                  .filter(([k, v]) => !k.startsWith("$") && v !== nameVal && v !== null && v !== undefined && v !== "")
+                  .map(([k, v]) => `${k}：${String(unwrapMvuTupleValue(v))}`)
+                  .join(" · ");
+                pushTerm(nameVal, nameVal, sourceLabel, desc || `${rawKey}：${nameVal}`, keyCat);
+              }
+            }
+          }
+          continue;
+        }
+        if (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped)) {
+          for (const [itemName, itemVal] of Object.entries(unwrapped as Record<string, unknown>)) {
+            if (!itemName || itemName.startsWith("$")) continue;
+            const iv = unwrapMvuTupleValue(itemVal);
+            const descText =
+              typeof iv === "string" || typeof iv === "number" || typeof iv === "boolean"
+                ? `${rawKey} · ${itemName}：${String(iv)}`
+                : `${rawKey} · ${itemName}`;
+            pushTerm(itemName, itemName, sourceLabel, descText, keyCat);
+          }
+          continue;
+        }
+      }
+
+      if (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped)) {
+        walkStatData(
+          unwrapped as Record<string, unknown>,
+          ownerPrefix ? `${ownerPrefix} · ${rawKey}` : rawKey,
+          depth + 1,
+        );
+      }
+    }
+  };
+
+  if (params.statData && typeof params.statData === "object" && !Array.isArray(params.statData)) {
+    walkStatData(params.statData, "", 0);
+  }
+
+  return out;
+}
+
 function getCompiledWorldbookMatcher(
   terms: TheaterWorldbookGlossTerm[],
 ): CompiledWorldbookGlossMatcher | null {
@@ -1380,20 +1885,21 @@ function getCompiledWorldbookMatcher(
     return worldbookMatcherCache.get(terms) ?? null;
   }
 
-  // Deduplicate, ignore regex literals & single-char noise, prefer longest terms first
+  // Deduplicate, ignore regex literals, single-char noise & generic stop-words; prefer longest terms first
   const seen = new Map<string, TheaterWorldbookGlossTerm>();
   for (const item of terms) {
     const t = item.term.trim();
     if (t.length < 2 || t.length > 32) continue;
     if (t.startsWith("/") && t.lastIndexOf("/") > 0) continue;
     const key = t.toLowerCase();
+    if (GENERIC_GLOSS_STOPWORDS.has(key)) continue;
     if (!seen.has(key)) {
       seen.set(key, { ...item, term: t });
     }
   }
   const sorted = Array.from(seen.values())
     .sort((a, b) => b.term.length - a.term.length)
-    .slice(0, 80);
+    .slice(0, 200);
   if (sorted.length === 0) {
     worldbookMatcherCache.set(terms, null);
     return null;
@@ -1425,6 +1931,7 @@ function annotateWorldbookTerms(
       run.code ||
       run.codeBlock ||
       run.isHeadingLine ||
+      run.inlineImage ||
       !run.text ||
       BOX_DRAWING_RE.test(run.text)
     ) {
@@ -1449,6 +1956,7 @@ function annotateWorldbookTerms(
           entryName: hit.entryName,
           worldbookName: hit.worldbookName,
           content: hit.content,
+          ...(hit.category ? { category: hit.category } : {}),
         },
       });
       lastIndex = match.index + match[0].length;
@@ -1471,7 +1979,7 @@ function inferDialogueOutsideActions(runs: TheaterTextRun[]): TheaterTextRun[] {
   // Split any run containing `\n` into line-level sub-runs so inference stays paragraph-local
   const lineSplit: TheaterTextRun[] = [];
   for (const run of runs) {
-    if (run.isLineBreak || run.codeBlock || !run.text.includes("\n")) {
+    if (run.isLineBreak || run.codeBlock || run.inlineImage || !run.text.includes("\n")) {
       lineSplit.push(run);
       continue;
     }
@@ -1516,7 +2024,7 @@ function inferDialogueOutsideActions(runs: TheaterTextRun[]): TheaterTextRun[] {
   };
 
   for (const run of lineSplit) {
-    if (run.isLineBreak || run.codeBlock) {
+    if (run.isLineBreak || run.codeBlock || run.inlineImage) {
       flushParagraph();
       out.push(run);
     } else {
@@ -1545,11 +2053,16 @@ export function parseTheaterInlineRuns(
 ): TheaterTextRun[] {
   if (!rawText) return [];
 
-  // Strip dangerous or non-prose blocks cleanly first
+  // Strip dangerous or non-prose blocks cleanly first, and eliminate leading/trailing blank lines
+  // left behind by stripped HTML comments (e.g. `<!-- 推演 ... -->`) or `<script>`/`<style>` tags.
   const sanitized = rawText
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
-    .replace(/<!--[\s\S]*?-->/g, "");
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/^(?:[ \t]*\n)+/, "")
+    .replace(/(?:\n[ \t]*)+$/, "")
+    .replace(/\n{3,}/g, "\n\n");
 
   let runs: TheaterTextRun[] = [];
 
@@ -1578,6 +2091,23 @@ export function parseTheaterInlineRuns(
         runs.push({ text: "\n", isLineBreak: true });
       } else if (!isClosing && tagName === "hr") {
         runs.push({ text: "\n", isLineBreak: true });
+      } else if (!isClosing && tagName === "img") {
+        const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+        const rawSrc = (srcMatch?.[1] || srcMatch?.[2] || "").trim();
+        if (
+          rawSrc &&
+          !/^(?:javascript|vbscript|data\s*:\s*text\/html)/i.test(rawSrc) &&
+          !rawSrc.includes("data:image/removed")
+        ) {
+          const altMatch = attrs.match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+          runs.push({
+            text: "",
+            inlineImage: {
+              url: rawSrc,
+              alt: (altMatch?.[1] || altMatch?.[2] || "").trim(),
+            },
+          });
+        }
       } else if (!isClosing) {
         const frame: StyleFrame = { tag: tagName };
         if (tagName === "b" || tagName === "strong") frame.bold = true;
@@ -1649,6 +2179,14 @@ export function parseTheaterInlineRuns(
   }
   if (cursor < sanitized.length) {
     parseProseChunk(sanitized.slice(cursor));
+  }
+
+  // Drop leading/trailing empty line-break runs (e.g. from leading `<br>` or stripped wrappers)
+  while (runs.length > 0 && runs[0].isLineBreak) {
+    runs.shift();
+  }
+  while (runs.length > 0 && runs[runs.length - 1].isLineBreak) {
+    runs.pop();
   }
 
   if (options?.inferActionDialogue) {
