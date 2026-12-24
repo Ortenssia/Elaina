@@ -75,11 +75,34 @@ try {
   assert.match(backdropSrc, /fadingPrevSrc/, "BackdropStage must keep dual-buffer previous backdrop");
 
   const windowSrc = readFileSync(theaterWindowPath, "utf8");
-  assert.ok(!/\binvoke\s*(?:<|\()/.test(windowSrc), "TheaterWindow must route IPC through commandBus");
-  assert.match(windowSrc, /syncRender=\{false\}/, "Embedded MascotCanvas must set syncRender={false}");
-  assert.match(windowSrc, /layered_rig/, "TheaterWindow must render layered_rig");
-  assert.match(windowSrc, /portrait_sprites/, "TheaterWindow must render portrait_sprites");
-  assert.match(windowSrc, /listenObjectEvents\(/, "TheaterWindow must listen to streaming theater object-event deltas via eventBus");
+  const leftFolioSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterLeftFolio.tsx"), "utf8");
+  const eventStreamSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterEventStream.ts"), "utf8");
+  const manuscriptStageSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterManuscriptStage.tsx"), "utf8");
+  const topBarSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterTopBar.tsx"), "utf8");
+  const stageOverlaysSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterStageOverlays.tsx"), "utf8");
+  const contextMenusSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterContextMenus.ts"), "utf8");
+  const statusDockSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterStatusDockWing.tsx"), "utf8");
+  const quillComposerSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterQuillComposer.tsx"), "utf8");
+  const composerToolbarSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterComposerToolbar.tsx"), "utf8");
+  for (const [label, src] of [
+    ["TheaterWindow", windowSrc],
+    ["TheaterLeftFolio", leftFolioSrc],
+    ["useTheaterEventStream", eventStreamSrc],
+    ["TheaterManuscriptStage", manuscriptStageSrc],
+    ["TheaterTopBar", topBarSrc],
+    ["TheaterStageOverlays", stageOverlaysSrc],
+    ["useTheaterContextMenus", contextMenusSrc],
+    ["TheaterStatusDockWing", statusDockSrc],
+    ["TheaterQuillComposer", quillComposerSrc],
+    ["TheaterComposerToolbar", composerToolbarSrc],
+  ]) {
+    assert.ok(!/\binvoke\s*(?:<|\()/.test(src), `${label} must route IPC through commandBus`);
+  }
+  assert.match(leftFolioSrc, /syncRender=\{false\}/, "Embedded MascotCanvas must set syncRender={false}");
+  assert.match(leftFolioSrc, /layered_rig/, "TheaterLeftFolio must render layered_rig");
+  assert.match(leftFolioSrc, /portrait_sprites/, "TheaterLeftFolio must render portrait_sprites");
+  assert.match(eventStreamSrc, /listenObjectEvents\(/, "useTheaterEventStream must listen to streaming theater object-event deltas via eventBus");
+  assert.match(windowSrc, /useTheaterEventStream\(/, "TheaterWindow must wire useTheaterEventStream");
 
   // 5. Executable display regex pipeline, parchment foldables, banners & truncated protocol guard
   const richTranspiled = ts.transpileModule(readFileSync(theaterRichTextPath, "utf8"), {
@@ -336,10 +359,11 @@ try {
   assert.match(tavernSrc, /if\s*\(\s*isLiveStreamingTurn/, "TavernCompatRenderer must bypass regex/sandbox rendering during live streaming");
   assert.ok(!/extractTheaterStatusBlocks\s*\(/.test(tavernSrc), "TavernCompatRenderer must not call extractTheaterStatusBlocks heuristic disassembly");
 
-  assert.match(windowSrc, /GrimoirePageRenderer/, "TheaterWindow must delegate Grimoire mode to GrimoirePageRenderer");
-  assert.match(windowSrc, /TavernCompatRenderer/, "TheaterWindow must delegate TavernCompat mode to TavernCompatRenderer");
-  assert.match(windowSrc, /书卷视图/, "TheaterWindow header must expose 书卷视图 toggle");
-  assert.match(windowSrc, /酒馆原版/, "TheaterWindow header must expose 酒馆原版 toggle");
+  assert.match(manuscriptStageSrc, /GrimoirePageRenderer/, "TheaterManuscriptStage must delegate Grimoire mode to GrimoirePageRenderer");
+  assert.match(manuscriptStageSrc, /TavernCompatRenderer/, "TheaterManuscriptStage must delegate TavernCompat mode to TavernCompatRenderer");
+  assert.match(windowSrc, /TheaterManuscriptStage/, "TheaterWindow must mount TheaterManuscriptStage");
+  assert.match(topBarSrc, /书卷视图/, "TheaterTopBar header must expose 书卷视图 toggle");
+  assert.match(topBarSrc, /酒馆原版/, "TheaterTopBar header must expose 酒馆原版 toggle");
   // 8. MVU status dossier visual-width classification (prevent CJK badge overlap & crushed keys)
   const mvuBlocks = rich.convertStatDataToStatusBlocks({
     当前时间: "2026年7月13日 上午",
@@ -422,13 +446,13 @@ try {
     !/onDoubleClick/.test(tavernSrc),
     "TavernCompatRenderer must not hijack prose double-click word selection",
   );
-  assert.match(windowSrc, /TheaterSelectionPopover/, "TheaterWindow must mount TheaterSelectionPopover");
-  assert.match(windowSrc, /TheaterContextMenu/, "TheaterWindow must mount TheaterContextMenu");
+  assert.match(stageOverlaysSrc, /TheaterSelectionPopover/, "TheaterStageOverlays must mount TheaterSelectionPopover");
+  assert.match(stageOverlaysSrc, /TheaterContextMenu/, "TheaterStageOverlays must mount TheaterContextMenu");
   assert.match(windowSrc, /TheaterSessionSearchBar/, "TheaterWindow must mount TheaterSessionSearchBar");
-  assert.match(windowSrc, /TheaterShortcutsHelpModal/, "TheaterWindow must mount TheaterShortcutsHelpModal");
-  assert.match(windowSrc, /TheaterChapterJumpModal/, "TheaterWindow must mount TheaterChapterJumpModal");
-  assert.match(windowSrc, /TheaterDeleteChapterModal/, "TheaterWindow must mount TheaterDeleteChapterModal");
-  assert.match(windowSrc, /if\s*\(\s*e\.shiftKey\s*\)\s*return;/, "TheaterWindow context menu must preserve Shift+Right-Click native passthrough");
+  assert.match(stageOverlaysSrc, /TheaterShortcutsHelpModal/, "TheaterStageOverlays must mount TheaterShortcutsHelpModal");
+  assert.match(stageOverlaysSrc, /TheaterChapterJumpModal/, "TheaterStageOverlays must mount TheaterChapterJumpModal");
+  assert.match(stageOverlaysSrc, /TheaterDeleteChapterModal/, "TheaterStageOverlays must mount TheaterDeleteChapterModal");
+  assert.match(contextMenusSrc, /if\s*\(\s*e\.shiftKey\s*\)\s*return;/, "useTheaterContextMenus must preserve Shift+Right-Click native passthrough");
 
   // 12. Preset narrative tag unification (`<think_nya>`, `<game>`, `<options>`, `<summary>`, `<comment>`)
   // and TavernCompat sandbox DOMContentLoaded replay + widget placement invariants.
@@ -628,13 +652,13 @@ try {
   const ledgerSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterMemoryLedgerPanel.tsx"), "utf8");
   assert.match(ledgerSrc, /export const TheaterMemoryDockView/, "TheaterMemoryLedgerPanel must export TheaterMemoryDockView");
   assert.match(ledgerSrc, /upgradeTemplate:\s*true/, "TheaterMemoryLedgerPanel must support non-destructive 6-sheet upgrade");
-  assert.match(windowSrc, /TheaterMemoryDockView/, "TheaterWindow must mount TheaterMemoryDockView in the Right Status Wing");
+  assert.match(statusDockSrc, /TheaterMemoryDockView/, "TheaterStatusDockWing must mount TheaterMemoryDockView in the Right Status Wing");
   assert.match(busSrc, /upgrade_template/, "commandBus must forward upgrade_template for Memory Ledger");
 
   // 18. Integrated Card Workshop ("写卡工坊"): lazy studio mount, AI Copilot reviewable proposals,
   // PNG/JSON export, static linter, light-frontend Shadow DOM preview, and workspace sync wiring.
   const workshopSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterCardWorkshop.tsx"), "utf8");
-  assert.match(windowSrc, /TheaterCardWorkshop/, "TheaterWindow must lazily mount TheaterCardWorkshop");
+  assert.match(stageOverlaysSrc, /TheaterCardWorkshop/, "TheaterStageOverlays must lazily mount TheaterCardWorkshop");
   assert.match(workshopSrc, /TheaterLightShadowWidget/, "TheaterCardWorkshop must preview light-frontend templates via Shadow DOM");
   assert.match(workshopSrc, /handleAdoptProposal/, "TheaterCardWorkshop must require explicit user adoption for AI proposals");
   assert.match(busSrc, /theater_export_card/, "commandBus must dispatch theater_export_card");
@@ -648,7 +672,8 @@ try {
   assert.match(foleySrc, /loadSamplePackFromUrls/, "theaterFoley must support loading external audio sample packs");
   assert.match(foleySrc, /ensurePinkBuffer/, "theaterFoley must use Pink noise instead of harsh raw white noise");
   assert.ok(!/createOscillator/.test(foleySrc), "theaterFoley must not use synthetic oscillator beeps");
-  assert.match(windowSrc, /foleyProfile/, "TheaterWindow must sync and expose foleyProfile in view menu");
+  assert.match(windowSrc, /foleyProfile/, "TheaterWindow must sync foleyProfile");
+  assert.match(topBarSrc, /foleyProfile/, "TheaterTopBar must expose foleyProfile in view menu");
   assert.match(codexSrc, /loadCustomSample/, "TheaterCodexView must allow custom audio sample overrides");
 
   // 20. Visual Bugfix Regressions: leading blank gap after HTML comments/thinking, custom
@@ -730,8 +755,9 @@ try {
 
   // Prose literary serif font restoration + sandbox & Shadow DOM artistic font parity
   assert.ok(
-    !/isZeroChromeCanvas\s*\?\s*["']font-sans["']/.test(windowSrc),
-    "TheaterWindow must not replace narrative prose font-serif with font-sans in TavernCompat Canvas mode",
+    !/isZeroChromeCanvas\s*\?\s*["']font-sans["']/.test(windowSrc) &&
+      !/isZeroChromeCanvas\s*\?\s*["']font-sans["']/.test(manuscriptStageSrc),
+    "TheaterWindow & TheaterManuscriptStage must not replace narrative prose font-serif with font-sans in TavernCompat Canvas mode",
   );
   assert.match(
     folioCssSrc,
@@ -995,12 +1021,12 @@ try {
     "TheaterWindow must hide TheaterBookmarkRail on zero-chrome / modern tavern_compat surfaces",
   );
   assert.match(
-    windowSrc,
+    quillComposerSrc,
     /modernStage\?:\s*boolean/,
     "TheaterQuillComposer must support modernStage de-stationery mode",
   );
   assert.match(
-    windowSrc,
+    quillComposerSrc,
     /theater-modern-send-btn/,
     "TheaterQuillComposer modernStage must render clean circular send button instead of wax seal",
   );
@@ -1132,6 +1158,64 @@ try {
     sandboxHostHtmlSrc,
     /font-synthesis-weight:\s*none;/,
     "Sandbox host.html must set font-synthesis-weight: none",
+  );
+
+  // 25. Consolidation Wave Part A: CJK text-spacing-trim, collapsed paragraph rhythm (0.7em / 1.8),
+  // friendly collapsible sandbox diagnostics, top-bar 「更多」 grouping in tavern_compat, and tabular-nums sans metrics.
+  assert.match(
+    folioCssSrc,
+    /@supports\s*\(text-spacing-trim:\s*trim-start\)[\s\S]*?text-spacing-trim:\s*trim-start;/,
+    "TheaterFolio.css must guard text-spacing-trim: trim-start inside @supports for tavern_compat prose",
+  );
+  assert.match(
+    folioCssSrc,
+    /\.tavern-prose-flow\s*>\s*\.theater-manuscript-para\s*\{[^}]*margin:\s*0\s+0\s+0\.7em;[^}]*line-height:\s*1\.8;/s,
+    "TheaterFolio.css must normalize tavern_compat paragraph rhythm to 0.7em gap and 1.8 line-height",
+  );
+  assert.match(
+    tavernSrc,
+    /export function splitTavernProseParagraphs/,
+    "TavernCompatRenderer must export splitTavernProseParagraphs to collapse runs of blank lines",
+  );
+  assert.match(
+    tavernSrc,
+    /tavern-prose-flow/,
+    "TavernCompatRenderer must render split paragraphs inside .tavern-prose-flow",
+  );
+  assert.match(
+    canvasStreamSrc,
+    /splitTavernProseParagraphs/,
+    "TheaterCanvasStreamView must collapse blank-line runs with splitTavernProseParagraphs",
+  );
+  assert.match(
+    htmlWidgetSrc,
+    /张图片加载失败/,
+    "TheaterHtmlWidget diagnostics bar must show friendly image-failure summary by default",
+  );
+  assert.match(
+    htmlWidgetSrc,
+    /项脚本兼容提示/,
+    "TheaterHtmlWidget diagnostics bar must show friendly script compatibility summary by default",
+  );
+  assert.match(
+    htmlWidgetSrc,
+    /aria-expanded=\{diagExpanded\}/,
+    "TheaterHtmlWidget diagnostics bar must keep raw details behind an expandable toggle",
+  );
+  assert.match(
+    topBarSrc,
+    /aria-haspopup="menu"/,
+    "TheaterTopBar must provide keyboard-accessible 「更多」 dropdown menu in tavern_compat",
+  );
+  assert.match(
+    topBarSrc,
+    /role="menuitem"/,
+    "TheaterTopBar 「更多」 dropdown must expose semantic menuitem entries",
+  );
+  assert.match(
+    composerToolbarSrc,
+    /fontVariantNumeric:\s*"tabular-nums"/,
+    "TheaterComposerToolbar metrics bar must use sans stack with font-variant-numeric: tabular-nums instead of font-mono",
   );
 
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");

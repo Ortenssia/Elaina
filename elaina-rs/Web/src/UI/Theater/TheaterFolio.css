@@ -1285,6 +1285,15 @@
   background: rgba(176, 172, 166, 0.34);
 }
 
+.theater-stage-root[data-stage-theme="vellum"] .theater-marginalia-btn {
+  color: #374151;
+}
+
+.theater-stage-root[data-stage-theme="vellum"] .theater-marginalia-btn:hover,
+.theater-stage-root[data-stage-theme="vellum"] .theater-marginalia-btn.active {
+  color: #111827;
+}
+
 .theater-stage-root[data-stage-theme="vellum"] .theater-quill-desk {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(248, 247, 245, 0.98));
   border-color: rgba(168, 164, 158, 0.42);
@@ -1311,7 +1320,7 @@
 }
 
 .theater-stage-root[data-stage-theme="nocturne"] .theater-marginalia-btn {
-  color: #c8beae;
+  color: #ddd5c7;
 }
 
 .theater-stage-root[data-stage-theme="nocturne"] .theater-marginalia-btn:hover,
@@ -1416,6 +1425,29 @@
   margin-inline: auto;
 }
 
+/* Normalized paragraph rhythm in `tavern_compat` (0.7em paragraph gap, 1.8 line-height;
+   collapsed blank-line runs render as clean `<p>` spacing instead of empty line + margin). */
+.tavern-prose-flow > .theater-manuscript-para {
+  margin: 0 0 0.7em;
+  line-height: 1.8;
+}
+
+.tavern-prose-flow > .theater-manuscript-para:last-child {
+  margin-bottom: 0;
+}
+
+.tavern-prose-column .theater-manuscript-para {
+  line-height: 1.8;
+}
+
+/* Progressive-enhancement CJK punctuation trimming for `tavern_compat` prose only */
+@supports (text-spacing-trim: trim-start) {
+  .tavern-compat-surface .theater-manuscript-para,
+  .tavern-prose-column {
+    text-spacing-trim: trim-start;
+  }
+}
+
 .theater-stage-root[data-adaptive-dark="1"] .tavern-modern-prose,
 .theater-stage-root[data-stage-theme="nocturne"] .tavern-modern-prose {
   color: #e5e7eb;
@@ -1505,11 +1537,11 @@
   background: var(--card-border, rgba(148, 163, 184, 0.20));
 }
 
-/* Modern Tavern Chrome (`adaptive` / `vellum` / `nocturne` in `tavern_compat`) */
+/* Modern Tavern Chrome (`adaptive` / `vellum` / `nocturne` in `tavern_compat`) — WCAG AA >= 4.5:1 */
 .theater-stage-root.theater-modern-stage .theater-marginalia-btn {
   font-family: var(--font-sans);
   letter-spacing: 0.01em;
-  color: #6b7280;
+  color: #374151;
 }
 
 .theater-stage-root.theater-modern-stage .theater-marginalia-btn:hover:not(:disabled) {
@@ -1523,13 +1555,13 @@
 }
 
 .theater-stage-root.theater-modern-stage[data-adaptive-dark="1"] .theater-marginalia-btn {
-  color: #9ca3af;
+  color: #d1d5db;
 }
 
 .theater-stage-root.theater-modern-stage[data-adaptive-dark="1"] .theater-marginalia-btn:hover:not(:disabled),
 .theater-stage-root.theater-modern-stage[data-adaptive-dark="1"] .theater-marginalia-btn.active {
-  color: var(--card-accent-ink, #f3f4f6);
-  border-bottom-color: var(--card-accent, #9ca3af);
+  color: var(--card-accent-ink, #f9fafb);
+  border-bottom-color: var(--card-accent, #d1d5db);
 }
 
 /* De-stationery modern composer & subtle toolkit pills */
@@ -1575,30 +1607,30 @@
   gap: 5px;
   white-space: nowrap;
   border-radius: 9999px;
-  border: 1px solid var(--card-border, rgba(148, 163, 184, 0.32));
-  background: var(--card-tint, rgba(107, 114, 128, 0.05));
+  border: 1px solid var(--card-border, rgba(148, 163, 184, 0.36));
+  background: var(--card-tint, rgba(107, 114, 128, 0.06));
   padding: 3px 9px;
   font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 500;
-  color: #4b5563;
+  color: #374151;
   cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .theater-modern-pill:hover:not(:disabled) {
-  border-color: var(--card-accent, #6b7280);
+  border-color: var(--card-accent, #4b5563);
   color: var(--card-accent-ink, #111827);
 }
 
 .theater-modern-pill.is-active {
-  border-color: var(--card-accent, #4b5563);
+  border-color: var(--card-accent, #374151);
   background: var(--card-accent, #374151);
   color: #ffffff;
 }
 
 .theater-stage-root[data-adaptive-dark="1"] .theater-modern-pill {
-  color: #d1d5db;
+  color: #e5e7eb;
 }
 
 .theater-stage-root[data-adaptive-dark="1"] .theater-modern-pill:hover:not(:disabled) {

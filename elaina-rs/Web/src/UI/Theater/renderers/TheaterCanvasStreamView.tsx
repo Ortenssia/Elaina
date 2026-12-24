@@ -8,6 +8,7 @@ import {
   prepareTavernCompatPageContent,
 } from "./tavernCompatPipeline";
 import { TheaterLightShadowWidget } from "./TheaterLightShadowWidget";
+import { splitTavernProseParagraphs } from "./TavernCompatRenderer";
 import { TheaterStaticRichText } from "./theaterRenderPrimitives";
 import type {
   CardAccentPalette,
@@ -112,7 +113,15 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
               : "border-black/10 bg-white/85 text-[#2B2623]"
         }`}
       >
-        <div className="mb-2 flex items-center justify-between gap-2 font-sans tracking-normal text-[10.5px] opacity-65">
+        <div
+          className={`mb-2 flex items-center justify-between gap-2 font-sans tracking-normal text-[10.5px] ${
+            isDark
+              ? "text-[#D1D5DB]"
+              : isModernSurface
+                ? "text-[#4B5563]"
+                : "text-[#6B5742]"
+          }`}
+        >
           <span>第 {page.index + 1} 幕 · 历史回看</span>
           <button
             type="button"
@@ -124,10 +133,12 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
         </div>
         {page.userPrompt && (
           <div
-            className={`tavern-prose-column mb-2.5 border-l-2 pl-3 text-[12.5px] opacity-80 select-text ${
-              isModernSurface
-                ? "border-[var(--card-accent,#6B7280)]/55"
-                : "border-black/20"
+            className={`tavern-prose-column mb-2.5 border-l-2 pl-3 text-[12.5px] select-text ${
+              isDark
+                ? "border-[var(--card-accent,#9CA3AF)]/60 text-[#D1D5DB]"
+                : isModernSurface
+                  ? "border-[var(--card-accent,#6B7280)]/55 text-[#374151]"
+                  : "border-black/25 text-[#5C4A3A]"
             }`}
           >
             「{page.userPrompt}」
@@ -137,33 +148,45 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
           {prepared.blocks.map((blk, bIdx) => {
             if (blk.kind === "prose") {
               if (hasRichInlineStyledHtml(blk.text)) {
+                const compactHtml = blk.text
+                  .replace(/\r\n?/g, "\n")
+                  .replace(/\n(?:[ \t]*\n){2,}/g, "\n\n");
                 return (
                   <div key={`hist-p-${bIdx}`} className="tavern-prose-column">
                     <TheaterLightShadowWidget
-                      html={blk.text}
+                      html={compactHtml}
                       preserveWhitespace
                       stageTheme={stageTheme}
                       cardAccent={cardAccent}
-                      className={`theater-manuscript-para text-[0.96em] opacity-95 select-text ${
+                      className={`theater-manuscript-para text-[0.96em] select-text ${
                         isModernSurface ? "tavern-modern-prose" : ""
                       }`}
                     />
                   </div>
                 );
               }
+              const paragraphs = splitTavernProseParagraphs(blk.text);
+              if (paragraphs.length === 0) return null;
               return (
                 <div
                   key={`hist-p-${bIdx}`}
-                  className={`tavern-prose-column theater-manuscript-para text-[0.96em] opacity-90 ${
-                    isModernSurface ? "tavern-modern-prose" : ""
-                  }`}
+                  className="tavern-prose-column tavern-prose-flow"
                 >
-                  <TheaterStaticRichText
-                    text={blk.text}
-                    typography={effectiveTypography}
-                    worldbookTerms={worldbookTerms}
-                    calmGlossMode={true}
-                  />
+                  {paragraphs.map((para, pIdx) => (
+                    <p
+                      key={`hist-p-${bIdx}-${pIdx}`}
+                      className={`theater-manuscript-para whitespace-pre-wrap text-[0.96em] select-text ${
+                        isModernSurface ? "tavern-modern-prose" : ""
+                      }`}
+                    >
+                      <TheaterStaticRichText
+                        text={para}
+                        typography={effectiveTypography}
+                        worldbookTerms={worldbookTerms}
+                        calmGlossMode={true}
+                      />
+                    </p>
+                  ))}
                 </div>
               );
             }

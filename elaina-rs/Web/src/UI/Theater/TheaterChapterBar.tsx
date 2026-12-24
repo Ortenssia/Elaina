@@ -1,0 +1,426 @@
+import React from "react";
+import type {
+  TheaterCharacterCard,
+  TheaterSession,
+  TheaterStageBeat,
+  TheaterStoryNode,
+} from "../../Service/theaterApi";
+import type { ClassifiedOpeningGreeting } from "./openingGreetings";
+import { theaterFoley } from "./theaterFoley";
+import type { TheaterChapterIndexEntry } from "./TheaterInteractionOverlays";
+import { toRomanNumeral } from "./theaterReadingHelpers";
+
+export interface TheaterChapterBarProps {
+  isZeroChromeCanvas: boolean;
+  isModernTavernSurface: boolean;
+  isDarkResolvedSurface: boolean;
+  showLeftFolio: boolean;
+  sending: boolean;
+  activePageIndex: number;
+  totalPages: number;
+  displayedPageNumber: number;
+  displayedTotalPages: number;
+  classifiedActiveOpenings: ClassifiedOpeningGreeting[];
+  currentOpeningGreetingIndex: number;
+  switchingGreeting: boolean;
+  activeSession: TheaterSession | null;
+  activeCard: TheaterCharacterCard | null;
+  avatarSrc: string | null;
+  spriteSrc: string | null;
+  currentBeat: TheaterStageBeat | null;
+  currentStoryNode: TheaterStoryNode | null;
+  currentNodeSiblings: TheaterStoryNode[];
+  currentSiblingIdx: number;
+  editingNodeId: string | null;
+  storyNodesCount: number;
+  chapterIndexEntries: TheaterChapterIndexEntry[];
+  isViewingHistory: boolean;
+  onFlipToPreviousPage: () => void;
+  onFlipToNextPage: () => void;
+  onOpenChapterJump: () => void;
+  onSwitchOpeningGreeting: (idx: number) => void;
+  onOpenOpeningPicker: (card: TheaterCharacterCard) => void;
+  onOpenWorldbookInspector: () => void;
+  onSelectTreeNode: (nodeId: string, keepPage: boolean) => void;
+  onStartEditCurrentPage: () => void;
+  onContinueCurrentPage: () => void;
+  onRegenerateCurrentPage: () => void;
+  onRequestDeleteChapter: (entry: TheaterChapterIndexEntry) => void;
+}
+
+/**
+ * Secondary chapter rubric header inside the reading folio:
+ * page navigation, opening greeting switcher, compact card chip, speaker label,
+ * sibling draft switcher, and editorial actions (`润色`, `续写`, `重演`, `删除`, `从此分岔`).
+ */
+export const TheaterChapterBar = React.memo(function TheaterChapterBar({
+  isZeroChromeCanvas,
+  isModernTavernSurface,
+  isDarkResolvedSurface,
+  showLeftFolio,
+  sending,
+  activePageIndex,
+  totalPages,
+  displayedPageNumber,
+  displayedTotalPages,
+  classifiedActiveOpenings,
+  currentOpeningGreetingIndex,
+  switchingGreeting,
+  activeSession,
+  activeCard,
+  avatarSrc,
+  spriteSrc,
+  currentBeat,
+  currentStoryNode,
+  currentNodeSiblings,
+  currentSiblingIdx,
+  editingNodeId,
+  storyNodesCount,
+  chapterIndexEntries,
+  isViewingHistory,
+  onFlipToPreviousPage,
+  onFlipToNextPage,
+  onOpenChapterJump,
+  onSwitchOpeningGreeting,
+  onOpenOpeningPicker,
+  onOpenWorldbookInspector,
+  onSelectTreeNode,
+  onStartEditCurrentPage,
+  onContinueCurrentPage,
+  onRegenerateCurrentPage,
+  onRequestDeleteChapter,
+}: TheaterChapterBarProps) {
+  return (
+    <div
+      className={`flex items-center justify-between gap-2 border-b pb-1.5 ${
+        isModernTavernSurface ? "" : "border-[#C5A265]/42"
+      }`}
+      style={
+        isModernTavernSurface
+          ? { borderColor: "var(--card-border, rgba(148, 163, 184, 0.24))" }
+          : undefined
+      }
+    >
+      <div className="flex items-center gap-2 min-w-0 flex-1">
+        <div className="flex shrink-0 items-center gap-1">
+          {displayedTotalPages > 1 && (
+            <button
+              type="button"
+              disabled={sending || activePageIndex <= 0}
+              onClick={onFlipToPreviousPage}
+              className="theater-marginalia-btn px-1 text-[13px] leading-none disabled:opacity-30"
+              title="上一页（快捷键 ← 或 Alt + 滚轮）"
+              aria-label="上一页"
+            >
+              ‹
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              onOpenChapterJump();
+            }}
+            style={
+              isZeroChromeCanvas || isModernTavernSurface
+                ? undefined
+                : { fontFamily: "var(--font-grimoire)" }
+            }
+            className={
+              isZeroChromeCanvas || isModernTavernSurface
+                ? `shrink-0 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums transition-colors cursor-pointer ${
+                    isDarkResolvedSurface
+                      ? "text-[#D1D5DB] hover:bg-white/10 hover:text-[#F9FAFB]"
+                      : "text-[#374151] hover:bg-black/5 hover:text-[#111827]"
+                  }`
+                : "shrink-0 inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10px] tracking-[0.18em] text-[#6E532E] uppercase transition-colors hover:bg-[#EFE4CE]/75 hover:text-[#7A2A34] cursor-pointer"
+            }
+            title={`第 ${displayedPageNumber} / ${displayedTotalPages} 幕（点击打开章节速览、页码直达与快捷删除）`}
+          >
+            {isZeroChromeCanvas ? (
+              <span>
+                第 {displayedPageNumber} / {displayedTotalPages} 幕 ▾
+              </span>
+            ) : (
+              <>
+                <span>
+                  CAPUT {toRomanNumeral(displayedPageNumber)}
+                  {displayedTotalPages > 1 ? ` · ${toRomanNumeral(displayedTotalPages)}` : ""}
+                </span>
+                <span className="font-mono text-[9.5px] tracking-normal opacity-80">
+                  ({displayedPageNumber}/{displayedTotalPages}) ▾
+                </span>
+              </>
+            )}
+          </button>
+          {displayedTotalPages > 1 && (
+            <button
+              type="button"
+              disabled={sending || activePageIndex >= totalPages - 1}
+              onClick={onFlipToNextPage}
+              className="theater-marginalia-btn px-1 text-[13px] leading-none disabled:opacity-30"
+              title="下一页（快捷键 → 或 Alt + 滚轮）"
+              aria-label="下一页"
+            >
+              ›
+            </button>
+          )}
+        </div>
+        {displayedPageNumber === 1 &&
+          classifiedActiveOpenings.length > 1 &&
+          !sending &&
+          activeSession &&
+          activeCard &&
+          (() => {
+            const pos = Math.max(
+              0,
+              classifiedActiveOpenings.findIndex((g) => g.index === currentOpeningGreetingIndex),
+            );
+            const currentItem = classifiedActiveOpenings[pos];
+            const prevItem = pos > 0 ? classifiedActiveOpenings[pos - 1] : null;
+            const nextItem =
+              pos < classifiedActiveOpenings.length - 1 ? classifiedActiveOpenings[pos + 1] : null;
+            return (
+              <div className="relative flex shrink-0 items-center gap-0.5 rounded-full border border-[#D4BC93] bg-[#F8F0DF]/90 px-1.5 py-0.5 text-[10.5px] text-[#6E5332]">
+                <button
+                  type="button"
+                  disabled={!prevItem || switchingGreeting}
+                  onClick={() => prevItem && onSwitchOpeningGreeting(prevItem.index)}
+                  className="px-1 leading-none text-[#7E5E36] hover:text-[#8E3535] disabled:opacity-30 cursor-pointer"
+                  title="上一个开场白"
+                  aria-label="上一个开场白"
+                >
+                  ‹
+                </button>
+                <button
+                  type="button"
+                  disabled={switchingGreeting}
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    onOpenOpeningPicker(activeCard);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-1 font-medium text-[#5A3F22] hover:text-[#8E3535] cursor-pointer"
+                  title="打开双栏开场白预览器：完整阅读正文并区分正文开局、交互入口与占位符"
+                >
+                  <span>
+                    {switchingGreeting
+                      ? "切换中…"
+                      : `开场白 ${pos + 1}/${classifiedActiveOpenings.length}`}
+                  </span>
+                  {currentItem && currentItem.kind !== "narrative" && (
+                    <span
+                      className={`rounded px-1 py-[0.5px] text-[9px] font-medium ${
+                        currentItem.kind === "interactive_launcher"
+                          ? "bg-[#E4ECF9] text-[#2B3E73]"
+                          : currentItem.kind === "prompt_seed"
+                            ? "bg-[#F7ECD8] text-[#7A4B1C]"
+                            : "bg-[#F8E4DD] text-[#8E3220]"
+                      }`}
+                    >
+                      {currentItem.kind === "interactive_launcher"
+                        ? "交互"
+                        : currentItem.kind === "prompt_seed"
+                          ? "AI触发"
+                          : "占位符"}
+                    </span>
+                  )}
+                  <span className="text-[9px] opacity-75">▾</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!nextItem || switchingGreeting}
+                  onClick={() => nextItem && onSwitchOpeningGreeting(nextItem.index)}
+                  className="px-1 leading-none text-[#7E5E36] hover:text-[#8E3535] disabled:opacity-30 cursor-pointer"
+                  title="下一个开场白"
+                  aria-label="下一个开场白"
+                >
+                  ›
+                </button>
+              </div>
+            );
+          })()}
+        {!showLeftFolio && activeCard && (
+          <>
+            <span
+              className={`h-3 w-px shrink-0 ${
+                isModernTavernSurface ? "bg-current opacity-15" : "bg-[#C5A265]/40"
+              }`}
+              aria-hidden="true"
+            />
+            <div className="flex min-w-0 items-center gap-1.5">
+              {(avatarSrc || spriteSrc) && (
+                <img
+                  src={avatarSrc ?? spriteSrc ?? ""}
+                  alt={activeCard.name}
+                  className={`h-5 w-5 shrink-0 rounded-full border object-cover ${
+                    isModernTavernSurface ? "" : "border-[#C5A265]/55"
+                  }`}
+                  style={
+                    isModernTavernSurface
+                      ? { borderColor: "var(--card-border, rgba(148, 163, 184, 0.35))" }
+                      : undefined
+                  }
+                />
+              )}
+              <span
+                style={isModernTavernSurface ? undefined : { fontFamily: "var(--font-display)" }}
+                title={activeCard.name}
+                className={`max-w-[180px] truncate text-[12.5px] font-semibold ${
+                  isModernTavernSurface
+                    ? isDarkResolvedSurface
+                      ? "text-[#F3F4F6]"
+                      : "text-[#1F2328]"
+                    : "text-[#2B231E]"
+                }`}
+              >
+                {activeCard.name}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  onOpenWorldbookInspector();
+                }}
+                className={
+                  isModernTavernSurface
+                    ? "theater-modern-pill !py-[1px] !px-2 !text-[10px]"
+                    : "shrink-0 rounded-full border border-[#C5A265]/45 bg-[#FBF6EA]/85 px-1.5 py-[1px] text-[10px] text-[#38487E] hover:border-[#38487E]/50 cursor-pointer"
+                }
+                title="查看本卡世界书与拼装透视"
+              >
+                世界书 {activeCard.lorebook?.length ?? 0}
+              </button>
+            </div>
+          </>
+        )}
+        {(() => {
+          const speakerLabel = currentBeat?.speakerId ?? activeCard?.name ?? "旁白";
+          // Avoid duplicate card title right beside the Left Folio frontispiece or compact card chip when identical.
+          if (activeCard?.name && speakerLabel.trim() === activeCard.name.trim()) {
+            return null;
+          }
+          return (
+            <>
+              <span className="h-3 w-px shrink-0 bg-[#C5A265]/40" aria-hidden="true" />
+              <span
+                style={isModernTavernSurface ? undefined : { fontFamily: "var(--font-display)" }}
+                title={speakerLabel}
+                className={`text-[14px] font-semibold tracking-[0.04em] truncate ${
+                  isModernTavernSurface
+                    ? isDarkResolvedSurface
+                      ? "text-[#F3F4F6]"
+                      : "text-[#1F2328]"
+                    : "text-[#2B231E]"
+                }`}
+              >
+                {speakerLabel}
+              </span>
+            </>
+          );
+        })()}
+      </div>
+
+      {/* Quiet Marginalia Actions: Draft Switcher + 润色 · 续写 · 重演 · 删除 · 从此分岔 */}
+      {currentStoryNode && !sending && (
+        <div className="flex items-center gap-2 shrink-0 text-[11px]">
+          {currentNodeSiblings.length > 1 && (
+            <div
+              className={`flex items-center gap-1 ${
+                isModernTavernSurface
+                  ? isDarkResolvedSurface
+                    ? "text-[#D1D5DB] font-sans tabular-nums"
+                    : "text-[#374151] font-sans tabular-nums"
+                  : "text-[#8E6F42] font-serif"
+              }`}
+            >
+              <button
+                type="button"
+                disabled={currentSiblingIdx <= 0}
+                onClick={() => {
+                  const prevSib = currentNodeSiblings[currentSiblingIdx - 1];
+                  if (prevSib) onSelectTreeNode(prevSib.id, true);
+                }}
+                className="theater-marginalia-btn px-1 text-[12px]"
+                title="切换上一版草稿"
+              >
+                ‹
+              </button>
+              <span className="text-[11px]">
+                稿 {currentSiblingIdx + 1}/{currentNodeSiblings.length}
+              </span>
+              <button
+                type="button"
+                disabled={currentSiblingIdx >= currentNodeSiblings.length - 1}
+                onClick={() => {
+                  const nextSib = currentNodeSiblings[currentSiblingIdx + 1];
+                  if (nextSib) onSelectTreeNode(nextSib.id, true);
+                }}
+                className="theater-marginalia-btn px-1 text-[12px]"
+                title="切换下一版草稿"
+              >
+                ›
+              </button>
+            </div>
+          )}
+
+          <div
+            className={`flex items-center gap-1.5 transition-opacity ${
+              isModernTavernSurface
+                ? "opacity-85 group-hover/page:opacity-100 focus-within:opacity-100"
+                : "opacity-55 group-hover/page:opacity-100 focus-within:opacity-100"
+            }`}
+          >
+            <button
+              type="button"
+              onClick={onStartEditCurrentPage}
+              className={`theater-marginalia-btn text-[11px] ${editingNodeId ? "active" : ""}`}
+              title="原位修改本页正文与台词"
+            >
+              润色
+            </button>
+            <button
+              type="button"
+              onClick={onContinueCurrentPage}
+              className="theater-marginalia-btn text-[11px]"
+              title="紧接本页末尾原地续写（适合回复被截断或意犹未尽时补全）"
+            >
+              续写
+            </button>
+            <button
+              type="button"
+              onClick={onRegenerateCurrentPage}
+              className="theater-marginalia-btn text-[11px]"
+              title="保留当前版本，重新生成一版新草稿 (R)"
+            >
+              重演
+            </button>
+            {storyNodesCount > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  const entry = chapterIndexEntries[activePageIndex];
+                  if (entry) onRequestDeleteChapter(entry);
+                }}
+                className="theater-marginalia-btn text-[11px] hover:!text-[#9E3B49]"
+                title="删除本页章节（支持仅删此章或连同后续剪除，快捷键 Shift+Delete）"
+              >
+                删除
+              </button>
+            )}
+            {isViewingHistory && (
+              <button
+                type="button"
+                onClick={() => onSelectTreeNode(currentStoryNode.id, false)}
+                className="theater-marginalia-btn active text-[11px]"
+                title="从此页分岔继续（原后续分支仍保留在分支树中）"
+              >
+                从此分岔
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});

@@ -689,11 +689,38 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     }
   }, [seed, instanceId]);
 
-  const diagIssueCount =
-    (diagnostics?.missingApis.length ?? 0) +
-    (diagnostics?.failedUrls.length ?? 0) +
-    (diagnostics?.scriptErrors.length ?? 0) +
-    (diagnostics?.tauriLeakDetected ? 1 : 0);
+  const diagSummary = useMemo(() => {
+    const failedUrls = diagnostics?.failedUrls ?? [];
+    const imageUrlRe =
+      /\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico)(?:$|[?#&%])|image|img|avatar|cg|sprite|catbox/i;
+    let failedImageCount = 0;
+    let failedOtherUrlCount = 0;
+    for (const u of failedUrls) {
+      if (imageUrlRe.test(u)) failedImageCount += 1;
+      else failedOtherUrlCount += 1;
+    }
+    const scriptCompatCount =
+      (diagnostics?.scriptErrors.length ?? 0) +
+      (diagnostics?.missingApis.length ?? 0) +
+      (diagnostics?.tauriLeakDetected ? 1 : 0);
+    const parts: string[] = [];
+    if (failedImageCount > 0) parts.push(`${failedImageCount} 张图片加载失败`);
+    if (failedOtherUrlCount > 0) parts.push(`${failedOtherUrlCount} 项资源加载失败`);
+    if (scriptCompatCount > 0) parts.push(`${scriptCompatCount} 项脚本兼容提示`);
+    return {
+      total: failedUrls.length + scriptCompatCount,
+      failedImageCount,
+      failedOtherUrlCount,
+      scriptCompatCount,
+      text: parts.join(" · "),
+    };
+  }, [diagnostics]);
+
+  const diagIssueCount = diagSummary.total;
+  const isModernDiagSurface = seed.stageTheme !== undefined && seed.stageTheme !== "parchment";
+  const isDarkDiagSurface =
+    seed.stageTheme === "nocturne" ||
+    (seed.stageTheme === "adaptive" && Boolean(seed.cardAccent?.isDarkCard));
 
   // Automatic circuit-breaker: only trips on fatal empty/crashed renders after probe confirms
   // zero usable UI (never trips on healthy cards that render visible controls despite minor warnings).
@@ -794,35 +821,79 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
       )}
       {((!circuitBreakerReason && (diagIssueCount > 0 || sandboxEnv.status === "degraded")) ||
         (circuitBreakerReason && diagExpanded && diagnostics)) && (
-        <div className="mt-1 rounded-md border border-[#D4B68C]/70 bg-[#FAF2E2]/90 px-2 py-1 text-[10.5px] text-[#7A542E]">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setDiagExpanded((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-left hover:underline cursor-pointer"
-            >
-              <span>{diagIssueCount > 0 ? "▲" : "ℹ"}</span>
-              <span>
+        <div
+          className={`mt-1 rounded-md border px-2.5 py-1 text-[11px] font-sans ${
+            isModernDiagSurface
+              ? isDarkDiagSurface
+                ? "border-[var(--card-border,rgba(148,163,184,0.28))] bg-[#1F2229]/95 text-[#D1D5DB]"
+                : "border-[var(--card-border,rgba(148,163,184,0.34))] bg-[#F9FAFB] text-[#374151]"
+              : "border-[#D4B68C]/75 bg-[#FAF2E2]/95 text-[#5C3D1E]"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span aria-hidden="true">{diagIssueCount > 0 ? "▲" : "ℹ"}</span>
+              <span className="truncate">
                 {diagIssueCount > 0
-                  ? `沙盒诊断：${diagIssueCount} 项兼容提示`
+                  ? diagSummary.text
                   : "沙盒处于开发降级模式（未挂载独立协议）"}
               </span>
-              <span className="opacity-70">{diagExpanded ? "收起 ▴" : "详情 ▾"}</span>
-            </button>
+              {diagIssueCount > 0 && !circuitBreakerReason && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDiagnostics(null);
+                    setHealth(null);
+                    setLocalRetryNonce((n) => n + 1);
+                  }}
+                  className={`shrink-0 font-medium hover:underline cursor-pointer ${
+                    isDarkDiagSurface
+                      ? "text-[#93C5FD]"
+                      : isModernDiagSurface
+                        ? "text-[var(--card-accent-ink,#1F2937)]"
+                        : "text-[#7A2A34]"
+                  }`}
+                >
+                  重试
+                </button>
+              )}
+              <button
+                type="button"
+                aria-expanded={diagExpanded}
+                onClick={() => setDiagExpanded((v) => !v)}
+                className="shrink-0 hover:underline cursor-pointer"
+              >
+                {diagExpanded ? "收起 ▴" : "详情 ▾"}
+              </button>
+            </div>
             {onFallbackToGrimoire && (
               <button
                 type="button"
                 onClick={onFallbackToGrimoire}
-                className="shrink-0 font-medium text-[#7A2A34] hover:underline cursor-pointer"
+                className={`shrink-0 font-medium hover:underline cursor-pointer ${
+                  isDarkDiagSurface
+                    ? "text-[#FCA5A5]"
+                    : isModernDiagSurface
+                      ? "text-[var(--card-accent-ink,#1F2937)]"
+                      : "text-[#7A2A34]"
+                }`}
               >
                 切书卷视图
               </button>
             )}
           </div>
           {diagExpanded && diagnostics && (
-            <div className="mt-1.5 space-y-1 border-t border-[#E4D1B1]/80 pt-1.5 font-mono text-[10px] leading-[1.5] text-[#6B4B2A] break-all select-text">
+            <div
+              className={`mt-1.5 space-y-1 border-t pt-1.5 font-mono text-[10px] leading-[1.5] break-all select-text ${
+                isDarkDiagSurface
+                  ? "border-white/10 text-[#CBD5E1]"
+                  : isModernDiagSurface
+                    ? "border-black/10 text-[#374151]"
+                    : "border-[#E4D1B1]/80 text-[#5C3D1E]"
+              }`}
+            >
               {diagnostics.tauriLeakDetected && (
-                <div className="text-[#9E2A2B]">
+                <div className={isDarkDiagSurface ? "text-[#FCA5A5]" : "text-[#9E2A2B]"}>
                   [SECURITY] __TAURI_INTERNALS__ detected in sandbox
                 </div>
               )}
@@ -836,9 +907,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
                 <div>脚本异常：{diagnostics.scriptErrors.join(" | ")}</div>
               )}
               {diagnostics.loadedVendors.length > 0 && (
-                <div className="opacity-75">
-                  已懒加载运行库：{diagnostics.loadedVendors.join(", ")}
-                </div>
+                <div>已懒加载运行库：{diagnostics.loadedVendors.join(", ")}</div>
               )}
             </div>
           )}

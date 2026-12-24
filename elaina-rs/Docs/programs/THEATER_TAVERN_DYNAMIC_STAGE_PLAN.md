@@ -1925,4 +1925,20 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
 - **Changed (Step 3 — WOFF2 Font Payload)**:
   - `Data/Fonts/{CinzelDecorative-Bold,LXGWWenKai-Regular,LXGWWenKai-Medium,MaShanZheng-Regular,ZCOOLXiaoWei-Regular}.woff2` (`57.11 MB` TTF -> `23.63 MB` WOFF2, `-58.6%` total; startup stack `42.85 MB -> 16.92 MB`, `-60.5%`; original `.ttf` kept as fallback; all 5 verified valid `wOF2` headers; `unicode-range` subsetting skipped to preserve full CJK coverage).
   - `Web/src/App.tsx` & `Web/sandbox/host.html`: load `.woff2` first with `.ttf` fallback preserving exact per-file weights (`Regular=400`, `Medium=500`, `CinzelDecorative-Bold=700`, `MaShanZheng=400`).
-- **Commit (Step 3)**: `perf(fonts): add WOFF2 bundled fonts with TTF fallback (-60.5% startup font I/O)`.
+- **Commit (Step 3)**: `82ed0ecb` (`perf(fonts): add WOFF2 bundled fonts with TTF fallback (-60.5% startup font I/O)`).
+- **Changed (Step 2 — `tavern_compat` Reading/Chrome Polish & `TheaterWindow.tsx` Modular Split)**:
+  - Part A (`TheaterFolio.css`, `TavernCompatRenderer.tsx`, `TheaterCanvasStreamView.tsx`, `TheaterHtmlWidget.tsx`, `TheaterTopBar.tsx`, `TheaterChapterBar.tsx`, `TheaterComposerToolbar.tsx`): `@supports (text-spacing-trim: trim-start)` CJK punctuation trimming, `.tavern-prose-flow` + `splitTavernProseParagraphs` (`0.7em` spacing, `1.8` line-height, collapsed blank-line runs), friendly collapsible sandbox diagnostics with `详情 ▾` toggle, keyboard-accessible `更多 ▾` topbar menu in `tavern_compat` (`grimoire` unchanged), WCAG AA small-chrome contrast & `tabular-nums` sans metrics bar.
+  - Part B (`TheaterWindow.tsx` `10,046 -> 4,870` lines, `-51.5%`, + 15 extracted modules under `Web/src/UI/Theater/` and `Web/src/UI/Theater/hooks/` + updated `Web/scripts/check-theater-stage.mjs` Section 25 & module-wide boundary checks).
+- **Verified**:
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib sandbox_protocol`: **9 passed; 0 failed**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED**.
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates + `vite build` `1.98s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (incl. Section 25): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (Playwright Scenarios A–J): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED** (190 links in 52 files).
+- **Startup Sync Result**:
+  - Debug: `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `34A217B7C68AE34638659EA1E28F1802F07B9C6E37FCBD6EF226AB3418001C51`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+  - Release: rebuilt and synced to `Startup/elaina-tauri.exe` from this committed tree immediately following this commit (preserving `Startup/elaina-tauri.previous.exe`).
+- **Remaining Unverified Boundary**:
+  - Live desktop WebView2 acceptance (mascot restore after Theater close / `Alt+Tab`, adaptive dark-card palette, `tavern_compat` paragraph rhythm / `更多` menu / collapsible diagnostics / WOFF2 rendering) awaits manual user session check.
+- **Commit (Step 2)**: `refactor(theater): polish tavern_compat reading/chrome and split TheaterWindow into 15 modules`.

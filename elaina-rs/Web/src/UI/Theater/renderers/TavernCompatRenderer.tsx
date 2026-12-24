@@ -92,6 +92,22 @@ export interface TavernCompatRendererProps {
 }
 
 /**
+ * Splits `tavern_compat` narrative prose on any run of 1+ blank lines (`\n\n+`) so paragraph
+ * breaks render as clean `<p>` spacing (`0.7em`) rather than an empty line plus paragraph margin.
+ */
+export function splitTavernProseParagraphs(text: string): string[] {
+  const normalized = (text || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/^(?:[ \t]*\n)+/, "")
+    .replace(/(?:\n[ \t]*)+$/, "");
+  if (!normalized) return [];
+  return normalized
+    .split(/\n(?:[ \t]*\n)+/)
+    .map((p) => p.replace(/^[ \t]*\n+|\n+[ \t]*$/g, ""))
+    .filter((p) => p.trim().length > 0);
+}
+
+/**
  * SillyTavern compatibility page renderer:
  * - Streaming budget: zero `markdownOnly` display regex runs or sandbox iframe renders
  *   while tokens are streaming; renders a lightweight prose preview until `GENERATION_ENDED`.
@@ -245,15 +261,18 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
 
   // Streaming path: lightweight throttled prose preview, zero iframe mounts / zero regex passes.
   if (isLiveStreamingTurn || !prepared) {
+    const streamParagraphs = streamingCleanPreview
+      ? splitTavernProseParagraphs(streamingCleanPreview)
+      : [];
     return (
       <div className="tavern-prose-column space-y-2">
         <div
           className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-sans text-[10.5px] ${
             isModernSurface
               ? isDarkStage
-                ? "border-[var(--card-border,rgba(148,163,184,0.24))] bg-[var(--card-tint,rgba(255,255,255,0.05))] text-[#CBD5E1]"
-                : "border-[var(--card-border,rgba(148,163,184,0.28))] bg-[var(--card-tint,rgba(107,114,128,0.05))] text-[#4B5563]"
-              : "border-[#C5A265]/45 bg-[#F7EFE0]/90 text-[#7A5E36]"
+                ? "border-[var(--card-border,rgba(148,163,184,0.24))] bg-[var(--card-tint,rgba(255,255,255,0.05))] text-[#D1D5DB]"
+                : "border-[var(--card-border,rgba(148,163,184,0.28))] bg-[var(--card-tint,rgba(107,114,128,0.05))] text-[#374151]"
+              : "border-[#C5A265]/45 bg-[#F7EFE0]/90 text-[#5C4426]"
           }`}
         >
           <span
@@ -262,23 +281,40 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
           />
           <span>酒馆原版流式预览 · 生成完毕后自动挂载卡内界面</span>
         </div>
-        {streamingCleanPreview ? (
-          <p
-            className={`theater-manuscript-para whitespace-pre-wrap newly-arrived ${
-              isModernSurface ? "tavern-modern-prose" : "text-[#2A1F19]"
-            }`}
-          >
-            <TheaterInkBleedText
-              text={streamingCleanPreview}
-              beatKey={`${turnId}:tavern-stream`}
-              isStreaming={true}
-              revealNonce={revealNonce}
-              onDoneChange={onBeatRevealDone}
-              typography={effectiveTavernTypography}
-              worldbookTerms={activeWorldbookGlossTerms}
-              calmGlossMode={true}
-            />
-          </p>
+        {streamParagraphs.length > 0 ? (
+          <div className="tavern-prose-flow">
+            {streamParagraphs.map((para, pIdx) => {
+              const isLastPara = pIdx === streamParagraphs.length - 1;
+              return (
+                <p
+                  key={`tavern-stream-p-${turnId}-${pIdx}`}
+                  className={`theater-manuscript-para whitespace-pre-wrap ${
+                    isLastPara ? "newly-arrived" : ""
+                  } ${isModernSurface ? "tavern-modern-prose" : "text-[#2A1F19]"}`}
+                >
+                  {isLastPara ? (
+                    <TheaterInkBleedText
+                      text={para}
+                      beatKey={`${turnId}:tavern-stream:${pIdx}`}
+                      isStreaming={true}
+                      revealNonce={revealNonce}
+                      onDoneChange={onBeatRevealDone}
+                      typography={effectiveTavernTypography}
+                      worldbookTerms={activeWorldbookGlossTerms}
+                      calmGlossMode={true}
+                    />
+                  ) : (
+                    <TheaterStaticRichText
+                      text={para}
+                      typography={effectiveTavernTypography}
+                      worldbookTerms={activeWorldbookGlossTerms}
+                      calmGlossMode={true}
+                    />
+                  )}
+                </p>
+              );
+            })}
+          </div>
         ) : null}
       </div>
     );
@@ -537,15 +573,21 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
           </div>
         </div>
       )}
-      {prepared.blocks.map((block, bIdx) =>
-        block.kind === "prose" ? (
-          hasRichInlineStyledHtml(block.text) ? (
+      {prepared.blocks.map((block, bIdx) => {
+        if (block.kind !== "prose") {
+          return renderInlineWidget(block.widget);
+        }
+        if (hasRichInlineStyledHtml(block.text)) {
+          const compactHtml = block.text
+            .replace(/\r\n?/g, "\n")
+            .replace(/\n(?:[ \t]*\n){2,}/g, "\n\n");
+          return (
             <div
               key={`tavern-prose-html-${turnId}-${bIdx}`}
               className="tavern-prose-column"
             >
               <TheaterLightShadowWidget
-                html={block.text}
+                html={compactHtml}
                 preserveWhitespace
                 stageTheme={stageTheme}
                 cardAccent={cardAccent}
@@ -554,25 +596,33 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                 }`}
               />
             </div>
-          ) : (
-            <p
-              key={`tavern-prose-${turnId}-${bIdx}`}
-              className={`tavern-prose-column theater-manuscript-para whitespace-pre-wrap select-text ${
-                isModernSurface ? "tavern-modern-prose" : "text-[#2A1F19]"
-              }`}
-            >
-              <TheaterStaticRichText
-                text={block.text}
-                typography={effectiveTavernTypography}
-                worldbookTerms={activeWorldbookGlossTerms}
-                calmGlossMode={true}
-              />
-            </p>
-          )
-        ) : (
-          renderInlineWidget(block.widget)
-        ),
-      )}
+          );
+        }
+        const paragraphs = splitTavernProseParagraphs(block.text);
+        if (paragraphs.length === 0) return null;
+        return (
+          <div
+            key={`tavern-prose-${turnId}-${bIdx}`}
+            className="tavern-prose-column tavern-prose-flow"
+          >
+            {paragraphs.map((para, pIdx) => (
+              <p
+                key={`tavern-prose-${turnId}-${bIdx}-p-${pIdx}`}
+                className={`theater-manuscript-para whitespace-pre-wrap select-text ${
+                  isModernSurface ? "tavern-modern-prose" : "text-[#2A1F19]"
+                }`}
+              >
+                <TheaterStaticRichText
+                  text={para}
+                  typography={effectiveTavernTypography}
+                  worldbookTerms={activeWorldbookGlossTerms}
+                  calmGlossMode={true}
+                />
+              </p>
+            ))}
+          </div>
+        );
+      })}
 
       {/* Centered Wide Inspection Modal for Any Inline Light-Frontend Widget */}
       {expandedInlineWidget && (
