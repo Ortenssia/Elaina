@@ -21,7 +21,7 @@
         "alwaysOnTop": true,
         "resizable": true,
         "skipTaskbar": false,
-        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required --js-flags=--max-old-space-size=192"
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required --js-flags=--max-old-space-size=1536"
       }
     ],
     "security": {

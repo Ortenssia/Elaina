@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder, 
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const APP_WEBVIEW_BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required --js-flags=--max-old-space-size=192";
+const APP_WEBVIEW_BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required --js-flags=--max-old-space-size=1536";
 
 fn default_true() -> bool {
     true
@@ -222,6 +222,9 @@ impl WindowManager {
         };
 
         if should_hide_companion_for_state(settings_open, theater_open, wardrobe_preview) {
+            self.app_handle
+                .state::<crate::native_stage::NativeStageBridge>()
+                .set_modal_suppressed(true);
             let currently_visible = main.is_visible().unwrap_or(false);
             if currently_visible {
                 if let Ok(mut hidden) = self.companion_hidden_for_modal.lock() {
@@ -243,6 +246,9 @@ impl WindowManager {
                 // while the user previews outfits in the Wardrobe tab.
                 let _ = main.set_always_on_top(false);
                 let _ = main.show();
+                self.app_handle
+                    .state::<crate::native_stage::NativeStageBridge>()
+                    .set_modal_suppressed(false);
                 let _ = self.app_handle.emit_to("main", "companion-restored", ());
                 if let Some(settings) = self.app_handle.get_webview_window("settings") {
                     let _ = settings.set_focus();
@@ -267,6 +273,9 @@ impl WindowManager {
             let preferred_topmost = configured_companion_always_on_top(&self.app_handle);
             let _ = main.set_always_on_top(preferred_topmost);
             let _ = main.show();
+            self.app_handle
+                .state::<crate::native_stage::NativeStageBridge>()
+                .set_modal_suppressed(false);
             let _ = self.app_handle.emit_to("main", "companion-restored", ());
         }
     }
@@ -340,7 +349,7 @@ impl WindowManager {
                 if needs_morph {
                     self.app_handle
                         .state::<crate::native_stage::NativeStageBridge>()
-                        .hide();
+                        .set_modal_suppressed(true);
                     if main.is_maximized().unwrap_or(false) {
                         let _ = main.unmaximize();
                     }
@@ -544,6 +553,9 @@ impl WindowManager {
                     let preferred_topmost = configured_companion_always_on_top(&self.app_handle);
                     let _ = main.set_always_on_top(preferred_topmost);
                 }
+                self.app_handle
+                    .state::<crate::native_stage::NativeStageBridge>()
+                    .set_modal_suppressed(false);
                 let _ = self.app_handle.emit_to(
                     "main",
                     "in-place-modal-changed",

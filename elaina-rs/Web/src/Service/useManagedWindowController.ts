@@ -88,9 +88,12 @@ export const useManagedWindowController = (id: ManagedWindowId) => {
 
   const close = useCallback(async () => {
     lifecycleRevisionRef.current += 1;
-    setIsOpen(false);
-    setIsResolved(true);
-    await commandBus.closeWindow(id);
+    try {
+      await commandBus.closeWindow(id);
+    } finally {
+      setIsOpen(false);
+      setIsResolved(true);
+    }
   }, [id]);
 
   return {

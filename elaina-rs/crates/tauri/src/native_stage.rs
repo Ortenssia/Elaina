@@ -36,6 +36,8 @@ pub struct NativeMascotStageSyncPayload {
     pub audio_playback_nonce: Option<u64>,
     #[serde(default)]
     pub client_known_revision: u64,
+    #[serde(default)]
+    pub mount_epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,11 +65,37 @@ impl NativeStageBridge {
     }
 
     pub fn hide(&self) {
+        self.hide_with_epoch(None);
+    }
+
+    pub fn hide_with_epoch(&self, mount_epoch: Option<u64>) {
         #[cfg(target_os = "windows")]
         let stage = self.stage.lock().ok().and_then(|g| g.clone());
         #[cfg(target_os = "windows")]
         if let Some(stage) = stage {
-            stage.hide();
+            stage.hide_with_epoch(mount_epoch);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = mount_epoch;
+    }
+
+    pub fn set_modal_suppressed(&self, suppressed: bool) {
+        #[cfg(target_os = "windows")]
+        let stage = self.stage.lock().ok().and_then(|g| g.clone());
+        #[cfg(target_os = "windows")]
+        if let Some(stage) = stage {
+            stage.set_modal_suppressed(suppressed);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = suppressed;
+    }
+
+    pub fn wake(&self) {
+        #[cfg(target_os = "windows")]
+        let stage = self.stage.lock().ok().and_then(|g| g.clone());
+        #[cfg(target_os = "windows")]
+        if let Some(stage) = stage {
+            stage.wake();
         }
     }
 
@@ -182,10 +210,14 @@ pub async fn native_mascot_stage_sync(
             .ok()
             .and_then(|s| s.window_manager.clone())
             .is_some_and(|wm| wm.is_in_place_modal_open());
+        // Keep modal suppression orthogonal to logical `visible` so a mount/sync racing
+        // against modal close still persists `visible = true` and restores immediately once
+        // `close_window` clears `modal_suppressed`.
+        stage.set_modal_suppressed(in_place_modal_open);
         let client_known_revision = payload.client_known_revision;
         let update = elaina_companion_stage::embedded::EmbeddedStageUpdate {
             owner_hwnd,
-            visible: payload.visible && !in_place_modal_open,
+            visible: payload.visible,
             css_left: payload.css_left,
             css_top: payload.css_top,
             css_width: payload.css_width,
@@ -201,6 +233,7 @@ pub async fn native_mascot_stage_sync(
             audio_active: payload.audio_active,
             audio_wav_path: payload.audio_wav_path.map(PathBuf::from),
             audio_playback_nonce: payload.audio_playback_nonce,
+            mount_epoch: payload.mount_epoch,
         };
         let reply = match tokio::task::spawn_blocking(move || {
             let reply = stage.sync(update, client_known_revision);
@@ -252,6 +285,54 @@ pub async fn native_mascot_stage_sync(
 }
 
 #[tauri::command]
-pub fn native_mascot_stage_hide(bridge: tauri::State<'_, NativeStageBridge>) {
-    bridge.hide();
+pub fn native_mascot_stage_hide(
+    bridge: tauri::State<'_, NativeStageBridge>,
+    mount_epoch: Option<u64>,
+) {
+    bridge.hide_with_epoch(mount_epoch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_payload_deserializes_with_and_without_mount_epoch() {
+        let legacy_json = serde_json::json!({
+            "visible": true,
+            "css_left": 10.0,
+            "css_top": 20.0,
+            "css_width": 320.0,
+            "css_height": 480.0,
+            "css_pixel_ratio": 1.25
+        });
+        let legacy: NativeMascotStageSyncPayload =
+            serde_json::from_value(legacy_json).expect("legacy payload without mount_epoch");
+        assert!(legacy.visible);
+        assert_eq!(legacy.mount_epoch, None);
+
+        let epoch_json = serde_json::json!({
+            "visible": true,
+            "css_left": 10.0,
+            "css_top": 20.0,
+            "css_width": 320.0,
+            "css_height": 480.0,
+            "css_pixel_ratio": 1.25,
+            "mount_epoch": 7
+        });
+        let with_epoch: NativeMascotStageSyncPayload =
+            serde_json::from_value(epoch_json).expect("payload with mount_epoch");
+        assert_eq!(with_epoch.mount_epoch, Some(7));
+    }
+
+    #[test]
+    fn bridge_modal_suppression_wake_and_hide_are_safe_before_stage_start() {
+        let bridge = NativeStageBridge::new();
+        bridge.set_modal_suppressed(true);
+        bridge.set_modal_suppressed(false);
+        bridge.wake();
+        bridge.hide();
+        bridge.hide_with_epoch(Some(1));
+        assert!(!bridge.hit_test_screen_point(100, 100));
+    }
 }

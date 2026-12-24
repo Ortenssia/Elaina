@@ -54,6 +54,7 @@ pub struct EmbeddedStageUpdate {
     pub audio_active: Option<bool>,
     pub audio_wav_path: Option<PathBuf>,
     pub audio_playback_nonce: Option<u64>,
+    pub mount_epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,10 +68,58 @@ pub struct EmbeddedStageReply {
     pub error: Option<String>,
 }
 
+const MAX_D3D11_RECOVERY_ATTEMPTS: u32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecoveryAction {
+    Retry { attempt: u32, backoff_ms: u64 },
+    GiveUpDegraded,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct D3D11RecoveryTracker {
+    pub consecutive_failures: u32,
+    pub degraded_unrecoverable: bool,
+}
+
+impl D3D11RecoveryTracker {
+    pub(crate) fn record_failure(&mut self, max_attempts: u32) -> RecoveryAction {
+        let limit = max_attempts.max(1);
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        if self.consecutive_failures <= limit {
+            let backoff_ms = 120u64.saturating_mul(1u64 << (self.consecutive_failures - 1).min(4));
+            RecoveryAction::Retry {
+                attempt: self.consecutive_failures,
+                backoff_ms,
+            }
+        } else {
+            self.degraded_unrecoverable = true;
+            RecoveryAction::GiveUpDegraded
+        }
+    }
+
+    pub(crate) fn record_success(&mut self) {
+        self.consecutive_failures = 0;
+        self.degraded_unrecoverable = false;
+    }
+
+    pub(crate) fn reset_for_manual_wake(&mut self) {
+        self.consecutive_failures = 0;
+        self.degraded_unrecoverable = false;
+    }
+}
+
+pub(crate) fn compute_effective_visibility(visible: bool, modal_suppressed: bool) -> bool {
+    visible && !modal_suppressed
+}
+
 struct SharedControl {
     control_version: u64,
     owner_hwnd: isize,
     visible: bool,
+    active_mount_epoch: u64,
+    force_reassert_visibility: bool,
+    recovery_reset_requested: bool,
     css_left: f32,
     css_top: f32,
     css_width: f32,
@@ -94,6 +143,7 @@ struct SharedControl {
     hit_rects: Vec<[f32; 4]>,
     hit_part_rects: Vec<[f32; 5]>,
     stage_screen_rect: Option<(i32, i32, u32, u32)>,
+    degraded_unrecoverable: bool,
     last_error: Option<String>,
 }
 
@@ -103,6 +153,9 @@ impl Default for SharedControl {
             control_version: 0,
             owner_hwnd: 0,
             visible: false,
+            active_mount_epoch: 0,
+            force_reassert_visibility: false,
+            recovery_reset_requested: false,
             css_left: 0.0,
             css_top: 0.0,
             css_width: 330.0,
@@ -125,13 +178,36 @@ impl Default for SharedControl {
             hit_rects: Vec::new(),
             hit_part_rects: Vec::new(),
             stage_screen_rect: None,
+            degraded_unrecoverable: false,
             last_error: None,
         }
     }
 }
 
+impl SharedControl {
+    /// Apply an unmount/manual hide request, ignoring stale unmount hides whose `mount_epoch`
+    /// is older than `active_mount_epoch`.
+    pub(crate) fn apply_hide_with_epoch(&mut self, mount_epoch: Option<u64>) -> bool {
+        if let Some(epoch) = mount_epoch {
+            if epoch < self.active_mount_epoch {
+                return false;
+            }
+        }
+        self.visible = false;
+        self.mouth_open = 0.0;
+        self.mouth_form = 0.0;
+        self.audio_active = false;
+        self.audio_wav_path = None;
+        self.audio_playback_nonce = 0;
+        self.stage_screen_rect = None;
+        self.control_version = self.control_version.wrapping_add(1);
+        true
+    }
+}
+
 pub struct EmbeddedNativeStage {
     shared: Arc<Mutex<SharedControl>>,
+    modal_suppressed: Arc<AtomicBool>,
     outfit_ready_cv: Arc<Condvar>,
     stop: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -140,19 +216,22 @@ pub struct EmbeddedNativeStage {
 impl EmbeddedNativeStage {
     pub fn start() -> Self {
         let shared = Arc::new(Mutex::new(SharedControl::default()));
+        let modal_suppressed = Arc::new(AtomicBool::new(false));
         let outfit_ready_cv = Arc::new(Condvar::new());
         let stop = Arc::new(AtomicBool::new(false));
         let shared_bg = Arc::clone(&shared);
+        let modal_bg = Arc::clone(&modal_suppressed);
         let cv_bg = Arc::clone(&outfit_ready_cv);
         let stop_bg = Arc::clone(&stop);
 
         let worker = thread::Builder::new()
             .name("elaina-d3d11-stage".into())
-            .spawn(move || run_embedded_stage_thread(shared_bg, cv_bg, stop_bg))
+            .spawn(move || run_embedded_stage_thread(shared_bg, modal_bg, cv_bg, stop_bg))
             .ok();
 
         Self {
             shared,
+            modal_suppressed,
             outfit_ready_cv,
             stop,
             worker: Mutex::new(worker),
@@ -164,6 +243,16 @@ impl EmbeddedNativeStage {
         let requested_path = update.layout_path.clone();
 
         if let Ok(mut guard) = self.shared.lock() {
+            if let Some(epoch) = update.mount_epoch {
+                if epoch < guard.active_mount_epoch {
+                    // Drop stale sync from an unmounted component instance.
+                    drop(guard);
+                    return self.current_reply(client_known_revision);
+                }
+                if epoch > guard.active_mount_epoch {
+                    guard.active_mount_epoch = epoch;
+                }
+            }
             if update.owner_hwnd != 0 {
                 guard.owner_hwnd = update.owner_hwnd;
             }
@@ -227,6 +316,7 @@ impl EmbeddedNativeStage {
             }
             guard.control_version = guard.control_version.wrapping_add(1);
         }
+        self.outfit_ready_cv.notify_all();
 
         // Wait on Condvar (zero 8ms polling) when loading/switching outfits so the caller receives
         // fresh silhouette hit_rects in the same IPC response immediately upon GPU upload.
@@ -252,11 +342,17 @@ impl EmbeddedNativeStage {
             }
         }
 
+        self.current_reply(client_known_revision)
+    }
+
+    fn current_reply(&self, client_known_revision: u64) -> EmbeddedStageReply {
         match self.shared.lock() {
             Ok(guard) => {
                 let include_rects = guard.outfit_revision != 0
                     && guard.outfit_revision != client_known_revision;
-                let status = if guard.last_error.is_some() && guard.outfit_revision == 0 {
+                let status = if guard.degraded_unrecoverable
+                    || (guard.last_error.is_some() && guard.outfit_revision == 0)
+                {
                     "degraded"
                 } else {
                     "supported"
@@ -292,16 +388,60 @@ impl EmbeddedNativeStage {
     }
 
     pub fn hide(&self) {
+        self.hide_with_epoch(None);
+    }
+
+    pub fn hide_with_epoch(&self, mount_epoch: Option<u64>) -> bool {
+        let applied = if let Ok(mut guard) = self.shared.lock() {
+            guard.apply_hide_with_epoch(mount_epoch)
+        } else {
+            false
+        };
+        if applied {
+            self.outfit_ready_cv.notify_all();
+        }
+        applied
+    }
+
+    /// Separate in-place modal suppression from logical `SharedControl.visible` so opening
+    /// Theater/Settings hides `stage_hwnd` without clobbering `visible`, and closing the modal
+    /// immediately restores `stage_hwnd` from Rust even if frontend events race.
+    pub fn set_modal_suppressed(&self, suppressed: bool) {
+        self.modal_suppressed.store(suppressed, Ordering::SeqCst);
         if let Ok(mut guard) = self.shared.lock() {
-            guard.visible = false;
-            guard.mouth_open = 0.0;
-            guard.mouth_form = 0.0;
-            guard.audio_active = false;
-            guard.audio_wav_path = None;
-            guard.audio_playback_nonce = 0;
-            guard.stage_screen_rect = None;
+            if suppressed {
+                guard.mouth_open = 0.0;
+                guard.mouth_form = 0.0;
+                guard.audio_active = false;
+                guard.audio_wav_path = None;
+                guard.audio_playback_nonce = 0;
+                guard.stage_screen_rect = None;
+            } else {
+                guard.force_reassert_visibility = true;
+            }
             guard.control_version = guard.control_version.wrapping_add(1);
         }
+        self.outfit_ready_cv.notify_all();
+    }
+
+    pub fn is_modal_suppressed(&self) -> bool {
+        self.modal_suppressed.load(Ordering::Acquire)
+    }
+
+    /// Wake the native stage after `Alt+Tab` focus or tray restore: clears modal suppression,
+    /// reasserts Win32 visibility & Z-order, and grants a fresh D3D11 recovery attempt if
+    /// previously degraded.
+    pub fn wake(&self) {
+        self.modal_suppressed.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.force_reassert_visibility = true;
+            if guard.degraded_unrecoverable {
+                guard.degraded_unrecoverable = false;
+                guard.recovery_reset_requested = true;
+            }
+            guard.control_version = guard.control_version.wrapping_add(1);
+        }
+        self.outfit_ready_cv.notify_all();
     }
 
     /// Authoritative screen-space hit-test directly against the live D3D11 stage's
@@ -311,7 +451,11 @@ impl EmbeddedNativeStage {
         let Ok(guard) = self.shared.lock() else {
             return false;
         };
-        if !guard.visible || guard.hit_rects.is_empty() {
+        let suppressed = self.modal_suppressed.load(Ordering::Acquire);
+        if !compute_effective_visibility(guard.visible, suppressed)
+            || guard.degraded_unrecoverable
+            || guard.hit_rects.is_empty()
+        {
             return false;
         }
         let Some(rect) = guard.stage_screen_rect else {
@@ -395,33 +539,9 @@ fn create_overlay_stage_window() -> Result<HWND, String> {
     }
 }
 
-fn run_embedded_stage_thread(
-    shared: Arc<Mutex<SharedControl>>,
-    outfit_ready_cv: Arc<Condvar>,
-    stop: Arc<AtomicBool>,
-) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
-
-    if let Err(err) = run_embedded_stage_loop(&shared, &outfit_ready_cv, &stop) {
-        if let Ok(mut g) = shared.lock() {
-            g.last_error = Some(err);
-        }
-        outfit_ready_cv.notify_all();
-    }
-
-    unsafe {
-        CoUninitialize();
-    }
-}
-
-fn run_embedded_stage_loop(
-    shared: &Arc<Mutex<SharedControl>>,
-    outfit_ready_cv: &Arc<Condvar>,
-    stop: &Arc<AtomicBool>,
-) -> Result<(), String> {
-    let stage_hwnd = create_overlay_stage_window()?;
+fn create_dcomp_pipeline(
+    stage_hwnd: HWND,
+) -> Result<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual), String> {
     let dcomp_device: IDCompositionDevice = unsafe {
         DCompositionCreateDevice::<Option<&IDXGIDevice>, IDCompositionDevice>(None)
             .map_err(|e| format!("DCompositionCreateDevice failed: {e}"))?
@@ -444,10 +564,45 @@ fn run_embedded_stage_loop(
             .Commit()
             .map_err(|e| format!("DirectComposition initial Commit failed: {e}"))?;
     }
+    Ok((dcomp_device, dcomp_target, dcomp_visual))
+}
+
+fn run_embedded_stage_thread(
+    shared: Arc<Mutex<SharedControl>>,
+    modal_suppressed: Arc<AtomicBool>,
+    outfit_ready_cv: Arc<Condvar>,
+    stop: Arc<AtomicBool>,
+) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+
+    if let Err(err) = run_embedded_stage_loop(&shared, &modal_suppressed, &outfit_ready_cv, &stop) {
+        if let Ok(mut g) = shared.lock() {
+            g.degraded_unrecoverable = true;
+            g.last_error = Some(err);
+        }
+        outfit_ready_cv.notify_all();
+    }
+
+    unsafe {
+        CoUninitialize();
+    }
+}
+
+fn run_embedded_stage_loop(
+    shared: &Arc<Mutex<SharedControl>>,
+    modal_suppressed: &Arc<AtomicBool>,
+    outfit_ready_cv: &Arc<Condvar>,
+    stop: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let stage_hwnd = create_overlay_stage_window()?;
+    let (mut dcomp_device, mut dcomp_target, mut dcomp_visual) = create_dcomp_pipeline(stage_hwnd)?;
 
     let mut renderer: Option<D3D11StageRenderer> = None;
     let mut active_outfit: Option<LoadedOutfit> = None;
     let mut active_path: Option<PathBuf> = None;
+    let mut recovery = D3D11RecoveryTracker::default();
     let mut motion = StageMotion::default();
     let mut last_mood = String::from("Normal");
     let mut last_posture = String::from("idle_calm");
@@ -476,6 +631,7 @@ fn run_embedded_stage_loop(
     let mut audio_playback_nonce: u64 = 0;
 
     let mut stage_visible = false;
+    let mut force_reassert_visibility = false;
     let mut last_pos: Option<(i32, i32, u32, u32)> = None;
     let mut prev_stage_origin: Option<(i32, i32)> = None;
     let mut prev_cursor_pos: Option<(i32, i32)> = None;
@@ -498,6 +654,14 @@ fn run_embedded_stage_loop(
                     seen_control_version = g.control_version;
                     owner_raw = g.owner_hwnd;
                     want_visible = g.visible;
+                    if g.force_reassert_visibility {
+                        g.force_reassert_visibility = false;
+                        force_reassert_visibility = true;
+                    }
+                    if g.recovery_reset_requested {
+                        g.recovery_reset_requested = false;
+                        recovery.reset_for_manual_wake();
+                    }
                     css_left = g.css_left;
                     css_top = g.css_top;
                     css_width = g.css_width;
@@ -526,71 +690,89 @@ fn run_embedded_stage_loop(
             Err(_) => break,
         }
 
-        // Load or hot-swap outfit whenever desired_path changes.
-        if let Some(ref path) = desired_path {
-            if active_path.as_ref() != Some(path) {
-                match load_outfit(path) {
-                    Ok(mut loaded) => {
-                        let mask = AlphaMask::from_outfit(&loaded, 480);
-                        let (mask_aspect, hit_rects) = mask.normalized_hit_rects(48);
-                        let hit_part_rects = mask.normalized_hit_part_rects(48);
-                        let init_w = (css_width * css_ratio).round().max(64.0) as u32;
-                        let init_h = (css_height * css_ratio).round().max(64.0) as u32;
+        // Load or hot-swap outfit whenever desired_path changes (or after manual wake resets recovery).
+        if !recovery.degraded_unrecoverable {
+            if let Some(ref path) = desired_path {
+                if active_path.as_ref() != Some(path) || renderer.is_none() {
+                    match load_outfit(path) {
+                        Ok(mut loaded) => {
+                            let mask = AlphaMask::from_outfit(&loaded, 480);
+                            let (mask_aspect, hit_rects) = mask.normalized_hit_rects(48);
+                            let hit_part_rects = mask.normalized_hit_part_rects(48);
+                            let init_w = (css_width * css_ratio).round().max(64.0) as u32;
+                            let init_h = (css_height * css_ratio).round().max(64.0) as u32;
 
-                        let gpu_result = if let Some(ref mut ren) = renderer {
-                            ren.reload_outfit(&loaded)
-                        } else {
-                            match D3D11StageRenderer::new(
-                                &dcomp_visual,
-                                init_w,
-                                init_h,
-                                &loaded,
-                                None,
-                                css_ratio,
-                                false,
-                            ) {
-                                Ok(ren) => {
-                                    let _ = unsafe { dcomp_device.Commit() };
-                                    renderer = Some(ren);
-                                    Ok(())
+                            let gpu_result = if let Some(ref mut ren) = renderer {
+                                ren.reload_outfit(&loaded)
+                            } else {
+                                match D3D11StageRenderer::new(
+                                    &dcomp_visual,
+                                    init_w,
+                                    init_h,
+                                    &loaded,
+                                    None,
+                                    css_ratio,
+                                    false,
+                                ) {
+                                    Ok(ren) => {
+                                        let _ = unsafe { dcomp_device.Commit() };
+                                        renderer = Some(ren);
+                                        Ok(())
+                                    }
+                                    Err(err) => Err(err),
                                 }
-                                Err(err) => Err(err),
-                            }
-                        };
+                            };
 
-                        match gpu_result {
-                            Ok(()) => {
-                                loaded.release_cpu_textures();
-                                let adapter = renderer
-                                    .as_ref()
-                                    .map(|r| r.adapter_name().to_string())
-                                    .unwrap_or_default();
-                                active_outfit = Some(loaded);
-                                active_path = Some(path.clone());
-                                if let Ok(mut g) = shared.lock() {
-                                    g.loaded_layout_path = Some(path.clone());
-                                    g.outfit_revision = g.outfit_revision.wrapping_add(1).max(1);
-                                    g.adapter_name = adapter;
-                                    g.mask_aspect = mask_aspect;
-                                    g.hit_rects = hit_rects;
-                                    g.hit_part_rects = hit_part_rects;
-                                    g.last_error = None;
+                            match gpu_result {
+                                Ok(()) => {
+                                    loaded.release_cpu_textures();
+                                    recovery.record_success();
+                                    let adapter = renderer
+                                        .as_ref()
+                                        .map(|r| r.adapter_name().to_string())
+                                        .unwrap_or_default();
+                                    active_outfit = Some(loaded);
+                                    active_path = Some(path.clone());
+                                    if let Ok(mut g) = shared.lock() {
+                                        g.loaded_layout_path = Some(path.clone());
+                                        g.outfit_revision = g.outfit_revision.wrapping_add(1).max(1);
+                                        g.adapter_name = adapter;
+                                        g.mask_aspect = mask_aspect;
+                                        g.hit_rects = hit_rects;
+                                        g.hit_part_rects = hit_part_rects;
+                                        g.degraded_unrecoverable = false;
+                                        g.last_error = None;
+                                    }
+                                    outfit_ready_cv.notify_all();
                                 }
-                                outfit_ready_cv.notify_all();
-                            }
-                            Err(err) => {
-                                if let Ok(mut g) = shared.lock() {
-                                    g.last_error = Some(err);
+                                Err(err) => {
+                                    let action = recovery.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS);
+                                    if matches!(action, RecoveryAction::GiveUpDegraded) {
+                                        unsafe {
+                                            let _ = ShowWindow(stage_hwnd, SW_HIDE);
+                                        }
+                                        stage_visible = false;
+                                    }
+                                    if let Ok(mut g) = shared.lock() {
+                                        if matches!(action, RecoveryAction::GiveUpDegraded) {
+                                            g.degraded_unrecoverable = true;
+                                            g.stage_screen_rect = None;
+                                        }
+                                        g.last_error = Some(err);
+                                    }
+                                    outfit_ready_cv.notify_all();
+                                    if let RecoveryAction::Retry { backoff_ms, .. } = action {
+                                        thread::sleep(Duration::from_millis(backoff_ms));
+                                    }
                                 }
-                                outfit_ready_cv.notify_all();
                             }
                         }
-                    }
-                    Err(err) => {
-                        if let Ok(mut g) = shared.lock() {
-                            g.last_error = Some(err);
+                        Err(err) => {
+                            if let Ok(mut g) = shared.lock() {
+                                g.last_error = Some(err);
+                            }
+                            outfit_ready_cv.notify_all();
                         }
-                        outfit_ready_cv.notify_all();
                     }
                 }
             }
@@ -659,7 +841,12 @@ fn run_embedded_stage_loop(
                     && !IsIconic(owner_hwnd).as_bool()
             };
 
-        let should_show = want_visible && owner_live && renderer.is_some() && active_outfit.is_some();
+        let suppressed = modal_suppressed.load(Ordering::Acquire);
+        let should_show = compute_effective_visibility(want_visible, suppressed)
+            && !recovery.degraded_unrecoverable
+            && owner_live
+            && renderer.is_some()
+            && active_outfit.is_some();
         if !should_show {
             if stage_visible {
                 unsafe {
@@ -671,7 +858,13 @@ fn run_embedded_stage_loop(
                 }
             }
             last_frame = Instant::now();
-            thread::sleep(Duration::from_millis(60));
+            if let Ok(g) = shared.lock() {
+                if g.control_version == seen_control_version && !stop.load(Ordering::Relaxed) {
+                    let _ = outfit_ready_cv.wait_timeout(g, Duration::from_millis(60));
+                }
+            } else {
+                thread::sleep(Duration::from_millis(60));
+            }
             continue;
         }
 
@@ -727,8 +920,11 @@ fn run_embedded_stage_loop(
             let next_after_owner = GetWindow(owner_hwnd, GW_HWNDNEXT).ok();
             let z_drifted = next_after_owner != Some(stage_hwnd);
             let geom_changed = last_pos != Some((target_x, target_y, target_w, target_h));
+            let need_reassert = force_reassert_visibility;
+            force_reassert_visibility = false;
+            let mut resize_err: Option<String> = None;
 
-            if !stage_visible || geom_changed || z_drifted || topmost_changed {
+            if !stage_visible || geom_changed || z_drifted || topmost_changed || need_reassert {
                 let was_hidden = !stage_visible;
                 let _ = SetWindowPos(
                     stage_hwnd,
@@ -767,9 +963,12 @@ fn run_embedded_stage_loop(
                 }
                 if let Some(ref mut ren) = renderer {
                     if last_pos.map(|p| (p.2, p.3)) != Some((target_w, target_h)) {
-                        ren.resize(target_w, target_h);
-                        let _ = dcomp_device.Commit();
-                    } else if was_hidden {
+                        if let Err(err) = ren.try_resize(target_w, target_h) {
+                            resize_err = Some(err);
+                        } else {
+                            let _ = dcomp_device.Commit();
+                        }
+                    } else if was_hidden || need_reassert {
                         let _ = dcomp_device.Commit();
                     }
                 }
@@ -778,6 +977,73 @@ fn run_embedded_stage_loop(
                 if let Ok(mut g) = shared.lock() {
                     g.stage_screen_rect = Some((target_x, target_y, target_w, target_h));
                 }
+            }
+
+            if let Some(err) = resize_err {
+                eprintln!("[Elaina Native Stage] D3D11 resize error, triggering recovery: {err}");
+                let action = recovery.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS);
+                renderer = None;
+                match action {
+                    RecoveryAction::Retry { attempt, backoff_ms } => {
+                        thread::sleep(Duration::from_millis(backoff_ms));
+                        if let Some(ref path) = active_path {
+                            let recover_res = create_dcomp_pipeline(stage_hwnd).and_then(
+                                |(new_dev, new_target, new_visual)| {
+                                    let mut reloaded = load_outfit(path)?;
+                                    let new_ren = D3D11StageRenderer::new(
+                                        &new_visual,
+                                        target_w,
+                                        target_h,
+                                        &reloaded,
+                                        None,
+                                        scale,
+                                        false,
+                                    )?;
+                                    dcomp_device = new_dev;
+                                    dcomp_target = new_target;
+                                    dcomp_visual = new_visual;
+                                    let _ = dcomp_device.Commit();
+                                    reloaded.release_cpu_textures();
+                                    Ok((new_ren, reloaded))
+                                },
+                            );
+                            match recover_res {
+                                Ok((new_ren, reloaded)) => {
+                                    eprintln!(
+                                        "[Elaina Native Stage] D3D11 recovered after resize failure (attempt {attempt})"
+                                    );
+                                    renderer = Some(new_ren);
+                                    active_outfit = Some(reloaded);
+                                    recovery.record_success();
+                                    force_reassert_visibility = true;
+                                    if let Ok(mut g) = shared.lock() {
+                                        g.degraded_unrecoverable = false;
+                                        g.last_error = None;
+                                    }
+                                }
+                                Err(rec_err) => {
+                                    eprintln!(
+                                        "[Elaina Native Stage] D3D11 resize recovery attempt {attempt} failed: {rec_err}"
+                                    );
+                                    if let Ok(mut g) = shared.lock() {
+                                        g.last_error = Some(rec_err);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    RecoveryAction::GiveUpDegraded => {
+                        eprintln!("[Elaina Native Stage] D3D11 unrecoverable after resize failures; degrading to Canvas 2D: {err}");
+                        let _ = ShowWindow(stage_hwnd, SW_HIDE);
+                        stage_visible = false;
+                        if let Ok(mut g) = shared.lock() {
+                            g.degraded_unrecoverable = true;
+                            g.stage_screen_rect = None;
+                            g.last_error = Some(err);
+                        }
+                    }
+                }
+                continue;
             }
         }
 
@@ -843,8 +1109,81 @@ fn run_embedded_stage_loop(
 
         let frame = motion.step_with_audio_state(dt, frame_mouth, effective_audio_active);
 
-        if let (Some(ref mut ren), Some(ref outfit)) = (&mut renderer, &active_outfit) {
-            let _ = ren.render_frame(outfit, &frame, None);
+        let render_result = if let (Some(ref mut ren), Some(ref outfit)) = (&mut renderer, &active_outfit) {
+            ren.render_frame(outfit, &frame, None)
+        } else {
+            Ok(())
+        };
+
+        if let Err(err) = render_result {
+            eprintln!("[Elaina Native Stage] D3D11 render_frame error, attempting recovery: {err}");
+            let action = recovery.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS);
+            renderer = None;
+            match action {
+                RecoveryAction::Retry { attempt, backoff_ms } => {
+                    thread::sleep(Duration::from_millis(backoff_ms));
+                    if let Some(ref path) = active_path {
+                        let recover_res = create_dcomp_pipeline(stage_hwnd).and_then(
+                            |(new_dev, new_target, new_visual)| {
+                                let mut reloaded = load_outfit(path)?;
+                                let new_ren = D3D11StageRenderer::new(
+                                    &new_visual,
+                                    target_w,
+                                    target_h,
+                                    &reloaded,
+                                    None,
+                                    scale,
+                                    false,
+                                )?;
+                                dcomp_device = new_dev;
+                                dcomp_target = new_target;
+                                dcomp_visual = new_visual;
+                                let _ = unsafe { dcomp_device.Commit() };
+                                reloaded.release_cpu_textures();
+                                Ok((new_ren, reloaded))
+                            },
+                        );
+                        match recover_res {
+                            Ok((new_ren, reloaded)) => {
+                                eprintln!(
+                                    "[Elaina Native Stage] D3D11 device recovered cleanly (attempt {attempt})"
+                                );
+                                renderer = Some(new_ren);
+                                active_outfit = Some(reloaded);
+                                recovery.record_success();
+                                force_reassert_visibility = true;
+                                if let Ok(mut g) = shared.lock() {
+                                    g.degraded_unrecoverable = false;
+                                    g.last_error = None;
+                                }
+                            }
+                            Err(rec_err) => {
+                                eprintln!(
+                                    "[Elaina Native Stage] D3D11 recovery attempt {attempt} failed: {rec_err}"
+                                );
+                                if let Ok(mut g) = shared.lock() {
+                                    g.last_error = Some(rec_err);
+                                }
+                            }
+                        }
+                    }
+                }
+                RecoveryAction::GiveUpDegraded => {
+                    eprintln!("[Elaina Native Stage] D3D11 recovery exhausted; surfacing degraded for Canvas 2D fallback: {err}");
+                    unsafe {
+                        let _ = ShowWindow(stage_hwnd, SW_HIDE);
+                    }
+                    stage_visible = false;
+                    if let Ok(mut g) = shared.lock() {
+                        g.degraded_unrecoverable = true;
+                        g.stage_screen_rect = None;
+                        g.last_error = Some(err);
+                    }
+                }
+            }
+            continue;
+        } else if recovery.consecutive_failures > 0 {
+            recovery.record_success();
         }
 
         // Adaptive frame pacing:
@@ -920,7 +1259,10 @@ pub(crate) fn hit_test_normalized_letterbox(
 
 #[cfg(test)]
 mod tests {
-    use super::hit_test_normalized_letterbox;
+    use super::{
+        compute_effective_visibility, hit_test_normalized_letterbox, D3D11RecoveryTracker,
+        RecoveryAction, SharedControl, MAX_D3D11_RECOVERY_ATTEMPTS,
+    };
 
     #[test]
     fn screen_hit_test_matches_letterboxed_silhouette_and_rejects_transparent_margins() {
@@ -931,5 +1273,75 @@ mod tests {
         assert!(!hit_test_normalized_letterbox((1452, 340, 660, 1000), 0.66, &rects, 1518, 840));
         // Outside stage rect must miss.
         assert!(!hit_test_normalized_letterbox((1452, 340, 660, 1000), 0.66, &rects, 100, 100));
+    }
+
+    #[test]
+    fn modal_suppression_is_orthogonal_to_logical_visibility_and_stale_epoch_hide_is_ignored() {
+        // Logical visible=true stays preserved across modal suppress/unsuppress cycles.
+        assert!(compute_effective_visibility(true, false));
+        assert!(!compute_effective_visibility(true, true));
+        assert!(!compute_effective_visibility(false, false));
+        assert!(!compute_effective_visibility(false, true));
+
+        let mut ctrl = SharedControl::default();
+        ctrl.visible = true;
+        ctrl.active_mount_epoch = 2;
+
+        // Stale unmount hide from mount epoch 1 MUST NOT clobber mount epoch 2's visibility.
+        assert!(!ctrl.apply_hide_with_epoch(Some(1)));
+        assert!(ctrl.visible);
+
+        // Matching epoch 2 hide succeeds.
+        assert!(ctrl.apply_hide_with_epoch(Some(2)));
+        assert!(!ctrl.visible);
+
+        // Unversioned (legacy) hide still succeeds.
+        ctrl.visible = true;
+        assert!(ctrl.apply_hide_with_epoch(None));
+        assert!(!ctrl.visible);
+    }
+
+    #[test]
+    fn d3d11_recovery_tracker_bounds_retries_degrades_and_resets_on_wake() {
+        let mut tracker = D3D11RecoveryTracker::default();
+        assert_eq!(
+            tracker.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS),
+            RecoveryAction::Retry {
+                attempt: 1,
+                backoff_ms: 120,
+            }
+        );
+        assert!(!tracker.degraded_unrecoverable);
+        assert_eq!(
+            tracker.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS),
+            RecoveryAction::Retry {
+                attempt: 2,
+                backoff_ms: 240,
+            }
+        );
+        assert_eq!(
+            tracker.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS),
+            RecoveryAction::Retry {
+                attempt: 3,
+                backoff_ms: 480,
+            }
+        );
+        // 4th consecutive failure exhausts retry budget and surfaces degraded state.
+        assert_eq!(
+            tracker.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS),
+            RecoveryAction::GiveUpDegraded
+        );
+        assert!(tracker.degraded_unrecoverable);
+
+        // Manual wake (Alt+Tab / Tray Show) resets recovery state for a fresh attempt.
+        tracker.reset_for_manual_wake();
+        assert!(!tracker.degraded_unrecoverable);
+        assert_eq!(tracker.consecutive_failures, 0);
+
+        // Successful render after transient failure resets consecutive failure count.
+        let _ = tracker.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS);
+        tracker.record_success();
+        assert_eq!(tracker.consecutive_failures, 0);
+        assert!(!tracker.degraded_unrecoverable);
     }
 }

@@ -30,6 +30,7 @@ import { MANAGED_WINDOWS } from "../Service/managedWindows";
 import { elainaPropHat } from "../assets/grimoireAssets";
 
 const CLOSED_MOUTH_SIGNAL: MouthSignal = Object.freeze({ read: () => 0 });
+let activeNativeStageMountToken = 0;
 
 interface MascotCanvasProps {
   mouthSignal?: MouthSignal;
@@ -347,6 +348,14 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   // Falls back transparently to Canvas 2D on Linux/macOS, Playwright fixtures, or ELAINA_DISABLE_NATIVE_STAGE=1.
   useEffect(() => {
     if (!syncRender || !layout) return;
+    const mountToken = ++activeNativeStageMountToken;
+    const scheduleStaleSafeHide = () => {
+      queueMicrotask(() => {
+        if (activeNativeStageMountToken === mountToken && nativeMaskRef.current) {
+          void commandBus.hideNativeMascotStage();
+        }
+      });
+    };
     const layoutPath = resolveModelLayoutPath(layout.cache_dir);
     if (
       nativeStageMode === "active"
@@ -354,9 +363,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       && nativeSyncedLayoutPathRef.current === layoutPath
     ) {
       return () => {
-        if (nativeMaskRef.current) {
-          void commandBus.hideNativeMascotStage();
-        }
+        scheduleStaleSafeHide();
       };
     }
     let disposed = false;
@@ -407,9 +414,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
     return () => {
       disposed = true;
-      if (nativeMaskRef.current) {
-        void commandBus.hideNativeMascotStage();
-      }
+      scheduleStaleSafeHide();
     };
   }, [syncRender, layout]);
 
@@ -1245,12 +1250,35 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     canvas.width = 1;
     canvas.height = 1;
 
+    let disposed = false;
+    let zeroRectRetryRaf = 0;
+    let zeroRectRetries = 0;
+    const MAX_ZERO_RECT_RETRIES = 6;
+    const cancelZeroRectRetry = () => {
+      if (zeroRectRetryRaf) {
+        window.cancelAnimationFrame(zeroRectRetryRaf);
+        zeroRectRetryRaf = 0;
+      }
+    };
+
     const pushNativeGeometry = (force: boolean) => {
       const target = canvasRef.current;
       const mask = nativeMaskRef.current;
-      if (!target || !mask) return;
+      if (!target || !mask || disposed) return;
       const rect = target.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      if (rect.width <= 0 || rect.height <= 0) {
+        if (force && zeroRectRetries < MAX_ZERO_RECT_RETRIES) {
+          zeroRectRetries += 1;
+          cancelZeroRectRetry();
+          zeroRectRetryRaf = window.requestAnimationFrame(() => {
+            zeroRectRetryRaf = 0;
+            if (!disposed) pushNativeGeometry(true);
+          });
+        }
+        return;
+      }
+      zeroRectRetries = 0;
+      cancelZeroRectRetry();
 
       const prev = nativeLastRectRef.current;
       const movedOrResized =
@@ -1281,6 +1309,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           css_pixel_ratio: window.devicePixelRatio || 1,
           client_known_revision: mask.revision,
         })
+        .then((reply) => {
+          if (!disposed && reply && reply.status !== "supported") {
+            setNativeStageMode("fallback");
+          }
+        })
         .catch(() => {});
     };
 
@@ -1288,6 +1321,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
     const timers: number[] = [];
     const scheduleRestoreSync = () => {
+      zeroRectRetries = 0;
       nativeLastRectRef.current = null;
       window.requestAnimationFrame(() => {
         window.requestAnimationFrame(() => pushNativeGeometry(true));
@@ -1296,7 +1330,6 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       timers.push(window.setTimeout(() => pushNativeGeometry(true), 500));
     };
 
-    let disposed = false;
     let unlistenRestored: (() => void) | undefined;
     let unlistenModal: (() => void) | undefined;
     void safeListen("companion-restored", () => {
@@ -1315,7 +1348,21 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     }).catch(() => {});
 
     const onResize = () => pushNativeGeometry(false);
+    const onFocus = () => {
+      if (disposed) return;
+      zeroRectRetries = 0;
+      nativeLastRectRef.current = null;
+      pushNativeGeometry(true);
+    };
+    const onVisibilityChange = () => {
+      if (disposed || document.hidden) return;
+      zeroRectRetries = 0;
+      nativeLastRectRef.current = null;
+      pushNativeGeometry(true);
+    };
     window.addEventListener("resize", onResize);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(() => pushNativeGeometry(false));
@@ -1327,9 +1374,12 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
     return () => {
       disposed = true;
+      cancelZeroRectRetry();
       window.clearInterval(timer);
       timers.forEach((id) => window.clearTimeout(id));
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       ro?.disconnect();
       unlistenRestored?.();
       unlistenModal?.();
@@ -1711,7 +1761,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           nativeLastRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
           void commandBus
             .syncNativeMascotStage({
-              visible: renderActive,
+              visible: true,
               css_left: rect.left,
               css_top: rect.top,
               css_width: rect.width,

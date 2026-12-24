@@ -1271,3 +1271,52 @@ Startup sync result: deployed (`deploy-debug.ps1 -NoRestart -SkipWeb` in 30s).
 Problems encountered: initial `isFullScreenOverlay` expansion violated `check-window-shell.mjs` window-state separation; reverted to `showSettings || loadingVisible` and extended `check-window-shell.mjs` to inspect `SettingsWindowHost.tsx`.
 Remaining risks/follow-up: live visual check of splash face image, handbook calligraphy font lazy load, and webcam JPEG capture.
 Commit: pending.
+
+## Wave 11E Plan: Raise WebView2 V8 Heap Cap to Prevent Theater Renderer OOM Crashes
+
+Scope:
+- Forensic inspection of two Chromium Crashpad renderer dumps (`5c1fa71b-ad7e-4a1b-8ba8-3d728fc25b94.dmp` at 23:26:18 and `f4e3af0e-65b3-486c-9896-088b022d479a.dmp` at 09:21:30) confirmed `0xe0000008` (`Reached heap limit` / `Ineffective mark-compacts near heap limit`) right at `191.74 MB / 192.98 MB` (`old-space ~145 MB`, `lo-space ~42–51 MB`) while the host still had `>10 GB` commit RAM available.
+- Root cause: Wave 8's `--js-flags=--max-old-space-size=192` imposed a hard V8 abort ceiling that is too low for large Theater libraries (`39` cards totaling `17.46 MB` JSON on disk, including `1.5 MB` lorebooks and `2.23 MB` regex scripts) combined with long multi-branch Theater sessions (`87` nodes / `2.3 MB` JSON).
+- Raise the shared WebView2 V8 heap ceiling in both `window_manager.rs` and `tauri.conf.json` from `192` to `768` MB so V8 allocates pages on demand without aborting long Theater sessions, while keeping both configs strictly identical for shared WebView2 environment compatibility (`check-window-shell.mjs`).
+
+Affected surfaces:
+- `elaina-rs/crates/tauri/src/window_manager.rs`
+- `elaina-rs/crates/tauri/tauri.conf.json`
+- `elaina-rs/Docs/programs/PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md`
+
+Path/OS compatibility check:
+- `additionalBrowserArgs` / `APP_WEBVIEW_BROWSER_ARGS` applies to Windows WebView2; Linux/macOS targets ignore WebView2 browser args cleanly.
+
+Implementation steps:
+1. Update `APP_WEBVIEW_BROWSER_ARGS` in `crates/tauri/src/window_manager.rs` and `additionalBrowserArgs` in `crates/tauri/tauri.conf.json` from `--max-old-space-size=192` to `--max-old-space-size=768`.
+2. Run `check:window-shell`, `check:docs`, and `cargo test -p elaina-tauri --lib`.
+3. Rebuild and deploy both Debug (`Startup/elaina-tauri-debug.exe`) and Release (`Startup/elaina-tauri.exe`, also bringing the prior DeepSeek SPreset `reasoning_content` fix into Release).
+
+Verification:
+- `node E:\Elaina\elaina-rs\Web\scripts\check-window-shell.mjs`
+- `npm --prefix E:\Elaina\elaina-rs\Web run check:docs`
+- `cargo test --manifest-path E:\Elaina\elaina-rs\Cargo.toml -p elaina-tauri --lib`
+
+Real-run plan:
+- Build and verify both Debug and Release Windows executables, sync both to `E:\Elaina\Startup\`, and confirm SHA-256 parity.
+
+Startup sync plan:
+- Debug: `powershell -ExecutionPolicy Bypass -File E:\Elaina\elaina-rs\scripts\deploy-debug.ps1 -NoRestart -SkipWeb`
+- Release: `cargo build --manifest-path E:\Elaina\elaina-rs\Cargo.toml -p elaina-tauri --release` and atomic copy to `E:\Elaina\Startup\elaina-tauri.exe` (keeping `elaina-tauri.previous.exe` backup).
+
+Rollback/follow-up risks:
+- Follow-up optimization: lazy-load `lorebook` / `regexScripts` per character card on demand in `TheaterCodexView` instead of returning all 39 full cards in `theater_get_state` to further trim baseline Theater JS heap.
+
+### Wave 11E Results
+
+Changed:
+- Raised shared WebView2 V8 heap ceiling from `192` to `768` MB (`--js-flags=--max-old-space-size=768`) in both `crates/tauri/src/window_manager.rs` (`APP_WEBVIEW_BROWSER_ARGS`) and `crates/tauri/tauri.conf.json` (`additionalBrowserArgs`).
+Verified:
+- `node Web/scripts/check-window-shell.mjs` — PASS (confirmed identical args across `tauri.conf.json` and `window_manager.rs`).
+- `npm --prefix Web run check:docs` — PASS (189 links in 51 files).
+- `cargo test -p elaina-tauri --lib` — PASS.
+Real-run result: rebuilt Windows Debug (`57.0 MB`, SHA-256 `3B48F2BD1EDEABAABA37D45D72E08F018FA3B148DCE2A435404F5B1C2873632E`) and Release (`30.7 MB`, SHA-256 `47E11E2243AD6D26E6EC8E13D17612EE8A800F56593BC692B293A8D7F9C1FFFC`, also bundling the prior DeepSeek `reasoning_content` compatibility patch); sustained multi-hour Theater OOM stability awaits live user run.
+Startup sync result: deployed (`Startup/elaina-tauri-debug.exe` and `Startup/elaina-tauri.exe`, both SHA-256 verified with `.previous.exe` backups).
+Problems encountered: none.
+Remaining risks/follow-up: lazy-loading full card `lorebook`/`regexScripts` in `theater_get_state` remains an optional future optimization to reduce baseline Theater V8 heap on large card collections.
+Commit: pending.

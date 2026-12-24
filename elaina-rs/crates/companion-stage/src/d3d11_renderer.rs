@@ -394,10 +394,14 @@ impl D3D11StageRenderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
+        let _ = self.try_resize(width, height);
+    }
+
+    pub fn try_resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         let w = width.max(1);
         let h = height.max(1);
-        if self.width == w && self.height == h {
-            return;
+        if self.width == w && self.height == h && self.rtv.is_some() {
+            return Ok(());
         }
         self.width = w;
         self.height = h;
@@ -407,17 +411,22 @@ impl D3D11StageRenderer {
             }
             self.context.OMSetRenderTargets(None, None);
             self.rtv = None;
-            if self
-                .swap_chain
-                .ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0))
-                .is_ok()
-            {
-                self.rtv = create_rtv(&self.device, &self.swap_chain).ok();
-                if let Some(ref mut d2d) = self.d2d_hud {
-                    let _ = d2d.rebind_backbuffer(&self.swap_chain);
-                }
+            self.swap_chain
+                .ResizeBuffers(
+                    2,
+                    w,
+                    h,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0),
+                )
+                .map_err(|e| format!("DXGI ResizeBuffers({w}x{h}) failed: {e}"))?;
+            let rtv = create_rtv(&self.device, &self.swap_chain)?;
+            self.rtv = Some(rtv);
+            if let Some(ref mut d2d) = self.d2d_hud {
+                let _ = d2d.rebind_backbuffer(&self.swap_chain);
             }
         }
+        Ok(())
     }
 
     pub fn render_frame(
@@ -427,7 +436,7 @@ impl D3D11StageRenderer {
         hud: Option<(&HudState, &HudLayout)>,
     ) -> Result<(), String> {
         let Some(ref rtv) = self.rtv else {
-            return Ok(());
+            return Err("D3D11 render target view missing after resize or device loss".into());
         };
         let vw = self.width as f32;
         let vh = self.height as f32;
@@ -607,7 +616,10 @@ impl D3D11StageRenderer {
 
             let hr = self.swap_chain.Present(1, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
             if hr.is_err() {
-                return Err(format!("DXGI Present failed: {hr:?}"));
+                let removed_reason = self.device.GetDeviceRemovedReason();
+                return Err(format!(
+                    "DXGI Present failed: {hr:?} (device_removed_reason={removed_reason:?})"
+                ));
             }
         }
         Ok(())

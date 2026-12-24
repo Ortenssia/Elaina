@@ -129,6 +129,25 @@ fn set_tray_tooltip(app_handle: &tauri::AppHandle, tooltip: &str) {
     }
 }
 
+fn wake_companion_stage_if_idle(app_handle: &tauri::AppHandle) {
+    let (low_memory_sleeping, in_place_modal_open) = app_handle
+        .state::<ManagedAppState>()
+        .lock()
+        .map(|state| {
+            let modal_open = state
+                .window_manager
+                .as_ref()
+                .is_some_and(|wm| wm.is_in_place_modal_open());
+            (state.low_memory_sleeping, modal_open)
+        })
+        .unwrap_or((false, false));
+    if low_memory_sleeping || in_place_modal_open {
+        return;
+    }
+    app_handle.state::<native_stage::NativeStageBridge>().wake();
+    let _ = app_handle.emit_to("main", "companion-restored", ());
+}
+
 fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.show();
@@ -138,6 +157,7 @@ fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
             state.low_memory_sleeping = false;
         }
         set_tray_tooltip(app_handle, "Elaina");
+        wake_companion_stage_if_idle(app_handle);
         return;
     }
 
@@ -313,9 +333,13 @@ fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) 
                 .read()
                 .map(|mode| *mode == elaina_core::runtime::ProactiveModeId::Companion)
                 .unwrap_or(false);
+            let in_place_modal_open = app_handle
+                .try_state::<Arc<window_manager::WindowManager>>()
+                .is_some_and(|wm| wm.is_in_place_modal_open());
             let decision = if idle_due
                 && companion_mode
                 && !sleeping
+                && !in_place_modal_open
                 && runtime.queued_life_intent_for_wake().is_none()
             {
                 let last_user_interaction_at = runtime
@@ -899,6 +923,13 @@ pub fn run() {
             low_memory_sleeping: false,
         }))
         .manage(native_stage::NativeStageBridge::new())
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::Focused(true) = event {
+                    wake_companion_stage_if_idle(window.app_handle());
+                }
+            }
+        })
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
