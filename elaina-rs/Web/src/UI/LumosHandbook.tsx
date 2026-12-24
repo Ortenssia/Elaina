@@ -253,10 +253,10 @@ function ensureHandbookCalligraphyFontLoaded() {
     .then(async (basePath) => {
       if (!basePath) return;
       const fontDir = basePath.replace(/\\/g, "/").replace(/\/[^/]+$/, "");
-      const url = convertFileSrc(`${fontDir}/MaShanZheng-Regular.ttf`);
-      const face = new FontFace("Ma Shan Zheng", `url("${url}") format("truetype")`, {
+      const url = convertFileSrc(`${fontDir}/MaShanZheng-Regular.woff2`);
+      const face = new FontFace("Ma Shan Zheng", `url("${url}") format("woff2")`, {
         style: "normal",
-        weight: "100 900",
+        weight: "400",
         display: "swap",
       });
       const loaded = await face.load();

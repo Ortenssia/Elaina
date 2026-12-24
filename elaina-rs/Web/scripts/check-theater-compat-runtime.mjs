@@ -10,6 +10,7 @@ import { launchTestBrowser } from "./lib/playwright-browser.mjs";
 
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
 const distDir = join(webRoot, "dist");
+const fontsDir = resolve(webRoot, "..", "..", "Data", "Fonts");
 const vendorPublicDir = join(webRoot, "public", "sandbox", "vendor");
 const sandboxHostDistHtml = join(distDir, "sandbox", "host.html");
 const sandboxBridgeDistJs = join(distDir, "sandbox", "bridge.js");
@@ -23,6 +24,11 @@ const MIME_BY_EXT = {
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".webp": "image/webp",
 };
 
 function transpileTsFile(srcPath, outPath, rewrites = []) {
@@ -263,13 +269,44 @@ async function runUnitChecks() {
 async function runPlaywrightSandboxChecks() {
   const proxyRequests = [];
   const vendorRequests = [];
+  const fontRequests = [];
+  const ttfFallbackRequests = [];
 
-  // Serve built dist/sandbox/* on 127.0.0.1 with mock /proxy endpoint
+  // Serve built dist/* and Data/Fonts/*.woff2 on 127.0.0.1 with mock /proxy endpoint
   const server = createServer((req, res) => {
     const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
     if (reqUrl.pathname === "/harness.html") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end("<!doctype html><html><body style='margin:0'><div id='mount'></div></body></html>");
+      return;
+    }
+    if (reqUrl.pathname.startsWith("/fonts/")) {
+      const rel = decodeURIComponent(reqUrl.pathname.slice("/fonts/".length));
+      fontRequests.push(rel);
+      if (rel.toLowerCase().endsWith(".ttf")) {
+        ttfFallbackRequests.push(rel);
+        res.writeHead(410, { "Content-Type": "text/plain" });
+        res.end("TTF fallback intentionally disabled in WOFF2 smoke test");
+        return;
+      }
+      const fontPath = resolve(fontsDir, rel);
+      if (fontPath.startsWith(fontsDir)) {
+        try {
+          const buf = readFileSync(fontPath);
+          const mime = MIME_BY_EXT[extname(fontPath).toLowerCase()] || "application/octet-stream";
+          res.writeHead(200, {
+            "Content-Type": mime,
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "public, max-age=86400",
+          });
+          res.end(buf);
+          return;
+        } catch {
+          // fall through to 404
+        }
+      }
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end(`Font not found: ${rel}`);
       return;
     }
     if (reqUrl.pathname === "/proxy") {
@@ -286,7 +323,9 @@ async function runPlaywrightSandboxChecks() {
     }
 
     let filePath = null;
-    if (reqUrl.pathname === "/host.html" || reqUrl.pathname === "/sandbox/host.html") {
+    if (reqUrl.pathname === "/" || reqUrl.pathname === "/index.html") {
+      filePath = join(distDir, "index.html");
+    } else if (reqUrl.pathname === "/host.html" || reqUrl.pathname === "/sandbox/host.html") {
       filePath = sandboxHostDistHtml;
     } else if (reqUrl.pathname === "/sandbox/bridge.js" || reqUrl.pathname === "/bridge.js") {
       filePath = sandboxBridgeDistJs;
@@ -304,6 +343,7 @@ async function runPlaywrightSandboxChecks() {
         const mime = MIME_BY_EXT[extname(filePath).toLowerCase()] || "application/octet-stream";
         res.writeHead(200, {
           "Content-Type": mime,
+          "Access-Control-Allow-Origin": "*",
           "Cache-Control": "public, max-age=31536000, immutable",
         });
         res.end(buf);
@@ -714,7 +754,514 @@ async function runPlaywrightSandboxChecks() {
       `Global variable object must stay structured & synchronously visible to immediate eventEmit, got: ${syncGlobalObjRes.text}`,
     );
 
-    console.log("Playwright sandbox isolation, lazy-load, /proxy routing, Proxy diagnostics, 20-turn reload & Route A real-pattern gates (Scenarios A-J) passed.");
+    // Scenario K: WOFF2 font loading inside sandbox/host.html with 0 `.ttf` fallback requests across A-K
+    await runScenario(
+      "sc_woff2_fonts",
+      `<div id="font-probe">
+        <span style="font-family:'LXGW WenKai';font-weight:400">文楷常规测试</span>
+        <span style="font-family:'LXGW WenKai';font-weight:500">文楷中等测试</span>
+        <span style="font-family:'Cinzel Decorative';font-weight:700">CAPUT VII</span>
+        <span style="font-family:'Ma Shan Zheng';font-weight:400">马善政书法</span>
+      </div>`,
+      "#font-probe",
+    );
+    const sandboxFontsStatus = await page.evaluate(async () => {
+      const iframe = document.querySelector("#mount iframe");
+      const doc = iframe?.contentDocument;
+      if (!doc) throw new Error("Missing sandbox iframe document");
+      await Promise.all([
+        doc.fonts.load('400 16px "LXGW WenKai"', "文楷常规"),
+        doc.fonts.load('500 16px "LXGW WenKai"', "文楷中等"),
+        doc.fonts.load('700 16px "Cinzel Decorative"', "CAPUT"),
+        doc.fonts.load('400 16px "Ma Shan Zheng"', "马善政"),
+      ]);
+      await doc.fonts.ready;
+      return Array.from(doc.fonts).map((f) => ({
+        family: f.family.replace(/^["']|["']$/g, ""),
+        weight: String(f.weight),
+        status: f.status,
+      }));
+    });
+    const hasLoadedFace = (list, family, weight) =>
+      list.some((f) => f.family === family && f.weight === weight && f.status === "loaded");
+    assert.ok(
+      hasLoadedFace(sandboxFontsStatus, "LXGW WenKai", "400"),
+      `Expected LXGW WenKai 400 loaded in host.html, got: ${JSON.stringify(sandboxFontsStatus)}`,
+    );
+    assert.ok(
+      hasLoadedFace(sandboxFontsStatus, "LXGW WenKai", "500"),
+      `Expected LXGW WenKai 500 loaded in host.html, got: ${JSON.stringify(sandboxFontsStatus)}`,
+    );
+    assert.ok(
+      hasLoadedFace(sandboxFontsStatus, "Cinzel Decorative", "700"),
+      `Expected Cinzel Decorative 700 loaded in host.html, got: ${JSON.stringify(sandboxFontsStatus)}`,
+    );
+    assert.ok(
+      hasLoadedFace(sandboxFontsStatus, "Ma Shan Zheng", "400"),
+      `Expected Ma Shan Zheng 400 loaded in host.html, got: ${JSON.stringify(sandboxFontsStatus)}`,
+    );
+    assert.deepEqual(
+      ttfFallbackRequests,
+      [],
+      `WOFF2 load in host.html must trigger 0 .ttf requests, got: ${ttfFallbackRequests.join(", ")}`,
+    );
+    for (const expectedWoff2 of [
+      "LXGWWenKai-Regular.woff2",
+      "LXGWWenKai-Medium.woff2",
+      "CinzelDecorative-Bold.woff2",
+      "MaShanZheng-Regular.woff2",
+    ]) {
+      assert.ok(
+        fontRequests.includes(expectedWoff2),
+        `Expected ${expectedWoff2} to be requested on /fonts/*, got: ${fontRequests.join(", ")}`,
+      );
+    }
+
+    // Scenario L: Real built split TheaterWindow interactive smoke test (15 modules + App.tsx WOFF2)
+    fontRequests.length = 0;
+    ttfFallbackRequests.length = 0;
+    const appContext = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    const appPage = await appContext.newPage();
+    await appPage.route("https://example.com/**", (route) => route.abort("failed"));
+    const pageErrors = [];
+    appPage.on("pageerror", (err) => pageErrors.push(String(err)));
+
+    await appPage.addInitScript(
+      ({ base }) => {
+        const counters = { sparksCalls: 0, sendCalls: 0, cancelCalls: 0 };
+        let pendingSendResolver = null;
+        window.__theaterSmokeCounters = counters;
+
+        const roseRaw = [
+          "夜风拂过，她轻声道：「我们走吧。」",
+          "",
+          "",
+          "",
+          "灯火映在青石板上，脚步声渐渐远去。",
+          "```html",
+          "<style>.rose-card{background:#FFF7FA;border:1px solid #FF85B3;--accent-color:#EC4899;padding:8px;border-radius:8px;color:#831843}</style>",
+          '<div class="rose-card"><img src="https://example.com/missing-avatar.png" width="80" height="80" /><span>玫瑰状态栏</span></div>',
+          "<script>TavernHelper.smokeUnsupportedMethod();</script>",
+          "```",
+        ].join("\n");
+
+        const cyberRaw = [
+          "全息终端闪烁着微光，她抬眼望向数据幕墙。",
+          "```html",
+          "<style>.hud-root{background:#0B1020;border:1px solid #00E5FF;--theme-accent:#06B6D4;color:#E2E8F0;padding:10px;border-radius:8px}</style>",
+          '<div class="hud-root" style="background:#0F172A">SYSTEM ONLINE</div>',
+          "```",
+        ].join("\n");
+
+        const mkSession = (id, cardId, title, turnId, rawOutput) => {
+          const turn = {
+            id: turnId,
+            role: "stage",
+            rawOutput,
+            beats: [
+              {
+                schemaId: "elaina.stage_beat.v1",
+                sequence: 1,
+                surface: "theater",
+                speakerId: title,
+                displayText: rawOutput,
+                speechText: "",
+                speechLanguage: "zh",
+                emotion: "gentle",
+                motion: "none",
+                pauseAfterMs: 0,
+                camera: "focus_speaker",
+                finalBeat: true,
+              },
+            ],
+            suggestedActions: ["默认选项一"],
+            metrics: {
+              provider: "openai",
+              model: "claude-sonnet-4",
+              promptTokens: 33200,
+              completionTokens: 2540,
+              cachedTokens: 31208,
+              cacheHitRatio: 0.94,
+              ttftMs: 420,
+              totalMs: 1800,
+              tps: 48.2,
+              usageEstimated: false,
+            },
+            createdAt: "2026-12-24T00:00:00Z",
+          };
+          const rootNode = {
+            id: `${turnId}_root`,
+            parentId: null,
+            userInput: null,
+            stageTurn: turn,
+            createdAt: "2026-12-24T00:00:00Z",
+          };
+          const childNode = {
+            id: `${turnId}_n2`,
+            parentId: rootNode.id,
+            userInput: "继续往前走",
+            stageTurn: turn,
+            createdAt: "2026-12-24T00:01:00Z",
+          };
+          return {
+            id,
+            title,
+            cardId,
+            memoryScope: "isolated",
+            flowbackOptIn: false,
+            worldbookIds: [],
+            turns: [
+              { id: `${turnId}_u1`, role: "user", userInput: "继续往前走", beats: [], createdAt: "2026-12-24T00:01:00Z" },
+              turn,
+            ],
+            storyNodes: [rootNode, childNode],
+            activeLeafId: childNode.id,
+            variables: {},
+            chronicles: [],
+            memoryTables: [],
+            streamOutput: true,
+            updatedAt: "2026-12-24T00:01:00Z",
+          };
+        };
+
+        const sessRose = mkSession("sess_rose", "card_rose", "蔷薇少女", "turn_rose_2", roseRaw);
+        const sessCyber = mkSession("sess_cyber", "card_cyber", "赛博终端", "turn_cyber_2", cyberRaw);
+        const sessionsById = { sess_rose: sessRose, sess_cyber: sessCyber };
+
+        const stateSnapshot = {
+          cards: [
+            {
+              id: "card_rose",
+              name: "蔷薇少女",
+              description: "玫瑰庄园测试卡",
+              personality: "",
+              scenario: "",
+              firstMes: roseRaw,
+              alternateGreetings: [],
+              tags: [],
+              visualKind: "avatar",
+              expressionSprites: {},
+              lorebook: [],
+              regexScripts: [],
+              preferredRenderMode: "tavern_compat",
+            },
+            {
+              id: "card_cyber",
+              name: "赛博终端",
+              description: "暗黑赛博测试卡",
+              personality: "",
+              scenario: "",
+              firstMes: cyberRaw,
+              alternateGreetings: [],
+              tags: [],
+              visualKind: "avatar",
+              expressionSprites: {},
+              lorebook: [],
+              regexScripts: [],
+              preferredRenderMode: "tavern_compat",
+            },
+          ],
+          sessions: [
+            {
+              id: "sess_rose",
+              title: "蔷薇少女",
+              cardId: "card_rose",
+              memoryScope: "isolated",
+              flowbackOptIn: false,
+              worldbookIds: [],
+              turnCount: 2,
+              updatedAt: "2026-12-24T00:01:00Z",
+            },
+            {
+              id: "sess_cyber",
+              title: "赛博终端",
+              cardId: "card_cyber",
+              memoryScope: "isolated",
+              flowbackOptIn: false,
+              worldbookIds: [],
+              turnCount: 2,
+              updatedAt: "2026-12-24T00:00:00Z",
+            },
+          ],
+          activeSessionId: "sess_rose",
+          presets: [],
+          worldbooks: [],
+          personas: [{ id: "p_default", name: "旅人", description: "" }],
+          defaultPersonaId: "p_default",
+          regexScripts: [],
+          modelProfiles: [],
+          globalVars: {},
+        };
+
+        let nextCbId = 1;
+        window.__TAURI_INTERNALS__ = {
+          metadata: {
+            currentWindow: { label: "theater" },
+            currentWebview: { label: "theater", windowLabel: "theater" },
+          },
+          transformCallback: () => nextCbId++,
+          convertFileSrc: (filePath) => {
+            const norm = String(filePath || "").replace(/\\/g, "/");
+            if (norm.startsWith("/fonts/")) return `${base}${norm}`;
+            return norm;
+          },
+          invoke: async (cmd, args = {}) => {
+            if (cmd === "get_my_label") return "theater";
+            if (cmd.startsWith("plugin:event|")) return 1;
+            if (cmd !== "dispatch_app_command") return null;
+
+            const envelope = args.command || {};
+            const kind = envelope.kind;
+            const payload = envelope.payload || {};
+            const ok = (data) => ({
+              protocol_version: "elaina.backend.v1.0",
+              command_id: envelope.id || "mock_cmd",
+              ok: true,
+              status: "completed",
+              payload: data,
+              timestamp: new Date().toISOString(),
+            });
+
+            if (kind === "render_resource_read" && payload.resource === "font_path") {
+              return ok("/fonts/LXGWWenKai-Regular.ttf");
+            }
+            if (kind === "settings_read") {
+              if (payload.scope === "runtime_config") {
+                return ok({
+                  reason_primary: { provider: "openai", model: "claude-sonnet-4" },
+                  providers: {},
+                });
+              }
+              if (payload.scope === "model_catalog") {
+                return ok({ version: 1, providers: {} });
+              }
+              if (payload.scope === "theater_state") {
+                return ok(stateSnapshot);
+              }
+              if (payload.scope === "theater_session") {
+                const sid = payload.session_id || payload.sessionId || "sess_rose";
+                return ok(sessionsById[sid] || sessRose);
+              }
+              if (payload.scope === "theater_card_gallery_files") {
+                return ok({
+                  cardId: payload.card_id || payload.cardId || "card_rose",
+                  directory: "",
+                  files: [],
+                });
+              }
+              return ok({});
+            }
+            if (payload.action === "theater_generate_sparks") {
+              counters.sparksCalls += 1;
+              const hint = payload.style_hint || payload.styleHint || "综合";
+              return ok({
+                sparks: [`[${hint}] 主动握住她的手`, `[${hint}] 轻笑一声回应`],
+                modelUsed: "claude-haiku-4-5",
+                session: sessRose,
+              });
+            }
+            if (payload.action === "theater_send_turn") {
+              counters.sendCalls += 1;
+              return await new Promise((resolveSend) => {
+                const timer = setTimeout(() => {
+                  pendingSendResolver = null;
+                  resolveSend(ok({ session: sessRose }));
+                }, 4000);
+                pendingSendResolver = () => {
+                  clearTimeout(timer);
+                  resolveSend(ok({ session: sessRose }));
+                };
+              });
+            }
+            if (payload.action === "theater_cancel_turn") {
+              counters.cancelCalls += 1;
+              if (pendingSendResolver) {
+                const fn = pendingSendResolver;
+                pendingSendResolver = null;
+                fn();
+              }
+              return ok({ cancelled: true });
+            }
+            return ok({});
+          },
+        };
+      },
+      { base: baseUrl },
+    );
+
+    await appPage.goto(`${baseUrl}/index.html?window=theater`, { waitUntil: "domcontentloaded" });
+    await appPage.waitForSelector(".theater-stage-root", { timeout: 10000 });
+    await appPage.waitForSelector(".tavern-prose-flow .theater-manuscript-para", { timeout: 10000 });
+
+    // L1. Verify App.tsx WOFF2 font loading (LXGW WenKai 400 & 500 + Cinzel Decorative 700, 0 .ttf)
+    await appPage.waitForFunction(
+      () => {
+        const list = Array.from(document.fonts);
+        const has = (fam, w) =>
+          list.some((f) => f.family.replace(/^["']|["']$/g, "") === fam && String(f.weight) === w && f.status === "loaded");
+        return (
+          has("LXGW WenKai", "400") &&
+          has("LXGW WenKai", "500") &&
+          has("Cinzel Decorative", "700")
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    assert.deepEqual(
+      ttfFallbackRequests,
+      [],
+      `App.tsx WOFF2 loading must trigger 0 .ttf requests, got: ${ttfFallbackRequests.join(", ")}`,
+    );
+    for (const expectedAppWoff2 of [
+      "LXGWWenKai-Regular.woff2",
+      "LXGWWenKai-Medium.woff2",
+      "CinzelDecorative-Bold.woff2",
+    ]) {
+      assert.ok(
+        fontRequests.includes(expectedAppWoff2),
+        `Expected App.tsx to request ${expectedAppWoff2} on /fonts/*, got: ${fontRequests.join(", ")}`,
+      );
+    }
+
+    // L2. Verify Adaptive Chameleon Light Rose palette + collapsed paragraph flow + tabular-nums sans metrics
+    const lightStageState = await appPage.evaluate(() => {
+      const root = document.querySelector(".theater-stage-root");
+      const paras = document.querySelectorAll(".tavern-prose-flow > .theater-manuscript-para");
+      const hasQuill = Boolean(document.querySelector(".theater-floating-quill"));
+      const hasWaxSeal = Boolean(document.querySelector(".theater-wax-seal"));
+      return {
+        stageTheme: root?.getAttribute("data-stage-theme"),
+        pipeline: root?.getAttribute("data-render-pipeline"),
+        adaptiveDark: root?.getAttribute("data-adaptive-dark"),
+        accent: root?.style.getPropertyValue("--card-accent").trim(),
+        accentInk: root?.style.getPropertyValue("--card-accent-ink").trim(),
+        paraCount: paras.length,
+        hasQuill,
+        hasWaxSeal,
+      };
+    });
+    assert.equal(lightStageState.stageTheme, "adaptive");
+    assert.equal(lightStageState.pipeline, "tavern_compat");
+    assert.equal(lightStageState.adaptiveDark, "0");
+    assert.ok(
+      lightStageState.accent && lightStageState.accent !== "#4B5563",
+      `Expected chromatic rose --card-accent, got: ${JSON.stringify(lightStageState)}`,
+    );
+    assert.ok(lightStageState.accentInk, "Expected --card-accent-ink set on adaptive light stage");
+    assert.equal(
+      lightStageState.paraCount,
+      2,
+      "Collapsed blank-line prose must render as 2 separate <p> blocks inside .tavern-prose-flow",
+    );
+    assert.equal(lightStageState.hasQuill, false, "Modern tavern_compat stage must not mount floating quill SVG");
+    assert.equal(lightStageState.hasWaxSeal, false, "Modern tavern_compat stage must not mount wax seal button");
+
+    // L3. Top-bar 「更多」 dropdown: click open, inspect 4 grouped entries + count, ArrowDown & Escape close
+    const moreBtn = appPage.locator('button[aria-haspopup="menu"]');
+    await moreBtn.click();
+    const moreMenu = appPage.locator('[role="menu"]');
+    await moreMenu.waitFor({ state: "visible", timeout: 5000 });
+    const moreText = await moreMenu.innerText();
+    for (const label of ["备忘", "藏书阁", "工坊", "分支树", "(2)"]) {
+      assert.ok(moreText.includes(label), `「更多」 menu must contain ${label}, got: ${moreText}`);
+    }
+    await appPage.keyboard.press("ArrowDown");
+    const firstFocused = await appPage.evaluate(() => document.activeElement?.textContent?.trim() || "");
+    assert.ok(firstFocused.includes("备忘"), `First ArrowDown must focus 备忘, got: ${firstFocused}`);
+    await appPage.keyboard.press("Escape");
+    await moreMenu.waitFor({ state: "hidden", timeout: 3000 });
+
+    // L4. Friendly collapsible sandbox diagnostics bar (`详情 ▾` + `重试`)
+    await appPage.waitForFunction(
+      () => /张图片加载失败|项脚本兼容提示/.test(document.body.innerText),
+      null,
+      { timeout: 10000 },
+    );
+    const diagToggle = appPage.locator('button[aria-expanded]:has-text("详情")');
+    await diagToggle.waitFor({ state: "visible", timeout: 5000 });
+    const collapsedDiagText = await diagToggle.locator("..").innerText();
+    assert.ok(
+      collapsedDiagText.includes("脚本兼容提示") || collapsedDiagText.includes("张图片加载失败"),
+      `Collapsed diagnostics must show friendly summary, got: ${collapsedDiagText}`,
+    );
+    assert.ok(
+      !collapsedDiagText.includes("未实现 API："),
+      "Collapsed diagnostics must hide raw API list until 「详情」 is expanded",
+    );
+    await diagToggle.click();
+    const collapseToggle = appPage.locator('button[aria-expanded="true"]:has-text("收起")');
+    await collapseToggle.waitFor({ state: "visible", timeout: 5000 });
+    const expandedPanel = collapseToggle.locator("../../..");
+    const expandedText = await expandedPanel.innerText();
+    assert.ok(
+      expandedText.includes("smokeUnsupportedMethod") || expandedText.includes("资源加载失败"),
+      `Expanded diagnostics must show raw error details, got: ${expandedText}`,
+    );
+    const retryBtn = expandedPanel.locator('button:has-text("重试")');
+    if (await retryBtn.isVisible()) {
+      await retryBtn.click();
+    }
+
+    // L5. Sparks direction chip selection, loading & per-(turnId, direction) cache hit
+    const sparksBtn = appPage.locator('button:has-text("续写灵感")');
+    await sparksBtn.click();
+    const emotionChip = appPage.locator('button:has-text("情感拉近")');
+    await emotionChip.waitFor({ state: "visible", timeout: 5000 });
+    await emotionChip.click();
+    await appPage.locator('button:has-text("[情感拉近] 主动握住她的手")').waitFor({ state: "visible", timeout: 5000 });
+    const sparksAfterFirst = await appPage.evaluate(() => window.__theaterSmokeCounters.sparksCalls);
+    assert.equal(sparksAfterFirst, 1, "Clicking uncached direction chip must call theater_generate_sparks once");
+    await appPage.locator('button:has-text("综合")').click();
+    await emotionChip.click();
+    await appPage.locator('button:has-text("[情感拉近] 主动握住她的手")').waitFor({ state: "visible", timeout: 5000 });
+    const sparksAfterCached = await appPage.evaluate(() => window.__theaterSmokeCounters.sparksCalls);
+    assert.equal(sparksAfterCached, 1, "Switching back to cached direction chip must NOT re-call theater_generate_sparks");
+    await appPage.keyboard.press("Escape");
+
+    // L6. Modern composer input + 发送 -> 停止 flow
+    const textarea = appPage.locator(".theater-stationery-textarea");
+    await textarea.fill("上前向她打招呼");
+    const sendBtn = appPage.locator(".theater-modern-send-btn");
+    assert.equal(await sendBtn.isDisabled(), false, "Modern send button must enable once text is entered");
+    await sendBtn.click();
+    const stopBtn = appPage.locator(".theater-modern-stop-btn");
+    await stopBtn.waitFor({ state: "visible", timeout: 5000 });
+    await stopBtn.click();
+    await sendBtn.waitFor({ state: "visible", timeout: 5000 });
+    const sendCancelCounters = await appPage.evaluate(() => window.__theaterSmokeCounters);
+    assert.equal(sendCancelCounters.sendCalls, 1, "Send button must trigger theater_send_turn");
+    assert.equal(sendCancelCounters.cancelCalls, 1, "Stop button must trigger theater_cancel_turn");
+
+    // L7. Switch to dark cyber card via 「目录」 and verify adaptive dark palette (`data-adaptive-dark="1"`)
+    await appPage.locator('button:has-text("目录")').click();
+    const cyberContinueBtn = appPage.locator('button[title*="赛博终端"]:has-text("继续")');
+    await cyberContinueBtn.waitFor({ state: "visible", timeout: 5000 });
+    await cyberContinueBtn.click();
+    await appPage.waitForFunction(
+      () => document.querySelector(".theater-stage-root")?.getAttribute("data-adaptive-dark") === "1",
+      null,
+      { timeout: 10000 },
+    );
+    const darkStageState = await appPage.evaluate(() => {
+      const root = document.querySelector(".theater-stage-root");
+      return {
+        adaptiveDark: root?.getAttribute("data-adaptive-dark"),
+        cardIsDarkVar: root?.style.getPropertyValue("--card-is-dark").trim(),
+        accent: root?.style.getPropertyValue("--card-accent").trim(),
+        accentInk: root?.style.getPropertyValue("--card-accent-ink").trim(),
+      };
+    });
+    assert.equal(darkStageState.adaptiveDark, "1");
+    assert.equal(darkStageState.cardIsDarkVar, "1");
+    assert.ok(darkStageState.accent && darkStageState.accentInk, "Dark card must populate --card-accent & --card-accent-ink");
+    assert.deepEqual(pageErrors, [], `Split TheaterWindow smoke must have 0 uncaught pageerror exceptions, got: ${pageErrors.join("; ")}`);
+
+    await appContext.close();
+
+    console.log(
+      "Playwright sandbox isolation, lazy-load, /proxy routing, Proxy diagnostics, 20-turn reload, Route A gates, WOFF2 font loading & split TheaterWindow interactive smoke (Scenarios A-L) passed.",
+    );
   } finally {
     await browser.close();
     server.close();

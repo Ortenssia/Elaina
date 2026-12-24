@@ -1942,3 +1942,37 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
 - **Remaining Unverified Boundary**:
   - Live desktop WebView2 acceptance (mascot restore after Theater close / `Alt+Tab`, adaptive dark-card palette, `tavern_compat` paragraph rhythm / `更多` menu / collapsible diagnostics / WOFF2 rendering) awaits manual user session check.
 - **Commit (Step 2)**: `refactor(theater): polish tavern_compat reading/chrome and split TheaterWindow into 15 modules`.
+
+
+---
+
+## Split `TheaterWindow` Playwright Smoke Verification & Redundant `.ttf` Cleanup
+
+### Scope & Goals
+1. **Playwright interactive smoke verification (`Web/scripts/check-theater-compat-runtime.mjs`)**:
+   - Verify WOFF2 font loading (`LXGW WenKai` 400 & 500, `Cinzel Decorative` 700, `Ma Shan Zheng` 400 via `/fonts/*.woff2` with zero `.ttf` requests).
+   - Verify split `TheaterWindow` interactive flows: `tavern_compat` top bar「更多」menu (keyboard Arrow/Escape + click-outside), composer send/stop, sparks direction chips, collapsible sandbox diagnostics, and light/dark adaptive card chameleon palette.
+2. **Redundant `.ttf` removal (`Data/Fonts/`, `Web/src/App.tsx`, `Web/sandbox/host.html`)**:
+   - Only after WOFF2 Playwright verification passes, remove the 5 redundant `.ttf` fallback files (`CinzelDecorative-Bold.ttf`, `LXGWWenKai-Regular.ttf`, `LXGWWenKai-Medium.ttf`, `MaShanZheng-Regular.ttf`, `ZCOOLXiaoWei-Regular.ttf`, saving ~54.5 MB), clean up `.ttf` fallback references in `App.tsx` and `host.html` (and any tests referencing `.ttf`), commit locally (no remote push), and sync Debug.
+
+### Verification Plan
+- `npm --prefix elaina-rs/Web run build`, `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs`
+- `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib sandbox_protocol`
+- `node elaina-rs/scripts/check-doc-links.mjs`
+- Local commit + `deploy-debug.ps1 -NoRestart -SkipWeb` (no remote push).
+
+### Result Record (Playwright Split-Stage/WOFF2 Smoke & Option B `.ttf` Cleanup)
+- **Changed**:
+  - `Web/scripts/check-theater-compat-runtime.mjs`: added Playwright Scenarios K & L (serving `/fonts/*.woff2` with strict 410 `.ttf` rejection and verifying `document.fonts` load status on `sandbox/host.html` and `App.tsx`, plus real-bundle interactive smoke L2–L7 covering adaptive light/dark card themes, `更多` menu keyboard/Escape navigation, collapsible sandbox diagnostics, sparks direction cache, and modern composer send/cancel).
+  - `Data/Fonts/LXGWWenKai-Regular.{ttf,woff2}`: upgraded legacy `v1.330` (which failed Chromium OTS `cmap` parsing) to official `lxgw/LxgwWenKai` `v1.530` (`25,928,940` B TTF -> `8,100,600` B OTS-valid WOFF2).
+  - Option B `.ttf` cleanup (preserving the 3 DirectWrite `d2d_hud.rs` `.ttf` files `LXGWWenKai-Regular.ttf`, `ZCOOLXiaoWei-Regular.ttf`, `CinzelDecorative-Bold.ttf` alongside all 5 `.woff2` files): deleted the 2 Web-only `.ttf` files `Data/Fonts/LXGWWenKai-Medium.ttf` (`24.60 MB`) and `Data/Fonts/MaShanZheng-Regular.ttf` (`5.59 MB`) — **`30.19 MB` removed** (`-25.28 MB` net after `v1.330 -> v1.530` Regular upgrade) — and cleaned dead `.ttf` references in `Web/src/App.tsx`, `Web/sandbox/host.html`, `Web/src/UI/LumosHandbook.tsx`, and `Web/scripts/check-theater-stage.mjs`.
+- **Verified**:
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates + `vite build` `2.58s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs`: **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–L, 0 `.ttf` requests, 0 `pageerror`): **PASSED**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib sandbox_protocol`: **9 passed; 0 failed**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED** (190 links in 52 files).
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `56D4DDE10F7972718EAA18067C6218344F42E6B686C2804AAF600BADAE2E8491`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+- **Remaining Unverified Boundary**: Live desktop WebView2 visual inspection of `v1.530` `LXGW WenKai` Regular + Medium WOFF2 rendering and native DirectWrite `d2d_hud.rs` speech bubbles awaits interactive check in Debug; Release rebuild deferred until requested.
+- **Commit**: `test(theater,fonts): add Playwright split-stage/WOFF2 smoke, fix WenKai OTS & remove Web-only TTFs`.

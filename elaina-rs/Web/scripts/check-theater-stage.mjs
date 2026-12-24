@@ -1132,13 +1132,13 @@ try {
   );
   assert.match(
     appSrc,
-    /LXGWWenKai-Regular\.ttf["'],\s*weight:\s*["']400["']/,
-    "App.tsx must register LXGWWenKai-Regular.ttf with weight '400'",
+    /LXGWWenKai-Regular\.woff2["'][\s\S]{0,60}weight:\s*["']400["']/,
+    "App.tsx must register LXGWWenKai-Regular.woff2 with weight '400'",
   );
   assert.match(
     appSrc,
-    /LXGWWenKai-Medium\.ttf["'],\s*weight:\s*["']500["']/,
-    "App.tsx must register LXGWWenKai-Medium.ttf with weight '500'",
+    /LXGWWenKai-Medium\.woff2["'],\s*weight:\s*["']500["']/,
+    "App.tsx must register LXGWWenKai-Medium.woff2 with weight '500'",
   );
   assert.ok(
     !/font-weight:\s*100\s+900/.test(sandboxHostHtmlSrc),
@@ -1146,13 +1146,13 @@ try {
   );
   assert.match(
     sandboxHostHtmlSrc,
-    /url\("\/fonts\/LXGWWenKai-Regular\.ttf"\)\s*format\("truetype"\);\s*font-weight:\s*400;/,
-    "Sandbox host.html must declare LXGWWenKai-Regular.ttf at font-weight: 400",
+    /url\("\/fonts\/LXGWWenKai-Regular\.woff2"\)\s*format\("woff2"\)[^;]*;\s*font-weight:\s*400;/,
+    "Sandbox host.html must declare LXGWWenKai-Regular.woff2 at font-weight: 400",
   );
   assert.match(
     sandboxHostHtmlSrc,
-    /url\("\/fonts\/LXGWWenKai-Medium\.ttf"\)\s*format\("truetype"\);\s*font-weight:\s*500;/,
-    "Sandbox host.html must declare LXGWWenKai-Medium.ttf at font-weight: 500",
+    /url\("\/fonts\/LXGWWenKai-Medium\.woff2"\)\s*format\("woff2"\);\s*font-weight:\s*500;/,
+    "Sandbox host.html must declare LXGWWenKai-Medium.woff2 at font-weight: 500",
   );
   assert.match(
     sandboxHostHtmlSrc,

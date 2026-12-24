@@ -817,26 +817,24 @@ export default function App() {
           const normalized = basePath.replace(/\\/g, "/");
           const fontDir = normalized.replace(/\/[^/]+$/, "");
           // Load only the actively used startup fonts (`LXGW WenKai` + `Cinzel Decorative`).
-          // `MaShanZheng-Regular.ttf` (5.86 MB) is lazy-loaded inside `LumosHandbook` on demand;
-          // unused `ZCOOLXiaoWei-Regular.ttf` (6.31 MB) is skipped (-12.17 MB startup font I/O).
-          const specs = [
-            { family: "LXGW WenKai", woff2: "LXGWWenKai-Regular.woff2", file: "LXGWWenKai-Regular.ttf", weight: "400" },
-            { family: "LXGW WenKai", woff2: "LXGWWenKai-Medium.woff2", file: "LXGWWenKai-Medium.ttf", weight: "500" },
-            { family: "Cinzel Decorative", woff2: "CinzelDecorative-Bold.woff2", file: "CinzelDecorative-Bold.ttf", weight: "700" },
+          // `MaShanZheng-Regular.woff2` (3.10 MB) is lazy-loaded inside `LumosHandbook` on demand;
+          // unused `ZCOOLXiaoWei-Regular.woff2` (2.51 MB) is skipped at startup.
+          const specs: Array<{ family: string; woff2: string; ttf?: string; weight: string }> = [
+            { family: "LXGW WenKai", woff2: "LXGWWenKai-Regular.woff2", ttf: "LXGWWenKai-Regular.ttf", weight: "400" },
+            { family: "LXGW WenKai", woff2: "LXGWWenKai-Medium.woff2", weight: "500" },
+            { family: "Cinzel Decorative", woff2: "CinzelDecorative-Bold.woff2", ttf: "CinzelDecorative-Bold.ttf", weight: "700" },
           ];
           await Promise.allSettled(
-            specs.map(async ({ family, woff2, file, weight }) => {
+            specs.map(async ({ family, woff2, ttf, weight }) => {
               const woff2Url = convertFileSrc(`${fontDir}/${woff2}`);
-              const ttfUrl = convertFileSrc(`${fontDir}/${file}`);
-              const face = new FontFace(
-                family,
-                `url("${woff2Url}") format("woff2"), url("${ttfUrl}") format("truetype")`,
-                {
-                  style: "normal",
-                  weight,
-                  display: "swap",
-                },
-              );
+              const src = ttf
+                ? `url("${woff2Url}") format("woff2"), url("${convertFileSrc(`${fontDir}/${ttf}`)}") format("truetype")`
+                : `url("${woff2Url}") format("woff2")`;
+              const face = new FontFace(family, src, {
+                style: "normal",
+                weight,
+                display: "swap",
+              });
               const loaded = await face.load();
               if (!disposed) {
                 document.fonts.add(loaded);
