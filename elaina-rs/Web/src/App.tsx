@@ -820,18 +820,23 @@ export default function App() {
           // `MaShanZheng-Regular.ttf` (5.86 MB) is lazy-loaded inside `LumosHandbook` on demand;
           // unused `ZCOOLXiaoWei-Regular.ttf` (6.31 MB) is skipped (-12.17 MB startup font I/O).
           const specs = [
-            { family: "LXGW WenKai", file: "LXGWWenKai-Regular.ttf", weight: "400" },
-            { family: "LXGW WenKai", file: "LXGWWenKai-Medium.ttf", weight: "500" },
-            { family: "Cinzel Decorative", file: "CinzelDecorative-Bold.ttf", weight: "700" },
+            { family: "LXGW WenKai", woff2: "LXGWWenKai-Regular.woff2", file: "LXGWWenKai-Regular.ttf", weight: "400" },
+            { family: "LXGW WenKai", woff2: "LXGWWenKai-Medium.woff2", file: "LXGWWenKai-Medium.ttf", weight: "500" },
+            { family: "Cinzel Decorative", woff2: "CinzelDecorative-Bold.woff2", file: "CinzelDecorative-Bold.ttf", weight: "700" },
           ];
           await Promise.allSettled(
-            specs.map(async ({ family, file, weight }) => {
-              const url = convertFileSrc(`${fontDir}/${file}`);
-              const face = new FontFace(family, `url("${url}") format("truetype")`, {
-                style: "normal",
-                weight,
-                display: "swap",
-              });
+            specs.map(async ({ family, woff2, file, weight }) => {
+              const woff2Url = convertFileSrc(`${fontDir}/${woff2}`);
+              const ttfUrl = convertFileSrc(`${fontDir}/${file}`);
+              const face = new FontFace(
+                family,
+                `url("${woff2Url}") format("woff2"), url("${ttfUrl}") format("truetype")`,
+                {
+                  style: "normal",
+                  weight,
+                  display: "swap",
+                },
+              );
               const loaded = await face.load();
               if (!disposed) {
                 document.fonts.add(loaded);

@@ -1917,3 +1917,12 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
 - `cargo test` for touched crates, `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`
 - `npm --prefix elaina-rs/Web run build` (`tsc` + 14 gates + `vite build`), `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs`, `check-doc-links.mjs`
 - Debug sync via `deploy-debug.ps1 -NoRestart -SkipWeb`; final Release build & sync.
+
+### Result Record (Consolidation Wave)
+- **Baseline Commits**:
+  - `7e3e593e` `fix(companion,stage): harden native D3D11 visibility, Alt+Tab restore, modal suppression & WebView2 heap`
+  - `a86f821b` `feat(theater,providers,sandbox): SPreset/MVU/prompt pipeline, adaptive UI, typography, key pool & TUN proxy`
+- **Changed (Step 3 — WOFF2 Font Payload)**:
+  - `Data/Fonts/{CinzelDecorative-Bold,LXGWWenKai-Regular,LXGWWenKai-Medium,MaShanZheng-Regular,ZCOOLXiaoWei-Regular}.woff2` (`57.11 MB` TTF -> `23.63 MB` WOFF2, `-58.6%` total; startup stack `42.85 MB -> 16.92 MB`, `-60.5%`; original `.ttf` kept as fallback; all 5 verified valid `wOF2` headers; `unicode-range` subsetting skipped to preserve full CJK coverage).
+  - `Web/src/App.tsx` & `Web/sandbox/host.html`: load `.woff2` first with `.ttf` fallback preserving exact per-file weights (`Regular=400`, `Medium=500`, `CinzelDecorative-Bold=700`, `MaShanZheng=400`).
+- **Commit (Step 3)**: `perf(fonts): add WOFF2 bundled fonts with TTF fallback (-60.5% startup font I/O)`.
