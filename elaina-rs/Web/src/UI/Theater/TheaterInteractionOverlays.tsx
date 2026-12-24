@@ -79,7 +79,7 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
         top: pos ? `${pos.top}px` : `${Math.max(54, anchor.y - 42)}px`,
         opacity: pos ? 1 : 0,
       }}
-      className="z-[70] inline-flex items-center gap-0.5 rounded-full border border-[#C5A265]/80 bg-[#FBF6EA]/98 px-1.5 py-0.5 shadow-[0_10px_28px_rgba(46,32,16,0.22),inset_0_1px_0_rgba(255,253,247,0.9)] backdrop-blur-sm select-none"
+      className="theater-subpanel z-[70] inline-flex items-center gap-0.5 rounded-full border border-[#C5A265]/80 bg-[#FBF6EA]/98 px-1.5 py-0.5 shadow-[0_10px_28px_rgba(46,32,16,0.22),inset_0_1px_0_rgba(255,253,247,0.9)] backdrop-blur-sm select-none"
     >
       <button
         type="button"
@@ -228,7 +228,7 @@ export const TheaterContextMenu: React.FC<{
         top: pos ? `${pos.top}px` : `${menu.y}px`,
         opacity: pos ? 1 : 0,
       }}
-      className="z-[80] min-w-[208px] max-w-[260px] rounded-[10px] border border-[#C5A265]/80 bg-[#FBF6EA]/98 py-1.5 shadow-[0_14px_34px_rgba(40,28,14,0.24),inset_0_1px_0_rgba(255,253,246,0.9)] backdrop-blur-sm select-none"
+      className="theater-subpanel z-[80] min-w-[208px] max-w-[260px] rounded-[10px] border border-[#C5A265]/80 bg-[#FBF6EA]/98 py-1.5 shadow-[0_14px_34px_rgba(40,28,14,0.24),inset_0_1px_0_rgba(255,253,246,0.9)] backdrop-blur-sm select-none"
     >
       {menu.title && (
         <div className="border-b border-[#E5D6B8]/80 px-3 pb-1 mb-1 text-[10px] font-medium tracking-[0.06em] text-[#8A7354] truncate">
@@ -322,7 +322,7 @@ export const TheaterSessionSearchBar: React.FC<TheaterSessionSearchBarProps> = (
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="mb-2 rounded-[9px] border border-[#C5A265]/75 bg-[#FAF3E4]/96 px-3 py-2 shadow-[0_6px_18px_rgba(62,45,24,0.12)] select-none"
+      className="theater-subpanel mb-2 rounded-[9px] border border-[#C5A265]/75 bg-[#FAF3E4]/96 px-3 py-2 shadow-[0_6px_18px_rgba(62,45,24,0.12)] select-none"
     >
       <div className="flex items-center gap-2">
         <span className="text-[11px] font-medium text-[#7A5E36] shrink-0">✦ 篇内检索</span>
@@ -457,7 +457,7 @@ export const TheaterShortcutsHelpModal: React.FC<{
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="grimoire-floating-card flex max-h-[84vh] w-full max-w-[640px] flex-col overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7]"
+        className="grimoire-floating-card theater-subpanel flex max-h-[84vh] w-full max-w-[640px] flex-col overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7]"
       >
         <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
           <div className="flex items-center gap-2">
@@ -597,7 +597,7 @@ export const TheaterChapterJumpModal: React.FC<TheaterChapterJumpModalProps> = (
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="grimoire-floating-card flex max-h-[82vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7]"
+        className="grimoire-floating-card theater-subpanel flex max-h-[82vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7]"
       >
         <div className="flex items-center justify-between gap-2 border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
           <div className="flex items-center gap-2 min-w-0">
@@ -801,7 +801,7 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="grimoire-floating-card w-full max-w-[440px] overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7]"
+        className="grimoire-floating-card theater-subpanel w-full max-w-[440px] overflow-hidden rounded-[14px] border border-[#C5A265]/80 bg-[#FAF4E7]"
       >
         <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
           <span

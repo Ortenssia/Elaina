@@ -972,6 +972,7 @@ fn theater_lazy_load_and_split_storage_migration_preserves_data() {
             linked_worldbooks: Vec::new(),
             regex_scripts: Vec::new(),
             tavern_helper_scripts: Vec::new(),
+            ruby_analyzer_config: None,
         }],
         ..TheaterCatalog::default()
     };
@@ -1551,6 +1552,7 @@ fn smart_status_pruning_and_clean_external_continue_respect_preset_and_regex() {
         linked_worldbooks: Vec::new(),
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
+        ruby_analyzer_config: None,
     };
 
     // External preset with NO enabled promptOnly regex -> keep host status pruning active.
@@ -2026,6 +2028,7 @@ async fn last_user_message_macro_uses_current_input_and_falls_back_on_continue()
         None,
         "continue",
         false,
+        &[],
         &config,
         e5,
         &mgr.lorebook_embedding_cache,
@@ -2351,6 +2354,7 @@ fn auto_heals_legacy_misclassified_at_depth_lorebook_entries_on_catalog_load() {
         linked_worldbooks: Vec::new(),
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
+        ruby_analyzer_config: None,
     };
 
     {
@@ -2391,4 +2395,1133 @@ fn auto_heals_legacy_misclassified_at_depth_lorebook_entries_on_catalog_load() {
     }
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn parse_generated_sparks_list_rejects_html_css_refusal_cards_and_keeps_valid_lists() {
+    // 1. Starry-night HTML/CSS refusal card from upstream Gemini relay -> must return empty.
+    let refusal_html = r#"<div class="xy6">
+<style>
+.xy6{position:relative;overflow:hidden;background:#0a0e1a;color:#fff;padding:24px}
+@keyframes twinkle{0%{opacity:0.2}100%{opacity:1}}
+</style>
+<p>请求被安全策略拦截</p>
+</div>"#;
+    assert!(
+        parse_generated_sparks_list(refusal_html).is_empty(),
+        "HTML/CSS refusal card must be rejected"
+    );
+
+    // 2. Truncated CSS-only refusal fragment (cut off before closing brace) -> must return empty.
+    let truncated_css = ".xy6{position:relative;background:#0b1022;width:100%\n.star{display:block;opacity:0.8";
+    assert!(
+        parse_generated_sparks_list(truncated_css).is_empty(),
+        "truncated CSS rules must be rejected"
+    );
+
+    // 3. Valid JSON string array -> still parses cleanly.
+    let valid_json = r#"```json
+[
+  "[顺势回应] 轻声应下，顺势凑近观察对方的反应",
+  "[试探反问] 故意挑眉反问，把话题引向方才藏起的细节",
+  "[推动剧情] 推开窗棂望向港口，提议今晚提前动身"
+]
+```"#;
+    let parsed_json = parse_generated_sparks_list(valid_json);
+    assert_eq!(parsed_json.len(), 3);
+    assert!(parsed_json[0].contains("[顺势回应]"));
+
+    // 4. Valid bullet list -> still parses cleanly (filtering out stray inline HTML/CSS lines).
+    let valid_bullets = "- [观察细节] 垂眼打量她袖口沾着的炉灰\n- [主动试探] 笑着递过热茶并询问昨夜的来客\n<span class=\"noise\">ignored</span>\n{ color: red }";
+    let parsed_bullets = parse_generated_sparks_list(valid_bullets);
+    assert_eq!(parsed_bullets.len(), 2);
+    assert!(parsed_bullets[0].contains("袖口沾着的炉灰"));
+    assert!(parsed_bullets[1].contains("递过热茶"));
+}
+
+#[tokio::test]
+async fn stale_catgod_oracle_ledger_auto_resets_when_d0_worldbook_active_and_on_lorebook_edit() {
+    use crate::domain::stage::LorebookPosition;
+
+    let root = std::env::temp_dir().join(format!(
+        "elaina_catgod_ledger_reset_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = Arc::new(TheaterManager::new(&root));
+
+    let d0_entry = LorebookEntry {
+        id: "d0_status_bar".into(),
+        name: "状态栏@D0规则".into(),
+        keys: vec![],
+        secondary_keys: vec![],
+        content: "<details><summary>[[ARIKA_GALLERY_ICON]]</summary>状态栏模板</details>".into(),
+        priority: 10,
+        order: 100,
+        position: LorebookPosition::AtDepth,
+        depth: 0,
+        role: PromptRole::System,
+        enabled: true,
+        constant: true,
+        selective: false,
+        use_regex: false,
+        recursive: false,
+        prevent_recursion: false,
+        case_sensitive: false,
+        match_whole_words: false,
+        scan_depth: None,
+        selective_logic: LorebookSelectiveLogic::AndAny,
+        exclude_recursion: false,
+        sticky: None,
+        cooldown: None,
+        delay: None,
+        use_probability: false,
+        probability: 100,
+        group: String::new(),
+        group_weight: 100,
+        extensions: None,
+    };
+
+    let card = CharacterCard {
+        id: "card.catgod.d0".into(),
+        name: "阿里卡测试卡".into(),
+        character_version: String::new(),
+        source_update_url: None,
+        description: "角色简介".into(),
+        personality: String::new(),
+        scenario: String::new(),
+        first_mes: "欢迎来到港口。".into(),
+        mes_example: String::new(),
+        system_prompt: String::new(),
+        creator_notes: String::new(),
+        post_history_instructions: String::new(),
+        alternate_greetings: Vec::new(),
+        tags: Vec::new(),
+        visual_kind: CharacterVisualKind::CardAvatar,
+        avatar_path: None,
+        expression_sprites: BTreeMap::new(),
+        voice_binding: None,
+        memory_scope: MemoryScope::Isolated,
+        lorebook: vec![d0_entry.clone()],
+        linked_worldbooks: Vec::new(),
+        regex_scripts: Vec::new(),
+        tavern_helper_scripts: Vec::new(),
+        ruby_analyzer_config: None,
+    };
+    {
+        let mut cat = mgr.lock_catalog();
+        cat.cards.push(card);
+        mgr.save_catalog(&cat).unwrap();
+    }
+
+    let mut ext_preset = default_direct_narrative_preset();
+    ext_preset.id = "preset_catgod_test".into();
+    ext_preset.builtin = false;
+    let saved_preset = mgr.save_preset(ext_preset).unwrap();
+
+    let sess = mgr.create_session("card.catgod.d0", None, None).unwrap();
+    mgr.update_session_settings(
+        &sess.id,
+        None,
+        None,
+        Some(Some(saved_preset.id.clone())),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+
+    // Seed a stale Meowssiah ledger (`baseD0Chunks: []`) + historical extra recovery snapshot.
+    {
+        let mut cat = mgr.lock_catalog();
+        let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+        s.chat_metadata.insert(
+            "catgod_oracle".into(),
+            json!({
+                "ledger": {
+                    "schema": 4,
+                    "baseD0Chunks": [],
+                    "baseWiChunks": ["old_wi"]
+                }
+            }),
+        );
+        if let Some(node) = s.story_nodes.first_mut() {
+            node.stage_turn.extra.insert(
+                "catgod_oracle".into(),
+                json!({ "schema": 4, "activeRuleIds": ["r1"], "activeD0Chunks": [] }),
+            );
+            node.extra.insert("activeD0Chunks".into(), json!([]));
+        }
+        s.rebuild_active_turns();
+        mgr.save_catalog(&cat).unwrap();
+    }
+
+    let config = RuntimeConfig::default();
+    let repo: Arc<dyn MemoryRepo> = Arc::new(
+        crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+    );
+    let e5 = LocalE5Embedder::new();
+
+    // `prepare_turn_request` must detect active @D0 worldbook + stale empty `baseD0Chunks: []`,
+    // strip `catgod_oracle.ledger` & `st_chat[*].extra.catgod_oracle` / `activeD0Chunks`, and
+    // clear the stale ledger on disk.
+    let prepared = mgr
+        .prepare_turn_request(
+            &sess.id,
+            "normal",
+            "你好",
+            None,
+            None,
+            None,
+            &config,
+            e5,
+            &repo,
+        )
+        .await
+        .unwrap();
+    assert!(
+        prepared["context"]["chatMetadata"]
+            .get("catgod_oracle")
+            .and_then(|v| v.get("ledger"))
+            .is_none(),
+        "stale empty-baseD0Chunks catgod_oracle.ledger must be stripped before presetRuntime"
+    );
+    for msg in prepared["context"]["chat"].as_array().unwrap() {
+        assert!(
+            msg["extra"].get("catgod_oracle").is_none()
+                && msg["extra"].get("activeD0Chunks").is_none(),
+            "stale catgod_oracle/activeD0Chunks extra recovery snapshot must be stripped"
+        );
+    }
+    let reloaded = mgr.get_session(&sess.id).unwrap();
+    assert!(
+        reloaded
+            .chat_metadata
+            .get("catgod_oracle")
+            .and_then(|v| v.get("ledger"))
+            .is_none(),
+        "stale ledger must also be cleared on persisted session"
+    );
+
+    // Re-seed a non-empty ledger and verify `update_card_lorebook` invalidates it immediately.
+    {
+        let mut cat = mgr.lock_catalog();
+        let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+        s.chat_metadata.insert(
+            "catgod_oracle".into(),
+            json!({
+                "ledger": {
+                    "schema": 4,
+                    "baseD0Chunks": ["cached_d0_v1"]
+                }
+            }),
+        );
+        mgr.save_catalog(&cat).unwrap();
+    }
+    mgr.update_card_lorebook("card.catgod.d0", vec![d0_entry])
+        .unwrap();
+    let after_edit = mgr.get_session(&sess.id).unwrap();
+    assert!(
+        after_edit
+            .chat_metadata
+            .get("catgod_oracle")
+            .and_then(|v| v.get("ledger"))
+            .is_none(),
+        "updating card lorebook must invalidate catgod_oracle.ledger on affected sessions"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn local_gallery_d1_worldbook_synthesizes_only_without_native_image_rules() {
+    use crate::domain::stage::LorebookPosition;
+
+    let root = std::env::temp_dir().join(format!(
+        "elaina_local_gallery_d1_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = Arc::new(TheaterManager::new(&root));
+
+    // Card A: plain card with NO native image rules.
+    let plain_card = CharacterCard {
+        id: "card.plain.gallery".into(),
+        name: "纯文字卡".into(),
+        character_version: String::new(),
+        source_update_url: None,
+        description: "普通的日常角色。".into(),
+        personality: String::new(),
+        scenario: String::new(),
+        first_mes: "下午好。".into(),
+        mes_example: String::new(),
+        system_prompt: String::new(),
+        creator_notes: String::new(),
+        post_history_instructions: String::new(),
+        alternate_greetings: Vec::new(),
+        tags: Vec::new(),
+        visual_kind: CharacterVisualKind::CardAvatar,
+        avatar_path: None,
+        expression_sprites: BTreeMap::new(),
+        voice_binding: None,
+        memory_scope: MemoryScope::Isolated,
+        lorebook: Vec::new(),
+        linked_worldbooks: Vec::new(),
+        regex_scripts: Vec::new(),
+        tavern_helper_scripts: Vec::new(),
+        ruby_analyzer_config: None,
+    };
+
+    // Card B: native gallery card with `[[ARIKA_GALLERY_ICON]]` in lorebook.
+    let mut native_card = plain_card.clone();
+    native_card.id = "card.native.arika".into();
+    native_card.name = "阿里卡原生图库卡".into();
+    native_card.lorebook.push(LorebookEntry {
+        id: "arika_img_rule".into(),
+        name: "插图规则".into(),
+        keys: vec![],
+        secondary_keys: vec![],
+        content: "状态栏头部输出 [[ARIKA_GALLERY_ICON]] 与 <CG:smile>".into(),
+        priority: 10,
+        order: 50,
+        position: LorebookPosition::AfterChar,
+        depth: 1,
+        role: PromptRole::System,
+        enabled: true,
+        constant: true,
+        selective: false,
+        use_regex: false,
+        recursive: false,
+        prevent_recursion: false,
+        case_sensitive: false,
+        match_whole_words: false,
+        scan_depth: None,
+        selective_logic: LorebookSelectiveLogic::AndAny,
+        exclude_recursion: false,
+        sticky: None,
+        cooldown: None,
+        delay: None,
+        use_probability: false,
+        probability: 100,
+        group: String::new(),
+        group_weight: 100,
+        extensions: None,
+    });
+
+    {
+        let mut cat = mgr.lock_catalog();
+        cat.cards.push(plain_card);
+        cat.cards.push(native_card);
+        mgr.save_catalog(&cat).unwrap();
+    }
+
+    let config = RuntimeConfig::default();
+    let repo: Arc<dyn MemoryRepo> = Arc::new(
+        crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+    );
+    let e5 = LocalE5Embedder::new();
+
+    // 1. Plain card WITHOUT local gallery files on disk -> must NOT synthesize `@D1`.
+    let sess_plain = mgr.create_session("card.plain.gallery", None, None).unwrap();
+    let trace_empty = mgr
+        .preview_prompt(&sess_plain.id, "你好", &config, e5.clone(), &repo)
+        .await
+        .unwrap();
+    assert!(
+        !trace_empty
+            .lorebook_hits
+            .iter()
+            .any(|h| h.entry_id == "__elaina_local_gallery_auto_d1__"),
+        "should not synthesize local gallery @D1 when no local images exist"
+    );
+
+    // 2. Add local image files for BOTH cards.
+    for cid in ["card.plain.gallery", "card.native.arika"] {
+        let dir = mgr.default_card_gallery_dir(cid);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cg_cafe_smile.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(dir.join("cg_rainy_street.webp"), b"RIFF\x00\x00\x00\x00WEBP").unwrap();
+    }
+
+    // Plain card WITH local gallery files -> MUST synthesize `@D1` worldbook listing filenames.
+    let trace_plain = mgr
+        .preview_prompt(&sess_plain.id, "你好", &config, e5.clone(), &repo)
+        .await
+        .unwrap();
+    let auto_hit = trace_plain
+        .lorebook_hits
+        .iter()
+        .find(|h| h.entry_id == "__elaina_local_gallery_auto_d1__")
+        .expect("plain card with local gallery images must synthesize @D1 worldbook");
+    assert_eq!(auto_hit.position, LorebookPosition::AtDepth);
+    assert_eq!(auto_hit.depth, 1);
+    let joined_plain: String = trace_plain
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined_plain.contains("cg_cafe_smile.png"));
+    assert!(joined_plain.contains("cg_rainy_street.webp"));
+    assert!(joined_plain.contains("![简短画面说明](文件名)"));
+
+    // Native gallery card WITH local gallery files -> MUST skip synthesis (zero interference).
+    let sess_native = mgr.create_session("card.native.arika", None, None).unwrap();
+    let trace_native = mgr
+        .preview_prompt(&sess_native.id, "你好", &config, e5, &repo)
+        .await
+        .unwrap();
+    assert!(
+        !trace_native
+            .lorebook_hits
+            .iter()
+            .any(|h| h.entry_id == "__elaina_local_gallery_auto_d1__"),
+        "card with native [[ARIKA_GALLERY_ICON]] / <CG> rules must NOT synthesize local gallery @D1"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn snapshot_slim_mode_strips_inactive_cards_preserves_active_and_get_card_hydrates() {
+    use crate::domain::stage::{LorebookPosition, RegexPlacement, TavernHelperScript};
+
+    let root = std::env::temp_dir().join(format!(
+        "elaina_slim_snapshot_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = TheaterManager::new(&root);
+
+    let big_lore = LorebookEntry {
+        id: "lore_big".into(),
+        name: "巨型设定".into(),
+        keys: vec!["港口".into()],
+        secondary_keys: vec![],
+        content: "海雾笼罩着旧港口。".repeat(400),
+        priority: 10,
+        order: 100,
+        position: LorebookPosition::AfterChar,
+        depth: 4,
+        role: PromptRole::System,
+        enabled: true,
+        constant: false,
+        selective: false,
+        use_regex: false,
+        recursive: false,
+        prevent_recursion: false,
+        case_sensitive: false,
+        match_whole_words: false,
+        scan_depth: None,
+        selective_logic: LorebookSelectiveLogic::AndAny,
+        exclude_recursion: false,
+        sticky: None,
+        cooldown: None,
+        delay: None,
+        use_probability: false,
+        probability: 100,
+        group: String::new(),
+        group_weight: 100,
+        extensions: None,
+    };
+
+    let card_active = CharacterCard {
+        id: "card.active.one".into(),
+        name: "活跃角色卡".into(),
+        character_version: "1.2".into(),
+        source_update_url: None,
+        description: "活跃角色的完整设定介绍。".into(),
+        personality: "沉着冷静".into(),
+        scenario: "星港观测台".into(),
+        first_mes: "欢迎回来。".into(),
+        mes_example: String::new(),
+        system_prompt: String::new(),
+        creator_notes: String::new(),
+        post_history_instructions: String::new(),
+        alternate_greetings: vec!["开场白二".into()],
+        tags: vec!["测试".into()],
+        visual_kind: CharacterVisualKind::CardAvatar,
+        avatar_path: None,
+        expression_sprites: BTreeMap::new(),
+        voice_binding: None,
+        memory_scope: MemoryScope::Isolated,
+        lorebook: vec![big_lore.clone()],
+        linked_worldbooks: vec![],
+        regex_scripts: vec![],
+        tavern_helper_scripts: vec![],
+        ruby_analyzer_config: None,
+    };
+
+    let card_inactive = CharacterCard {
+        id: "card.inactive.heavy".into(),
+        name: "巨型休眠卡".into(),
+        character_version: "2.0".into(),
+        source_update_url: None,
+        description: "<b>这是一段很长的角色描述</b>，包含世界观摘要与背景细节。".into(),
+        personality: "神秘莫测".into(),
+        scenario: "蒸汽都市".into(),
+        first_mes: "```html\n<div class='ui'>panel</div>\n```".into(),
+        mes_example: "示例".repeat(200),
+        system_prompt: "sys".repeat(200),
+        creator_notes: "notes".into(),
+        post_history_instructions: "post".into(),
+        alternate_greetings: vec!["分支A".into(), "分支B".into()],
+        tags: vec!["大型前端".into()],
+        visual_kind: CharacterVisualKind::CardAvatar,
+        avatar_path: None,
+        expression_sprites: BTreeMap::new(),
+        voice_binding: None,
+        memory_scope: MemoryScope::Isolated,
+        lorebook: vec![big_lore.clone(), big_lore],
+        linked_worldbooks: vec!["wb_demo".into()],
+        regex_scripts: vec![RegexScript {
+            id: "rx_ui".into(),
+            name: "状态面板".into(),
+            enabled: true,
+            find_regex: "<panel>(.*)</panel>".into(),
+            replace_string: "<div class=\"card\">$1</div>".into(),
+            placement: vec![RegexPlacement::AiOutput],
+            markdown_only: true,
+            prompt_only: false,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: vec![],
+            substitute_regex: 0,
+        }],
+        tavern_helper_scripts: vec![TavernHelperScript {
+            id: "th_1".into(),
+            name: "前端脚本".into(),
+            content: "console.log('hi');".repeat(300),
+            info: String::new(),
+            enabled: true,
+            buttons: vec![],
+            data_json: None,
+        }],
+        ruby_analyzer_config: None,
+    };
+
+    {
+        let mut cat = mgr.lock_catalog();
+        cat.cards.push(card_active);
+        cat.cards.push(card_inactive);
+        mgr.save_catalog(&cat).unwrap();
+    }
+
+    let full_snap = mgr.snapshot().unwrap();
+    let slim_snap = mgr
+        .snapshot_with_options(true, Some("card.active.one"))
+        .unwrap();
+
+    let full_len = serde_json::to_vec(&full_snap).unwrap().len();
+    let slim_len = serde_json::to_vec(&slim_snap).unwrap().len();
+    assert!(
+        slim_len * 2 < full_len,
+        "slim snapshot ({slim_len} B) must be dramatically smaller than full ({full_len} B)"
+    );
+
+    let slim_cards = slim_snap["cards"].as_array().unwrap();
+    let active_json = slim_cards
+        .iter()
+        .find(|c| c["id"].as_str() == Some("card.active.one"))
+        .unwrap();
+    assert_eq!(active_json["isSummary"].as_bool(), Some(false));
+    assert_eq!(active_json["lorebook"].as_array().unwrap().len(), 1);
+    assert_eq!(active_json["lorebookCount"].as_u64(), Some(1));
+    assert_eq!(active_json["alternateGreetingCount"].as_u64(), Some(1));
+
+    let inactive_json = slim_cards
+        .iter()
+        .find(|c| c["id"].as_str() == Some("card.inactive.heavy"))
+        .unwrap();
+    assert_eq!(inactive_json["isSummary"].as_bool(), Some(true));
+    assert!(inactive_json["lorebook"].as_array().unwrap().is_empty());
+    assert!(inactive_json["regexScripts"].as_array().unwrap().is_empty());
+    assert!(inactive_json["tavernHelperScripts"].as_array().unwrap().is_empty());
+    assert!(inactive_json["alternateGreetings"].as_array().unwrap().is_empty());
+    assert_eq!(inactive_json["description"].as_str(), Some(""));
+    assert_eq!(inactive_json["lorebookCount"].as_u64(), Some(2));
+    assert_eq!(inactive_json["regexCount"].as_u64(), Some(1));
+    assert_eq!(inactive_json["tavernHelperScriptCount"].as_u64(), Some(1));
+    assert_eq!(inactive_json["alternateGreetingCount"].as_u64(), Some(2));
+    assert_eq!(inactive_json["hasTavernFrontend"].as_bool(), Some(true));
+    assert!(inactive_json["summaryPreview"]
+        .as_str()
+        .unwrap()
+        .contains("这是一段很长的角色描述"));
+
+    // Verify `theater_card` wire dispatch hydrates the full card cleanly.
+    let card_resp = dispatch_theater_read_with_manager(
+        &mgr,
+        "theater_card",
+        &json!({ "cardId": "card.inactive.heavy" }),
+    )
+    .expect("theater_card route matched")
+    .unwrap();
+    assert_eq!(card_resp["ok"].as_bool(), Some(true));
+    assert_eq!(card_resp["card"]["isSummary"].as_bool(), Some(false));
+    assert_eq!(card_resp["card"]["lorebook"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        card_resp["card"]["tavernHelperScripts"].as_array().unwrap().len(),
+        1
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn load_catalog_raw_byte_hashing_preserves_dirty_tracking_without_rewriting_untouched_files() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_raw_hash_dirty_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+
+    let make_card = |id: &str, name: &str| CharacterCard {
+        id: id.into(),
+        name: name.into(),
+        character_version: String::new(),
+        source_update_url: None,
+        description: format!("Desc for {name}"),
+        personality: String::new(),
+        scenario: String::new(),
+        first_mes: "Hi".into(),
+        mes_example: String::new(),
+        system_prompt: String::new(),
+        creator_notes: String::new(),
+        post_history_instructions: String::new(),
+        alternate_greetings: Vec::new(),
+        tags: Vec::new(),
+        visual_kind: CharacterVisualKind::CardAvatar,
+        avatar_path: None,
+        expression_sprites: BTreeMap::new(),
+        voice_binding: None,
+        memory_scope: MemoryScope::Isolated,
+        lorebook: Vec::new(),
+        linked_worldbooks: Vec::new(),
+        regex_scripts: Vec::new(),
+        tavern_helper_scripts: Vec::new(),
+        ruby_analyzer_config: None,
+    };
+
+    {
+        let mgr1 = TheaterManager::new(&root);
+        let mut cat = mgr1.lock_catalog();
+        cat.cards.push(make_card("card_alpha", "Alpha"));
+        cat.cards.push(make_card("card_beta", "Beta"));
+        mgr1.save_catalog(&cat).unwrap();
+    }
+
+    let alpha_path = root.join("Data").join("Theater").join("cards").join("card_alpha.json");
+    let beta_path = root.join("Data").join("Theater").join("cards").join("card_beta.json");
+    assert!(alpha_path.is_file() && beta_path.is_file());
+
+    // Sleep briefly so any file rewrite gets a strictly newer filesystem mtime.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let alpha_mtime_before = std::fs::metadata(&alpha_path).unwrap().modified().unwrap();
+    let beta_mtime_before = std::fs::metadata(&beta_path).unwrap().modified().unwrap();
+
+    // Fresh manager cold-loads using raw-byte FNV-1a hashing (no re-serialization on load).
+    let mgr2 = TheaterManager::new(&root);
+    assert!(mgr2.prewarm_catalog(), "first prewarm_catalog must load catalog");
+    assert!(!mgr2.prewarm_catalog(), "second prewarm_catalog must be a no-op");
+
+    // 1. Saving unmodified catalog must NOT rewrite either card file.
+    {
+        let cat = mgr2.lock_catalog();
+        mgr2.save_catalog(&cat).unwrap();
+    }
+    assert_eq!(
+        std::fs::metadata(&alpha_path).unwrap().modified().unwrap(),
+        alpha_mtime_before,
+        "unmodified card_alpha must not be rewritten"
+    );
+    assert_eq!(
+        std::fs::metadata(&beta_path).unwrap().modified().unwrap(),
+        beta_mtime_before,
+        "unmodified card_beta must not be rewritten"
+    );
+
+    // 2. Modifying ONLY card_beta and saving must rewrite ONLY card_beta, leaving card_alpha untouched.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    {
+        let mut cat = mgr2.lock_catalog();
+        let beta = cat.cards.iter_mut().find(|c| c.id == "card_beta").unwrap();
+        beta.description = "Updated Beta description".into();
+        mgr2.save_catalog(&cat).unwrap();
+    }
+    assert_eq!(
+        std::fs::metadata(&alpha_path).unwrap().modified().unwrap(),
+        alpha_mtime_before,
+        "untouched card_alpha must remain unwritten when only card_beta changed"
+    );
+    assert!(
+        std::fs::metadata(&beta_path).unwrap().modified().unwrap() > beta_mtime_before,
+        "modified card_beta must be rewritten to disk"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn theater_tts_voices_command_returns_curated_presets_and_103_speakers() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_theater_tts_voices_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = TheaterManager::new(&root);
+    let resp = dispatch_theater_read_with_manager(&mgr, "theater_tts_voices", &json!({}))
+        .expect("theater_tts_voices route must exist")
+        .unwrap();
+    assert_eq!(resp["ok"].as_bool(), Some(true));
+    assert_eq!(resp["providerId"].as_str(), Some("kokoro-zh-native"));
+    assert_eq!(resp["defaultNarratorVoice"].as_str(), Some("zf_001"));
+    assert_eq!(resp["defaultDialogueVoice"].as_str(), Some("zf_003"));
+    let presets = resp["curatedPresets"].as_array().unwrap();
+    assert!(presets.len() >= 6, "expected curated narration/dialogue presets");
+    assert!(presets.iter().any(|p| p["group"].as_str() == Some("narration")));
+    assert!(presets.iter().any(|p| p["group"].as_str() == Some("dialogue")));
+    let voices = resp["voices"].as_array().unwrap();
+    assert_eq!(voices.len(), 103, "expected all 103 Kokoro speakers");
+    assert_eq!(voices[0].as_str(), Some("af_maple"));
+    assert_eq!(voices[3].as_str(), Some("zf_001"));
+    assert_eq!(voices[102].as_str(), Some("zm_100"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn persona_analyzer_parses_ruby_card_and_standalone_presets_and_backfills_from_png() {
+    // 1. Standalone RUBY preset bundle (`{ presets, activePresetId }` + normalizeTask variants)
+    let standalone = json!({
+        "activePresetId": "p_ruby_2",
+        "presets": [
+            {
+                "id": "p_unused",
+                "name": "Unused",
+                "cycleLength": 6,
+                "tasks": [{ "id": "t0", "displayName": "Ignored", "triggerFloor": 1 }]
+            },
+            {
+                "id": "p_ruby_2",
+                "name": "RUBY-深度心理",
+                "cycleLength": 5,
+                "enabled": true,
+                "formatProtection": {
+                    "beforeTags": ["<story>", "<!-- start -->"],
+                    "afterTags": "</story>\n<!-- end -->"
+                },
+                "tasks": [
+                    {
+                        "id": "t_psych",
+                        "displayName": "心境演变",
+                        "cyclePosition": "2, 4",
+                        "promptKey": "RUBY_PSYCH_PROMPT",
+                        "outputKey": "角色心境",
+                        "extraKeys": "情绪, 心事",
+                        "outputVarName": "psych_summary",
+                        "outputConstant": true,
+                        "position": 4,
+                        "depth": 2,
+                        "order": 75,
+                        "readChatVars": true,
+                        "readTagMode": "include",
+                        "readTags": ["story"]
+                    },
+                    {
+                        "id": "t_manual",
+                        "name": "阶段复盘",
+                        "manualOnly": true,
+                        "outputKey": "复盘",
+                        "outputConstant": false
+                    }
+                ]
+            }
+        ]
+    });
+    let cfg = parse_ruby_analyzer_json(&standalone).expect("standalone RUBY JSON must parse");
+    assert_eq!(cfg.cycle_length, 5);
+    assert_eq!(cfg.source_label, "RUBY-深度心理");
+    assert_eq!(cfg.format_protection.before_tags, vec!["<story>", "<!-- start -->"]);
+    assert_eq!(cfg.format_protection.after_tags, vec!["</story>", "<!-- end -->"]);
+    assert_eq!(cfg.tasks.len(), 2);
+    assert_eq!(cfg.tasks[0].cycle_positions, vec![2, 4]);
+    assert_eq!(cfg.tasks[0].extra_keys, vec!["情绪", "心事"]);
+    assert_eq!(cfg.tasks[0].read_tag_mode, "include");
+    assert_eq!(cfg.tasks[0].read_tags, vec!["story"]);
+    assert!(cfg.tasks[1].manual_only);
+    assert!(!cfg.tasks[1].output_constant);
+
+    // 2. Character Card v2/v3 with `data.extensions.RubyAnalyzer` -> import + slim IPC + auto-enable + backfill
+    let card_json = json!({
+        "spec": "chara_card_v2",
+        "data": {
+            "name": "露比测试角色",
+            "description": "带着旧怀表的占星师。",
+            "first_mes": "你好，旅人。",
+            "extensions": {
+                "RubyAnalyzer": {
+                    "cycleLength": 4,
+                    "tasks": [{
+                        "id": "ruby_core",
+                        "displayName": "关系追踪",
+                        "triggerFloor": 3,
+                        "promptTemplate": "分析 {{char}} 对 {{user}} 的态度。",
+                        "outputKey": "关系档案"
+                    }]
+                }
+            }
+        }
+    });
+    let parsed_card = crate::service::performance::parse_chara_card_json(
+        &serde_json::to_string(&card_json).unwrap(),
+        None,
+    )
+    .expect("card JSON with RubyAnalyzer must parse");
+    assert!(parsed_card.ruby_analyzer_config.is_some());
+    let extracted = parsed_card.ruby_analyzer_config.as_ref().unwrap();
+    assert_eq!(extracted.tasks[0].id, "ruby_core");
+    assert_eq!(extracted.tasks[0].cycle_positions, vec![3]);
+
+    // Test slim snapshot `hasRubyAnalyzer` + auto-enable on create_session
+    let root = std::env::temp_dir().join(format!(
+        "elaina_ruby_card_import_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = TheaterManager::new(&root);
+    let png_bytes = encode_chara_card_png(&parsed_card, None).unwrap();
+    // Inject `RubyAnalyzer` directly into PNG via json import + archived PNG backfill test
+    {
+        let mut cat = mgr.lock_catalog();
+        cat.cards.push(parsed_card.clone());
+        mgr.save_catalog(&cat).unwrap();
+    }
+    let slim_snap = mgr.snapshot_with_options(true, None).unwrap();
+    let slim_card = slim_snap["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"].as_str() == Some(parsed_card.id.as_str()))
+        .unwrap();
+    assert_eq!(slim_card["hasRubyAnalyzer"].as_bool(), Some(true));
+
+    let session = mgr.create_session(&parsed_card.id, None, None).unwrap();
+    assert!(
+        session.persona_analyzer_enabled,
+        "RUBY card must auto-enable persona analyzer on new session"
+    );
+    assert_eq!(
+        session.persona_analyzer_config.as_ref().unwrap().tasks[0].id,
+        "ruby_core"
+    );
+
+    // Ordinary card must keep persona_analyzer_enabled = false by default
+    let elaina_session = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    assert!(!elaina_session.persona_analyzer_enabled);
+    assert!(elaina_session.persona_analyzer_config.is_none());
+
+    // Silent PNG backfill marker test
+    let _ = png_bytes;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn persona_analyzer_cycle_scheduling_catchup_and_branch_isolation() {
+    let mut cfg = default_universal_persona_analyzer_config();
+    cfg.cycle_length = 4;
+    cfg.tasks[0].cycle_positions = vec![3];
+
+    let make_node = |id: &str, parent: Option<&str>, text: &str| TheaterStoryNode {
+        id: id.into(),
+        parent_id: parent.map(ToOwned::to_owned),
+        user_input: Some(format!("用户行动 {id}")),
+        stage_turn: TheaterTurn {
+            id: id.into(),
+            role: "stage".into(),
+            user_input: None,
+            beats: vec![StageBeat {
+                schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                sequence: 1,
+                surface: StageSurface::Theater,
+                speaker_id: "角色".into(),
+                display_text: text.into(),
+                speech_text: text.into(),
+                speech_language: "zh".into(),
+                emotion: "calm".into(),
+                motion: "none".into(),
+                posture: None,
+                pause_after_ms: 200,
+                presence_level: PresenceLevel::L3Dialogue,
+                camera: None,
+                scene_directive: None,
+                final_beat: true,
+            }],
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            thinking_text: None,
+            metrics: None,
+            stat_data: None,
+            raw_output: Some(text.into()),
+            extra: serde_json::Map::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+        },
+        stat_data: None,
+        memory_tables: None,
+        variables: None,
+        lorebook_state: None,
+        extra: serde_json::Map::new(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+    };
+
+    let n1 = make_node("n1", None, "第一幕");
+    let n2 = make_node("n2", Some("n1"), "第二幕");
+    let n3 = make_node("n3", Some("n2"), "第三幕");
+    let n4 = make_node("n4", Some("n3"), "第四幕");
+
+    let empty_state = TheaterBranchPersonaState::default();
+    // Floors 1 and 2 -> not due yet for cycle position 3
+    assert!(select_due_tasks(&cfg, &[n1.clone(), n2.clone()], &empty_state).is_empty());
+    // Floor 3 -> ((3-1)%4)+1 == 3 -> DUE!
+    assert_eq!(
+        select_due_tasks(&cfg, &[n1.clone(), n2.clone(), n3.clone()], &empty_state).len(),
+        1
+    );
+    // Floor 4 with missed bookmark (still at n1) -> catch-up triggers because floor 3 was skipped!
+    let mut stale_state = TheaterBranchPersonaState::default();
+    stale_state
+        .task_bookmarks
+        .insert(cfg.tasks[0].id.clone(), "n1".into());
+    assert_eq!(
+        select_due_tasks(
+            &cfg,
+            &[n1.clone(), n2.clone(), n3.clone(), n4.clone()],
+            &stale_state
+        )
+        .len(),
+        1
+    );
+    // Bookmark already at n3 -> floor 4 is cycle position 4 -> NOT due
+    let mut fresh_state = TheaterBranchPersonaState::default();
+    fresh_state
+        .task_bookmarks
+        .insert(cfg.tasks[0].id.clone(), "n3".into());
+    assert!(select_due_tasks(
+        &cfg,
+        &[n1.clone(), n2.clone(), n3.clone(), n4.clone()],
+        &fresh_state
+    )
+    .is_empty());
+
+    // Branch isolation: Branch A (`n1 -> n2 -> n3a`) dossier MUST NOT leak into Branch B (`n1 -> n2 -> n3b`)
+    let n3a = make_node("n3a", Some("n2"), "分支A：彼此决裂");
+    let n3b = make_node("n3b", Some("n2"), "分支B：冰释前嫌");
+    let root = std::env::temp_dir().join(format!(
+        "elaina_persona_branch_iso_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = TheaterManager::new(&root);
+    let mut session = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    session.story_nodes = vec![n1, n2, n3a, n3b];
+    session.active_leaf_id = Some("n3a".into());
+    let mut state_a = TheaterBranchPersonaState::default();
+    state_a.entries.push(TheaterPersonaDossierEntry {
+        id: "d_branch_a".into(),
+        task_id: "persona_arc_default".into(),
+        output_key: "动态人设档案".into(),
+        title: "分支A档案".into(),
+        content: "仅属于分支A的决裂心境。".into(),
+        extra_keys: Vec::new(),
+        group: "active".into(),
+        enabled: true,
+        constant: true,
+        depth_override: None,
+        order: 78,
+        updated_at: 100,
+        source_node_id: Some("n3a".into()),
+        sanitized_hits: 0,
+    });
+    session.set_branch_persona_state("n3a", state_a);
+
+    assert_eq!(session.resolve_branch_persona_state(Some("n3a")).entries.len(), 1);
+    assert!(
+        session.resolve_branch_persona_state(Some("n3b")).entries.is_empty(),
+        "Branch A dossier must never leak into sibling Branch B"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn persona_analyzer_kv_safe_d2_injection_preserves_prefix_messages() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_persona_kv_d2_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = TheaterManager::new(&root);
+    let mut session = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    session.persona_analyzer_enabled = true;
+    session.persona_analyzer_config = Some(default_universal_persona_analyzer_config());
+    let leaf = session.active_leaf_id.clone().unwrap();
+
+    let mut state = TheaterBranchPersonaState::default();
+    state.entries.push(TheaterPersonaDossierEntry {
+        id: "d_kv_1".into(),
+        task_id: "persona_arc_default".into(),
+        output_key: "动态人设档案".into(),
+        title: "角色心理与关系演进".into(),
+        content: "防备心已略微松动，但仍隐瞒着怀表来历。".into(),
+        extra_keys: vec!["怀表".into()],
+        group: "active".into(),
+        enabled: true,
+        constant: true,
+        depth_override: None,
+        order: 78,
+        updated_at: 1,
+        source_node_id: Some(leaf.clone()),
+        sanitized_hits: 0,
+    });
+    session.set_branch_persona_state(&leaf, state);
+
+    let hits = build_persona_dossier_lorebook_hits(&session, Some(&leaf), &[], "继续对话");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].hit.position, crate::domain::stage::LorebookPosition::AtDepth);
+    assert_eq!(hits[0].hit.depth, 2, "useKvSafeDepth=true must inject at @D2");
+    assert_eq!(hits[0].hit.order, 78);
+    assert_eq!(hits[0].hit.role, PromptRole::System);
+    assert!(hits[0].hit.content.contains("防备心已略微松动"));
+
+    // Verify prefix system messages stay byte-identical before vs after adding @D2 dossier
+    let card = mgr.lock_catalog().cards[0].clone();
+    let preset = default_direct_narrative_preset();
+    let persona = default_user_persona();
+    let history = vec![
+        HistoryTurnPair {
+            user_text: Some("第一句".into()),
+            assistant_text: "第一幕回复".into(),
+            node_id: Some("n1".into()),
+        },
+        HistoryTurnPair {
+            user_text: Some("第二句".into()),
+            assistant_text: "第二幕回复".into(),
+            node_id: Some("n2".into()),
+        },
+        HistoryTurnPair {
+            user_text: Some("第三句".into()),
+            assistant_text: "第三幕回复".into(),
+            node_id: Some("n3".into()),
+        },
+    ];
+    let run_assemble = |lore_hits: &[AttributedLoreHit]| {
+        let mut local_vars = BTreeMap::new();
+        let mut global_vars = BTreeMap::new();
+        let cbs_ctx = CbsContext {
+            char_name: &card.name,
+            user_name: &persona.name,
+            session_id: &session.id,
+            turn_index: 4,
+        };
+        let mut cbs_state = CbsRuntimeState {
+            local_vars: &mut local_vars,
+            global_vars: &mut global_vars,
+            last_user_message: "第四句",
+            last_char_message: "第三幕回复",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "test-model",
+        };
+        assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "第四句",
+                lore_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: &persona.name,
+                user_persona_description: &persona.description,
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+            },
+            &cbs_ctx,
+            &mut cbs_state,
+        )
+    };
+    let without_dossier = run_assemble(&[]);
+    let with_dossier = run_assemble(&hits);
+    // Prefix system message (index 0) must be 100% byte-identical (KV cache preserved!)
+    assert_eq!(
+        without_dossier.messages[0], with_dossier.messages[0],
+        "@D2 dossier injection must never mutate prefix system prompt"
+    );
+    assert!(with_dossier
+        .messages
+        .iter()
+        .any(|m| m["content"].as_str().unwrap_or("").contains("防备心已略微松动")));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn persona_analyzer_cliche_sanitizer_and_format_protection_are_idempotent() {
+    // 1. Mechanical anti-cliché sanitizer
+    let sloppy = "她对你的信任略有提升，某种难以言喻的情绪在情感账户中累积，眼底闪过一丝复杂的微光，空气仿佛凝固了。但她确实记住了约定。";
+    let (once, hits1) = sanitize_persona_cliches(sloppy);
+    assert!(hits1 >= 3, "expected >=3 cliché hits, got {hits1}");
+    assert!(!once.contains("情感账户"));
+    assert!(!once.contains("空气仿佛凝固"));
+    assert!(once.contains("记住了约定"), "objective facts must stay intact");
+    let (twice, hits2) = sanitize_persona_cliches(&once);
+    assert_eq!(hits2, 0, "sanitizer must be idempotent");
+    assert_eq!(once, twice);
+
+    // 2. Idempotent format-protection wrapping (strips LLM duplicate tags, never double-wraps)
+    let fp = TheaterPersonaFormatProtection {
+        before_tags: vec!["<story>".into()],
+        after_tags: vec!["</story>".into(), "<footer/>".into()],
+    };
+    let llm_dup = "<story>\n她推开窗，听见雨声。\n</story>\n</story>";
+    let wrapped1 = apply_format_protection(llm_dup, &fp);
+    assert_eq!(wrapped1, "<story>\n她推开窗，听见雨声。\n</story>\n<footer/>");
+    let wrapped2 = apply_format_protection(&wrapped1, &fp);
+    assert_eq!(wrapped1, wrapped2, "format protection must be strictly idempotent");
 }

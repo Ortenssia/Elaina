@@ -87,7 +87,7 @@ export interface TheaterComposerToolbarProps {
   onGenerateSparks: (hint: string) => void;
   onSelectSparksChip: (chip: string) => void;
   onExpandSpark: (spark: string, idx: number) => void;
-  onRestoreComposerDraft: (draft: { id: number; text: string; mode?: "replace_empty" | "append" }) => void;
+  onRestoreComposerDraft: (draft: { id: number; text: string; mode?: "replace_empty" | "replace" | "append" }) => void;
   onSend: (text: string) => void;
   onPatchTypography: (patch: Partial<TheaterTypographyConfig>) => void;
 }
@@ -234,7 +234,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
         )}
 
         {toolkitMenuOpen && (
-          <div className="grimoire-sheet absolute bottom-full left-0 z-50 mb-2 w-[364px] max-w-[92vw] p-3 text-left text-[11.5px] text-[#2F2418]">
+          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[364px] max-w-[92vw] p-3 text-left text-[11.5px] text-[#2F2418]">
             <div className="mb-2.5 flex items-center justify-between border-b border-[#D8C29B] pb-1.5">
               <span
                 style={{ fontFamily: "var(--font-display)" }}
@@ -616,7 +616,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
         )}
 
         {directorPopoverOpen && (
-          <div className="grimoire-sheet absolute bottom-full left-0 z-50 mb-2 w-[388px] max-w-[78vw] p-3 text-left text-[11.5px] text-[#2F2418] space-y-2.5">
+          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[388px] max-w-[78vw] p-3 text-left text-[11.5px] text-[#2F2418] space-y-2.5">
             <div className="flex items-center justify-between border-b border-[#D8C29B] pb-1.5">
               <span
                 style={{ fontFamily: "var(--font-display)" }}
@@ -889,7 +889,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
           )}
 
           {sparksPopoverOpen && (
-            <div className="grimoire-sheet absolute bottom-full left-0 z-50 mb-2 w-[430px] max-w-[82vw] p-3 text-left">
+            <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[430px] max-w-[82vw] p-3 text-left">
               <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#D8C29B] pb-1.5 text-[11.5px] font-semibold tracking-[0.06em] text-[#3B2C1D]">
                 <div className="flex items-center gap-2 min-w-0">
                   <span style={{ fontFamily: "var(--font-display)" }} className="shrink-0">
@@ -1092,7 +1092,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
           </button>
 
           {metricsPopoverOpen && (
-            <div className="absolute bottom-full left-0 z-50 mb-2 w-[300px] rounded-[10px] border border-[#C8B289] bg-[#FBF6EA] p-3 text-left text-[11.5px] text-[#2F2418] shadow-[0_12px_32px_rgba(68,50,30,0.24)]">
+            <div className="theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[300px] rounded-[10px] border border-[#C8B289] bg-[#FBF6EA] p-3 text-left text-[11.5px] text-[#2F2418] shadow-[0_12px_32px_rgba(68,50,30,0.24)]">
               <div className="mb-2 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
                 <div className="flex items-center gap-1.5 font-semibold">
                   {typography.showModelLogo && (

@@ -1332,6 +1332,10 @@ export const commandBus = {
       model?: string;
       refAudioPath?: string;
       style?: string;
+      speed?: number;
+      emoVector?: number[];
+      emoAlpha?: number;
+      emoAudioPath?: string;
     },
   ) =>
     dispatchProtocolPayload<{ wav_path: string }>(
@@ -1345,6 +1349,16 @@ export const commandBus = {
         ...(options?.model ? { model: options.model } : {}),
         ...(options?.refAudioPath ? { ref_audio_path: options.refAudioPath } : {}),
         ...(options?.style ? { style: options.style } : {}),
+        ...(typeof options?.speed === "number" && Number.isFinite(options.speed)
+          ? { speed: options.speed }
+          : {}),
+        ...(Array.isArray(options?.emoVector) && options.emoVector.length === 8
+          ? { emo_vector: options.emoVector }
+          : {}),
+        ...(typeof options?.emoAlpha === "number" && Number.isFinite(options.emoAlpha)
+          ? { emo_alpha: options.emoAlpha }
+          : {}),
+        ...(options?.emoAudioPath ? { emo_audio_path: options.emoAudioPath } : {}),
       },
     ),
 
@@ -1547,8 +1561,25 @@ export const commandBus = {
     ),
 
   // ── Surface B: Multimodal Visual Novel RP Theater ───────────────────
-  getTheaterState: <T = unknown>() =>
-    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", { scope: "theater_state" }),
+  getTheaterState: <T = unknown>(opts?: { slim?: boolean; activeCardId?: string | null }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+      scope: "theater_state",
+      ...(opts?.slim ? { slim: true } : {}),
+      ...(opts?.activeCardId
+        ? { activeCardId: opts.activeCardId, active_card_id: opts.activeCardId }
+        : {}),
+    }),
+  getTheaterCard: <T = unknown>(cardId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+      scope: "theater_card",
+      cardId,
+      card_id: cardId,
+    }),
+
+  getTheaterTtsVoices: <T = unknown>() =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+      scope: "theater_tts_voices",
+    }),
 
   getTheaterSession: <T = unknown>(sessionId: string) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
@@ -2012,6 +2043,64 @@ export const commandBus = {
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_refresh_memory_tables",
       session_id: sessionId,
+    }),
+
+  updateTheaterPersonaAnalyzer: <T = unknown>(payload: {
+    sessionId: string;
+    enabled?: boolean;
+    config?: unknown;
+    initDefault?: boolean;
+    importRubyJson?: string;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_update_persona_analyzer",
+      sessionId: payload.sessionId,
+      session_id: payload.sessionId,
+      ...(payload.enabled !== undefined ? { enabled: payload.enabled } : {}),
+      ...(payload.config !== undefined ? { config: payload.config } : {}),
+      ...(payload.initDefault ? { initDefault: true, init_default: true } : {}),
+      ...(payload.importRubyJson !== undefined
+        ? { importRubyJson: payload.importRubyJson, import_ruby_json: payload.importRubyJson }
+        : {}),
+    }),
+
+  runTheaterPersonaAnalyzer: <T = unknown>(payload: {
+    sessionId: string;
+    taskId?: string;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_run_persona_analyzer",
+      sessionId: payload.sessionId,
+      session_id: payload.sessionId,
+      ...(payload.taskId ? { taskId: payload.taskId, task_id: payload.taskId } : {}),
+    }),
+
+  updateTheaterPersonaDossierEntry: <T = unknown>(payload: {
+    sessionId: string;
+    entryId: string;
+    title?: string;
+    content?: string;
+    group?: "active" | "history" | "pinned";
+    enabled?: boolean;
+    constant?: boolean;
+    extraKeys?: string[];
+    delete?: boolean;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_update_persona_dossier_entry",
+      sessionId: payload.sessionId,
+      session_id: payload.sessionId,
+      entryId: payload.entryId,
+      entry_id: payload.entryId,
+      ...(payload.title !== undefined ? { title: payload.title } : {}),
+      ...(payload.content !== undefined ? { content: payload.content } : {}),
+      ...(payload.group !== undefined ? { group: payload.group } : {}),
+      ...(payload.enabled !== undefined ? { enabled: payload.enabled } : {}),
+      ...(payload.constant !== undefined ? { constant: payload.constant } : {}),
+      ...(payload.extraKeys !== undefined
+        ? { extraKeys: payload.extraKeys, extra_keys: payload.extraKeys }
+        : {}),
+      ...(payload.delete ? { delete: true } : {}),
     }),
 
   saveTheaterCard: <T = unknown>(card: unknown, avatarBase64?: string | null) =>

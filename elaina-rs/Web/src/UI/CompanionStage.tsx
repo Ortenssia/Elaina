@@ -47,6 +47,7 @@ export interface CompanionStageModel {
   microThought?: string | null;
   closeEyes?: boolean;
   theaterOpen?: boolean;
+  isWindowReady?: boolean;
   mascotRenderScale: number;
   mascotOnlyCapture: boolean;
   companionCaptureSuppressed: boolean;
@@ -122,15 +123,155 @@ interface LayoutRect {
   height: number;
 }
 
+const MASCOT_BASE_WIDTH = 330;
+const MASCOT_BASE_HEIGHT = 500;
+const mascotBaseRect = (vw: number, vh: number): LayoutRect => ({
+  left: vw - 20 - MASCOT_BASE_WIDTH,
+  top: vh - 68 - MASCOT_BASE_HEIGHT,
+  width: MASCOT_BASE_WIDTH,
+  height: MASCOT_BASE_HEIGHT,
+});
+
 const DEFAULT_LAYOUT_RECTS: Record<string, (viewportWidth: number, viewportHeight: number, badgesAnchorHeight: number) => LayoutRect> = {
-  // Disjoint bands: controlBar sits along the bottom right; chatPanel, userBubble, and
-  // speechBubble stack cleanly above controlBar and to the left of mascot with zero overlap.
-  badges: (vw, vh, anchorHeight) => ({ left: vw - 20 - 400, top: vh - anchorHeight + 15, width: 400, height: 48 }),
-  bubble: (vw, vh) => ({ left: Math.max(16, vw - 374 - 432), top: Math.max(56, vh - 588), width: 432, height: 304 }),
-  userBubble: (vw, vh) => ({ left: Math.max(16, vw - 374 - 432), top: Math.max(368, vh - 274), width: 432, height: 80 }),
-  mascot: (vw, vh) => ({ left: vw - 20 - 330, top: vh - 68 - 500, width: 330, height: 500 }),
-  chatPanel: (vw, vh) => ({ left: Math.max(16, vw - 374 - 432), top: vh - 72 - 110, width: 432, height: 110 }),
-  controlBar: (vw, vh) => ({ left: vw - 20 - 396, top: vh - 12 - 48, width: 396, height: 48 }),
+  // All companion widgets anchor relative to mascotBaseRect (never raw viewport clamps) so
+  // relative widget spacing stays invariant across viewport resizes and multi-monitor switches.
+  badges: (vw, vh, anchorHeight) => {
+    const m = mascotBaseRect(vw, vh);
+    return { left: m.left - 70, top: m.top + 568 - anchorHeight + 15, width: 400, height: 48 };
+  },
+  bubble: (vw, vh) => {
+    const m = mascotBaseRect(vw, vh);
+    return { left: m.left - 456, top: m.top - 20, width: 432, height: 304 };
+  },
+  userBubble: (vw, vh) => {
+    const m = mascotBaseRect(vw, vh);
+    return { left: m.left - 456, top: m.top + 294, width: 432, height: 80 };
+  },
+  mascot: (vw, vh) => mascotBaseRect(vw, vh),
+  chatPanel: (vw, vh) => {
+    const m = mascotBaseRect(vw, vh);
+    return { left: m.left - 456, top: m.top + 386, width: 432, height: 110 };
+  },
+  controlBar: (vw, vh) => {
+    const m = mascotBaseRect(vw, vh);
+    return { left: m.left - 66, top: m.top + 508, width: 396, height: 48 };
+  },
+};
+
+const BROOCH_ORB_SIZE = 44;
+const BROOCH_FOLIO_WIDTH = 224;
+const BROOCH_FOLIO_GAP = 14;
+const BROOCH_FOLIO_HEIGHT = 412;
+const BROOCH_CHAT_CLEARANCE = 12;
+
+interface RectBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+const rectsOverlapArea = (a: RectBox, b: RectBox): number => {
+  const xOverlap = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
+  const yOverlap = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
+  return xOverlap > 0 && yOverlap > 0 ? xOverlap * yOverlap : 0;
+};
+
+const resolveFolioPlacement = (params: {
+  orbLeftPx: number;
+  orbTopPx: number;
+  preferredSide: BroochAnchorSide;
+  originX: number;
+  originY: number;
+  sceneScale: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  chatPanelSceneRect: RectBox | null;
+}): { side: BroochAnchorSide; menuAlign: BroochMenuAlign; menuTopOffsetPx: number } => {
+  const {
+    orbLeftPx,
+    orbTopPx,
+    preferredSide,
+    originX,
+    originY,
+    sceneScale,
+    viewportWidth,
+    viewportHeight,
+    chatPanelSceneRect,
+  } = params;
+  const safeScale = sceneScale > 0.05 ? sceneScale : 1;
+  const minSceneX = (8 - originX) / safeScale;
+  const maxSceneX = (viewportWidth - 8 - originX) / safeScale;
+  const minSceneY = (8 - originY) / safeScale;
+  const maxSceneY = (viewportHeight - 8 - originY) / safeScale;
+
+  const folioLeftForSide = (side: BroochAnchorSide) =>
+    side === "right"
+      ? orbLeftPx + BROOCH_ORB_SIZE + BROOCH_FOLIO_GAP
+      : orbLeftPx - BROOCH_FOLIO_GAP - BROOCH_FOLIO_WIDTH;
+
+  const clampTop = (candidateTop: number) => {
+    const maxTop = Math.max(minSceneY, maxSceneY - BROOCH_FOLIO_HEIGHT);
+    return Math.min(Math.max(candidateTop, minSceneY), maxTop);
+  };
+
+  const defaultTop = clampTop(
+    orbTopPx + BROOCH_FOLIO_HEIGHT > maxSceneY
+      ? orbTopPx + BROOCH_ORB_SIZE + 16 - BROOCH_FOLIO_HEIGHT
+      : orbTopPx - 24,
+  );
+  const chatPadded: RectBox | null = chatPanelSceneRect
+    ? {
+        left: chatPanelSceneRect.left - BROOCH_CHAT_CLEARANCE,
+        top: chatPanelSceneRect.top - BROOCH_CHAT_CLEARANCE,
+        width: chatPanelSceneRect.width + BROOCH_CHAT_CLEARANCE * 2,
+        height: chatPanelSceneRect.height + BROOCH_CHAT_CLEARANCE * 2,
+      }
+    : null;
+
+  const altSide: BroochAnchorSide = preferredSide === "left" ? "right" : "left";
+  const liftAboveChatTop = chatPanelSceneRect
+    ? clampTop(chatPanelSceneRect.top - BROOCH_CHAT_CLEARANCE - BROOCH_FOLIO_HEIGHT)
+    : defaultTop;
+
+  const candidates: Array<{ side: BroochAnchorSide; top: number; order: number }> = [
+    { side: preferredSide, top: defaultTop, order: 0 },
+  ];
+  if (chatPadded) {
+    candidates.push({ side: preferredSide, top: liftAboveChatTop, order: 1 });
+  }
+  candidates.push({ side: altSide, top: defaultTop, order: 2 });
+  if (chatPadded) {
+    candidates.push({ side: altSide, top: liftAboveChatTop, order: 3 });
+  }
+
+  let best = {
+    side: preferredSide,
+    top: defaultTop,
+    score: Number.POSITIVE_INFINITY,
+  };
+
+  for (const c of candidates) {
+    const left = folioLeftForSide(c.side);
+    const box: RectBox = { left, top: c.top, width: BROOCH_FOLIO_WIDTH, height: BROOCH_FOLIO_HEIGHT };
+    const horizOverflow =
+      Math.max(0, minSceneX - left) + Math.max(0, left + BROOCH_FOLIO_WIDTH - maxSceneX);
+    const vertOverflow =
+      Math.max(0, minSceneY - c.top) + Math.max(0, c.top + BROOCH_FOLIO_HEIGHT - maxSceneY);
+    const chatOverlap = chatPadded ? rectsOverlapArea(box, chatPadded) : 0;
+    const score =
+      (chatOverlap > 0 ? 1_000_000 + chatOverlap : 0)
+      + (horizOverflow + vertOverflow) * 200
+      + c.order * 10;
+    if (score < best.score) {
+      best = { side: c.side, top: c.top, score };
+    }
+  }
+
+  const menuTopOffsetPx = best.top - orbTopPx;
+  const menuAlign: BroochMenuAlign =
+    menuTopOffsetPx < -80 ? "bottom" : "top";
+  return { side: best.side, menuAlign, menuTopOffsetPx };
 };
 
 const MIN_LAYOUT_SCALE = 0.25;
@@ -178,9 +319,22 @@ const saveLayoutOffsets = (offsets: LayoutOffsets) => {
   }
 };
 
+const LAYOUT_SCHEMA_VERSION = "2";
+
 // Zoom is scene state. Legacy mascot zoom also translated its wrapper; undo that
 // translation once when moving to a shared scene transform.
 const loadSceneLayout = () => {
+  // One-time schema v2 migration: clear stale pre-Part-B offsets/position/viewport once
+  // so legacy mismatched offsets (e.g. SpeechBubble pushed over Elaina) reset cleanly.
+  try {
+    if (localStorage.getItem("elaina_layout_schema_version") !== LAYOUT_SCHEMA_VERSION) {
+      localStorage.removeItem("elaina_layout_offsets");
+      localStorage.removeItem("elaina_companion_position");
+      localStorage.removeItem("elaina_layout_viewport");
+      localStorage.setItem("elaina_layout_schema_version", LAYOUT_SCHEMA_VERSION);
+    }
+  } catch { /* ignore storage errors */ }
+
   const currentHeight = Math.max(window.innerHeight || 0, 1);
   let badgesAnchorHeight = currentHeight;
   try {
@@ -400,6 +554,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     microThought = null,
     closeEyes = false,
     theaterOpen = false,
+    isWindowReady = true,
   } = model;
   const {
     cameraPreviewRef,
@@ -436,6 +591,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     topPx: number;
     side: BroochAnchorSide;
     menuAlign: BroochMenuAlign;
+    menuTopOffsetPx: number;
   } | null>(null);
   const broochRef = useRef<HTMLDivElement | null>(null);
   const initialMascotSkinRef = useRef<string | null>(null);
@@ -545,16 +701,57 @@ export default function CompanionStage(props: CompanionStageProps) {
     height: Math.max(window.innerHeight || 0, 1),
   }));
 
+  const getChatPanelSceneRect = useCallback((): RectBox | null => {
+    if (!keyboardOpen) return null;
+    const originX = viewportSize.width * (1 - sceneScale) + scenePosition.x;
+    const originY = viewportSize.height * (1 - sceneScale) + scenePosition.y;
+    const safeScale = sceneScale > 0.05 ? sceneScale : 1;
+    const el = chatPanelRef.current;
+    if (el) {
+      const domRect = el.getBoundingClientRect();
+      if (domRect.width > 16 && domRect.height > 16) {
+        return {
+          left: (domRect.left - originX) / safeScale,
+          top: (domRect.top - originY) / safeScale,
+          width: domRect.width / safeScale,
+          height: domRect.height / safeScale,
+        };
+      }
+    }
+    const base = DEFAULT_LAYOUT_RECTS.chatPanel(
+      viewportSize.width,
+      viewportSize.height,
+      sceneLayout.badgesAnchorHeight,
+    );
+    const off = layoutOffsets.chatPanel ?? { x: 0, y: 0 };
+    const ownScale = normalizeLayoutScale(off.scale);
+    return {
+      left: base.left + off.x,
+      top: base.top + off.y,
+      width: base.width * ownScale,
+      height: base.height * ownScale,
+    };
+  }, [
+    chatPanelRef,
+    keyboardOpen,
+    layoutOffsets.chatPanel,
+    sceneLayout.badgesAnchorHeight,
+    scenePosition.x,
+    scenePosition.y,
+    sceneScale,
+    viewportSize.height,
+    viewportSize.width,
+  ]);
+
   const resolvePinnedBrooch = useCallback(
     (clientX: number, clientY: number) => {
       const originX = viewportSize.width * (1 - sceneScale) + scenePosition.x;
       const originY = viewportSize.height * (1 - sceneScale) + scenePosition.y;
 
       const folioW = 242 * sceneScale;
-      const folioH = 408 * sceneScale;
       const leftSpace = clientX;
       const rightSpace = viewportSize.width - clientX;
-      const side: BroochAnchorSide =
+      const preferredSide: BroochAnchorSide =
         leftSpace >= folioW + 28
           ? "left"
           : rightSpace >= folioW + 28
@@ -563,31 +760,43 @@ export default function CompanionStage(props: CompanionStageProps) {
               ? "right"
               : "left";
 
-      const spaceBelow = viewportSize.height - clientY;
-      const spaceAbove = clientY;
-      let menuAlign: BroochMenuAlign = "top";
-      if (spaceBelow < folioH - 16) {
-        menuAlign = spaceAbove >= folioH - 24 ? "bottom" : "center";
-      }
-
-      const minScreenX = side === "left" ? folioW + 14 : 16;
-      const maxScreenX = side === "right" ? viewportSize.width - folioW - 58 : viewportSize.width - 58;
-      const clampedScreenX = Math.min(Math.max(clientX - 22, minScreenX), Math.max(minScreenX, maxScreenX));
+      const minScreenX = 16;
+      const maxScreenX = Math.max(16, viewportSize.width - 58);
+      const clampedScreenX = Math.min(Math.max(clientX - 22, minScreenX), maxScreenX);
       const clampedScreenY = Math.min(Math.max(clientY - 22, 56), Math.max(56, viewportSize.height - 64));
 
+      const leftPx = (clampedScreenX - originX) / sceneScale;
+      const topPx = (clampedScreenY - originY) / sceneScale;
+      const placed = resolveFolioPlacement({
+        orbLeftPx: leftPx,
+        orbTopPx: topPx,
+        preferredSide,
+        originX,
+        originY,
+        sceneScale,
+        viewportWidth: viewportSize.width,
+        viewportHeight: viewportSize.height,
+        chatPanelSceneRect: getChatPanelSceneRect(),
+      });
+
       return {
-        leftPx: (clampedScreenX - originX) / sceneScale,
-        topPx: (clampedScreenY - originY) / sceneScale,
-        side,
-        menuAlign,
+        leftPx,
+        topPx,
+        side: placed.side,
+        menuAlign: placed.menuAlign,
+        menuTopOffsetPx: placed.menuTopOffsetPx,
       };
     },
-    [scenePosition.x, scenePosition.y, sceneScale, viewportSize.height, viewportSize.width],
+    [getChatPanelSceneRect, scenePosition.x, scenePosition.y, sceneScale, viewportSize.height, viewportSize.width],
   );
+
+  const layoutLocked = theaterOpen || showSettings || !isWindowReady || desktopGeometryChanging();
+  const layoutLockedRef = useRef(layoutLocked);
+  layoutLockedRef.current = layoutLocked;
 
   useEffect(() => {
     const handleResize = () => {
-      if (desktopGeometryChanging()) return;
+      if (layoutLockedRef.current || desktopGeometryChanging()) return;
       setViewportSize({
         width: Math.max(window.innerWidth || 0, 1),
         height: Math.max(window.innerHeight || 0, 1),
@@ -611,87 +820,63 @@ export default function CompanionStage(props: CompanionStageProps) {
   }, [viewportSize.height, viewportSize.width, sceneLayout.badgesAnchorHeight]);
 
   useEffect(() => {
+    if (layoutLocked) return;
     try {
       localStorage.setItem("elaina_layout_viewport", JSON.stringify({
         ...viewportSize, badgesAnchorHeight: sceneLayout.badgesAnchorHeight,
       }));
     } catch { /* Optional preference. */ }
-  }, [viewportSize, sceneLayout.badgesAnchorHeight]);
+  }, [layoutLocked, viewportSize, sceneLayout.badgesAnchorHeight]);
 
   const visibleOffsets = layoutOffsets;
   const clampPosition = (position: number, available: number, extent: number) => {
     const end = Math.max(8, available - extent - 8);
     return Math.min(Math.max(position, 8), end);
   };
-  const clampOffset = (id: string, offset: LayoutOffset, layout: typeof sceneLayout): LayoutOffset => {
-    const rect = baseRects[id];
-    const zoom = layout.zoom;
-    const originX = viewportSize.width * (1 - zoom) + layout.position.x;
-    const originY = viewportSize.height * (1 - zoom) + layout.position.y;
-    const ownScale = normalizeLayoutScale(offset.scale);
-    const x = originX + (rect.left + offset.x) * zoom;
-    const y = originY + (rect.top + offset.y) * zoom;
-    const width = rect.width * ownScale * zoom, height = rect.height * ownScale * zoom;
-    const areas = layoutVisibleAreas(viewportSize.width, viewportSize.height);
-    // Subtract the monitor rectangles from the widget: no uncovered piece means
-    // a valid placement, including a widget spanning adjacent displays.
-    let uncovered = [{ x, y, width, height }];
-    for (const area of areas) uncovered = uncovered.flatMap(piece => {
-      const left = Math.max(piece.x, area.x), top = Math.max(piece.y, area.y);
-      const right = Math.min(piece.x + piece.width, area.x + area.width), bottom = Math.min(piece.y + piece.height, area.y + area.height);
-      if (right <= left || bottom <= top) return [piece];
-      return [
-        { x: piece.x, y: piece.y, width: piece.width, height: top - piece.y },
-        { x: piece.x, y: bottom, width: piece.width, height: piece.y + piece.height - bottom },
-        { x: piece.x, y: top, width: left - piece.x, height: bottom - top },
-        { x: right, y: top, width: piece.x + piece.width - right, height: bottom - top },
-      ].filter(p => p.width > .5 && p.height > .5);
-    });
-    if (!uncovered.length) return offset;
-    const candidates = areas.map(area => ({
-      x: area.x + clampPosition(x - area.x, area.width, width),
-      y: area.y + clampPosition(y - area.y, area.height, height),
-      fits: width <= area.width && height <= area.height,
-    }));
-    const fitting = candidates.filter(candidate => candidate.fits);
-    const target = (fitting.length ? fitting : candidates).sort((a, b) =>
-      Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
-    return normalizeLayoutOffset({ ...offset,
-      x: (target.x - originX) / zoom - rect.left,
-      y: (target.y - originY) / zoom - rect.top,
-    });
-  };
 
-  // Recover persisted layouts only on a settled surface, never during free
-  // layout dragging or the intermediate native unmaximize/resize steps.
+  // Recover a wholly off-screen scene as a single group by shifting ONLY `scenePosition`
+  // into the nearest visible monitor rect — NEVER mutating or overwriting saved per-widget
+  // `offsets` (preserving 100% of user-adjusted relative alignment across layout exits,
+  // monitor switches, and modal open/close transitions).
   useEffect(() => {
-    if (isLayoutEditable || layoutPreparing || desktopGeometryChanging()) return;
+    if (isLayoutEditable || layoutPreparing || layoutLocked || desktopGeometryChanging()) return;
     const timer = window.setTimeout(() => {
-      if (desktopGeometryChanging()) return;
+      if (layoutLockedRef.current || desktopGeometryChanging()) return;
       setSceneLayout(prev => {
         const areas = layoutVisibleAreas(viewportSize.width, viewportSize.height);
-        const anyVisible = Object.entries(baseRects).some(([id, rect]) => {
-          const offset = prev.offsets[id] ?? { x: 0, y: 0 };
-          const x = viewportSize.width * (1 - prev.zoom) + prev.position.x + (rect.left + offset.x) * prev.zoom;
-          const y = viewportSize.height * (1 - prev.zoom) + prev.position.y + (rect.top + offset.y) * prev.zoom;
-          return areas.some(area => x < area.x + area.width && x + rect.width * prev.zoom > area.x
-            && y < area.y + area.height && y + rect.height * prev.zoom > area.y);
+        if (!areas.length) return prev;
+        const mascotRect = baseRects.mascot;
+        const mascotOffset = prev.offsets.mascot ?? { x: 0, y: 0 };
+        const mascotScale = normalizeLayoutScale(mascotOffset.scale);
+        const mw = mascotRect.width * mascotScale * prev.zoom;
+        const mh = mascotRect.height * mascotScale * prev.zoom;
+        const mx = viewportSize.width * (1 - prev.zoom) + prev.position.x + (mascotRect.left + mascotOffset.x) * prev.zoom;
+        const my = viewportSize.height * (1 - prev.zoom) + prev.position.y + (mascotRect.top + mascotOffset.y) * prev.zoom;
+        const minVisible = 48;
+        const mascotVisibleInAnyArea = areas.some(area => {
+          const overlapX = Math.min(mx + mw, area.x + area.width) - Math.max(mx, area.x);
+          const overlapY = Math.min(my + mh, area.y + area.height) - Math.max(my, area.y);
+          return overlapX >= minVisible && overlapY >= minVisible;
         });
-        // Recover a wholly lost scene as a group, preserving separation instead
-        // of stacking every widget at the nearest screen corner.
-        const layout = !anyVisible && (prev.position.x || prev.position.y)
-          ? { ...prev, position: { x: 0, y: 0 } } : prev;
-        const offsets = { ...layout.offsets };
-        for (const id of Object.keys(baseRects)) {
-          const before = offsets[id] ?? { x: 0, y: 0 };
-          const after = clampOffset(id, before, layout);
-          if (Math.abs(before.x - after.x) > .01 || Math.abs(before.y - after.y) > .01) offsets[id] = after;
-        }
-        return layout === prev && JSON.stringify(offsets) === JSON.stringify(prev.offsets) ? prev : { ...layout, offsets };
+        if (mascotVisibleInAnyArea) return prev;
+
+        const target = areas
+          .map(area => ({
+            x: area.x + clampPosition(mx - area.x, area.width, mw),
+            y: area.y + clampPosition(my - area.y, area.height, mh),
+          }))
+          .sort((a, b) => Math.hypot(a.x - mx, a.y - my) - Math.hypot(b.x - mx, b.y - my))[0];
+        const dx = target.x - mx;
+        const dy = target.y - my;
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return prev;
+        return {
+          ...prev,
+          position: { x: prev.position.x + dx, y: prev.position.y + dy },
+        };
       });
     }, 220);
     return () => window.clearTimeout(timer);
-  }, [viewportSize.width, viewportSize.height, sceneLayout.badgesAnchorHeight, isLayoutEditable, layoutPreparing]);
+  }, [viewportSize.width, viewportSize.height, sceneLayout.badgesAnchorHeight, isLayoutEditable, layoutPreparing, layoutLocked, baseRects.mascot]);
 
   const handleOffsetChange = (id: string, offset: LayoutOffset) => {
     setSceneLayout(prev => ({
@@ -704,10 +889,17 @@ export default function CompanionStage(props: CompanionStageProps) {
     setSceneLayout(prev => {
       const mascot = baseRects.mascot;
       const offset = prev.offsets.mascot ?? { x: 0, y: 0 };
+      const mw = mascot.width * normalizeLayoutScale(offset.scale) * prev.zoom;
+      const mh = mascot.height * normalizeLayoutScale(offset.scale) * prev.zoom;
       const x = viewportSize.width * (1 - prev.zoom) + prev.position.x + (mascot.left + offset.x) * prev.zoom;
       const y = viewportSize.height * (1 - prev.zoom) + prev.position.y + (mascot.top + offset.y) * prev.zoom;
-      const nextX = Math.min(viewportSize.width - 48, Math.max(48 - mascot.width * prev.zoom, x + dx));
-      const nextY = Math.min(viewportSize.height - 48, Math.max(48 - mascot.height * prev.zoom, y + dy));
+      const areas = layoutVisibleAreas(viewportSize.width, viewportSize.height);
+      const minX = areas.length ? Math.min(...areas.map(a => a.x)) : 0;
+      const minY = areas.length ? Math.min(...areas.map(a => a.y)) : 0;
+      const maxX = areas.length ? Math.max(...areas.map(a => a.x + a.width)) : viewportSize.width;
+      const maxY = areas.length ? Math.max(...areas.map(a => a.y + a.height)) : viewportSize.height;
+      const nextX = Math.min(maxX - 48, Math.max(minX + 48 - mw, x + dx));
+      const nextY = Math.min(maxY - 48, Math.max(minY + 48 - mh, y + dy));
       return { ...prev, position: { x: prev.position.x + nextX - x, y: prev.position.y + nextY - y } };
     });
   };
@@ -812,32 +1004,47 @@ export default function CompanionStage(props: CompanionStageProps) {
       mascotScreenLeft < folioNeeded && viewportSize.width - mascotScreenRight >= folioNeeded
         ? "right"
         : "left";
-    // Hug Elaina's actual shoulder/sleeve silhouette (~75px inside the 330px mascot box)
-    // when at default offset; apply user's saved custom brooch offset when adjusted.
-    const baseLeftPx = autoSide === "left" ? mascotSceneLeft + 26 : mascotSceneLeft + mascotSceneWidth - 70;
+    // When custom-placed, always anchor `baseLeftPx` stably relative to `mascotSceneLeft` so
+    // crossing a screen edge never flips `baseLeftPx` by ~234px; only auto-flip default resting side.
+    const baseLeftPx = hasCustomOffset
+      ? mascotSceneLeft + 26
+      : autoSide === "left"
+        ? mascotSceneLeft + 26
+        : mascotSceneLeft + mascotSceneWidth - 70;
     const baseTopPx = mascotSceneTop + mascotSceneHeight * 0.24;
     const leftPx = baseLeftPx + broochOffset.x;
     const topPx = baseTopPx + broochOffset.y;
 
-    const anchorScreenX = originX + leftPx * sceneScale;
-    const anchorScreenY = originY + topPx * sceneScale;
     const mascotCenterX = mascotSceneLeft + mascotSceneWidth * 0.5;
-    let side: BroochAnchorSide = autoSide;
-    if (hasCustomOffset) {
-      const preferRight = leftPx + 22 > mascotCenterX;
-      if (preferRight) {
-        side = viewportSize.width - (anchorScreenX + 44 * sceneScale) >= folioNeeded ? "right" : "left";
-      } else {
-        side = anchorScreenX >= folioNeeded ? "left" : "right";
-      }
-    }
+    const preferredSide: BroochAnchorSide = hasCustomOffset
+      ? leftPx + 22 > mascotCenterX
+        ? "right"
+        : "left"
+      : autoSide;
 
-    const menuAlign: BroochMenuAlign =
-      viewportSize.height - anchorScreenY < 400 * sceneScale ? "bottom" : "top";
-    return { leftPx, topPx, side, menuAlign };
+    const placed = resolveFolioPlacement({
+      orbLeftPx: leftPx,
+      orbTopPx: topPx,
+      preferredSide,
+      originX,
+      originY,
+      sceneScale,
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      chatPanelSceneRect: getChatPanelSceneRect(),
+    });
+    return {
+      leftPx,
+      topPx,
+      side: placed.side,
+      menuAlign: placed.menuAlign,
+      menuTopOffsetPx: placed.menuTopOffsetPx,
+    };
   }, [
     broochOffset.x,
     broochOffset.y,
+    broochOpen,
+    getChatPanelSceneRect,
     mascotSceneHeight,
     mascotSceneLeft,
     mascotSceneTop,
@@ -1041,6 +1248,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           anchorLeftPx={activeBroochAnchor.leftPx}
           anchorTopPx={activeBroochAnchor.topPx}
           menuVerticalAlign={activeBroochAnchor.menuAlign}
+          menuTopOffsetPx={activeBroochAnchor.menuTopOffsetPx}
           isEditable={isLayoutEditable}
           broochOffsetX={broochOffset.x}
           broochOffsetY={broochOffset.y}
@@ -1086,17 +1294,26 @@ export default function CompanionStage(props: CompanionStageProps) {
         {...draggableProps("chatPanel", "输入框")}
         activeInteraction={keyboardOpen}
       >
-        <ChatPanel
-          panelRef={chatPanelRef}
-          keyboardOpen={keyboardOpen || isLayoutEditable}
-          inputText={inputText}
-          submissionLocked={submissionLocked}
-          mediaBusy={mediaBusy}
-          onInputChange={onPromptChange}
-          onRecallInput={onRecallInput}
-          onSend={onSendPrompt}
-          onDesktopVision={onDesktopVision}
-        />
+        <div
+          onPointerDownCapture={() => {
+            if (broochOpen) setBroochOpen(false);
+          }}
+          onFocusCapture={() => {
+            if (broochOpen) setBroochOpen(false);
+          }}
+        >
+          <ChatPanel
+            panelRef={chatPanelRef}
+            keyboardOpen={keyboardOpen || isLayoutEditable}
+            inputText={inputText}
+            submissionLocked={submissionLocked}
+            mediaBusy={mediaBusy}
+            onInputChange={onPromptChange}
+            onRecallInput={onRecallInput}
+            onSend={onSendPrompt}
+            onDesktopVision={onDesktopVision}
+          />
+        </div>
       </DraggableWrapper>
       )}
 

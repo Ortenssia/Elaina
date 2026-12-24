@@ -236,7 +236,7 @@ function installVirtualParentDomShim(rpc: SandboxRpcClient): void {
       if (text) {
         rpc.post({ type: "elaina_th_trigger_slash", command: `/setinput ${text}` });
       }
-    }, 60);
+    }, 100);
   };
 
   textarea.addEventListener("input", scheduleSetInput);
@@ -262,7 +262,7 @@ function installVirtualParentDomShim(rpc: SandboxRpcClient): void {
     return text;
   };
 
-  win.__elainaVirtualParentDoc = {
+  const virtualParentDoc = {
     getElementById(id: string) {
       if (id === "send_textarea") return textarea;
       if (id === "send_but") return sendButton;
@@ -273,6 +273,49 @@ function installVirtualParentDomShim(rpc: SandboxRpcClient): void {
       if (sel === "#send_but" || sel === "#send_but_sheld" || sel === "button#send_but") return sendButton;
       return document.querySelector(sel);
     },
+    querySelectorAll(sel: string) {
+      if (sel === "#send_textarea" || sel === "textarea#send_textarea") return [textarea];
+      if (sel === "#send_but" || sel === "#send_but_sheld" || sel === "button#send_but") return [sendButton];
+      if (/\biframe\b/i.test(sel)) return [];
+      try {
+        return Array.from(document.querySelectorAll(sel));
+      } catch {
+        return [];
+      }
+    },
+  };
+
+  win.__elainaVirtualParentDoc = virtualParentDoc;
+  win.__elainaVirtualParentWindow = {
+    document: virtualParentDoc,
+    get SillyTavern() {
+      return (window as unknown as Record<string, unknown>).SillyTavern;
+    },
+    get TavernHelper() {
+      return (window as unknown as Record<string, unknown>).TavernHelper;
+    },
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+    HTMLInputElement: window.HTMLInputElement,
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    KeyboardEvent: window.KeyboardEvent,
+    CustomEvent: window.CustomEvent,
+    get jQuery() {
+      return (window as unknown as Record<string, unknown>).jQuery;
+    },
+    get $() {
+      return (window as unknown as Record<string, unknown>).$;
+    },
+    postMessage: (...args: unknown[]) => {
+      try {
+        const target = window.parent as unknown as {
+          postMessage?: (...a: unknown[]) => void;
+        };
+        target?.postMessage?.(...args);
+      } catch {
+        // ignore cross-origin postMessage restrictions
+      }
+    },
   };
 }
 
@@ -280,14 +323,26 @@ function rewriteLegacyParentDomScript(source: string): string {
   if (!source) return source;
   const touchesLegacyComposer =
     /send_textarea|send_but|SillyTavern/.test(source) &&
-    /(?:window\.)?(?:parent|top)\??\.(?:document|SillyTavern)\b/.test(source);
+    /(?<![.\w$])(?:window\.)?(?:parent|top)\b/.test(source);
   if (!touchesLegacyComposer) return source;
-  return source
+  let out = source
     .replace(/\bwindow\.(?:parent|top)\??\.document\b/g, "window.__elainaVirtualParentDoc")
     .replace(/(?<![.\w$])(?:parent|top)\??\.document\b/g, "window.__elainaVirtualParentDoc")
     .replace(/\bwindow\.(?:parent|top)\??\.SillyTavern\b/g, "window.SillyTavern")
+    .replace(/(?<![.\w$])(?:parent|top)\??\.SillyTavern\b/g, "window.SillyTavern")
     .replace(/\bwindow\.(?:parent|top)\??\.HTMLTextAreaElement\b/g, "window.HTMLTextAreaElement")
-    .replace(/\bwindow\.(?:parent|top)\??\.Event\b/g, "window.Event");
+    .replace(/\bwindow\.(?:parent|top)\??\.Event\b/g, "window.Event")
+    .replace(
+      /\bwindow\.(?:parent|top)\b(?!\s*\??\.\s*postMessage\b)/g,
+      "window.__elainaVirtualParentWindow",
+    );
+  if (!/\b(?:const|let|var|function)\s+parent\b/.test(source)) {
+    out = out.replace(
+      /([=(:,?&|]\s*|return\s+)parent\b(?!\s*(?::(?!\/)|\??\.\s*postMessage\b))/g,
+      "$1window.__elainaVirtualParentWindow",
+    );
+  }
+  return out;
 }
 
 function renderLoadError(

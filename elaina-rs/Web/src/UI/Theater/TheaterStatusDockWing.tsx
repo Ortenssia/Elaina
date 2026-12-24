@@ -96,7 +96,7 @@ export const TheaterStatusDockWing = React.memo(function TheaterStatusDockWing({
   return (
     <aside
       aria-label="卡内仪表盘与世界账簿翼栏"
-      className="theater-folio-dock flex flex-col min-h-0 overflow-hidden"
+      className="theater-folio-dock theater-subpanel flex flex-col min-h-0 overflow-hidden"
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#C5A265]/30 px-3 py-2 text-[11px]">
         <div className="flex min-w-0 items-center gap-1.5 font-semibold">

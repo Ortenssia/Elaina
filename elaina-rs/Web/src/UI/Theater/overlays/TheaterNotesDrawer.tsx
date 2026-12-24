@@ -1,21 +1,27 @@
 import React from "react";
 import {
+  resolveActiveBranchPersonaState,
   THEATER_PERSONA_CARD_NATIVE_ID,
   type TheaterChronicleEntry,
   type TheaterCompactionSettings,
   type TheaterMemoryTable,
+  type TheaterPersonaAnalyzerConfig,
+  type TheaterPersonaDossierGroup,
   type TheaterSession,
   type TheaterStateSnapshot,
 } from "../../../Service/theaterApi";
 import { GrimoireButton, GrimoireCheckbox } from "../../Grimoire/GrimoireControls";
 import { theaterFoley } from "../theaterFoley";
 import { TheaterMemoryLedgerPanel } from "../TheaterMemoryLedgerPanel";
+import { TheaterPersonaAnalyzerPanel } from "../TheaterPersonaAnalyzerPanel";
+
+export type TheaterNotesTabId = "persona" | "chronicles" | "tables" | "analyzer";
 
 export interface TheaterNotesDrawerProps {
   activeSession: TheaterSession;
   theaterSnapshot: TheaterStateSnapshot | null;
-  notesTab: "persona" | "chronicles" | "tables";
-  setNotesTab: (tab: "persona" | "chronicles" | "tables") => void;
+  notesTab: TheaterNotesTabId;
+  setNotesTab: (tab: TheaterNotesTabId) => void;
   totalPages: number;
   sending: boolean;
   effectiveModel: string;
@@ -73,6 +79,26 @@ export interface TheaterNotesDrawerProps {
   onDeleteChronicle: (entry: TheaterChronicleEntry) => Promise<void>;
   onSummarizeCurrentSession: () => Promise<void>;
   onSaveStoryNotes: () => Promise<void>;
+  personaAnalyzerRunning: boolean;
+  personaAnalyzerSaving: boolean;
+  onUpdatePersonaAnalyzer: (payload: {
+    enabled?: boolean;
+    config?: TheaterPersonaAnalyzerConfig;
+    initDefault?: boolean;
+    importRubyJson?: string;
+  }) => Promise<void>;
+  onRunPersonaAnalyzer: (taskId?: string) => Promise<void>;
+  onUpdatePersonaDossierEntry: (payload: {
+    entryId: string;
+    title?: string;
+    content?: string;
+    group?: TheaterPersonaDossierGroup;
+    enabled?: boolean;
+    constant?: boolean;
+    extraKeys?: string[];
+    delete?: boolean;
+  }) => Promise<void>;
+  onShowNotice: (msg: string) => void;
 }
 
 export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
@@ -123,11 +149,22 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   onDeleteChronicle,
   onSummarizeCurrentSession,
   onSaveStoryNotes,
+  personaAnalyzerRunning,
+  personaAnalyzerSaving,
+  onUpdatePersonaAnalyzer,
+  onRunPersonaAnalyzer,
+  onUpdatePersonaDossierEntry,
+  onShowNotice,
 }) => {
+  const activePersonaBranchState = resolveActiveBranchPersonaState(activeSession);
+  const enabledPersonaDossierCount = (activePersonaBranchState?.entries ?? []).filter(
+    (e) => e.enabled,
+  ).length;
+
   return (
     <aside
-      className={`grimoire-sheet absolute right-3 top-[52px] bottom-3 z-40 max-w-[94vw] flex flex-col text-[#2F2418] overflow-hidden transition-[width] duration-200 ${
-        notesTab === "tables" ? "w-[580px]" : "w-[436px]"
+      className={`grimoire-sheet theater-subpanel absolute right-3 top-[52px] bottom-3 z-40 max-w-[94vw] flex flex-col text-[#2F2418] overflow-hidden transition-[width] duration-200 ${
+        notesTab === "tables" ? "w-[580px]" : notesTab === "analyzer" ? "w-[560px]" : "w-[436px]"
       }`}
     >
       <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/65 px-4 py-2.5">
@@ -176,9 +213,37 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
         >
           ◆ 人设 · 作者注
         </button>
+        <button
+          type="button"
+          data-testid="notes-tab-analyzer"
+          onClick={() => setNotesTab("analyzer")}
+          className={`grimoire-subtab ${notesTab === "analyzer" ? "active" : ""}`}
+        >
+          <span>动态人设</span>
+          {enabledPersonaDossierCount > 0 ? (
+            <span className="tabular-nums">({enabledPersonaDossierCount})</span>
+          ) : null}
+          {personaAnalyzerRunning && (
+            <span
+              className="h-1.5 w-1.5 rounded-full bg-current animate-pulse"
+              aria-hidden="true"
+            />
+          )}
+        </button>
       </div>
 
-      {notesTab === "tables" ? (
+      {notesTab === "analyzer" ? (
+        <TheaterPersonaAnalyzerPanel
+          activeSession={activeSession}
+          availableModelGroups={availableModelGroups}
+          running={personaAnalyzerRunning}
+          saving={personaAnalyzerSaving}
+          onUpdateAnalyzer={onUpdatePersonaAnalyzer}
+          onRunAnalyzer={onRunPersonaAnalyzer}
+          onUpdateDossierEntry={onUpdatePersonaDossierEntry}
+          onShowNotice={onShowNotice}
+        />
+      ) : notesTab === "tables" ? (
         <TheaterMemoryLedgerPanel
           tables={activeSession.memoryTables ?? []}
           enabled={Boolean(activeSession.memoryTableEnabled)}

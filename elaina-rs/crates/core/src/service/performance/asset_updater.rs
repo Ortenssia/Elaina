@@ -1109,6 +1109,7 @@ mod tests {
             linked_worldbooks: vec![],
             regex_scripts: vec![],
             tavern_helper_scripts: vec![],
+            ruby_analyzer_config: None,
         };
         let mut incoming_card = existing_card.clone();
         incoming_card.id = "card_different_hash".into();

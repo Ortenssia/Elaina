@@ -12,6 +12,81 @@
 import { createEjsTemplateRuntime } from "./ejsRuntime";
 
 export const PRESET_RUNTIME_CHANNEL = "elaina_preset_runtime_v1";
+export const ELAINA_HTML_SUMMARY_CLOSE_SENTINEL = "</__elaina_html_summary__>";
+
+/**
+ * Shield HTML `<details><summary>...</summary>...</details>` closing tags inside system
+ * worldbook prompts so SPreset filters like Meowssiah's `!s.includes('</summary>')`
+ * (intended for standalone memory `<summary>` blocks) never drop card UI/status templates.
+ */
+export function shieldDetailsSummaryInText(text: string): string {
+  if (!text || !text.toLowerCase().includes("<details")) return text;
+  return text.replace(/<details\b[\s\S]*?<\/details>/gi, (block) =>
+    block.replace(/<\/summary\s*>/gi, ELAINA_HTML_SUMMARY_CLOSE_SENTINEL),
+  );
+}
+
+export function restoreDetailsSummaryInText(text: string): string {
+  if (!text || !text.includes(ELAINA_HTML_SUMMARY_CLOSE_SENTINEL)) return text;
+  return text.split(ELAINA_HTML_SUMMARY_CLOSE_SENTINEL).join("</summary>");
+}
+
+export function shieldRequestSystemDetailsSummaries(
+  request: Record<string, unknown>,
+): boolean {
+  const msgs = request?.messages;
+  if (!Array.isArray(msgs)) return false;
+  let shielded = false;
+  for (const msg of msgs) {
+    if (!msg || typeof msg !== "object") continue;
+    const role = (msg as { role?: unknown }).role;
+    // Only shield system prompts (worldbook/card instructions), never assistant history turns.
+    if (role !== "system") continue;
+    const content = (msg as { content?: unknown }).content;
+    if (typeof content === "string") {
+      const next = shieldDetailsSummaryInText(content);
+      if (next !== content) {
+        (msg as { content: string }).content = next;
+        shielded = true;
+      }
+    } else if (Array.isArray(content)) {
+      for (const part of content) {
+        if (
+          part &&
+          typeof part === "object" &&
+          typeof (part as { text?: unknown }).text === "string"
+        ) {
+          const orig = (part as { text: string }).text;
+          const next = shieldDetailsSummaryInText(orig);
+          if (next !== orig) {
+            (part as { text: string }).text = next;
+            shielded = true;
+          }
+        }
+      }
+    }
+  }
+  return shielded;
+}
+
+export function restoreDetailsSummaryDeep<T>(value: T): T {
+  if (typeof value === "string") {
+    return restoreDetailsSummaryInText(value) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      value[i] = restoreDetailsSummaryDeep(value[i]);
+    }
+    return value;
+  }
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    for (const key of Object.keys(obj)) {
+      obj[key] = restoreDetailsSummaryDeep(obj[key]);
+    }
+  }
+  return value;
+}
 
 export interface SPresetScriptHookPayload {
   enabled: boolean;
@@ -614,16 +689,36 @@ export function bootPresetRuntime(): void {
 
     // 3. FinalRequestProcessing
     if (sp.finalRequestProcessing?.enabled && sp.finalRequestProcessing.script?.trim()) {
-      const fn = compileExpression<
-        (arg: { request: Record<string, unknown> }) => Promise<Record<string, unknown>> | Record<string, unknown>
-      >(sp.finalRequestProcessing.script, false);
-      if (typeof fn === "function") {
-        const result = await fn({ request: req });
-        if (result && typeof result === "object") {
-          req = result;
+      const didShieldDetailsSummary = shieldRequestSystemDetailsSummaries(req);
+      try {
+        const fn = compileExpression<
+          (arg: { request: Record<string, unknown> }) => Promise<Record<string, unknown>> | Record<string, unknown>
+        >(sp.finalRequestProcessing.script, false);
+        if (typeof fn === "function") {
+          const result = await fn({ request: req });
+          if (result && typeof result === "object") {
+            req = result;
+          }
+        } else {
+          warnings.push("FinalRequestProcessing 未返回可执行函数，已回退原始请求");
         }
-      } else {
-        warnings.push("FinalRequestProcessing 未返回可执行函数，已回退原始请求");
+      } finally {
+        if (didShieldDetailsSummary) {
+          if (Array.isArray(req.messages)) {
+            restoreDetailsSummaryDeep(req.messages);
+          }
+          restoreDetailsSummaryDeep(liveStateRef.chatMetadata);
+          if (Array.isArray(contextRef.current.chat)) {
+            for (const item of contextRef.current.chat) {
+              if (item && typeof item === "object" && item.extra) {
+                restoreDetailsSummaryDeep(item.extra);
+              }
+            }
+          }
+          if (bag.__catgodFinalSentPayload) {
+            restoreDetailsSummaryDeep(bag.__catgodFinalSentPayload);
+          }
+        }
       }
     }
 

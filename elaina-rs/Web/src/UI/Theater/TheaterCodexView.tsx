@@ -1294,10 +1294,10 @@ export function TheaterCodexView({
 
   return (
     <div
-      className={`flex h-full min-h-0 flex-col overflow-hidden rounded-[4px] border text-[#2F2418] ${surfaceBg}`}
+      className={`theater-subpanel theater-codex-surface flex h-full min-h-0 flex-col overflow-hidden rounded-[4px] border text-[#2F2418] ${surfaceBg}`}
       style={{
         fontFamily: '"LXGW WenKai", "Noto Serif SC", Georgia, serif',
-        colorScheme: "light",
+        colorScheme: embeddedInSettings ? "light" : undefined,
         boxShadow: "inset 0 0 0 1px rgba(255,253,248,0.72)",
       }}
     >

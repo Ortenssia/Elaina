@@ -8,6 +8,7 @@ export const THEATER_READING_STATE_KEY = "elaina_theater_reading_state_v1";
 
 export interface TheaterReadingMemory {
   lastSessionId?: string | null;
+  lastCardId?: string | null;
   pageBySession: Record<string, number | null>;
 }
 
@@ -19,6 +20,7 @@ export function loadTheaterReadingMemory(): TheaterReadingMemory {
     const parsed = JSON.parse(raw) as Partial<TheaterReadingMemory>;
     return {
       lastSessionId: typeof parsed.lastSessionId === "string" ? parsed.lastSessionId : null,
+      lastCardId: typeof parsed.lastCardId === "string" ? parsed.lastCardId : null,
       pageBySession:
         parsed.pageBySession && typeof parsed.pageBySession === "object"
           ? parsed.pageBySession

@@ -63,6 +63,7 @@ export interface TheaterCatalogDrawerProps {
   onRefreshCatalog: () => Promise<void>;
   onSelectSession: (sessionId: string) => Promise<void>;
   onCreateSessionForCard: (cardId: string, greetingIndexOverride?: number) => Promise<void>;
+  onEnsureFullCard?: (cardId: string) => Promise<TheaterCharacterCard | null>;
   onOpenOpeningPicker: (card: TheaterCharacterCard) => void;
   onRenameSession: (sessionId: string) => Promise<void>;
   onDeleteSession: (sessionId: string) => Promise<void>;
@@ -113,6 +114,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
   onRefreshCatalog,
   onSelectSession,
   onCreateSessionForCard,
+  onEnsureFullCard,
   onOpenOpeningPicker,
   onRenameSession,
   onDeleteSession,
@@ -121,7 +123,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
   onShowNotice,
 }) => {
   return (
-    <aside className="parchment-page absolute inset-y-0 left-0 z-40 w-[396px] max-w-[92vw] border-r border-[#C5A265]/65 p-4 flex flex-col gap-3 shadow-[14px_0_40px_rgba(68,50,30,0.22)] text-[#2F231D]">
+    <aside className="parchment-page theater-subpanel absolute top-[52px] bottom-0 left-0 z-40 w-[396px] max-w-[92vw] border-r border-t border-[#C5A265]/65 p-4 flex flex-col gap-3 shadow-[14px_0_40px_rgba(68,50,30,0.22)] text-[#2F231D]">
       {/* Drawer Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[#C5A265]/35 pb-2">
         <div className="min-w-0">
@@ -346,7 +348,8 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
           const expanded = Boolean(expandedCardIds[card.id] || drawerSearch.trim());
           const compat = analyzeCardCompatibility(card);
           const classifiedOpenings = compat.openings;
-          const greetingCount = 1 + (card.alternateGreetings?.length ?? 0);
+          const greetingCount = 1 + (card.alternateGreetingCount ?? card.alternateGreetings?.length ?? 0);
+          const lorebookCount = card.lorebookCount ?? card.lorebook.length;
           const recommendedGreetingIdx = compat.recommendedGreetingIndex;
           const selectedGreetingIdx = greetingSelections[card.id] ?? recommendedGreetingIdx;
           const selectedOpening =
@@ -372,7 +375,11 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                   type="button"
                   onClick={() => {
                     theaterFoley.playClick("soft");
-                    setExpandedCardIds((prev) => ({ ...prev, [card.id]: !expanded }));
+                    const willExpand = !expanded;
+                    setExpandedCardIds((prev) => ({ ...prev, [card.id]: willExpand }));
+                    if (willExpand && card.isSummary) {
+                      void onEnsureFullCard?.(card.id);
+                    }
                   }}
                   className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                 >
@@ -417,7 +424,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                         </span>
                       )}
                       <span>·</span>
-                      <span>世界书 {card.lorebook.length}</span>
+                      <span>世界书 {lorebookCount}</span>
                       <span>·</span>
                       <span className="font-medium text-[#7A5926]">{cardSessions.length} 卷</span>
                     </div>

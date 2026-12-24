@@ -10,6 +10,8 @@ import {
   type TheaterGenerateCgOptions,
   type TheaterMemoryTable,
   type TheaterMemoryTableUpdateMode,
+  type TheaterPersonaAnalyzerConfig,
+  type TheaterPersonaDossierGroup,
   type TheaterPreset,
   type TheaterSession,
   type TheaterSessionSummary,
@@ -153,6 +155,7 @@ export interface TheaterStageOverlaysProps {
   onRefreshCatalog: () => Promise<void>;
   onSelectSession: (sessionId: string) => Promise<void>;
   onCreateSessionForCard: (cardId: string, greetingIdx?: number) => Promise<void>;
+  onEnsureFullCard?: (cardId: string) => Promise<TheaterCharacterCard | null>;
   onRenameSession: (sessionId: string) => Promise<void>;
   onDeleteSession: (sessionId: string) => Promise<void>;
   onDeleteCard: (cardId: string) => Promise<void>;
@@ -165,8 +168,10 @@ export interface TheaterStageOverlaysProps {
   // Notes drawer
   notesOpen: boolean;
   setNotesOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  notesTab: "persona" | "chronicles" | "tables";
-  setNotesTab: React.Dispatch<React.SetStateAction<"persona" | "chronicles" | "tables">>;
+  notesTab: "persona" | "chronicles" | "tables" | "analyzer";
+  setNotesTab: React.Dispatch<
+    React.SetStateAction<"persona" | "chronicles" | "tables" | "analyzer">
+  >;
   branchChronicleStats: NotesDrawerProps["branchChronicleStats"];
   compactionDraft: TheaterCompactionSettings;
   setCompactionDraft: React.Dispatch<React.SetStateAction<TheaterCompactionSettings>>;
@@ -211,6 +216,25 @@ export interface TheaterStageOverlaysProps {
   onDeleteChronicle: (entry: import("../../Service/theaterApi").TheaterChronicleEntry) => Promise<void>;
   onSummarizeCurrentSession: () => Promise<void>;
   onSaveStoryNotes: () => Promise<void>;
+  personaAnalyzerRunning: boolean;
+  personaAnalyzerSaving: boolean;
+  onUpdatePersonaAnalyzer: (payload: {
+    enabled?: boolean;
+    config?: TheaterPersonaAnalyzerConfig;
+    initDefault?: boolean;
+    importRubyJson?: string;
+  }) => Promise<void>;
+  onRunPersonaAnalyzer: (taskId?: string) => Promise<void>;
+  onUpdatePersonaDossierEntry: (payload: {
+    entryId: string;
+    title?: string;
+    content?: string;
+    group?: TheaterPersonaDossierGroup;
+    enabled?: boolean;
+    constant?: boolean;
+    extraKeys?: string[];
+    delete?: boolean;
+  }) => Promise<void>;
   // Workshop & Codex
   workshopOpen: boolean;
   setWorkshopOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -390,9 +414,16 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
             onRefreshCatalog={p.onRefreshCatalog}
             onSelectSession={p.onSelectSession}
             onCreateSessionForCard={p.onCreateSessionForCard}
-            onOpenOpeningPicker={(card) =>
-              p.setOpeningPickerState({ card, mode: "pick_for_new" })
-            }
+            onEnsureFullCard={p.onEnsureFullCard}
+            onOpenOpeningPicker={(card) => {
+              if (card.isSummary && p.onEnsureFullCard) {
+                void p.onEnsureFullCard(card.id).then((full) => {
+                  p.setOpeningPickerState({ card: full ?? card, mode: "pick_for_new" });
+                });
+              } else {
+                p.setOpeningPickerState({ card, mode: "pick_for_new" });
+              }
+            }}
             onRenameSession={p.onRenameSession}
             onDeleteSession={p.onDeleteSession}
             onDeleteCard={p.onDeleteCard}
@@ -404,7 +435,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
 
       {/* Visual Story Branch Tree Drawer (Sunlit Parchment Grimoire) */}
       {p.backlogOpen && p.activeSession && (
-        <aside className="parchment-page absolute inset-y-0 right-0 z-40 w-[430px] border-l border-[#C5A265]/65 p-5 flex flex-col gap-3 shadow-[-14px_0_40px_rgba(68,50,30,0.22)] text-[#2F231D]">
+        <aside className="parchment-page theater-subpanel absolute top-[52px] bottom-0 right-0 z-40 w-[430px] border-l border-t border-[#C5A265]/65 p-5 flex flex-col gap-3 shadow-[-14px_0_40px_rgba(68,50,30,0.22)] text-[#2F231D]">
           <div className="flex items-center justify-between border-b border-[#C5A265]/35 pb-3">
             <div className="flex items-baseline gap-2">
               <h2
@@ -501,6 +532,12 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
             onDeleteChronicle={p.onDeleteChronicle}
             onSummarizeCurrentSession={p.onSummarizeCurrentSession}
             onSaveStoryNotes={p.onSaveStoryNotes}
+            personaAnalyzerRunning={p.personaAnalyzerRunning}
+            personaAnalyzerSaving={p.personaAnalyzerSaving}
+            onUpdatePersonaAnalyzer={p.onUpdatePersonaAnalyzer}
+            onRunPersonaAnalyzer={p.onRunPersonaAnalyzer}
+            onUpdatePersonaDossierEntry={p.onUpdatePersonaDossierEntry}
+            onShowNotice={p.showNotice}
           />
         </React.Suspense>
       )}
@@ -510,7 +547,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
         <div className="absolute inset-x-3 bottom-3 top-[52px] z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
           <React.Suspense
             fallback={
-              <div className="parchment-page flex h-full w-full items-center justify-center rounded-2xl border border-[#C5A265]/45 text-xs text-[#7D6E5F]">
+              <div className="parchment-page theater-subpanel flex h-full w-full items-center justify-center rounded-2xl border border-[#C5A265]/45 text-xs text-[#7D6E5F]">
                 正在打开写卡工坊…
               </div>
             }
@@ -521,6 +558,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
               effectiveProvider={p.effectiveProvider}
               effectiveModel={p.effectiveModel}
               onRefreshState={p.onRefreshCatalog}
+              onEnsureFullCard={p.onEnsureFullCard}
               onHotPlaytest={async (card) => {
                 const session = await theaterApi.createSession(card.id);
                 await p.onRefreshCatalog();
@@ -551,7 +589,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
         <div className="absolute inset-x-3 bottom-3 top-[52px] z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
           <React.Suspense
             fallback={
-              <div className="parchment-page flex h-full w-full items-center justify-center rounded-2xl border border-[#C5A265]/45 text-xs text-[#7D6E5F]">
+              <div className="parchment-page theater-subpanel flex h-full w-full items-center justify-center rounded-2xl border border-[#C5A265]/45 text-xs text-[#7D6E5F]">
                 正在打开藏书阁…
               </div>
             }
@@ -618,6 +656,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
             widgetSeedContext={p.widgetSeedContext}
             onClose={() => p.setWideWidgetModalOpen(false)}
             onOpenCompactionSettings={() => {
+              p.setWideWidgetModalOpen(false);
               p.setNotesTab("chronicles");
               p.setNotesOpen(true);
             }}
@@ -864,6 +903,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
               }
             }}
             onOpenFullCodex={() => {
+              p.setPresetTuningOpen(false);
               p.setCodexInitialSection("presets");
               p.setCodexInitialPresetSubTab("basic");
               p.setCodexOpen(true);

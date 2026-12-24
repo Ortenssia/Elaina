@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use super::codex::{LorebookPosition, PromptRole, RegexScript, TavernHelperScript};
+use super::persona_analyzer::TheaterPersonaAnalyzerConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,6 +209,8 @@ pub struct CharacterCard {
     pub regex_scripts: Vec<RegexScript>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tavern_helper_scripts: Vec<TavernHelperScript>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ruby_analyzer_config: Option<TheaterPersonaAnalyzerConfig>,
 }
 
 impl CharacterCard {

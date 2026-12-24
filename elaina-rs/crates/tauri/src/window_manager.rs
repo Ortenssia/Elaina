@@ -308,7 +308,8 @@ impl WindowManager {
                                 .outer_position()
                                 .unwrap_or(tauri::PhysicalPosition::new(100, 100));
                             let size = main
-                                .outer_size()
+                                .inner_size()
+                                .or_else(|_| main.outer_size())
                                 .unwrap_or(tauri::PhysicalSize::new(850, 650));
                             *slot = Some(InPlaceModalState {
                                 active_id: descriptor.id.clone(),
@@ -332,7 +333,7 @@ impl WindowManager {
                         let _ = self
                             .app_handle
                             .state::<crate::sandbox_protocol::SandboxProxyCache>()
-                            .purge();
+                            .purge_memory();
                     }
                     let _ = self.app_handle.emit_to(
                         "main",
@@ -538,18 +539,13 @@ impl WindowManager {
                     let _ = self
                         .app_handle
                         .state::<crate::sandbox_protocol::SandboxProxyCache>()
-                        .purge();
+                        .purge_memory();
                     crate::memory_release::trim_current_process_working_set_best_effort();
                 }
                 if let Some(main) = self.app_handle.get_webview_window("main") {
                     let _ = main.set_shadow(false);
                     let _ = main.set_min_size(Some(tauri::LogicalSize::new(480.0, 360.0)));
-                    if state.saved.was_maximized {
-                        let _ = main.maximize();
-                    } else {
-                        let _ = main.set_size(state.saved.size);
-                        let _ = main.set_position(state.saved.position);
-                    }
+                    restore_saved_main_geometry(&main, &state.saved);
                     let preferred_topmost = configured_companion_always_on_top(&self.app_handle);
                     let _ = main.set_always_on_top(preferred_topmost);
                 }
@@ -632,6 +628,57 @@ impl WindowManager {
     }
 }
 
+trait GeometryTarget {
+    fn set_position(&self, pos: tauri::PhysicalPosition<i32>);
+    fn set_size(&self, size: tauri::PhysicalSize<u32>);
+    fn maximize(&self);
+    fn current_outer_position(&self) -> Option<tauri::PhysicalPosition<i32>>;
+    fn current_inner_size(&self) -> Option<tauri::PhysicalSize<u32>>;
+}
+
+impl GeometryTarget for tauri::WebviewWindow {
+    fn set_position(&self, pos: tauri::PhysicalPosition<i32>) {
+        let _ = tauri::WebviewWindow::set_position(self, pos);
+    }
+    fn set_size(&self, size: tauri::PhysicalSize<u32>) {
+        let _ = tauri::WebviewWindow::set_size(self, size);
+    }
+    fn maximize(&self) {
+        let _ = tauri::WebviewWindow::maximize(self);
+    }
+    fn current_outer_position(&self) -> Option<tauri::PhysicalPosition<i32>> {
+        self.outer_position().ok()
+    }
+    fn current_inner_size(&self) -> Option<tauri::PhysicalSize<u32>> {
+        self.inner_size().ok()
+    }
+}
+
+/// Restore `main`'s saved geometry after closing an in-place modal:
+/// Always move (`set_position`) to the target monitor BEFORE applying `set_size` (or `maximize`)
+/// so cross-monitor `WM_DPICHANGED` settles first; re-apply once if DPI rescaling shifted
+/// the resulting inner size or position.
+fn restore_saved_main_geometry(window: &impl GeometryTarget, saved: &SavedMainGeometry) {
+    window.set_position(saved.position);
+    if saved.was_maximized {
+        window.maximize();
+        return;
+    }
+    window.set_size(saved.size);
+    let size_drifted = window
+        .current_inner_size()
+        .is_some_and(|cur| cur != saved.size);
+    let pos_drifted = window
+        .current_outer_position()
+        .is_some_and(|cur| cur != saved.position);
+    if pos_drifted {
+        window.set_position(saved.position);
+    }
+    if size_drifted || pos_drifted {
+        window.set_size(saved.size);
+    }
+}
+
 trait ExistingWindow {
     fn show(&self) -> Result<()>;
     fn unminimize(&self) -> Result<()>;
@@ -706,6 +753,81 @@ mod tests {
         assert!(is_in_place_modal_window("theater"));
         assert!(!is_in_place_modal_window("provider_setup"));
         assert!(!is_in_place_modal_window("browser.elaina"));
+    }
+
+    #[test]
+    fn restore_saved_geometry_moves_before_sizing_and_corrects_dpi_drift() {
+        use std::cell::RefCell;
+
+        struct MockWindow {
+            ops: RefCell<Vec<&'static str>>,
+            drift_first_size: RefCell<bool>,
+            pos: RefCell<tauri::PhysicalPosition<i32>>,
+            size: RefCell<tauri::PhysicalSize<u32>>,
+        }
+
+        impl GeometryTarget for MockWindow {
+            fn set_position(&self, pos: tauri::PhysicalPosition<i32>) {
+                self.ops.borrow_mut().push("set_position");
+                *self.pos.borrow_mut() = pos;
+            }
+            fn set_size(&self, size: tauri::PhysicalSize<u32>) {
+                self.ops.borrow_mut().push("set_size");
+                if *self.drift_first_size.borrow() {
+                    *self.drift_first_size.borrow_mut() = false;
+                    // Simulate WM_DPICHANGED rescaling the first set_size by 1.5x.
+                    *self.size.borrow_mut() =
+                        tauri::PhysicalSize::new((size.width * 3) / 2, (size.height * 3) / 2);
+                } else {
+                    *self.size.borrow_mut() = size;
+                }
+            }
+            fn maximize(&self) {
+                self.ops.borrow_mut().push("maximize");
+            }
+            fn current_outer_position(&self) -> Option<tauri::PhysicalPosition<i32>> {
+                Some(*self.pos.borrow())
+            }
+            fn current_inner_size(&self) -> Option<tauri::PhysicalSize<u32>> {
+                Some(*self.size.borrow())
+            }
+        }
+
+        let mock = MockWindow {
+            ops: RefCell::new(Vec::new()),
+            drift_first_size: RefCell::new(true),
+            pos: RefCell::new(tauri::PhysicalPosition::new(0, 0)),
+            size: RefCell::new(tauri::PhysicalSize::new(800, 600)),
+        };
+        let saved = SavedMainGeometry {
+            position: tauri::PhysicalPosition::new(-1920, 0),
+            size: tauri::PhysicalSize::new(3840, 1080),
+            was_maximized: false,
+        };
+        restore_saved_main_geometry(&mock, &saved);
+        assert_eq!(
+            *mock.ops.borrow(),
+            vec!["set_position", "set_size", "set_size"]
+        );
+        assert_eq!(*mock.pos.borrow(), saved.position);
+        assert_eq!(*mock.size.borrow(), saved.size);
+
+        // Maximized restore also moves to the original monitor BEFORE maximizing.
+        let mock_max = MockWindow {
+            ops: RefCell::new(Vec::new()),
+            drift_first_size: RefCell::new(false),
+            pos: RefCell::new(tauri::PhysicalPosition::new(0, 0)),
+            size: RefCell::new(tauri::PhysicalSize::new(800, 600)),
+        };
+        restore_saved_main_geometry(
+            &mock_max,
+            &SavedMainGeometry {
+                position: tauri::PhysicalPosition::new(1920, 0),
+                size: tauri::PhysicalSize::new(1920, 1080),
+                was_maximized: true,
+            },
+        );
+        assert_eq!(*mock_max.ops.borrow(), vec!["set_position", "maximize"]);
     }
 
     #[test]

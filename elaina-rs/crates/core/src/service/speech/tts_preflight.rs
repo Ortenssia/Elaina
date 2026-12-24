@@ -97,6 +97,52 @@ pub fn validate_rewritten_voice_text(
     }
 }
 
+/// Permissive preflight validator for `kokoro-zh-native`: preserves mixed Chinese + English
+/// RP prose, numerals, and expressive punctuation (`……`, `——`, `~`, `～`, quotes) while
+/// stripping control/invisible characters and skipping only empty or punctuation-only strings.
+pub fn validate_kokoro_zh_text(text: &str) -> VoiceTextValidationResult {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut prev_ws = false;
+    for ch in text.chars() {
+        if ch == '\r' || ch == '\n' {
+            if !cleaned.is_empty() && !cleaned.ends_with('\n') {
+                cleaned.push('\n');
+            }
+            prev_ws = true;
+            continue;
+        }
+        if ch.is_control()
+            || matches!(
+                ch,
+                '\u{200b}'..='\u{200d}'
+                    | '\u{fe0e}'..='\u{fe0f}'
+                    | '\u{1f000}'..='\u{1faff}'
+                    | '\u{2600}'..='\u{27bf}'
+                    | '`'
+                    | '*'
+            )
+        {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !cleaned.is_empty() && !prev_ws {
+                cleaned.push(' ');
+                prev_ws = true;
+            }
+            continue;
+        }
+        prev_ws = false;
+        cleaned.push(ch);
+    }
+    let trimmed = cleaned.trim().to_string();
+    if trimmed.is_empty() || !trimmed.chars().any(|ch| ch.is_alphanumeric()) {
+        return VoiceTextValidationResult::SkipEmpty {
+            reason: "tts.voice_text.empty".to_string(),
+        };
+    }
+    VoiceTextValidationResult::Ready(trimmed)
+}
+
 fn rewrite_required(reason: &str, target_language: &str) -> VoiceTextValidationResult {
     VoiceTextValidationResult::RewriteRequired {
         reason: reason.to_string(),

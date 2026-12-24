@@ -23,6 +23,33 @@ impl super::AppRuntime {
         &self,
         command: &AppCommand,
     ) -> Result<serde_json::Value> {
+        if let Ok(scope) = payload_str(command, "scope") {
+            if matches!(
+                scope,
+                "theater_state"
+                    | "theater_card"
+                    | "theater_session"
+                    | "theater_preset_storage"
+                    | "theater_card_gallery_files"
+                    | "theater_tts_voices"
+            ) {
+                let theater = std::sync::Arc::clone(&self.theater);
+                let scope_owned = scope.to_string();
+                let payload = command.payload.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    super::theater::dispatch_theater_read_with_manager(
+                        &theater,
+                        &scope_owned,
+                        &payload,
+                    )
+                })
+                .await
+                .map_err(|e| AppError::Other(format!("Theater read task join error: {e}")))?;
+                if let Some(out) = res {
+                    return out;
+                }
+            }
+        }
         self.handle_settings_read(command)
     }
 

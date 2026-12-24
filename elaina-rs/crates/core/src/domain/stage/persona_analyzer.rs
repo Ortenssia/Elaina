@@ -1,0 +1,770 @@
+//! Pure domain models, RUBY JSON importer, mechanical anti-cliché sanitizer, and
+//! idempotent format-protection tag wrapper for Elaina Native Dynamic Persona Analyzer.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_cycle_length() -> u32 {
+    4
+}
+
+fn default_kv_safe_depth() -> u32 {
+    2
+}
+
+fn default_task_position() -> u32 {
+    4
+}
+
+fn default_task_depth() -> u32 {
+    2
+}
+
+fn default_task_order() -> i32 {
+    78
+}
+
+fn default_group_active() -> String {
+    "active".into()
+}
+
+fn default_source_label() -> String {
+    "built-in".into()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterPersonaFormatProtection {
+    #[serde(default)]
+    pub before_tags: Vec<String>,
+    #[serde(default)]
+    pub after_tags: Vec<String>,
+}
+
+impl TheaterPersonaFormatProtection {
+    pub fn is_empty(&self) -> bool {
+        self.before_tags.iter().all(|t| t.trim().is_empty())
+            && self.after_tags.iter().all(|t| t.trim().is_empty())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterPersonaAnalyzerTask {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub display_name: String,
+    /// 1-based positions within `1..=cycle_length` on which this task triggers.
+    #[serde(default)]
+    pub cycle_positions: Vec<u32>,
+    /// Worldbook entry name/key holding the prompt instructions (optional).
+    #[serde(default)]
+    pub prompt_key: String,
+    /// Inline fallback prompt template used when `prompt_key` is empty or unmatched.
+    #[serde(default)]
+    pub prompt_template: String,
+    #[serde(default)]
+    pub output_key: String,
+    #[serde(default)]
+    pub extra_keys: Vec<String>,
+    #[serde(default)]
+    pub output_var_name: String,
+    #[serde(default = "default_true")]
+    pub output_constant: bool,
+    /// SillyTavern-compatible insertion position (`0=BeforeChar`, `1=AfterChar`, `4=AtDepth`).
+    #[serde(default = "default_task_position")]
+    pub position: u32,
+    #[serde(default = "default_task_depth")]
+    pub depth: u32,
+    #[serde(default = "default_task_order")]
+    pub order: i32,
+    #[serde(default)]
+    pub manual_only: bool,
+    #[serde(default = "default_true")]
+    pub read_chat_vars: bool,
+    /// `""` (all text), `"include"` (only matching tags), or `"exclude"` (strip matching tags).
+    #[serde(default)]
+    pub read_tag_mode: String,
+    #[serde(default)]
+    pub read_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterPersonaAnalyzerConfig {
+    #[serde(default)]
+    pub enabled_by_default: bool,
+    #[serde(default = "default_cycle_length")]
+    pub cycle_length: u32,
+    #[serde(default = "default_true")]
+    pub use_kv_safe_depth: bool,
+    #[serde(default = "default_kv_safe_depth")]
+    pub kv_safe_depth: u32,
+    #[serde(default = "default_true")]
+    pub sanitize_cliches: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
+    #[serde(default = "default_source_label")]
+    pub source_label: String,
+    #[serde(default)]
+    pub format_protection: TheaterPersonaFormatProtection,
+    #[serde(default)]
+    pub tasks: Vec<TheaterPersonaAnalyzerTask>,
+}
+
+impl Default for TheaterPersonaAnalyzerConfig {
+    fn default() -> Self {
+        default_universal_persona_analyzer_config()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterPersonaDossierEntry {
+    pub id: String,
+    pub task_id: String,
+    #[serde(default)]
+    pub output_key: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub extra_keys: Vec<String>,
+    /// `"active"` | `"history"` | `"pinned"`
+    #[serde(default = "default_group_active")]
+    pub group: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub constant: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_override: Option<u32>,
+    #[serde(default = "default_task_order")]
+    pub order: i32,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_node_id: Option<String>,
+    #[serde(default)]
+    pub sanitized_hits: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterBranchPersonaState {
+    #[serde(default)]
+    pub entries: Vec<TheaterPersonaDossierEntry>,
+    /// Maps `task_id -> last_analyzed_node_id` on this story branch.
+    #[serde(default)]
+    pub task_bookmarks: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// Built-in concise universal persona evolution analyzer template.
+pub fn default_universal_persona_analyzer_config() -> TheaterPersonaAnalyzerConfig {
+    TheaterPersonaAnalyzerConfig {
+        enabled_by_default: false,
+        cycle_length: 4,
+        use_kv_safe_depth: true,
+        kv_safe_depth: 2,
+        sanitize_cliches: true,
+        provider_override: None,
+        model_override: None,
+        source_label: "built-in".into(),
+        format_protection: TheaterPersonaFormatProtection::default(),
+        tasks: vec![TheaterPersonaAnalyzerTask {
+            id: "persona_arc_default".into(),
+            enabled: true,
+            display_name: "角色心理与关系演进".into(),
+            cycle_positions: vec![3],
+            prompt_key: String::new(),
+            prompt_template: concat!(
+                "你是剧情侧写档案官。请结合角色原始设定、既有档案与最新增量剧情，为「{{char}}」与「{{user}}」更新一份精炼客观的《动态人设档案》。\n",
+                "输出要求（300~550字，分条直陈）：\n",
+                "1. 【当前心境与情绪基调】：概括角色此刻真实情绪、防备/松动程度及核心顾虑；\n",
+                "2. 【对「{{user}}」的态度变化】：记录称呼、距离感、信任度或试探行为的具体转向；\n",
+                "3. 【潜台词与未明说动机】：指出角色口是心非、刻意回避或正在权衡的隐性意图；\n",
+                "4. 【关系演化与后续伏笔】：记录最新形成的约定、误解、情绪转折点与待爆发张力。\n",
+                "严格约束：只记录客观心理与关系状态事实，严禁复述大段台词，严禁堆砌感官修辞、抒情比喻或“情感账户/心弦/涟漪”等套话。"
+            )
+            .into(),
+            output_key: "动态人设档案".into(),
+            extra_keys: Vec::new(),
+            output_var_name: "persona_dossier".into(),
+            output_constant: true,
+            position: 4,
+            depth: 2,
+            order: 78,
+            manual_only: false,
+            read_chat_vars: true,
+            read_tag_mode: String::new(),
+            read_tags: Vec::new(),
+        }],
+    }
+}
+
+/// Extract RUBY analyzer config from SillyTavern character card `data` object
+/// (`data.extensions.RubyAnalyzer` / `rubyAnalyzer` / `ruby`).
+pub fn extract_ruby_analyzer_from_card_data(data: &Value) -> Option<TheaterPersonaAnalyzerConfig> {
+    let ext = data.get("extensions")?.as_object()?;
+    for key in ["RubyAnalyzer", "rubyAnalyzer", "ruby_analyzer", "ruby"] {
+        if let Some(val) = ext.get(key) {
+            if let Some(cfg) = parse_ruby_analyzer_json(val) {
+                return Some(cfg);
+            }
+        }
+    }
+    None
+}
+
+/// Parse a raw JSON string into `TheaterPersonaAnalyzerConfig`.
+pub fn parse_ruby_analyzer_json_str(raw: &str) -> Result<TheaterPersonaAnalyzerConfig, String> {
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid RUBY analyzer JSON: {e}"))?;
+    parse_ruby_analyzer_json(&val)
+        .ok_or_else(|| "JSON does not contain a valid RUBY analyzer config or tasks".into())
+}
+
+/// Parse RUBY analyzer configuration from:
+/// - full CCv2/v3 card JSON (`data.extensions.RubyAnalyzer` / `rubyAnalyzer` / `ruby`),
+/// - standalone RUBY preset bundle (`{ presets: [...], activePresetId }`), or
+/// - direct RUBY config object (`{ cycleLength, tasks: [...], formatProtection }`).
+pub fn parse_ruby_analyzer_json(root: &Value) -> Option<TheaterPersonaAnalyzerConfig> {
+    let target = unwrap_ruby_target(root)?;
+    let obj = target.as_object()?;
+
+    let tasks_val = obj.get("tasks").and_then(Value::as_array)?;
+    if tasks_val.is_empty() {
+        return None;
+    }
+
+    let cycle_length = obj
+        .get("cycleLength")
+        .or_else(|| obj.get("cycle_length"))
+        .or_else(|| obj.get("cycle"))
+        .and_then(val_as_u32)
+        .filter(|&v| v > 0)
+        .unwrap_or(4)
+        .clamp(1, 60);
+
+    let enabled_by_default = obj
+        .get("enabledByDefault")
+        .or_else(|| obj.get("enabled_by_default"))
+        .or_else(|| obj.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let use_kv_safe_depth = obj
+        .get("useKvSafeDepth")
+        .or_else(|| obj.get("use_kv_safe_depth"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let kv_safe_depth = obj
+        .get("kvSafeDepth")
+        .or_else(|| obj.get("kv_safe_depth"))
+        .and_then(val_as_u32)
+        .unwrap_or(2);
+
+    let sanitize_cliches = obj
+        .get("sanitizeCliches")
+        .or_else(|| obj.get("sanitize_cliches"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let provider_override = obj
+        .get("providerOverride")
+        .or_else(|| obj.get("provider_override"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let model_override = obj
+        .get("modelOverride")
+        .or_else(|| obj.get("model_override"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let source_label = obj
+        .get("sourceLabel")
+        .or_else(|| obj.get("source_label"))
+        .or_else(|| obj.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| "RUBY".into());
+
+    let format_protection = parse_format_protection(
+        obj.get("formatProtection")
+            .or_else(|| obj.get("format_protection")),
+    );
+
+    let mut tasks = Vec::with_capacity(tasks_val.len());
+    for (idx, item) in tasks_val.iter().enumerate() {
+        if let Some(task) = normalize_ruby_task(item, idx, cycle_length) {
+            tasks.push(task);
+        }
+    }
+    if tasks.is_empty() {
+        return None;
+    }
+
+    Some(TheaterPersonaAnalyzerConfig {
+        enabled_by_default,
+        cycle_length,
+        use_kv_safe_depth,
+        kv_safe_depth,
+        sanitize_cliches,
+        provider_override,
+        model_override,
+        source_label,
+        format_protection,
+        tasks,
+    })
+}
+
+fn unwrap_ruby_target<'a>(root: &'a Value) -> Option<&'a Value> {
+    let obj = root.as_object()?;
+
+    // 1. Character card wrapper `{ data: { extensions: { RubyAnalyzer } } }`
+    if let Some(data_ext) = obj
+        .get("data")
+        .and_then(|d| d.get("extensions"))
+        .and_then(Value::as_object)
+    {
+        for key in ["RubyAnalyzer", "rubyAnalyzer", "ruby_analyzer", "ruby"] {
+            if let Some(inner) = data_ext.get(key) {
+                if let Some(found) = unwrap_ruby_target(inner) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+
+    // 2. Direct extensions wrapper `{ extensions: { RubyAnalyzer } }` or `{ RubyAnalyzer }`
+    if let Some(ext) = obj.get("extensions").and_then(Value::as_object) {
+        for key in ["RubyAnalyzer", "rubyAnalyzer", "ruby_analyzer", "ruby"] {
+            if let Some(inner) = ext.get(key) {
+                if let Some(found) = unwrap_ruby_target(inner) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    for key in ["RubyAnalyzer", "rubyAnalyzer", "ruby_analyzer", "ruby"] {
+        if let Some(inner) = obj.get(key) {
+            if let Some(found) = unwrap_ruby_target(inner) {
+                return Some(found);
+            }
+        }
+    }
+
+    // 3. Standalone RUBY preset collection `{ presets: [...], activePresetId }`
+    if let Some(presets) = obj.get("presets").and_then(Value::as_array) {
+        let active_id = obj
+            .get("activePresetId")
+            .or_else(|| obj.get("active_preset_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(aid) = active_id {
+            if let Some(matched) = presets.iter().find(|p| {
+                p.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id == aid)
+            }) {
+                if let Some(found) = unwrap_ruby_target(matched) {
+                    return Some(found);
+                }
+            }
+        }
+        for preset in presets {
+            if let Some(found) = unwrap_ruby_target(preset) {
+                return Some(found);
+            }
+        }
+    }
+
+    // 4. Nested `{ config: { tasks: [...] } }`
+    if let Some(cfg) = obj.get("config") {
+        if let Some(found) = unwrap_ruby_target(cfg) {
+            return Some(found);
+        }
+    }
+
+    // 5. Direct config object containing `tasks`
+    if obj.get("tasks").and_then(Value::as_array).is_some() {
+        return Some(root);
+    }
+
+    None
+}
+
+fn normalize_ruby_task(
+    item: &Value,
+    idx: usize,
+    cycle_length: u32,
+) -> Option<TheaterPersonaAnalyzerTask> {
+    let obj = item.as_object()?;
+    let id = str_any(obj, &["id", "taskId", "task_id"])
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("ruby_task_{}", idx + 1));
+    let enabled = obj
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .or_else(|| obj.get("disabled").and_then(Value::as_bool).map(|d| !d))
+        .unwrap_or(true);
+    let display_name = str_any(obj, &["displayName", "display_name", "name", "title"])
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("分析任务 #{}", idx + 1));
+    let prompt_key = str_any(obj, &["promptKey", "prompt_key", "promptEntry", "prompt_entry"])
+        .unwrap_or_default();
+    let prompt_template = str_any(
+        obj,
+        &["promptTemplate", "prompt_template", "prompt", "systemPrompt"],
+    )
+    .unwrap_or_default();
+    let output_key = str_any(obj, &["outputKey", "output_key", "targetKey", "entryKey"])
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| display_name.clone());
+    let extra_keys = parse_string_list(
+        obj.get("extraKeys")
+            .or_else(|| obj.get("extra_keys"))
+            .or_else(|| obj.get("keys")),
+    );
+    let output_var_name = str_any(obj, &["outputVarName", "output_var_name", "varName", "var_name"])
+        .unwrap_or_default();
+    let output_constant = obj
+        .get("outputConstant")
+        .or_else(|| obj.get("output_constant"))
+        .or_else(|| obj.get("constant"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let position = obj
+        .get("position")
+        .and_then(val_as_u32)
+        .unwrap_or(4);
+    let depth = obj
+        .get("depth")
+        .and_then(val_as_u32)
+        .unwrap_or(2);
+    let order = obj
+        .get("order")
+        .or_else(|| obj.get("insertionOrder"))
+        .and_then(Value::as_i64)
+        .unwrap_or(78) as i32;
+    let manual_only = obj
+        .get("manualOnly")
+        .or_else(|| obj.get("manual_only"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let read_chat_vars = obj
+        .get("readChatVars")
+        .or_else(|| obj.get("read_chat_vars"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let read_tag_mode = match str_any(obj, &["readTagMode", "read_tag_mode"])
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "include" => "include".into(),
+        "exclude" => "exclude".into(),
+        _ => String::new(),
+    };
+    let read_tags = parse_string_list(obj.get("readTags").or_else(|| obj.get("read_tags")));
+
+    let mut cycle_positions = parse_cycle_positions(
+        obj.get("cyclePositions")
+            .or_else(|| obj.get("cycle_positions"))
+            .or_else(|| obj.get("cyclePosition"))
+            .or_else(|| obj.get("cycle_position"))
+            .or_else(|| obj.get("triggerFloor"))
+            .or_else(|| obj.get("trigger_floor")),
+        cycle_length,
+    );
+    if cycle_positions.is_empty() && !manual_only {
+        cycle_positions.push(cycle_length.min(3).max(1));
+    }
+
+    Some(TheaterPersonaAnalyzerTask {
+        id,
+        enabled,
+        display_name,
+        cycle_positions,
+        prompt_key,
+        prompt_template,
+        output_key,
+        extra_keys,
+        output_var_name,
+        output_constant,
+        position,
+        depth,
+        order,
+        manual_only,
+        read_chat_vars,
+        read_tag_mode,
+        read_tags,
+    })
+}
+
+fn parse_cycle_positions(val: Option<&Value>, cycle_length: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    let max_pos = cycle_length.max(1);
+    let mut push_pos = |raw: u32| {
+        if raw == 0 {
+            return;
+        }
+        let clamped = raw.min(max_pos);
+        if !out.contains(&clamped) {
+            out.push(clamped);
+        }
+    };
+    match val {
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(n) = val_as_u32(item) {
+                    push_pos(n);
+                }
+            }
+        }
+        Some(Value::Number(_)) => {
+            if let Some(n) = val.and_then(val_as_u32) {
+                push_pos(n);
+            }
+        }
+        Some(Value::String(s)) => {
+            for part in s.split(|c: char| c == ',' || c == '，' || c.is_whitespace()) {
+                if let Ok(n) = part.trim().parse::<u32>() {
+                    push_pos(n);
+                }
+            }
+        }
+        _ => {}
+    }
+    out.sort_unstable();
+    out
+}
+
+fn parse_format_protection(val: Option<&Value>) -> TheaterPersonaFormatProtection {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return TheaterPersonaFormatProtection::default();
+    };
+    TheaterPersonaFormatProtection {
+        before_tags: parse_tag_list(obj.get("beforeTags").or_else(|| obj.get("before_tags"))),
+        after_tags: parse_tag_list(obj.get("afterTags").or_else(|| obj.get("after_tags"))),
+    }
+}
+
+fn parse_tag_list(val: Option<&Value>) -> Vec<String> {
+    match val {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+        Some(Value::String(s)) => s
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_string_list(val: Option<&Value>) -> Vec<String> {
+    match val {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+        Some(Value::String(s)) => s
+            .split(|c: char| c == ',' || c == '，' || c == '\n')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn str_any(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(s) = obj.get(*key).and_then(Value::as_str) {
+            return Some(s.trim().to_string());
+        }
+    }
+    None
+}
+
+fn val_as_u32(val: &Value) -> Option<u32> {
+    match val {
+        Value::Number(n) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
+        Value::String(s) => s.trim().parse::<u32>().ok(),
+        _ => None,
+    }
+}
+
+/// Idempotently strip duplicate LLM-emitted copies of `before_tags` / `after_tags`
+/// and wrap `raw_output` with each `before_tag` on its own line above and each
+/// `after_tag` on its own line below.
+pub fn apply_format_protection(raw_output: &str, fp: &TheaterPersonaFormatProtection) -> String {
+    let before: Vec<&str> = fp
+        .before_tags
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let after: Vec<&str> = fp
+        .after_tags
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if before.is_empty() && after.is_empty() {
+        return raw_output.to_string();
+    }
+
+    let mut body = raw_output.replace("\r\n", "\n");
+    // Strip exact standalone lines matching any configured before/after tag.
+    let mut kept_lines: Vec<&str> = Vec::new();
+    for line in body.lines() {
+        let t = line.trim();
+        if before.iter().any(|&tag| t == tag) || after.iter().any(|&tag| t == tag) {
+            continue;
+        }
+        kept_lines.push(line);
+    }
+    body = kept_lines.join("\n");
+
+    // Also strip any inline leading/trailing exact occurrences attached to text without newline.
+    loop {
+        let trimmed = body.trim();
+        let mut changed = false;
+        let mut next = trimmed.to_string();
+        for &tag in &before {
+            if let Some(rest) = next.strip_prefix(tag) {
+                next = rest.trim().to_string();
+                changed = true;
+            }
+        }
+        for &tag in &after {
+            if let Some(rest) = next.strip_suffix(tag) {
+                next = rest.trim().to_string();
+                changed = true;
+            }
+        }
+        body = next;
+        if !changed {
+            break;
+        }
+    }
+
+    let mut parts: Vec<String> = Vec::with_capacity(before.len() + 1 + after.len());
+    for tag in before {
+        parts.push(tag.to_string());
+    }
+    if !body.is_empty() {
+        parts.push(body);
+    }
+    for tag in after {
+        parts.push(tag.to_string());
+    }
+    parts.join("\n")
+}
+
+/// Mechanical anti-cliché sanitizer for **persona analyzer output ONLY** (never touches
+/// story prose). Strips repetitive AI-slop / accounting-metaphor / melodramatic filler
+/// phrases idempotently and returns `(cleaned_text, removed_hit_count)`.
+pub fn sanitize_persona_cliches(input: &str) -> (String, u32) {
+    // Fixed phrases & regex patterns common in AI-generated character analysis slop.
+    const REGEX_CLICHES: &[&str] = &[
+        r"某种难以言喻的",
+        r"一丝难以察觉的",
+        r"眼底闪过一丝[^，。；\n]{0,12}",
+        r"悄然拨动了[^，。；\n]{0,10}心弦",
+        r"心中泛起(?:一阵|一丝|层层)?涟漪",
+        r"空气仿佛(?:在此刻)?凝固(?:了)?",
+        r"心跳(?:不由自主地)?漏了一拍",
+        r"仿佛要将[^，。；\n]{1,10}吞噬",
+        r"像一笔[^，。；\n]{0,12}账",
+        r"(?:情感|情绪|信任|好感)(?:账户|账本|天平|筹码|债务)",
+        r"心理债务",
+        r"无形的(?:拉扯感|丝线|枷锁)",
+        r"微妙的拉扯感",
+        r"强烈的宿命感",
+        r"像羽毛般轻柔(?:地)?",
+        r"暗流涌动",
+    ];
+
+    let mut text = input.replace("\r\n", "\n");
+    let mut hits = 0u32;
+    for pat in REGEX_CLICHES {
+        if let Ok(re) = regex::Regex::new(pat) {
+            let count = re.find_iter(&text).count() as u32;
+            if count > 0 {
+                hits += count;
+                text = re.replace_all(&text, "").into_owned();
+            }
+        }
+    }
+
+    // Clean punctuation artifacts left after phrase removal (idempotent).
+    let cleaned_lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let mut s = line.to_string();
+            for (from, to) in [
+                ("，，", "，"),
+                ("。。", "。"),
+                ("、、", "、"),
+                ("，。", "。"),
+                ("：，", "："),
+                ("；。", "。"),
+                ("  ", " "),
+            ] {
+                while s.contains(from) {
+                    s = s.replace(from, to);
+                }
+            }
+            s.trim_end().to_string()
+        })
+        .collect();
+    let mut collapsed = Vec::with_capacity(cleaned_lines.len());
+    let mut prev_empty = false;
+    for line in cleaned_lines {
+        let is_empty = line.trim().is_empty();
+        if is_empty && prev_empty {
+            continue;
+        }
+        prev_empty = is_empty;
+        collapsed.push(line);
+    }
+    (collapsed.join("\n").trim().to_string(), hits)
+}

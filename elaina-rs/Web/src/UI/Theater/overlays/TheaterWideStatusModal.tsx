@@ -81,7 +81,7 @@ export const TheaterWideStatusModal: React.FC<TheaterWideStatusModalProps> = ({
         className={`w-[min(980px,95vw)] max-h-[90vh] flex flex-col rounded-[14px] border shadow-[0_18px_48px_rgba(16,14,22,0.42)] overflow-hidden ${
           showingCardHtmlHud
             ? "border-[#3A384A] bg-[#16151C] text-[#E6E2DC]"
-            : "border-[#C5A265]/75 bg-[#FAF4E7] text-[#2F231D]"
+            : "theater-subpanel border-[#C5A265]/75 bg-[#FAF4E7] text-[#2F231D]"
         }`}
       >
         <div

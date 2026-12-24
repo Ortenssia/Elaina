@@ -1417,12 +1417,12 @@
   color: #1f2328;
 }
 
-/* Comfortable centered reading column for `tavern_compat` narrative prose (~30–40 CJK chars/line).
+/* Full-width comfortable reading flow for `tavern_compat` narrative prose (no narrow 42em blank walls).
    Card HTML widgets (Shadow DOM light widgets, sandbox iframes, status/option panels) stay full width. */
 .tavern-prose-column {
   width: 100%;
-  max-width: 42em;
-  margin-inline: auto;
+  max-width: none;
+  padding-inline: clamp(4px, 1.2%, 14px);
 }
 
 /* Normalized paragraph rhythm in `tavern_compat` (0.7em paragraph gap, 1.8 line-height;
@@ -1697,5 +1697,914 @@
   border-color: rgba(248, 113, 113, 0.45);
   background: rgba(248, 113, 113, 0.14);
 }
+
+/* ============================================================================
+ * Unified Modern Sub-Panels, Drawers, Modals & Popovers (`data-modern-chrome="1"`)
+ * Strictly scoped to non-parchment `tavern_compat` surfaces (`adaptive` / `vellum` / `nocturne`).
+ * Grimoire (`parchment`, `data-modern-chrome="0"`) remains 100% untouched.
+ * ============================================================================ */
+
+/* 1. Shared Grimoire Surface Primitives -> Clean Porcelain Light */
+.theater-stage-root[data-modern-chrome="1"] .parchment-page,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-sheet,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-floating-card,
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel {
+  background: #ffffff !important;
+  background-image: none !important;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.30)) !important;
+  color: #1f2328 !important;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14) !important;
+  font-family: var(--font-sans) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-sheet,
+.theater-stage-root[data-modern-chrome="1"] .theater-codex-surface {
+  border-radius: 12px !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-folio-pane,
+.theater-stage-root[data-modern-chrome="1"] .theater-status-card,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-choice-plate {
+  background: #f7f8fa !important;
+  background-image: none !important;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.28)) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+  color: #1f2328 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-choice-plate::before,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-lace-corner,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-lace-frame {
+  display: none !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-choice-plate:hover {
+  background: #f3f4f6 !important;
+  border-color: var(--card-accent, #6b7280) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-choice-plate.active {
+  background: var(--card-tint, rgba(107, 114, 128, 0.08)) !important;
+  border-color: var(--card-accent, #4b5563) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-ledger-input,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-ledger-area {
+  background: #ffffff !important;
+  border: 1px solid var(--card-border, rgba(148, 163, 184, 0.34)) !important;
+  border-radius: 7px !important;
+  color: #1f2328 !important;
+  box-shadow: none !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-ledger-input::placeholder,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-ledger-area::placeholder {
+  color: #9ca3af !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-ledger-input:focus,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-ledger-area:focus {
+  border-color: var(--card-accent, #4b5563) !important;
+  box-shadow: 0 0 0 2px var(--card-tint, rgba(107, 114, 128, 0.14)) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-seal-btn,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-lace-btn--seal {
+  background: var(--card-accent, #374151) !important;
+  border-color: var(--card-accent, #374151) !important;
+  border-radius: 8px !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+  font-family: var(--font-sans) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-seal-btn:hover:not(:disabled),
+.theater-stage-root[data-modern-chrome="1"] .grimoire-lace-btn--seal:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-brass-btn,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-lace-btn--parchment {
+  background: #ffffff !important;
+  background-image: none !important;
+  border: 1px solid var(--card-border, rgba(148, 163, 184, 0.34)) !important;
+  border-radius: 8px !important;
+  color: #374151 !important;
+  box-shadow: none !important;
+  font-family: var(--font-sans) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-brass-btn:hover:not(:disabled),
+.theater-stage-root[data-modern-chrome="1"] .grimoire-lace-btn--parchment:hover:not(:disabled) {
+  background: var(--card-tint, rgba(107, 114, 128, 0.08)) !important;
+  border-color: var(--card-accent, #4b5563) !important;
+  color: var(--card-accent-ink, #111827) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-lace-btn--danger {
+  background: rgba(220, 38, 38, 0.08) !important;
+  border-color: rgba(220, 38, 38, 0.35) !important;
+  border-radius: 8px !important;
+  color: #dc2626 !important;
+  font-family: var(--font-sans) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-lace-btn--subtle {
+  border-bottom-color: var(--card-border, rgba(148, 163, 184, 0.32)) !important;
+  color: #4b5563 !important;
+  font-family: var(--font-sans) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-lace-btn--subtle:hover:not(:disabled) {
+  color: var(--card-accent-ink, #111827) !important;
+  border-bottom-color: var(--card-accent, #4b5563) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-subtab-bar {
+  border-bottom-color: var(--card-border, rgba(148, 163, 184, 0.24)) !important;
+  background: #f7f8fa !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-subtab {
+  font-family: var(--font-sans) !important;
+  letter-spacing: 0.01em !important;
+  color: #6b7280 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-subtab:hover {
+  color: #1f2328 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-subtab.active {
+  color: var(--card-accent-ink, #111827) !important;
+  border-bottom-color: var(--card-accent, #374151) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-section-rule {
+  border-bottom-color: var(--card-border, rgba(148, 163, 184, 0.24)) !important;
+  color: #374151 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-stamp,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-stamp.brass,
+.theater-stage-root[data-modern-chrome="1"] .grimoire-stamp.indigo {
+  border-radius: 9999px !important;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.34)) !important;
+  background: var(--card-tint, rgba(107, 114, 128, 0.08)) !important;
+  color: var(--card-accent-ink, #374151) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-ledger-row {
+  border-bottom-color: var(--card-border, rgba(148, 163, 184, 0.20)) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-ledger-row:hover {
+  background: var(--card-tint, rgba(107, 114, 128, 0.06)) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-ink-check {
+  border-radius: 4px !important;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.48)) !important;
+  background: #ffffff !important;
+  color: var(--card-accent-ink, #111827) !important;
+  box-shadow: none !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .grimoire-ink-check.is-checked {
+  border-color: var(--card-accent, #374151) !important;
+  background: var(--card-tint, rgba(107, 114, 128, 0.14)) !important;
+  color: var(--card-accent-ink, #111827) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-status-meter-track {
+  background: var(--card-border, rgba(148, 163, 184, 0.24)) !important;
+}
+
+/* 2. Scoped Tailwind Warm-Parchment Override inside `.theater-subpanel` (Light Mode) */
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is([class^="bg-[#F"], [class*=" bg-[#F"], [class^="bg-[#E"], [class*=" bg-[#E"]) {
+  background-color: #f7f8fa !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class^="bg-[#FFF"], [class*=" bg-[#FFF"],
+  [class^="bg-[#FBF"], [class*=" bg-[#FBF"],
+  [class^="bg-[#FCF"], [class*=" bg-[#FCF"],
+  [class^="bg-[#FDF"], [class*=" bg-[#FDF"],
+  [class^="bg-[#FAF"], [class*=" bg-[#FAF"],
+  [class^="bg-[#F8F"], [class*=" bg-[#F8F"],
+  [class^="bg-[#F7F"], [class*=" bg-[#F7F"],
+  [class^="bg-[#F6EF"], [class*=" bg-[#F6EF"]
+) {
+  background-color: #ffffff !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class^="bg-[#F2E3"], [class*=" bg-[#F2E3"],
+  [class^="bg-[#F3DD"], [class*=" bg-[#F3DD"],
+  [class^="bg-[#F3DF"], [class*=" bg-[#F3DF"],
+  [class^="bg-[#F3E2"], [class*=" bg-[#F3E2"],
+  [class^="bg-[#F4E3"], [class*=" bg-[#F4E3"],
+  [class^="bg-[#F4E4"], [class*=" bg-[#F4E4"],
+  [class^="bg-[#F5E0"], [class*=" bg-[#F5E0"],
+  [class^="bg-[#F5E1"], [class*=" bg-[#F5E1"],
+  [class^="bg-[#F5E4"], [class*=" bg-[#F5E4"],
+  [class^="bg-[#F6E4"], [class*=" bg-[#F6E4"],
+  [class^="bg-[#F8E4"], [class*=" bg-[#F8E4"],
+  [class^="bg-[#F8E7"], [class*=" bg-[#F8E7"],
+  [class^="bg-[#F8E9"], [class*=" bg-[#F8E9"],
+  [class^="bg-[#F9EA"], [class*=" bg-[#F9EA"],
+  [class^="bg-[#FAF0"], [class*=" bg-[#FAF0"],
+  [class^="bg-[#FBE"], [class*=" bg-[#FBE"],
+  [class^="bg-[#FBF0"], [class*=" bg-[#FBF0"],
+  [class^="bg-[#FBF2"], [class*=" bg-[#FBF2"],
+  [class^="bg-[#FDF2"], [class*=" bg-[#FDF2"],
+  [class^="bg-[#EEF1"], [class*=" bg-[#EEF1"],
+  [class^="bg-[#EEF2"], [class*=" bg-[#EEF2"]
+) {
+  background-color: var(--card-tint, rgba(107, 114, 128, 0.10)) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class*="hover:bg-[#F"]:hover,
+  [class*="hover:bg-[#E"]:hover
+) {
+  background-color: var(--card-tint, rgba(107, 114, 128, 0.08)) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class*="bg-[#C5A"],
+  [class*="bg-[#D9C"]
+) {
+  background-color: var(--card-border, rgba(148, 163, 184, 0.28)) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class^="bg-[#9E3B49]"], [class*=" bg-[#9E3B49]"],
+  [class^="bg-[#8E3535]"], [class*=" bg-[#8E3535]"],
+  [class^="bg-[#8E333C]"], [class*=" bg-[#8E333C]"],
+  [class^="bg-[#862D3A]"], [class*=" bg-[#862D3A]"],
+  [class^="bg-[#7A2A34]"], [class*=" bg-[#7A2A34]"],
+  [class^="bg-[#38487E]"], [class*=" bg-[#38487E]"]
+):not([class*="bg-[#9E3B49]/"]):not([class*="bg-[#38487E]/"]) {
+  background-color: var(--card-accent, #374151) !important;
+  color: #ffffff !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class*="shadow-[inset_2px_0_0_#8E3535]"],
+  [class*="shadow-[inset_3px_0_0_#8E3535]"],
+  [class*="shadow-[inset_3px_0_0_#9E3B49]"]
+) {
+  box-shadow: inset 3px 0 0 var(--card-accent, #4b5563) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class^="border-[#A"], [class*=" border-[#A"],
+  [class^="border-[#B"], [class*=" border-[#B"],
+  [class^="border-[#C"], [class*=" border-[#C"],
+  [class^="border-[#D"], [class*=" border-[#D"],
+  [class^="border-[#E"], [class*=" border-[#E"]
+) {
+  border-color: var(--card-border, rgba(148, 163, 184, 0.28)) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class^="border-[#7A"], [class*=" border-[#7A"],
+  [class^="border-[#8E"], [class*=" border-[#8E"],
+  [class^="border-[#9C"], [class*=" border-[#9C"],
+  [class^="border-[#9E"], [class*=" border-[#9E"],
+  [class^="border-[#38"], [class*=" border-[#38"]
+) {
+  border-color: var(--card-accent, #4b5563) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class^="text-[#1"], [class*=" text-[#1"],
+  [class^="text-[#2"], [class*=" text-[#2"],
+  [class^="text-[#3"], [class*=" text-[#3"],
+  [class^="text-[#4"], [class*=" text-[#4"]
+) {
+  color: #1f2328 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class^="text-[#5"], [class*=" text-[#5"],
+  [class^="text-[#6"], [class*=" text-[#6"],
+  [class^="text-[#7"], [class*=" text-[#7"],
+  [class^="text-[#8"], [class*=" text-[#8"],
+  [class^="text-[#9"], [class*=" text-[#9"]
+):not([class*="text-[#6EE7B7]"]) {
+  color: #4b5563 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class^="text-[#7A2A34]"], [class*=" text-[#7A2A34]"],
+  [class^="text-[#7C2432]"], [class*=" text-[#7C2432]"],
+  [class^="text-[#7D2828]"], [class*=" text-[#7D2828]"],
+  [class^="text-[#7F2A2A]"], [class*=" text-[#7F2A2A]"],
+  [class^="text-[#862D3A]"], [class*=" text-[#862D3A]"],
+  [class^="text-[#8A2634]"], [class*=" text-[#8A2634]"],
+  [class^="text-[#8B2B39]"], [class*=" text-[#8B2B39]"],
+  [class^="text-[#8C2F3E]"], [class*=" text-[#8C2F3E]"],
+  [class^="text-[#8E2A38]"], [class*=" text-[#8E2A38]"],
+  [class^="text-[#8E2D2D]"], [class*=" text-[#8E2D2D]"],
+  [class^="text-[#8E313D]"], [class*=" text-[#8E313D]"],
+  [class^="text-[#8E3535]"], [class*=" text-[#8E3535]"],
+  [class^="text-[#963434]"], [class*=" text-[#963434]"],
+  [class^="text-[#9A3535]"], [class*=" text-[#9A3535]"],
+  [class^="text-[#9B3B3B]"], [class*=" text-[#9B3B3B]"],
+  [class^="text-[#9E3B49]"], [class*=" text-[#9E3B49]"],
+  [class^="text-[#38487E]"], [class*=" text-[#38487E]"],
+  [class^="text-[#2F4478]"], [class*=" text-[#2F4478]"],
+  [class^="text-[#2D4178]"], [class*=" text-[#2D4178]"],
+  [class^="text-[#334A78]"], [class*=" text-[#334A78]"],
+  [class^="text-[#3858A8]"], [class*=" text-[#3858A8]"]
+) {
+  color: var(--card-accent-ink, #1f2937) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel :is(
+  [class^="text-[#FDF8EE]"], [class*=" text-[#FDF8EE]"],
+  [class^="text-[#FBF7EE]"], [class*=" text-[#FBF7EE]"]
+) {
+  color: #ffffff !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-subpanel [class*="divide-[#"] > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--card-border, rgba(148, 163, 184, 0.22)) !important;
+}
+
+/* 3. Dark Modern Stage (`data-modern-chrome="1"` + `data-adaptive-dark="1"` or `nocturne`) -> Deep Neutral Slate */
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .parchment-page,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-sheet,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-floating-card,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel,
+.theater-stage-root[data-stage-theme="nocturne"] .parchment-page,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-sheet,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-floating-card,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel {
+  background: #1b1d22 !important;
+  background-image: none !important;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.22)) !important;
+  color: #f3f4f6 !important;
+  color-scheme: dark;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.54) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-folio-pane,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-choice-plate,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-folio-pane,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-choice-plate {
+  background: #20232a !important;
+  background-image: none !important;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.22)) !important;
+  color: #f3f4f6 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-choice-plate:hover,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-choice-plate:hover {
+  background: #262a33 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-choice-plate.active,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-choice-plate.active {
+  background: color-mix(in srgb, var(--card-accent, #9ca3af) 16%, #1e2128) !important;
+  border-color: var(--card-accent, #9ca3af) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-ledger-input,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-ledger-area,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel select,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel input,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel textarea,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-ledger-input,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-ledger-area,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel select,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel input,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel textarea {
+  background-color: #141518 !important;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.26)) !important;
+  color: #f3f4f6 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-ledger-input::placeholder,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-ledger-area::placeholder,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-ledger-input::placeholder,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-ledger-area::placeholder {
+  color: #6b7280 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-seal-btn,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-lace-btn--seal,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-seal-btn,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-lace-btn--seal {
+  color: #111827 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-brass-btn,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-lace-btn--parchment,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-brass-btn,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-lace-btn--parchment {
+  background: #23262f !important;
+  border-color: var(--card-border, rgba(148, 163, 184, 0.26)) !important;
+  color: #f3f4f6 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-brass-btn:hover:not(:disabled),
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-lace-btn--parchment:hover:not(:disabled),
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-brass-btn:hover:not(:disabled),
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-lace-btn--parchment:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--card-accent, #9ca3af) 16%, #23262f) !important;
+  color: #f9fafb !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-lace-btn--danger,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-lace-btn--danger {
+  background: rgba(239, 68, 68, 0.14) !important;
+  border-color: rgba(248, 113, 113, 0.42) !important;
+  color: #fca5a5 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-subtab-bar,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-subtab-bar {
+  background: #17191e !important;
+  border-bottom-color: var(--card-border, rgba(148, 163, 184, 0.20)) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-subtab,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-subtab {
+  color: #9ca3af !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-subtab:hover,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-subtab:hover {
+  color: #f9fafb !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-section-rule,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-section-rule {
+  color: #e5e7eb !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-stamp,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-stamp.brass,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-stamp.indigo,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-stamp,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-stamp.brass,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-stamp.indigo {
+  background: color-mix(in srgb, var(--card-accent, #9ca3af) 20%, #1e2128) !important;
+  border-color: color-mix(in srgb, var(--card-accent, #9ca3af) 48%, transparent) !important;
+  color: #f9fafb !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .grimoire-ink-check,
+.theater-stage-root[data-stage-theme="nocturne"] .grimoire-ink-check {
+  background: #141518 !important;
+}
+
+/* Exhaustive dark-mode background override: ZERO bright parchment/cream/white fills inside `.theater-subpanel` */
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+  [class^="bg-[#F"], [class*=" bg-[#F"],
+  [class^="bg-[#E"], [class*=" bg-[#E"],
+  [class^="bg-white"], [class*=" bg-white"]
+),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+  [class^="bg-[#F"], [class*=" bg-[#F"],
+  [class^="bg-[#E"], [class*=" bg-[#E"],
+  [class^="bg-white"], [class*=" bg-white"]
+) {
+  background-color: #20232a !important;
+}
+
+/* Subtle dark header/toolbar strip fills */
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+  [class^="bg-[#F5EC"], [class*=" bg-[#F5EC"],
+  [class^="bg-[#F5EB"], [class*=" bg-[#F5EB"],
+  [class^="bg-[#F4EB"], [class*=" bg-[#F4EB"],
+  [class^="bg-[#F4E9"], [class*=" bg-[#F4E9"],
+  [class^="bg-[#F3E8"], [class*=" bg-[#F3E8"],
+  [class^="bg-[#F3EB"], [class*=" bg-[#F3EB"],
+  [class^="bg-[#F2EA"], [class*=" bg-[#F2EA"],
+  [class^="bg-[#F7EE"], [class*=" bg-[#F7EE"],
+  [class^="bg-[#EFE"], [class*=" bg-[#EFE"],
+  [class^="bg-[#ECE"], [class*=" bg-[#ECE"],
+  [class^="bg-[#EDE"], [class*=" bg-[#EDE"],
+  [class^="bg-[#EAD"], [class*=" bg-[#EAD"]
+),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+  [class^="bg-[#F5EC"], [class*=" bg-[#F5EC"],
+  [class^="bg-[#F5EB"], [class*=" bg-[#F5EB"],
+  [class^="bg-[#F4EB"], [class*=" bg-[#F4EB"],
+  [class^="bg-[#F4E9"], [class*=" bg-[#F4E9"],
+  [class^="bg-[#F3E8"], [class*=" bg-[#F3E8"],
+  [class^="bg-[#F3EB"], [class*=" bg-[#F3EB"],
+  [class^="bg-[#F2EA"], [class*=" bg-[#F2EA"],
+  [class^="bg-[#F7EE"], [class*=" bg-[#F7EE"],
+  [class^="bg-[#EFE"], [class*=" bg-[#EFE"],
+  [class^="bg-[#ECE"], [class*=" bg-[#ECE"],
+  [class^="bg-[#EDE"], [class*=" bg-[#EDE"],
+  [class^="bg-[#EAD"], [class*=" bg-[#EAD"]
+) {
+  background-color: #17191e !important;
+}
+
+/* Selected / active items & badges in dark mode (elevated dark slate + subtle card accent tint, >= 4.5:1 contrast) */
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+  [class^="bg-[#F2E3"], [class*=" bg-[#F2E3"],
+  [class^="bg-[#F3DD"], [class*=" bg-[#F3DD"],
+  [class^="bg-[#F3DF"], [class*=" bg-[#F3DF"],
+  [class^="bg-[#F3E2"], [class*=" bg-[#F3E2"],
+  [class^="bg-[#F4E3"], [class*=" bg-[#F4E3"],
+  [class^="bg-[#F4E4"], [class*=" bg-[#F4E4"],
+  [class^="bg-[#F5E0"], [class*=" bg-[#F5E0"],
+  [class^="bg-[#F5E1"], [class*=" bg-[#F5E1"],
+  [class^="bg-[#F5E4"], [class*=" bg-[#F5E4"],
+  [class^="bg-[#F6E4"], [class*=" bg-[#F6E4"],
+  [class^="bg-[#F8E4"], [class*=" bg-[#F8E4"],
+  [class^="bg-[#F8E7"], [class*=" bg-[#F8E7"],
+  [class^="bg-[#F8E9"], [class*=" bg-[#F8E9"],
+  [class^="bg-[#F9EA"], [class*=" bg-[#F9EA"],
+  [class^="bg-[#FAF0"], [class*=" bg-[#FAF0"],
+  [class^="bg-[#FBE"], [class*=" bg-[#FBE"],
+  [class^="bg-[#FBF0"], [class*=" bg-[#FBF0"],
+  [class^="bg-[#FBF2"], [class*=" bg-[#FBF2"],
+  [class^="bg-[#FDF2"], [class*=" bg-[#FDF2"],
+  [class^="bg-[#EEF1"], [class*=" bg-[#EEF1"],
+  [class^="bg-[#EEF2"], [class*=" bg-[#EEF2"]
+),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+  [class^="bg-[#F2E3"], [class*=" bg-[#F2E3"],
+  [class^="bg-[#F3DD"], [class*=" bg-[#F3DD"],
+  [class^="bg-[#F3DF"], [class*=" bg-[#F3DF"],
+  [class^="bg-[#F3E2"], [class*=" bg-[#F3E2"],
+  [class^="bg-[#F4E3"], [class*=" bg-[#F4E3"],
+  [class^="bg-[#F4E4"], [class*=" bg-[#F4E4"],
+  [class^="bg-[#F5E0"], [class*=" bg-[#F5E0"],
+  [class^="bg-[#F5E1"], [class*=" bg-[#F5E1"],
+  [class^="bg-[#F5E4"], [class*=" bg-[#F5E4"],
+  [class^="bg-[#F6E4"], [class*=" bg-[#F6E4"],
+  [class^="bg-[#F8E4"], [class*=" bg-[#F8E4"],
+  [class^="bg-[#F8E7"], [class*=" bg-[#F8E7"],
+  [class^="bg-[#F8E9"], [class*=" bg-[#F8E9"],
+  [class^="bg-[#F9EA"], [class*=" bg-[#F9EA"],
+  [class^="bg-[#FAF0"], [class*=" bg-[#FAF0"],
+  [class^="bg-[#FBE"], [class*=" bg-[#FBE"],
+  [class^="bg-[#FBF0"], [class*=" bg-[#FBF0"],
+  [class^="bg-[#FBF2"], [class*=" bg-[#FBF2"],
+  [class^="bg-[#FDF2"], [class*=" bg-[#FDF2"],
+  [class^="bg-[#EEF1"], [class*=" bg-[#EEF1"],
+  [class^="bg-[#EEF2"], [class*=" bg-[#EEF2"]
+) {
+  background-color: color-mix(in srgb, var(--card-accent, #9ca3af) 18%, #1e2128) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+  [class*="hover:bg-[#F"]:hover,
+  [class*="hover:bg-[#E"]:hover
+),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+  [class*="hover:bg-[#F"]:hover,
+  [class*="hover:bg-[#E"]:hover
+) {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+  [class^="bg-[#9E3B49]"], [class*=" bg-[#9E3B49]"],
+  [class^="bg-[#8E3535]"], [class*=" bg-[#8E3535]"],
+  [class^="bg-[#8E333C]"], [class*=" bg-[#8E333C]"],
+  [class^="bg-[#862D3A]"], [class*=" bg-[#862D3A]"],
+  [class^="bg-[#7A2A34]"], [class*=" bg-[#7A2A34]"],
+  [class^="bg-[#38487E]"], [class*=" bg-[#38487E]"]
+):not([class*="bg-[#9E3B49]/"]):not([class*="bg-[#38487E]/"]),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+  [class^="bg-[#9E3B49]"], [class*=" bg-[#9E3B49]"],
+  [class^="bg-[#8E3535]"], [class*=" bg-[#8E3535]"],
+  [class^="bg-[#8E333C]"], [class*=" bg-[#8E333C]"],
+  [class^="bg-[#862D3A]"], [class*=" bg-[#862D3A]"],
+  [class^="bg-[#7A2A34]"], [class*=" bg-[#7A2A34]"],
+  [class^="bg-[#38487E]"], [class*=" bg-[#38487E]"]
+):not([class*="bg-[#9E3B49]/"]):not([class*="bg-[#38487E]/"]) {
+  background-color: var(--card-accent, #e5e7eb) !important;
+  color: #111827 !important;
+}
+
+/* Exhaustive dark-mode text override: ZERO dark-brown/black text left on dark slate */
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+  [class^="text-[#1"], [class*=" text-[#1"],
+  [class^="text-[#2"], [class*=" text-[#2"],
+  [class^="text-[#3"], [class*=" text-[#3"],
+  [class^="text-[#4"], [class*=" text-[#4"]
+),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+  [class^="text-[#1"], [class*=" text-[#1"],
+  [class^="text-[#2"], [class*=" text-[#2"],
+  [class^="text-[#3"], [class*=" text-[#3"],
+  [class^="text-[#4"], [class*=" text-[#4"]
+) {
+  color: #f3f4f6 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+  [class^="text-[#5"], [class*=" text-[#5"],
+  [class^="text-[#6"], [class*=" text-[#6"],
+  [class^="text-[#7"], [class*=" text-[#7"]
+):not([class*="text-[#6EE7B7]"]),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+  [class^="text-[#5"], [class*=" text-[#5"],
+  [class^="text-[#6"], [class*=" text-[#6"],
+  [class^="text-[#7"], [class*=" text-[#7"]
+):not([class*="text-[#6EE7B7]"]) {
+  color: #d1d5db !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+  [class^="text-[#8"], [class*=" text-[#8"],
+  [class^="text-[#9"], [class*=" text-[#9"]
+),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+  [class^="text-[#8"], [class*=" text-[#8"],
+  [class^="text-[#9"], [class*=" text-[#9"]
+) {
+  color: #9ca3af !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+  [class^="text-[#7A2A34]"], [class*=" text-[#7A2A34]"],
+  [class^="text-[#7C2432]"], [class*=" text-[#7C2432]"],
+  [class^="text-[#7D2828]"], [class*=" text-[#7D2828]"],
+  [class^="text-[#7F2A2A]"], [class*=" text-[#7F2A2A]"],
+  [class^="text-[#862D3A]"], [class*=" text-[#862D3A]"],
+  [class^="text-[#8A2634]"], [class*=" text-[#8A2634]"],
+  [class^="text-[#8B2B39]"], [class*=" text-[#8B2B39]"],
+  [class^="text-[#8C2F3E]"], [class*=" text-[#8C2F3E]"],
+  [class^="text-[#8E2A38]"], [class*=" text-[#8E2A38]"],
+  [class^="text-[#8E2D2D]"], [class*=" text-[#8E2D2D]"],
+  [class^="text-[#8E313D]"], [class*=" text-[#8E313D]"],
+  [class^="text-[#8E3535]"], [class*=" text-[#8E3535]"],
+  [class^="text-[#963434]"], [class*=" text-[#963434]"],
+  [class^="text-[#9A3535]"], [class*=" text-[#9A3535]"],
+  [class^="text-[#9B3B3B]"], [class*=" text-[#9B3B3B]"],
+  [class^="text-[#9E3B49]"], [class*=" text-[#9E3B49]"],
+  [class^="text-[#38487E]"], [class*=" text-[#38487E]"],
+  [class^="text-[#2F4478]"], [class*=" text-[#2F4478]"],
+  [class^="text-[#2D4178]"], [class*=" text-[#2D4178]"],
+  [class^="text-[#334A78]"], [class*=" text-[#334A78]"],
+  [class^="text-[#3858A8]"], [class*=" text-[#3858A8]"]
+),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+  [class^="text-[#7A2A34]"], [class*=" text-[#7A2A34]"],
+  [class^="text-[#7C2432]"], [class*=" text-[#7C2432]"],
+  [class^="text-[#7D2828]"], [class*=" text-[#7D2828]"],
+  [class^="text-[#7F2A2A]"], [class*=" text-[#7F2A2A]"],
+  [class^="text-[#862D3A]"], [class*=" text-[#862D3A]"],
+  [class^="text-[#8A2634]"], [class*=" text-[#8A2634]"],
+  [class^="text-[#8B2B39]"], [class*=" text-[#8B2B39]"],
+  [class^="text-[#8C2F3E]"], [class*=" text-[#8C2F3E]"],
+  [class^="text-[#8E2A38]"], [class*=" text-[#8E2A38]"],
+  [class^="text-[#8E2D2D]"], [class*=" text-[#8E2D2D]"],
+  [class^="text-[#8E313D]"], [class*=" text-[#8E313D]"],
+  [class^="text-[#8E3535]"], [class*=" text-[#8E3535]"],
+  [class^="text-[#963434]"], [class*=" text-[#963434]"],
+  [class^="text-[#9A3535]"], [class*=" text-[#9A3535]"],
+  [class^="text-[#9B3B3B]"], [class*=" text-[#9B3B3B]"],
+  [class^="text-[#9E3B49]"], [class*=" text-[#9E3B49]"],
+  [class^="text-[#38487E]"], [class*=" text-[#38487E]"],
+  [class^="text-[#2F4478]"], [class*=" text-[#2F4478]"],
+  [class^="text-[#2D4178]"], [class*=" text-[#2D4178]"],
+  [class^="text-[#334A78]"], [class*=" text-[#334A78]"],
+  [class^="text-[#3858A8]"], [class*=" text-[#3858A8]"]
+) {
+  color: var(--card-accent-ink, #f9fafb) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-subpanel :is(
+  [class^="text-[#FDF8EE]"], [class*=" text-[#FDF8EE]"],
+  [class^="text-[#FBF7EE]"], [class*=" text-[#FBF7EE]"]
+),
+.theater-stage-root[data-stage-theme="nocturne"] .theater-subpanel :is(
+  [class^="text-[#FDF8EE]"], [class*=" text-[#FDF8EE]"],
+  [class^="text-[#FBF7EE]"], [class*=" text-[#FBF7EE]"]
+) {
+  color: #111827 !important;
+}
+
+/* ============================================================================
+ * 4. Modern Surface Styling for `TheaterStatusCard` (Light Porcelain & Dark Slate)
+ * Strictly scoped to non-parchment surfaces; Grimoire `parchment` stays 100% untouched.
+ * ============================================================================ */
+
+/* 4a. Light Modern Surface (`adaptive` light / `vellum`) */
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card {
+  background: #f8f9fb !important;
+  background-image: none !important;
+  border: 1px solid var(--card-border, rgba(148, 163, 184, 0.28)) !important;
+  box-shadow: none !important;
+  color: #1f2328 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-icon {
+  color: var(--card-accent, #4b5563) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-title,
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-field-value {
+  color: #1f2328 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-count,
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-preview,
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-field-key {
+  color: #4b5563 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-action {
+  color: var(--card-accent-ink, #374151) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-card-body,
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-text-row {
+  border-color: var(--card-border, rgba(148, 163, 184, 0.22)) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-meter-track {
+  background: rgba(148, 163, 184, 0.24) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-pill[data-tone="crimson"] {
+  background-color: #fdf2f4 !important;
+  border-color: rgba(225, 29, 72, 0.28) !important;
+  color: #9f1239 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-pill[data-tone="indigo"] {
+  background-color: #eff6ff !important;
+  border-color: rgba(59, 130, 246, 0.28) !important;
+  color: #1e40af !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-pill[data-tone="gold"] {
+  background-color: #fffbeb !important;
+  border-color: rgba(217, 119, 6, 0.30) !important;
+  color: #92400e !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"]:not([data-adaptive-dark="1"]) .theater-status-card .theater-status-pill[data-tone="muted"] {
+  background-color: #f3f4f6 !important;
+  border-color: rgba(148, 163, 184, 0.34) !important;
+  color: #374151 !important;
+}
+
+/* 4b. Dark Modern Surface (`adaptive` dark / `nocturne`) — WCAG AA >= 4.5:1 */
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card {
+  background: #1d2027 !important;
+  background-image: none !important;
+  border: 1px solid var(--card-border, rgba(148, 163, 184, 0.24)) !important;
+  box-shadow: none !important;
+  color: #f3f4f6 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-card-icon,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-card-icon {
+  color: var(--card-accent, #9ca3af) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-card-title,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-field-value,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-card-title,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-field-value {
+  color: #f3f4f6 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-card-count,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-card-preview,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-field-key,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-card-count,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-card-preview,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-field-key {
+  color: #d1d5db !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-card-action,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-card-action {
+  color: var(--card-accent-ink, #e5e7eb) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-card-body,
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-text-row,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-card-body,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-text-row {
+  border-color: rgba(148, 163, 184, 0.18) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-meter-track,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-meter-track {
+  background: rgba(255, 255, 255, 0.12) !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-pill[data-tone="crimson"],
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-pill[data-tone="crimson"] {
+  background-color: rgba(244, 63, 94, 0.20) !important;
+  border-color: rgba(251, 113, 133, 0.44) !important;
+  color: #fecdd3 !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-pill[data-tone="indigo"],
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-pill[data-tone="indigo"] {
+  background-color: rgba(99, 102, 241, 0.22) !important;
+  border-color: rgba(129, 140, 248, 0.46) !important;
+  color: #c7d2fe !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-pill[data-tone="gold"],
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-pill[data-tone="gold"] {
+  background-color: rgba(245, 158, 11, 0.20) !important;
+  border-color: rgba(251, 191, 36, 0.44) !important;
+  color: #fde68a !important;
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-status-card .theater-status-pill[data-tone="muted"],
+.theater-stage-root[data-stage-theme="nocturne"] .theater-status-card .theater-status-pill[data-tone="muted"] {
+  background-color: rgba(148, 163, 184, 0.18) !important;
+  border-color: rgba(148, 163, 184, 0.36) !important;
+  color: #e2e8f0 !important;
+}
+
+/* ── Theater Narrative Reader: Bespoke 1.5px Waveform & Active Paragraph Highlight ── */
+
+@keyframes theater-reader-bar-pulse {
+  0%, 100% {
+    transform: scaleY(0.58);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.theater-reader-wave-active line {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.theater-reader-wave-active .theater-wave-bar-1 {
+  animation: theater-reader-bar-pulse 0.95s ease-in-out infinite;
+}
+
+.theater-reader-wave-active .theater-wave-bar-2 {
+  animation: theater-reader-bar-pulse 0.78s ease-in-out 0.14s infinite;
+}
+
+.theater-reader-wave-active .theater-wave-bar-3 {
+  animation: theater-reader-bar-pulse 0.88s ease-in-out 0.28s infinite;
+}
+
+.theater-reader-para {
+  position: relative;
+  padding-left: 22px;
+  border-left: 2px solid transparent;
+  border-radius: 3px;
+  transition:
+    background-color 0.22s ease,
+    border-color 0.22s ease;
+}
+
+.theater-reader-para-active {
+  border-left-color: var(--card-accent, #8e3535);
+  background-color: var(--card-tint, rgba(158, 59, 73, 0.06));
+}
+
+.theater-stage-root[data-modern-chrome="1"][data-adaptive-dark="1"] .theater-reader-para-active,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-reader-para-active {
+  border-left-color: var(--card-accent, #9ca3af);
+  background-color: var(--card-tint, rgba(255, 255, 255, 0.05));
+}
+
+.theater-para-read-btn {
+  position: absolute;
+  left: 2px;
+  top: 0.36em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  color: var(--card-accent-ink, #7a5e36);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  user-select: none;
+  transition: opacity 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+}
+
+.theater-para-read-btn:hover {
+  background-color: var(--card-tint, rgba(158, 59, 73, 0.09));
+}
+
 
 

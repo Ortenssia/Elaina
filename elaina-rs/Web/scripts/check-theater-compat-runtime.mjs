@@ -309,6 +309,45 @@ async function runPlaywrightSandboxChecks() {
       res.end(`Font not found: ${rel}`);
       return;
     }
+    if (reqUrl.pathname === "/mock-gallery/cg_smile.png") {
+      // Valid 1x1 transparent PNG
+      const png1x1 = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+        "base64",
+      );
+      res.writeHead(200, {
+        "Content-Type": "image/png",
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.end(png1x1);
+      return;
+    }
+    if (reqUrl.pathname === "/mock-tts/silent.wav") {
+      // Valid 2.0-second 8 kHz 16-bit mono PCM silent WAV for deterministic TheaterReader playback tests
+      const sampleRate = 8000;
+      const numSamples = sampleRate * 2;
+      const dataSize = numSamples * 2;
+      const buf = Buffer.alloc(44 + dataSize);
+      buf.write("RIFF", 0);
+      buf.writeUInt32LE(36 + dataSize, 4);
+      buf.write("WAVE", 8);
+      buf.write("fmt ", 12);
+      buf.writeUInt32LE(16, 16);
+      buf.writeUInt16LE(1, 20);
+      buf.writeUInt16LE(1, 22);
+      buf.writeUInt32LE(sampleRate, 24);
+      buf.writeUInt32LE(sampleRate * 2, 28);
+      buf.writeUInt16LE(2, 32);
+      buf.writeUInt16LE(16, 34);
+      buf.write("data", 36);
+      buf.writeUInt32LE(dataSize, 40);
+      res.writeHead(200, {
+        "Content-Type": "audio/wav",
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.end(buf);
+      return;
+    }
     if (reqUrl.pathname === "/proxy") {
       const target = reqUrl.searchParams.get("url") || "";
       proxyRequests.push(target);
@@ -828,7 +867,31 @@ async function runPlaywrightSandboxChecks() {
 
     await appPage.addInitScript(
       ({ base }) => {
-        const counters = { sparksCalls: 0, sendCalls: 0, cancelCalls: 0 };
+        const counters = {
+          sparksCalls: 0,
+          sendCalls: 0,
+          cancelCalls: 0,
+          minimizeCalls: 0,
+          toggleMaxCalls: 0,
+          slimStateCalls: 0,
+          getCardCalls: 0,
+          ttsSynthesizeCalls: 0,
+          ttsVoicesCalls: 0,
+          ttsProviders: [],
+          ttsSpeeds: [],
+          ttsCalls: [],
+          inFlightIndexTts: 0,
+          maxConcurrentIndexTts: 0,
+          createdAudios: [],
+        };
+        const NativeAudio = window.Audio;
+        window.Audio = function TrackedAudio(src) {
+          const inst = new NativeAudio(src);
+          counters.createdAudios.push(inst);
+          return inst;
+        };
+        window.Audio.prototype = NativeAudio.prototype;
+        let windowMaximized = false;
         let pendingSendResolver = null;
         window.__theaterSmokeCounters = counters;
 
@@ -837,7 +900,12 @@ async function runPlaywrightSandboxChecks() {
           "",
           "",
           "",
-          "灯火映在青石板上，脚步声渐渐远去。",
+          "灯火映在青石板上，脚步声渐渐远去。\n![微笑立绘](cg_smile.png)",
+          "",
+          "<details>",
+          "<summary>状态栏</summary>",
+          '<div style="padding:6px 8px;border-radius:6px;background:rgba(255,240,245,.9)"><span>⏳ 时间：<span style="color:#614652">深夜</span></span></div>',
+          "</details>",
           "```html",
           "<style>.rose-card{background:#FFF7FA;border:1px solid #FF85B3;--accent-color:#EC4899;padding:8px;border-radius:8px;color:#831843}</style>",
           '<div class="rose-card"><img src="https://example.com/missing-avatar.png" width="80" height="80" /><span>玫瑰状态栏</span></div>',
@@ -846,18 +914,21 @@ async function runPlaywrightSandboxChecks() {
         ].join("\n");
 
         const cyberRaw = [
-          "全息终端闪烁着微光，她抬眼望向数据幕墙。",
+          "全息终端闪烁着微光，她抬眼望向数据幕墙。雨滴敲打着高空玻璃，霓虹灯在远处轻轻摇曳。",
+          "",
+          "「别动……让我再看一会儿。」「你耳朵怎么红成这样了？」",
           "```html",
           "<style>.hud-root{background:#0B1020;border:1px solid #00E5FF;--theme-accent:#06B6D4;color:#E2E8F0;padding:10px;border-radius:8px}</style>",
           '<div class="hud-root" style="background:#0F172A">SYSTEM ONLINE</div>',
           "```",
         ].join("\n");
 
-        const mkSession = (id, cardId, title, turnId, rawOutput) => {
+        const mkSession = (id, cardId, title, turnId, rawOutput, statData = null) => {
           const turn = {
             id: turnId,
             role: "stage",
             rawOutput,
+            ...(statData ? { statData } : {}),
             beats: [
               {
                 schemaId: "elaina.stage_beat.v1",
@@ -916,6 +987,7 @@ async function runPlaywrightSandboxChecks() {
             ],
             storyNodes: [rootNode, childNode],
             activeLeafId: childNode.id,
+            presetId: "preset_meow",
             variables: {},
             chronicles: [],
             memoryTables: [],
@@ -925,42 +997,173 @@ async function runPlaywrightSandboxChecks() {
         };
 
         const sessRose = mkSession("sess_rose", "card_rose", "蔷薇少女", "turn_rose_2", roseRaw);
-        const sessCyber = mkSession("sess_cyber", "card_cyber", "赛博终端", "turn_cyber_2", cyberRaw);
+        const sessCyber = (() => {
+          const baseSess = mkSession("sess_cyber", "card_cyber", "赛博终端", "turn_cyber_10", cyberRaw, {
+            赛博档案: {
+              同步率: "88/100",
+              状态: "在线",
+              系统备注: "神经链路稳定运行中，当前核心模块保持低功耗巡检状态。",
+            },
+          });
+          // Build 9 historical floors + 1 active leaf (10 pages total) to exercise the 6-floor stream history window
+          const nodes = [];
+          const turns = [];
+          let prevId = null;
+          for (let i = 1; i <= 9; i++) {
+            const histTurn = {
+              id: `turn_cyber_h${i}`,
+              role: "stage",
+              rawOutput: `历史巡检记录第 ${i} 幕：霓虹雨滴敲打着高空玻璃幕墙。`,
+              beats: [
+                {
+                  schemaId: "elaina.stage_beat.v1",
+                  sequence: 1,
+                  surface: "theater",
+                  speakerId: "赛博终端",
+                  displayText: `历史巡检记录第 ${i} 幕：霓虹雨滴敲打着高空玻璃幕墙。`,
+                  speechText: "",
+                  speechLanguage: "zh",
+                  emotion: "gentle",
+                  motion: "none",
+                  pauseAfterMs: 0,
+                  camera: "focus_speaker",
+                  finalBeat: true,
+                },
+              ],
+              suggestedActions: [],
+              createdAt: `2026-12-24T00:00:0${i}Z`,
+            };
+            const nid = `turn_cyber_node_${i}`;
+            nodes.push({
+              id: nid,
+              parentId: prevId,
+              userInput: i === 1 ? null : `巡检指令 ${i}`,
+              stageTurn: histTurn,
+              createdAt: `2026-12-24T00:00:0${i}Z`,
+            });
+            if (i > 1) {
+              turns.push({
+                id: `turn_cyber_u${i}`,
+                role: "user",
+                userInput: `巡检指令 ${i}`,
+                beats: [],
+                createdAt: `2026-12-24T00:00:0${i}Z`,
+              });
+            }
+            turns.push(histTurn);
+            prevId = nid;
+          }
+          const leafNode = {
+            id: "turn_cyber_10_leaf",
+            parentId: prevId,
+            userInput: "继续往前走",
+            stageTurn: baseSess.storyNodes[1].stageTurn,
+            createdAt: "2026-12-24T00:01:00Z",
+          };
+          nodes.push(leafNode);
+          turns.push({
+            id: "turn_cyber_u10",
+            role: "user",
+            userInput: "继续往前走",
+            beats: [],
+            createdAt: "2026-12-24T00:01:00Z",
+          });
+          turns.push(leafNode.stageTurn);
+          return {
+            ...baseSess,
+            turns,
+            storyNodes: nodes,
+            activeLeafId: leafNode.id,
+          };
+        })();
         const sessionsById = { sess_rose: sessRose, sess_cyber: sessCyber };
 
+        const fullCardsById = {
+          card_rose: {
+            id: "card_rose",
+            name: "蔷薇少女",
+            description: "玫瑰庄园测试卡",
+            personality: "",
+            scenario: "",
+            firstMes: roseRaw,
+            alternateGreetings: [],
+            tags: [],
+            visualKind: "avatar",
+            expressionSprites: {},
+            lorebook: [],
+            regexScripts: [
+              {
+                id: "rx_cyber_status",
+                name: "赛博状态栏",
+                findRegex: "/<StatusPlaceHolderImpl\\s*\\/?>/gi",
+                replaceString:
+                  "<style>.cyber-hud{background:#0B1020;color:#E2E8F0;padding:8px;border:1px solid #06B6D4;border-radius:6px}</style><div class='cyber-hud'>CYBER NATIVE STATUS HUD</div>",
+                enabled: true,
+                markdownOnly: true,
+                promptOnly: false,
+                placement: ["ai_output"],
+              },
+            ],
+            preferredRenderMode: "tavern_compat",
+            isSummary: false,
+            lorebookCount: 0,
+            regexCount: 1,
+            tavernHelperScriptCount: 0,
+            alternateGreetingCount: 0,
+            hasTavernFrontend: true,
+            summaryPreview: "玫瑰庄园测试卡",
+          },
+          card_cyber: {
+            id: "card_cyber",
+            name: "赛博终端",
+            description: "暗黑赛博测试卡",
+            personality: "",
+            scenario: "",
+            firstMes: cyberRaw,
+            alternateGreetings: [],
+            tags: [],
+            visualKind: "avatar",
+            expressionSprites: {},
+            lorebook: [],
+            regexScripts: [
+              {
+                id: "rx_cyber_status",
+                name: "赛博状态栏",
+                findRegex: "/<StatusPlaceHolderImpl\\s*\\/?>/gi",
+                replaceString:
+                  "<style>.cyber-hud{background:#0B1020;color:#E2E8F0;padding:8px;border:1px solid #06B6D4;border-radius:6px}</style><div class='cyber-hud'>CYBER NATIVE STATUS HUD</div>",
+                enabled: true,
+                markdownOnly: true,
+                promptOnly: false,
+                placement: ["ai_output"],
+              },
+            ],
+            preferredRenderMode: "tavern_compat",
+            isSummary: false,
+            lorebookCount: 7,
+            regexCount: 1,
+            tavernHelperScriptCount: 0,
+            alternateGreetingCount: 0,
+            hasTavernFrontend: true,
+            summaryPreview: "暗黑赛博测试卡",
+          },
+        };
+
+        const toSlimCard = (card) => ({
+          ...card,
+          description: "",
+          personality: "",
+          scenario: "",
+          firstMes: "",
+          alternateGreetings: [],
+          lorebook: [],
+          regexScripts: [],
+          tavernHelperScripts: [],
+          isSummary: true,
+        });
+
         const stateSnapshot = {
-          cards: [
-            {
-              id: "card_rose",
-              name: "蔷薇少女",
-              description: "玫瑰庄园测试卡",
-              personality: "",
-              scenario: "",
-              firstMes: roseRaw,
-              alternateGreetings: [],
-              tags: [],
-              visualKind: "avatar",
-              expressionSprites: {},
-              lorebook: [],
-              regexScripts: [],
-              preferredRenderMode: "tavern_compat",
-            },
-            {
-              id: "card_cyber",
-              name: "赛博终端",
-              description: "暗黑赛博测试卡",
-              personality: "",
-              scenario: "",
-              firstMes: cyberRaw,
-              alternateGreetings: [],
-              tags: [],
-              visualKind: "avatar",
-              expressionSprites: {},
-              lorebook: [],
-              regexScripts: [],
-              preferredRenderMode: "tavern_compat",
-            },
-          ],
+          cards: [fullCardsById.card_rose, fullCardsById.card_cyber],
           sessions: [
             {
               id: "sess_rose",
@@ -984,7 +1187,37 @@ async function runPlaywrightSandboxChecks() {
             },
           ],
           activeSessionId: "sess_rose",
-          presets: [],
+          activePresetId: "preset_meow",
+          presets: [
+            {
+              id: "preset_transam",
+              name: "TRANS-AM-v1.4.1.2",
+              description: "测试预设 A",
+              outputMode: "direct_narrative",
+              sampling: { temperature: 0.9, topP: 0.95, maxTokens: 65536, frequencyPenalty: 0, presencePenalty: 0 },
+              prompts: [{ id: "p1", identifier: "main", name: "Main", role: "system", content: "hi", enabled: true }],
+              regexScripts: [{ id: "rx1", name: "r1", findRegex: "/__noop_mock_1__/", replaceString: "b", enabled: true, markdownOnly: true, promptOnly: false, placement: ["ai_output"] }],
+            },
+            {
+              id: "preset_meow",
+              name: "Meowssiah-2.1.9-3",
+              description: "测试预设 B",
+              outputMode: "direct_narrative",
+              sampling: { temperature: 1.0, topP: 0.95, maxTokens: 65535, frequencyPenalty: 0, presencePenalty: 0 },
+              prompts: [{ id: "p2", identifier: "main", name: "Main", role: "system", content: "hi", enabled: true }],
+              regexScripts: [{ id: "rx2", name: "r2", findRegex: "/__noop_mock_2__/", replaceString: "b", enabled: true, markdownOnly: true, promptOnly: false, placement: ["ai_output"] }],
+              spresetEnabled: true,
+              spreset: {
+                finalRequestProcessing: { enabled: true, script: "({ request }) => request" },
+                toolBindings: {
+                  tool_1: { enabled: true, name: "t1", description: "d", code: "() => {}", stealth: true },
+                },
+                outputPreprocessing: { enabled: false, script: "", consumeToolCalls: false, toolCallFormatter: { enabled: false, script: "" } },
+                chatSquash: { enabled: false, role: "user", userPrefix: "", userSuffix: "", charPrefix: "", charSuffix: "", enableStopString: false, stopString: "", enableSquashedSeparator: false, squashedSeparatorString: "" },
+                forcedPostProcessing: { enabled: false, mode: "none" },
+              },
+            },
+          ],
           worldbooks: [],
           personas: [{ id: "p_default", name: "旅人", description: "" }],
           defaultPersonaId: "p_default",
@@ -1002,11 +1235,21 @@ async function runPlaywrightSandboxChecks() {
           transformCallback: () => nextCbId++,
           convertFileSrc: (filePath) => {
             const norm = String(filePath || "").replace(/\\/g, "/");
-            if (norm.startsWith("/fonts/")) return `${base}${norm}`;
+            if (norm.startsWith("/fonts/") || norm.startsWith("/mock-gallery/")) return `${base}${norm}`;
             return norm;
           },
           invoke: async (cmd, args = {}) => {
             if (cmd === "get_my_label") return "theater";
+            if (cmd === "plugin:window|is_maximized") return windowMaximized;
+            if (cmd === "plugin:window|toggle_maximize") {
+              counters.toggleMaxCalls += 1;
+              windowMaximized = !windowMaximized;
+              return null;
+            }
+            if (cmd === "plugin:window|minimize") {
+              counters.minimizeCalls += 1;
+              return null;
+            }
             if (cmd.startsWith("plugin:event|")) return 1;
             if (cmd !== "dispatch_app_command") return null;
 
@@ -1025,7 +1268,66 @@ async function runPlaywrightSandboxChecks() {
             if (kind === "render_resource_read" && payload.resource === "font_path") {
               return ok("/fonts/LXGWWenKai-Regular.ttf");
             }
+            if (kind === "speech_synthesize") {
+              counters.ttsSynthesizeCalls += 1;
+              if (payload.provider) counters.ttsProviders.push(payload.provider);
+              if (typeof payload.speed === "number") counters.ttsSpeeds.push(payload.speed);
+              counters.ttsCalls.push({
+                text: payload.text || "",
+                provider: payload.provider || "",
+                model: payload.model || "",
+                ref_audio_path: payload.ref_audio_path || "",
+                emo_vector: Array.isArray(payload.emo_vector) ? payload.emo_vector : null,
+                emo_alpha: typeof payload.emo_alpha === "number" ? payload.emo_alpha : null,
+                speed: typeof payload.speed === "number" ? payload.speed : null,
+              });
+              if (payload.provider === "indextts25-native") {
+                counters.inFlightIndexTts += 1;
+                if (counters.inFlightIndexTts > counters.maxConcurrentIndexTts) {
+                  counters.maxConcurrentIndexTts = counters.inFlightIndexTts;
+                }
+                await new Promise((r) => setTimeout(r, 45));
+                counters.inFlightIndexTts = Math.max(0, counters.inFlightIndexTts - 1);
+              }
+              return ok({ wav_path: `${base}/mock-tts/silent.wav` });
+            }
             if (kind === "settings_read") {
+              if (payload.scope === "theater_tts_voices") {
+                counters.ttsVoicesCalls += 1;
+                return ok({
+                  ok: true,
+                  providerId: "kokoro-zh-native",
+                  ready: true,
+                  bundleDir: "/mock-kokoro",
+                  error: null,
+                  defaultNarratorVoice: "zf_001",
+                  defaultDialogueVoice: "zf_003",
+                  curatedPresets: [
+                    { id: "narrator_clear", label: "清润旁白", group: "narration", expr: "zf_001" },
+                    { id: "dialogue_gentle", label: "温柔少女", group: "dialogue", expr: "zf_003" },
+                  ],
+                  voices: ["zf_001", "zf_002", "zf_003", "zm_010", "af_maple"],
+                  indexTts25: {
+                    providerId: "indextts25-native",
+                    ready: true,
+                    bundleDir: "/mock-indextts25",
+                    defaultRefAudioPath: "Characters/Elaina/Voice/Normal.wav",
+                    sampleRefAudios: [
+                      { label: "伊蕾娜 · Normal", path: "Characters/Elaina/Voice/Normal.wav" },
+                      { label: "伊蕾娜 · Gentle", path: "Characters/Elaina/Voice/Gentle.wav" },
+                    ],
+                    emotionLabels: ["开心", "愤怒", "悲伤", "恐惧", "厌恶", "低落", "惊喜", "平静"],
+                    emotionPresets: [
+                      { id: "neutral", label: "自然原声", emoAlpha: 0.0, emoVector: [0, 0, 0, 0, 0, 0, 0, 0] },
+                      { id: "gentle", label: "温柔轻语", emoAlpha: 0.65, emoVector: [0.15, 0, 0, 0, 0, 0.1, 0, 0.65] },
+                      { id: "teasing", label: "俏皮挑逗", emoAlpha: 0.7, emoVector: [0.55, 0, 0, 0, 0, 0, 0.25, 0] },
+                      { id: "shy_flustered", label: "羞怯微颤", emoAlpha: 0.7, emoVector: [0.15, 0, 0, 0.25, 0, 0, 0.45, 0] },
+                      { id: "melancholy", label: "低落委屈", emoAlpha: 0.7, emoVector: [0, 0, 0.45, 0, 0, 0.5, 0, 0] },
+                      { id: "intense", label: "冷厉压迫", emoAlpha: 0.7, emoVector: [0, 0.65, 0, 0, 0.2, 0, 0, 0] },
+                    ],
+                  },
+                });
+              }
               if (payload.scope === "runtime_config") {
                 return ok({
                   reason_primary: { provider: "openai", model: "claude-sonnet-4" },
@@ -1036,20 +1338,207 @@ async function runPlaywrightSandboxChecks() {
                 return ok({ version: 1, providers: {} });
               }
               if (payload.scope === "theater_state") {
+                if (payload.slim) {
+                  counters.slimStateCalls += 1;
+                  const activeCid = payload.activeCardId || payload.active_card_id || "card_rose";
+                  return ok({
+                    ...stateSnapshot,
+                    cards: stateSnapshot.cards.map((c) => (c.id === activeCid ? c : toSlimCard(c))),
+                  });
+                }
                 return ok(stateSnapshot);
+              }
+              if (payload.scope === "theater_card") {
+                counters.getCardCalls += 1;
+                const cid = payload.cardId || payload.card_id || "";
+                return ok({ ok: true, card: fullCardsById[cid] || fullCardsById.card_rose });
               }
               if (payload.scope === "theater_session") {
                 const sid = payload.session_id || payload.sessionId || "sess_rose";
                 return ok(sessionsById[sid] || sessRose);
               }
               if (payload.scope === "theater_card_gallery_files") {
+                const cid = payload.card_id || payload.cardId || "card_rose";
                 return ok({
-                  cardId: payload.card_id || payload.cardId || "card_rose",
-                  directory: "",
-                  files: [],
+                  cardId: cid,
+                  defaultDir: "/mock-gallery",
+                  effectiveDir: "/mock-gallery",
+                  exists: true,
+                  files:
+                    cid === "card_rose"
+                      ? [
+                          {
+                            fileName: "cg_smile.png",
+                            relativePath: "cg_smile.png",
+                            fullPath: "/mock-gallery/cg_smile.png",
+                            sizeBytes: 68,
+                          },
+                        ]
+                      : [],
                 });
               }
               return ok({});
+            }
+            if (payload.action === "theater_audio_lease") {
+              return ok({ token: 42 });
+            }
+            if (payload.action === "theater_update_persona_analyzer") {
+              const sid = payload.sessionId || payload.session_id || "sess_rose";
+              const sess = sessionsById[sid] || sessRose;
+              if (payload.importRubyJson || payload.import_ruby_json) {
+                const parsed = JSON.parse(String(payload.importRubyJson || payload.import_ruby_json));
+                const tasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+                sess.personaAnalyzerEnabled = true;
+                sess.personaAnalyzerConfig = {
+                  enabledByDefault: true,
+                  cycleLength: Number(parsed.cycleLength) || 4,
+                  useKvSafeDepth: true,
+                  kvSafeDepth: 2,
+                  sanitizeCliches: true,
+                  sourceLabel: "RUBY",
+                  formatProtection: { beforeTags: [], afterTags: [] },
+                  tasks: tasks.map((t, i) => ({
+                    id: t.id || `ruby_t_${i}`,
+                    enabled: t.enabled !== false,
+                    displayName: t.displayName || t.outputKey || `任务 ${i + 1}`,
+                    cyclePositions: Array.isArray(t.cyclePositions) ? t.cyclePositions : [3],
+                    promptKey: t.promptKey || "",
+                    promptTemplate: t.promptTemplate || "",
+                    outputKey: t.outputKey || "动态人设档案",
+                    extraKeys: Array.isArray(t.extraKeys) ? t.extraKeys : [],
+                    outputVarName: t.outputVarName || "",
+                    outputConstant: t.outputConstant !== false,
+                    position: 4,
+                    depth: 2,
+                    order: 78,
+                    manualOnly: Boolean(t.manualOnly),
+                    readChatVars: false,
+                    readTagMode: "",
+                    readTags: [],
+                  })),
+                };
+              } else {
+                if (typeof payload.enabled === "boolean") {
+                  sess.personaAnalyzerEnabled = payload.enabled;
+                }
+                if (payload.initDefault || payload.init_default) {
+                  sess.personaAnalyzerConfig = {
+                    enabledByDefault: false,
+                    cycleLength: 4,
+                    useKvSafeDepth: true,
+                    kvSafeDepth: 2,
+                    sanitizeCliches: true,
+                    sourceLabel: "built-in",
+                    formatProtection: { beforeTags: [], afterTags: [] },
+                    tasks: [
+                      {
+                        id: "default_arc",
+                        enabled: true,
+                        displayName: "角色心理与关系演进",
+                        cyclePositions: [3],
+                        promptKey: "",
+                        promptTemplate: "",
+                        outputKey: "动态人设档案",
+                        extraKeys: [],
+                        outputVarName: "",
+                        outputConstant: true,
+                        position: 4,
+                        depth: 2,
+                        order: 78,
+                        manualOnly: false,
+                        readChatVars: false,
+                        readTagMode: "",
+                        readTags: [],
+                      },
+                    ],
+                  };
+                }
+                if (payload.config) {
+                  sess.personaAnalyzerConfig = payload.config;
+                }
+              }
+              return ok({ ok: true, session: JSON.parse(JSON.stringify(sess)) });
+            }
+            if (payload.action === "theater_run_persona_analyzer") {
+              const sid = payload.sessionId || payload.session_id || "sess_rose";
+              const sess = sessionsById[sid] || sessRose;
+              const leafId = sess.activeLeafId || "__root__";
+              const entries = [
+                {
+                  id: "entry_active_1",
+                  taskId: sess.personaAnalyzerConfig?.tasks?.[0]?.id || "t_ruby",
+                  outputKey: "角色心境",
+                  title: "蔷薇少女 · 当前心境",
+                  content: "她表面保持礼貌距离，实则已经开始在意你的脚步声与停顿。",
+                  extraKeys: ["信任", "月夜"],
+                  group: "active",
+                  enabled: true,
+                  constant: true,
+                  depthOverride: null,
+                  order: 78,
+                  updatedAt: Date.now(),
+                  sourceNodeId: leafId,
+                  sanitizedHits: 1,
+                },
+                {
+                  id: "entry_pinned_1",
+                  taskId: "t_pin",
+                  outputKey: "长期誓约",
+                  title: "庄园约定",
+                  content: "曾许诺在雨停前回到玫瑰花房。",
+                  extraKeys: ["花房"],
+                  group: "pinned",
+                  enabled: true,
+                  constant: true,
+                  depthOverride: null,
+                  order: 79,
+                  updatedAt: Date.now(),
+                  sourceNodeId: leafId,
+                  sanitizedHits: 0,
+                },
+              ];
+              sess.branchPersonaDossiers = {
+                ...(sess.branchPersonaDossiers || {}),
+                [leafId]: {
+                  entries,
+                  taskBookmarks: { [entries[0].taskId]: leafId },
+                  lastRunAt: Date.now(),
+                  lastError: null,
+                },
+              };
+              return ok({
+                ok: true,
+                session: JSON.parse(JSON.stringify(sess)),
+                ranCount: 1,
+                updatedEntries: entries,
+              });
+            }
+            if (payload.action === "theater_update_persona_dossier_entry") {
+              const sid = payload.sessionId || payload.session_id || "sess_rose";
+              const sess = sessionsById[sid] || sessRose;
+              const leafId = sess.activeLeafId || "__root__";
+              const state = sess.branchPersonaDossiers?.[leafId];
+              if (state) {
+                const eid = payload.entryId || payload.entry_id;
+                if (payload.delete) {
+                  state.entries = state.entries.filter((e) => e.id !== eid);
+                } else {
+                  state.entries = state.entries.map((e) =>
+                    e.id === eid
+                      ? {
+                          ...e,
+                          ...(payload.title !== undefined ? { title: payload.title } : {}),
+                          ...(payload.content !== undefined ? { content: payload.content } : {}),
+                          ...(payload.group !== undefined ? { group: payload.group } : {}),
+                          ...(payload.enabled !== undefined ? { enabled: payload.enabled } : {}),
+                          ...(payload.constant !== undefined ? { constant: payload.constant } : {}),
+                          ...(payload.extraKeys !== undefined ? { extraKeys: payload.extraKeys } : {}),
+                        }
+                      : e,
+                  );
+                }
+              }
+              return ok({ ok: true, session: JSON.parse(JSON.stringify(sess)) });
             }
             if (payload.action === "theater_generate_sparks") {
               counters.sparksCalls += 1;
@@ -1124,19 +1613,34 @@ async function runPlaywrightSandboxChecks() {
       );
     }
 
-    // L2. Verify Adaptive Chameleon Light Rose palette + collapsed paragraph flow + tabular-nums sans metrics
+    // L2. Verify Adaptive Chameleon Light Rose palette + collapsed paragraph flow + full-width prose (no 42em squeeze)
     const lightStageState = await appPage.evaluate(() => {
       const root = document.querySelector(".theater-stage-root");
+      const proseCol = document.querySelector(".tavern-prose-column");
+      const proseColStyle = proseCol ? getComputedStyle(proseCol) : null;
+      const proseWidth = proseCol ? proseCol.getBoundingClientRect().width : 0;
       const paras = document.querySelectorAll(".tavern-prose-flow > .theater-manuscript-para");
+      const dialogueSpan = Array.from(document.querySelectorAll(".tavern-prose-flow span")).find((el) =>
+        (el.textContent || "").includes("我们走吧"),
+      );
+      const dialogueColor = dialogueSpan ? dialogueSpan.style.color : "";
+      const shadowDetailsSummary = Array.from(document.querySelectorAll("*"))
+        .map((el) => el.shadowRoot?.querySelector("details summary")?.textContent?.trim() || "")
+        .find(Boolean) || "";
       const hasQuill = Boolean(document.querySelector(".theater-floating-quill"));
       const hasWaxSeal = Boolean(document.querySelector(".theater-wax-seal"));
       return {
         stageTheme: root?.getAttribute("data-stage-theme"),
         pipeline: root?.getAttribute("data-render-pipeline"),
         adaptiveDark: root?.getAttribute("data-adaptive-dark"),
+        modernChrome: root?.getAttribute("data-modern-chrome"),
         accent: root?.style.getPropertyValue("--card-accent").trim(),
         accentInk: root?.style.getPropertyValue("--card-accent-ink").trim(),
         paraCount: paras.length,
+        dialogueColor,
+        shadowDetailsSummary,
+        proseMaxWidth: proseColStyle?.maxWidth || "",
+        proseWidth,
         hasQuill,
         hasWaxSeal,
       };
@@ -1144,6 +1648,7 @@ async function runPlaywrightSandboxChecks() {
     assert.equal(lightStageState.stageTheme, "adaptive");
     assert.equal(lightStageState.pipeline, "tavern_compat");
     assert.equal(lightStageState.adaptiveDark, "0");
+    assert.equal(lightStageState.modernChrome, "1");
     assert.ok(
       lightStageState.accent && lightStageState.accent !== "#4B5563",
       `Expected chromatic rose --card-accent, got: ${JSON.stringify(lightStageState)}`,
@@ -1152,25 +1657,357 @@ async function runPlaywrightSandboxChecks() {
     assert.equal(
       lightStageState.paraCount,
       2,
-      "Collapsed blank-line prose must render as 2 separate <p> blocks inside .tavern-prose-flow",
+      "Collapsed blank-line prose before <details> must still render as 2 separate <p> blocks inside .tavern-prose-flow",
+    );
+    assert.ok(
+      Boolean(lightStageState.dialogueColor),
+      `Dialogue span 「我们走吧。」 must preserve TheaterStaticRichText coloring even when followed by <details>, got: ${JSON.stringify(lightStageState)}`,
+    );
+    assert.equal(
+      lightStageState.shadowDetailsSummary,
+      "状态栏",
+      "Trailing <details> status bar must render cleanly inside Shadow DOM alongside rich prose",
+    );
+
+    // L2b. Verify bare Markdown `![微笑立绘](cg_smile.png)` resolves via local gallery & opens Lightbox on click
+    const localGalleryImg = appPage.locator('.tavern-prose-flow img[alt="微笑立绘"]');
+    await localGalleryImg.waitFor({ state: "visible", timeout: 5000 });
+    await appPage.waitForFunction(
+      () => {
+        const img = document.querySelector('.tavern-prose-flow img[alt="微笑立绘"]');
+        return Boolean(img && img.getAttribute("src")?.includes("/mock-gallery/cg_smile.png") && img.complete && img.naturalWidth > 0);
+      },
+      null,
+      { timeout: 5000 },
+    );
+    await localGalleryImg.click();
+    const lightboxDialog = appPage.locator('[role="dialog"][aria-label*="全屏赏阅"]');
+    await lightboxDialog.waitFor({ state: "visible", timeout: 5000 });
+    await appPage.keyboard.press("Escape");
+    await lightboxDialog.waitFor({ state: "hidden", timeout: 3000 });
+    assert.equal(
+      lightStageState.proseMaxWidth,
+      "none",
+      `Prose column must not be constrained to narrow 42em, got maxWidth=${lightStageState.proseMaxWidth}`,
+    );
+    assert.ok(
+      lightStageState.proseWidth > 800,
+      `Prose column must fill the 1280px reading stage comfortably without 42em blank walls, got ${lightStageState.proseWidth}px`,
     );
     assert.equal(lightStageState.hasQuill, false, "Modern tavern_compat stage must not mount floating quill SVG");
     assert.equal(lightStageState.hasWaxSeal, false, "Modern tavern_compat stage must not mount wax seal button");
 
-    // L3. Top-bar 「更多」 dropdown: click open, inspect 4 grouped entries + count, ArrowDown & Escape close
-    const moreBtn = appPage.locator('button[aria-haspopup="menu"]');
-    await moreBtn.click();
-    const moreMenu = appPage.locator('[role="menu"]');
-    await moreMenu.waitFor({ state: "visible", timeout: 5000 });
-    const moreText = await moreMenu.innerText();
-    for (const label of ["备忘", "藏书阁", "工坊", "分支树", "(2)"]) {
-      assert.ok(moreText.includes(label), `「更多」 menu must contain ${label}, got: ${moreText}`);
+    // L3. Flat top bar (`目录`, `备忘`, `图库`, `藏书阁`, `工坊`, `分支树`), Minimize/Maximize controls,
+    // and unified non-parchment adaptive theming on `目录` drawer, `剧场设定` popover, and `藏书阁`
+    assert.equal(
+      await appPage.locator('button[aria-haspopup="menu"]').count(),
+      0,
+      "Top bar must be flat with no folded 「更多」 dropdown menu",
+    );
+    const headerText = await appPage.locator("header").innerText();
+    for (const label of ["目录", "备忘", "图库", "藏书阁", "工坊", "分支树", "(2)"]) {
+      assert.ok(headerText.includes(label), `Flat top bar must directly expose ${label}, got: ${headerText}`);
     }
-    await appPage.keyboard.press("ArrowDown");
-    const firstFocused = await appPage.evaluate(() => document.activeElement?.textContent?.trim() || "");
-    assert.ok(firstFocused.includes("备忘"), `First ArrowDown must focus 备忘, got: ${firstFocused}`);
+    const minBtn = appPage.locator('button[aria-label="最小化妮可冒险谭"]');
+    const maxBtn = appPage.locator('button[aria-label="最大化妮可冒险谭窗口"]');
+    await minBtn.waitFor({ state: "visible", timeout: 5000 });
+    await maxBtn.waitFor({ state: "visible", timeout: 5000 });
+    await minBtn.click();
+    const radiusBeforeMax = await appPage.evaluate(() => {
+      const root = document.querySelector(".theater-stage-root");
+      return {
+        maximized: root?.getAttribute("data-window-maximized"),
+        borderRadius: root ? getComputedStyle(root).borderRadius : "",
+      };
+    });
+    assert.equal(radiusBeforeMax.maximized, "0");
+    assert.ok(
+      radiusBeforeMax.borderRadius && radiusBeforeMax.borderRadius !== "0px",
+      `Unmaximized Theater window must keep rounded corners, got: ${JSON.stringify(radiusBeforeMax)}`,
+    );
+    await maxBtn.click();
+    await appPage.locator('button[aria-label="还原妮可冒险谭窗口"]').waitFor({ state: "visible", timeout: 5000 });
+    const radiusWhileMax = await appPage.evaluate(() => {
+      const root = document.querySelector(".theater-stage-root");
+      return {
+        maximized: root?.getAttribute("data-window-maximized"),
+        borderRadius: root ? getComputedStyle(root).borderRadius : "",
+      };
+    });
+    assert.equal(radiusWhileMax.maximized, "1");
+    assert.equal(
+      radiusWhileMax.borderRadius,
+      "0px",
+      `Maximized Theater window must drop borderRadius to 0px (no 4-corner cutouts), got: ${JSON.stringify(radiusWhileMax)}`,
+    );
+    await appPage.locator('button[aria-label="还原妮可冒险谭窗口"]').click();
+    await maxBtn.waitFor({ state: "visible", timeout: 5000 });
+    const radiusAfterRestore = await appPage.evaluate(() => {
+      const root = document.querySelector(".theater-stage-root");
+      return root ? getComputedStyle(root).borderRadius : "";
+    });
+    assert.ok(
+      radiusAfterRestore && radiusAfterRestore !== "0px",
+      `Restored Theater window must restore rounded corners, got: ${radiusAfterRestore}`,
+    );
+    const winCtlCounters = await appPage.evaluate(() => window.__theaterSmokeCounters);
+    assert.equal(winCtlCounters.minimizeCalls, 1, "Minimize button must invoke plugin:window|minimize");
+    assert.equal(winCtlCounters.toggleMaxCalls, 2, "Maximize/Restore button must invoke plugin:window|toggle_maximize");
+
+    // L3b. Verify adaptive light porcelain theming (zero yellow parchment #F6EFE2/#F8F0E0) on 目录, 剧场设定, 藏书阁
+    // and verify slim catalog metadata (`世界书 7`, `前端兼容`) renders BEFORE any on-demand `theater_card` hydration.
+    await appPage.locator('header button:has-text("目录")').click();
+    const catalogAside = appPage.locator("aside.theater-subpanel").first();
+    await catalogAside.waitFor({ state: "visible", timeout: 5000 });
+    const catalogBg = await catalogAside.evaluate((el) => getComputedStyle(el).backgroundColor);
+    assert.equal(
+      catalogBg,
+      "rgb(255, 255, 255)",
+      `目录 drawer must use neutral porcelain white on adaptive light stage, got: ${catalogBg}`,
+    );
+    const catalogText = await catalogAside.innerText();
+    assert.ok(
+      catalogText.includes("世界书 7"),
+      `Slim summary card in 目录 must display lorebookCount ('世界书 7') before hydration, got: ${catalogText}`,
+    );
+    const slimCountersBeforeSwitch = await appPage.evaluate(() => window.__theaterSmokeCounters);
+    assert.ok(
+      slimCountersBeforeSwitch.slimStateCalls >= 1,
+      `Initial theater_state load must request slim=true, got: ${JSON.stringify(slimCountersBeforeSwitch)}`,
+    );
+    assert.equal(
+      slimCountersBeforeSwitch.getCardCalls,
+      0,
+      `Inactive slim card must NOT call theater_card until selected/expanded, got: ${JSON.stringify(slimCountersBeforeSwitch)}`,
+    );
+    await catalogAside.locator('button:has-text("收起")').click();
+
+    await appPage.locator('button[aria-label="打开剧场设定"]').click();
+    const settingsPopover = appPage.locator(".grimoire-sheet.theater-subpanel").first();
+    await settingsPopover.waitFor({ state: "visible", timeout: 5000 });
+    const settingsBg = await settingsPopover.evaluate((el) => getComputedStyle(el).backgroundColor);
+    assert.equal(
+      settingsBg,
+      "rgb(255, 255, 255)",
+      `剧场设定 popover must use neutral porcelain white on adaptive light stage, got: ${settingsBg}`,
+    );
+    await appPage.locator('button[aria-label="打开剧场设定"]').click();
+
+    await appPage.locator('header button:has-text("藏书阁")').click();
+    const codexPanel = appPage.locator(".theater-codex-surface").first();
+    await codexPanel.waitFor({ state: "visible", timeout: 5000 });
+    const codexBg = await codexPanel.evaluate((el) => getComputedStyle(el).backgroundColor);
+    assert.equal(
+      codexBg,
+      "rgb(255, 255, 255)",
+      `藏书阁 panel must use neutral porcelain white on adaptive light stage, got: ${codexBg}`,
+    );
+    await appPage.locator('header button:has-text("藏书阁")').click();
+
+    // L3b-2 (#174): Centralized sub-panel mutual exclusion:
+    // Clicking 藏书阁 -> 目录 -> 分支树 -> 调优台 must close the previous panel and surface the new one on top.
+    await appPage.locator('header button:has-text("藏书阁")').click();
+    await codexPanel.waitFor({ state: "visible", timeout: 5000 });
+    await appPage.locator('header button:has-text("目录")').click();
+    await catalogAside.waitFor({ state: "visible", timeout: 5000 });
+    assert.equal(
+      await codexPanel.count(),
+      0,
+      "Clicking 目录 while 藏书阁 is open must mutually close 藏书阁",
+    );
+    await appPage.locator('header button:has-text("分支树")').click();
+    const branchTreeHeading = appPage.locator('h2:has-text("篇章分支树")');
+    await branchTreeHeading.waitFor({ state: "visible", timeout: 5000 });
+    assert.equal(
+      await catalogAside.locator('h2:has-text("角色书架")').count(),
+      0,
+      "Clicking 分支树 while 目录 is open must mutually close 目录",
+    );
+    await appPage.locator('header button:has-text("调优台")').click();
+    const presetTuningDialog = appPage.locator('[role="dialog"][aria-label*="预设调优台"]');
+    await presetTuningDialog.waitFor({ state: "visible", timeout: 5000 });
+    assert.equal(
+      await branchTreeHeading.count(),
+      0,
+      "Clicking 调优台 while 分支树 is open must mutually close 分支树",
+    );
     await appPage.keyboard.press("Escape");
-    await moreMenu.waitFor({ state: "hidden", timeout: 3000 });
+    await presetTuningDialog.waitFor({ state: "hidden", timeout: 5000 });
+
+    // L3c (#166): Theater Narrative Reader Engine (Light adaptive surface) — zero mount TTS calls,
+    // click Chapter Bar `朗读` -> mounts TheaterReaderBar, highlights data-reader-para="0",
+    // lookahead-2 prefetches via kokoro-zh-native, toggles 全文/仅对白, opens 声线 popover, closes cleanly.
+    const ttsBeforeRead = await appPage.evaluate(() => window.__theaterSmokeCounters.ttsVoicesCalls);
+    assert.equal(ttsBeforeRead, 0, "theater_tts_voices must NOT be fetched before user activates Reader");
+    const chapterReadBtn = appPage.locator('button:has-text("朗读")').first();
+    await chapterReadBtn.waitFor({ state: "visible", timeout: 5000 });
+    await chapterReadBtn.click();
+    const readerBar = appPage.locator('[data-testid="theater-reader-bar"]');
+    await readerBar.waitFor({ state: "visible", timeout: 5000 });
+    await appPage.locator('[data-reader-para="0"].theater-reader-para-active').waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    const readerStartCounters = await appPage.evaluate(() => window.__theaterSmokeCounters);
+    assert.ok(
+      readerStartCounters.ttsSynthesizeCalls >= 2,
+      `Dual-track lookahead must synthesize narration + dialogue segments on start, got: ${JSON.stringify(readerStartCounters)}`,
+    );
+    const narrationCall = readerStartCounters.ttsCalls.find((c) => c.text.includes("夜风拂过"));
+    const dialogueCall = readerStartCounters.ttsCalls.find((c) => c.text.includes("我们走吧"));
+    assert.equal(
+      narrationCall?.provider,
+      "kokoro-zh-native",
+      `Dual mode must route narration to kokoro-zh-native, got: ${JSON.stringify(narrationCall)}`,
+    );
+    assert.equal(
+      dialogueCall?.provider,
+      "indextts25-native",
+      `Dual mode must route dialogue to indextts25-native when ready, got: ${JSON.stringify(dialogueCall)}`,
+    );
+    assert.equal(
+      dialogueCall?.ref_audio_path,
+      "Characters/Elaina/Voice/Normal.wav",
+      `IndexTTS-2.5 dialogue must pass defaultRefAudioPath, got: ${JSON.stringify(dialogueCall)}`,
+    );
+    assert.equal(
+      dialogueCall?.emo_alpha,
+      0.65,
+      `IndexTTS-2.5 dialogue must pass default emo_alpha=0.65, got: ${JSON.stringify(dialogueCall)}`,
+    );
+    assert.equal(
+      dialogueCall?.emo_vector?.length,
+      8,
+      `IndexTTS-2.5 dialogue must pass 8-dim emo_vector, got: ${JSON.stringify(dialogueCall)}`,
+    );
+    await readerBar.locator('button:has-text("仅对白")').click();
+    await appPage.waitForFunction(
+      () => document.querySelector('[data-testid="reader-progress"]')?.textContent?.trim() === "1 / 1",
+      null,
+      { timeout: 5000 },
+    );
+    await readerBar.locator('button:has-text("全文")').click();
+    const speedBtn = readerBar.locator('[data-testid="reader-speed-btn"]');
+    const speedMetrics = await speedBtn.evaluate((el) => ({
+      text: (el.textContent || "").trim(),
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    assert.equal(
+      speedMetrics.text,
+      "1.0×",
+      `Reader speed pill must render full '1.0×' (never '1.×'), got: ${JSON.stringify(speedMetrics)}`,
+    );
+    assert.ok(
+      speedMetrics.scrollWidth <= speedMetrics.clientWidth + 1,
+      `Reader speed pill must not clip text, got: ${JSON.stringify(speedMetrics)}`,
+    );
+    await readerBar.locator('button[aria-label="声线设置"]').click();
+    const voicePopover = appPage.locator('[data-testid="reader-voice-popover"]');
+    await voicePopover.waitFor({ state: "visible", timeout: 5000 });
+    const voicePopoverText = await voicePopover.innerText();
+    assert.ok(
+      voicePopoverText.includes("旁白声线") &&
+        voicePopoverText.includes("对白克隆与情感") &&
+        voicePopoverText.includes("双轨（旁白快/对白情）") &&
+        voicePopoverText.includes("俏皮挑逗"),
+      `Voice popover must display dual-track engine selector, Kokoro narration & IndexTTS-2.5 presets, got: ${voicePopoverText}`,
+    );
+    const voiceSelectSummary = await voicePopover.evaluate((el) => {
+      const sel = el.querySelector('select[aria-label="选择全部旁白声线"]');
+      if (!sel) return null;
+      return {
+        optgroups: Array.from(sel.querySelectorAll("optgroup")).map((g) => g.label),
+        options: Array.from(sel.querySelectorAll("option")).map((o) => (o.textContent || "").trim()),
+        popoverOverflow: el.scrollWidth - el.clientWidth,
+      };
+    });
+    assert.deepEqual(
+      voiceSelectSummary?.optgroups,
+      ["中文女声", "中文男声", "英文声线"],
+      `Voice dropdown must group into localized optgroups, got: ${JSON.stringify(voiceSelectSummary)}`,
+    );
+    assert.ok(
+      voiceSelectSummary?.options.includes("中文女声 #001 (zf_001)") &&
+        voiceSelectSummary?.options.includes("中文男声 #010 (zm_010)"),
+      `Voice dropdown must show localized voice labels, got: ${JSON.stringify(voiceSelectSummary)}`,
+    );
+    assert.ok(
+      (voiceSelectSummary?.popoverOverflow ?? 99) <= 2,
+      `Voice popover must not horizontally clip content, got overflow=${voiceSelectSummary?.popoverOverflow}`,
+    );
+    // Select emotion preset `俏皮挑逗`, expand 8-dim emotion sliders, adjust `惊喜` -> 0.85, click IndexTTS preview
+    await voicePopover.locator('button:has-text("俏皮挑逗")').click();
+    await voicePopover.locator('button:has-text("精细 8 维情感调节")').click();
+    const emoSliders = voicePopover.locator('[data-testid="reader-emo-sliders"]');
+    await emoSliders.waitFor({ state: "visible", timeout: 5000 });
+    const surpriseSlider = emoSliders.locator('input[aria-label="情感维度 惊喜"]');
+    await surpriseSlider.fill("0.85");
+    const callsBeforePreview = await appPage.evaluate(() => window.__theaterSmokeCounters.ttsCalls.length);
+    await voicePopover.locator('[data-testid="reader-indextts-preview-btn"]').click();
+    await appPage.waitForFunction(
+      (prevLen) => window.__theaterSmokeCounters.ttsCalls.length > prevLen,
+      callsBeforePreview,
+      { timeout: 5000 },
+    );
+    const latestPreviewCall = await appPage.evaluate(() => {
+      const list = window.__theaterSmokeCounters.ttsCalls;
+      return list[list.length - 1];
+    });
+    assert.equal(
+      latestPreviewCall?.provider,
+      "indextts25-native",
+      `IndexTTS preview must dispatch indextts25-native, got: ${JSON.stringify(latestPreviewCall)}`,
+    );
+    assert.equal(
+      latestPreviewCall?.emo_alpha,
+      0.7,
+      `Preset 俏皮挑逗 must set emo_alpha=0.7, got: ${JSON.stringify(latestPreviewCall)}`,
+    );
+    assert.deepEqual(
+      latestPreviewCall?.emo_vector,
+      [0.55, 0, 0, 0, 0, 0, 0.85, 0],
+      `Adjusting 惊喜 slider to 0.85 after 俏皮挑逗 must dispatch updated 8-dim emo_vector, got: ${JSON.stringify(latestPreviewCall)}`,
+    );
+    await readerBar.locator('button[aria-label="关闭朗读栏"]').click();
+    await readerBar.waitFor({ state: "hidden", timeout: 5000 });
+
+    // L3d (#206): Dynamic Persona Analyzer (`备忘 -> 动态人设`) in light adaptive mode —
+    // RUBY JSON template import, manual run, group filter (`固定`), and inline dossier edit.
+    await appPage.locator('header button:has-text("备忘")').click();
+    const analyzerTabBtn = appPage.locator('[data-testid="notes-tab-analyzer"]');
+    await analyzerTabBtn.waitFor({ state: "visible", timeout: 5000 });
+    await analyzerTabBtn.click();
+    const analyzerPanel = appPage.locator('[data-testid="persona-analyzer-panel"]');
+    await analyzerPanel.waitFor({ state: "visible", timeout: 5000 });
+    await analyzerPanel.locator('button:has-text("设置 & 模板")').click();
+    await analyzerPanel.locator('[data-testid="persona-analyzer-settings"]').waitFor({ state: "visible", timeout: 5000 });
+    await analyzerPanel.locator('button:has-text("导入 RUBY JSON")').click();
+    await analyzerPanel.locator('textarea[aria-label="粘贴 RUBY JSON 模板"]').fill(
+      JSON.stringify({
+        cycleLength: 5,
+        tasks: [{ id: "t_ruby", displayName: "心理侧写", cyclePositions: [2, 4], outputKey: "角色心境" }],
+      }),
+    );
+    await analyzerPanel.locator('button:has-text("确认导入")').click();
+    await analyzerPanel.locator('text="RUBY 模板"').waitFor({ state: "visible", timeout: 5000 });
+    await analyzerPanel.locator('button:has-text("立即分析")').click();
+    const dossierCards = analyzerPanel.locator('[data-testid="persona-dossier-card"]');
+    await appPage.waitForFunction(
+      () => document.querySelectorAll('[data-testid="persona-dossier-card"]').length === 2,
+      null,
+      { timeout: 5000 },
+    );
+    await analyzerPanel.locator('button:has-text("固定 (1)")').click();
+    assert.equal(await dossierCards.count(), 1, "Group filter 固定 (1) must show only pinned dossier card");
+    await analyzerPanel.locator('button:has-text("全部 (2)")').click();
+    assert.equal(await dossierCards.count(), 2, "Group filter 全部 (2) must show both dossier cards");
+    await dossierCards.first().locator('button:has-text("编辑")').click();
+    await dossierCards.first().locator('input[aria-label="编辑档案标题"]').fill("角色心境 · 修订版");
+    await dossierCards.first().locator('button:has-text("保存修改")').click();
+    await analyzerPanel.locator('text="角色心境 · 修订版"').waitFor({ state: "visible", timeout: 5000 });
+    await appPage.locator('header button:has-text("备忘")').click();
+    await analyzerPanel.waitFor({ state: "hidden", timeout: 5000 });
 
     // L4. Friendly collapsible sandbox diagnostics bar (`详情 ▾` + `重试`)
     await appPage.waitForFunction(
@@ -1255,12 +2092,566 @@ async function runPlaywrightSandboxChecks() {
     assert.equal(darkStageState.adaptiveDark, "1");
     assert.equal(darkStageState.cardIsDarkVar, "1");
     assert.ok(darkStageState.accent && darkStageState.accentInk, "Dark card must populate --card-accent & --card-accent-ink");
+    const hydrateCountersAfterSwitch = await appPage.evaluate(() => window.__theaterSmokeCounters);
+    assert.ok(
+      hydrateCountersAfterSwitch.getCardCalls >= 1,
+      `Switching to slim card 赛博终端 must hydrate full card via theater_card, got: ${JSON.stringify(hydrateCountersAfterSwitch)}`,
+    );
+
+    // Verify sub-panels switch cleanly to dark neutral slate on dark adaptive cards
+    await appPage.locator('button[aria-label="打开剧场设定"]').click();
+    const darkSettingsBg = await appPage
+      .locator(".grimoire-sheet.theater-subpanel")
+      .first()
+      .evaluate((el) => getComputedStyle(el).backgroundColor);
+    assert.equal(
+      darkSettingsBg,
+      "rgb(27, 29, 34)",
+      `剧场设定 popover must use dark neutral slate (#1B1D22) on dark adaptive card, got: ${darkSettingsBg}`,
+    );
+    await appPage.locator('button[aria-label="打开剧场设定"]').click();
+
+    // L7b. Dark-mode 藏书阁 contrast audit (#144): unselected preset title, 4 style cards,
+    // and selected preset card + badges must all have dark bg (lum < 0.25) and bright text (lum > 0.45).
+    await appPage.locator('header button:has-text("藏书阁")').click();
+    const darkCodex = appPage.locator(".theater-codex-surface").first();
+    await darkCodex.waitFor({ state: "visible", timeout: 5000 });
+    await darkCodex.locator('text="Meowssiah-2.1.9-3"').first().waitFor({ state: "visible", timeout: 5000 });
+    const darkCodexContrast = await appPage.evaluate(() => {
+      const parseRgb = (str) => {
+        const m = String(str || "").match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        if (!m) return null;
+        return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+      };
+      const lum = (rgb) => {
+        const lin = (c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+      };
+      const effectiveBgLum = (el) => {
+        let cur = el;
+        while (cur && cur instanceof Element) {
+          const rgb = parseRgb(getComputedStyle(cur).backgroundColor);
+          if (rgb && rgb.a >= 0.35) return { lum: lum(rgb), raw: getComputedStyle(cur).backgroundColor };
+          cur = cur.parentElement;
+        }
+        return { lum: 1, raw: "transparent" };
+      };
+      const codex = document.querySelector(".theater-codex-surface");
+      const findByText = (txt) =>
+        Array.from(codex.querySelectorAll("*")).find(
+          (el) => el.children.length === 0 && (el.textContent || "").trim() === txt,
+        );
+      const probe = (txt) => {
+        const el = findByText(txt);
+        if (!el) return { found: false, txt };
+        const colorStr = getComputedStyle(el).color;
+        const colorRgb = parseRgb(colorStr);
+        const bg = effectiveBgLum(el);
+        return {
+          found: true,
+          txt,
+          color: colorStr,
+          textLum: colorRgb ? Number(lum(colorRgb).toFixed(3)) : -1,
+          bg: bg.raw,
+          bgLum: Number(bg.lum.toFixed(3)),
+        };
+      };
+      const selectedBtn = Array.from(codex.querySelectorAll("button")).find((b) =>
+        (b.textContent || "").includes("Meowssiah-2.1.9-3"),
+      );
+      const selectedBg = selectedBtn ? effectiveBgLum(selectedBtn) : { lum: 1, raw: "missing" };
+      return {
+        selectedCardBgLum: Number(selectedBg.lum.toFixed(3)),
+        selectedCardBg: selectedBg.raw,
+        unselectedTitle: probe("TRANS-AM-v1.4.1.2"),
+        selectedTitle: probe("Meowssiah-2.1.9-3"),
+        badgeSession: probe("本场"),
+        badgeSpreset: probe("✦ SPreset"),
+        badgeTool: probe("工具 1"),
+        style1: probe("克制稳重"),
+        style2: probe("文采均衡"),
+        style3: probe("戏剧张力"),
+        style4: probe("思考长文"),
+      };
+    });
+    assert.ok(
+      darkCodexContrast.selectedCardBgLum < 0.25,
+      `Dark Codex selected preset card must have dark background (lum < 0.25), got: ${JSON.stringify(darkCodexContrast)}`,
+    );
+    for (const key of [
+      "unselectedTitle",
+      "selectedTitle",
+      "badgeSession",
+      "badgeSpreset",
+      "badgeTool",
+      "style1",
+      "style2",
+      "style3",
+      "style4",
+    ]) {
+      const item = darkCodexContrast[key];
+      assert.ok(
+        item.found && item.bgLum < 0.25 && item.textLum > 0.45,
+        `Dark Codex item ${key} must have dark bg (lum < 0.25) and bright readable text (lum > 0.45), got: ${JSON.stringify(item)}`,
+      );
+    }
+    await appPage.locator('header button:has-text("藏书阁")').click();
+
+    // L7c. Verify tavern_compat defaults status dossier to `卡内原版面板` (`card_html`) when statusWidget exists,
+    // and switching to `羊皮纸档案` in dark adaptive mode renders `.theater-status-card` with readable contrast.
+    const statusToggleBtn = appPage.locator('button:has-text("本幕状态档案")');
+    await statusToggleBtn.waitFor({ state: "visible", timeout: 5000 });
+    await statusToggleBtn.click();
+    const cardHtmlTabBtn = appPage.locator('button:has-text("卡内原版面板")');
+    await cardHtmlTabBtn.waitFor({ state: "visible", timeout: 5000 });
+    const defaultStatusView = await appPage.evaluate(() => {
+      const cardBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+        (b.textContent || "").trim() === "卡内原版面板",
+      );
+      const hasStatusIframe = Boolean(document.querySelector('iframe[title="赛博状态栏"]'));
+      const hasGrimoireCard = Boolean(document.querySelector(".theater-status-card"));
+      return {
+        cardBtnClass: cardBtn?.className || "",
+        hasStatusIframe,
+        hasGrimoireCard,
+      };
+    });
+    assert.ok(
+      defaultStatusView.cardBtnClass.includes("font-semibold") &&
+        defaultStatusView.hasStatusIframe &&
+        !defaultStatusView.hasGrimoireCard,
+      `tavern_compat with statusWidget must default to 卡内原版面板 (card_html), got: ${JSON.stringify(defaultStatusView)}`,
+    );
+
+    await appPage.locator('button:has-text("羊皮纸档案")').click();
+    await appPage.locator(".theater-status-card").first().waitFor({ state: "visible", timeout: 5000 });
+    const darkStatusContrast = await appPage.evaluate(() => {
+      const parseRgb = (str) => {
+        const m = String(str || "").match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        if (!m) return null;
+        return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+      };
+      const lum = (rgb) => {
+        const lin = (c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+      };
+      const effectiveBg = (el) => {
+        const layers = [];
+        let cur = el;
+        while (cur && cur instanceof Element) {
+          const rgb = parseRgb(getComputedStyle(cur).backgroundColor);
+          if (rgb && rgb.a > 0) {
+            layers.push(rgb);
+            if (rgb.a >= 0.99) break;
+          }
+          cur = cur.parentElement;
+        }
+        // Composite top-to-bottom over dark base
+        let r = 27, g = 29, b = 34;
+        for (let i = layers.length - 1; i >= 0; i--) {
+          const l = layers[i];
+          r = l.r * l.a + r * (1 - l.a);
+          g = l.g * l.a + g * (1 - l.a);
+          b = l.b * l.a + b * (1 - l.a);
+        }
+        return { lum: Number(lum({ r, g, b }).toFixed(3)), raw: getComputedStyle(el).backgroundColor };
+      };
+      const card = document.querySelector(".theater-status-card");
+      const textValEl = Array.from(card.querySelectorAll(".theater-status-field-value")).find((el) =>
+        (el.textContent || "").includes("神经链路稳定运行中"),
+      );
+      const pillEl = card.querySelector(".theater-status-pill");
+      const probe = (el) => {
+        if (!el) return { found: false };
+        const colorRgb = parseRgb(getComputedStyle(el).color);
+        const bg = effectiveBg(el);
+        return {
+          found: true,
+          text: (el.textContent || "").trim(),
+          textLum: colorRgb ? Number(lum(colorRgb).toFixed(3)) : -1,
+          bgLum: bg.lum,
+          bgRaw: bg.raw,
+        };
+      };
+      return {
+        textVal: probe(textValEl),
+        pill: probe(pillEl),
+      };
+    });
+    assert.ok(
+      darkStatusContrast.textVal.found &&
+        darkStatusContrast.textVal.bgLum < 0.25 &&
+        darkStatusContrast.textVal.textLum > 0.45,
+      `Dark TheaterStatusCard text value must have high contrast (bgLum<0.25, textLum>0.45), got: ${JSON.stringify(darkStatusContrast.textVal)}`,
+    );
+    assert.ok(
+      darkStatusContrast.pill.found &&
+        darkStatusContrast.pill.bgLum < 0.25 &&
+        darkStatusContrast.pill.textLum > 0.45,
+      `Dark TheaterStatusCard pill badge must have dark translucent fill & bright text (bgLum<0.25, textLum>0.45), got: ${JSON.stringify(darkStatusContrast.pill)}`,
+    );
+
+    // L7d. Open `视图 ▾` popover and verify quick `A- / 16.5px / A+` font size controls update prose fontSize
+    const viewBtn = appPage.locator('header button[aria-expanded]:has-text("视图")');
+    await viewBtn.click();
+    const fontResetBtn = appPage.locator('button[aria-label="重置正文字号"]');
+    await fontResetBtn.waitFor({ state: "visible", timeout: 5000 });
+    assert.equal(
+      (await fontResetBtn.innerText()).trim(),
+      "16.5px",
+      "Default prose font size in 视图 popover must be 16.5px",
+    );
+    const readProseFontPx = () =>
+      appPage.evaluate(() => {
+        const el = document.querySelector(".theater-manuscript-para");
+        return el ? parseFloat(getComputedStyle(el).fontSize) : 0;
+      });
+    const basePx = await readProseFontPx();
+    assert.equal(basePx, 16.5, `Initial computed prose fontSize must be 16.5px, got ${basePx}`);
+    await appPage.locator('button[aria-label="增大正文字号"]').click();
+    assert.equal((await fontResetBtn.innerText()).trim(), "17.5px");
+    assert.equal(await readProseFontPx(), 17.5, "Clicking A+ must visibly increase prose fontSize to 17.5px");
+    await appPage.locator('button[aria-label="减小正文字号"]').click();
+    assert.equal((await fontResetBtn.innerText()).trim(), "16.5px");
+    assert.equal(await readProseFontPx(), 16.5, "Clicking A- must visibly decrease prose fontSize back to 16.5px");
+
+    // L7e (#160): Enable stream mode in 视图 popover on 10-turn sess_cyber and verify 6-floor initial history window
+    // renders `↑ 加载更早 3 幕` and expands older floors on click.
+    await appPage.locator('button:has-text("单页模式")').click();
+    await viewBtn.click();
+    const loadOlderBtn = appPage.locator('button:has-text("加载更早 3 幕")');
+    await loadOlderBtn.waitFor({ state: "visible", timeout: 5000 });
+    assert.equal(
+      await appPage.locator("text=历史巡检记录第 1 幕").count(),
+      0,
+      "Initial 6-floor stream history window must not mount floor 1 of 9 historical floors",
+    );
+    await loadOlderBtn.click();
+    await loadOlderBtn.waitFor({ state: "hidden", timeout: 5000 });
+    await appPage.locator("text=历史巡检记录第 1 幕").waitFor({ state: "visible", timeout: 5000 });
+
+    // L7f (#166 + #212): Theater Narrative Reader Bar on dark adaptive surface —
+    // verifies dark contrast, parallel background serial GPU prefetch across [narration0, narration1, dialogue2, dialogue3],
+    // strict maxConcurrentIndexTts === 1, standby <audio preload="auto"> creation, and clean release on stop.
+    await appPage.evaluate(() => {
+      window.__theaterSmokeCounters.ttsCalls.length = 0;
+      window.__theaterSmokeCounters.inFlightIndexTts = 0;
+      window.__theaterSmokeCounters.maxConcurrentIndexTts = 0;
+      window.__theaterSmokeCounters.createdAudios.length = 0;
+    });
+    const darkReadBtn = appPage.locator('button:has-text("朗读")').first();
+    await darkReadBtn.click();
+    await readerBar.waitFor({ state: "visible", timeout: 5000 });
+    await appPage.waitForFunction(
+      () => {
+        const calls = window.__theaterSmokeCounters.ttsCalls;
+        return (
+          calls.some((c) => c.provider === "indextts25-native" && c.text.includes("别动")) &&
+          calls.some((c) => c.provider === "indextts25-native" && c.text.includes("红成这样"))
+        );
+      },
+      null,
+      { timeout: 5000 },
+    );
+    const gpuPrefetchCheck = await appPage.evaluate(() => ({
+      progress: document.querySelector('[data-testid="reader-progress"]')?.textContent?.trim() || "",
+      maxConcurrentIndexTts: window.__theaterSmokeCounters.maxConcurrentIndexTts,
+      standbyAutoCount: window.__theaterSmokeCounters.createdAudios.filter((a) => a.preload === "auto").length,
+      ttsCalls: window.__theaterSmokeCounters.ttsCalls.map((c) => ({ provider: c.provider, text: c.text })),
+    }));
+    assert.equal(
+      gpuPrefetchCheck.progress,
+      "1 / 4",
+      `Both upcoming dialogue GPU segments must prefetch while narration0 (1 / 4) is still playing, got: ${JSON.stringify(gpuPrefetchCheck)}`,
+    );
+    assert.equal(
+      gpuPrefetchCheck.maxConcurrentIndexTts,
+      1,
+      `GPU prefetch queue must stay strictly serial (maxConcurrentIndexTts === 1), got: ${JSON.stringify(gpuPrefetchCheck)}`,
+    );
+    assert.ok(
+      gpuPrefetchCheck.standbyAutoCount >= 1,
+      `Standby <audio preload='auto'> must be preloaded for seg[index+1] while seg[0] plays, got: ${JSON.stringify(gpuPrefetchCheck)}`,
+    );
+    const darkReaderStyle = await readerBar.evaluate((el) => {
+      const parseRgb = (str) => {
+        const m = String(str || "").match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+        return m ? { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]) } : null;
+      };
+      const lum = (rgb) => {
+        const lin = (c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+      };
+      const cs = getComputedStyle(el);
+      const bg = parseRgb(cs.backgroundColor);
+      const fg = parseRgb(cs.color);
+      return {
+        bgRaw: cs.backgroundColor,
+        fgRaw: cs.color,
+        bgLum: bg ? Number(lum(bg).toFixed(3)) : 1,
+        fgLum: fg ? Number(lum(fg).toFixed(3)) : 0,
+      };
+    });
+    assert.ok(
+      darkReaderStyle.bgLum < 0.25 && darkReaderStyle.fgLum > 0.55,
+      `Dark adaptive TheaterReaderBar must have dark bg (<0.25) and bright text (>0.55), got: ${JSON.stringify(darkReaderStyle)}`,
+    );
+    await readerBar.locator('button[aria-label="声线设置"]').click();
+    const darkVoicePopover = appPage.locator('[data-testid="reader-voice-popover"]');
+    await darkVoicePopover.waitFor({ state: "visible", timeout: 5000 });
+    const darkPopoverMetrics = await darkVoicePopover.evaluate((el) => {
+      const parseRgb = (str) => {
+        const m = String(str || "").match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+        return m ? { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]) } : null;
+      };
+      const lum = (rgb) => {
+        const lin = (c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+      };
+      const cs = getComputedStyle(el);
+      const bg = parseRgb(cs.backgroundColor);
+      const fg = parseRgb(cs.color);
+      return {
+        bgLum: bg ? Number(lum(bg).toFixed(3)) : 1,
+        fgLum: fg ? Number(lum(fg).toFixed(3)) : 0,
+        overflow: el.scrollWidth - el.clientWidth,
+      };
+    });
+    assert.ok(
+      darkPopoverMetrics.bgLum < 0.25 && darkPopoverMetrics.fgLum > 0.55 && darkPopoverMetrics.overflow <= 2,
+      `Dark adaptive Reader voice popover must have dark bg, bright text, and no horizontal overflow, got: ${JSON.stringify(darkPopoverMetrics)}`,
+    );
+    await readerBar.locator('button[aria-label="关闭朗读栏"]').click();
+    await readerBar.waitFor({ state: "hidden", timeout: 5000 });
+    const releasedAudios = await appPage.evaluate(() =>
+      window.__theaterSmokeCounters.createdAudios.every((a) => a.paused),
+    );
+    assert.equal(releasedAudios, true, "Stopping Reader must pause & release both active and standby <audio> elements");
+
+    // L7g (#206): Dynamic Persona Analyzer tab in dark adaptive mode — dark bg + readable text
+    await appPage.locator('header button:has-text("备忘")').click();
+    await appPage.locator('[data-testid="notes-tab-analyzer"]').click();
+    await appPage.locator('[data-testid="persona-analyzer-panel"]').waitFor({ state: "visible", timeout: 5000 });
+    const darkNotesContrast = await appPage.locator("aside.theater-subpanel").first().evaluate((el) => {
+      const parseRgb = (str) => {
+        const m = String(str || "").match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+        return m ? { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]) } : null;
+      };
+      const lum = (rgb) => {
+        const lin = (c) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+      };
+      const cs = getComputedStyle(el);
+      const bg = parseRgb(cs.backgroundColor);
+      const fg = parseRgb(cs.color);
+      return {
+        bgLum: bg ? Number(lum(bg).toFixed(3)) : 1,
+        fgLum: fg ? Number(lum(fg).toFixed(3)) : 0,
+      };
+    });
+    assert.ok(
+      darkNotesContrast.bgLum < 0.25 && darkNotesContrast.fgLum > 0.45,
+      `Dark adaptive 备忘 -> 动态人设 drawer must have dark bg (<0.25) and bright text (>0.45), got: ${JSON.stringify(darkNotesContrast)}`,
+    );
+    await appPage.locator('header button:has-text("备忘")').click();
+
     assert.deepEqual(pageErrors, [], `Split TheaterWindow smoke must have 0 uncaught pageerror exceptions, got: ${pageErrors.join("; ")}`);
 
     await appContext.close();
 
+    // Scenario M (#130): Meowssiah Cat Oracle exact `parentWindow = window.parent` pattern inside
+    // an opaque cross-origin `sandbox="allow-scripts"` iframe (where real `window.parent.HTMLTextAreaElement`
+    // throws SecurityError!), testing BOTH `直接发送` (`/send`, 0 `/setinput`) and `增量填入` (`/setinput`),
+    // `parentDocument.querySelectorAll('iframe')`, and `SillyTavern.saveSettingsDebounced()` (0 missingApis).
+    const meowssiahHtml = `
+      <div id="cat-oracle">
+        <button id="opt-send" type="button">直接发送选项</button>
+        <button id="opt-append-1" type="button">增量填入一</button>
+        <button id="opt-append-2" type="button">增量填入二</button>
+        <button id="opt-toggle" type="button">切换模式</button>
+        <div id="oracle-status"></div>
+      </div>
+      <script>
+        function closeOptionFrame() {
+          const parentDocument = window.parent?.document;
+          const iframes = parentDocument?.querySelectorAll('iframe') || [];
+          return Array.from(iframes).length;
+        }
+        function handleSelect(choiceText, mode) {
+          const parentDocument = window.parent?.document;
+          const textarea = parentDocument?.getElementById('send_textarea');
+          if (!textarea) throw new Error('missing send_textarea');
+          const parentWindow = window.parent;
+          const textareaPrototype = parentWindow?.HTMLTextAreaElement?.prototype || HTMLTextAreaElement.prototype;
+          const valueSetter = Object.getOwnPropertyDescriptor(textareaPrototype, 'value')?.set;
+          const prev = textarea.value || '';
+          const nextValue = mode === 'append' && prev.trim() ? prev.trim() + '\\n' + choiceText : choiceText;
+          if (valueSetter) valueSetter.call(textarea, nextValue);
+          else textarea.value = nextValue;
+          const ParentEvent = parentWindow?.Event || Event;
+          textarea.dispatchEvent(new ParentEvent('input', { bubbles: true }));
+          if (mode === 'send') {
+            const sendButton = parentDocument.getElementById('send_but');
+            sendButton.click();
+          }
+          const iframeCount = closeOptionFrame();
+          document.getElementById('oracle-status').textContent = mode + ':' + nextValue + ':iframes=' + iframeCount;
+        }
+        document.getElementById('opt-send').addEventListener('click', () => handleSelect('直接推门而入', 'send'));
+        document.getElementById('opt-append-1').addEventListener('click', () => handleSelect('先观察门缝', 'append'));
+        document.getElementById('opt-append-2').addEventListener('click', () => handleSelect('再轻声敲门', 'append'));
+        document.getElementById('opt-toggle').addEventListener('click', () => {
+          const ctx = window.parent?.SillyTavern?.getContext?.();
+          ctx.extensionSettings.meowssiahMode = 'append';
+          window.parent?.SillyTavern?.saveSettingsDebounced?.();
+          ctx.saveSettingsDebounced?.();
+        });
+      </script>
+    `;
+
+    const meowssiahRes = await page.evaluate(
+      ({ baseUrl: b, html: cardHtml, seed: s }) => {
+        return new Promise((resolveScenario, rejectScenario) => {
+          const timeout = setTimeout(() => rejectScenario(new Error("Timeout waiting for Scenario M")), 10000);
+          const mount = document.getElementById("mount");
+          mount.innerHTML = "";
+          const iframe = document.createElement("iframe");
+          iframe.id = "meowssiah-opaque-frame";
+          iframe.setAttribute("sandbox", "allow-scripts");
+          iframe.style.width = "100%";
+          iframe.style.height = "260px";
+          const id = "sc_meowssiah_opaque";
+          iframe.src = `${b}/host.html?id=${encodeURIComponent(id)}&parentOrigin=${encodeURIComponent(b)}`;
+
+          const slashCommands = [];
+          let lastDiagnostics = null;
+          let mounted = false;
+
+          const onMsg = (ev) => {
+            const d = ev.data;
+            if (!d || d.channel !== "elaina_sandbox_v1" || d.instanceId !== id) return;
+            if (d.type === "elaina_sandbox_ready") {
+              iframe.contentWindow.postMessage(
+                {
+                  channel: "elaina_sandbox_v1",
+                  instanceId: id,
+                  type: "elaina_sandbox_mount",
+                  html: cardHtml,
+                  seed: s,
+                  proxyAvailable: true,
+                  vendorBasePath: "/vendor",
+                },
+                "*",
+              );
+            } else if (d.type === "elaina_sandbox_diagnostics") {
+              lastDiagnostics = d.diagnostics;
+              if (!mounted) {
+                mounted = true;
+              }
+            } else if (d.type === "elaina_th_trigger_slash") {
+              slashCommands.push(d.command);
+            }
+          };
+          window.addEventListener("message", onMsg);
+          mount.appendChild(iframe);
+
+          window.__meowssiahState = {
+            get mounted() {
+              return mounted;
+            },
+            get slashCommands() {
+              return slashCommands;
+            },
+            get diagnostics() {
+              return lastDiagnostics;
+            },
+            cleanup() {
+              clearTimeout(timeout);
+              window.removeEventListener("message", onMsg);
+            },
+          };
+
+          const checkReady = setInterval(() => {
+            if (mounted) {
+              clearInterval(checkReady);
+              resolveScenario({ ready: true });
+            }
+          }, 30);
+        });
+      },
+      { baseUrl, html: meowssiahHtml, seed },
+    );
+    assert.equal(meowssiahRes.ready, true);
+
+    const oracleFrame = page.frameLocator("#meowssiah-opaque-frame");
+    await oracleFrame.locator("#opt-toggle").click();
+    await oracleFrame.locator("#opt-send").click();
+    await page.waitForFunction(
+      () => window.__meowssiahState.slashCommands.includes("/send 直接推门而入"),
+      null,
+      { timeout: 5000 },
+    );
+    // Wait past the 100ms debounce to confirm 直接发送 cancelled /setinput cleanly (no double-fill)
+    await page.waitForTimeout(180);
+    const afterDirectSend = await page.evaluate(() => ({
+      slashCommands: [...window.__meowssiahState.slashCommands],
+      diagnostics: window.__meowssiahState.diagnostics,
+    }));
+    assert.deepEqual(
+      afterDirectSend.slashCommands,
+      ["/send 直接推门而入"],
+      `直接发送 must emit ONLY /send without a stray /setinput, got: ${JSON.stringify(afterDirectSend.slashCommands)}`,
+    );
+
+    // Now test 增量填入 (two consecutive clicks incrementally building composer input)
+    await oracleFrame.locator("#opt-append-1").click();
+    await page.waitForFunction(
+      () => window.__meowssiahState.slashCommands.includes("/setinput 先观察门缝"),
+      null,
+      { timeout: 5000 },
+    );
+    await oracleFrame.locator("#opt-append-2").click();
+    await page.waitForFunction(
+      () => window.__meowssiahState.slashCommands.includes("/setinput 先观察门缝\n再轻声敲门"),
+      null,
+      { timeout: 5000 },
+    );
+    const finalMeowssiah = await page.evaluate(() => {
+      const snap = {
+        slashCommands: [...window.__meowssiahState.slashCommands],
+        diagnostics: window.__meowssiahState.diagnostics,
+      };
+      window.__meowssiahState.cleanup();
+      return snap;
+    });
+    assert.deepEqual(
+      finalMeowssiah.diagnostics?.scriptErrors ?? [],
+      [],
+      `Meowssiah Cat Oracle opaque-origin clicks must produce 0 scriptErrors/SecurityError, got: ${JSON.stringify(finalMeowssiah.diagnostics)}`,
+    );
+    assert.deepEqual(
+      finalMeowssiah.diagnostics?.missingApis ?? [],
+      [],
+      `SillyTavern.saveSettingsDebounced & Cat Oracle must produce 0 missingApis, got: ${JSON.stringify(finalMeowssiah.diagnostics)}`,
+    );
+
     console.log(
-      "Playwright sandbox isolation, lazy-load, /proxy routing, Proxy diagnostics, 20-turn reload, Route A gates, WOFF2 font loading & split TheaterWindow interactive smoke (Scenarios A-L) passed.",
+      "Playwright sandbox isolation, lazy-load, /proxy routing, Proxy diagnostics, 20-turn reload, Route A gates, WOFF2 font loading, split TheaterWindow interactive smoke & Meowssiah Cat Oracle parentWindow shim (Scenarios A-M) passed.",
     );
   } finally {
     await browser.close();

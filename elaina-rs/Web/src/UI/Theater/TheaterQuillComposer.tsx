@@ -12,7 +12,7 @@ export interface TheaterQuillComposerProps {
   onToggleCollapsed?: () => void;
   placeholder?: string;
   footerLeft?: React.ReactNode;
-  restoreDraft?: { id: number; text: string; mode?: "replace_empty" | "append" } | null;
+  restoreDraft?: { id: number; text: string; mode?: "replace_empty" | "replace" | "append" } | null;
   focusNonce?: number;
   onSubmitText: (content: string) => void;
   onStop?: () => void;
@@ -58,6 +58,10 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
     lastRestoredDraftIdRef.current = restoreDraft.id;
     let nextLength = restoreDraft.text.length;
     setInputText((prev) => {
+      if (restoreDraft.mode === "replace") {
+        nextLength = restoreDraft.text.length;
+        return restoreDraft.text;
+      }
       if (restoreDraft.mode === "append") {
         const joined =
           prev.trim().length > 0

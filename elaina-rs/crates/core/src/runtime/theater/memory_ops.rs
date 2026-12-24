@@ -472,6 +472,7 @@ impl TheaterManager {
             None,
             "impersonate",
             false,
+            &[],
             config,
             local_e5,
             &self.lorebook_embedding_cache,
@@ -692,7 +693,9 @@ impl TheaterManager {
             .await?;
         let sparks = parse_generated_sparks_list(&raw_reply.content);
         if sparks.is_empty() {
-            return Err(AppError::Parse("侧车模型未能产出有效的续写灵感，请重试。".into()));
+            return Err(AppError::Parse(
+                "副模型未返回有效选项（疑似被上游渠道拦截或返回了非选项 HTML 页面），请换用其他副模型或重试。".into(),
+            ));
         }
 
         // Persist sparks onto the target node so flipping pages / reopening retains them.

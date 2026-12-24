@@ -23,6 +23,8 @@ export interface UseTheaterGalleryCacheParams {
   showNotice: (msg: string) => void;
 }
 
+const galleryCountCacheByKey = new Map<string, number>();
+
 /**
  * Manages per-card local offline gallery scanning, chunked remote image downloading,
  * "看过即存" background auto-caching, and global inline-image lightbox routing.
@@ -210,27 +212,92 @@ export function useTheaterGalleryCache({
     return () => window.removeEventListener(GALLERY_AUTO_CACHE_EVENT, onAutoCache);
   }, [activeCardIdRef]);
 
-  const cardGalleryItems = useMemo(
-    () =>
-      collectCardGalleryItems({
+  const galleryActive = galleryOpen || Boolean(lightboxState);
+  const galleryCacheKey = `${activeCard?.id ?? ""}::${activeSession?.id ?? ""}::${activeSession?.turns?.length ?? 0}::${localGalleryScan?.files?.length ?? 0}::${activeCard?.isSummary ? "s" : "f"}`;
+
+  const [idleGalleryCount, setIdleGalleryCount] = useState<number>(
+    () => galleryCountCacheByKey.get(galleryCacheKey) ?? 0,
+  );
+
+  const cardGalleryItems = useMemo(() => {
+    if (!galleryActive) return [];
+    return collectCardGalleryItems({
+      card: activeCard,
+      session: activeSession,
+      localScan: localGalleryScan,
+    });
+  }, [galleryActive, activeCard, activeSession, localGalleryScan]);
+
+  useEffect(() => {
+    if (galleryActive) {
+      galleryCountCacheByKey.set(galleryCacheKey, cardGalleryItems.length);
+      setIdleGalleryCount(cardGalleryItems.length);
+      return;
+    }
+    const cached = galleryCountCacheByKey.get(galleryCacheKey);
+    if (cached !== undefined) {
+      setIdleGalleryCount(cached);
+      return;
+    }
+    setIdleGalleryCount(localGalleryScan?.files?.length ?? 0);
+    if (!activeCard && !activeSession) return;
+    let cancelled = false;
+    const computeCount = () => {
+      if (cancelled) return;
+      const items = collectCardGalleryItems({
         card: activeCard,
         session: activeSession,
         localScan: localGalleryScan,
-      }),
-    [activeCard, activeSession, localGalleryScan],
-  );
+      });
+      if (cancelled) return;
+      galleryCountCacheByKey.set(galleryCacheKey, items.length);
+      setIdleGalleryCount(items.length);
+    };
+    const win = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    let timerId: number | null = null;
+    if (typeof win.requestIdleCallback === "function") {
+      idleId = win.requestIdleCallback(computeCount, { timeout: 600 });
+    } else {
+      timerId = window.setTimeout(computeCount, 300);
+    }
+    return () => {
+      cancelled = true;
+      if (idleId !== null && typeof win.cancelIdleCallback === "function") {
+        win.cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [galleryActive, galleryCacheKey, cardGalleryItems.length, activeCard, activeSession, localGalleryScan]);
+
+  const cardGalleryCount = galleryActive
+    ? cardGalleryItems.length
+    : Math.max(idleGalleryCount, localGalleryScan?.files?.length ?? 0);
 
   // Global listener so clicking any inline Markdown/HTML image or Shadow DOM CG opens the unified Lightbox
   useEffect(() => {
     const onOpenLightbox = (ev: Event) => {
       const detail = (ev as CustomEvent<{ src?: string; rawUrl?: string; title?: string }>).detail;
       if (!detail?.src) return;
-      const idx = cardGalleryItems.findIndex(
+      const itemsToSearch =
+        cardGalleryItems.length > 0
+          ? cardGalleryItems
+          : collectCardGalleryItems({
+              card: activeCard,
+              session: activeSession,
+              localScan: localGalleryScan,
+            });
+      const idx = itemsToSearch.findIndex(
         (item) =>
           item.src === detail.src || (detail.rawUrl && item.rawUrl === detail.rawUrl),
       );
       if (idx >= 0) {
-        setLightboxState({ items: cardGalleryItems, index: idx });
+        setLightboxState({ items: itemsToSearch, index: idx });
       } else {
         setLightboxState({
           items: [
@@ -250,7 +317,7 @@ export function useTheaterGalleryCache({
     };
     window.addEventListener(LIGHTBOX_OPEN_EVENT, onOpenLightbox);
     return () => window.removeEventListener(LIGHTBOX_OPEN_EVENT, onOpenLightbox);
-  }, [cardGalleryItems]);
+  }, [cardGalleryItems, activeCard, activeSession, localGalleryScan]);
 
   return {
     galleryOpen,
@@ -265,6 +332,7 @@ export function useTheaterGalleryCache({
     lightboxState,
     setLightboxState,
     cardGalleryItems,
+    cardGalleryCount,
     refreshLocalGallery,
     handleDownloadGalleryUrls,
   };

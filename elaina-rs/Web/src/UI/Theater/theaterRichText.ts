@@ -1570,7 +1570,7 @@ function tokenizeMarkdownSegment(
   const normalized = segment.replace(/(^|\n)#{1,4}\s+([^\n]+)/g, "$1**$2**");
 
   const pattern =
-    /(!\[[^\]]*\]\((?:https?:\/\/|data:image\/|\/|assets\/)[^)\s]+(?:\s+"[^"]*")?\)|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|「[^」\n]+?」|“[^”\n]+?”|「(?:[^」“”"\n]|“[^”\n]*”)+?[”"]|“(?:[^”「」"\n]|「[^」\n]*」)+?[」"]|"(?!\s)[^"\n]{2,}?(?<!\s)"|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉|（(?:[^（）()\n]|（[^（）\n]*）|\([^()\n]*\)){2,}?）|\((?:[^()\n（）]|（[^（）\n]*）|\([^()\n]*\)){2,}?\))/g;
+    /(!\[[^\]]*\]\((?:(?:https?:\/\/|data:image\/|\/|assets\/)[^)\s]+|<?[^()\r\n<>]+?\.(?:png|jpe?g|webp|gif|avif|bmp|svg)(?:\?[^)\s]*)?>?)(?:\s+"[^"]*")?\)|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|「[^」\n]+?」|“[^”\n]+?”|「(?:[^」“”"\n]|“[^”\n]*”)+?[”"]|“(?:[^”「」"\n]|「[^」\n]*」)+?[」"]|"(?!\s)[^"\n]{2,}?(?<!\s)"|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉|（(?:[^（）()\n]|（[^（）\n]*）|\([^()\n]*\)){2,}?）|\((?:[^()\n（）]|（[^（）\n]*）|\([^()\n]*\)){2,}?\))/gi;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -1584,13 +1584,16 @@ function tokenizeMarkdownSegment(
     }
     const token = match[0];
     if (token.startsWith("![")) {
-      const imgMatch = token.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
-      if (imgMatch && !/^(?:javascript|vbscript):/i.test(imgMatch[2])) {
+      const imgMatch = token.match(
+        /^!\[([^\]]*)\]\((?:<([^>\r\n]+)>|([^)\r\n]+?))(?:\s+"[^"]*")?\)$/,
+      );
+      const rawImgUrl = (imgMatch?.[2] ?? imgMatch?.[3] ?? "").trim();
+      if (rawImgUrl && !/^(?:javascript|vbscript):/i.test(rawImgUrl)) {
         out.push({
           text: "",
           inlineImage: {
-            url: imgMatch[2].trim(),
-            alt: imgMatch[1].trim(),
+            url: rawImgUrl,
+            alt: (imgMatch?.[1] ?? "").trim(),
           },
         });
       }

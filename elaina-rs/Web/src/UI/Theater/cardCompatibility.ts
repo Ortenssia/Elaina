@@ -51,6 +51,28 @@ export function analyzeCardCompatibility(
     };
   }
 
+  if (card.isSummary) {
+    const hasFrontend = Boolean(card.hasTavernFrontend);
+    const totalOpenings = 1 + (card.alternateGreetingCount ?? 0);
+    return {
+      tier: hasFrontend ? "frontend_ready" : "native",
+      badgeLabel: hasFrontend ? "前端兼容" : "原生直玩",
+      summary: hasFrontend
+        ? "含卡内界面组件或前端脚本，支持酒馆原版与书卷视图（展开或进入篇章后自动加载完整数据）"
+        : totalOpenings > 1
+          ? `纯正文角色卡，共 ${totalOpenings} 条开场白，书卷视图体验最佳`
+          : "纯正文角色卡，零前端依赖，书卷视图体验最佳",
+      warnings: [],
+      openings: [],
+      recommendedGreetingIndex: 0,
+      recommendedRenderMode: hasFrontend ? "tavern_compat" : "grimoire",
+      narrativeCount: totalOpenings,
+      interactiveCount: 0,
+      placeholderCount: 0,
+      htmlWidgetScriptCount: hasFrontend ? Math.max(1, card.regexCount ?? 0) : 0,
+    };
+  }
+
   const openings = classifyCardOpenings(card);
   const recommendedGreetingIndex = pickRecommendedDefaultGreetingIndex(openings);
   let narrativeCount = 0;

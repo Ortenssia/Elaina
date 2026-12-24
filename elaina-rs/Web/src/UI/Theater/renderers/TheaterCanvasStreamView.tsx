@@ -1,14 +1,13 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { TheaterRegexScript, TheaterTurn } from "../../../Service/theaterApi";
 import type { TheaterTypographyConfig } from "../theaterTypography";
 import type { TheaterWorldbookGlossTerm } from "../theaterRichText";
 import { extractTheaterThinkingBlocks } from "../theaterRichText";
 import {
-  hasRichInlineStyledHtml,
   prepareTavernCompatPageContent,
+  splitTavernProseAndHtmlSegments,
 } from "./tavernCompatPipeline";
 import { TheaterLightShadowWidget } from "./TheaterLightShadowWidget";
-import { splitTavernProseParagraphs } from "./TavernCompatRenderer";
 import { TheaterStaticRichText } from "./theaterRenderPrimitives";
 import type {
   CardAccentPalette,
@@ -147,47 +146,82 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
         <div className="space-y-2.5">
           {prepared.blocks.map((blk, bIdx) => {
             if (blk.kind === "prose") {
-              if (hasRichInlineStyledHtml(blk.text)) {
-                const compactHtml = blk.text
-                  .replace(/\r\n?/g, "\n")
-                  .replace(/\n(?:[ \t]*\n){2,}/g, "\n\n");
-                return (
-                  <div key={`hist-p-${bIdx}`} className="tavern-prose-column">
-                    <TheaterLightShadowWidget
-                      html={compactHtml}
-                      preserveWhitespace
-                      stageTheme={stageTheme}
-                      cardAccent={cardAccent}
-                      className={`theater-manuscript-para text-[0.96em] select-text ${
-                        isModernSurface ? "tavern-modern-prose" : ""
-                      }`}
-                    />
-                  </div>
-                );
+              const segments = splitTavernProseAndHtmlSegments(blk.text);
+              if (segments.length === 0) return null;
+              const grouped: Array<
+                | { kind: "prose_group"; paragraphs: string[] }
+                | { kind: "html"; text: string; isBlockHtml: boolean }
+              > = [];
+              for (const seg of segments) {
+                if (seg.kind === "prose") {
+                  const last = grouped[grouped.length - 1];
+                  if (last && last.kind === "prose_group") {
+                    last.paragraphs.push(seg.text);
+                  } else {
+                    grouped.push({ kind: "prose_group", paragraphs: [seg.text] });
+                  }
+                } else {
+                  grouped.push({
+                    kind: "html",
+                    text: seg.text,
+                    isBlockHtml: Boolean(seg.isBlockHtml),
+                  });
+                }
               }
-              const paragraphs = splitTavernProseParagraphs(blk.text);
-              if (paragraphs.length === 0) return null;
               return (
-                <div
-                  key={`hist-p-${bIdx}`}
-                  className="tavern-prose-column tavern-prose-flow"
-                >
-                  {paragraphs.map((para, pIdx) => (
-                    <p
-                      key={`hist-p-${bIdx}-${pIdx}`}
-                      className={`theater-manuscript-para whitespace-pre-wrap text-[0.96em] select-text ${
-                        isModernSurface ? "tavern-modern-prose" : ""
-                      }`}
-                    >
-                      <TheaterStaticRichText
-                        text={para}
-                        typography={effectiveTypography}
-                        worldbookTerms={worldbookTerms}
-                        calmGlossMode={true}
-                      />
-                    </p>
-                  ))}
-                </div>
+                <React.Fragment key={`hist-p-${bIdx}`}>
+                  {grouped.map((item, gIdx) => {
+                    if (item.kind === "html") {
+                      const compactHtml = item.isBlockHtml
+                        ? item.text
+                        : item.text
+                            .replace(/\r\n?/g, "\n")
+                            .replace(/\n(?:[ \t]*\n){2,}/g, "\n\n");
+                      return (
+                        <div
+                          key={`hist-h-${bIdx}-${gIdx}`}
+                          className={item.isBlockHtml ? "tavern-prose-column my-1.5" : "tavern-prose-column"}
+                        >
+                          <TheaterLightShadowWidget
+                            html={compactHtml}
+                            preserveWhitespace={!item.isBlockHtml}
+                            stageTheme={stageTheme}
+                            cardAccent={cardAccent}
+                            className={
+                              item.isBlockHtml
+                                ? "text-[0.96em] select-text"
+                                : `theater-manuscript-para text-[0.96em] select-text ${
+                                    isModernSurface ? "tavern-modern-prose" : ""
+                                  }`
+                            }
+                          />
+                        </div>
+                      );
+                    }
+                    return (
+                      <div
+                        key={`hist-g-${bIdx}-${gIdx}`}
+                        className="tavern-prose-column tavern-prose-flow"
+                      >
+                        {item.paragraphs.map((para, pIdx) => (
+                          <p
+                            key={`hist-p-${bIdx}-${gIdx}-${pIdx}`}
+                            className={`theater-manuscript-para whitespace-pre-wrap text-[0.96em] select-text ${
+                              isModernSurface ? "tavern-modern-prose" : ""
+                            }`}
+                          >
+                            <TheaterStaticRichText
+                              text={para}
+                              typography={effectiveTypography}
+                              worldbookTerms={worldbookTerms}
+                              calmGlossMode={true}
+                            />
+                          </p>
+                        ))}
+                      </div>
+                    );
+                  })}
+                </React.Fragment>
               );
             }
             if (blk.widget.isStaticLightHtml) {
@@ -229,6 +263,7 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
 );
 
 interface TheaterCanvasStreamHistoryProps {
+  sessionKey?: string;
   pages: TheaterStreamHistoryPage[];
   activePageIndex: number;
   mergedDisplayRegexScripts: TheaterRegexScript[];
@@ -241,15 +276,19 @@ interface TheaterCanvasStreamHistoryProps {
   onJumpToPage: (pageIndex: number) => void;
 }
 
+const INITIAL_STREAM_HISTORY_LIMIT = 6;
+const LOAD_MORE_STREAM_HISTORY_STEP = 10;
+
 /**
  * Virtualized/frozen continuous floor stream for prior chapters in Tavern Canvas Stream mode:
- * - Renders historical turns directly above the active live floor so dialogue flows continuously
- *   without clicking page-turn buttons.
+ * - Renders the most recent 6 historical turns initially (with an explicit "加载更早 N 幕"
+ *   button expanding by +10 per click) so 30+ turn sessions open instantaneously.
  * - Uses per-floor React.memo isolation + zero-iframe Shadow DOM for static light HTML blocks
  *   and compact click-to-inspect chips for heavy JS widgets so streaming remains rock-solid at 60fps.
  */
 export const TheaterCanvasStreamHistory: React.FC<TheaterCanvasStreamHistoryProps> = React.memo(
   ({
+    sessionKey,
     pages,
     activePageIndex,
     mergedDisplayRegexScripts,
@@ -265,26 +304,36 @@ export const TheaterCanvasStreamHistory: React.FC<TheaterCanvasStreamHistoryProp
     const isDark =
       stageTheme === "nocturne" ||
       (stageTheme === "adaptive" && Boolean(cardAccent?.isDarkCard));
+    const [visibleLimit, setVisibleLimit] = useState(INITIAL_STREAM_HISTORY_LIMIT);
+
+    useEffect(() => {
+      setVisibleLimit(INITIAL_STREAM_HISTORY_LIMIT);
+    }, [sessionKey]);
+
     const recentPages = useMemo(() => {
-      const limit = 12;
-      return pages.length > limit ? pages.slice(pages.length - limit) : pages;
-    }, [pages]);
+      return pages.length > visibleLimit ? pages.slice(pages.length - visibleLimit) : pages;
+    }, [pages, visibleLimit]);
 
     if (recentPages.length === 0) return null;
+    const hiddenCount = Math.max(0, pages.length - recentPages.length);
 
     return (
       <div className="mb-5 space-y-4">
-        {pages.length > recentPages.length && (
-          <div
-            className={`text-center font-sans text-[11px] ${
-              isModernSurface
-                ? isDark
-                  ? "text-[#9CA3AF]"
-                  : "text-[#6B7280]"
-                : "text-[#8E7757]"
-            }`}
-          >
-            · 此前 {pages.length - recentPages.length} 幕已折收，可点击顶部页码跳转回看 ·
+        {hiddenCount > 0 && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((prev) => prev + LOAD_MORE_STREAM_HISTORY_STEP)}
+              className={`rounded-full border px-3 py-1 font-sans text-[11px] transition-colors cursor-pointer ${
+                isModernSurface
+                  ? isDark
+                    ? "border-[var(--card-border,rgba(148,163,184,0.28))] bg-white/[0.04] text-[#D1D5DB] hover:border-[var(--card-accent,#9CA3AF)] hover:text-white"
+                    : "border-[var(--card-border,rgba(148,163,184,0.34))] bg-white text-[#4B5563] hover:border-[var(--card-accent,#4B5563)] hover:text-[#111827]"
+                  : "border-[#C5A265]/55 bg-[#FBF6EB] text-[#7A5E36] hover:border-[#8E3535] hover:text-[#7A2A34]"
+              }`}
+            >
+              ↑ 加载更早 {hiddenCount} 幕
+            </button>
           </div>
         )}
         {recentPages.map((pg) => (

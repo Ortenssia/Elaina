@@ -416,8 +416,10 @@ impl SandboxProxyCache {
         }
     }
 
-    pub fn purge(&self) -> usize {
-        let freed = if let Ok(mut guard) = self.inner.lock() {
+    /// Clear only in-RAM LRU entries while preserving the persistent `proxy_cache/` disk
+    /// files so reopening Theater serves external card fonts/images locally without cold fetches.
+    pub fn purge_memory(&self) -> usize {
+        if let Ok(mut guard) = self.inner.lock() {
             let f = guard.total_bytes;
             guard.entries.clear();
             guard.order.clear();
@@ -425,7 +427,11 @@ impl SandboxProxyCache {
             f
         } else {
             0
-        };
+        }
+    }
+
+    pub fn purge(&self) -> usize {
+        let freed = self.purge_memory();
         if let Some(disk_dir) = self.disk_dir.as_deref() {
             let _guard = self.disk_evict_lock.lock().ok();
             if let Ok(rd) = std::fs::read_dir(disk_dir) {
@@ -1429,5 +1435,41 @@ mod tests {
                 "expected DNS SSRF guard to keep blocking {blocked}"
             );
         }
+    }
+
+    #[test]
+    fn proxy_purge_memory_clears_ram_while_preserving_disk_cache() {
+        let dir = std::env::temp_dir().join(format!(
+            "elaina_proxy_purge_mem_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = SandboxProxyCache::with_capacity_and_disk(
+            1024 * 1024,
+            Duration::from_secs(3600),
+            Some(dir.clone()),
+        );
+        let url = "https://cdn.example.com/font/lxgw.woff2";
+        cache.insert(url.to_string(), vec![1u8, 2, 3, 4, 5], "font/woff2".into());
+        assert_eq!(cache.total_bytes(), 5);
+
+        let freed = cache.purge_memory();
+        assert_eq!(freed, 5);
+        assert_eq!(cache.total_bytes(), 0);
+        let disk_files = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("bin"))
+            .count();
+        assert_eq!(disk_files, 1, "purge_memory must keep disk cache files intact");
+
+        // Subsequent lookup reloads from persistent disk cache cleanly.
+        let reloaded = cache.get(url).expect("disk cache hit after purge_memory");
+        assert_eq!(&*reloaded.bytes, &[1u8, 2, 3, 4, 5]);
+        assert_eq!(reloaded.content_type, "font/woff2");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -73,6 +73,11 @@ impl TheaterManager {
             session.resolve_branch_memory_tables(session.active_leaf_id.as_deref());
         let mut lorebook_state =
             session.resolve_branch_lorebook_state(session.active_leaf_id.as_deref());
+        let local_gallery_files = if card_has_native_image_rules(&card) {
+            Vec::new()
+        } else {
+            self.scan_card_local_gallery_filenames(&card.id, 24)
+        };
         let assembled = build_turn_assembly(
             &session,
             &card,
@@ -86,6 +91,7 @@ impl TheaterManager {
             None,
             "normal",
             inject_typography_guide,
+            &local_gallery_files,
             config,
             local_e5,
             &self.lorebook_embedding_cache,
@@ -299,6 +305,11 @@ impl TheaterManager {
         };
         let continue_seed = (mode == "continue" && use_continue_prefill)
             .then_some(existing_prose.as_str());
+        let local_gallery_files = if card_has_native_image_rules(&card) {
+            Vec::new()
+        } else {
+            self.scan_card_local_gallery_filenames(&card.id, 24)
+        };
 
         let assembled = build_turn_assembly_with_continue_seed(
             &session,
@@ -314,6 +325,7 @@ impl TheaterManager {
             gen_type,
             continue_seed,
             inject_typography_guide,
+            &local_gallery_files,
             config,
             local_e5,
             &self.lorebook_embedding_cache,
@@ -519,6 +531,27 @@ impl TheaterManager {
             }
         }
 
+        let has_active_d0_lorebook = assembled.trace.lorebook_hits.iter().any(|h| {
+            h.position == crate::domain::stage::LorebookPosition::AtDepth && h.depth == 0
+        });
+        let stale_catgod_d0_ledger =
+            has_active_d0_lorebook && has_stale_empty_d0_catgod_ledger(&session.chat_metadata);
+        let mut effective_chat_metadata = session.chat_metadata.clone();
+        if stale_catgod_d0_ledger {
+            clear_catgod_oracle_ledger_from_metadata(&mut effective_chat_metadata);
+            for item in &mut st_chat {
+                if let Some(extra_obj) = item.get_mut("extra").and_then(Value::as_object_mut) {
+                    strip_catgod_oracle_extra_from_map(extra_obj);
+                }
+            }
+            let mut catalog = self.lock_catalog();
+            if let Some(target) = catalog.sessions.iter_mut().find(|s| s.id == session.id) {
+                if invalidate_session_catgod_oracle_ledger(target) {
+                    let _ = self.save_single_session(&catalog, &session.id);
+                }
+            }
+        }
+
         let prepare_token = self.store_prepared_turn(CachedPreparedTurn {
             session_id: session.id.clone(),
             mode: gen_type.to_string(),
@@ -543,7 +576,7 @@ impl TheaterManager {
                 "charName": card.name,
                 "userName": persona.name,
                 "chat": st_chat,
-                "chatMetadata": Value::Object(session.chat_metadata.clone()),
+                "chatMetadata": Value::Object(effective_chat_metadata),
                 "chatCompletionSettings": {
                     "prompts": st_prompts,
                     "prompt_order": [{ "character_id": 100001, "order": st_prompt_order }],
@@ -1323,6 +1356,11 @@ impl TheaterManager {
         } else {
             let mut lv = session.resolve_branch_variables(effective_parent_id.as_deref());
             let mut ls = session.resolve_branch_lorebook_state(effective_parent_id.as_deref());
+            let local_gallery_files = if card_has_native_image_rules(&card) {
+                Vec::new()
+            } else {
+                self.scan_card_local_gallery_filenames(&card.id, 24)
+            };
             let asm = build_turn_assembly(
                 &session,
                 &card,
@@ -1336,6 +1374,7 @@ impl TheaterManager {
                 guided_instruction,
                 generation_type,
                 inject_typography_guide,
+                &local_gallery_files,
                 config,
                 local_e5,
                 &self.lorebook_embedding_cache,
@@ -2025,6 +2064,17 @@ impl TheaterManager {
             .chat_extra_updates
             .remove("__pending_user__")
             .unwrap_or_default();
+        let protected_raw_output = if state.session.persona_analyzer_enabled {
+            state
+                .session
+                .persona_analyzer_config
+                .as_ref()
+                .filter(|cfg| !cfg.format_protection.is_empty())
+                .map(|cfg| apply_format_protection(&full_raw, &cfg.format_protection))
+                .unwrap_or_else(|| full_raw.clone())
+        } else {
+            full_raw.clone()
+        };
         let stage_turn = TheaterTurn {
             id: state.turn_id.clone(),
             role: "stage".into(),
@@ -2036,7 +2086,7 @@ impl TheaterManager {
             thinking_text: final_thinking.clone(),
             metrics: Some(turn_metrics.clone()),
             stat_data: next_stat_data.clone(),
-            raw_output: Some(full_raw.clone()),
+            raw_output: Some(protected_raw_output),
             extra: serde_json::Map::new(),
             created_at: now.clone(),
         };
@@ -2091,6 +2141,12 @@ impl TheaterManager {
             if !state.chat_extra_updates.is_empty() {
                 apply_chat_extra_updates_to_session(target, &state.chat_extra_updates);
             }
+            let has_active_d0_lorebook = state.final_trace.lorebook_hits.iter().any(|h| {
+                h.position == crate::domain::stage::LorebookPosition::AtDepth && h.depth == 0
+            });
+            if has_active_d0_lorebook && has_stale_empty_d0_catgod_ledger(&target.chat_metadata) {
+                invalidate_session_catgod_oracle_ledger(target);
+            }
             if let Some(updated_tables) = next_memory_tables {
                 target.memory_tables = updated_tables;
             }
@@ -2116,6 +2172,7 @@ impl TheaterManager {
 
         if !state.user_cancelled {
             self.spawn_post_turn_memory_maintenance(&updated_session, &state.turn_id, config, event_bus);
+            self.spawn_post_turn_persona_analyzer(&updated_session, &state.turn_id, config, event_bus);
         }
 
         emit_theater_event(
@@ -2347,6 +2404,11 @@ impl TheaterManager {
                     anchor_user_text
                 };
                 let continue_seed = use_assistant_prefill.then_some(existing_prose.as_str());
+                let local_gallery_files = if card_has_native_image_rules(&card) {
+                    Vec::new()
+                } else {
+                    self.scan_card_local_gallery_filenames(&card.id, 24)
+                };
                 let asm = build_turn_assembly_with_continue_seed(
                     &session,
                     &card,
@@ -2361,6 +2423,7 @@ impl TheaterManager {
                     "continue",
                     continue_seed,
                     inject_typography_guide,
+                    &local_gallery_files,
                     config,
                     local_e5.clone(),
                     &self.lorebook_embedding_cache,
@@ -2387,6 +2450,11 @@ impl TheaterManager {
             let mut fb_lv = session.resolve_branch_variables(target_node.parent_id.as_deref());
             let mut fb_gv = initial_global_vars_continue.clone();
             let mut fb_ls = session.resolve_branch_lorebook_state(target_node.parent_id.as_deref());
+            let local_gallery_files = if card_has_native_image_rules(&card) {
+                Vec::new()
+            } else {
+                self.scan_card_local_gallery_filenames(&card.id, 24)
+            };
             build_turn_assembly(
                 &session,
                 &card,
@@ -2400,6 +2468,7 @@ impl TheaterManager {
                 None,
                 "continue",
                 inject_typography_guide,
+                &local_gallery_files,
                 config,
                 local_e5,
                 &self.lorebook_embedding_cache,
@@ -2932,6 +3001,17 @@ impl TheaterManager {
         };
 
         let now = Utc::now().to_rfc3339();
+        let protected_merged_raw = if state.session.persona_analyzer_enabled {
+            state
+                .session
+                .persona_analyzer_config
+                .as_ref()
+                .filter(|cfg| !cfg.format_protection.is_empty())
+                .map(|cfg| apply_format_protection(&merged_full_raw, &cfg.format_protection))
+                .unwrap_or(merged_full_raw)
+        } else {
+            merged_full_raw
+        };
         let updated_turn = TheaterTurn {
             id: state.turn_id.clone(),
             role: "stage".into(),
@@ -2943,7 +3023,7 @@ impl TheaterManager {
             thinking_text: final_thinking,
             metrics: Some(merged_metrics.clone()),
             stat_data: next_stat_data.clone(),
-            raw_output: Some(merged_full_raw),
+            raw_output: Some(protected_merged_raw),
             extra: state.target_node.stage_turn.extra.clone(),
             created_at: state.target_node.stage_turn.created_at.clone(),
         };
@@ -2987,6 +3067,12 @@ impl TheaterManager {
             if !state.chat_extra_updates.is_empty() {
                 apply_chat_extra_updates_to_session(target, &state.chat_extra_updates);
             }
+            let has_active_d0_lorebook = state.final_trace.lorebook_hits.iter().any(|h| {
+                h.position == crate::domain::stage::LorebookPosition::AtDepth && h.depth == 0
+            });
+            if has_active_d0_lorebook && has_stale_empty_d0_catgod_ledger(&target.chat_metadata) {
+                invalidate_session_catgod_oracle_ledger(target);
+            }
             if let Some(updated_tables) = next_memory_tables {
                 target.memory_tables = updated_tables;
             }
@@ -3006,6 +3092,7 @@ impl TheaterManager {
 
         if !state.user_cancelled {
             self.spawn_post_turn_memory_maintenance(&updated_session, &state.turn_id, config, event_bus);
+            self.spawn_post_turn_persona_analyzer(&updated_session, &state.turn_id, config, event_bus);
         }
 
         emit_theater_event(

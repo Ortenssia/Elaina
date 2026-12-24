@@ -92,7 +92,7 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-[460px] flex-col border-l border-[#C5A265]/55 bg-[#FBF6EB] text-[#2F2418] shadow-[-12px_0_32px_rgba(40,28,16,0.22)]"
+        className="theater-subpanel flex h-full w-full max-w-[460px] flex-col border-l border-[#C5A265]/55 bg-[#FBF6EB] text-[#2F2418] shadow-[-12px_0_32px_rgba(40,28,16,0.22)]"
       >
         <div className="flex items-center justify-between gap-2 border-b border-[#DFCCA8] bg-[#F4EBD7]/90 px-4 py-3">
           <div className="min-w-0">

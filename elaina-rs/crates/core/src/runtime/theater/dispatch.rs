@@ -2,65 +2,106 @@
 
 use super::*;
 
+pub(in crate::runtime) fn dispatch_theater_read_with_manager(
+    theater: &TheaterManager,
+    scope: &str,
+    payload: &Value,
+) -> Option<Result<Value>> {
+    match scope {
+        "theater_state" => {
+            let slim = payload.get("slim").and_then(Value::as_bool).unwrap_or(false);
+            let active_card_id = payload
+                .get("activeCardId")
+                .or_else(|| payload.get("active_card_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            Some(theater.snapshot_with_options(slim, active_card_id))
+        }
+        "theater_card" => {
+            let card_id = payload
+                .get("cardId")
+                .or_else(|| payload.get("card_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if card_id.is_empty() {
+                return Some(Err(AppError::Parse(
+                    "theater_card requires non-empty 'cardId'".into(),
+                )));
+            }
+            Some(theater.get_card_payload(card_id))
+        }
+        "theater_session" => {
+            let session_id = payload
+                .get("session_id")
+                .or_else(|| payload.get("sessionId"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if session_id.is_empty() {
+                return Some(Err(AppError::Parse(
+                    "theater_session requires non-empty 'session_id'".into(),
+                )));
+            }
+            Some(
+                theater
+                    .get_session(session_id)
+                    .and_then(|s| serde_json::to_value(s).map_err(AppError::from)),
+            )
+        }
+        "theater_preset_storage" => {
+            let preset_id = payload
+                .get("preset_id")
+                .or_else(|| payload.get("presetId"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            Some(
+                theater
+                    .get_preset_storage(preset_id)
+                    .map(|entries| json!({ "presetId": preset_id, "entries": entries })),
+            )
+        }
+        "theater_card_gallery_files" => {
+            let card_id = payload
+                .get("card_id")
+                .or_else(|| payload.get("cardId"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if card_id.is_empty() {
+                return Some(Err(AppError::Parse(
+                    "theater_card_gallery_files requires non-empty 'card_id'".into(),
+                )));
+            }
+            Some(
+                theater
+                    .list_card_gallery_files(card_id)
+                    .and_then(|scan| serde_json::to_value(scan).map_err(AppError::from)),
+            )
+        }
+        "theater_tts_voices" => {
+            let mut payload = crate::infra::providers::tts_kokoro_zh::kokoro_zh_voices_payload();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert(
+                    "indexTts25".into(),
+                    crate::infra::providers::tts_indextts25::indextts25_voices_section(),
+                );
+            }
+            Some(Ok(payload))
+        }
+        _ => None,
+    }
+}
+
 impl crate::runtime::AppRuntime {
     pub(in crate::runtime) fn dispatch_theater_read(
         &self,
         scope: &str,
         command: &AppCommand,
     ) -> Option<Result<Value>> {
-        match scope {
-            "theater_state" => Some(self.theater.snapshot()),
-            "theater_session" => {
-                let session_id = command
-                    .payload
-                    .get("session_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if session_id.is_empty() {
-                    return Some(Err(AppError::Parse(
-                        "theater_session requires non-empty 'session_id'".into(),
-                    )));
-                }
-                Some(
-                    self.theater
-                        .get_session(session_id)
-                        .and_then(|s| serde_json::to_value(s).map_err(AppError::from)),
-                )
-            }
-            "theater_preset_storage" => {
-                let preset_id = command
-                    .payload
-                    .get("preset_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                Some(
-                    self.theater
-                        .get_preset_storage(preset_id)
-                        .map(|entries| json!({ "presetId": preset_id, "entries": entries })),
-                )
-            }
-            "theater_card_gallery_files" => {
-                let card_id = command
-                    .payload
-                    .get("card_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if card_id.is_empty() {
-                    return Some(Err(AppError::Parse(
-                        "theater_card_gallery_files requires non-empty 'card_id'".into(),
-                    )));
-                }
-                Some(
-                    self.theater
-                        .list_card_gallery_files(card_id)
-                        .and_then(|scan| serde_json::to_value(scan).map_err(AppError::from)),
-                )
-            }
-            _ => None,
-        }
+        dispatch_theater_read_with_manager(&self.theater, scope, &command.payload)
     }
 
     pub(in crate::runtime) async fn dispatch_theater_write(
@@ -460,6 +501,130 @@ impl crate::runtime::AppRuntime {
                     .unwrap_or("");
                 let config = self.current_runtime_config();
                 Some(self.theater.summarize_session(session_id, &config).await)
+            }
+            "theater_update_persona_analyzer" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let enabled = command.payload.get("enabled").and_then(Value::as_bool);
+                let init_default = command
+                    .payload
+                    .get("initDefault")
+                    .or_else(|| command.payload.get("init_default"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let import_ruby_json = command
+                    .payload
+                    .get("importRubyJson")
+                    .or_else(|| command.payload.get("import_ruby_json"))
+                    .and_then(Value::as_str);
+                let parsed_cfg = command
+                    .payload
+                    .get("config")
+                    .filter(|v| !v.is_null())
+                    .map(|v| {
+                        serde_json::from_value::<TheaterPersonaAnalyzerConfig>(v.clone())
+                            .map_err(|e| AppError::Parse(format!("Invalid persona analyzer config: {e}")))
+                    })
+                    .transpose();
+                match parsed_cfg {
+                    Ok(cfg) => Some(
+                        self.theater
+                            .update_persona_analyzer(
+                                session_id,
+                                enabled,
+                                cfg,
+                                init_default,
+                                import_ruby_json,
+                            )
+                            .map(|session| json!({ "ok": true, "session": session })),
+                    ),
+                    Err(err) => Some(Err(err)),
+                }
+            }
+            "theater_run_persona_analyzer" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let task_id = command
+                    .payload
+                    .get("taskId")
+                    .or_else(|| command.payload.get("task_id"))
+                    .and_then(Value::as_str);
+                let config = self.current_runtime_config();
+                Some(
+                    self.theater
+                        .run_persona_analyzer(session_id, task_id, &config, &self.event_bus)
+                        .await,
+                )
+            }
+            "theater_update_persona_dossier_entry" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let entry_id = command
+                    .payload
+                    .get("entryId")
+                    .or_else(|| command.payload.get("entry_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let title = command
+                    .payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let content = command
+                    .payload
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let group = command
+                    .payload
+                    .get("group")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let enabled = command.payload.get("enabled").and_then(Value::as_bool);
+                let constant = command.payload.get("constant").and_then(Value::as_bool);
+                let extra_keys = command
+                    .payload
+                    .get("extraKeys")
+                    .or_else(|| command.payload.get("extra_keys"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect::<Vec<_>>()
+                    });
+                let delete = command
+                    .payload
+                    .get("delete")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                Some(
+                    self.theater
+                        .update_persona_dossier_entry(
+                            session_id,
+                            entry_id,
+                            title,
+                            content,
+                            group,
+                            enabled,
+                            constant,
+                            extra_keys,
+                            delete,
+                        )
+                        .map(|session| json!({ "ok": true, "session": session })),
+                )
             }
             "theater_archive_batch" => {
                 let session_id = command

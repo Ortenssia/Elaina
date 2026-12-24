@@ -1,6 +1,7 @@
 import React from "react";
 import type { TheaterStageBeat } from "../../../Service/theaterApi";
 import { theaterFoley } from "../theaterFoley";
+import { ReaderWaveformIcon } from "../TheaterReaderBar";
 import type {
   ExtractedTheaterContent,
   TheaterStatusBlock,
@@ -36,6 +37,9 @@ export interface GrimoirePageRendererProps {
   statusExpanded: boolean;
   onToggleStatusExpanded: () => void;
   onOpenWideStatusModal: () => void;
+  activeReaderParagraphIndex?: number | null;
+  readerPlaying?: boolean;
+  onStartReadFromParagraph?: (paragraphIndex: number) => void;
   /** Optional empty-prose or prompt-seed guard on CAPUT 1 in Grimoire mode */
   emptyPlaceholderGuard?: {
     kind: "interactive_launcher" | "prompt_seed" | "unsupported_placeholder";
@@ -71,8 +75,12 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
   statusExpanded,
   onToggleStatusExpanded,
   onOpenWideStatusModal,
+  activeReaderParagraphIndex = null,
+  readerPlaying = false,
+  onStartReadFromParagraph,
   emptyPlaceholderGuard,
 }) => {
+  let renderedGrimoireParaCounter = 0;
   const hasVisibleProseContent = parsedRevealedBeats.some(
     ({ extracted }) =>
       Boolean(extracted.prose?.trim()) ||
@@ -260,6 +268,8 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
 
               const isFirstChunk = !renderedFirstText;
               renderedFirstText = true;
+              const globalParaIdx = renderedGrimoireParaCounter++;
+              const isActiveReaderPara = activeReaderParagraphIndex === globalParaIdx;
               const plainLead = seg.text.replace(
                 /^(?:\*\*|__|\*|~~|<(?:b|strong|i|em|u|s|del|strike|span|font)(?:\s[^>]*)?>)+/i,
                 "",
@@ -269,10 +279,35 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
               return (
                 <p
                   key={`beat-txt-${beat.sequence}-${sIdx}`}
-                  className={`theater-manuscript-para whitespace-pre-wrap select-text ${
+                  data-reader-para={globalParaIdx}
+                  className={`group/para theater-manuscript-para theater-reader-para whitespace-pre-wrap select-text ${
                     useDropCap ? "drop-cap" : ""
-                  } ${isActive ? "newly-arrived text-[#2A1F19]" : "text-[#46382E]"}`}
+                  } ${isActive ? "newly-arrived text-[#2A1F19]" : "text-[#46382E]"} ${
+                    isActiveReaderPara ? "theater-reader-para-active" : ""
+                  }`}
                 >
+                  {onStartReadFromParagraph && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        theaterFoley.playClick("soft");
+                        onStartReadFromParagraph(globalParaIdx);
+                      }}
+                      title="从本段开始朗读"
+                      aria-label="从本段开始朗读"
+                      className={`theater-para-read-btn ${
+                        isActiveReaderPara
+                          ? "opacity-90"
+                          : "opacity-0 group-hover/para:opacity-70 hover:!opacity-100 focus-visible:opacity-100"
+                      }`}
+                    >
+                      <ReaderWaveformIcon
+                        active={isActiveReaderPara && readerPlaying}
+                        className="h-3 w-3"
+                      />
+                    </button>
+                  )}
                   {beatSpeakerDiffers && isFirstChunk ? (
                     <span
                       style={{ fontFamily: "var(--font-display)" }}

@@ -264,7 +264,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   const nativeSyncedLayoutPathRef = useRef<string | null>(
     initialNativeReady && initialPrewarm ? resolveModelLayoutPath(initialPrewarm.layout.cache_dir) : null,
   );
-  const nativeLastRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+  const nativeLastRectRef = useRef<{ left: number; top: number; width: number; height: number; dpr: number } | null>(null);
   const nativeMouthRef = useRef<{ open: number; form: number; active: boolean; nonce: number }>({
     open: 0,
     form: 0,
@@ -1280,16 +1280,18 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       zeroRectRetries = 0;
       cancelZeroRectRetry();
 
+      const dpr = window.devicePixelRatio || 1;
       const prev = nativeLastRectRef.current;
       const movedOrResized =
         !prev
         || Math.abs(rect.left - prev.left) >= 0.5
         || Math.abs(rect.top - prev.top) >= 0.5
         || Math.abs(rect.width - prev.width) >= 0.5
-        || Math.abs(rect.height - prev.height) >= 0.5;
+        || Math.abs(rect.height - prev.height) >= 0.5
+        || Math.abs(dpr - prev.dpr) >= 0.01;
       if (!force && !movedOrResized) return;
 
-      const snapshot = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+      const snapshot = { left: rect.left, top: rect.top, width: rect.width, height: rect.height, dpr };
       nativeLastRectRef.current = snapshot;
 
       const bounds = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
@@ -1306,7 +1308,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           css_top: rect.top,
           css_width: rect.width,
           css_height: rect.height,
-          css_pixel_ratio: window.devicePixelRatio || 1,
+          css_pixel_ratio: dpr,
           client_known_revision: mask.revision,
         })
         .then((reply) => {
@@ -1332,6 +1334,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
     let unlistenRestored: (() => void) | undefined;
     let unlistenModal: (() => void) | undefined;
+    let unlistenScale: (() => void) | undefined;
     void safeListen("companion-restored", () => {
       if (!disposed) scheduleRestoreSync();
     }).then((cleanup) => {
@@ -1346,6 +1349,31 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       if (disposed) cleanup();
       else unlistenModal = cleanup;
     }).catch(() => {});
+    void safeListen<{ scaleFactor?: number }>("companion-scale-changed", () => {
+      if (!disposed) scheduleRestoreSync();
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlistenScale = cleanup;
+    }).catch(() => {});
+
+    let dprMediaQuery: MediaQueryList | null = null;
+    const onDprMediaChange = () => {
+      if (disposed) return;
+      attachDprMediaWatcher();
+      scheduleRestoreSync();
+    };
+    const attachDprMediaWatcher = () => {
+      if (dprMediaQuery) {
+        dprMediaQuery.removeEventListener("change", onDprMediaChange);
+        dprMediaQuery = null;
+      }
+      if (typeof window.matchMedia === "function") {
+        const currentDpr = window.devicePixelRatio || 1;
+        dprMediaQuery = window.matchMedia(`(resolution: ${currentDpr}dppx)`);
+        dprMediaQuery.addEventListener("change", onDprMediaChange);
+      }
+    };
+    attachDprMediaWatcher();
 
     const onResize = () => pushNativeGeometry(false);
     const onFocus = () => {
@@ -1381,8 +1409,13 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       ro?.disconnect();
+      if (dprMediaQuery) {
+        dprMediaQuery.removeEventListener("change", onDprMediaChange);
+        dprMediaQuery = null;
+      }
       unlistenRestored?.();
       unlistenModal?.();
+      unlistenScale?.();
       nativeLastRectRef.current = null;
       syncRenderObject("renderer.mascot", false, 10, null, []);
     };
@@ -1758,7 +1791,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           if (!target || !mask) return;
           const rect = target.getBoundingClientRect();
           if (rect.width <= 0 || rect.height <= 0) return;
-          nativeLastRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+          const dpr = window.devicePixelRatio || 1;
+          nativeLastRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height, dpr };
           void commandBus
             .syncNativeMascotStage({
               visible: true,
@@ -1766,7 +1800,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
               css_top: rect.top,
               css_width: rect.width,
               css_height: rect.height,
-              css_pixel_ratio: window.devicePixelRatio || 1,
+              css_pixel_ratio: dpr,
               client_known_revision: mask.revision,
             })
             .catch(() => {});

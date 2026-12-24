@@ -66,7 +66,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="grimoire-floating-card flex max-h-[88vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[14px]"
+        className="grimoire-floating-card theater-subpanel flex max-h-[88vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[14px]"
       >
         <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
           <div className="flex items-center gap-2 min-w-0">

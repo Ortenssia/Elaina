@@ -298,7 +298,7 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
         >
           <svg
             viewBox="0 0 12 12"
-            className="h-2.5 w-2.5 text-[#B08A4E] shrink-0"
+            className="theater-status-card-icon h-2.5 w-2.5 text-[#B08A4E] shrink-0"
             fill="currentColor"
             aria-hidden="true"
           >
@@ -306,13 +306,15 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
           </svg>
           <span
             style={{ fontFamily: "var(--font-display)" }}
-            className="text-[12.5px] font-semibold tracking-[0.06em] text-[#5C4426] shrink-0"
+            className="theater-status-card-title text-[12.5px] font-semibold tracking-[0.06em] text-[#5C4426] shrink-0"
           >
             {block.title}
           </span>
-          <span className="text-[10.5px] text-[#9A8362] shrink-0">{block.fields.length} 项</span>
+          <span className="theater-status-card-count text-[10.5px] text-[#9A8362] shrink-0">
+            {block.fields.length} 项
+          </span>
           {!expanded && preview.length > 0 && (
-            <span className="text-[11px] text-[#7D6D5E] truncate">
+            <span className="theater-status-card-preview text-[11px] text-[#7D6D5E] truncate">
               {preview.map((f) => `${f.key} ${f.value}`).join(" · ")}
             </span>
           )}
@@ -322,7 +324,7 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
             <button
               type="button"
               onClick={onOpenDrawer}
-              className="text-[#38487E] hover:underline cursor-pointer"
+              className="theater-status-card-action text-[#38487E] hover:underline cursor-pointer"
               title="在左侧书页内全高展开状态档案"
             >
               左侧展开 ↙
@@ -334,7 +336,7 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
               theaterFoley.playClick("soft");
               setExpanded((v) => !v);
             }}
-            className="text-[#8E6F42] hover:text-[#5C4426] cursor-pointer"
+            className="theater-status-card-action text-[#8E6F42] hover:text-[#5C4426] cursor-pointer"
           >
             {expanded ? "收起 ▴" : "展开 ▾"}
           </button>
@@ -342,7 +344,7 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
       </div>
 
       {expanded && (
-        <div className="mt-2.5 pt-2.5 border-t border-[#C5A265]/28 space-y-2.5">
+        <div className="theater-status-card-body mt-2.5 pt-2.5 border-t border-[#C5A265]/28 space-y-2.5">
           {compactFields.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2">
               {compactFields.map((field, idx) => {
@@ -351,10 +353,10 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
                   return (
                     <div key={`${field.key}-${idx}`} className="flex flex-col gap-1 min-w-0 overflow-hidden">
                       <div className="flex items-baseline justify-between gap-1.5 min-w-0">
-                        <span className="text-[11px] text-[#7A6857] truncate" title={field.key}>
+                        <span className="theater-status-field-key text-[11px] text-[#7A6857] truncate" title={field.key}>
                           {field.key}
                         </span>
-                        <span className="font-mono text-[11px] font-semibold text-[#3A2B22] shrink-0">
+                        <span className="theater-status-field-value font-mono text-[11px] font-semibold text-[#3A2B22] shrink-0">
                           {field.value}
                         </span>
                       </div>
@@ -372,12 +374,13 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
                     key={`${field.key}-${idx}`}
                     className="flex items-center justify-between gap-2 min-w-0 overflow-hidden"
                   >
-                    <span className="text-[11px] text-[#7A6857] min-w-0 flex-1 truncate" title={field.key}>
+                    <span className="theater-status-field-key text-[11px] text-[#7A6857] min-w-0 flex-1 truncate" title={field.key}>
                       {field.key}
                     </span>
                     <span
                       title={field.value}
-                      className={`max-w-[62%] truncate px-2 py-0.5 rounded-full text-[10.5px] font-medium border shrink-0 ${STATUS_BADGE_TONE[tone]}`}
+                      data-tone={tone}
+                      className={`theater-status-pill max-w-[62%] truncate px-2 py-0.5 rounded-full text-[10.5px] font-medium border shrink-0 ${STATUS_BADGE_TONE[tone]}`}
                     >
                       {field.value}
                     </span>
@@ -392,14 +395,18 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
               {textFields.map((field, idx) => (
                 <div
                   key={`txt-${field.key}-${idx}`}
-                  className={`text-[12px] leading-[1.68] ${
+                  className={`theater-status-text-row text-[12px] leading-[1.68] ${
                     idx > 0 || compactFields.length > 0
                       ? "border-t border-[#E6D7BA]/70 pt-1.5"
                       : ""
                   }`}
                 >
-                  <span className="font-medium text-[#6B4E2D] mr-1.5">{field.key}：</span>
-                  <span className="text-[#352820] whitespace-pre-wrap">{field.value}</span>
+                  <span className="theater-status-field-key font-medium text-[#6B4E2D] mr-1.5">
+                    {field.key}：
+                  </span>
+                  <span className="theater-status-field-value text-[#352820] whitespace-pre-wrap">
+                    {field.value}
+                  </span>
                 </div>
               ))}
             </div>

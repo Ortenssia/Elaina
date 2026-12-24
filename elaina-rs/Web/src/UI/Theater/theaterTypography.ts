@@ -190,7 +190,7 @@ export function createDefaultTypographyConfig(): TheaterTypographyConfig {
   const base = TYPOGRAPHY_PALETTE_PRESETS[0];
   return {
     presetId: base.id,
-    baseFontSize: 15.5,
+    baseFontSize: 16.5,
     lineHeight: 1.88,
     inferActionDialogue: true,
     worldbookGlossEnabled: true,

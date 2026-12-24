@@ -19,12 +19,42 @@ export function useFreeWindowSize(startupVisible = false) {
     let listening = false;
     let revision = 0;
     let modalOpen = false;
+    let modalRestoringUntil = 0;
     let unlistenModal: (() => void) | undefined;
+    let unlistenRestored: (() => void) | undefined;
+    const ensureDesktopRestoredIfNeeded = () => {
+      if (disposed || startupVisible || modalOpen || desktopGeometryChanging()) return;
+      if (localStorage.getItem(DESKTOP_LAYOUT_KEY) !== "true") return;
+      if (isDesktopLayoutSurface()) {
+        setIsDesktop(true);
+        return;
+      }
+      void expandToDesktop()
+        .then(() => {
+          if (!disposed) setIsDesktop(true);
+        })
+        .catch(() => {});
+    };
     void safeListen<{ open?: boolean }>("in-place-modal-changed", (event) => {
-      modalOpen = Boolean(event.payload?.open);
+      const nextOpen = Boolean(event.payload?.open);
+      if (modalOpen && !nextOpen) {
+        modalRestoringUntil = Date.now() + 1500;
+      }
+      modalOpen = nextOpen;
+      if (!nextOpen) {
+        window.setTimeout(ensureDesktopRestoredIfNeeded, 120);
+      }
     }).then((cleanup) => {
       if (disposed) cleanup();
       else unlistenModal = cleanup;
+    }).catch(() => {});
+    void safeListen("companion-restored", () => {
+      if (disposed) return;
+      modalRestoringUntil = Date.now() + 1500;
+      window.setTimeout(ensureDesktopRestoredIfNeeded, 80);
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlistenRestored = cleanup;
     }).catch(() => {});
     const save = () => {
       const currentRevision = ++revision;
@@ -32,12 +62,18 @@ export function useFreeWindowSize(startupVisible = false) {
       timer = window.setTimeout(async () => {
         try {
           if (startupVisible || modalOpen || desktopGeometryChanging()) return;
+          if (Date.now() < modalRestoringUntil) return;
           const maximized = await appWindow.isMaximized();
           if (disposed || modalOpen || currentRevision !== revision) return;
           const desktop = isDesktopLayoutSurface();
           setIsDesktop(maximized || desktop);
           if (maximized || desktop) return;
-          localStorage.removeItem(DESKTOP_LAYOUT_KEY);
+          // Do not wipe saved multi-monitor desktop layout on transient DPI/modal deltas;
+          // only clear when the user genuinely shrunk to a normal single-window surface.
+          if (localStorage.getItem(DESKTOP_LAYOUT_KEY) === "true") {
+            ensureDesktopRestoredIfNeeded();
+            return;
+          }
           const { innerWidth: width, innerHeight: height } = window;
           if (width >= 480 && height >= 360) {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({ width, height }));
@@ -99,6 +135,7 @@ export function useFreeWindowSize(startupVisible = false) {
       disposed = true;
       window.clearTimeout(timer);
       unlistenModal?.();
+      unlistenRestored?.();
       if (listening) {
         window.removeEventListener("resize", save);
         window.removeEventListener("elaina-desktop-geometry-settled", save);

@@ -7,8 +7,8 @@ let changing = false;
 let desktopSize: { width: number; height: number } | null = null;
 export const desktopGeometryChanging = () => changing;
 export const isDesktopLayoutSurface = () => !!desktopSize
-  && Math.abs(window.innerWidth - desktopSize.width) < 2
-  && Math.abs(window.innerHeight - desktopSize.height) < 2;
+  && Math.abs(window.innerWidth - desktopSize.width) <= 8
+  && Math.abs(window.innerHeight - desktopSize.height) <= 8;
 
 export function layoutVisibleAreas(width: number, height: number): VisibleArea[] {
   return isDesktopLayoutSurface() && desktopAreas.length ? desktopAreas : [{ x: 0, y: 0, width, height }];
@@ -22,10 +22,12 @@ export function rebaseDesktopScene(
   before: DesktopGeometry, after: DesktopGeometry,
   position: { x: number; y: number }, zoom: number,
 ) {
-  const ratio = before.scale / after.scale;
+  const safeBeforeScale = Number.isFinite(before.scale) && before.scale > 0 ? before.scale : 1;
+  const safeAfterScale = Number.isFinite(after.scale) && after.scale > 0 ? after.scale : 1;
+  const ratio = safeBeforeScale / safeAfterScale;
   return { zoom: zoom * ratio, position: {
-    x: (before.x - after.x) / after.scale + (before.width + position.x) * ratio - after.width,
-    y: (before.y - after.y) / after.scale + (before.height + position.y) * ratio - after.height,
+    x: (before.x - after.x) / safeAfterScale + (before.width + position.x) * ratio - after.width,
+    y: (before.y - after.y) / safeAfterScale + (before.height + position.y) * ratio - after.height,
   } };
 }
 
@@ -77,20 +79,31 @@ async function performDesktopExpansion() {
       }
       await new Promise(resolve => window.setTimeout(resolve, 80));
       after = await geometry();
-      if (Math.abs(after.x - x) <= 2 && Math.abs(after.y - y) <= 2
-        && Math.abs(after.width * after.scale - width) <= 2 && Math.abs(after.height * after.scale - height) <= 2
-        && Math.abs(window.innerWidth * window.devicePixelRatio - width) <= 4 && Math.abs(window.innerHeight * window.devicePixelRatio - height) <= 4) break;
+      const dprTolerance = Math.max(16, Math.ceil((window.devicePixelRatio || after.scale || 1) * 12));
+      if (Math.abs(after.x - x) <= 4 && Math.abs(after.y - y) <= 4
+        && Math.abs(after.width * after.scale - width) <= 4 && Math.abs(after.height * after.scale - height) <= 4
+        && Math.abs(window.innerWidth * window.devicePixelRatio - width) <= dprTolerance
+        && Math.abs(window.innerHeight * window.devicePixelRatio - height) <= dprTolerance) break;
     }
-    if (Math.abs(after.x - x) > 2 || Math.abs(after.y - y) > 2
-      || Math.abs(after.width * after.scale - width) > 2 || Math.abs(after.height * after.scale - height) > 2
-      || Math.abs(window.innerWidth * window.devicePixelRatio - width) > 4 || Math.abs(window.innerHeight * window.devicePixelRatio - height) > 4) {
+    const finalDprTolerance = Math.max(16, Math.ceil((window.devicePixelRatio || after.scale || 1) * 12));
+    if (Math.abs(after.x - x) > 4 || Math.abs(after.y - y) > 4
+      || Math.abs(after.width * after.scale - width) > 4 || Math.abs(after.height * after.scale - height) > 4
+      || Math.abs(window.innerWidth * window.devicePixelRatio - width) > finalDprTolerance
+      || Math.abs(window.innerHeight * window.devicePixelRatio - height) > finalDprTolerance) {
       throw new Error("窗口管理器未允许完整桌面范围");
     }
     // Match the actual WebView's rounded CSS viewport for scene anchoring.
-    after = { ...after, width: window.innerWidth, height: window.innerHeight, scale: window.devicePixelRatio };
+    const cssScale = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : after.scale;
+    after = { ...after, width: window.innerWidth, height: window.innerHeight, scale: cssScale };
     desktopSize = { width: after.width, height: after.height };
-    desktopAreas = monitors.map(m => ({ x: (m.position.x - after.x) / after.scale,
-      y: (m.position.y - after.y) / after.scale, width: m.size.width / after.scale, height: m.size.height / after.scale }));
+    desktopAreas = monitors.map(m => ({
+      x: (m.position.x - after.x) / cssScale,
+      y: (m.position.y - after.y) / cssScale,
+      width: m.size.width / cssScale,
+      height: m.size.height / cssScale,
+    }));
     try { localStorage.setItem(DESKTOP_LAYOUT_KEY, "true"); } catch { /* Optional preference. */ }
     return { before: sceneBefore, after };
   } catch (error) {

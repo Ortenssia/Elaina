@@ -103,6 +103,155 @@ export function hasRichInlineStyledHtml(text: string): boolean {
   );
 }
 
+/**
+ * Splits `tavern_compat` narrative prose on any run of 1+ blank lines (`\n\n+`) so paragraph
+ * breaks render as clean `<p>` spacing (`0.7em`) rather than an empty line plus paragraph margin.
+ */
+export function splitTavernProseParagraphs(text: string): string[] {
+  const normalized = (text || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/^(?:[ \t]*\n)+/, "")
+    .replace(/(?:\n[ \t]*)+$/, "");
+  if (!normalized) return [];
+  return normalized
+    .split(/\n(?:[ \t]*\n)+/)
+    .map((p) => p.replace(/^[ \t]*\n+|\n+[ \t]*$/g, ""))
+    .filter((p) => p.trim().length > 0);
+}
+
+export interface TavernProseOrHtmlSegment {
+  kind: "prose" | "html";
+  text: string;
+  /**
+   * True for extracted top-level block HTML (`<details>`, `<table>`, `<div>`, `<section>`,
+   * `<blockquote>`, `<style>`) where raw indentation newlines should NOT render as
+   * `white-space: pre-wrap` blank gaps.
+   */
+  isBlockHtml?: boolean;
+}
+
+const TOP_LEVEL_BLOCK_OPEN_RE =
+  /<(details|table|div|section|blockquote|style)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+
+function findBalancedBlockEnd(source: string, tagName: string, afterOpenIndex: number): number {
+  const tagRe = new RegExp(
+    `<(\\/?)${tagName}\\b((?:"[^"]*"|'[^']*'|[^>"'])*)>`,
+    "gi",
+  );
+  tagRe.lastIndex = afterOpenIndex;
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(source)) !== null) {
+    const isClose = m[1] === "/";
+    const attrs = m[2] || "";
+    const isSelfClosing = !isClose && /\/\s*$/.test(attrs);
+    if (isClose) {
+      depth -= 1;
+      if (depth === 0) {
+        return m.index + m[0].length;
+      }
+    } else if (!isSelfClosing) {
+      depth += 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Splits a `tavern_compat` prose chunk into ordered plain-prose paragraphs (`kind: "prose"`)
+ * and inline/block HTML fragments (`kind: "html"`), so a trailing `<details>` status panel or
+ * single styled paragraph never pulls surrounding plain narrative prose into Shadow DOM
+ * (preserving `<TheaterStaticRichText>` dialogue coloring & worldbook gloss underlines).
+ */
+export function splitTavernProseAndHtmlSegments(text: string): TavernProseOrHtmlSegment[] {
+  const normalized = (text || "").replace(/\r\n?/g, "\n");
+  if (!normalized.trim()) return [];
+
+  const pushPlainText = (plain: string, out: TavernProseOrHtmlSegment[]) => {
+    const paras = splitTavernProseParagraphs(plain);
+    for (const para of paras) {
+      if (hasRichInlineStyledHtml(para)) {
+        out.push({ kind: "html", text: para, isBlockHtml: false });
+      } else {
+        out.push({ kind: "prose", text: para });
+      }
+    }
+  };
+
+  if (!normalized.includes("<")) {
+    const out: TavernProseOrHtmlSegment[] = [];
+    pushPlainText(normalized, out);
+    return out;
+  }
+
+  const out: TavernProseOrHtmlSegment[] = [];
+  let cursor = 0;
+  let scanPos = 0;
+
+  while (scanPos < normalized.length) {
+    TOP_LEVEL_BLOCK_OPEN_RE.lastIndex = scanPos;
+    const openMatch = TOP_LEVEL_BLOCK_OPEN_RE.exec(normalized);
+    if (!openMatch) break;
+
+    const tagName = openMatch[1].toLowerCase();
+    const attrs = openMatch[2] || "";
+    const openStart = openMatch.index;
+    const openEnd = openStart + openMatch[0].length;
+
+    if (/\/\s*$/.test(attrs)) {
+      scanPos = openEnd;
+      continue;
+    }
+
+    let blockEnd = findBalancedBlockEnd(normalized, tagName, openEnd);
+    if (blockEnd === -1) {
+      // Unclosed tag: advance past this tag and let paragraph-level fallback handle it safely.
+      scanPos = openEnd;
+      continue;
+    }
+
+    // If a `<style>...</style>` block is immediately followed (ignoring whitespace) by a
+    // top-level HTML block, keep them together in one Shadow DOM segment so the CSS applies.
+    if (tagName === "style") {
+      const rest = normalized.slice(blockEnd);
+      const nextWs = rest.match(/^[ \t\n]*/)?.[0].length ?? 0;
+      TOP_LEVEL_BLOCK_OPEN_RE.lastIndex = blockEnd + nextWs;
+      const nextOpen = TOP_LEVEL_BLOCK_OPEN_RE.exec(normalized);
+      if (nextOpen && nextOpen.index === blockEnd + nextWs) {
+        const nextTag = nextOpen[1].toLowerCase();
+        const nextAttrs = nextOpen[2] || "";
+        if (!/\/\s*$/.test(nextAttrs)) {
+          const nextEnd = findBalancedBlockEnd(
+            normalized,
+            nextTag,
+            nextOpen.index + nextOpen[0].length,
+          );
+          if (nextEnd !== -1) {
+            blockEnd = nextEnd;
+          }
+        }
+      }
+    }
+
+    if (openStart > cursor) {
+      pushPlainText(normalized.slice(cursor, openStart), out);
+    }
+
+    const htmlBlock = normalized.slice(openStart, blockEnd).trim();
+    if (htmlBlock) {
+      out.push({ kind: "html", text: htmlBlock, isBlockHtml: true });
+    }
+    cursor = blockEnd;
+    scanPos = blockEnd;
+  }
+
+  if (cursor < normalized.length) {
+    pushPlainText(normalized.slice(cursor), out);
+  }
+
+  return out;
+}
+
 export function scriptProducesHtmlSkinWidget(script: TheaterRegexScript): boolean {
   if (!script?.enabled || !script.markdownOnly || !script.findRegex?.trim()) return false;
   if (script.promptOnly && !script.markdownOnly) return false;

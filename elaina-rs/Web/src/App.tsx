@@ -605,6 +605,7 @@ function MainWindow() {
       microThought,
       closeEyes,
       theaterOpen: theaterWindowOpen,
+      isWindowReady: windowShell.isWindowReady,
       mascotRenderScale: normalizeMascotRenderScale(runtimeConfig?.companion.mascot_render_scale),
       mascotOnlyCapture,
       companionCaptureSuppressed,

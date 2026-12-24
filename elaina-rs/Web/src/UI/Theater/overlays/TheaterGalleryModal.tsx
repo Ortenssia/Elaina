@@ -406,7 +406,7 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="parchment-page flex h-[min(86vh,780px)] w-[min(94vw,1060px)] flex-col overflow-hidden rounded-[14px] border border-[#C5A265]/75 shadow-[0_24px_60px_rgba(38,24,12,0.34)] text-[#2F231D]"
+        className="parchment-page theater-subpanel flex h-[min(86vh,780px)] w-[min(94vw,1060px)] flex-col overflow-hidden rounded-[14px] border border-[#C5A265]/75 shadow-[0_24px_60px_rgba(38,24,12,0.34)] text-[#2F231D]"
       >
         {/* Header */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#D6BE94] bg-[#F5ECDA]/92 px-4 py-3">

@@ -151,6 +151,10 @@ impl AppRuntime {
         self.theater.flush_catalog_now()
     }
 
+    pub fn prewarm_theater_catalog(&self) -> bool {
+        self.theater.prewarm_catalog()
+    }
+
     pub fn new_with_root(
         config: RuntimeConfig,
         repo: Arc<dyn MemoryRepo>,

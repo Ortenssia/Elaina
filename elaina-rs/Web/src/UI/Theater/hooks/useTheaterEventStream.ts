@@ -35,6 +35,7 @@ export interface UseTheaterEventStreamParams {
     } | null>
   >;
   setActiveSession: React.Dispatch<React.SetStateAction<TheaterSession | null>>;
+  setPersonaAnalyzerRunning?: React.Dispatch<React.SetStateAction<boolean>>;
   showNotice: (msg: string) => void;
 }
 
@@ -58,6 +59,7 @@ export function useTheaterEventStream({
   setSpresetPhase,
   setLiveAtmosphere,
   setActiveSession,
+  setPersonaAnalyzerRunning,
   showNotice,
 }: UseTheaterEventStreamParams): void {
   useEffect(() => {
@@ -348,6 +350,30 @@ export function useTheaterEventStream({
               setActiveSession(fresh);
             })
             .catch(() => {});
+        }
+      } else if (
+        (p.event === "persona_analyzer_updated" || p.event === "theater-persona-analyzer-updated") &&
+        typeof p.sessionId === "string"
+      ) {
+        if (activeSessionIdRef.current === p.sessionId) {
+          const status = typeof p.status === "string" ? p.status : "";
+          if (status === "running") {
+            setPersonaAnalyzerRunning?.(true);
+          } else if (status === "done") {
+            setPersonaAnalyzerRunning?.(false);
+            const targetSid = p.sessionId;
+            void theaterApi
+              .getSession(targetSid)
+              .then((fresh) => {
+                if (activeSessionIdRef.current !== targetSid) return;
+                setActiveSession(fresh);
+              })
+              .catch(() => {});
+          } else if (status === "error") {
+            setPersonaAnalyzerRunning?.(false);
+            const errMsg = typeof p.error === "string" && p.error.trim() ? p.error.trim() : "未知错误";
+            showNotice(`动态人设后台分析未完成：${errMsg}`);
+          }
         }
       } else if (p.event === "turn_finished" && sendingRef.current) {
         if (

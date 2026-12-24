@@ -25,12 +25,15 @@ import type {
   TheaterStageSurfaceTheme,
 } from "../../../Sandbox/themeTokens";
 import {
-  hasRichInlineStyledHtml,
   prepareTavernCompatPageContent,
+  splitTavernProseAndHtmlSegments,
+  splitTavernProseParagraphs,
   type TavernCompatHtmlWidgetItem,
   type TavernCompatPreparedPage,
 } from "./tavernCompatPipeline";
+export { splitTavernProseParagraphs };
 import { TheaterLightShadowWidget } from "./TheaterLightShadowWidget";
+import { ReaderWaveformIcon } from "../TheaterReaderBar";
 import {
   TheaterInkBleedText,
   TheaterStaticRichText,
@@ -81,6 +84,9 @@ export interface TavernCompatRendererProps {
   onCardUpdated?: (card: TheaterCharacterCard) => void;
   onGlobalRegexUpdated?: (regexes: TheaterRegexScript[]) => void;
   onTriggerContinue?: () => void;
+  activeReaderParagraphIndex?: number | null;
+  readerPlaying?: boolean;
+  onStartReadFromParagraph?: (paragraphIndex: number) => void;
   /** Shown when CAPUT 1 is a host-DOM script placeholder or short AI prompt-seed opening */
   unsupportedPlaceholderBanner?: {
     kind: "prompt_seed" | "unsupported_placeholder";
@@ -89,22 +95,6 @@ export interface TavernCompatRendererProps {
     onOpenOpeningPicker?: () => void;
     onGeneratePromptSeed?: () => void;
   } | null;
-}
-
-/**
- * Splits `tavern_compat` narrative prose on any run of 1+ blank lines (`\n\n+`) so paragraph
- * breaks render as clean `<p>` spacing (`0.7em`) rather than an empty line plus paragraph margin.
- */
-export function splitTavernProseParagraphs(text: string): string[] {
-  const normalized = (text || "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/^(?:[ \t]*\n)+/, "")
-    .replace(/(?:\n[ \t]*)+$/, "");
-  if (!normalized) return [];
-  return normalized
-    .split(/\n(?:[ \t]*\n)+/)
-    .map((p) => p.replace(/^[ \t]*\n+|\n+[ \t]*$/g, ""))
-    .filter((p) => p.trim().length > 0);
 }
 
 /**
@@ -158,6 +148,9 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
   onCardUpdated,
   onGlobalRegexUpdated,
   onTriggerContinue,
+  activeReaderParagraphIndex = null,
+  readerPlaying = false,
+  onStartReadFromParagraph,
   unsupportedPlaceholderBanner,
 }) => {
   const [activeJsWidgetIds, setActiveJsWidgetIds] = useState<string[]>([]);
@@ -371,6 +364,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
   };
 
   let interactiveMountOrder = 0;
+  let renderedProseParaCounter = 0;
 
   const renderInlineWidget = (w: TavernCompatHtmlWidgetItem) => {
     const isStatic = Boolean(w.isStaticLightHtml);
@@ -577,50 +571,109 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
         if (block.kind !== "prose") {
           return renderInlineWidget(block.widget);
         }
-        if (hasRichInlineStyledHtml(block.text)) {
-          const compactHtml = block.text
-            .replace(/\r\n?/g, "\n")
-            .replace(/\n(?:[ \t]*\n){2,}/g, "\n\n");
-          return (
-            <div
-              key={`tavern-prose-html-${turnId}-${bIdx}`}
-              className="tavern-prose-column"
-            >
-              <TheaterLightShadowWidget
-                html={compactHtml}
-                preserveWhitespace
-                stageTheme={stageTheme}
-                cardAccent={cardAccent}
-                className={`theater-manuscript-para select-text ${
-                  isModernSurface ? "tavern-modern-prose" : ""
-                }`}
-              />
-            </div>
-          );
+        const segments = splitTavernProseAndHtmlSegments(block.text);
+        if (segments.length === 0) return null;
+        const grouped: Array<
+          | { kind: "prose_group"; paragraphs: string[] }
+          | { kind: "html"; text: string; isBlockHtml: boolean }
+        > = [];
+        for (const seg of segments) {
+          if (seg.kind === "prose") {
+            const last = grouped[grouped.length - 1];
+            if (last && last.kind === "prose_group") {
+              last.paragraphs.push(seg.text);
+            } else {
+              grouped.push({ kind: "prose_group", paragraphs: [seg.text] });
+            }
+          } else {
+            grouped.push({
+              kind: "html",
+              text: seg.text,
+              isBlockHtml: Boolean(seg.isBlockHtml),
+            });
+          }
         }
-        const paragraphs = splitTavernProseParagraphs(block.text);
-        if (paragraphs.length === 0) return null;
         return (
-          <div
-            key={`tavern-prose-${turnId}-${bIdx}`}
-            className="tavern-prose-column tavern-prose-flow"
-          >
-            {paragraphs.map((para, pIdx) => (
-              <p
-                key={`tavern-prose-${turnId}-${bIdx}-p-${pIdx}`}
-                className={`theater-manuscript-para whitespace-pre-wrap select-text ${
-                  isModernSurface ? "tavern-modern-prose" : "text-[#2A1F19]"
-                }`}
-              >
-                <TheaterStaticRichText
-                  text={para}
-                  typography={effectiveTavernTypography}
-                  worldbookTerms={activeWorldbookGlossTerms}
-                  calmGlossMode={true}
-                />
-              </p>
-            ))}
-          </div>
+          <React.Fragment key={`tavern-prose-block-${turnId}-${bIdx}`}>
+            {grouped.map((item, gIdx) => {
+              if (item.kind === "html") {
+                const compactHtml = item.isBlockHtml
+                  ? item.text
+                  : item.text
+                      .replace(/\r\n?/g, "\n")
+                      .replace(/\n(?:[ \t]*\n){2,}/g, "\n\n");
+                return (
+                  <div
+                    key={`tavern-prose-html-${turnId}-${bIdx}-${gIdx}`}
+                    className={item.isBlockHtml ? "tavern-prose-column my-2" : "tavern-prose-column"}
+                  >
+                    <TheaterLightShadowWidget
+                      html={compactHtml}
+                      preserveWhitespace={!item.isBlockHtml}
+                      stageTheme={stageTheme}
+                      cardAccent={cardAccent}
+                      className={
+                        item.isBlockHtml
+                          ? "select-text"
+                          : `theater-manuscript-para select-text ${
+                              isModernSurface ? "tavern-modern-prose" : ""
+                            }`
+                      }
+                    />
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={`tavern-prose-${turnId}-${bIdx}-${gIdx}`}
+                  className="tavern-prose-column tavern-prose-flow"
+                >
+                  {item.paragraphs.map((para, pIdx) => {
+                    const globalParaIdx = renderedProseParaCounter++;
+                    const isActiveReaderPara = activeReaderParagraphIndex === globalParaIdx;
+                    return (
+                      <p
+                        key={`tavern-prose-${turnId}-${bIdx}-${gIdx}-p-${pIdx}`}
+                        data-reader-para={globalParaIdx}
+                        className={`group/para theater-manuscript-para theater-reader-para whitespace-pre-wrap select-text ${
+                          isModernSurface ? "tavern-modern-prose" : "text-[#2A1F19]"
+                        } ${isActiveReaderPara ? "theater-reader-para-active" : ""}`}
+                      >
+                        {onStartReadFromParagraph && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              theaterFoley.playClick("soft");
+                              onStartReadFromParagraph(globalParaIdx);
+                            }}
+                            title="从本段开始朗读"
+                            aria-label="从本段开始朗读"
+                            className={`theater-para-read-btn ${
+                              isActiveReaderPara
+                                ? "opacity-90"
+                                : "opacity-0 group-hover/para:opacity-70 hover:!opacity-100 focus-visible:opacity-100"
+                            }`}
+                          >
+                            <ReaderWaveformIcon
+                              active={isActiveReaderPara && readerPlaying}
+                              className="h-3 w-3"
+                            />
+                          </button>
+                        )}
+                        <TheaterStaticRichText
+                          text={para}
+                          typography={effectiveTavernTypography}
+                          worldbookTerms={activeWorldbookGlossTerms}
+                          calmGlossMode={true}
+                        />
+                      </p>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </React.Fragment>
         );
       })}
 
@@ -632,7 +685,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[88vh] w-full max-w-[960px] flex-col overflow-hidden rounded-2xl border border-[#C5A265]/75 bg-[#FAF4E8] shadow-[0_22px_54px_rgba(32,20,10,0.34)]"
+            className="theater-subpanel flex max-h-[88vh] w-full max-w-[960px] flex-col overflow-hidden rounded-2xl border border-[#C5A265]/75 bg-[#FAF4E8] shadow-[0_22px_54px_rgba(32,20,10,0.34)]"
           >
             <div className="flex items-center justify-between border-b border-[#DFC9A1] bg-[#F4EBD7] px-4 py-2.5 text-[12.5px] text-[#3B2C1D]">
               <div className="flex items-center gap-2 font-semibold">

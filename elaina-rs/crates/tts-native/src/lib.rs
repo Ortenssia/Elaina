@@ -11,7 +11,9 @@
 pub mod backend;
 pub mod bundle;
 pub mod chunk_ola;
+pub mod indextts25;
 pub mod jp_g2p;
+pub mod kokoro_zh;
 pub mod lifecycle;
 #[cfg(feature = "ort-runtime")]
 pub mod ort_backend;
@@ -33,6 +35,20 @@ pub use ort_backend::{ExecutionProviderPreference, OrtStockSbv2Backend};
 pub use chunk_ola::{
     encode_pcm_f32_to_wav, extract_lip_sync_frames, plan_sliding_chunks, stitch_chunk_waveforms,
     stitch_clauses_crossfade, ChunkWindow, LipSyncFrame,
+};
+pub use indextts25::{
+    apply_emotion_vector, discover_indextts25_bundle, IndexTts25BundlePaths,
+    IndexTts25BundleStatus, IndexTts25EmotionMatrix, IndexTts25Engine, IndexTts25Request,
+    IndexTts25SynthesisOutput, IndexTts25Tokenizer, INDEXTTS25_EMOTION_LABELS,
+    INDEXTTS25_SAMPLE_RATE,
+};
+pub use kokoro_zh::{
+    discover_kokoro_zh_bundle, parse_kokoro_voice_expression, resolve_kokoro_speaker_index,
+    split_rp_prosody_clauses, verbalize_numbers_and_normalize_rp, KokoroBundlePaths,
+    KokoroBundleStatus, KokoroLexicon, KokoroPhonemeChunk, KokoroSynthesisOutput,
+    KokoroVoiceBank, KokoroVoicePreset, KokoroZhEngine, KOKORO_CURATED_PRESETS,
+    KOKORO_DEFAULT_DIALOGUE_VOICE, KOKORO_DEFAULT_NARRATOR_VOICE, KOKORO_NUM_SPEAKERS,
+    KOKORO_SPEAKER_NAMES, KOKORO_ZH_SAMPLE_RATE,
 };
 pub use lifecycle::{NativeTtsStatus, PowerState, TtsActorHandle};
 pub use prosody::{resolve_prosody_preset, slerp_256, AnchorBank, AnchorEntry, ResolvedProsody};

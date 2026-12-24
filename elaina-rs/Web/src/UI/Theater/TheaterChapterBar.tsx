@@ -8,6 +8,8 @@ import type {
 import type { ClassifiedOpeningGreeting } from "./openingGreetings";
 import { theaterFoley } from "./theaterFoley";
 import type { TheaterChapterIndexEntry } from "./TheaterInteractionOverlays";
+import { ReaderWaveformIcon } from "./TheaterReaderBar";
+import type { TheaterReaderStatus } from "./hooks/useTheaterReader";
 import { toRomanNumeral } from "./theaterReadingHelpers";
 
 export interface TheaterChapterBarProps {
@@ -46,6 +48,8 @@ export interface TheaterChapterBarProps {
   onContinueCurrentPage: () => void;
   onRegenerateCurrentPage: () => void;
   onRequestDeleteChapter: (entry: TheaterChapterIndexEntry) => void;
+  readerStatus?: TheaterReaderStatus;
+  onToggleReadPage?: () => void;
 }
 
 /**
@@ -89,6 +93,8 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
   onContinueCurrentPage,
   onRegenerateCurrentPage,
   onRequestDeleteChapter,
+  readerStatus = "idle",
+  onToggleReadPage,
 }: TheaterChapterBarProps) {
   return (
     <div
@@ -320,10 +326,10 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
         })()}
       </div>
 
-      {/* Quiet Marginalia Actions: Draft Switcher + 润色 · 续写 · 重演 · 删除 · 从此分岔 */}
-      {currentStoryNode && !sending && (
+      {/* Quiet Marginalia Actions: Draft Switcher + 朗读 · 润色 · 续写 · 重演 · 删除 · 从此分岔 */}
+      {activeSession && !sending && (
         <div className="flex items-center gap-2 shrink-0 text-[11px]">
-          {currentNodeSiblings.length > 1 && (
+          {currentStoryNode && currentNodeSiblings.length > 1 && (
             <div
               className={`flex items-center gap-1 ${
                 isModernTavernSurface
@@ -370,53 +376,82 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                 : "opacity-55 group-hover/page:opacity-100 focus-within:opacity-100"
             }`}
           >
-            <button
-              type="button"
-              onClick={onStartEditCurrentPage}
-              className={`theater-marginalia-btn text-[11px] ${editingNodeId ? "active" : ""}`}
-              title="原位修改本页正文与台词"
-            >
-              润色
-            </button>
-            <button
-              type="button"
-              onClick={onContinueCurrentPage}
-              className="theater-marginalia-btn text-[11px]"
-              title="紧接本页末尾原地续写（适合回复被截断或意犹未尽时补全）"
-            >
-              续写
-            </button>
-            <button
-              type="button"
-              onClick={onRegenerateCurrentPage}
-              className="theater-marginalia-btn text-[11px]"
-              title="保留当前版本，重新生成一版新草稿 (R)"
-            >
-              重演
-            </button>
-            {storyNodesCount > 1 && (
+            {onToggleReadPage && (
               <button
                 type="button"
+                data-testid="chapter-read-btn"
                 onClick={() => {
                   theaterFoley.playClick("soft");
-                  const entry = chapterIndexEntries[activePageIndex];
-                  if (entry) onRequestDeleteChapter(entry);
+                  onToggleReadPage();
                 }}
-                className="theater-marginalia-btn text-[11px] hover:!text-[#9E3B49]"
-                title="删除本页章节（支持仅删此章或连同后续剪除，快捷键 Shift+Delete）"
+                className={`theater-marginalia-btn inline-flex items-center gap-1 text-[11px] ${
+                  readerStatus !== "idle" ? "active" : ""
+                }`}
+                title={
+                  readerStatus !== "idle"
+                    ? "停止本页语音朗读"
+                    : "使用本地中文语音朗读本页正文（支持旁白/对白双轨声线）"
+                }
+                aria-pressed={readerStatus !== "idle"}
               >
-                删除
+                <ReaderWaveformIcon
+                  active={readerStatus === "playing" || readerStatus === "loading"}
+                  className="h-3 w-3"
+                />
+                <span>{readerStatus !== "idle" ? "停读" : "朗读"}</span>
               </button>
             )}
-            {isViewingHistory && (
-              <button
-                type="button"
-                onClick={() => onSelectTreeNode(currentStoryNode.id, false)}
-                className="theater-marginalia-btn active text-[11px]"
-                title="从此页分岔继续（原后续分支仍保留在分支树中）"
-              >
-                从此分岔
-              </button>
+            {currentStoryNode && (
+              <>
+                <button
+                  type="button"
+                  onClick={onStartEditCurrentPage}
+                  className={`theater-marginalia-btn text-[11px] ${editingNodeId ? "active" : ""}`}
+                  title="原位修改本页正文与台词"
+                >
+                  润色
+                </button>
+                <button
+                  type="button"
+                  onClick={onContinueCurrentPage}
+                  className="theater-marginalia-btn text-[11px]"
+                  title="紧接本页末尾原地续写（适合回复被截断或意犹未尽时补全）"
+                >
+                  续写
+                </button>
+                <button
+                  type="button"
+                  onClick={onRegenerateCurrentPage}
+                  className="theater-marginalia-btn text-[11px]"
+                  title="保留当前版本，重新生成一版新草稿 (R)"
+                >
+                  重演
+                </button>
+                {storyNodesCount > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      const entry = chapterIndexEntries[activePageIndex];
+                      if (entry) onRequestDeleteChapter(entry);
+                    }}
+                    className="theater-marginalia-btn text-[11px] hover:!text-[#9E3B49]"
+                    title="删除本页章节（支持仅删此章或连同后续剪除，快捷键 Shift+Delete）"
+                  >
+                    删除
+                  </button>
+                )}
+                {isViewingHistory && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectTreeNode(currentStoryNode.id, false)}
+                    className="theater-marginalia-btn active text-[11px]"
+                    title="从此页分岔继续（原后续分支仍保留在分支树中）"
+                  >
+                    从此分岔
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

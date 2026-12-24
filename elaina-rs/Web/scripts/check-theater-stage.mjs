@@ -1012,8 +1012,8 @@ try {
   );
   assert.match(
     windowSrc,
-    /\{!isModernTavernSurface && \(\s*<div[\s\S]*?border-\[#C5A265\]\/28/,
-    "TheaterWindow must hide the brass inner border frame on modern tavern_compat surfaces",
+    /\{!isModernTavernSurface && !isWindowMaximized && \(\s*<div[\s\S]*?border-\[#C5A265\]\/28/,
+    "TheaterWindow must hide the brass inner border frame on modern tavern_compat surfaces and maximized windows",
   );
   assert.match(
     windowSrc,
@@ -1056,13 +1056,17 @@ try {
     "TheaterCanvasStreamView must apply .tavern-modern-prose on modern surfaces",
   );
 
-  // 24. Typography Polish (#80): tavern_compat 42em reading column (widgets stay full width),
+  // 24. Typography Polish (#80 + #121): full-width tavern_compat reading flow (no narrow 42em walls),
   // real static WenKai font weights (no `100 900` faux bold), `font-synthesis-weight: none`,
   // dialogue weight 500, and calm var(--card-accent) name-highlight underline in tavern_compat.
   assert.match(
     folioCssSrc,
-    /\.tavern-prose-column\s*\{[^}]*max-width:\s*42em[^}]*margin-inline:\s*auto/s,
-    "TheaterFolio.css must define .tavern-prose-column with max-width: 42em and margin-inline: auto",
+    /\.tavern-prose-column\s*\{[^}]*max-width:\s*none/s,
+    "TheaterFolio.css must keep .tavern-prose-column full-width (max-width: none, no 42em blank walls)",
+  );
+  assert.ok(
+    !/\.tavern-prose-column\s*\{[^}]*max-width:\s*42em/s.test(folioCssSrc),
+    "TheaterFolio.css must not constrain .tavern-prose-column to narrow 42em",
   );
   assert.match(
     folioCssSrc,
@@ -1160,8 +1164,9 @@ try {
     "Sandbox host.html must set font-synthesis-weight: none",
   );
 
-  // 25. Consolidation Wave Part A: CJK text-spacing-trim, collapsed paragraph rhythm (0.7em / 1.8),
-  // friendly collapsible sandbox diagnostics, top-bar 「更多」 grouping in tavern_compat, and tabular-nums sans metrics.
+  // 25. Consolidation & Polish (#86 + #121): CJK text-spacing-trim, collapsed paragraph rhythm (0.7em / 1.8),
+  // friendly collapsible sandbox diagnostics, flat 1-click top bar + min/max window buttons,
+  // unified modern sub-panel theming, and tabular-nums sans metrics.
   assert.match(
     folioCssSrc,
     /@supports\s*\(text-spacing-trim:\s*trim-start\)[\s\S]*?text-spacing-trim:\s*trim-start;/,
@@ -1174,8 +1179,8 @@ try {
   );
   assert.match(
     tavernSrc,
-    /export function splitTavernProseParagraphs/,
-    "TavernCompatRenderer must export splitTavernProseParagraphs to collapse runs of blank lines",
+    /export \{ splitTavernProseParagraphs \}/,
+    "TavernCompatRenderer must re-export splitTavernProseParagraphs from tavernCompatPipeline",
   );
   assert.match(
     tavernSrc,
@@ -1184,8 +1189,8 @@ try {
   );
   assert.match(
     canvasStreamSrc,
-    /splitTavernProseParagraphs/,
-    "TheaterCanvasStreamView must collapse blank-line runs with splitTavernProseParagraphs",
+    /splitTavernProseAndHtmlSegments/,
+    "TheaterCanvasStreamView must split mixed prose & HTML blocks with splitTavernProseAndHtmlSegments",
   );
   assert.match(
     htmlWidgetSrc,
@@ -1202,20 +1207,659 @@ try {
     /aria-expanded=\{diagExpanded\}/,
     "TheaterHtmlWidget diagnostics bar must keep raw details behind an expandable toggle",
   );
-  assert.match(
-    topBarSrc,
-    /aria-haspopup="menu"/,
-    "TheaterTopBar must provide keyboard-accessible 「更多」 dropdown menu in tavern_compat",
+  assert.ok(
+    !/aria-haspopup="menu"/.test(topBarSrc),
+    "TheaterTopBar must keep 目录/备忘/图库/藏书阁/工坊/分支树 flat on the top bar without folding into a 更多 menu",
   );
   assert.match(
     topBarSrc,
-    /role="menuitem"/,
-    "TheaterTopBar 「更多」 dropdown must expose semantic menuitem entries",
+    /aria-label="最小化妮可冒险谭"/,
+    "TheaterTopBar must expose a Minimize window button for frameless Theater window",
+  );
+  assert.match(
+    windowSrc,
+    /toggleMaximize/,
+    "TheaterWindow must wire Maximize/Restore window control via getCurrentWindow().toggleMaximize()",
+  );
+  assert.match(
+    topBarSrc,
+    /onToggleMaximizeWindow/,
+    "TheaterTopBar must invoke lifted onToggleMaximizeWindow prop for Maximize/Restore controls",
+  );
+  assert.match(
+    topBarSrc,
+    /onDoubleClick=/,
+    "TheaterTopBar header must support double-click to toggle maximize",
+  );
+  assert.match(
+    windowSrc,
+    /data-modern-chrome=\{isModernTavernSurface \? "1" : "0"\}/,
+    "TheaterWindow must expose data-modern-chrome hook on .theater-stage-root",
+  );
+  assert.match(
+    folioCssSrc,
+    /\.theater-stage-root\[data-modern-chrome="1"\]\s+\.theater-subpanel/,
+    "TheaterFolio.css must unify all Theater sub-panels/drawers/popovers under data-modern-chrome='1'",
+  );
+  assert.match(
+    folioCssSrc,
+    /\.theater-stage-root\[data-modern-chrome="1"\]\[data-adaptive-dark="1"\]\s+\.theater-subpanel/,
+    "TheaterFolio.css must adapt all Theater sub-panels/drawers/popovers to dark slate when data-adaptive-dark='1'",
   );
   assert.match(
     composerToolbarSrc,
     /fontVariantNumeric:\s*"tabular-nums"/,
     "TheaterComposerToolbar metrics bar must use sans stack with font-variant-numeric: tabular-nums instead of font-mono",
+  );
+
+  // 26. Meowssiah Cat Oracle sandbox virtual parentWindow alias shim & SillyTavern.saveSettingsDebounced (#130)
+  assert.match(
+    sandboxHostSrc,
+    /win\.__elainaVirtualParentWindow\s*=/,
+    "Sandbox host must install __elainaVirtualParentWindow for aliased parentWindow = window.parent scripts",
+  );
+  assert.match(
+    sandboxHostSrc,
+    /querySelectorAll\(sel:\s*string\)/,
+    "Sandbox virtual parentDocument must implement querySelectorAll (handling iframe/send_textarea/send_but)",
+  );
+  assert.match(
+    bridgeSrc,
+    /saveSettingsDebounced/,
+    "tavernBridge must expose saveSettingsDebounced on SillyTavern and SillyTavern.getContext()",
+  );
+  assert.match(
+    windowSrc,
+    /mode:\s*"replace"/,
+    "handleWidgetSetInputStable must replace composer draft so incremental /setinput updates work repeatedly",
+  );
+
+  // 27. Per-segment prose/HTML splitting (#135): trailing `<details>` status panel must NOT pull
+  // preceding plain Chinese prose into Shadow DOM (preserving dialogue coloring & gloss underlines).
+  const turn7MixedSample = [
+    "“少爷，今晚风大，还数呼吸？”",
+    "",
+    "卧室里彻底安静下来，只剩下窗外偶尔掠过的夜风声，她裸露的手掌还稳稳地贴在你的腰侧皮肤上。",
+    "",
+    "<details>",
+    "<summary>状态栏</summary>",
+    '<div style="background:rgba(255,240,245,.92);padding:10px">',
+    '  <div style="display:flex">',
+    '    <span>⏳ 时间：<span style="color:#614652">深夜</span></span>',
+    "  </div>",
+    "",
+    '  <div style="margin-top:6px">好感度：92</div>',
+    "</div>",
+    "</details>",
+  ].join("\n");
+  const mixedSegs = tavernPipeline.splitTavernProseAndHtmlSegments(turn7MixedSample);
+  assert.equal(mixedSegs.length, 3, `Expected 2 prose paragraphs + 1 intact <details> html block, got ${mixedSegs.length}`);
+  assert.equal(mixedSegs[0].kind, "prose");
+  assert.ok(mixedSegs[0].text.includes("少爷，今晚风大"));
+  assert.equal(mixedSegs[1].kind, "prose");
+  assert.ok(mixedSegs[1].text.includes("卧室里彻底安静下来"));
+  assert.equal(mixedSegs[2].kind, "html");
+  assert.equal(mixedSegs[2].isBlockHtml, true);
+  assert.ok(
+    mixedSegs[2].text.startsWith("<details>") &&
+      mixedSegs[2].text.endsWith("</details>") &&
+      mixedSegs[2].text.includes("好感度：92"),
+    "Balanced multi-line <details> with nested <div> and blank lines must remain ONE intact html segment",
+  );
+
+  // Also test inline-styled paragraph stays html (isBlockHtml=false) while adjacent plain paragraph stays prose
+  const inlineAndPlain = '第一段普通对话「你好」。\n\n<span style="color:#ec4899">粉色提示</span>\n\n第三段旁白。';
+  const inlineSegs = tavernPipeline.splitTavernProseAndHtmlSegments(inlineAndPlain);
+  assert.deepEqual(
+    inlineSegs.map((s) => `${s.kind}:${Boolean(s.isBlockHtml)}`),
+    ["prose:false", "html:false", "prose:false"],
+    "Inline-styled paragraph must stay html(isBlockHtml=false) without swallowing neighboring plain prose",
+  );
+
+  // Verify against real Turn 7 session fixture on disk when present
+  const turn7FixturePath = join(webRoot, "..", "..", "Data", "Theater", "sessions", "theater_1798060775103_92.json");
+  try {
+    const sessJson = JSON.parse(readFileSync(turn7FixturePath, "utf8"));
+    const stageTurns = (sessJson.turns || []).filter((t) => t.role === "stage");
+    const realTurn7 = stageTurns[6];
+    if (realTurn7?.rawOutput) {
+      const prep7 = tavernPipeline.prepareTavernCompatPageContent({
+        rawSource: realTurn7.rawOutput,
+        scripts: [],
+        statData: null,
+      });
+      const segs7 = prep7.blocks.flatMap((b) =>
+        b.kind === "prose" ? tavernPipeline.splitTavernProseAndHtmlSegments(b.text) : [],
+      );
+      const proseSegs7 = segs7.filter((s) => s.kind === "prose");
+      const detailsSeg7 = segs7.find((s) => s.kind === "html" && s.text.includes("<details>"));
+      assert.ok(
+        proseSegs7.length >= 5,
+        `Real Turn 7 must preserve >=5 plain prose paragraphs outside Shadow DOM, got ${proseSegs7.length}`,
+      );
+      assert.ok(
+        detailsSeg7 && detailsSeg7.isBlockHtml === true && detailsSeg7.text.includes("</details>"),
+        "Real Turn 7 must extract the trailing <details> status bar as a single block HTML segment",
+      );
+    }
+  } catch {
+    // Optional local session fixture absent in clean checkouts
+  }
+
+  // 28. Bare local-gallery Markdown image parsing (`![alt](cg_smile.png)`) & lightbox wiring (#141)
+  const localImgRuns = rich.parseTheaterInlineRuns(
+    "她回过头来。\n\n![微笑立绘](cg_smile.png)\n\n![雨夜场景](scenes/night rain.webp)",
+  );
+  const parsedImgs = localImgRuns.filter((r) => r.inlineImage).map((r) => r.inlineImage);
+  assert.deepEqual(
+    parsedImgs,
+    [
+      { url: "cg_smile.png", alt: "微笑立绘" },
+      { url: "scenes/night rain.webp", alt: "雨夜场景" },
+    ],
+    `parseTheaterInlineRuns must parse bare local gallery filenames & subpaths into inlineImage runs, got: ${JSON.stringify(parsedImgs)}`,
+  );
+  assert.match(
+    styledRunSrc,
+    /resolveLocalGalleryOverride\(url\)/,
+    "TheaterInlineImagePlate must resolve bare filenames via resolveLocalGalleryOverride",
+  );
+  assert.match(
+    styledRunSrc,
+    /subscribeLocalGalleryChanges/,
+    "TheaterInlineImagePlate must subscribe to local gallery updates",
+  );
+  assert.match(
+    styledRunSrc,
+    /dispatchOpenTheaterLightbox/,
+    "TheaterInlineImagePlate must support click-to-lightbox zoom",
+  );
+
+  // 29. SPreset `<details><summary>` shielding against Meowssiah `!s.includes('</summary>')` (#140/#141)
+  const presetRuntimePath = join(webRoot, "src", "Sandbox", "presetRuntime.ts");
+  const presetRuntimeSrc = readFileSync(presetRuntimePath, "utf8");
+  const presetRuntimeTranspiled = ts
+    .transpileModule(presetRuntimeSrc, {
+      compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+    })
+    .outputText.replace(
+      'from "./ejsRuntime"',
+      'from "data:text/javascript,export function createEjsTemplateRuntime(){return {};}"',
+    );
+  const outPresetRuntimePath = join(tempDir, "presetRuntime.mjs");
+  writeFileSync(outPresetRuntimePath, presetRuntimeTranspiled, "utf8");
+  const presetRuntimeMod = await import(`${pathToFileURL(outPresetRuntimePath).href}?t=${Date.now()}`);
+  const sampleReq = {
+    messages: [
+      {
+        role: "system",
+        content:
+          "<details><summary>[[ARIKA_GALLERY_ICON]] 状态栏</summary><div>好感度 80</div></details>",
+      },
+      {
+        role: "system",
+        content: "<summary>旧版纯记忆摘要块</summary>",
+      },
+      {
+        role: "assistant",
+        content: "<details><summary>历史正文折页</summary><div>保留原样</div></details>",
+      },
+    ],
+  };
+  const shielded = presetRuntimeMod.shieldRequestSystemDetailsSummaries(sampleReq);
+  assert.equal(shielded, true, "System worldbook <details><summary> must be shielded before SPreset script");
+  assert.ok(
+    !sampleReq.messages[0].content.includes("</summary>"),
+    "Shielded system <details> block must hide </summary> from !s.includes('</summary>') filter",
+  );
+  assert.ok(
+    sampleReq.messages[1].content.includes("</summary>"),
+    "Standalone non-<details> <summary> block must remain filterable",
+  );
+  assert.ok(
+    sampleReq.messages[2].content.includes("</summary>"),
+    "Assistant history turns must NOT be shielded",
+  );
+  // Simulate Meowssiah `isValidWiChunk`: keep only system chunks without `</summary>`
+  sampleReq.messages = sampleReq.messages.filter(
+    (m) => m.role !== "system" || !String(m.content).includes("</summary>"),
+  );
+  presetRuntimeMod.restoreDetailsSummaryDeep(sampleReq.messages);
+  assert.equal(sampleReq.messages.length, 2, "Card <details><summary> must survive while standalone <summary> is filtered");
+  assert.equal(
+    sampleReq.messages[0].content,
+    "<details><summary>[[ARIKA_GALLERY_ICON]] 状态栏</summary><div>好感度 80</div></details>",
+    "Restored system worldbook message must contain exact original </summary> tag intact",
+  );
+
+  // 30. TavernCompat card_html dossier default, dark/light TheaterStatusCard rules & quick A-/A+ font controls (#151)
+  const typographySrc = readFileSync(join(webRoot, "src", "UI", "Theater", "theaterTypography.ts"), "utf8");
+  assert.match(
+    typographySrc,
+    /baseFontSize:\s*16\.5/,
+    "theaterTypography.ts must raise default baseFontSize to 16.5",
+  );
+  assert.match(
+    windowSrc,
+    /delta === "reset"\s*\?\s*16\.5/,
+    "TheaterWindow handleAdjustFontSize reset must restore default 16.5px",
+  );
+  assert.match(
+    windowSrc,
+    /effectiveRenderPipeline === "tavern_compat" && cardHtmlWidgets\.statusWidgets\.length > 0\s*\?\s*"card_html"\s*:\s*"grimoire"/,
+    "TheaterWindow must default leftDossierView to card_html in tavern_compat when statusWidgets exist",
+  );
+  assert.match(
+    topBarSrc,
+    /aria-label="减小正文字号"[\s\S]*?aria-label="重置正文字号"[\s\S]*?aria-label="增大正文字号"/,
+    "TheaterTopBar view popover must expose quick A- / reset / A+ font size controls",
+  );
+  assert.match(
+    folioCssSrc,
+    /\.theater-stage-root\[data-modern-chrome="1"\]\[data-adaptive-dark="1"\]\s+\.theater-status-card/,
+    "TheaterFolio.css must theme .theater-status-card for dark modern stages",
+  );
+  assert.match(
+    folioCssSrc,
+    /\.theater-stage-root\[data-modern-chrome="1"\]:not\(\[data-adaptive-dark="1"\]\)\s+\.theater-status-card/,
+    "TheaterFolio.css must theme .theater-status-card cleanly for light modern stages",
+  );
+
+  // 31. Theater open-speed & memory perf wave (#160): slim catalog + on-demand theater_card hydration,
+  // parallel initial load, warm module cache, deduplicated widget extraction, lazy gallery/modal memos,
+  // cached/deferred session script host, normalized empty localGallery heavySig, and 6-floor stream history window.
+  const commandBusSrc = readFileSync(join(webRoot, "src", "Service", "commandBus.ts"), "utf8");
+  const theaterApiSrc = readFileSync(join(webRoot, "src", "Service", "theaterApi.ts"), "utf8");
+  const cardCompatSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "cardCompatibility.ts"), "utf8");
+  const galleryHookSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterGalleryCache.ts"), "utf8");
+
+  assert.match(
+    commandBusSrc,
+    /scope:\s*"theater_state"[\s\S]{0,220}slim:\s*true[\s\S]{0,120}activeCardId/,
+    "commandBus.getTheaterState must forward slim & activeCardId options",
+  );
+  assert.match(
+    commandBusSrc,
+    /scope:\s*"theater_card"/,
+    "commandBus must expose getTheaterCard calling scope='theater_card'",
+  );
+  assert.match(
+    theaterApiSrc,
+    /isSummary\?:\s*boolean/,
+    "TheaterCharacterCard type must declare optional summary fields (isSummary, counts)",
+  );
+  assert.match(
+    theaterApiSrc,
+    /getCard:\s*async\s*\(cardId:\s*string\)/,
+    "theaterApi must expose getCard(cardId) for on-demand full card hydration",
+  );
+  assert.match(
+    cardCompatSrc,
+    /if\s*\(card\.isSummary\)/,
+    "analyzeCardCompatibility must take O(1) fast-path when card.isSummary is true",
+  );
+  assert.match(
+    windowSrc,
+    /const theaterWarmCache:\s*TheaterWarmModuleCache/,
+    "TheaterWindow must retain warm module-level catalog/session cache for instant reopen",
+  );
+  assert.match(
+    windowSrc,
+    /Promise\.all\(\[\s*theaterApi\.getState\(\{\s*slim:\s*true,\s*activeCardId:\s*speculativeCardId\s*\}\)/s,
+    "TheaterWindow loadState must fire slim theater_state and speculative getSession in parallel",
+  );
+  assert.match(
+    windowSrc,
+    /const ensureFullCard = useCallback/,
+    "TheaterWindow must provide deduplicated ensureFullCard on-demand hydrator",
+  );
+  assert.ok(
+    !/extractCardHtmlWidgets\(/.test(windowSrc),
+    "TheaterWindow must derive cardHtmlWidgets from preparedActiveTavernPage instead of calling extractCardHtmlWidgets a second time",
+  );
+  assert.match(
+    windowSrc,
+    /if\s*\(!drawerOpen\)\s*\{\s*return\s*\{\s*entries:\s*\[\],\s*orphanedSessions:\s*\[\]\s*\};/,
+    "TheaterWindow must defer bookcaseData aggregation while Catalog drawer is closed",
+  );
+  assert.match(
+    windowSrc,
+    /if\s*\(!chapterJumpOpen && bookmarkRailHidden\)\s*\{\s*return\s*\[\];/,
+    "TheaterWindow must defer chapterIndexEntries scan while chapter jump & bookmark rail are hidden",
+  );
+  assert.match(
+    windowSrc,
+    /if\s*\(currentPageOrdinal > 1 && !openingPickerState\)\s*return\s*\[\];/,
+    "TheaterWindow must defer classifyCardOpenings when past page 1 and opening picker is closed",
+  );
+  assert.match(
+    galleryHookSrc,
+    /const galleryActive = galleryOpen \|\| Boolean\(lightboxState\);[\s\S]{0,400}if\s*\(!galleryActive\)\s*return\s*\[\];/,
+    "useTheaterGalleryCache must defer synchronous collectCardGalleryItems while gallery & lightbox are closed",
+  );
+  assert.match(
+    galleryHookSrc,
+    /galleryCountCacheByKey/,
+    "useTheaterGalleryCache must cache gallery badge counts asynchronously",
+  );
+  assert.match(
+    scriptHostSrc,
+    /const scriptTransformCache = new Map/,
+    "TheaterSessionScriptHost must LRU-cache transformSessionScriptForScopedAsync results",
+  );
+  assert.match(
+    scriptHostSrc,
+    /const \[deferredMountReady, setDeferredMountReady\] = useState\(false\)/,
+    "TheaterSessionScriptHost must defer hidden script-host iframe mount until after first paint",
+  );
+  assert.match(
+    htmlWidgetSrc,
+    /galleryCard:\s*curGalleryCount > 0 \? \(seed\.localGallery\?\.cardId \?\? ""\) : ""/,
+    "TheaterHtmlWidget heavySig must normalize empty localGallery to avoid redundant post-mount state patch",
+  );
+  assert.match(
+    canvasStreamSrc,
+    /const INITIAL_STREAM_HISTORY_LIMIT = 6;/,
+    "TheaterCanvasStreamHistory must cap initial mounted historical floors at 6",
+  );
+  assert.match(
+    canvasStreamSrc,
+    /加载更早/,
+    "TheaterCanvasStreamHistory must render an interactive button to expand older hidden floors",
+  );
+  assert.match(
+    catalogDrawerSrc,
+    /card\.lorebookCount \?\? card\.lorebook\.length/,
+    "TheaterCatalogDrawer must display slim lorebookCount before full card hydration",
+  );
+
+  // 32. Theater Narrative Reader Engine & Bespoke 1.5px SVG UI (#166)
+  const readingSegmentsPath = join(webRoot, "src", "UI", "Theater", "theaterReadingSegments.ts");
+  const readerHookPath = join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterReader.ts");
+  const readerBarPath = join(webRoot, "src", "UI", "Theater", "TheaterReaderBar.tsx");
+  const chapterBarPath = join(webRoot, "src", "UI", "Theater", "TheaterChapterBar.tsx");
+
+  const readingSegmentsTranspiled = ts
+    .transpileModule(readFileSync(readingSegmentsPath, "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+    })
+    .outputText.replace(
+      'from "./renderers/tavernCompatPipeline"',
+      'from "./tavernCompatPipeline.mjs"',
+    )
+    .replace('from "./theaterRichText"', 'from "./theaterRichText.mjs"');
+  const outReadingSegsPath = join(tempDir, "theaterReadingSegments.mjs");
+  writeFileSync(outReadingSegsPath, readingSegmentsTranspiled, "utf8");
+  const readingSegsMod = await import(`${pathToFileURL(outReadingSegsPath).href}?t=${Date.now()}`);
+
+  // 32a. Clean prose extraction, skipping <think>/<details>/Markdown/images/dividers, narration vs dialogue split
+  const sampleParagraphs = [
+    "<think>内部推理不应被朗读</think>**夜风**拂过窗台，她轻声问道：「今晚的月色真美，你要不要和我一起去露台看看？」",
+    "![微笑立绘](cg_smile.png)\n---\n✦\n[回廊](https://example.com)尽头传来轻柔脚步声，他说：“走吧，别让茶凉了。”<details><summary>状态</summary><div>隐藏</div></details>",
+    "这一段是纯粹的旁白描写，没有任何引号对白，用来测试超长句子的自动切分能力，沿着古老的石板路一路向南走去，灯火在雨幕中拉出细长的倒影，远处钟楼的指针缓缓滑过午夜十二点，空气里弥漫着湿润的苔藓与松木香气，令人不由得放慢了脚步去倾听整座城市的呼吸。",
+  ];
+  const allSegs = readingSegsMod.extractTheaterReadingSegments({
+    paragraphs: sampleParagraphs,
+    scope: "all",
+  });
+  assert.ok(allSegs.length >= 5, `Expected >=5 speech segments across 3 paragraphs, got ${allSegs.length}`);
+  for (const seg of allSegs) {
+    assert.ok(!seg.text.includes("内部推理"), "Must strip <think> blocks from speech segments");
+    assert.ok(!seg.text.includes("cg_smile.png"), "Must strip Markdown image embeds from speech segments");
+    assert.ok(!seg.text.includes("隐藏"), "Must strip <details> blocks from speech segments");
+    assert.ok(!seg.text.includes("**"), "Must strip Markdown bold markers");
+    assert.ok(!seg.text.includes("https://"), "Must unwrap Markdown links to plain label");
+    assert.ok(
+      seg.text.length <= 86,
+      `Each speech segment must stay bounded (<= 86 chars), got ${seg.text.length}: ${seg.text}`,
+    );
+  }
+  assert.ok(
+    allSegs.some((s) => s.kind === "narration" && s.paragraphIndex === 0 && s.text.includes("夜风拂过窗台")),
+    "Paragraph 0 narration must stay aligned at paragraphIndex=0",
+  );
+  assert.ok(
+    allSegs.some((s) => s.kind === "dialogue" && s.paragraphIndex === 0 && s.text.includes("今晚的月色真美")),
+    "Paragraph 0 quoted 「...」 text must be classified as dialogue",
+  );
+  assert.ok(
+    allSegs.some((s) => s.kind === "dialogue" && s.paragraphIndex === 1 && s.text.includes("走吧，别让茶凉了")),
+    "Paragraph 1 quoted “...” text must be classified as dialogue",
+  );
+
+  // 32b. Dialogue-only scope filtering
+  const dialogueOnlySegs = readingSegsMod.extractTheaterReadingSegments({
+    paragraphs: sampleParagraphs,
+    scope: "dialogue",
+  });
+  assert.equal(dialogueOnlySegs.length, 2, `Expected exactly 2 dialogue segments, got ${dialogueOnlySegs.length}`);
+  assert.ok(
+    dialogueOnlySegs.every((s) => s.kind === "dialogue"),
+    "scope='dialogue' must keep only dialogue segments",
+  );
+  const emptyDialogueSegs = readingSegsMod.extractTheaterReadingSegments({
+    paragraphs: ["纯旁白段落，没有对话。"],
+    scope: "dialogue",
+  });
+  assert.equal(emptyDialogueSegs.length, 0, "scope='dialogue' on narration-only page must return []");
+
+  // 32c. Exact 1-to-1 paragraph alignment with prepareTavernCompatPageContent
+  const readerPrepared = tavernPipeline.prepareTavernCompatPageContent({
+    rawSource: "第一段旁白。「你好。」\n\n第二段正文。\n\n<details><summary>状态</summary><div>OK</div></details>",
+    scripts: [],
+    statData: null,
+  });
+  const plainParas = readingSegsMod.extractPlainProseParagraphsFromPreparedPage(readerPrepared);
+  assert.equal(plainParas.length, 2, `Expected 2 plain prose paragraphs excluding <details>, got ${plainParas.length}`);
+
+  // 32d. Bespoke 1.5px SVG aesthetic constraint (ZERO crude Unicode playback glyphs) & Lookahead-2 engine checks
+  const readerBarSrc = readFileSync(readerBarPath, "utf8");
+  const chapterBarSrc = readFileSync(chapterBarPath, "utf8");
+  const readerHookSrc = readFileSync(readerHookPath, "utf8");
+
+  const forbiddenPlaybackGlyphRe = /[▶⏸⏹🔊⏭⏮]/;
+  assert.ok(
+    !forbiddenPlaybackGlyphRe.test(readerBarSrc),
+    "TheaterReaderBar.tsx must NEVER use crude Unicode playback symbols (▶ ⏸ ⏹ 🔊 ⏭ ⏮)",
+  );
+  assert.ok(
+    !forbiddenPlaybackGlyphRe.test(chapterBarSrc),
+    "TheaterChapterBar.tsx must NEVER use crude Unicode playback symbols (▶ ⏸ ⏹ 🔊 ⏭ ⏮)",
+  );
+  assert.match(
+    readerBarSrc,
+    /strokeWidth="1\.5"[\s\S]*?strokeLinecap="round"/,
+    "TheaterReaderBar must render bespoke 1.5px stroke linear SVGs",
+  );
+  assert.match(
+    chapterBarSrc,
+    /<ReaderWaveformIcon/,
+    "TheaterChapterBar must render bespoke linear ReaderWaveformIcon on 朗读 button",
+  );
+  assert.match(
+    tavernSrc,
+    /data-reader-para=\{globalParaIdx\}[\s\S]*?<ReaderWaveformIcon/,
+    "TavernCompatRenderer must decorate paragraphs with data-reader-para and linear ReaderWaveformIcon hover trigger",
+  );
+  assert.match(
+    grimoireSrc,
+    /data-reader-para=\{globalParaIdx\}[\s\S]*?<ReaderWaveformIcon/,
+    "GrimoirePageRenderer must decorate paragraphs with data-reader-para and linear ReaderWaveformIcon hover trigger",
+  );
+  assert.match(
+    readerHookSrc,
+    /cpuWarmed < 2[\s\S]{0,260}void prefetchSegment\(cand\)/,
+    "useTheaterReader must implement lookahead-2 Kokoro CPU prefetching",
+  );
+  assert.match(
+    readerHookSrc,
+    /provider:\s*"kokoro-zh-native"/,
+    "useTheaterReader must route default Chinese reading to kokoro-zh-native",
+  );
+  assert.match(
+    commandBusSrc,
+    /scope:\s*"theater_tts_voices"/,
+    "commandBus must expose getTheaterTtsVoices calling scope='theater_tts_voices'",
+  );
+  assert.match(
+    commandBusSrc,
+    /prepareCachedSpeech[\s\S]{0,900}speed:\s*options\.speed/,
+    "commandBus.prepareCachedSpeech must forward optional speed parameter to service.tts",
+  );
+
+  // 33. Maximized 4-corner flush fix, centralized sub-panel mutual exclusion, ReaderBar polish & Companion layout lock (#174)
+  const companionStageSrc = readFileSync(join(webRoot, "src", "UI", "CompanionStage.tsx"), "utf8");
+  assert.match(
+    windowSrc,
+    /data-window-maximized=\{isWindowMaximized \? "1" : "0"\}/,
+    "TheaterWindow must expose data-window-maximized hook on .theater-stage-root",
+  );
+  assert.match(
+    windowSrc,
+    /isWindowMaximized \? "rounded-none border-0"/,
+    "TheaterWindow must drop rounded corners and border when maximized to eliminate 4-corner cutouts",
+  );
+  assert.match(
+    windowSrc,
+    /const closeAllSubPanels = useCallback/,
+    "TheaterWindow must centralize sub-panel dismissal via closeAllSubPanels",
+  );
+  assert.match(
+    windowSrc,
+    /const toggleSubPanel = useCallback/,
+    "TheaterWindow must centralize sub-panel mutual exclusion via toggleSubPanel",
+  );
+  assert.match(
+    readerBarSrc,
+    /export function formatKokoroVoiceLabel/,
+    "TheaterReaderBar must format raw Kokoro voice IDs into localized Chinese/English labels",
+  );
+  assert.match(
+    readerBarSrc,
+    /<optgroup label="中文女声">[\s\S]*?<optgroup label="中文男声">[\s\S]*?<optgroup label="英文声线">/,
+    "TheaterReaderBar voice dropdown must group speakers under 中文女声, 中文男声, and 英文声线 optgroups",
+  );
+  assert.ok(
+    !/\.replace\(\/0\$\/,\s*""\)/.test(readerBarSrc),
+    "TheaterReaderBar speed formatter must NOT strip trailing zero from 1.0 (preventing '1.×' truncation)",
+  );
+  assert.match(
+    companionStageSrc,
+    /const LAYOUT_SCHEMA_VERSION = "2";[\s\S]{0,600}elaina_layout_schema_version/,
+    "CompanionStage must run one-time layout schema v2 migration to clear stale pre-Part-B offsets",
+  );
+  assert.match(
+    companionStageSrc,
+    /const layoutLocked = theaterOpen \|\| showSettings \|\| !isWindowReady \|\| desktopGeometryChanging\(\);/,
+    "CompanionStage must lock viewport resize, persistence, and 220ms recovery during startup/modals",
+  );
+  assert.match(
+    appSrc,
+    /isWindowReady:\s*windowShell\.isWindowReady/,
+    "App.tsx must pass windowShell.isWindowReady into CompanionStageModel",
+  );
+
+  // 34. Phase B: IndexTTS-2.5 Dual-Track Voice Cloning & 8-Dim Emotion Controls (#197)
+  assert.match(
+    commandBusSrc,
+    /emo_vector:\s*options\.emoVector[\s\S]{0,180}emo_alpha:\s*options\.emoAlpha[\s\S]{0,180}emo_audio_path:\s*options\.emoAudioPath/,
+    "commandBus.prepareCachedSpeech must forward emo_vector, emo_alpha, and emo_audio_path to service.tts",
+  );
+  assert.match(
+    theaterApiSrc,
+    /export interface TheaterIndexTts25Metadata[\s\S]{0,500}DEFAULT_INDEXTTS25_EMOTION_LABELS[\s\S]{0,500}DEFAULT_INDEXTTS25_EMOTION_PRESETS/,
+    "theaterApi.ts must define TheaterIndexTts25Metadata and 8-dim emotion labels/presets",
+  );
+  assert.match(
+    readerHookSrc,
+    /export type TheaterReaderEngineMode = "dual" \| "kokoro" \| "indextts25";/,
+    "useTheaterReader must expose 3-way engineMode ('dual' | 'kokoro' | 'indextts25')",
+  );
+  assert.match(
+    readerHookSrc,
+    /provider:\s*"indextts25-native"[\s\S]{0,240}emoVector:\s*p\.indexEmoVector[\s\S]{0,120}emoAlpha:\s*p\.indexEmoAlpha/,
+    "useTheaterReader must dispatch indextts25-native with refAudioPath, emoVector, and emoAlpha",
+  );
+  assert.match(
+    readerHookSrc,
+    /if \(curIsIndex\)\s*\{\s*pumpGpuPrefetchQueue\(index, genId, segList\);\s*\}/,
+    "useTheaterReader must kick off serial GPU prefetch queue after current IndexTTS-2.5 synthesis",
+  );
+  assert.match(
+    readerBarSrc,
+    /双轨（旁白快\/对白情）[\s\S]*?纯 Kokoro[\s\S]*?纯 IndexTTS-2\.5[\s\S]*?aria-label="朗读引擎模式"/,
+    "TheaterReaderBar must render the 3-way engine mode selector inside the voice popover",
+  );
+  assert.match(
+    readerBarSrc,
+    /data-testid="reader-emo-sliders"[\s\S]*?情感强度[\s\S]*?情感维度/,
+    "TheaterReaderBar must render collapsible 8-dim emotion sliders and intensity slider",
+  );
+
+  // 35. Native Dynamic Persona Analyzer (RUBY Card & Template Compatible, `备忘 -> 动态人设`) (#206)
+  const personaPanelSrc = readFileSync(
+    join(webRoot, "src", "UI", "Theater", "TheaterPersonaAnalyzerPanel.tsx"),
+    "utf8",
+  );
+  const notesDrawerSrc = readFileSync(
+    join(webRoot, "src", "UI", "Theater", "overlays", "TheaterNotesDrawer.tsx"),
+    "utf8",
+  );
+  assert.match(
+    commandBusSrc,
+    /action:\s*"theater_update_persona_analyzer"[\s\S]{0,1200}action:\s*"theater_run_persona_analyzer"[\s\S]{0,1200}action:\s*"theater_update_persona_dossier_entry"/,
+    "commandBus must wire all 3 Dynamic Persona Analyzer commands",
+  );
+  assert.match(
+    theaterApiSrc,
+    /export interface TheaterPersonaAnalyzerTask[\s\S]{0,1600}export interface TheaterPersonaAnalyzerConfig[\s\S]{0,1600}export interface TheaterPersonaDossierEntry[\s\S]{0,1200}export function resolveActiveBranchPersonaState/,
+    "theaterApi.ts must export Persona Analyzer structs and branch ancestry resolver",
+  );
+  assert.match(
+    personaPanelSrc,
+    /启用动态人设分析[\s\S]*?@D2 保护 KV 缓存[\s\S]*?分析结果机械去八股[\s\S]*?导入 RUBY JSON[\s\S]*?导出配置 JSON/,
+    "TheaterPersonaAnalyzerPanel must expose enable switch, @D2 cache guard, anti-cliche toggle, and RUBY JSON import/export",
+  );
+  assert.ok(
+    !forbiddenPlaybackGlyphRe.test(personaPanelSrc),
+    "TheaterPersonaAnalyzerPanel must not use crude Unicode playback symbols",
+  );
+  assert.match(
+    notesDrawerSrc,
+    /data-testid="notes-tab-analyzer"[\s\S]{0,900}<TheaterPersonaAnalyzerPanel/,
+    "TheaterNotesDrawer must render the 4th 动态人设 tab backed by TheaterPersonaAnalyzerPanel",
+  );
+  assert.match(
+    windowSrc,
+    /safeListen<[\s\S]{0,200}"theater-persona-analyzer-updated"/,
+    "TheaterWindow must subscribe to theater-persona-analyzer-updated background events via safeListen",
+  );
+  assert.match(
+    topBarSrc,
+    /data-testid="persona-analyzer-running-dot"/,
+    "TheaterTopBar must render a subtle pulsing micro-dot beside 备忘 when personaAnalyzerRunning is true",
+  );
+
+  // 36. Dual-Track Parallel GPU Prefetch Queue & Dual-Buffered Gapless <audio> Handoff (#212)
+  assert.match(
+    readerHookSrc,
+    /const gpuPrefetchRunningRef = useRef\(false\);[\s\S]{0,300}const activeGpuPromiseRef = useRef/,
+    "useTheaterReader must enforce strictly-serial GPU prefetch concurrency via gpuPrefetchRunningRef & activeGpuPromiseRef",
+  );
+  assert.match(
+    readerHookSrc,
+    /const pumpGpuPrefetchQueue = useCallback[\s\S]{0,700}curFrom \+ 7[\s\S]{0,200}candidates\.length < 3/,
+    "pumpGpuPrefetchQueue must scan ahead 6 segments and warm up to 3 upcoming IndexTTS-2.5 segments serially",
+  );
+  assert.match(
+    readerHookSrc,
+    /const preloadedAudioRef = useRef<\{[\s\S]{0,120}audio:\s*HTMLAudioElement;[\s\S]{0,2000}const clearPreloadedAudio = useCallback/,
+    "useTheaterReader must manage dual-buffered standby <audio> via preloadedAudioRef & clearPreloadedAudio",
+  );
+  assert.match(
+    readerHookSrc,
+    /nextAudio\.preload = "auto";[\s\S]{0,160}preloadedAudioRef\.current = \{ segId, wavPath, audio: nextAudio \}/,
+    "preloadStandbyAudio must eagerly decode next segment's <audio> with preload='auto'",
   );
 
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");

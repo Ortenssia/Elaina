@@ -1237,6 +1237,7 @@ pub fn import_card_workspace_dir(
         tavern_helper_scripts: existing_card
             .map(|c| c.tavern_helper_scripts.clone())
             .unwrap_or_default(),
+        ruby_analyzer_config: existing_card.and_then(|c| c.ruby_analyzer_config.clone()),
     })
 }
 
@@ -1347,6 +1348,7 @@ mod tests {
                 substitute_regex: 0,
             }],
             tavern_helper_scripts: Vec::new(),
+            ruby_analyzer_config: None,
         }
     }
 

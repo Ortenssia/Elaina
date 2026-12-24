@@ -275,6 +275,12 @@ pub struct TheaterSession {
     pub history_window_anchor_node_id: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_history_window_anchors: BTreeMap<String, String>,
+    #[serde(default)]
+    pub persona_analyzer_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona_analyzer_config: Option<TheaterPersonaAnalyzerConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_persona_dossiers: BTreeMap<String, TheaterBranchPersonaState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_prompt_trace: Option<PromptAssemblyTrace>,
     pub updated_at: String,
@@ -457,6 +463,31 @@ impl TheaterSession {
             .rev()
             .find_map(|n| n.lorebook_state)
             .unwrap_or_default()
+    }
+
+    /// Resolve the active branch's dynamic persona dossier state by walking ancestry from
+    /// `leaf_id` back to root (nearest ancestor snapshot). Divergent branches never leak.
+    pub fn resolve_branch_persona_state(&self, leaf_id: Option<&str>) -> TheaterBranchPersonaState {
+        if self.branch_persona_dossiers.is_empty() {
+            return TheaterBranchPersonaState::default();
+        }
+        for node in self.path_to_node(leaf_id).into_iter().rev() {
+            if let Some(state) = self.branch_persona_dossiers.get(&node.id) {
+                return state.clone();
+            }
+        }
+        if let Some(lid) = leaf_id {
+            if let Some(state) = self.branch_persona_dossiers.get(lid) {
+                return state.clone();
+            }
+        }
+        TheaterBranchPersonaState::default()
+    }
+
+    /// Persist a persona dossier state strictly on `node_id` (branch-isolated).
+    pub fn set_branch_persona_state(&mut self, node_id: &str, state: TheaterBranchPersonaState) {
+        self.branch_persona_dossiers
+            .insert(node_id.to_string(), state);
     }
     pub fn effective_memory_table_mode(&self) -> TheaterMemoryTableUpdateMode {
         if !self.memory_table_auto_extract {
@@ -731,6 +762,12 @@ impl std::io::Write for Fnv1aWriter {
     }
 }
 
+pub(super) fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+    let mut w = Fnv1aWriter::new();
+    let _ = std::io::Write::write_all(&mut w, bytes);
+    w.0
+}
+
 pub(super) fn hash_json_streaming<T: Serialize>(value: &T) -> u64 {
     let mut w = Fnv1aWriter::new();
     let _ = serde_json::to_writer(&mut w, value);
@@ -780,6 +817,13 @@ pub(super) struct SplitStorageTracker {
     pub(super) card_hashes: std::collections::HashMap<String, (String, u64)>,
     pub(super) session_hashes: std::collections::HashMap<String, (String, u64)>,
     pub(super) preset_hashes: std::collections::HashMap<String, (String, u64)>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedSessionSummary {
+    pub(super) fingerprint: (String, Option<usize>, usize, usize),
+    pub(super) greeting_index: Option<usize>,
+    pub(super) opening_preview: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

@@ -1261,7 +1261,15 @@ export function installTavernBridge(
 
   const mvuProxy = wrapApiWithDiagnostics(rawMvu, "Mvu", diagnostics);
 
+  const extensionSettingsCache: Record<string, unknown> = {};
+  const saveSettingsDebounced = () => {};
+  const saveSettings = async () => true;
+  const saveMetadataDebounced = () => {};
+
   const rawSillyTavern: Record<string, unknown> = {
+    saveSettingsDebounced,
+    saveSettings,
+    saveMetadataDebounced,
     getContext: () => ({
       name1: getCurrentPersonaName(),
       name2: String(seed.charData?.name || ""),
@@ -1276,7 +1284,10 @@ export function installTavernBridge(
       characters: [deepClone(seed.charData || { name: "" })],
       chat: deepClone(chatMessages),
       chatMetadata: { variables: buildVarEnvelope("chat") },
-      extensionSettings: {},
+      extensionSettings: extensionSettingsCache,
+      saveSettingsDebounced,
+      saveSettings,
+      saveMetadataDebounced,
       eventSource: {
         on: eventOn,
         once: eventOnce,

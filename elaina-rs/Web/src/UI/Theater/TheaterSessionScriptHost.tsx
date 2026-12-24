@@ -42,13 +42,37 @@ function convertNamedImportSpecifiers(specBlock: string): string {
   );
 }
 
+const MAX_SCRIPT_TRANSFORM_CACHE = 48;
+const scriptTransformCache = new Map<string, string>();
+
+function fastScriptHash(raw: string): string {
+  let h = 2166136261;
+  const len = raw.length;
+  const step = len > 4096 ? Math.floor(len / 1024) : 1;
+  for (let i = 0; i < len; i += step) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${len}:${h >>> 0}`;
+}
+
 /**
  * Transforms SillyTavern `tavern_helper` script source containing ES module `import` / `export`
  * syntax (and optional markdown code fences) into valid code runnable inside a per-script
  * scoped async IIFE, routing imports through `window.__elainaSafeDynamicImport`.
  */
 export function transformSessionScriptForScopedAsync(rawContent: string): string {
-  let code = (rawContent ?? "").trim();
+  const raw = rawContent ?? "";
+  const cacheKey = fastScriptHash(raw);
+  const cached = scriptTransformCache.get(cacheKey);
+  if (cached !== undefined) {
+    // Refresh LRU order
+    scriptTransformCache.delete(cacheKey);
+    scriptTransformCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  let code = raw.trim();
   const fenceMatch = code.match(
     /^```(?:js|javascript|ts|typescript|mjs)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/i,
   );
@@ -122,6 +146,11 @@ export function transformSessionScriptForScopedAsync(rawContent: string): string
     )
     .replace(/(^|[\r\n;])[ \t]*export[ \t]*\{[\s\S]*?\}[ \t]*;?/g, "$1");
 
+  if (scriptTransformCache.size >= MAX_SCRIPT_TRANSFORM_CACHE) {
+    const oldest = scriptTransformCache.keys().next().value;
+    if (oldest !== undefined) scriptTransformCache.delete(oldest);
+  }
+  scriptTransformCache.set(cacheKey, code);
   return code;
 }
 
@@ -234,9 +263,35 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
       [scripts],
     );
     const [panelExpanded, setPanelExpanded] = useState(false);
+    const [deferredMountReady, setDeferredMountReady] = useState(false);
     const [dynamicButtonsByScript, setDynamicButtonsByScript] = useState<
       Record<string, { scriptName: string; buttons: Array<{ name: string; visible: boolean }> }>
     >({});
+
+    const enabledScriptsKey = useMemo(
+      () => enabledScripts.map((s) => `${s.id}:${s.content.length}`).join("|"),
+      [enabledScripts],
+    );
+
+    useEffect(() => {
+      if (enabledScripts.length === 0) {
+        setDeferredMountReady(false);
+        return;
+      }
+      setDeferredMountReady(false);
+      let cancelled = false;
+      let timerId: number | null = null;
+      const rafId = window.requestAnimationFrame(() => {
+        timerId = window.setTimeout(() => {
+          if (!cancelled) setDeferredMountReady(true);
+        }, 0);
+      });
+      return () => {
+        cancelled = true;
+        window.cancelAnimationFrame(rafId);
+        if (timerId !== null) window.clearTimeout(timerId);
+      };
+    }, [enabledScriptsKey, enabledScripts.length]);
 
     useEffect(() => {
       setDynamicButtonsByScript({});
@@ -293,14 +348,14 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
     }, [enabledScripts, dynamicButtonsByScript]);
 
     const hostWidget = useMemo<ExtractedCardHtmlWidget | null>(() => {
-      if (enabledScripts.length === 0) return null;
+      if (!deferredMountReady || enabledScripts.length === 0) return null;
       return {
         id: `session_script_host_${enabledScripts.map((s) => s.id).join("_")}`,
         name: `会话脚本宿主（${enabledScripts.length} 项）`,
         html: buildSessionScriptHostHtml(enabledScripts),
         isStatusWidget: false,
       };
-    }, [enabledScripts]);
+    }, [deferredMountReady, enabledScripts]);
 
     if (!hostWidget && visibleButtons.length === 0) return null;
 

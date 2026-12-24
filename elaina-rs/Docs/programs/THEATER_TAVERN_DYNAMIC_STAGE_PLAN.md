@@ -1978,3 +1978,468 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
   - Release: `Startup/elaina-tauri.exe` (`31.5 MB` / `33,046,016` bytes, SHA-256 `AB17C0D07021BFF2182E5E2DC72B497D34AEF8D1770A99125CA61A3D84DAB48E`, built from `41526448` in `5m 11s` with current `Web/dist`, deployed with previous copy preserved as `Startup/elaina-tauri.previous.exe`).
 - **Remaining Unverified Boundary**: Live desktop WebView2 visual inspection of `v1.530` `LXGW WenKai` Regular + Medium WOFF2 rendering and native DirectWrite `d2d_hud.rs` speech bubbles awaits interactive check in the deployed builds.
 - **Commit**: `41526448` (`test(theater,fonts): add Playwright split-stage/WOFF2 smoke, fix WenKai OTS & remove Web-only TTFs`) + `docs(theater): record Release Startup sync SHA-256 for 41526448`.
+
+
+---
+
+## Native Stage Win32 `WS_EX_TOPMOST` Demotion Fix (`embedded.rs`)
+
+### Root Cause (Live Win32 `EnumWindows` Proof on PID 9784)
+- Live probe captured `main_hwnd` at `z=7, vis=True, top=True` (`ex=0x40118`) while `stage_hwnd` (`ElainaNativeStage`) sat at `z=34, vis=True, top=False` (`ex=0x82000A0` — missing `WS_EX_TOPMOST`), buried behind Antigravity and 26 other normal windows.
+- `crates/companion-stage/src/embedded.rs:896-961` promoted `stage_hwnd` to `HWND_TOPMOST` and immediately called `SetWindowPos(stage_hwnd, Some(owner_hwnd), ..., SWP_NOACTIVATE | SWP_SHOWWINDOW)`. On Windows, when `owner_hwnd` is the last window in the `TOPMOST` band (followed by a non-topmost window), inserting `stage_hwnd` after `owner_hwnd` demotes `stage_hwnd` out of the `TOPMOST` band (`top=False`). Even the recovery check at L942–961 repeated `SetWindowPos(stage_hwnd, Some(owner_hwnd), ...)`, re-demoting it immediately.
+
+### Fix & Verification
+- In `crates/companion-stage/src/embedded.rs`: when `owner_topmost == true`, place `stage_hwnd` at `HWND_TOPMOST` with its target rect (`SWP_NOACTIVATE | SWP_SHOWWINDOW`) and then raise `owner_hwnd` above it with `SetWindowPos(owner_hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)` — keeping BOTH in the `TOPMOST` band with `owner_hwnd` directly above `stage_hwnd` (`GetWindow(owner_hwnd, GW_HWNDNEXT) == Some(stage_hwnd)`). Keep `SetWindowPos(stage_hwnd, Some(owner_hwnd), ...)` only for the non-topmost (`owner_topmost == false`) Z-band.
+- Add unit test for Z-order policy selection, run `cargo test -p elaina-companion-stage`, `cargo check --workspace`, and sync `Startup/elaina-tauri-debug.exe`.
+
+### Result Record (Native Stage Win32 `WS_EX_TOPMOST` Demotion Fix)
+- **Changed**: `crates/companion-stage/src/embedded.rs`: extracted `choose_z_order_action(...) -> ZOrderAction` (`NoOp`, `MoveNoZOrder`, `PromotePairTopmost`, `InsertAfterOwner { demote_first }`) so `owner_topmost == true` never calls `SetWindowPos(stage_hwnd, Some(owner_hwnd), ...)`, uses `SWP_NOZORDER` on steady-state geometry updates, promotes `stage_hwnd` to `HWND_TOPMOST` and asynchronously raises `owner_hwnd` via `SWP_ASYNCWINDOWPOS` with `150ms` `TOPMOST_REASSERT_COOLDOWN`, and added unit test `z_order_action_never_inserts_after_topmost_owner_and_avoids_churn_on_move`.
+- **Verified**:
+  - `cargo test -p elaina-companion-stage`: **25 passed; 0 failed**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib`: **37 passed; 0 failed**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED** (190 links in 52 files).
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `2BA8E2CA26871107F20A1EC2B7B60B08F2FF35158A15D34419BEEBAFB3B9C05B`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+- **Remaining Unverified Boundary**: Live desktop verification in Debug (confirming `stage_hwnd` retains `WS_EX_TOPMOST` directly below `main_hwnd` across Theater open/close, Alt+Tab, and topmost switches) awaits user check before commit/Release/push.
+- **Commit**: Pending live Debug confirmation.
+
+
+---
+
+## Part A (Theater UI Chrome Unification & Layout) + Part B (Companion Layout Anchoring, Dual-Monitor DPI & Brooch Collision Fix)
+
+### Scope & Goals
+1. **Part A — Theater UI Alignment (`Web/src/UI/Theater/**`, `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs`)**:
+   - Restore `备忘`, `藏书阁`, `工坊`, `分支树` directly onto the top bar (removing the unnecessary `更多` fold on normal desktop width).
+   - Add frameless window Minimize (`—`) and Maximize/Restore (`□`/`❐`) buttons next to Close (`✕`) + top-bar double-click maximize in `TheaterTopBar.tsx`.
+   - Unify ALL Theater drawers, modals, popovers, and `藏书阁` (`TheaterCatalogDrawer`, `TheaterCodexPanel`, `TheaterComposerToolbar` popovers, `TheaterStageOverlays`) with the active stage theme (`adaptive`/`vellum`/`nocturne` use porcelain/dark-slate + `--card-accent`/`--card-border`/`--card-tint`; `grimoire` keeps 100% parchment/brass).
+   - Remove the narrow `42em` prose column squeeze so prose fills the reading pane comfortably with clean side padding (keeping WenKai 400/500 weights, zero faux bold, `0.7em` spacing, `1.8` line-height).
+2. **Part B — Companion Layout, Dual-Monitor DPI & `旅途随行` Collision Avoidance (`CompanionStage.tsx`, `StarBroochArc.tsx`, `MascotCanvas.tsx`, `desktopLayout.ts`, `useFreeWindowSize.ts`, `window_manager.rs`, `lib.rs`, `embedded.rs`)**:
+   - Unify companion widget anchoring relative to `mascot` and eliminate destructive per-widget `clampOffset` mutation on edit-exit/resize (use whole-scene translation / non-destructive visual clamping).
+   - Add `ChatPanel` collision avoidance to `StarBroochArc` (`旅途随行`), auto-close menu on `ChatPanel` interaction, and show dashed popover footprint preview in layout edit mode.
+   - Fix modal close restore order (`set_position` before `set_size` with `inner_size`) and preserve `elaina_desktop_layout` across modal open/close.
+   - Fix mixed-DPI dual-monitor alignment: include `dpr` in `MascotCanvas` change detection, handle `WindowEvent::ScaleFactorChanged` in `lib.rs`, reconcile `GetDpiForWindow` vs stale `css_ratio` in `embedded.rs`, and protect `elaina_companion_zoom` from transient DPI ratios.
+
+### Verification Plan
+- `cargo test -p elaina-companion-stage`, `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib`, `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`
+- `npm --prefix elaina-rs/Web run build` (14 gates), `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs` (Scenarios A–L)
+- Deploy Debug via `deploy-debug.ps1 -NoRestart -SkipWeb` and update Result Record (hold Git commit/Release/push until live Debug acceptance).
+
+### Result Record (Part A Theater UI Chrome Unification + Part B Companion Layout, Dual-Monitor DPI & Brooch Collision)
+- **Changed**:
+  - **Part A (Theater UI)**: `Web/src/UI/Theater/{TheaterTopBar.tsx,TheaterWindow.tsx,TheaterFolio.css,TheaterCodexView.tsx,TheaterCardWorkshop.tsx,TheaterComposerToolbar.tsx,TheaterStageOverlays.tsx,TheaterStatusDockWing.tsx,TheaterInteractionOverlays.tsx}`, `Web/src/UI/Theater/overlays/{TheaterCatalogDrawer,TheaterCgStudioModal,TheaterGalleryModal,TheaterNotesDrawer,TheaterOpeningPickerModal,TheaterPresetTuningDrawer,TheaterWideStatusModal}.tsx`, `Web/src/UI/Theater/renderers/TavernCompatRenderer.tsx`, `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`: restored flat 1-click top bar, added Minimize (`—`) & Maximize/Restore (`□`/`❐`) + double-click header maximize, unified all sub-panels/drawers/modals/popovers under `data-modern-chrome="1"` + `.theater-subpanel` for adaptive light/dark (`grimoire` `data-modern-chrome="0"` unchanged), and lifted `.tavern-prose-column` `max-width: 42em` -> `max-width: none`.
+  - **Part B (Companion Frontend & Rust)**: `Web/src/UI/{CompanionStage.tsx,StarBroochArc.tsx}`, `Web/src/components/MascotCanvas.tsx`, `Web/src/Service/{desktopLayout.ts,useFreeWindowSize.ts}`, `crates/tauri/src/{window_manager.rs,lib.rs}`, `crates/companion-stage/src/embedded.rs`: anchored all companion widgets relative to `mascotBaseRect`, replaced destructive 220ms per-widget `clampOffset` loop with non-destructive whole-scene group recovery, added `resolveFolioPlacement` / `menuTopOffsetPx` `ChatPanel` collision avoidance + auto-close on `ChatPanel` interaction + edit-mode `224x400` footprint preview, preserved `elaina_desktop_layout` across modal restore with `set_position` before `set_size` (`inner_size`) + DPI-drift correction, handled `WindowEvent::ScaleFactorChanged` (`companion-scale-changed`), reconciled `GetDpiForWindow` via `resolve_effective_stage_scale`, and added `dpr` tracking in `MascotCanvas`.
+- **Verified**:
+  - `cargo test -p elaina-companion-stage`: **26 passed; 0 failed**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib`: **38 passed; 0 failed**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED**.
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates + `vite build` `2.10s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs`: **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–L): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED** (190 links in 52 files).
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `52082A055576EB25F506D301970DE667E359BC772B0AF1BBC0325B934918B882`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+- **Remaining Unverified Boundary**: Live desktop acceptance in Debug (flat Theater topbar + min/max, adaptive light/dark drawers/codex/popovers, wide prose, Companion layout persistence across save/modal/dual-monitor mixed-DPI switches, and `旅途随行` avoiding `落墨`) awaits user check before commit/Release/push.
+- **Commit**: Pending live Debug confirmation.
+
+
+---
+
+## Sandbox `parentWindow` Alias Shim & `SillyTavern.saveSettingsDebounced` Fix
+
+### Scope & Goals
+- Fix `Meowssiah` Cat Oracle option panel (`直接发送` & `增量填入`) failing silently on `SecurityError` when reading `parentWindow?.HTMLTextAreaElement` / `parentWindow?.Event` after `const parentWindow = window.parent;` in cross-origin `elaina-sandbox` iframes (`Web/src/Sandbox/host.ts`).
+- Add `window.__elainaVirtualParentWindow` (with virtual `document` incl. `querySelectorAll`, `HTMLTextAreaElement`, `HTMLInputElement`, `Event`, `SillyTavern`, `TavernHelper`, and safe `postMessage`) and extend `rewriteLegacyParentDomScript` to rewrite `= window.parent` / `= window.top` assignments safely; verify `send_textarea` value setter + `send_but.click()` routes cleanly to `/setinput` (for `增量填入`) and `/send` (for `直接发送`).
+- Add `saveSettingsDebounced` no-op shim on `SillyTavern` and `SillyTavern.getContext()` (`Web/src/Sandbox/tavernBridge.ts`) to silence the mode-toggle diagnostic warning.
+- Add Playwright regression test in `check-theater-compat-runtime.mjs`, verify all Web gates, and sync `Startup/elaina-tauri-debug.exe`.
+
+### Result Record (Sandbox `parentWindow` Alias Shim & `SillyTavern.saveSettingsDebounced`)
+- **Changed**:
+  - `Web/src/Sandbox/host.ts`: added `querySelectorAll(sel)` to `win.__elainaVirtualParentDoc` (`#send_textarea`, `#send_but`, `iframe -> []`), installed `win.__elainaVirtualParentWindow` (`document`, live `SillyTavern`/`TavernHelper`/`jQuery`/`$` getters, `HTMLTextAreaElement`, `HTMLInputElement`, `Event`, `MouseEvent`, `KeyboardEvent`, `CustomEvent`, safe `postMessage`), extended `rewriteLegacyParentDomScript` to rewrite aliased `window.parent`/`window.top` and non-shadowed `parent` expressions (preserving `.postMessage`), and tuned `scheduleSetInput` debounce to `100ms` (cancelled by `sendButton.click()` so `直接发送` emits `/send` only with 0 `/setinput`).
+  - `Web/src/Sandbox/tavernBridge.ts`: exposed `saveSettingsDebounced`, `saveSettings`, and `saveMetadataDebounced` on both `window.SillyTavern` and `SillyTavern.getContext()`, and persisted `extensionSettings` across `getContext()` calls within the iframe.
+  - `Web/src/UI/Theater/{TheaterQuillComposer.tsx,TheaterWindow.tsx}`: added `mode: "replace"` to `restoreDraft` and updated `handleWidgetSetInputStable` to emit `mode: "replace"` with a monotonic ID so repeated `增量填入` clicks update non-empty composer drafts cleanly.
+  - `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`: added Section 26 static assertions and Playwright Scenario M running inside an opaque cross-origin `sandbox="allow-scripts"` iframe (`直接发送` `/send` only, 2-click `增量填入` `/setinput`, `closeOptionFrame` `querySelectorAll('iframe')`, `SillyTavern.saveSettingsDebounced()` + `getContext().saveSettingsDebounced()`, 0 `scriptErrors`/0 `missingApis`).
+- **Verified**:
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates + `vite build` `3.73s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (incl. Section 26): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED**.
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `D94773673098E2AF722D3774AE124F07772CCA136334A9C67982A6763BD4BD86`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+- **Remaining Unverified Boundary**: Live interactive test on the real `Meowssiah` Cat Oracle panel (`直接发送`, repeated `增量填入`, and mode toggle without diagnostic warnings) awaits user acceptance in the deployed Debug build before commit/Release/push.
+- **Commit**: Pending live Debug confirmation.
+
+
+---
+
+## Per-Segment HTML/Prose Splitting in `tavern_compat` (Dialogue Highlight Preservation Alongside Raw `<details>` Status Bars)
+
+### Scope & Goals
+- Fix `TavernCompatRenderer.tsx` and `TheaterCanvasStreamView.tsx` bypassing `TheaterStaticRichText` (losing dialogue color and worldbook gloss underlines) across an entire page whenever the LLM outputs a raw HTML `<details>...</details>` status bar at the end of a `prose` block.
+- Add balanced top-level HTML block splitting + per-paragraph `hasRichInlineStyledHtml` routing in `tavernCompatPipeline.ts` so plain-text prose paragraphs always render via `TheaterStaticRichText` while `<details>` / styled HTML fragments render cleanly via `TheaterLightShadowWidget`.
+- Verify against Turn 7 of `theater_1798060775103_92.json`, add regression checks in `check-theater-stage.mjs` and `check-theater-compat-runtime.mjs`, and sync `Startup/elaina-tauri-debug.exe`.
+
+### Result Record (Per-Segment HTML/Prose Splitting in `tavern_compat`)
+- **Changed**:
+  - `Web/src/UI/Theater/renderers/tavernCompatPipeline.ts`: moved `splitTavernProseParagraphs` here (re-exported from `TavernCompatRenderer.tsx`) and added balanced `splitTavernProseAndHtmlSegments(text)` extracting top-level `<details>`/`<table>`/`<div>`/`<section>`/`<blockquote>`/`<style>` blocks (attaching leading `<style>` to an immediately following HTML block, tracking nested same-tag depth and quoted attributes) while splitting surrounding text per-paragraph (`hasRichInlineStyledHtml(para)` -> `{ kind: "html", isBlockHtml: false }`, otherwise `{ kind: "prose" }`).
+  - `Web/src/UI/Theater/renderers/{TavernCompatRenderer.tsx,TheaterCanvasStreamView.tsx}`: replaced whole-block `hasRichInlineStyledHtml(block.text)` routing with `splitTavernProseAndHtmlSegments(block.text)` so contiguous plain prose paragraphs always render via `<TheaterStaticRichText>` (preserving dialogue color and worldbook gloss underlines) while HTML segments render via `<TheaterLightShadowWidget preserveWhitespace={!item.isBlockHtml} />`.
+  - `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`: added Section 27 assertions (balanced multi-line `<details>` + inline `<span>` + plain prose + optional real Turn 7 fixture `theater_1798060775103_92.json`) and extended Playwright Scenario L2 to verify dialogue span inline coloring alongside Shadow DOM `<details><summary>状态栏</summary>`.
+- **Verified**:
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates + `vite build` `3.72s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (incl. Section 27 + real Turn 7 fixture): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M, incl. L2 dialogue color + `<details>` Shadow DOM): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED**.
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `F678AE5644DC779B751C892BC135372870383805B61AC39E2DF3A70891BB6CDC`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+- **Remaining Unverified Boundary**: Live visual check on Turn 7 in the deployed Debug build (dialogue color, worldbook gloss underlines, and compact `<details>` foldout spacing) awaits user acceptance before commit/Release/push.
+- **Commit**: Pending live Debug confirmation.
+
+
+---
+
+## Universal Worldbook Image Trigger Protection, Local Gallery Auto-Lorebook & Sparks Relay-HTML Guard
+
+### Scope & Goals
+1. **Protect Card Worldbook `<details><summary>` from SPreset Filter (`Web/src/Sandbox/presetRuntime.ts`)**:
+   - Temporarily shield HTML `<summary>`/`</summary>` tags inside `<details>...</details>` blocks of `role === "system"` prompt messages before running SPreset `FinalRequestProcessing` (preventing `Meowssiah`'s `isValidWiChunk = !s.includes('</summary>')` from deleting card status-bar headers & `[[ARIKA_GALLERY_ICON]]`), and restore `</summary>` in returned `request.messages`, `chatMetadata`, and `chatExtraUpdates`.
+2. **Auto-Invalidate Stale `catgod_oracle.ledger` (`crates/core/src/runtime/theater/turn_engine.rs`, `mod.rs`)**:
+   - When a session's persisted `chatMetadata.catgod_oracle.ledger` has `baseD0Chunks: []` while the current turn actually injects `@D0` worldbook entries (e.g. sessions started before CCv2 `AtDepth` auto-heal), or when card lorebook / linked worldbooks are edited, automatically reset the stale ledger so `@D0` status-bar & image rules activate immediately at `@D0`.
+3. **Automatic Local-Gallery `@D1` Worldbook Synthesis + Markdown Gallery Resolution (`helpers.rs`, `Web/src/UI/Theater/theaterRichText.ts`, `TheaterStyledRun.tsx`)**:
+   - When a card has local gallery image files AND its own lorebook/regexes do NOT already define image output rules, automatically inject a concise `@D1` (`order: 82`) worldbook entry listing up to 24 local filenames with `![描述](文件名)` trigger format (zero conflict with cards that already have native worldbook image rules).
+   - Ensure Markdown `![alt](filename)` runs in `TheaterStaticRichText` resolve local gallery filenames via `resolveLocalGalleryOverride`.
+4. **Sparks Relay-HTML Guard (`helpers.rs`, `memory_ops.rs`)**:
+   - Reject HTML/CSS refusal cards (`<div>`, `<style>`, CSS selector rules like `.xy6{...}`) inside `parse_generated_sparks_list` and return a clear actionable error in `generate_sparks` instead of displaying CSS lines as sparks.
+
+### Verification Plan
+- `cargo test -p elaina-core --lib -- theater prompt_assembler`
+- `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`
+- `npm --prefix elaina-rs/Web run build`, `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs`
+- Sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` and update Result Record.
+
+### Result Record (Worldbook `<details><summary>` Shielding, Local Gallery Auto-Lorebook, Sparks Relay-HTML Guard & Dark-Mode Sub-Panel Contrast)
+- **Changed**:
+  - `Web/src/Sandbox/presetRuntime.ts`: exported `ELAINA_HTML_SUMMARY_CLOSE_SENTINEL` (`</__elaina_html_summary__>`), `shieldDetailsSummaryInText`, `restoreDetailsSummaryInText`, `shieldRequestSystemDetailsSummaries`, and `restoreDetailsSummaryDeep`; shields `</summary>` inside `<details>...</details>` blocks of `role === "system"` prompts before SPreset `FinalRequestProcessing` (leaving standalone `<summary>` and `assistant` turns untouched) and restores `</summary>` in `finally` across `req.messages`, `chatMetadata`, `chat[*].extra` (`chatExtraUpdates`), and `__catgodFinalSentPayload`.
+  - `crates/core/src/runtime/theater/{helpers.rs,mod.rs,turn_engine.rs,memory_ops.rs,tests.rs}`:
+    - Auto-invalidated stale `catgod_oracle.ledger` (`baseD0Chunks: []`) and historical `extra.catgod_oracle` / `activeD0Chunks` snapshots whenever `@D0` worldbook hits are active or card lorebook / linked worldbooks are edited/saved/imported/deleted/mounted/healed.
+    - Added `card_has_native_image_rules`, `scan_card_local_gallery_filenames(card_id, 24)`, and `build_local_gallery_worldbook_hit` synthesizing a concise `@D1` (`depth: 1`, `order: 82`, `role: system`) local gallery catalog ONLY when local gallery images exist on disk and the card defines no native image rules.
+    - Hardened `parse_generated_sparks_list` to reject upstream relay HTML/CSS refusal cards (`<div>`, `<style>`, CSS selector blocks like `.xy6{...}`) and return an actionable error in `generate_sparks`.
+  - `Web/src/UI/Theater/theaterRichText.ts`: extended `tokenizeMarkdownSegment` so bare local gallery filenames (`![alt](cg_smile.png)`, `![alt](scenes/night rain.webp)`, `![alt](<my img.png>)`) parse into `inlineImage` runs resolved by `TheaterInlineImagePlate` (`resolveLocalGalleryOverride` + `subscribeLocalGalleryChanges` + click-to-lightbox).
+  - `Web/src/UI/Theater/TheaterFolio.css`: added exhaustive dark-mode contrast overrides strictly scoped to `[data-modern-chrome="1"][data-adaptive-dark="1"]` and `[data-stage-theme="nocturne"]` (leaving light adaptive & `grimoire` untouched), mapping all dark-ink hex classes (`#1..#9`) to readable light ink (`#F3F4F6`/`#D1D5DB`/`#9CA3AF`/`var(--card-accent-ink)`), all light cream/parchment/white fills to dark slate (`#20232A`/`#17191E`), and selected/active items (e.g. `Meowssiah-2.1.9-3` in `藏书阁`) to elevated accent-tinted dark slate (`color-mix(in srgb, var(--card-accent) 18%, #1E2128)`) with `#F9FAFB` badges.
+  - `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`: added Sections 28 & 29 (`![alt](cg_smile.png)` parsing + `presetRuntime.ts` `<details><summary>` Meowssiah filter round-trip) and Playwright checks L2b (end-to-end local-gallery image resolution + lightbox) & L7b (dark adaptive `藏书阁` computed luminance `bgLum < 0.25`, `textLum > 0.45` across unselected presets, selected `Meowssiah-2.1.9-3` + badges, and all 4 style cards).
+- **Verified**:
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater prompt_assembler`: **64 passed; 0 failed** (incl. new `parse_generated_sparks_list_rejects_html_css_refusal_cards_and_keeps_valid_lists`, `stale_catgod_oracle_ledger_auto_resets_when_d0_worldbook_active_and_on_lorebook_edit`, and `local_gallery_d1_worldbook_synthesizes_only_without_native_image_rules`).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED**.
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates + `vite build` `3.65s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (incl. Sections 28–29): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M incl. L2b & L7b): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED**.
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `E04A46102A10CD067D317859AEAD3A01330FDDF0BDAD6142618B14D5C8D4BBE9`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+- **Remaining Unverified Boundary**: Live interactive verification in the deployed Debug build (`阿里卡` `@D0` status-bar & `[[ARIKA_GALLERY_ICON]]` surviving `Meowssiah`, auto-resetting stale `catgod_oracle.ledger`, universal local-gallery image generation on a non-native-CG card, Gemini relay HTML refusal error handling on sparks, and dark adaptive `藏书阁` readability) awaits user acceptance before final commit/Release/push.
+- **Commit**: Pending live Debug confirmation.
+
+---
+
+## TavernCompat Native Status Panel Default, Dark-Mode `TheaterStatusCard` Contrast & Quick Font-Size Controls
+
+### Scope & Goals
+1. **Default to Card Native HTML Status Panel (`card_html`) in `tavern_compat` (`TheaterWindow.tsx`)**:
+   - When `effectiveRenderPipeline === "tavern_compat"` and `cardHtmlWidgets.statusWidgets.length > 0`, default the active dossier view to `"card_html"` (so expanding `本幕状态档案` or opening `状态档案` immediately presents the card's native HTML status bar instead of raw MVU `羊皮纸档案`, while keeping manual switching to `羊皮纸档案` intact and leaving `grimoire` mode's `"grimoire"` default unchanged).
+2. **Dark & Light Modern Surface Styling for `TheaterStatusCard` (`TheaterFolio.css`, `theaterRenderPrimitives.tsx`)**:
+   - Add scoped dark-mode overrides for `.theater-status-card` under `[data-modern-chrome="1"][data-adaptive-dark="1"]` and `[data-stage-theme="nocturne"]` (dark slate card/borders, light high-contrast text values/keys/counts, dark translucent tinted pills instead of bright cream/white badges) plus clean neutral modern tokens in light modern mode — without affecting `grimoire` `parchment`.
+3. **Quick `A- / 字号 / A+` Controls in `视图 ▾` Popover & Comfortable Default Font Size (`TheaterTopBar.tsx`, `TheaterWindow.tsx`, `theaterTypography.ts`)**:
+   - Raise default `baseFontSize` from `15.5` to `16.5` (and align `Ctrl+0` reset to `16.5`).
+   - Add an inline `正文字号` row (`A-` / `${baseFontSize}px` reset / `A+`) inside the `视图 ▾` popover in `TheaterTopBar.tsx`.
+
+### Verification Plan
+- `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc` + 14 gates + `vite build`)
+- `node E:\Elaina\elaina-rs\Web\scripts\check-theater-stage.mjs`
+- `node E:\Elaina\elaina-rs\Web\scripts\check-theater-compat-runtime.mjs` (incl. Playwright assertions for `card_html` default in `tavern_compat`, dark-mode `.theater-status-card` luminance contrast, and `视图 ▾` `A- / A+` font-size adjustment)
+- `node E:\Elaina\elaina-rs\scripts\check-doc-links.mjs`
+- Sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` and update Result Record.
+
+### Result Record (TavernCompat Native Status Panel Default, Dark-Mode `TheaterStatusCard` Contrast & Quick Font-Size Controls)
+- **Changed**:
+  - `Web/src/UI/Theater/TheaterWindow.tsx`: replaced static `"grimoire"` `leftDossierView` state with `dossierViewOverride` (auto-resetting to `null` on `activeSession?.id` / `activeCard?.id` / `effectiveRenderPipeline` change) + derived `leftDossierView = dossierViewOverride ?? (effectiveRenderPipeline === "tavern_compat" && cardHtmlWidgets.statusWidgets.length > 0 ? "card_html" : "grimoire")`, updated `handleOpenWideStatusFromToolbar` to default to `"card_html"` in `tavern_compat` unless the user explicitly selected `"grimoire"` (`grimoire` mode default unchanged), updated `handleAdjustFontSize("reset")` to `16.5` (preserving `.5` increments in `12..24`), and wired `onAdjustFontSize={handleAdjustFontSize}` to `TheaterTopBar`.
+  - `Web/src/UI/Theater/renderers/theaterRenderPrimitives.tsx` & `Web/src/UI/Theater/TheaterFolio.css`: added semantic class hooks on `TheaterStatusCard` (`.theater-status-card-icon`, `.theater-status-card-title`, `.theater-status-field-key`, `.theater-status-field-value`, `.theater-status-pill[data-tone]`, etc.) and strictly scoped CSS rules for light modern (`[data-modern-chrome="1"]:not([data-adaptive-dark="1"])` -> `#F8F9FB` porcelain) and dark modern (`[data-modern-chrome="1"][data-adaptive-dark="1"]` & `[data-stage-theme="nocturne"]` -> `#1D2027` slate card, `#F3F4F6`/`#D1D5DB` ink, dark translucent tinted pills; `grimoire` `parchment` untouched).
+  - `Web/src/UI/Theater/{theaterTypography.ts,TheaterTopBar.tsx}`: raised default `baseFontSize` from `15.5` to `16.5` (preserving existing saved `localStorage` values) and added a compact `正文字号` row (`A-` / `${baseFontSize}px` reset / `A+`, tooltip `Ctrl+= / Ctrl+- / Ctrl+0`) inside the `视图 ▾` popover.
+  - `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`: added Section 30 assertions and Playwright checks L7c–L7d verifying `card_html` default with MVU `statData` + `statusWidget`, dark `.theater-status-card` text & pill luminance (`bgLum < 0.25`, `textLum > 0.45`), and `视图 ▾` `A+` / `A-` live computed prose `fontSize` updates (`16.5px` -> `17.5px` -> `16.5px`).
+- **Verified**:
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates + `vite build` `4.47s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (incl. Section 30): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M incl. L7c–L7d): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED**.
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `F405F32C551587FEF1D15F02582F21C850454253907BAE3E861933D18F4EC8F6`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+- **Remaining Unverified Boundary**: Live interactive check in the deployed Debug build (`tavern_compat` defaulting to `卡内原版面板` on MVU+HTML cards like `林柔柔与林卿苒`, dark-mode `羊皮纸档案` `.theater-status-card` readability, and `视图 ▾` `A-/A+` font controls) awaits user acceptance before final commit/Release/push.
+- **Commit**: Pending live Debug confirmation.
+
+---
+
+## Theater Startup & Runtime Performance Optimization (Slim Catalog IPC, Warm Load, Parallel Mount & Deferred Heavy Work)
+
+### Scope & Goals
+Eliminate the measured multi-second open latency of 《妮可冒险谭》 (Theater) diagnosed via end-to-end backend/frontend profiling (`44.59 MB` `theater_state` IPC on every open/mutation, synchronous `55 MB` cold load + redundant re-serialization hashing, disk `proxy_cache/` deletion on close, serial `getState` -> `getSession` waterfall, eager multi-MB regex/gallery scans, and uncapped historical stream rendering):
+1. **Slim `theater_state` + On-Demand `theater_card` IPC (`crates/core/src/runtime/theater/`, `Web/src/Service/theaterApi.ts`)**:
+   - Extend `theater_state` with optional `{ slim?: boolean, activeCardId?: string | null }` (default `slim: false` for full backward compatibility): when `slim: true`, return full data for `activeCardId` (`isSummary: false`) and lightweight summaries (`isSummary: true`, `lorebookCount`, `regexCount`, `tavernHelperScriptCount`, `alternateGreetingCount`, `hasTavernFrontend`, `summaryPreview`) for all other cards (~35 KB vs 44.5 MB, >97% IPC reduction).
+   - Add read command `theater_card` (`{ cardId }`) returning a single full `CharacterCard` on demand.
+2. **Fast Cold `load_catalog` + Cached Session Summaries + Idle Pre-Warm (`crates/core/src/runtime/theater/mod.rs`, `crates/tauri/src/lib.rs`)**:
+   - Eliminate redundant 55 MB `serde_json::to_writer` re-serialization hashing during `load_catalog` (avoiding re-serializing every loaded card/session/preset just to seed `SplitStorageTracker`).
+   - Cache per-session summary metadata (`greeting_index`, `opening_preview`) so `snapshot()` does not re-run regex stripping across all 32 sessions on every call.
+   - Pre-warm `TheaterManager` catalog load on a low-priority background `spawn_blocking` task shortly after companion startup settles (~1.5s delay) so first Theater open hits RAM immediately.
+3. **Preserve Persistent `proxy_cache/` Disk Cache on Close (`crates/tauri/src/sandbox_protocol.rs`, `window_manager.rs`)**:
+   - Split `SandboxProxyCache::purge_memory()` (called on Theater close) from full disk purge so cached external card fonts/images stay warm on disk across reopens.
+4. **Parallel Mount Waterfall, Warm Module Cache & Lazy Heavy Work (`Web/src/UI/Theater/`)**:
+   - Persist `lastCardId` alongside `lastSessionId` in `theaterReadingMemory` and fire `getState({ slim: true, activeCardId })` + `getSession(lastSessionId)` in parallel on mount, hydrating immediately from a module-level warm cache on reopen while refreshing silently in background.
+   - Add `ensureFullCard(cardId)` on-demand hydration when switching cards or opening Opening Picker / Codex / Card Workshop; render `CatalogDrawer` badges/counts directly from slim summary fields.
+   - Defer `collectCardGalleryItems` off first paint (idle/lazy on modal open), gate closed-modal memos (`bookcaseData`, `chapterIndexEntries`, `classifiedActiveOpenings`), deduplicate `cardHtmlWidgets` from `preparedActiveTavernPage`, defer `TheaterSessionScriptHost` iframe mount past first paint with cached script transforms, skip redundant empty-gallery `elaina_sandbox_patch_state`, and cap initial `TheaterCanvasStreamHistory` to 6 recent floors with "加载更早幕次".
+
+### Verification Plan
+- `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater prompt_assembler` (incl. new slim `theater_state` payload size & `theater_card` tests + storage dirty-hash round-trip test)
+- `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib` & `cargo check --workspace`
+- `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc` + 14 gates + `vite build`)
+- `node E:\Elaina\elaina-rs\Web\scripts\check-theater-stage.mjs` & `check-theater-compat-runtime.mjs` (incl. Playwright slim-catalog hydration + `TheaterCanvasStreamHistory` cap tests)
+- `node E:\Elaina\elaina-rs\scripts\check-doc-links.mjs`
+- Sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` and update Result Record with measured before/after payload & timing numbers.
+
+### Result Record (Theater Startup & Runtime Performance Optimization)
+- **Changed**:
+  - **Rust Backend (`crates/core/src/runtime/{mod.rs,settings/mod.rs,theater/{dispatch.rs,mod.rs,helpers.rs,models.rs,tests.rs}}`, `crates/tauri/src/{lib.rs,sandbox_protocol.rs,window_manager.rs}`)**:
+    - Extended `theater_state` with `{ slim?: bool, activeCardId?: Option<String> }` (`active_card_id` alias) returning full JSON (`isSummary: false`) for `activeCardId` and slim summary JSON (`isSummary: true`, `lorebookCount`, `regexCount`, `tavernHelperScriptCount`, `alternateGreetingCount`, `hasTavernFrontend`, `summaryPreview`, `galleryDir`) for all other cards (~34.6 KB card index vs 44.51 MB full cards, ~99.9% inactive-card IPC reduction), and added `theater_card` (`{ cardId }` -> `{ ok: true, card }`).
+    - Replaced `hash_json_streaming` on `load_catalog` with direct `fnv1a_bytes(&bytes)` over the bytes already read from disk (eliminating ~55 MB of redundant `serde_json::to_writer` re-serialization on load), and added `session_summary_cache` keyed by `(updated_at, greeting_index, turns.len(), opening_text_len)` so `snapshot_with_options` skips repeated per-session regex preview scans.
+    - Added `TheaterManager::prewarm_catalog()` / `AppRuntime::prewarm_theater_catalog()` triggered 1500 ms after companion startup via background `spawn_blocking` (skipped under `--low-memory-sleep`), and offloaded `theater_state` / `theater_card` / `theater_session` / `theater_preset_storage` / `theater_card_gallery_files` reads in `handle_settings_read_async` onto `tokio::task::spawn_blocking`.
+    - Added `SandboxProxyCache::purge_memory()` (clearing RAM LRU only while keeping `Data/Theater/proxy_cache/` disk files intact) and switched Theater close/switch in `window_manager.rs` from `purge()` to `purge_memory()`.
+  - **Frontend (`Web/src/Service/{commandBus.ts,theaterApi.ts}`, `Web/src/UI/Theater/{TheaterWindow.tsx,theaterReadingHelpers.ts,cardCompatibility.ts,TheaterSessionScriptHost.tsx,TheaterHtmlWidget.tsx,TheaterManuscriptStage.tsx,TheaterStageOverlays.tsx,TheaterCardWorkshop.tsx}`, `Web/src/UI/Theater/overlays/TheaterCatalogDrawer.tsx`, `Web/src/UI/Theater/hooks/useTheaterGalleryCache.ts`, `Web/src/UI/Theater/renderers/TheaterCanvasStreamView.tsx`, `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`)**:
+    - Wired `theaterApi.getState({ slim: true, activeCardId })` + `theaterApi.getCard(cardId)`, added `lastCardId` reading memory persistence, parallelized `loadState()` (`Promise.all([getState, getSession])`) and `handleSelectSession`, added module-level `theaterWarmCache` + deduplicated `ensureFullCard(cardId)` hydration (clearing cached non-active cards in `refreshTheaterCatalog`), added O(1) `card.isSummary` fast-path in `analyzeCardCompatibility`, and updated `TheaterCatalogDrawer` to display `lorebookCount` / `alternateGreetingCount` / `hasTavernFrontend`.
+    - Derived `cardHtmlWidgets` directly from `preparedActiveTavernPage` (removing duplicate display-regex pass), gated `bookcaseData`, `chapterIndexEntries`, `classifiedActiveOpenings`, and synchronous `collectCardGalleryItems` (idle-cached badge count), added 48-entry LRU `scriptTransformCache` + post-paint deferred iframe mount in `TheaterSessionScriptHost`, normalized empty `localGallery` in `TheaterHtmlWidget` `heavySig`, and capped initial `TheaterCanvasStreamHistory` to 6 historical floors with `↑ 加载更早 N 幕` (`+10`/click, reset per session).
+- **Verified**:
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater prompt_assembler`: **66 passed; 0 failed** (incl. `snapshot_slim_mode_strips_inactive_cards_preserves_active_and_get_card_hydrates` & `load_catalog_raw_byte_hashing_preserves_dirty_tracking_without_rewriting_untouched_files`).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib`: **39 passed; 0 failed** (incl. `proxy_purge_memory_clears_ram_while_preserving_disk_cache`).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED**.
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates + `vite build` `4.45s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (incl. Section 31): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M incl. L3b slim catalog, L7 `theater_card` hydration, L7e 6-floor stream history cap + `加载更早 3 幕` expansion): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED**.
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`59.0 MB`, SHA-256 `43F71E97DA65E92A27829027D74D2ED6FEBA45B2FFFF568EDCA0AD64317C454F`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+- **Remaining Unverified Boundary**: Real-device interactive latency measurement on cold first open vs warm reopen of 《妮可冒险谭》 across the user's 66-card / 32-session library (including Catalog Drawer hydration, Workshop/Codex edits, and `proxy_cache/` disk hit across close/reopen) awaits live Debug acceptance before final Git commit / Release build / push.
+- **Commit**: Pending live Debug confirmation.
+
+---
+
+## Local Uncensored Chinese TTS (`Kokoro-82M-v1.1-zh` Pure Rust `ort`) & Theater Reader UI
+
+### Scope & Goals
+Add a 100% local, zero-moderation, zero-Python Chinese TTS engine and full Theater narrative reading experience:
+1. **Ready-to-Run Kokoro-v1.1-zh Bundle (`Voice/Engines/KokoroZh/`)**:
+   - Download official pre-exported `kokoro-multi-lang-v1_1.tar.bz2` (`model.onnx`, `voices.bin`, `tokens.txt`, `lexicon-zh.txt`, `lexicon-us-en.txt`) — no local PyTorch/conversion tools.
+2. **Pure Rust `ort` Kokoro Chinese Engine + RP Prosody & Voice Blending (`crates/tts-native/src/kokoro_zh.rs`, `crates/core/src/service/speech/tts.rs`)**:
+   - Reuse existing dynamic `onnxruntime.dll` (`ort = 2.0.0-rc.11`, CPU execution, zero GPU VRAM contention, idle unload).
+   - Custom RP/novel Chinese G2P frontend (longest-match `lexicon-zh.txt` + `lexicon-us-en.txt`, numeral reader, natural pause mapping for `……`/`——`/`~`/dialogue cadence, safe auto-chunking under 510 tokens with crossfade).
+   - Support all 103 speakers (`zf_*`/`zm_*`/EN) plus linear **Voice Blending** recipes (e.g., `zf_001*0.65+zf_003*0.35`).
+   - Register `kokoro-zh-native` in `TtsService` (24 kHz WAV cached in `Data/tts_cache/`, mixed ZH+EN preflight support, `theater_tts_voices` read command).
+3. **Theater Reader Engine & Bespoke 1.5px SVG UI (`Web/src/UI/Theater/`)**:
+   - Add `theaterReadingSegments.ts` (clean prose extraction skipping `<think>`/HTML/`<details>`, dialogue vs narration dual-track splitting, 15–80 char smart chunking) and `useTheaterReader.ts` (lookahead-2 prefetch queue, `generationId` cancellation, `AudioSurfaceLease`, `all`/`dialogue` scope, dual narrator/dialogue voices, playback speed, optional `autoReadNewTurn`, long-text selection reading).
+   - Add bespoke 1.5px stroke SVG icons (no crude `▶`/`🔊` glyphs): chapter-bar waveform trigger, subtle hover-revealed paragraph left-gutter waveform trigger, slim floating `TheaterReaderBar` above composer (light/dark adaptive), and gentle active-paragraph hairline highlight.
+
+### Verification Plan
+- `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tts-native --features ort-runtime` (incl. G2P, voice blend, and real `KokoroZh` WAV synthesis test when bundle is present)
+- `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater tts`
+- `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`
+- `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc` + 14 gates + `vite build`)
+- `node E:\Elaina\elaina-rs\Web\scripts\check-theater-stage.mjs` & `check-theater-compat-runtime.mjs` (incl. Playwright reader controls, segmentation, voice picker & dark/light adaptive bar checks)
+- `node E:\Elaina\elaina-rs\scripts\check-doc-links.mjs`
+- Sync `Startup/elaina-tauri-debug.exe` and update Result Record.
+
+### Result Record (Local Uncensored Chinese TTS `Kokoro-82M-v1.1-zh` & Theater Reader UI)
+- **Changed**:
+  - **Local Ready-to-Run ONNX Bundle (`E:\Elaina\Voice\Engines\KokoroZh\`)**: installed pre-exported `model.onnx` (`325.6 MB`), `voices.bin` (`53,790,720 B` = exact `103 × 510 × 256 × f32`), `tokens.txt` (`1,111 B`), `lexicon-zh.txt` (`2.12 MB`, 68,036 entries), and `lexicon-us-en.txt` (`5.96 MB`), deleting temporary `.tar.bz2` (zero Python/PyTorch).
+  - **Pure-Rust Kokoro Engine (`crates/tts-native/src/{kokoro_zh.rs,ort_backend.rs,lib.rs}`)**: shared process-wide `init_ort_shared`, CPU ExecutionProvider (2–6 intra threads, zero GPU VRAM contention, `unload()` release), RP/novel ZH+EN G2P frontend (longest-match lexicons, Chinese numeral/decimal/percent verbalizer, expressive pause padding for `……`/`——`/`。！？`/`；`/long `，`, safe `<= 420`-token chunking with smooth crossfade), 103-speaker `KokoroVoiceBank` + normalized linear voice blending (`zf_001*0.55+zf_003*0.45`) + 10 curated narration/dialogue presets.
+  - **`elaina-core` Integration (`crates/core/src/infra/providers/{tts_kokoro_zh.rs,mod.rs}`, `crates/core/src/service/speech/{tts.rs,tts_preflight.rs}`, `crates/core/src/runtime/{theater/dispatch.rs,settings/mod.rs}`)**: defined `KOKORO_ZH_PROVIDER_ID = "kokoro-zh-native"` in `infra/providers/tts_kokoro_zh.rs` (re-exported from `service::speech::tts` so `check:core-boundaries` passes with 0 violations), automatic routing for `kokoro-zh-native`/`kokoro-zh`/`kokoro` or `language == "zh"` with empty/`elaina-native-tts` provider, mixed ZH+EN `validate_kokoro_zh_text` preflight, cache key distinction by `(provider, voice_expr, speed, text)`, idle `unload()` in `release_idle_managed_services`, `get_tts_provider_matrix()` / `get_tts_service_status()`, and `theater_tts_voices` read command (offloaded via `spawn_blocking`).
+  - **Frontend Reader Engine & Bespoke 1.5px Linear SVG UI (`Web/src/Service/{commandBus.ts,theaterApi.ts}`, `Web/src/UI/Theater/{theaterReadingSegments.ts,hooks/useTheaterReader.ts,TheaterReaderBar.tsx,TheaterChapterBar.tsx,TheaterManuscriptStage.tsx,TheaterWindow.tsx,TheaterFolio.css,renderers/{TavernCompatRenderer.tsx,GrimoirePageRenderer.tsx}}`, `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`)**:
+    - Forwarded `speed` in `commandBus.prepareCachedSpeech`, added `theaterApi.getTtsVoices()`.
+    - Built clean prose segmenter (`extractTheaterReadingSegments`, `extractSelectionReadingSegments`, exact 1-to-1 paragraph extraction), lookahead-2 prefetch engine (`useTheaterReader` with lazy voice fetch, `generationId` cancellation, `AudioSurfaceLease`, `localStorage` prefs, `autoReadNewTurn`, live preview), and bespoke 1.5px linear SVG UI (zero `▶`/`⏸`/`⏹`/`🔊`/`⏭`/`⏮` glyphs): `TheaterChapterBar` `朗读` waveform button, whisper-subtle paragraph left-gutter hover triggers (`data-reader-para`) + active `2px` accent hairline, floating `TheaterReaderBar` above composer (light modern, dark adaptive `#1E2128`, parchment) with `全文`/`仅对白`, dual-track `声线` popover (presets + 103 voices + blend input + `试听`), speed cycle, and uncapped selection reading.
+- **Verified**:
+  - **Live Kokoro-82M-v1.1-zh CPU ONNX smoke**: cold single-speaker (`zf_001`, `1.0×`) `4,232 ms` -> `6,816 ms` 24 kHz WAV (RMS `0.0671`); warm voice blend (`zf_001*0.55+zf_003*0.45`, `1.05×`) `2,444 ms` -> `7,098 ms` 24 kHz WAV (**RTF `0.344`, ~2.9× real-time on CPU in Debug**, RMS `0.0736`).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tts-native --features ort-runtime`: **23 passed; 0 failed** (2 ignored SBV2 GPU smoke).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater service::speech::tts`: **61 passed; 0 failed**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED** (0 new warnings).
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates incl. `check:core-boundaries` 0 violations + `vite build` `2.21s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (incl. Section 32 segmenter, zero-Unicode-glyph & lookahead-2 checks): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M incl. L3c light adaptive Reader Engine & L7f dark adaptive ReaderBar contrast & dismiss): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED**.
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`59.1 MB`, SHA-256 `48E90FAEA172538926DA43F67EBA57B754D13FECFE9E13CAE135546148A4173D`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+- **Remaining Unverified Boundary**: Live audible listening check in the deployed Debug build (voice naturalness/prosody on real RP prose, dual-track narrator vs dialogue timbre blending, lookahead gapless continuity across paragraphs, and paragraph-gutter hover visual refinement) awaits user acceptance before final Git commit / Release build / push.
+- **Commit**: Pending live Debug confirmation.
+
+---
+
+## Theater Maximized Corners, Sub-UI Mutual Exclusion, Companion Layout Lock & Kokoro Dialogue Prosody Fix
+
+### Scope & Goals
+1. **Fix Maximized Theater 4-Corner Cutouts (`Web/src/UI/Theater/TheaterWindow.tsx`, `TheaterTopBar.tsx`)**:
+   - Lift `isMaximized` state from `TheaterTopBar` to `TheaterWindow`; when maximized, drop `.theater-stage-root` rounded corners (`rounded-none border-0`) so the transparent Tauri window never shows 4 corner gaps.
+2. **Centralize Theater Sub-UI Mutual Exclusion (`Web/src/UI/Theater/TheaterWindow.tsx`, `TheaterTopBar.tsx`, `TheaterStageOverlays.tsx`)**:
+   - Replace ad-hoc independent booleans with unified `closeAllSubPanels(except?)` / `toggleSubPanel` covering every top-bar drawer, modal, and dropdown so clicking any panel immediately dismisses conflicting panels and brings the clicked UI to the front.
+3. **Fix Kokoro Dialogue Prosody & Voice Picker UX (`crates/tts-native/src/kokoro_zh.rs`, `Web/src/UI/Theater/TheaterReaderBar.tsx`)**:
+   - Keep full sentences intact (no 2-char splitting on `…`/`。`/`！`/`？`), strip quote tokens from Chinese phoneme input, add colloquial neutral-tone (`的/了/吗/呀/嘛/吧/呢`) + `一`/`不`/3rd-tone sandhi, default dialogue voice to clean single voice `"zf_003"`; localize `TheaterReaderBar` voice labels (`中文女声 #001`, `中文男声 #009`), fix `1.0×` truncation, and wrap preset chips cleanly.
+4. **Lock Companion Layout Against Startup/Modal Pollution & Move `.previous.exe` to `Startup/.backup/` (`Web/src/UI/CompanionStage.tsx`, `Web/src/App.tsx`, `scripts/deploy-debug.ps1`)**:
+   - Freeze `viewportSize` updates, `elaina_layout_viewport` persistence, and 220ms off-screen recovery while `theaterOpen || showSettings || !isWindowReady || desktopGeometryChanging()`; add `elaina_layout_schema_version = 2` one-time stale offset reset; move `*.previous.exe` into `Startup/.backup/`.
+
+### Verification Plan
+- `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tts-native --features ort-runtime`
+- `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater service::speech::tts`
+- `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc` + 14 gates + `vite build`)
+- `node E:\Elaina\elaina-rs\Web\scripts\check-theater-stage.mjs` & `check-theater-compat-runtime.mjs`
+- `node E:\Elaina\elaina-rs\scripts\check-doc-links.mjs`
+- Sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` and update Result Record.
+
+### Result Record (Theater Maximized Corners, Sub-UI Mutual Exclusion, Companion Layout Lock & Kokoro Dialogue Prosody Fix)
+- **Changed**:
+  - **Kokoro-v1.1-zh Dialogue Prosody & `deploy-debug.ps1` (`crates/tts-native/src/kokoro_zh.rs`, `crates/core/src/runtime/theater/tests.rs`, `scripts/deploy-debug.ps1`)**:
+    - Kept short dialogue and full paragraphs intact as ONE coherent ONNX inference call in `split_rp_prosody_clauses` (only splitting on `\n` or approaching `~88–118` speakable chars), stripped quote punctuation (`“”""「」『』()`) from Chinese phoneme input, seeded 18 missing colloquial words (`一下`, `好了`, `好的`, `进来`, `放松`, `怎么了`, `别动`, etc.), added contiguous Han-run neutral-tone particle (`的/了/吗/嘛/呀/哇/呢/吧/啊/哦/啦/着/过` -> tone `5`), `一`/`不` tone sandhi, and adjacent 3rd-tone sandhi (`3+3 -> 2+3`), and set default dialogue voice & `dialogue_gentle` preset to clean single voice `"zf_003"`.
+    - Updated `elaina-rs/scripts/deploy-debug.ps1` to store backups in `Startup\.backup\elaina-tauri-debug.previous.exe` (and removed stray `Startup\elaina-tauri-debug.previous.exe`).
+  - **Maximized Corners, Sub-UI Mutual Exclusion, ReaderBar Polish & Companion Layout Lock (`Web/src/UI/Theater/{TheaterWindow.tsx,TheaterTopBar.tsx,TheaterStageOverlays.tsx,TheaterReaderBar.tsx,hooks/useTheaterReader.ts,overlays/TheaterCatalogDrawer.tsx}`, `Web/src/Service/theaterApi.ts`, `Web/src/UI/CompanionStage.tsx`, `Web/src/App.tsx`, `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`)**:
+    - Lifted `isWindowMaximized` into `TheaterWindow.tsx` (`data-window-maximized`, `rounded-none border-0` + hidden inner rounded frame when maximized).
+    - Added centralized `closeAllSubPanels(except?)` + `toggleSubPanel(panel)` covering all 12 drawers/modals and all transient popovers/menus, aligned `TheaterCatalogDrawer`/`TheaterBranchTree` to `top-[52px]` with `TheaterTopBar` at `z-[45]` for uninterrupted 1-click panel switching.
+    - Fixed `formatReaderSpeedLabel` (`1.0×` instead of clipped `1.×`) with `whitespace-nowrap shrink-0`, added localized `formatKokoroVoiceLabel` + `<optgroup>` grouping (`中文女声` / `中文男声` / `英文声线`), widened voice popover (`w-[356px] max-w-[92vw]`) with wrapping chips, and aligned fallback dialogue voice to `"zf_003"`.
+    - Passed `isWindowReady` into `CompanionStageModel`, gated resize/viewport persistence/220ms recovery behind `layoutLocked = theaterOpen || showSettings || !isWindowReady || desktopGeometryChanging()`, and added one-time `elaina_layout_schema_version = "2"` migration clearing stale pre-Part-B offsets/position/viewport once on first launch.
+- **Verified**:
+  - **Live Kokoro ONNX CPU synthesis**: cold single-speaker `3,353 ms` (`5,727 ms` WAV, RMS `0.0626`); warm blend `1,930 ms` (`5,956 ms` WAV, **RTF `0.324`**, RMS `0.0703`).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tts-native --features ort-runtime`: **23 passed; 0 failed** (2 ignored SBV2 GPU smoke).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater service::speech::tts`: **61 passed; 0 failed**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED** (0 new warnings).
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates + `vite build` `2.20s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (Sections 1–33): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M incl. maximized `borderRadius === "0px"` + restore, `藏书阁 -> 目录 -> 分支树 -> 调优台` mutual exclusion + `Esc`, `1.0×` speed pill & localized optgroups): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED**.
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`59.1 MB`, SHA-256 `8565837E78DA1256191C14CFB4F2803F68D36B4BFB653963CEB4F6CD87400F4B`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup verified in `Startup\.backup\elaina-tauri-debug.previous.exe`).
+- **Remaining Unverified Boundary**: Live desktop acceptance in Debug (flush maximized Theater corners, 1-click top-bar switching across all drawers/modals, audible Mandarin dialogue prosody/sandhi with `zf_003`, clean `1.0×` / localized voice picker, and Companion layout persistence after schema v2 one-time reset across startup & Theater open/close) awaits user check before final commit/Release/push.
+- **Commit**: Pending live Debug confirmation.
+
+---
+
+## IndexTTS-2.5 Slim Mixed-Precision FP16 Cloud Export (Colab) & Pure-Rust `ort` CUDA Integration
+
+### Scope & Goals
+Deliver an uncensored, high-emotion, zero-shot voice-cloning Chinese/Multilingual TTS engine targeting the user's `RTX 4070 Laptop (8 GB VRAM / ~6.2 GB free)` without ever running local Python/PyTorch conversion:
+1. **Phase A — Cloud-Only Colab Export, Mixed-Precision FP16 Optimization & Parity Gate**:
+   - Provision Colab GPU rotating `G4 -> L4 -> A100` across `colab` / `colab2`.
+   - Start from verified `IndexTTS-2.5` ONNX graph decomposition (`yunfengwang/IndexTTS-2.5-onnx` / `IndexTeam/IndexTTS-2.5`), omitting the 1.2 GB Qwen text-emotion LLM while retaining `campplus`, `emo_vec` + 8-dim emotion vectors, `w2v-bert`, `semantic_codec_decode`, `gpt_prefill`, `gpt_step`, `length_regulator`, `cfm_estimator`, `bigvgan`, tokenizer & speaker projection.
+   - Convert heavy subgraphs to overflow-safe mixed-precision FP16 (no dynamic INT8 on GPT) and verify stage-by-stage FP32 vs FP16 ORT CUDA parity (cosine >= 0.995, zero NaN/Inf, VRAM peak <= 4.8 GB).
+   - Download finalized, validated artifacts + `manifest.json` to `E:\Elaina\Voice\Engines\IndexTts25\` and stop the Colab VM cleanly.
+2. **Phase B — Pure-Rust `ort` CUDA Engine & Theater Dual-Track Integration (`crates/tts-native`, `crates/core`, `Web/src/UI/Theater`)**:
+   - Implement `crates/tts-native/src/indextts25.rs` using existing `ort = 2.0.0-rc.11` CUDA EP with automatic L2 idle VRAM unload.
+   - Register `indextts25-native` in `TtsService` and wire Theater dual-track reading (Kokoro CPU narration + IndexTTS-2.5 zero-shot cloned/emotional dialogue with 5s `refAudioPath` & 8-dim emotion sliders).
+
+### Verification Plan
+- Phase A: Colab CUDA ORT stage-by-stage parity report, VRAM peak <= 4.8 GB, audible sample WAV RMS > 0, local artifact manifest & integrity check, Colab VM stopped.
+- Phase B: `cargo test -p elaina-tts-native --features ort-runtime`, `cargo test -p elaina-core --lib -- theater service::speech::tts`, Web build + Playwright tests, Debug sync & live listening test.
+
+### Result Record (IndexTTS-2.5 Phase A Colab Export + Phase B Pure-Rust CUDA Engine & Dual-Track Reader UI)
+- **Phase A (Cloud-Only Colab T4 Export & Parity Gate)**:
+  - Delivered 19 validated files (`3.780 GB` / `3,604.8 MiB` vs `11.19 GB` raw FP32; 18/18 SHA-256 verified against `manifest.json`, 1.2 GB Qwen LLM excluded) to `E:\Elaina\Voice\Engines\IndexTts25\` (incl. `manifest.json`, `pipeline_spec.json`, `emo_matrix.npz`, `spk_proj.npz`, `multilingual_zh_ja_yue_char_del.tiktoken`, `colab_parity_sample.wav`).
+  - Colab T4 FP32 vs Mixed-FP16 CUDA ORT parity (0 NaN/Inf across all 9 subgraphs): `campplus` `1.000000`, `semantic_model` `0.999995`, `emo_vec` `0.999999`, `gpt_prefill` `0.999998` (top-1 `100%`), `gpt_step` teacher-forced `0.999999` (min `0.999997`, top-1 `99.07%`), `semantic_codec_decode` `0.999999`, `cfm_estimator` `0.999864`, `bigvgan` `31.17 dB` SNR / `0.999958` mel-cos; staged peak VRAM `3,365 MiB` (`3.29 GB`), warm resident `2,423 MiB` (`2.37 GB`); Colab VM terminated (`0` active sessions across `colab` & `colab2`).
+- **Phase B Changed**:
+  - **Rust Engine (`crates/tts-native/src/{indextts25.rs,kokoro_zh.rs,lib.rs}`, `crates/tts-native/Cargo.toml`)**: pure-Rust 1:1 `pipeline_spec.json` implementation (`.npz`/`.npy` ZIP loader, byte-level tiktoken BPE matching 24/24 Colab token IDs, RIFF WAV + sinc-Hann resampler + Radix-2 FFT + Slaney 22.05 kHz Mel + Kaldi 16 kHz fbank + SeamlessM4T feature extractor, autoregressive `gpt_prefill` + `gpt_step` with `with_memory_pattern(false)` & `ArenaExtendStrategy`, `semantic_codec_decode`, `length_regulator`, 25-step Euler `cfm_estimator` CFG 0.7, `bigvgan` -> 22.05 kHz WAV), staged Stage 1 ref-encode + 8-slot RAM speaker LRU (immediately dropping Stage 1 GPU sessions), `unload()` + 180s idle reaper, and shared CUDA-capable ORT DLL preference in `kokoro_zh.rs` so Kokoro CPU + IndexTTS-2.5 CUDA coexist in-process in any order.
+  - **`elaina-core` Wiring (`crates/core/src/infra/providers/{tts_indextts25.rs,mod.rs}`, `crates/core/src/service/speech/tts.rs`, `crates/core/src/runtime/theater/dispatch.rs`)**: exported `INDEXTTS25_PROVIDER_ID = "indextts25-native"`, wired `ref_audio_path`/`emo_vector`/`emo_alpha`/`emo_audio_path`/`speed` routing + multilingual RP preflight + cache keying + `release_idle_managed_services()` `unload()`, and extended `theater_tts_voices` with `indexTts25` metadata (16 scanned `sampleRefAudios`, 8 `emotionLabels`, 6 `emotionPresets`).
+  - **Frontend Dual-Track & Emotion UI (`Web/src/Service/{commandBus.ts,theaterApi.ts}`, `Web/src/UI/Theater/{hooks/useTheaterReader.ts,TheaterReaderBar.tsx}`, `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`)**: forwarded `emo_vector`/`emo_alpha`/`emo_audio_path`, added persisted `engineMode` (`"dual" | "kokoro" | "indextts25"`, default `"dual"` when `indexTts25.ready`), serial lookahead-1 for CUDA IndexTTS-2.5 vs parallel lookahead-2 for Kokoro CPU, 3-way segmented engine picker + ref audio selector + 6 wrapping emotion preset pills + collapsible 8-dim emotion sliders + live `试听` (strictly 1.5px linear SVGs, zero crude Unicode playback glyphs).
+- **Verified**:
+  - **Local RTX 4070 CUDA single-utterance smoke (`"「别动……让我再看一会儿。」你耳朵怎么红成这样了？"`, 8-dim `[0.15,0,0,0,0,0,0.60,0]` @ `alpha=0.70`)**: cold `dur=4667ms`, `lat=23373ms`, `rms=0.05386`, `205,868 B` valid 22.05 kHz WAV; warm (RAM speaker cache hit, debug `opt-level=0`) `lat=7139ms` (`RTF 1.530`, `ep=cuda`, 0 NaN/Inf, `unload()` verified).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tts-native --features ort-runtime`: **27 passed; 0 failed** (2 ignored SBV2 GPU smoke, running Kokoro CPU + IndexTTS-2.5 CUDA in the same process).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater service::speech::tts`: **62 passed; 0 failed**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED** (0 new warnings).
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates incl. `check:core-boundaries` 0 violations + `vite build` `3.63s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (Sections 1–34): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M incl. L3c dual-track narration->`kokoro-zh-native` + dialogue->`indextts25-native`, `俏皮挑逗` preset + `惊喜` slider `0.85` live preview, light/dark adaptive popover): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED**.
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`59.6 MB`, SHA-256 `C2CF565B6D0BD25BDF377884DEC817159B0AE269E3385C96ED862C064DF2535D`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup in `Startup\.backup\elaina-tauri-debug.previous.exe`).
+- **Remaining Unverified Boundary**: Live desktop audible listening check in Debug (IndexTTS-2.5 cloned timbre/emotion expressiveness on real RP dialogue, dual-track Kokoro narration -> IndexTTS-2.5 dialogue handoff latency, Release-build RTX 4070 RTF, and VRAM stability under extended dual-track sessions) awaits user confirmation before final Git commit / Release build / push.
+- **Commit**: Pending live Debug confirmation.
+
+---
+
+## Elaina Native Dynamic Persona Analyzer (RUBY Card & Template Compatible, Branch-Isolated & `@D2` KV-Cache Safe)
+
+### Scope & Goals
+Implement Phase 1 of an Elaina-native background dynamic persona analysis engine compatible with SillyTavern `RUBY Analyzer` (`data.extensions.RubyAnalyzer`) cards and JSON templates:
+1. **Card & Template Compatibility (`crates/core/src/service/performance/chara_card.rs`, `crates/core/src/runtime/theater/{persona_analyzer.rs,mod.rs,models.rs}`)**:
+   - Preserve `data.extensions.RubyAnalyzer` / `rubyAnalyzer` / `ruby` on PNG/JSON card import + one-time silent backfill from `Data/Theater/Avatars/*.png` (`.ruby_analyzer_backfill_v1.done`), exposing lightweight `hasRubyAnalyzer` on slim card summaries.
+   - Support importing/exporting standard RUBY JSON templates plus a built-in universal dynamic persona template (auto-enabled on cards carrying RUBY config; opt-in 1-click enable on ordinary cards).
+   - Optional idempotent format-protection anchor enforcement (`formatProtection.beforeTags` / `afterTags`) when configured on the card/session.
+2. **Branch-Isolated Periodic Incremental Analysis & `@D2` KV-Cache-Safe Injection (`persona_analyzer.rs`, `helpers.rs`, `turn_engine.rs`, `dispatch.rs`)**:
+   - Store per-branch dossier entries (`TheaterPersonaDossierEntry` with `group: "active" | "history" | "pinned"`) and per-task incremental bookmarks (`last_analyzed_node_id`) on `TheaterSession::branch_persona_dossiers` (nearest-ancestor branch lookup, zero cross-branch leakage).
+   - Trigger due periodic tasks asynchronously after AI turn commit (`((ai_count - 1) % cycle_length) + 1`, with missed-floor catch-up) via configured Sidecar/override LLM + multi-key pool; support `promptKey` worldbook lookup, `readChatVars`, `readTagMode`/`readTags`, cross-task/self `{{outputVarName}}` chaining, and optional mechanical anti-cliché cleanup on analyzer output only (never touching story prose).
+   - Inject enabled matching dossier entries at `@D2` (`order: 78`, `role: system`) by default (`use_kv_safe_depth = true`) to preserve prefix KV-Cache, with per-task template-depth override option.
+   - Add commands: `theater_update_persona_analyzer`, `theater_run_persona_analyzer`, `theater_update_persona_dossier_entry`, emitting `theater-persona-analyzer-updated`.
+3. **Integrated `备忘 -> 动态人设` Drawer Tab UI (`Web/src/Service/theaterApi.ts`, `Web/src/UI/Theater/TheaterPersonaAnalyzerPanel.tsx`, `overlays/TheaterNotesDrawer.tsx`, `TheaterWindow.tsx`, `TheaterTopBar.tsx`)**:
+   - Add a 4th tab `动态人设` inside `TheaterNotesDrawer` (no floating ball clutter, full light/dark adaptive chrome & 12-panel mutual exclusion) with enable toggle, cycle/depth badges, 1-click `立即分析`, collapsible settings (model override, cycle length, `@D2 保护缓存`, `清洗分析八股`, RUBY JSON import/export, built-in template), group filters (`全部/在场/历史/固定`), inline dossier edit/enable/constant/delete, and per-entry 1-click re-run.
+   - Subtle pulsing status dot beside `备忘` in `TheaterTopBar` only while background analysis is actively running.
+
+### Verification Plan
+- `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater persona_analyzer`
+- `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`
+- `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc` + 14 gates + `vite build`)
+- `node E:\Elaina\elaina-rs\Web\scripts\check-theater-stage.mjs` & `check-theater-compat-runtime.mjs` (incl. Playwright `备忘 -> 动态人设` tab, RUBY JSON import, dossier edit/group/filter, and dark/light adaptive checks)
+- `node E:\Elaina\elaina-rs\scripts\check-doc-links.mjs`
+- Sync `Startup/elaina-tauri-debug.exe` and update Result Record.
+
+### Result Record (Elaina Native Dynamic Persona Analyzer — RUBY Compatible, Branch-Isolated & `@D2` KV-Cache Safe)
+- **Changed**:
+  - **Rust Backend (`crates/core/src/domain/stage/{persona_analyzer.rs,mod.rs,character.rs}`, `crates/core/src/service/performance/chara_card.rs`, `crates/core/src/runtime/theater/{persona_analyzer.rs,models.rs,helpers.rs,turn_engine.rs,mod.rs,dispatch.rs,tests.rs}`, `crates/tauri/src/lib.rs`)**:
+    - Defined `camelCase` structs (`TheaterPersonaAnalyzerTask`, `TheaterPersonaFormatProtection`, `TheaterPersonaAnalyzerConfig`, `TheaterPersonaDossierEntry`, `TheaterBranchPersonaState`), built-in `default_universal_persona_analyzer_config()` (`cycleLength=4`, `cyclePositions=[3]`, `@D2` KV-safe default, anti-cliché enabled), and `parse_ruby_analyzer_json` (supporting `data.extensions.RubyAnalyzer`/`rubyAnalyzer`/`ruby`, standalone `{ presets, activePresetId }`, and direct `{ cycleLength, tasks, formatProtection }` with `normalizeTask` variants).
+    - Extracted `ruby_analyzer_config` on PNG/JSON card import, exposed `hasRubyAnalyzer` in slim & full `theater_state`, and added one-time silent PNG backfill guarded by `.ruby_analyzer_backfill_v1.done`.
+    - Added idempotent `apply_format_protection` (wired into turn & continue commit `raw_output`), idempotent mechanical `sanitize_persona_cliches` (applied strictly to analyzer output, never story prose), branch-isolated `branch_persona_dossiers` + `resolve_branch_persona_state`, periodic `select_due_tasks` with missed-floor catch-up + incremental turn collector + non-streaming background Sidecar runner (`temperature=0.35`, `0 ms` foreground latency), KV-cache-safe `@D2` injection (`order: 78`, `role: system`), commands `theater_update_persona_analyzer` / `theater_run_persona_analyzer` / `theater_update_persona_dossier_entry`, and `theater-persona-analyzer-updated` Tauri event forwarding in `crates/tauri/src/lib.rs`.
+  - **Frontend (`Web/src/Service/{commandBus.ts,theaterApi.ts}`, `Web/src/UI/Theater/{TheaterPersonaAnalyzerPanel.tsx,overlays/TheaterNotesDrawer.tsx,TheaterTopBar.tsx,TheaterStageOverlays.tsx,TheaterWindow.tsx,hooks/useTheaterEventStream.ts}`, `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`)**:
+    - Added full TypeScript types, `resolveActiveBranchPersonaState`, and `theaterApi` methods (`updatePersonaAnalyzer`, `runPersonaAnalyzer`, `updatePersonaDossierEntry`).
+    - Built `TheaterPersonaAnalyzerPanel.tsx` (bespoke 1.5px linear SVGs, light/dark adaptive & parchment `.theater-subpanel` styling) with enable toggle, status stamps, `立即分析` spinner, collapsible settings (cycle length, sidecar model override, `@D2` KV protection, mechanical cliché sanitizer, RUBY JSON file/paste import & export, reset default, per-task toggles/1-click run), `全部/在场/历史/固定` group filters, inline edit/toggle/re-run/delete, 4th `动态人设` tab in `TheaterNotesDrawer`, and subtle pulsing status dot beside `备忘` in `TheaterTopBar` on `theater-persona-analyzer-updated` events.
+- **Verified**:
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater persona_analyzer`: **51 passed; 0 failed** (incl. RUBY parsing + card import + auto-enable, cycle scheduling + catch-up + branch isolation, `@D2` KV-cache prefix preservation, and idempotent cliché sanitizer + format protection).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED** (0 new warnings).
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates incl. `check:core-boundaries` 0 violations + `vite build` `3.52s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (Sections 1–35): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M incl. L3d light-mode RUBY JSON import, manual run, `固定 (1)`/`全部 (2)` group filtering, inline edit & save, and L7g dark-mode `备忘 -> 动态人设` contrast): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED**.
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`60.1 MB`, SHA-256 `DE9D867A3A651719002290D96CD606AFBF7B33B1BF52E35AAB4AE9DB18636F60`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup in `Startup\.backup\elaina-tauri-debug.previous.exe`).
+- **Remaining Unverified Boundary**: Live desktop end-to-end check in Debug (auto-triggered background Sidecar LLM analysis on cycle floor, real RUBY card backfill/import, pulsing `备忘` dot + auto-refresh on completion, and `@D2` KV-cache hit retention on subsequent turns) awaits user confirmation before final Git commit / Release build / push.
+- **Commit**: Pending live Debug confirmation.
+
+---
+
+## Theater Dual-Track TTS Streaming Smoothness & Gapless Playback Pipeline
+
+### Scope & Goals
+Eliminate inter-segment stutters and narration-to-dialogue pauses in Dual-Track reading (`Kokoro-zh` CPU + `IndexTTS-2.5` CUDA):
+1. **Rust TTS Optimization (`elaina-rs/Cargo.toml`, `crates/tts-native/src/indextts25.rs`, `crates/core/src/service/speech/tts.rs`)**:
+   - Enable `[profile.dev.package.elaina-tts-native] opt-level = 3` in workspace `Cargo.toml` so even Debug builds execute FFT/Mel/Fbank/Euler/sampling loops at full `-O3` speed.
+   - Lower default interactive `cfm_steps` in `indextts25.rs` from `25` to `16` (overridable via `ELAINA_INDEXTTS25_CFM_STEPS`, clamped `8..=32`) and verify concurrent Kokoro CPU + IndexTTS-2.5 CUDA synthesis never contend on a shared lock.
+2. **Independent Serial Background GPU Prefetch Queue + Dual-Buffered Gapless `<audio>` (`Web/src/UI/Theater/hooks/useTheaterReader.ts`)**:
+   - Decouple GPU prefetch from immediate `index + 1` checks: when playback starts or advances, scan up to `6` upcoming segments and feed the next up to `3` `indextts25-native` dialogue segments into a dedicated strictly-serial background GPU prefetch queue (running concurrently while Kokoro CPU plays narration, immediately cancelled on `generationId` change).
+   - Pre-create and `preload="auto"` a standby `<audio>` element (`preloadedAudioRef`) as soon as `seg[index + 1]`'s WAV resolves, swapping directly on `onended` for `<15ms` gapless transitions.
+
+### Verification Plan
+- `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tts-native --features ort-runtime` (logging before/after RTX 4070 warm latency & RTF with `opt-level=3` + 16 CFM steps)
+- `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater service::speech::tts`
+- `npm --prefix E:\Elaina\elaina-rs\Web run build` (`tsc` + 14 gates + `vite build`)
+- `node E:\Elaina\elaina-rs\Web\scripts\check-theater-stage.mjs` & `check-theater-compat-runtime.mjs` (incl. Playwright verifying `seg[2]` GPU dialogue pre-warms immediately during `seg[0]` CPU narration & standby `<audio>` preload/cleanup)
+- `node E:\Elaina\elaina-rs\scripts\check-doc-links.mjs`
+- Sync `Startup/elaina-tauri-debug.exe` and update Result Record.
+
+### Result Record (Theater Dual-Track TTS Streaming Smoothness & Gapless Playback Pipeline)
+- **Changed**:
+  - **Rust Engine (`crates/tts-native/src/indextts25.rs`, verified `elaina-rs/Cargo.toml` `[profile.dev.package.elaina-tts-native] opt-level = 3` & lock-free parallel `spawn_blocking` in `crates/core/src/service/speech/tts.rs`)**:
+    - Lowered default interactive CFM Euler steps from `25` -> `16` (`resolve_default_cfm_steps()` reading `ELAINA_INDEXTTS25_CFM_STEPS`, clamped `8..=32`).
+    - Eliminated per-step CPU `Vec<f32>` KV-cache cloning/re-uploading in `gpt_step` via zero-copy `ort::value::DynValue` pass-through, hoisted constant CFM conditioning tensors (`prompt_x`, `x_lens`, `style`, `cond`) outside the 16-step ODE loop, enabled CUDA `GraphOptimizationLevel::Level3` fusion, and kept `gpt_prefill` warm using the hybrid arena profile (`NextPowerOfTwo` + `with_memory_pattern(false)` on `gpt_step`; `SameAsRequested` + `with_conv_max_workspace(false)` on static-shape sessions).
+  - **Frontend (`Web/src/UI/Theater/hooks/useTheaterReader.ts`, `Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`)**:
+    - Added independent strictly-serial background GPU prefetch runner (`pumpGpuPrefetchQueue` guarded by `gpuPrefetchRunningRef` / `gpuPrefetchPendingRef` / `activeGpuPromiseRef`), scanning ahead up to 6 segments and warming up to 3 upcoming uncached `indextts25-native` dialogue segments one-at-a-time while Kokoro CPU plays narration (keeping parallel lookahead-2 for Kokoro CPU segments and immediately aborting on `generationId` change).
+    - Added dual-buffered preloaded standby `<audio>` (`preloadedAudioRef`, `preloadStandbyAudio`, `clearPreloadedAudio`) eagerly loading `seg[index + 1]` (`preload="auto"`, `.load()`) as soon as its `wavPath` resolves and claiming it directly on advance, with full cleanup on `stop()` / skip / unmount.
+- **Verified**:
+  - **Before/After Local RTX 4070 CUDA Benchmark (`"「别动……让我再看一会儿。」你耳朵怎么红成这样了？"`, `4,667 ms` @ `22.05 kHz`)**:
+    - Cold (incl. Stage 1 ref encode): `23,373 ms` (`RTF 5.008`) -> **`17,420 ms` (`RTF 3.733`, `-25.5%`)**.
+    - Warm (RAM speaker cache hit, debug-test binary): `7,139 ms` (`RTF 1.530`) -> **`5,578 ms` (`RTF 1.195`, `-21.9%`)** (`prefill=35ms`, `gpt_step=2571ms`, `cfm=2647ms`, `bigvgan=310ms`, `rms=0.05621`, 0 NaN/Inf).
+    - VRAM (`nvidia-smi` on 8 GB RTX 4070 Laptop): `1,192 MiB` -> `5,721 MiB` (**delta `4,529 MiB` / `4.42 GB` <= `4.8 GB`**) -> after `unload()`: `1,335 MiB` (**`4.28 GB` immediately reclaimed**).
+    - Kokoro CPU (same process): `warm_blend = 1,593 ms` for `5,956 ms` audio (**`RTF 0.267`**).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tts-native --features ort-runtime`: **28 passed; 0 failed** (2 ignored SBV2 GPU smoke).
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-core --lib -- theater service::speech::tts`: **66 passed; 0 failed**.
+  - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED** (0 new warnings).
+  - `npm --prefix Web run build` (`tsc` + all 14 project gates + `vite build` `2.44s`): **PASSED**.
+  - `node Web/scripts/check-theater-stage.mjs` (Sections 1–36): **PASSED**.
+  - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M incl. L7f `[narration0, narration1, dialogue2, dialogue3]` verifying both `dialogue2` & `dialogue3` prefetch via `indextts25-native` while `narration0` is still playing, `maxConcurrentIndexTts === 1`, standby `<audio preload="auto">` preloading, and clean release on `stop()`): **PASSED**.
+  - `node scripts/check-doc-links.mjs`: **PASSED**.
+- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`60.1 MB`, SHA-256 `64F2634B08C5D27B3A9E361E3C479D365F36AFA4BE90AC239EB98FCDB5FF1574`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup in `Startup\.backup\elaina-tauri-debug.previous.exe`).
+- **Remaining Unverified Boundary**: Live audible gapless transition feel on real multi-paragraph RP pages (Kokoro CPU narration -> pre-warmed IndexTTS-2.5 CUDA dialogue with `<15ms` standby `<audio>` swap and 16-step CFM quality) awaits user listening test in Debug before final Git commit / Release build / push.
+- **Commit**: Pending live Debug confirmation.

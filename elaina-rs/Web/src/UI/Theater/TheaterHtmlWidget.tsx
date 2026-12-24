@@ -400,13 +400,14 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
       switch (msg.type) {
         case "elaina_sandbox_ready": {
           mountedRef.current = true;
+          const readyGalleryCount = Object.keys(seedRef.current.localGallery?.byRelPath ?? {}).length;
           lastHeavySeedSigRef.current = JSON.stringify({
             loreLen: seedRef.current.lorebookEntries?.length ?? 0,
             presetId: seedRef.current.activePreset?.id ?? "",
             presetPrompts: seedRef.current.activePreset?.prompts?.length ?? 0,
             regexLen: seedRef.current.tavernRegexes?.length ?? 0,
-            galleryCard: seedRef.current.localGallery?.cardId ?? "",
-            galleryCount: Object.keys(seedRef.current.localGallery?.byRelPath ?? {}).length,
+            galleryCard: readyGalleryCount > 0 ? (seedRef.current.localGallery?.cardId ?? "") : "",
+            galleryCount: readyGalleryCount,
           });
           if (msg.tauriLeakDetected) {
             setDiagnostics((prev) => ({
@@ -648,13 +649,14 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
 
   useEffect(() => {
     if (!mountedRef.current) return;
+    const curGalleryCount = Object.keys(seed.localGallery?.byRelPath ?? {}).length;
     const heavySig = JSON.stringify({
       loreLen: seed.lorebookEntries?.length ?? 0,
       presetId: seed.activePreset?.id ?? "",
       presetPrompts: seed.activePreset?.prompts?.length ?? 0,
       regexLen: seed.tavernRegexes?.length ?? 0,
-      galleryCard: seed.localGallery?.cardId ?? "",
-      galleryCount: Object.keys(seed.localGallery?.byRelPath ?? {}).length,
+      galleryCard: curGalleryCount > 0 ? (seed.localGallery?.cardId ?? "") : "",
+      galleryCount: curGalleryCount,
     });
     if (heavySig !== lastHeavySeedSigRef.current) {
       lastHeavySeedSigRef.current = heavySig;

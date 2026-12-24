@@ -16,7 +16,9 @@ use crate::interface::command::{AppCommand, CommandHandler, CommandKind, Command
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::provider::{StyleBertVoiceTuning, TtsSynthesisContext};
 use crate::interface::registry::ObjectRegistry;
-use crate::service::speech::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
+use crate::service::speech::tts_preflight::{
+    validate_kokoro_zh_text, validate_voice_text, VoiceTextValidationResult,
+};
 use crate::Result;
 
 const MAX_CACHE_FILES: usize = 256;
@@ -24,6 +26,8 @@ const MAX_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_SYNTHESIS_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
 pub const NATIVE_TTS_PROVIDER_ID: &str = "elaina-native-tts";
+pub use crate::infra::providers::tts_indextts25::INDEXTTS25_PROVIDER_ID;
+pub use crate::infra::providers::tts_kokoro_zh::KOKORO_ZH_PROVIDER_ID;
 
 fn ensure_tts_enabled(enabled: bool) -> Result<()> {
     if enabled {
@@ -54,6 +58,147 @@ pub fn is_native_tts_provider(provider: &str) -> bool {
         provider.trim().to_ascii_lowercase().replace('_', "-").as_str(),
         "elaina-native-tts" | "elaina-trt" | "tts-trt" | "elaina-native"
     )
+}
+
+pub fn is_kokoro_zh_provider(provider: &str) -> bool {
+    matches!(
+        provider.trim().to_ascii_lowercase().replace('_', "-").as_str(),
+        "kokoro-zh-native" | "kokoro-zh" | "kokoro"
+    )
+}
+
+pub fn is_indextts25_provider(provider: &str) -> bool {
+    matches!(
+        provider.trim().to_ascii_lowercase().replace('_', "-").as_str(),
+        "indextts25-native" | "indextts25" | "indextts-2.5" | "index-tts-2.5" | "index-tts-25"
+    )
+}
+
+pub fn should_route_to_kokoro_zh(provider: &str, voice_lang: &str) -> bool {
+    let trimmed = provider.trim();
+    if is_indextts25_provider(trimmed) {
+        return false;
+    }
+    is_kokoro_zh_provider(trimmed)
+        || (voice_lang == "zh" && (trimmed.is_empty() || is_native_tts_provider(trimmed)))
+}
+
+fn parse_indextts25_emo_vector(params: Option<&Value>) -> Result<Option<[f32; 8]>> {
+    let Some(raw) = params.and_then(|p| p.get("emo_vector").or_else(|| p.get("emoVector"))) else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let arr = raw.as_array().ok_or_else(|| {
+        crate::AppError::Parse("emo_vector must be an array of 8 numbers in 0.0..=1.0".into())
+    })?;
+    if arr.len() != 8 {
+        return Err(crate::AppError::Parse(format!(
+            "emo_vector must contain exactly 8 elements, got {}",
+            arr.len()
+        )));
+    }
+    let mut vec8 = [0.0f32; 8];
+    for (i, item) in arr.iter().enumerate() {
+        let val = item.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
+            crate::AppError::Parse(format!("emo_vector[{i}] must be a finite number"))
+        })?;
+        vec8[i] = val.clamp(0.0, 1.0) as f32;
+    }
+    Ok(Some(vec8))
+}
+
+fn parse_indextts25_emo_alpha(params: Option<&Value>) -> f32 {
+    params
+        .and_then(|p| p.get("emo_alpha").or_else(|| p.get("emoAlpha")))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0) as f32)
+        .unwrap_or(0.65)
+}
+
+fn build_indextts25_cache_suffix(
+    ref_audio: &Path,
+    emo_vector: Option<&[f32; 8]>,
+    emo_alpha: f32,
+    emo_audio: Option<&Path>,
+) -> String {
+    let ref_str = ref_audio.to_string_lossy().replace('\\', "/");
+    let vec_str = emo_vector
+        .map(|v| {
+            format!(
+                "{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}",
+                v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]
+            )
+        })
+        .unwrap_or_else(|| "none".into());
+    let emo_audio_str = emo_audio
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| "none".into());
+    format!(
+        "|ref={ref_str}|emo_alpha={emo_alpha:.3}|emo_vec={vec_str}|emo_audio={emo_audio_str}"
+    )
+}
+
+fn resolve_kokoro_voice_expr(params: Option<&Value>, configured_model: &str) -> String {
+    let from_params = params.and_then(|p| {
+        p.get("voice")
+            .or_else(|| p.get("style"))
+            .or_else(|| p.get("model"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+    if let Some(expr) = from_params {
+        return expr.to_string();
+    }
+    let cfg = configured_model.trim();
+    if !cfg.is_empty()
+        && !matches!(
+            cfg.to_ascii_lowercase().as_str(),
+            "tts-1" | "tts-1-hd" | "gpt-4o-mini-tts" | "elaina-native-tts"
+        )
+    {
+        return cfg.to_string();
+    }
+    elaina_tts_native::KOKORO_DEFAULT_NARRATOR_VOICE.to_string()
+}
+
+fn build_tts_cache_seed(
+    provider_name: &str,
+    model_identity: &str,
+    voice_lang: &str,
+    clean: &str,
+    effective_mood: &str,
+    synthesis_speed: Option<f64>,
+    effective_style_weight: Option<f64>,
+    cache_tuning: &StyleBertVoiceTuning,
+    outfit_identity: Option<&str>,
+    assist_text: Option<&str>,
+    prosody_anchor: Option<&str>,
+) -> String {
+    let mut cache_seed = format!(
+        "tts-v3|{}|{}|{}|{}|{}|{:.4}|{:.2}|{:.2}|{:.2}|{:.2}{}",
+        provider_name,
+        model_identity,
+        voice_lang,
+        clean,
+        effective_mood,
+        synthesis_speed.unwrap_or(1.0),
+        effective_style_weight.unwrap_or(1.2),
+        cache_tuning.rhythm_variation,
+        cache_tuning.voice_variation,
+        cache_tuning.pause_variation,
+        outfit_identity.unwrap_or_default(),
+    );
+    if let Some(assist) = assist_text {
+        cache_seed.push_str(&format!("|assist={assist}"));
+    }
+    if let Some(anchor) = prosody_anchor {
+        cache_seed.push_str(&format!("|anchor={anchor}"));
+    }
+    cache_seed
 }
 
 fn effective_skin_from_reader(
@@ -270,9 +415,15 @@ impl TtsService {
             .unwrap_or(false);
         if was_loaded {
             match actor.unload_l2() {
-                Ok(()) => services_stopped = 1,
+                Ok(()) => services_stopped += 1,
                 Err(err) => errors.push(err.to_string()),
             }
+        }
+        if crate::infra::providers::tts_kokoro_zh::unload_shared_kokoro_zh() {
+            services_stopped += 1;
+        }
+        if crate::infra::providers::tts_indextts25::unload_shared_indextts25() {
+            services_stopped += 1;
         }
         TtsResourceRelease {
             services_stopped,
@@ -330,29 +481,39 @@ impl TtsService {
         }
 
         let provider_raw = config.tts_primary.provider.trim().to_string();
-        if provider_raw.is_empty() {
-            return Ok(String::new());
-        }
-        if is_retired_local_python_tts(&provider_raw) {
-            return Err(crate::AppError::Config(format!(
-                "Local Python TTS provider '{provider_raw}' has been removed. Select a configured remote TTS API provider or '{NATIVE_TTS_PROVIDER_ID}' (native ONNX) in Settings."
-            )));
-        }
-
-        let is_native = is_native_tts_provider(&provider_raw);
-        let provider_name = if is_native {
-            NATIVE_TTS_PROVIDER_ID.to_string()
-        } else {
-            provider_raw.clone()
-        };
-
         let voice_lang = if config.companion.tts_speech_language.is_empty() {
             "ja".to_string()
         } else {
             config.companion.tts_speech_language.clone()
         };
 
-        let Some(clean) = preflight_voice_text_for_synthesis(text, &voice_lang)? else {
+        let is_indextts25 = is_indextts25_provider(&provider_raw);
+        let is_kokoro_zh = !is_indextts25 && should_route_to_kokoro_zh(&provider_raw, &voice_lang);
+        if !is_indextts25 && !is_kokoro_zh && provider_raw.is_empty() {
+            return Ok(String::new());
+        }
+        if !is_indextts25 && !is_kokoro_zh && is_retired_local_python_tts(&provider_raw) {
+            return Err(crate::AppError::Config(format!(
+                "Local Python TTS provider '{provider_raw}' has been removed. Select a configured remote TTS API provider or '{NATIVE_TTS_PROVIDER_ID}' (native ONNX) in Settings."
+            )));
+        }
+
+        let is_native = !is_indextts25 && !is_kokoro_zh && is_native_tts_provider(&provider_raw);
+        let provider_name = if is_indextts25 {
+            INDEXTTS25_PROVIDER_ID.to_string()
+        } else if is_kokoro_zh {
+            KOKORO_ZH_PROVIDER_ID.to_string()
+        } else if is_native {
+            NATIVE_TTS_PROVIDER_ID.to_string()
+        } else {
+            provider_raw.clone()
+        };
+
+        let Some(clean) = (if is_kokoro_zh || is_indextts25 {
+            preflight_voice_text_for_kokoro_zh(text)?
+        } else {
+            preflight_voice_text_for_synthesis(text, &voice_lang)?
+        }) else {
             return Ok(String::new());
         };
 
@@ -363,7 +524,13 @@ impl TtsService {
         }
 
         let root = get_project_root();
-        let model_identity = config.tts_primary.model.clone();
+        let model_identity = if is_kokoro_zh {
+            resolve_kokoro_voice_expr(params.as_ref(), &config.tts_primary.model)
+        } else if is_indextts25 {
+            "indextts-2.5-fp16".to_string()
+        } else {
+            config.tts_primary.model.clone()
+        };
 
         let (
             outfit_speed,
@@ -397,12 +564,16 @@ impl TtsService {
 
         let explicit_ref_audio = params
             .as_ref()
-            .and_then(|p| p.get("ref_audio_path"))
+            .and_then(|p| p.get("ref_audio_path").or_else(|| p.get("refAudioPath")))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let ref_audio = if let Some(override_raw) = explicit_ref_audio {
             resolve_scoped_ref_audio_override(&root, override_raw)?
+        } else if is_indextts25 {
+            crate::infra::providers::tts_indextts25::default_indextts25_ref_audio(&root)
+                .map(|rel| root.join(rel))
+                .unwrap_or_else(|| resolve_default_ref_audio(&root, &effective_mood))
         } else if let Some(ref desc) = self.voice_desc {
             desc.ref_audio_map
                 .get(effective_mood.as_str())
@@ -419,26 +590,50 @@ impl TtsService {
             resolve_default_ref_audio(&root, &effective_mood)
         };
 
+        let emo_vector = if is_indextts25 {
+            parse_indextts25_emo_vector(params.as_ref())?
+        } else {
+            None
+        };
+        let emo_alpha = if is_indextts25 {
+            parse_indextts25_emo_alpha(params.as_ref())
+        } else {
+            0.0
+        };
+        let emo_audio_path = if is_indextts25 {
+            params
+                .as_ref()
+                .and_then(|p| p.get("emo_audio_path").or_else(|| p.get("emoAudioPath")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|raw| resolve_scoped_ref_audio_override(&root, raw))
+                .transpose()?
+        } else {
+            None
+        };
+
         let cache_tuning = outfit_style_bert_tuning.unwrap_or_default();
-        let mut cache_seed = format!(
-            "tts-v3|{}|{}|{}|{}|{}|{:.4}|{:.2}|{:.2}|{:.2}|{:.2}{}",
-            provider_name,
-            model_identity,
-            voice_lang,
-            clean,
-            effective_mood,
-            synthesis_speed.unwrap_or(1.0),
-            effective_style_weight.unwrap_or(1.2),
-            cache_tuning.rhythm_variation,
-            cache_tuning.voice_variation,
-            cache_tuning.pause_variation,
-            outfit_identity.unwrap_or_default(),
+        let mut cache_seed = build_tts_cache_seed(
+            &provider_name,
+            &model_identity,
+            &voice_lang,
+            &clean,
+            &effective_mood,
+            synthesis_speed,
+            effective_style_weight,
+            &cache_tuning,
+            outfit_identity.as_deref(),
+            assist_text.as_deref(),
+            prosody_anchor.as_deref(),
         );
-        if let Some(ref assist) = assist_text {
-            cache_seed.push_str(&format!("|assist={assist}"));
-        }
-        if let Some(ref anchor) = prosody_anchor {
-            cache_seed.push_str(&format!("|anchor={anchor}"));
+        if is_indextts25 {
+            cache_seed.push_str(&build_indextts25_cache_suffix(
+                &ref_audio,
+                emo_vector.as_ref(),
+                emo_alpha,
+                emo_audio_path.as_deref(),
+            ));
         }
 
         let cache_hash = fnv1a_64(cache_seed.as_bytes());
@@ -473,7 +668,47 @@ impl TtsService {
             return Ok(String::new());
         }
 
-        let bytes = if is_native {
+        let bytes = if is_indextts25 {
+            if !ref_audio.is_file() {
+                return Err(crate::AppError::NotFound(format!(
+                    "IndexTTS-2.5 reference audio not found at {}",
+                    ref_audio.display()
+                )));
+            }
+            let engine =
+                Arc::clone(crate::infra::providers::tts_indextts25::shared_indextts25_engine());
+            let mut req = elaina_tts_native::IndexTts25Request::new(clean.clone(), ref_audio.clone());
+            req.lang = match voice_lang.as_str() {
+                "en" => "en".into(),
+                "ja" => "ja".into(),
+                _ => "zh".into(),
+            };
+            req.emo_vector = emo_vector;
+            req.emo_alpha = emo_alpha;
+            req.emo_audio_path = emo_audio_path.clone();
+            req.speed = synthesis_speed.unwrap_or(1.0).clamp(0.6, 1.6) as f32;
+            let cancel = cancellation_flag.clone();
+            let out = tokio::task::spawn_blocking(move || engine.synthesize(&req, cancel))
+                .await
+                .map_err(|error| {
+                    crate::AppError::Api(format!("IndexTTS-2.5 TTS join error: {error}"))
+                })?
+                .map_err(|error| crate::AppError::Api(error.to_string()))?;
+            out.wav_bytes
+        } else if is_kokoro_zh {
+            let engine = Arc::clone(crate::infra::providers::tts_kokoro_zh::shared_kokoro_zh_engine());
+            let clean_owned = clean.clone();
+            let voice_expr_owned = model_identity.clone();
+            let speed_f32 = synthesis_speed.unwrap_or(1.0).clamp(0.6, 1.6) as f32;
+            let cancel = cancellation_flag.clone();
+            let out = tokio::task::spawn_blocking(move || {
+                engine.synthesize(&clean_owned, &voice_expr_owned, speed_f32, cancel)
+            })
+            .await
+            .map_err(|error| crate::AppError::Api(format!("Kokoro ZH TTS join error: {error}")))?
+            .map_err(|error| crate::AppError::Api(error.to_string()))?;
+            out.wav_bytes
+        } else if is_native {
             let provider_id = format!("provider.{NATIVE_TTS_PROVIDER_ID}");
             let obj = self
                 .registry
@@ -671,6 +906,72 @@ impl TtsService {
             },
         });
 
+        let kokoro_status =
+            crate::infra::providers::tts_kokoro_zh::shared_kokoro_zh_engine().bundle_status();
+        let kokoro_online = kokoro_status.ready;
+        let kokoro_error = if kokoro_online {
+            None
+        } else {
+            Some(format!(
+                "Kokoro-82M-v1.1-zh bundle missing: {}",
+                kokoro_status.missing_files.join(", ")
+            ))
+        };
+        entries.push(TtsProviderMatrixEntry {
+            capability: TtsProviderCapability {
+                id: KOKORO_ZH_PROVIDER_ID.into(),
+                label: "Kokoro-82M-v1.1-zh (Local Rust CPU)".into(),
+                supported_languages: vec!["zh".into(), "en".into()],
+                default_language: "zh".into(),
+                normal_ui_languages: vec!["zh".into(), "en".into()],
+                supports_mixed_voice_output: true,
+                required_inputs: vec!["text".into()],
+                output_audio_contract: "wav".into(),
+                load_policy: "in_process_onnx_cpu".into(),
+                supports_cancellation: true,
+            },
+            status: TtsProviderRuntimeStatus {
+                id: KOKORO_ZH_PROVIDER_ID.into(),
+                online: kokoro_online,
+                process_status: if kokoro_online { "ready" } else { "unconfigured" }.into(),
+                model_status: if kokoro_online { "ready" } else { "missing_bundle" }.into(),
+                last_error: kokoro_error,
+            },
+        });
+
+        let index_status =
+            crate::infra::providers::tts_indextts25::shared_indextts25_engine().bundle_status();
+        let index_online = index_status.ready;
+        let index_error = if index_online {
+            None
+        } else {
+            Some(format!(
+                "IndexTTS-2.5 bundle missing: {}",
+                index_status.missing_files.join(", ")
+            ))
+        };
+        entries.push(TtsProviderMatrixEntry {
+            capability: TtsProviderCapability {
+                id: INDEXTTS25_PROVIDER_ID.into(),
+                label: "IndexTTS-2.5 (Local Rust CUDA Voice Cloning)".into(),
+                supported_languages: vec!["zh".into(), "en".into(), "ja".into()],
+                default_language: "zh".into(),
+                normal_ui_languages: vec!["zh".into(), "en".into(), "ja".into()],
+                supports_mixed_voice_output: true,
+                required_inputs: vec!["text".into()],
+                output_audio_contract: "wav".into(),
+                load_policy: "in_process_onnx_cuda".into(),
+                supports_cancellation: true,
+            },
+            status: TtsProviderRuntimeStatus {
+                id: INDEXTTS25_PROVIDER_ID.into(),
+                online: index_online,
+                process_status: if index_online { "ready" } else { "unconfigured" }.into(),
+                model_status: if index_online { "ready" } else { "missing_bundle" }.into(),
+                last_error: index_error,
+            },
+        });
+
         let config = self.config.read().unwrap().clone();
         let mut provider_names: Vec<String> = config.providers.keys().cloned().collect();
         provider_names.sort();
@@ -709,22 +1010,72 @@ impl TtsService {
             .status()
             .ok();
         let native_ready = native_status.as_ref().is_some_and(|s| s.bundle_ready);
-        vec![TtsServiceStatus {
-            service: NATIVE_TTS_PROVIDER_ID.into(),
-            label: "Elaina Native ONNX".into(),
-            port: 0,
-            online: native_ready,
-            supervisor_status: if native_ready { "in_process" } else { "unconfigured" }.into(),
-            model_status: if native_ready { "ready" } else { "missing_bundle" }.into(),
-            last_error: native_status
-                .filter(|s| !s.bundle_ready)
-                .map(|s| s.capability.reason),
-            managed_pid: None,
-            restart_attempts: Some(0),
-            max_restart_attempts: Some(0),
-            restart_limited: Some(false),
-            log_path: None,
-        }]
+        let kokoro_status =
+            crate::infra::providers::tts_kokoro_zh::shared_kokoro_zh_engine().bundle_status();
+        let kokoro_ready = kokoro_status.ready;
+        let index_status =
+            crate::infra::providers::tts_indextts25::shared_indextts25_engine().bundle_status();
+        let index_ready = index_status.ready;
+        vec![
+            TtsServiceStatus {
+                service: NATIVE_TTS_PROVIDER_ID.into(),
+                label: "Elaina Native ONNX".into(),
+                port: 0,
+                online: native_ready,
+                supervisor_status: if native_ready { "in_process" } else { "unconfigured" }.into(),
+                model_status: if native_ready { "ready" } else { "missing_bundle" }.into(),
+                last_error: native_status
+                    .filter(|s| !s.bundle_ready)
+                    .map(|s| s.capability.reason),
+                managed_pid: None,
+                restart_attempts: Some(0),
+                max_restart_attempts: Some(0),
+                restart_limited: Some(false),
+                log_path: None,
+            },
+            TtsServiceStatus {
+                service: KOKORO_ZH_PROVIDER_ID.into(),
+                label: "Kokoro-82M-v1.1-zh (Local CPU)".into(),
+                port: 0,
+                online: kokoro_ready,
+                supervisor_status: if kokoro_ready { "in_process" } else { "unconfigured" }.into(),
+                model_status: if kokoro_ready { "ready" } else { "missing_bundle" }.into(),
+                last_error: if kokoro_ready {
+                    None
+                } else {
+                    Some(format!(
+                        "Missing files: {}",
+                        kokoro_status.missing_files.join(", ")
+                    ))
+                },
+                managed_pid: None,
+                restart_attempts: Some(0),
+                max_restart_attempts: Some(0),
+                restart_limited: Some(false),
+                log_path: None,
+            },
+            TtsServiceStatus {
+                service: INDEXTTS25_PROVIDER_ID.into(),
+                label: "IndexTTS-2.5 (Local CUDA)".into(),
+                port: 0,
+                online: index_ready,
+                supervisor_status: if index_ready { "in_process" } else { "unconfigured" }.into(),
+                model_status: if index_ready { "ready" } else { "missing_bundle" }.into(),
+                last_error: if index_ready {
+                    None
+                } else {
+                    Some(format!(
+                        "Missing files: {}",
+                        index_status.missing_files.join(", ")
+                    ))
+                },
+                managed_pid: None,
+                restart_attempts: Some(0),
+                max_restart_attempts: Some(0),
+                restart_limited: Some(false),
+                log_path: None,
+            },
+        ]
     }
 }
 
@@ -886,6 +1237,21 @@ fn preflight_voice_text_for_synthesis(text: &str, voice_language: &str) -> Resul
         | VoiceTextValidationResult::SkipMixedLanguage { reason } => Err(crate::AppError::Api(
             format!("{reason}: rejected voice text for language '{voice_language}'"),
         )),
+    }
+}
+
+fn preflight_voice_text_for_kokoro_zh(text: &str) -> Result<Option<String>> {
+    match validate_kokoro_zh_text(text) {
+        VoiceTextValidationResult::Ready(cleaned) => Ok(Some(cleaned)),
+        VoiceTextValidationResult::SkipEmpty { reason } => {
+            tracing::info!(reason, "Kokoro ZH preflight skipped empty/punctuation-only text");
+            Ok(None)
+        }
+        VoiceTextValidationResult::RewriteRequired { reason, .. }
+        | VoiceTextValidationResult::SkipLanguageMismatch { reason }
+        | VoiceTextValidationResult::SkipMixedLanguage { reason } => {
+            Err(crate::AppError::Api(format!("{reason}: rejected Kokoro ZH voice text")))
+        }
     }
 }
 
@@ -1141,5 +1507,132 @@ mod tests {
         assert!(!is_retired_local_python_tts("elaina-native-tts"));
         assert!(!is_retired_local_python_tts("OpenAI"));
         assert!(is_native_tts_provider("elaina-native-tts"));
+    }
+
+    #[test]
+    fn kokoro_zh_routing_cache_keys_and_mixed_preflight_work() {
+        // Explicit aliases and zh fallback from empty or elaina-native-tts route to Kokoro ZH.
+        assert!(is_kokoro_zh_provider("kokoro-zh-native"));
+        assert!(is_kokoro_zh_provider("kokoro-zh"));
+        assert!(should_route_to_kokoro_zh("kokoro-zh-native", "zh"));
+        assert!(should_route_to_kokoro_zh("kokoro-zh", "en"));
+        assert!(should_route_to_kokoro_zh("elaina-native-tts", "zh"));
+        assert!(should_route_to_kokoro_zh("", "zh"));
+        assert!(!should_route_to_kokoro_zh("elaina-native-tts", "ja"));
+        assert!(!should_route_to_kokoro_zh("OpenAI", "zh"));
+
+        // Mixed ZH+EN RP text passes preflight while punctuation-only skips cleanly.
+        let mixed = preflight_voice_text_for_kokoro_zh("「别动……OK？温度18.5度～」").unwrap();
+        assert_eq!(mixed.as_deref(), Some("「别动……OK？温度18.5度～」"));
+        assert_eq!(
+            preflight_voice_text_for_kokoro_zh("……——  ！？").unwrap(),
+            None
+        );
+
+        // Cache seed must distinguish voice expression and speed.
+        let tuning = StyleBertVoiceTuning::default();
+        let seed_a = build_tts_cache_seed(
+            KOKORO_ZH_PROVIDER_ID,
+            "zf_001",
+            "zh",
+            "你好",
+            "Normal",
+            Some(1.0),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+        );
+        let seed_b = build_tts_cache_seed(
+            KOKORO_ZH_PROVIDER_ID,
+            "zf_001*0.55+zf_003*0.45",
+            "zh",
+            "你好",
+            "Normal",
+            Some(1.0),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+        );
+        let seed_c = build_tts_cache_seed(
+            KOKORO_ZH_PROVIDER_ID,
+            "zf_001",
+            "zh",
+            "你好",
+            "Normal",
+            Some(1.15),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+        );
+        assert_ne!(fnv1a_64(seed_a.as_bytes()), fnv1a_64(seed_b.as_bytes()));
+        assert_ne!(fnv1a_64(seed_a.as_bytes()), fnv1a_64(seed_c.as_bytes()));
+    }
+
+    #[test]
+    fn indextts25_routing_cache_keys_and_voices_metadata_work() {
+        // Provider aliases route cleanly to IndexTTS-2.5 and never hijack Kokoro.
+        assert!(is_indextts25_provider("indextts25-native"));
+        assert!(is_indextts25_provider("indextts25"));
+        assert!(is_indextts25_provider("indextts-2.5"));
+        assert!(is_indextts25_provider("IndexTTS_2.5"));
+        assert!(!is_indextts25_provider("kokoro-zh-native"));
+        assert!(!should_route_to_kokoro_zh("indextts25-native", "zh"));
+        assert!(!should_route_to_kokoro_zh("indextts-2.5", "zh"));
+
+        // Mixed ZH+EN+JA RP text passes preflight.
+        let mixed = preflight_voice_text_for_kokoro_zh("「别动……OK？おはよう。」").unwrap();
+        assert_eq!(mixed.as_deref(), Some("「别动……OK？おはよう。」"));
+
+        // Emotion vector parsing validates length and clamps range.
+        let parsed = parse_indextts25_emo_vector(Some(&json!({
+            "emo_vector": [0.55, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0]
+        })))
+        .unwrap();
+        assert_eq!(parsed, Some([0.55, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0]));
+        assert!(parse_indextts25_emo_vector(Some(&json!({ "emo_vector": [0.1, 0.2] }))).is_err());
+
+        // Cache key must distinguish ref_audio, emo_vector, emo_alpha, and emo_audio.
+        let ref_a = PathBuf::from("Characters/Elaina/Voice/Normal.wav");
+        let ref_b = PathBuf::from("Characters/Elaina/Voice/Sweet.wav");
+        let v_a = [0.55f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0];
+        let v_b = [0.0f32, 0.65, 0.0, 0.0, 0.20, 0.0, 0.0, 0.0];
+        let s1 = build_indextts25_cache_suffix(&ref_a, Some(&v_a), 0.70, None);
+        let s2 = build_indextts25_cache_suffix(&ref_b, Some(&v_a), 0.70, None);
+        let s3 = build_indextts25_cache_suffix(&ref_a, Some(&v_b), 0.70, None);
+        let s4 = build_indextts25_cache_suffix(&ref_a, Some(&v_a), 0.35, None);
+        let s5 = build_indextts25_cache_suffix(&ref_a, Some(&v_a), 0.70, Some(&ref_b));
+        assert_ne!(fnv1a_64(s1.as_bytes()), fnv1a_64(s2.as_bytes()));
+        assert_ne!(fnv1a_64(s1.as_bytes()), fnv1a_64(s3.as_bytes()));
+        assert_ne!(fnv1a_64(s1.as_bytes()), fnv1a_64(s4.as_bytes()));
+        assert_ne!(fnv1a_64(s1.as_bytes()), fnv1a_64(s5.as_bytes()));
+
+        // Verify theater_tts_voices indexTts25 metadata schema.
+        let temp = std::env::temp_dir().join(format!(
+            "elaina_indextts25_voices_meta_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp);
+        let char_voice = temp.join("Characters").join("Elaina").join("Voice");
+        std::fs::create_dir_all(&char_voice).unwrap();
+        std::fs::write(char_voice.join("Normal.wav"), b"RIFF0000WAVE").unwrap();
+
+        let section = crate::infra::providers::tts_indextts25::indextts25_voices_section_for_root(
+            &temp,
+            true,
+            Some("Voice/Engines/IndexTts25".into()),
+        );
+        assert_eq!(section["providerId"], INDEXTTS25_PROVIDER_ID);
+        assert_eq!(section["ready"], true);
+        assert_eq!(section["defaultRefAudioPath"], "Characters/Elaina/Voice/Normal.wav");
+        assert_eq!(section["emotionLabels"].as_array().unwrap().len(), 8);
+        assert_eq!(section["emotionPresets"].as_array().unwrap().len(), 6);
+        assert_eq!(section["sampleRefAudios"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

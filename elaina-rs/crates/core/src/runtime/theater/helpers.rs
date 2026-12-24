@@ -480,6 +480,338 @@ pub(super) fn apply_chat_extra_updates_to_session(
     }
 }
 
+/// Returns `true` when `chat_metadata` carries a `catgod_oracle.ledger` whose `baseD0Chunks`
+/// is an empty array `[]` (e.g., sessions started before CCv2 `AtDepth` auto-heal).
+pub(super) fn has_stale_empty_d0_catgod_ledger(
+    chat_metadata: &serde_json::Map<String, Value>,
+) -> bool {
+    chat_metadata
+        .get("catgod_oracle")
+        .and_then(Value::as_object)
+        .and_then(|co| co.get("ledger"))
+        .and_then(Value::as_object)
+        .and_then(|ledger| ledger.get("baseD0Chunks"))
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.is_empty())
+}
+
+/// Strip `catgod_oracle.ledger` from `chat_metadata` (removing the container if empty)
+/// so `Meowssiah` cleanly rebuilds its ledger from live worldbook entries.
+pub(super) fn clear_catgod_oracle_ledger_from_metadata(
+    chat_metadata: &mut serde_json::Map<String, Value>,
+) -> bool {
+    let mut changed = false;
+    let mut drop_container = false;
+    if let Some(co) = chat_metadata
+        .get_mut("catgod_oracle")
+        .and_then(Value::as_object_mut)
+    {
+        if co.remove("ledger").is_some() {
+            changed = true;
+        }
+        if co.is_empty() {
+            drop_container = true;
+        }
+    }
+    if drop_container {
+        chat_metadata.remove("catgod_oracle");
+    }
+    changed
+}
+
+/// Strip `catgod_oracle` / `activeD0Chunks` ledger-recovery snapshot keys from a single
+/// message `extra` map so `Meowssiah` does not resurrect stale empty `baseD0Chunks: []`.
+pub(super) fn strip_catgod_oracle_extra_from_map(
+    extra: &mut serde_json::Map<String, Value>,
+) -> bool {
+    let mut changed = false;
+    if extra.remove("catgod_oracle").is_some() {
+        changed = true;
+    }
+    if extra.remove("activeD0Chunks").is_some() {
+        changed = true;
+    }
+    changed
+}
+
+/// Invalidate `catgod_oracle.ledger` and historical `extra.catgod_oracle` / `activeD0Chunks`
+/// snapshots across a session so worldbook edits or newly active `@D0` entries take effect
+/// immediately on the next turn.
+pub(super) fn invalidate_session_catgod_oracle_ledger(session: &mut TheaterSession) -> bool {
+    let mut changed = clear_catgod_oracle_ledger_from_metadata(&mut session.chat_metadata);
+    for node in &mut session.story_nodes {
+        if strip_catgod_oracle_extra_from_map(&mut node.extra) {
+            changed = true;
+        }
+        if strip_catgod_oracle_extra_from_map(&mut node.stage_turn.extra) {
+            changed = true;
+        }
+    }
+    for turn in &mut session.turns {
+        if strip_catgod_oracle_extra_from_map(&mut turn.extra) {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn text_looks_like_html_widget(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower.contains("<style")
+        || lower.contains("<script")
+        || lower.contains("<iframe")
+        || lower.contains("<div")
+        || lower.contains("<table")
+        || lower.contains("<details")
+        || lower.contains("<section")
+        || lower.contains("<img")
+        || lower.contains("<svg")
+        || lower.contains("<html")
+        || lower.contains("<!doctype")
+        || lower.contains("```html")
+        || lower.contains("```htm")
+}
+
+pub(super) fn card_has_tavern_frontend(card: &CharacterCard) -> bool {
+    if card
+        .tavern_helper_scripts
+        .iter()
+        .any(|s| s.enabled && !s.content.trim().is_empty())
+    {
+        return true;
+    }
+    if card.regex_scripts.iter().any(|r| {
+        r.enabled
+            && !r.prompt_only
+            && !r.find_regex.trim().is_empty()
+            && text_looks_like_html_widget(&r.replace_string)
+    }) {
+        return true;
+    }
+    if text_looks_like_html_widget(&card.first_mes)
+        || card
+            .alternate_greetings
+            .iter()
+            .any(|g| text_looks_like_html_widget(g))
+    {
+        return true;
+    }
+    false
+}
+
+pub(super) fn build_card_summary_preview(card: &CharacterCard) -> String {
+    let source = [
+        card.description.as_str(),
+        card.creator_notes.as_str(),
+        card.first_mes.as_str(),
+    ]
+    .into_iter()
+    .find(|s| !s.trim().is_empty())
+    .unwrap_or("");
+    if source.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(200);
+    let mut in_tag = false;
+    let mut prev_ws = false;
+    let mut chars = 0usize;
+    for ch in source.chars() {
+        if ch == '<' {
+            in_tag = true;
+            continue;
+        }
+        if ch == '>' {
+            in_tag = false;
+            continue;
+        }
+        if in_tag {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() && !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+                chars += 1;
+            }
+        } else {
+            prev_ws = false;
+            out.push(ch);
+            chars += 1;
+        }
+        if chars >= 160 {
+            out.push('…');
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+pub(super) fn serialize_card_for_ipc(
+    card: &CharacterCard,
+    slim: bool,
+    gallery_dir: Option<&str>,
+) -> Value {
+    let lorebook_count = card.lorebook.len();
+    let regex_count = card.regex_scripts.len();
+    let th_count = card.tavern_helper_scripts.len();
+    let alt_greeting_count = card
+        .alternate_greetings
+        .iter()
+        .filter(|g| !g.trim().is_empty())
+        .count();
+    let has_tavern_frontend = card_has_tavern_frontend(card);
+    let summary_preview = build_card_summary_preview(card);
+
+    if slim {
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(card.id));
+        obj.insert("name".into(), json!(card.name));
+        if !card.character_version.is_empty() {
+            obj.insert("characterVersion".into(), json!(card.character_version));
+        }
+        if let Some(ref url) = card.source_update_url {
+            obj.insert("sourceUpdateUrl".into(), json!(url));
+        }
+        obj.insert("description".into(), json!(""));
+        obj.insert("personality".into(), json!(""));
+        obj.insert("scenario".into(), json!(""));
+        obj.insert("firstMes".into(), json!(""));
+        obj.insert("mesExample".into(), json!(""));
+        obj.insert("systemPrompt".into(), json!(""));
+        obj.insert("creatorNotes".into(), json!(""));
+        obj.insert("postHistoryInstructions".into(), json!(""));
+        obj.insert("alternateGreetings".into(), json!([]));
+        obj.insert("tags".into(), json!(card.tags));
+        obj.insert("visualKind".into(), json!(card.visual_kind));
+        if let Some(ref av) = card.avatar_path {
+            obj.insert("avatarPath".into(), json!(av));
+        }
+        obj.insert("expressionSprites".into(), json!(card.expression_sprites));
+        if let Some(ref vb) = card.voice_binding {
+            obj.insert("voiceBinding".into(), json!(vb));
+        }
+        obj.insert("memoryScope".into(), json!(card.memory_scope));
+        obj.insert("lorebook".into(), json!([]));
+        obj.insert("linkedWorldbooks".into(), json!(card.linked_worldbooks));
+        obj.insert("regexScripts".into(), json!([]));
+        obj.insert("tavernHelperScripts".into(), json!([]));
+        if let Some(gd) = gallery_dir.filter(|s| !s.trim().is_empty()) {
+            obj.insert("galleryDir".into(), json!(gd));
+        }
+        obj.insert("isSummary".into(), json!(true));
+        obj.insert("lorebookCount".into(), json!(lorebook_count));
+        obj.insert("regexCount".into(), json!(regex_count));
+        obj.insert("tavernHelperScriptCount".into(), json!(th_count));
+        obj.insert("alternateGreetingCount".into(), json!(alt_greeting_count));
+        obj.insert("hasTavernFrontend".into(), json!(has_tavern_frontend));
+        obj.insert(
+            "hasRubyAnalyzer".into(),
+            json!(card.ruby_analyzer_config.is_some()),
+        );
+        obj.insert("summaryPreview".into(), json!(summary_preview));
+        return Value::Object(obj);
+    }
+
+    let mut val = serde_json::to_value(card).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        if let Some(gd) = gallery_dir.filter(|s| !s.trim().is_empty()) {
+            obj.insert("galleryDir".into(), json!(gd));
+        }
+        obj.insert("isSummary".into(), json!(false));
+        obj.insert("lorebookCount".into(), json!(lorebook_count));
+        obj.insert("regexCount".into(), json!(regex_count));
+        obj.insert("tavernHelperScriptCount".into(), json!(th_count));
+        obj.insert("alternateGreetingCount".into(), json!(alt_greeting_count));
+        obj.insert("hasTavernFrontend".into(), json!(has_tavern_frontend));
+        obj.insert(
+            "hasRubyAnalyzer".into(),
+            json!(card.ruby_analyzer_config.is_some()),
+        );
+        obj.insert("summaryPreview".into(), json!(summary_preview));
+    }
+    val
+}
+
+fn text_contains_native_image_rule(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    if text.contains("![") || text.contains("插图") || text.contains("图片槽位") {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower.contains("<cg")
+        || lower.contains("gallery")
+        || lower.contains("<img")
+        || lower.contains("{{img:")
+        || lower.contains("<sceneinfo>")
+        || lower.contains("<environment_details>")
+}
+
+/// Returns `true` when the card's own enabled lorebook entries or enabled regex scripts
+/// already define image trigger / gallery rules (avoiding interference with card-native CG systems).
+pub(super) fn card_has_native_image_rules(card: &CharacterCard) -> bool {
+    let lore_has = card.lorebook.iter().filter(|e| e.enabled).any(|e| {
+        text_contains_native_image_rule(&e.content) || text_contains_native_image_rule(&e.name)
+    });
+    if lore_has {
+        return true;
+    }
+    card.regex_scripts.iter().filter(|r| r.enabled).any(|r| {
+        text_contains_native_image_rule(&r.find_regex)
+            || text_contains_native_image_rule(&r.replace_string)
+    })
+}
+
+/// Synthesize a concise `@D1` (`depth: 1`, `order: 82`, `role: system`) worldbook entry listing
+/// up to 24 local gallery image filenames when the card has local gallery files on disk AND
+/// defines no native image rules of its own.
+pub(super) fn build_local_gallery_worldbook_hit(
+    card: &CharacterCard,
+    gallery_filenames: &[String],
+) -> Option<AttributedLoreHit> {
+    if gallery_filenames.is_empty() || card_has_native_image_rules(card) {
+        return None;
+    }
+    let listed: Vec<&str> = gallery_filenames
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(24)
+        .collect();
+    if listed.is_empty() {
+        return None;
+    }
+    let file_list = listed.join("、");
+    let content = format!(
+        "[本地图库可用插图]\n当前角色本地图库包含以下图片文件（仅限从下列真实文件名中选择，严禁编造不存在的文件名）：\n{file_list}\n使用规则：仅当本轮剧情画面与某张图片明确契合时，可在对应段落末尾自然输出一行 `![简短画面说明](文件名)`（例如 `![画面说明]({})`）；如无明显匹配画面或近期刚插入过相同图片，则无需插图，保持纯文字叙事即可。",
+        listed[0]
+    );
+    Some(AttributedLoreHit {
+        worldbook_name: format!("{} · 本地图库", card.name),
+        hit: crate::domain::stage::LorebookMatch {
+            id: "__elaina_local_gallery_auto_d1__".into(),
+            name: "本地图库插图目录".into(),
+            content,
+            priority: 10,
+            order: 82,
+            position: crate::domain::stage::LorebookPosition::AtDepth,
+            depth: 1,
+            role: PromptRole::System,
+            score: 1.0,
+            matched_by_keyword: false,
+            matched_by_semantic: false,
+            matched_by_recursion: false,
+            matched_by_sticky: false,
+            constant: true,
+        },
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_turn_assembly(
     session: &TheaterSession,
@@ -494,6 +826,7 @@ pub(super) async fn build_turn_assembly(
     guided_instruction: Option<&str>,
     generation_type: &str,
     inject_typography_guide: bool,
+    local_gallery_files: &[String],
     config: &RuntimeConfig,
     local_e5: LocalE5Embedder,
     embedding_cache: &LorebookEmbeddingCache,
@@ -517,6 +850,7 @@ pub(super) async fn build_turn_assembly(
         generation_type,
         None,
         inject_typography_guide,
+        local_gallery_files,
         config,
         local_e5,
         embedding_cache,
@@ -544,6 +878,7 @@ pub(super) async fn build_turn_assembly_with_continue_seed(
     generation_type: &str,
     continue_seed_prose: Option<&str>,
     inject_typography_guide: bool,
+    local_gallery_files: &[String],
     config: &RuntimeConfig,
     local_e5: LocalE5Embedder,
     embedding_cache: &LorebookEmbeddingCache,
@@ -735,6 +1070,17 @@ pub(super) async fn build_turn_assembly_with_continue_seed(
             final_lore_hits.push(item);
         }
     }
+
+    if let Some(local_gallery_hit) = build_local_gallery_worldbook_hit(card, local_gallery_files) {
+        final_lore_hits.push(local_gallery_hit);
+    }
+    let persona_dossier_hits = build_persona_dossier_lorebook_hits(
+        session,
+        ordered_stage_ids.last().copied(),
+        &turn_texts,
+        user_text,
+    );
+    final_lore_hits.extend(persona_dossier_hits);
 
     let voice_lang = card
         .voice_binding
@@ -1221,6 +1567,60 @@ pub(super) fn default_sparks(sparks: Vec<String>) -> Vec<String> {
     ]
 }
 
+fn looks_like_html_or_css_markup(text: &str) -> bool {
+    static CSS_BLOCK_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static CSS_RULE_START_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("<div")
+        || lower.contains("<style")
+        || lower.contains("<html")
+        || lower.contains("<!doctype")
+        || lower.contains("<script")
+        || lower.contains("<svg")
+        || lower.contains("<head")
+        || lower.contains("<body")
+        || lower.contains("<iframe")
+    {
+        return true;
+    }
+
+    let css_block = CSS_BLOCK_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?m)(?:^|[\s;\}])(?:[.#][A-Za-z_][A-Za-z0-9_-]*|@(?:keyframes|media|import|font-face)|[a-z][a-z0-9-]*(?:\s*,\s*[a-z][a-z0-9-]*)*)\s*\{[^}]*:[^}]*\}",
+        )
+        .expect("valid css block regex")
+    });
+    if css_block.is_match(text) {
+        return true;
+    }
+
+    let css_start = CSS_RULE_START_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?:[.#][A-Za-z_][A-Za-z0-9_-]*|@(?:keyframes|media))\s*\{[^\n]*[a-z-]+\s*:\s*[^;\n]+",
+        )
+        .expect("valid css start regex")
+    });
+    css_start.is_match(text)
+}
+
+fn looks_like_html_or_css_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.starts_with('<') || (trimmed.contains('<') && trimmed.ends_with('>')) {
+        return true;
+    }
+    if trimmed.contains('{') && (trimmed.contains(':') || trimmed.contains('}')) {
+        return true;
+    }
+    if trimmed.starts_with('}') || trimmed.ends_with('{') {
+        return true;
+    }
+    looks_like_html_or_css_markup(trimmed)
+}
+
 pub(super) fn parse_generated_sparks_list(raw: &str) -> Vec<String> {
     let cleaned = strip_direct_narrative_tags_for_stream(raw);
     let trimmed = cleaned.trim();
@@ -1239,7 +1639,7 @@ pub(super) fn parse_generated_sparks_list(raw: &str) -> Vec<String> {
         let items: Vec<String> = arr
             .into_iter()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !looks_like_html_or_css_line(s))
             .take(4)
             .collect();
         if items.is_empty() { None } else { Some(items) }
@@ -1256,8 +1656,15 @@ pub(super) fn parse_generated_sparks_list(raw: &str) -> Vec<String> {
         }
     }
 
+    // Reject upstream relay HTML/CSS refusal cards (e.g. starry-night <div><style>.xy6{...})
+    // rather than splitting CSS/markup lines into fake sparks.
+    if looks_like_html_or_css_markup(raw) || looks_like_html_or_css_markup(unfenced) {
+        return Vec::new();
+    }
+
     unfenced
         .lines()
+        .filter(|l| !looks_like_html_or_css_line(l))
         .map(|l| {
             l.trim()
                 .trim_start_matches(['-', '*', '•', '1', '2', '3', '4', '.', '、', ')', ' '])
@@ -1266,7 +1673,7 @@ pub(super) fn parse_generated_sparks_list(raw: &str) -> Vec<String> {
                 .trim()
                 .to_string()
         })
-        .filter(|s| s.chars().count() >= 4)
+        .filter(|s| s.chars().count() >= 4 && !looks_like_html_or_css_line(s))
         .take(4)
         .collect()
 }

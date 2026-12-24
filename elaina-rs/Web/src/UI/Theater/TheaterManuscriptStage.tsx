@@ -118,6 +118,9 @@ export interface TheaterManuscriptStageProps {
   onOpenCgOverlay: (path: string) => void;
   onOpenCgStudio: () => void;
   onGenerateCg: (opts?: TheaterGenerateCgOptions) => void;
+  activeReaderParagraphIndex?: number | null;
+  readerPlaying?: boolean;
+  onStartReadFromParagraph?: (paragraphIndex: number) => void;
 }
 
 /**
@@ -216,6 +219,7 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
               !p.isViewingHistory &&
               p.activePageIndex > 0 && (
                 <TheaterCanvasStreamHistory
+                  sessionKey={p.activeSession?.id ?? ""}
                   pages={p.streamHistoryPages}
                   activePageIndex={p.activePageIndex}
                   mergedDisplayRegexScripts={p.tavernDisplayRegexScripts}
@@ -414,6 +418,9 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                     onCardUpdated={p.onCardUpdated}
                     onGlobalRegexUpdated={p.onGlobalRegexUpdated}
                     onTriggerContinue={p.onTriggerContinue}
+                    activeReaderParagraphIndex={p.activeReaderParagraphIndex}
+                    readerPlaying={p.readerPlaying}
+                    onStartReadFromParagraph={p.onStartReadFromParagraph}
                     unsupportedPlaceholderBanner={
                       p.displayedPageNumber === 1 &&
                       (p.currentClassifiedOpening?.kind === "unsupported_placeholder" ||
@@ -447,6 +454,9 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                     statusExpanded={p.leftStatusExpanded}
                     onToggleStatusExpanded={p.onToggleStatusExpanded}
                     onOpenWideStatusModal={p.onOpenWideStatusModal}
+                    activeReaderParagraphIndex={p.activeReaderParagraphIndex}
+                    readerPlaying={p.readerPlaying}
+                    onStartReadFromParagraph={p.onStartReadFromParagraph}
                     emptyPlaceholderGuard={
                       p.displayedPageNumber === 1 &&
                       p.currentClassifiedOpening &&

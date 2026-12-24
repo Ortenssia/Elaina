@@ -26,6 +26,31 @@ use crate::{NativeTtsError, Result};
 
 static ORT_INIT_RESULT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 
+/// Process-wide idempotent ONNX Runtime dynamic-library initializer shared by all
+/// in-process native TTS engines (Japanese SBV2 & Chinese Kokoro-82M-v1.1-zh).
+pub(crate) fn init_ort_shared(
+    chosen_dir: Option<&Path>,
+    include_nvidia_dirs: bool,
+) -> Result<()> {
+    let res = ORT_INIT_RESULT.get_or_init(|| {
+        if let Some(dir) = chosen_dir {
+            register_runtime_dll_dirs(dir, include_nvidia_dirs);
+            let lib_path = dir.join(ort_lib_filename());
+            if lib_path.is_file() {
+                ort::init_from(&lib_path)
+                    .map_err(|e| format!("ort::init_from({}) failed: {e}", lib_path.display()))?
+                    .commit();
+                return Ok(());
+            }
+        }
+        ort::init_from(ort_lib_filename())
+            .map_err(|e| format!("ort::init_from default failed: {e}"))?
+            .commit();
+        Ok(())
+    });
+    res.clone().map_err(NativeTtsError::RuntimeUnsupported)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionProviderPreference {
@@ -165,23 +190,7 @@ impl OrtStockSbv2Backend {
             self.dylib_dir.clone()
         };
 
-        let res = ORT_INIT_RESULT.get_or_init(|| {
-            if let Some(ref dir) = chosen_dir {
-                register_runtime_dll_dirs(dir, include_nvidia_dirs);
-                let lib_path = dir.join(ort_lib_filename());
-                if lib_path.is_file() {
-                    ort::init_from(&lib_path)
-                        .map_err(|e| format!("ort::init_from({}) failed: {e}", lib_path.display()))?
-                        .commit();
-                    return Ok(());
-                }
-            }
-            ort::init_from(ort_lib_filename())
-                .map_err(|e| format!("ort::init_from default failed: {e}"))?
-                .commit();
-            Ok(())
-        });
-        res.clone().map_err(NativeTtsError::RuntimeUnsupported)
+        init_ort_shared(chosen_dir.as_deref(), include_nvidia_dirs)
     }
 
     fn build_cpu_session(&self, model_path: &Path) -> Result<Session> {

@@ -30,9 +30,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindow,
     GetWindowLongW, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, RegisterClassExW,
     SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GW_HWNDNEXT,
-    HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[derive(Debug, Clone)]
@@ -109,8 +109,70 @@ impl D3D11RecoveryTracker {
     }
 }
 
+const TOPMOST_REASSERT_COOLDOWN: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZOrderAction {
+    /// Already visible, properly Z-ordered, and same geometry — do nothing.
+    NoOp,
+    /// Already visible and properly Z-ordered in the topmost band; update geometry with `SWP_NOZORDER`.
+    MoveNoZOrder,
+    /// `owner_topmost == true`: promote `stage_hwnd` to `HWND_TOPMOST` with target geometry and
+    /// asynchronously raise `owner_hwnd` above it via `SWP_ASYNCWINDOWPOS`. Never calls
+    /// `SetWindowPos(stage_hwnd, Some(owner_hwnd), ...)` which causes Win32 `user32` to strip
+    /// `WS_EX_TOPMOST` whenever `owner_hwnd` is the last window in the topmost Z-band.
+    PromotePairTopmost,
+    /// `owner_topmost == false`: place `stage_hwnd` directly under `owner_hwnd` in the normal Z-band.
+    InsertAfterOwner { demote_first: bool },
+}
+
+pub(crate) fn choose_z_order_action(
+    owner_topmost: bool,
+    stage_topmost: bool,
+    stage_visible: bool,
+    geom_changed: bool,
+    z_drifted: bool,
+    need_reassert: bool,
+    topmost_cooldown_active: bool,
+) -> ZOrderAction {
+    let topmost_changed = owner_topmost != stage_topmost;
+    if owner_topmost {
+        let effective_z_drifted = z_drifted && !topmost_cooldown_active;
+        if !stage_visible
+            || !stage_topmost
+            || topmost_changed
+            || need_reassert
+            || effective_z_drifted
+        {
+            ZOrderAction::PromotePairTopmost
+        } else if geom_changed {
+            ZOrderAction::MoveNoZOrder
+        } else {
+            ZOrderAction::NoOp
+        }
+    } else if !stage_visible || geom_changed || z_drifted || topmost_changed || need_reassert {
+        ZOrderAction::InsertAfterOwner {
+            demote_first: stage_topmost,
+        }
+    } else {
+        ZOrderAction::NoOp
+    }
+}
+
 pub(crate) fn compute_effective_visibility(visible: bool, modal_suppressed: bool) -> bool {
     visible && !modal_suppressed
+}
+
+/// Reconcile frontend-reported `css_ratio` (`window.devicePixelRatio`) with the live Win32
+/// `GetDpiForWindow(owner_hwnd)` scale factor so dragging `main` across mixed-DPI dual monitors
+/// never mis-scales or offsets `stage_hwnd` due to a stale `css_ratio`.
+pub(crate) fn resolve_effective_stage_scale(css_ratio: f32, win_dpi: u32) -> f32 {
+    let win_scale = win_dpi.max(96) as f32 / 96.0;
+    if css_ratio.is_finite() && css_ratio >= 0.5 && (css_ratio - win_scale).abs() <= 0.05 {
+        css_ratio
+    } else {
+        win_scale
+    }
 }
 
 struct SharedControl {
@@ -632,6 +694,7 @@ fn run_embedded_stage_loop(
 
     let mut stage_visible = false;
     let mut force_reassert_visibility = false;
+    let mut last_topmost_reassert: Option<Instant> = None;
     let mut last_pos: Option<(i32, i32, u32, u32)> = None;
     let mut prev_stage_origin: Option<(i32, i32)> = None;
     let mut prev_cursor_pos: Option<(i32, i32)> = None;
@@ -853,6 +916,7 @@ fn run_embedded_stage_loop(
                     let _ = ShowWindow(stage_hwnd, SW_HIDE);
                 }
                 stage_visible = false;
+                last_topmost_reassert = None;
                 if let Ok(mut g) = shared.lock() {
                     g.stage_screen_rect = None;
                 }
@@ -877,11 +941,7 @@ fn run_embedded_stage_loop(
         }
 
         let win_dpi = unsafe { GetDpiForWindow(owner_hwnd) }.max(96);
-        let scale = if css_ratio >= 0.5 {
-            css_ratio
-        } else {
-            win_dpi as f32 / 96.0
-        };
+        let scale = resolve_effective_stage_scale(css_ratio, win_dpi);
         let target_x = client_origin.x + (css_left * scale).round() as i32;
         let target_y = client_origin.y + (css_top * scale).round() as i32;
         let target_w = (css_width * scale).round().clamp(32.0, 3200.0) as u32;
@@ -891,65 +951,78 @@ fn run_embedded_stage_loop(
         unsafe {
             let owner_topmost = (GetWindowLongW(owner_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
             let stage_topmost = (GetWindowLongW(stage_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
-            let topmost_changed = owner_topmost != stage_topmost;
-            if owner_topmost && !stage_topmost {
-                // Win32 SetWindowPos(non_topmost, topmost_owner) never promotes into the topmost
-                // Z-band; promote first so the subsequent glue call places stage_hwnd right under
-                // owner_hwnd in the topmost band and normal windows cannot cover Elaina.
-                let _ = SetWindowPos(
-                    stage_hwnd,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            } else if !owner_topmost && stage_topmost {
-                let _ = SetWindowPos(
-                    stage_hwnd,
-                    Some(HWND_NOTOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
-
             let next_after_owner = GetWindow(owner_hwnd, GW_HWNDNEXT).ok();
             let z_drifted = next_after_owner != Some(stage_hwnd);
             let geom_changed = last_pos != Some((target_x, target_y, target_w, target_h));
             let need_reassert = force_reassert_visibility;
             force_reassert_visibility = false;
+            let topmost_cooldown_active = last_topmost_reassert
+                .is_some_and(|t| t.elapsed() < TOPMOST_REASSERT_COOLDOWN);
+            let action = choose_z_order_action(
+                owner_topmost,
+                stage_topmost,
+                stage_visible,
+                geom_changed,
+                z_drifted,
+                need_reassert,
+                topmost_cooldown_active,
+            );
             let mut resize_err: Option<String> = None;
 
-            if !stage_visible || geom_changed || z_drifted || topmost_changed || need_reassert {
+            if action != ZOrderAction::NoOp {
                 let was_hidden = !stage_visible;
-                let _ = SetWindowPos(
-                    stage_hwnd,
-                    Some(owner_hwnd),
-                    target_x,
-                    target_y,
-                    target_w as i32,
-                    target_h as i32,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-                // Re-verify topmost parity after SWP_SHOWWINDOW: Windows occasionally drops
-                // WS_EX_TOPMOST when showing a previously hidden popup relative to another thread's HWND.
-                if owner_topmost {
-                    let after_topmost =
-                        (GetWindowLongW(stage_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
-                    if !after_topmost {
+                match action {
+                    ZOrderAction::NoOp => {}
+                    ZOrderAction::MoveNoZOrder => {
                         let _ = SetWindowPos(
                             stage_hwnd,
+                            None,
+                            target_x,
+                            target_y,
+                            target_w as i32,
+                            target_h as i32,
+                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
+                    ZOrderAction::PromotePairTopmost => {
+                        // NEVER call SetWindowPos(stage_hwnd, Some(owner_hwnd), ...) when owner is
+                        // topmost: when owner_hwnd is the last window in the TOPMOST band, user32
+                        // inserts stage_hwnd into the non-topmost band and strips WS_EX_TOPMOST!
+                        // Instead promote stage_hwnd to HWND_TOPMOST, then asynchronously raise
+                        // owner_hwnd above it on its own UI thread.
+                        let _ = SetWindowPos(
+                            stage_hwnd,
+                            Some(HWND_TOPMOST),
+                            target_x,
+                            target_y,
+                            target_w as i32,
+                            target_h as i32,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                        let _ = SetWindowPos(
+                            owner_hwnd,
                             Some(HWND_TOPMOST),
                             0,
                             0,
                             0,
                             0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                         );
+                        last_topmost_reassert = Some(Instant::now());
+                    }
+                    ZOrderAction::InsertAfterOwner { demote_first } => {
+                        last_topmost_reassert = None;
+                        if demote_first {
+                            let _ = SetWindowPos(
+                                stage_hwnd,
+                                Some(HWND_NOTOPMOST),
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
+                        }
                         let _ = SetWindowPos(
                             stage_hwnd,
                             Some(owner_hwnd),
@@ -1260,8 +1333,9 @@ pub(crate) fn hit_test_normalized_letterbox(
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_effective_visibility, hit_test_normalized_letterbox, D3D11RecoveryTracker,
-        RecoveryAction, SharedControl, MAX_D3D11_RECOVERY_ATTEMPTS,
+        choose_z_order_action, compute_effective_visibility, hit_test_normalized_letterbox,
+        resolve_effective_stage_scale, D3D11RecoveryTracker, RecoveryAction, SharedControl,
+        ZOrderAction, MAX_D3D11_RECOVERY_ATTEMPTS,
     };
 
     #[test]
@@ -1343,5 +1417,77 @@ mod tests {
         tracker.record_success();
         assert_eq!(tracker.consecutive_failures, 0);
         assert!(!tracker.degraded_unrecoverable);
+    }
+
+    #[test]
+    fn z_order_action_never_inserts_after_topmost_owner_and_avoids_churn_on_move() {
+        // Live PID 9784 bug case: owner is topmost, stage lost WS_EX_TOPMOST -> MUST promote pair,
+        // never InsertAfterOwner (which strips WS_EX_TOPMOST when owner is last topmost window).
+        assert_eq!(
+            choose_z_order_action(true, false, true, false, false, false, false),
+            ZOrderAction::PromotePairTopmost
+        );
+        assert_eq!(
+            choose_z_order_action(true, false, true, false, false, false, true),
+            ZOrderAction::PromotePairTopmost
+        );
+
+        // Already visible & topmost & glued -> geometry change uses SWP_NOZORDER.
+        assert_eq!(
+            choose_z_order_action(true, true, true, true, false, false, false),
+            ZOrderAction::MoveNoZOrder
+        );
+        // Steady state -> NoOp.
+        assert_eq!(
+            choose_z_order_action(true, true, true, false, false, false, false),
+            ZOrderAction::NoOp
+        );
+
+        // Pure z_drifted during async cooldown does not oscillate PromotePairTopmost.
+        assert_eq!(
+            choose_z_order_action(true, true, true, false, true, false, true),
+            ZOrderAction::NoOp
+        );
+        assert_eq!(
+            choose_z_order_action(true, true, true, true, true, false, true),
+            ZOrderAction::MoveNoZOrder
+        );
+        // Once cooldown expires, z_drifted promotes pair cleanly.
+        assert_eq!(
+            choose_z_order_action(true, true, true, false, true, false, false),
+            ZOrderAction::PromotePairTopmost
+        );
+
+        // Non-topmost owner -> InsertAfterOwner, demoting stage first iff stage was topmost.
+        assert_eq!(
+            choose_z_order_action(false, true, true, false, false, false, false),
+            ZOrderAction::InsertAfterOwner { demote_first: true }
+        );
+        assert_eq!(
+            choose_z_order_action(false, false, true, true, false, false, false),
+            ZOrderAction::InsertAfterOwner {
+                demote_first: false
+            }
+        );
+        assert_eq!(
+            choose_z_order_action(false, false, true, false, false, false, false),
+            ZOrderAction::NoOp
+        );
+    }
+
+    #[test]
+    fn effective_stage_scale_prefers_win_dpi_when_css_ratio_is_stale_or_invalid() {
+        // Matching DPI uses css_ratio cleanly.
+        assert!((resolve_effective_stage_scale(1.5, 144) - 1.5).abs() < 1e-6);
+        assert!((resolve_effective_stage_scale(1.24, 120) - 1.24).abs() < 1e-6);
+
+        // Stale css_ratio during 100% <-> 150% monitor crossing defers to live GetDpiForWindow.
+        assert!((resolve_effective_stage_scale(1.0, 144) - 1.5).abs() < 1e-6);
+        assert!((resolve_effective_stage_scale(1.5, 96) - 1.0).abs() < 1e-6);
+
+        // Zero / negative / NaN css_ratio falls back to win_dpi scale.
+        assert!((resolve_effective_stage_scale(0.0, 120) - 1.25).abs() < 1e-6);
+        assert!((resolve_effective_stage_scale(f32::NAN, 144) - 1.5).abs() < 1e-6);
+        assert!((resolve_effective_stage_scale(0.0, 0) - 1.0).abs() < 1e-6);
     }
 }

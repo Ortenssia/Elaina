@@ -48,8 +48,9 @@ $projectRoot = Split-Path -Parent $workspace           # repository root
 $web = Join-Path $workspace 'Web'
 $built = Join-Path (Join-Path (Join-Path $workspace 'target') 'debug') ("elaina-tauri" + $suffix)
 $startupDir = Join-Path $projectRoot 'Startup'
+$backupDir = Join-Path $startupDir '.backup'
 $deployed = Join-Path $startupDir ("elaina-tauri-debug" + $suffix)
-$previous = Join-Path $startupDir ("elaina-tauri-debug.previous" + $suffix)
+$previous = Join-Path $backupDir ("elaina-tauri-debug.previous" + $suffix)
 $doSync = -not $NoSync -and ($onWindows -or $Sync)
 $started = Get-Date
 
@@ -183,8 +184,9 @@ if ((Test-Path -LiteralPath $deployed) -and ((Get-FileHash -LiteralPath $deploye
         Fail "Copy verification failed; the Startup copy was not changed."
     }
     if (Test-Path -LiteralPath $deployed) {
+        if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Path $backupDir | Out-Null }
         Copy-Item -LiteralPath $deployed -Destination $previous -Force
-        Info "Previous build kept as $(Split-Path -Leaf $previous)"
+        Info "Previous build kept as .backup\$(Split-Path -Leaf $previous)"
     }
     $replaced = $false
     for ($attempt = 1; $attempt -le 10 -and -not $replaced; $attempt++) {

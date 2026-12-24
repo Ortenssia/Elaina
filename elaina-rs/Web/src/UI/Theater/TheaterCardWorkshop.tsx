@@ -37,6 +37,7 @@ export interface TheaterCardWorkshopProps {
   effectiveProvider?: string;
   effectiveModel?: string;
   onRefreshState: () => Promise<void>;
+  onEnsureFullCard?: (cardId: string) => Promise<TheaterCharacterCard | null>;
   onHotPlaytest: (card: TheaterCharacterCard) => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
   onClose: () => void;
@@ -189,6 +190,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   effectiveProvider,
   effectiveModel,
   onRefreshState,
+  onEnsureFullCard,
   onHotPlaytest,
   onDirtyChange,
   onClose,
@@ -228,6 +230,20 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   // Cover upload / AI cover gen
   const [pendingAvatarB64, setPendingAvatarB64] = useState<string | null>(null);
   const [coverPromptDraft, setCoverPromptDraft] = useState("");
+
+  useEffect(() => {
+    if (!draft.id || !draft.isSummary || !onEnsureFullCard) return;
+    let cancelled = false;
+    void onEnsureFullCard(draft.id).then((full) => {
+      if (cancelled || !full || full.isSummary) return;
+      setDraft(JSON.parse(JSON.stringify(full)));
+      setSelectedLoreId(full.lorebook[0]?.id ?? "");
+      setSelectedRegexId(full.regexScripts?.[0]?.id ?? "");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [draft.id, draft.isSummary, onEnsureFullCard]);
   const [generatingCover, setGeneratingCover] = useState(false);
   const coverFileRef = useRef<HTMLInputElement | null>(null);
 
@@ -764,7 +780,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
 
   return (
     <div
-      className="parchment-page flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[#C5A265]/65 text-[#2F231D] select-none"
+      className="parchment-page theater-subpanel flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[#C5A265]/65 text-[#2F231D] select-none"
       style={{
         fontFamily: '"LXGW WenKai", "Noto Serif SC", Georgia, serif',
         colorScheme: "light",
@@ -812,7 +828,13 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               if (id === "__new__" || id === draft.id) return;
               const found = cards.find((c) => c.id === id);
               if (found && confirmDiscardIfDirty(`切换到「${found.name}」`)) {
-                loadCardIntoEditor(found);
+                if (found.isSummary && onEnsureFullCard) {
+                  void onEnsureFullCard(found.id).then((full) => {
+                    loadCardIntoEditor(full ?? found);
+                  });
+                } else {
+                  loadCardIntoEditor(found);
+                }
               }
             }}
             className="max-w-[210px] rounded-[7px] border border-[#C8B289] bg-[#FFFDF8] px-2 py-1 text-[12px] text-[#2F2418] focus:border-[#8E3535] focus:outline-none"

@@ -6,6 +6,7 @@ pub mod character;
 pub mod codex;
 pub mod lorebook;
 pub mod memory_firewall;
+pub mod persona_analyzer;
 pub mod scene_cache;
 
 pub use beat::{
@@ -34,5 +35,11 @@ pub use lorebook::{
 pub use memory_firewall::{
     can_flow_back_to_companion, can_read_companion_memory, resolve_memory_write_target,
     MemoryWriteTarget,
+};
+pub use persona_analyzer::{
+    apply_format_protection, default_universal_persona_analyzer_config,
+    extract_ruby_analyzer_from_card_data, parse_ruby_analyzer_json, parse_ruby_analyzer_json_str,
+    sanitize_persona_cliches, TheaterBranchPersonaState, TheaterPersonaAnalyzerConfig,
+    TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry, TheaterPersonaFormatProtection,
 };
 pub use scene_cache::{SceneCacheEntry, SceneCacheKey, SceneCacheManifest, SceneVisualKind};

@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React, { useRef, useState } from "react";
 import InteractiveSurface from "../Renderer/InteractiveSurface";
 import WindowControls from "./WindowControls";
 import { useDirectGpuDrag } from "./useDirectGpuDrag";
@@ -17,6 +17,8 @@ export interface StarBroochArcProps {
   /** Scene-space Y coordinate (px) of the 44x44 brooch medallion. */
   anchorTopPx: number;
   menuVerticalAlign?: BroochMenuAlign;
+  /** Optional collision-avoiding vertical offset (px) relative to the brooch orb top. */
+  menuTopOffsetPx?: number;
   /** Layout edit mode: allows dragging the brooch medallion to customize its default resting spot. */
   isEditable?: boolean;
   broochOffsetX?: number;
@@ -163,6 +165,7 @@ export default function StarBroochArc({
   anchorLeftPx,
   anchorTopPx,
   menuVerticalAlign = "top",
+  menuTopOffsetPx,
   isEditable = false,
   broochOffsetX = 0,
   broochOffsetY = 0,
@@ -188,6 +191,7 @@ export default function StarBroochArc({
 }: StarBroochArcProps) {
   const internalRef = useRef<HTMLDivElement | null>(null);
   const rootRef = containerRef ?? internalRef;
+  const [editPreviewActive, setEditPreviewActive] = useState(false);
   const {
     handlePointerDown,
     handlePointerMove,
@@ -219,12 +223,17 @@ export default function StarBroochArc({
     onHoverChange?.(false);
   };
 
-  const verticalCardClass =
-    menuVerticalAlign === "bottom"
+  const hasExactTopOffset = typeof menuTopOffsetPx === "number" && Number.isFinite(menuTopOffsetPx);
+  const verticalCardClass = hasExactTopOffset
+    ? ""
+    : menuVerticalAlign === "bottom"
       ? "-bottom-[16px]"
       : menuVerticalAlign === "center"
         ? "top-1/2 -translate-y-1/2"
         : "-top-[24px]";
+  const verticalCardStyle = hasExactTopOffset
+    ? { top: `${Math.round(menuTopOffsetPx)}px` }
+    : undefined;
 
   const primaryRowBase =
     "group relative pointer-events-auto w-full px-2.5 py-[6.5px] rounded-[11px] border flex items-center justify-between gap-2 text-left transition-all duration-150 cursor-pointer overflow-hidden";
@@ -242,7 +251,7 @@ export default function StarBroochArc({
       elementRef={rootRef}
       active={visible}
       regionSelector="[data-brooch-hit]"
-      syncKey={`${open}:${isEditable}:${anchorSide}:${Math.round(anchorLeftPx)}:${Math.round(anchorTopPx)}:${menuVerticalAlign}`}
+      syncKey={`${open}:${isEditable}:${anchorSide}:${Math.round(anchorLeftPx)}:${Math.round(anchorTopPx)}:${menuVerticalAlign}:${hasExactTopOffset ? Math.round(menuTopOffsetPx) : "auto"}`}
       data-no-drag
       style={{ left: `${anchorLeftPx}px`, top: `${anchorTopPx}px` }}
       className="pointer-events-none absolute z-[70] select-none"
@@ -252,11 +261,25 @@ export default function StarBroochArc({
           <div
             data-brooch-hit
             data-no-drag
-            onPointerDown={handlePointerDown}
+            onPointerEnter={() => setEditPreviewActive(true)}
+            onPointerLeave={() => setEditPreviewActive(false)}
+            onPointerDown={(e) => {
+              setEditPreviewActive(true);
+              handlePointerDown(e);
+            }}
             onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerCancel}
-            onLostPointerCapture={handleLostPointerCapture}
+            onPointerUp={(e) => {
+              handlePointerUp(e);
+              setEditPreviewActive(false);
+            }}
+            onPointerCancel={(e) => {
+              handlePointerCancel(e);
+              setEditPreviewActive(false);
+            }}
+            onLostPointerCapture={() => {
+              handleLostPointerCapture();
+              setEditPreviewActive(false);
+            }}
             title="按住拖动调整星辰胸针默认位置"
             className="pointer-events-auto absolute -inset-1.5 z-50 rounded-full border-[1.5px] border-dashed border-[#DFC086]/90 bg-[#DFC086]/10 shadow-[0_0_16px_rgba(223,192,134,0.34)] cursor-move"
           >
@@ -265,6 +288,22 @@ export default function StarBroochArc({
               className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-[#DFC086]/65 bg-[#1D1826]/95 px-2 py-0.5 text-[10px] tracking-[0.08em] text-[#F2D9A2] shadow-[0_4px_12px_rgba(8,6,14,0.48)]"
             >
               ✦ 星辰胸针 · 拖动
+            </span>
+          </div>
+        )}
+        {isEditable && editPreviewActive && (
+          <div
+            aria-hidden="true"
+            style={verticalCardStyle}
+            className={`pointer-events-none absolute ${
+              isRightSide ? "left-[calc(100%+14px)]" : "right-[calc(100%+14px)]"
+            } ${verticalCardClass} h-[400px] w-[224px] rounded-[18px] border-[1.5px] border-dashed border-[#DFC086]/58 bg-[#1D1826]/28 flex items-start justify-center pt-3`}
+          >
+            <span
+              style={{ fontFamily: "var(--font-display)" }}
+              className="rounded-full border border-[#DFC086]/45 bg-[#1D1826]/88 px-2.5 py-0.5 text-[10px] tracking-[0.1em] text-[#E6C98F]/90"
+            >
+              ✦ 旅途随行展开范围
             </span>
           </div>
         )}
@@ -328,6 +367,7 @@ export default function StarBroochArc({
               data-brooch-hit
               role="menu"
               aria-label="星辰胸针快捷操作"
+              style={verticalCardStyle}
               className={`pointer-events-auto absolute ${
                 isRightSide ? "left-[calc(100%+14px)]" : "right-[calc(100%+14px)]"
               } ${verticalCardClass} w-[224px] overflow-hidden rounded-[18px] border border-[#C4A265]/46 bg-[radial-gradient(ellipse_at_18%_0%,rgba(77,81,147,0.24)_0%,transparent_54%),linear-gradient(166deg,rgba(25,20,35,0.97)_0%,rgba(19,15,27,0.96)_100%)] px-2.5 pt-3 pb-2.5 shadow-[inset_0_1px_0_rgba(223,192,134,0.22),0_18px_42px_rgba(8,6,14,0.56)]`}

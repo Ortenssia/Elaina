@@ -289,6 +289,16 @@ export interface TheaterCharacterCard {
   linkedWorldbooks?: string[];
   regexScripts?: TheaterRegexScript[];
   tavernHelperScripts?: TheaterTavernHelperScript[];
+  /** True when returned from `theater_state { slim: true }` without heavy lorebook/regex/script blobs. */
+  isSummary?: boolean;
+  lorebookCount?: number;
+  regexCount?: number;
+  tavernHelperScriptCount?: number;
+  alternateGreetingCount?: number;
+  hasTavernFrontend?: boolean;
+  summaryPreview?: string;
+  hasRubyAnalyzer?: boolean;
+  rubyAnalyzerConfig?: TheaterPersonaAnalyzerConfig | null;
 }
 
 export interface TheaterTurnMetrics {
@@ -368,6 +378,88 @@ export interface TheaterMemoryTable {
 
 export type TheaterMemoryTableUpdateMode = "sidecar" | "inline" | "manual";
 
+export interface TheaterPersonaAnalyzerTask {
+  id: string;
+  enabled: boolean;
+  displayName: string;
+  cyclePositions: number[];
+  promptKey: string;
+  promptTemplate: string;
+  outputKey: string;
+  extraKeys: string[];
+  outputVarName: string;
+  outputConstant: boolean;
+  position: number;
+  depth: number;
+  order: number;
+  manualOnly: boolean;
+  readChatVars: boolean;
+  readTagMode: "" | "include" | "exclude" | string;
+  readTags: string[];
+}
+
+export interface TheaterPersonaFormatProtection {
+  beforeTags: string[];
+  afterTags: string[];
+}
+
+export interface TheaterPersonaAnalyzerConfig {
+  enabledByDefault: boolean;
+  cycleLength: number;
+  useKvSafeDepth: boolean;
+  kvSafeDepth: number;
+  sanitizeCliches: boolean;
+  providerOverride?: string | null;
+  modelOverride?: string | null;
+  sourceLabel: string;
+  formatProtection: TheaterPersonaFormatProtection;
+  tasks: TheaterPersonaAnalyzerTask[];
+}
+
+export type TheaterPersonaDossierGroup = "active" | "history" | "pinned";
+
+export interface TheaterPersonaDossierEntry {
+  id: string;
+  taskId: string;
+  outputKey: string;
+  title: string;
+  content: string;
+  extraKeys: string[];
+  group: TheaterPersonaDossierGroup;
+  enabled: boolean;
+  constant: boolean;
+  depthOverride?: number | null;
+  order: number;
+  updatedAt: number;
+  sourceNodeId?: string | null;
+  sanitizedHits: number;
+}
+
+export interface TheaterBranchPersonaState {
+  entries: TheaterPersonaDossierEntry[];
+  taskBookmarks: Record<string, string>;
+  lastRunAt?: number | null;
+  lastError?: string | null;
+}
+
+export function resolveActiveBranchPersonaState(
+  session: TheaterSession | null | undefined,
+): TheaterBranchPersonaState | null {
+  if (!session?.branchPersonaDossiers) return null;
+  const dossiers = session.branchPersonaDossiers;
+  const nodes = session.storyNodes ?? [];
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const visited = new Set<string>();
+  let curId: string | null | undefined = session.activeLeafId;
+  while (curId && !visited.has(curId)) {
+    visited.add(curId);
+    const hit = dossiers[curId];
+    if (hit) return hit;
+    curId = byId.get(curId)?.parentId;
+  }
+  return dossiers["__root__"] ?? dossiers["root"] ?? null;
+}
+
 export interface TheaterChronicleEntry {
   id: string;
   title: string;
@@ -431,6 +523,9 @@ export interface TheaterSession {
   memoryTableEnabled?: boolean;
   memoryTableAutoExtract?: boolean;
   memoryTableUpdateMode?: TheaterMemoryTableUpdateMode;
+  personaAnalyzerEnabled?: boolean;
+  personaAnalyzerConfig?: TheaterPersonaAnalyzerConfig | null;
+  branchPersonaDossiers?: Record<string, TheaterBranchPersonaState>;
   compaction?: TheaterCompactionSettings;
   streamOutput?: boolean;
   drawing?: TheaterDrawingConfig;
@@ -928,10 +1023,16 @@ function looksLikeRawEmbeddedHtmlFrontend(text: string | null | undefined): bool
  * resolve to `false` (Grimoire), while light- and heavy-frontend cards resolve to `true`.
  */
 export function detectCardHasTavernFrontend(params: {
-  card?: Pick<TheaterCharacterCard, "firstMes" | "alternateGreetings" | "regexScripts"> | null;
+  card?: Pick<
+    TheaterCharacterCard,
+    "firstMes" | "alternateGreetings" | "regexScripts" | "hasTavernFrontend"
+  > | null;
   turnRawOutput?: string | null;
   turnDisplayText?: string | null;
 }): boolean {
+  if (params.card?.hasTavernFrontend) {
+    return true;
+  }
   const cardScripts = params.card?.regexScripts ?? [];
   if (cardScripts.some(looksLikeCardHtmlWidgetScript)) {
     return true;
@@ -964,8 +1065,83 @@ export function resolveTheaterRenderPipeline(params: {
   return detectCardHasTavernFrontend(params) ? "tavern_compat" : "grimoire";
 }
 
+export interface TheaterTtsCuratedPreset {
+  id: string;
+  label: string;
+  group: "narration" | "dialogue";
+  expr: string;
+}
+
+export interface TheaterIndexTts25SampleRefAudio {
+  label: string;
+  path: string;
+}
+
+export interface TheaterIndexTts25EmotionPreset {
+  id: string;
+  label: string;
+  emoAlpha: number;
+  emoVector: number[];
+}
+
+export interface TheaterIndexTts25Metadata {
+  providerId: string;
+  ready: boolean;
+  bundleDir?: string | null;
+  defaultRefAudioPath?: string | null;
+  sampleRefAudios: TheaterIndexTts25SampleRefAudio[];
+  emotionLabels: string[];
+  emotionPresets: TheaterIndexTts25EmotionPreset[];
+}
+
+export const DEFAULT_INDEXTTS25_EMOTION_LABELS: string[] = [
+  "开心",
+  "愤怒",
+  "悲伤",
+  "恐惧",
+  "厌恶",
+  "低落",
+  "惊喜",
+  "平静",
+];
+
+export const DEFAULT_INDEXTTS25_EMOTION_PRESETS: TheaterIndexTts25EmotionPreset[] = [
+  { id: "neutral", label: "自然原声", emoAlpha: 0.0, emoVector: [0, 0, 0, 0, 0, 0, 0, 0] },
+  { id: "gentle", label: "温柔轻语", emoAlpha: 0.65, emoVector: [0.15, 0, 0, 0, 0, 0.1, 0, 0.65] },
+  { id: "teasing", label: "俏皮挑逗", emoAlpha: 0.7, emoVector: [0.55, 0, 0, 0, 0, 0, 0.25, 0] },
+  { id: "shy_flustered", label: "羞怯微颤", emoAlpha: 0.7, emoVector: [0.15, 0, 0, 0.25, 0, 0, 0.45, 0] },
+  { id: "melancholy", label: "低落委屈", emoAlpha: 0.7, emoVector: [0, 0, 0.45, 0, 0, 0.5, 0, 0] },
+  { id: "intense", label: "冷厉压迫", emoAlpha: 0.7, emoVector: [0, 0.65, 0, 0, 0.2, 0, 0, 0] },
+];
+
+export interface TheaterTtsVoicesResponse {
+  ok: boolean;
+  providerId: string;
+  ready: boolean;
+  bundleDir?: string | null;
+  error?: string | null;
+  defaultNarratorVoice: string;
+  defaultDialogueVoice: string;
+  curatedPresets: TheaterTtsCuratedPreset[];
+  voices: string[];
+  indexTts25?: TheaterIndexTts25Metadata;
+}
+
 export const theaterApi = {
-  getState: () => commandBus.getTheaterState<TheaterStateSnapshot>(),
+  getState: (opts?: { slim?: boolean; activeCardId?: string | null }) =>
+    commandBus.getTheaterState<TheaterStateSnapshot>(opts),
+  getCard: async (cardId: string): Promise<TheaterCharacterCard> => {
+    const res = await commandBus.getTheaterCard<
+      { ok?: boolean; card?: TheaterCharacterCard } | TheaterCharacterCard
+    >(cardId);
+    if (res && typeof res === "object" && "card" in res && res.card) {
+      return res.card;
+    }
+    if (res && typeof res === "object" && "id" in res && typeof res.id === "string") {
+      return res as TheaterCharacterCard;
+    }
+    throw new Error(`Card not found: ${cardId}`);
+  },
   getSession: (id: string) => commandBus.getTheaterSession<TheaterSession>(id),
   importCard: (contentBase64: string) =>
     commandBus.importTheaterCard<TheaterCharacterCard>(contentBase64),
@@ -1065,6 +1241,72 @@ export const theaterApi = {
     commandBus.setTheaterTypographyGuide<{ injectTypographyGuide: boolean }>(enabled),
   acquireAudioLease: () => commandBus.manageTheaterAudioLease("acquire"),
   releaseAudioLease: (token: number) => commandBus.manageTheaterAudioLease("release", token),
+  getTtsVoices: async (): Promise<TheaterTtsVoicesResponse> => {
+    const fallback: TheaterTtsVoicesResponse = {
+      ok: true,
+      providerId: "kokoro-zh-native",
+      ready: true,
+      bundleDir: null,
+      error: null,
+      defaultNarratorVoice: "zf_001",
+      defaultDialogueVoice: "zf_003",
+      curatedPresets: [
+        { id: "narrator_clear", label: "清润旁白", group: "narration", expr: "zf_001" },
+        { id: "narrator_warm", label: "温润叙事", group: "narration", expr: "zf_002*0.6+zf_008*0.4" },
+        { id: "narrator_calm_m", label: "沉稳男声", group: "narration", expr: "zm_010" },
+        { id: "dialogue_gentle", label: "温柔少女", group: "dialogue", expr: "zf_003" },
+        { id: "dialogue_cool", label: "清冷御姐", group: "dialogue", expr: "zf_004*0.65+zf_008*0.35" },
+        { id: "dialogue_sweet", label: "软甜轻语", group: "dialogue", expr: "zf_003*0.7+zf_005*0.3" },
+        { id: "dialogue_youth_m", label: "清朗少年", group: "dialogue", expr: "zm_009*0.6+zm_011*0.4" },
+      ],
+      voices: ["zf_001", "zf_002", "zf_003", "zf_004", "zf_005", "zf_008", "zm_009", "zm_010", "zm_011"],
+    };
+    try {
+      const raw = await commandBus.getTheaterTtsVoices<Partial<TheaterTtsVoicesResponse> | null>();
+      if (!raw || typeof raw !== "object" || !raw.providerId) {
+        return fallback;
+      }
+      const rawIndex = raw.indexTts25;
+      const normalizedIndex: TheaterIndexTts25Metadata | undefined =
+        rawIndex && typeof rawIndex === "object"
+          ? {
+              providerId: rawIndex.providerId || "indextts25-native",
+              ready: Boolean(rawIndex.ready),
+              bundleDir: rawIndex.bundleDir ?? null,
+              defaultRefAudioPath: rawIndex.defaultRefAudioPath ?? null,
+              sampleRefAudios: Array.isArray(rawIndex.sampleRefAudios)
+                ? rawIndex.sampleRefAudios
+                : [],
+              emotionLabels:
+                Array.isArray(rawIndex.emotionLabels) && rawIndex.emotionLabels.length === 8
+                  ? rawIndex.emotionLabels
+                  : DEFAULT_INDEXTTS25_EMOTION_LABELS,
+              emotionPresets:
+                Array.isArray(rawIndex.emotionPresets) && rawIndex.emotionPresets.length > 0
+                  ? rawIndex.emotionPresets
+                  : DEFAULT_INDEXTTS25_EMOTION_PRESETS,
+            }
+          : undefined;
+      return {
+        ok: raw.ok ?? true,
+        providerId: raw.providerId || fallback.providerId,
+        ready: typeof raw.ready === "boolean" ? raw.ready : true,
+        bundleDir: raw.bundleDir ?? null,
+        error: raw.error ?? null,
+        defaultNarratorVoice: raw.defaultNarratorVoice || fallback.defaultNarratorVoice,
+        defaultDialogueVoice: raw.defaultDialogueVoice || fallback.defaultDialogueVoice,
+        curatedPresets:
+          Array.isArray(raw.curatedPresets) && raw.curatedPresets.length > 0
+            ? raw.curatedPresets
+            : fallback.curatedPresets,
+        voices:
+          Array.isArray(raw.voices) && raw.voices.length > 0 ? raw.voices : fallback.voices,
+        indexTts25: normalizedIndex,
+      };
+    } catch {
+      return fallback;
+    }
+  },
   rewind: (sessionId: string, keepTurns: number) =>
     commandBus.rewindTheaterSession<TheaterSession>(sessionId, keepTurns),
   getPresetStorage: (presetId: string) => commandBus.getTheaterPresetStorage(presetId),
@@ -1153,6 +1395,33 @@ export const theaterApi = {
     commandBus.refreshTheaterMemoryTables<{ session: TheaterSession; appliedOps: number }>(
       sessionId,
     ),
+  updatePersonaAnalyzer: (payload: {
+    sessionId: string;
+    enabled?: boolean;
+    config?: TheaterPersonaAnalyzerConfig;
+    initDefault?: boolean;
+    importRubyJson?: string;
+  }) =>
+    commandBus.updateTheaterPersonaAnalyzer<{ ok: boolean; session: TheaterSession }>(payload),
+  runPersonaAnalyzer: (payload: { sessionId: string; taskId?: string }) =>
+    commandBus.runTheaterPersonaAnalyzer<{
+      ok: boolean;
+      session: TheaterSession;
+      ranCount?: number;
+      updatedEntries?: TheaterPersonaDossierEntry[];
+    }>(payload),
+  updatePersonaDossierEntry: (payload: {
+    sessionId: string;
+    entryId: string;
+    title?: string;
+    content?: string;
+    group?: TheaterPersonaDossierGroup;
+    enabled?: boolean;
+    constant?: boolean;
+    extraKeys?: string[];
+    delete?: boolean;
+  }) =>
+    commandBus.updateTheaterPersonaDossierEntry<{ ok: boolean; session: TheaterSession }>(payload),
   saveCard: (card: TheaterCharacterCard, avatarBase64?: string | null) =>
     commandBus.saveTheaterCard<TheaterCharacterCard>(card, avatarBase64),
   duplicateCard: (cardId: string, newName?: string | null) =>

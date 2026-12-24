@@ -124,6 +124,7 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
     let regex_scripts = extract_card_regex_scripts(data);
     let tavern_helper_scripts =
         crate::domain::stage::extract_tavern_helper_scripts(data.get("extensions"));
+    let ruby_analyzer_config = crate::domain::stage::extract_ruby_analyzer_from_card_data(data);
     let slug: String = name
         .to_lowercase()
         .chars()
@@ -161,6 +162,7 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
         linked_worldbooks,
         regex_scripts,
         tavern_helper_scripts,
+        ruby_analyzer_config,
     })
 }
 

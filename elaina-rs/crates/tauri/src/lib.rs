@@ -925,8 +925,23 @@ pub fn run() {
         .manage(native_stage::NativeStageBridge::new())
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let tauri::WindowEvent::Focused(true) = event {
-                    wake_companion_stage_if_idle(window.app_handle());
+                match event {
+                    tauri::WindowEvent::Focused(true) => {
+                        wake_companion_stage_if_idle(window.app_handle());
+                    }
+                    tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                        if scale_factor.is_finite() && *scale_factor > 0.0 {
+                            set_webview_css_pixel_ratio(*scale_factor);
+                            let app_handle = window.app_handle();
+                            let _ = app_handle.emit_to(
+                                "main",
+                                "companion-scale-changed",
+                                serde_json::json!({ "scaleFactor": *scale_factor }),
+                            );
+                            wake_companion_stage_if_idle(app_handle);
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
@@ -1037,6 +1052,37 @@ pub fn run() {
                                     catalog_runtime.refresh_model_catalog_in_background().await;
                                 }
                             });
+
+                            // Low-priority background pre-warm for Theater split catalog so the
+                            // first click on 《妮可冒险谭》 hits hot RAM instead of cold-reading
+                            // dozens of card/session JSON files on demand.
+                            if !low_memory_sleep_requested() {
+                                tauri::async_runtime::spawn({
+                                    let theater_runtime = ctx.runtime.clone();
+                                    async move {
+                                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                                        let started = std::time::Instant::now();
+                                        match tokio::task::spawn_blocking(move || {
+                                            theater_runtime.prewarm_theater_catalog()
+                                        })
+                                        .await
+                                        {
+                                            Ok(true) => {
+                                                tracing::info!(
+                                                    elapsed_ms = started.elapsed().as_millis() as u64,
+                                                    "Pre-warmed Theater catalog in background"
+                                                );
+                                            }
+                                            Ok(false) => {}
+                                            Err(err) => {
+                                                tracing::warn!(
+                                                    "Background Theater catalog pre-warm failed: {err}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                            }
 
                             let config = ctx.runtime.current_runtime_config();
 
@@ -1371,6 +1417,13 @@ pub fn run() {
                     match &event {
                         AppEvent::Object(o) => {
                             let _ = app_handle.emit("object-event", o);
+                            if o.payload.get("domain").and_then(|v| v.as_str()) == Some("theater")
+                                && o.payload.get("event").and_then(|v| v.as_str())
+                                    == Some("persona_analyzer_updated")
+                            {
+                                let _ = app_handle
+                                    .emit("theater-persona-analyzer-updated", &o.payload);
+                            }
                         }
                         AppEvent::Semantic(s) => {
                             let _ = app_handle.emit("semantic-event", s);

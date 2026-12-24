@@ -2417,6 +2417,7 @@ mod tests {
             linked_worldbooks: Vec::new(),
             regex_scripts: Vec::new(),
             tavern_helper_scripts: Vec::new(),
+            ruby_analyzer_config: None,
         }
     }
 
