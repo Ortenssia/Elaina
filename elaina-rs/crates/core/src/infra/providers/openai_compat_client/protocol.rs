@@ -134,7 +134,38 @@ fn image_data(url: &str) -> Result<(&str, &str)> {
         .ok_or_else(|| invalid("This API requires a base64 data URL for image input"))?;
     Ok((mime, data))
 }
-fn parts(api: Api, content: &Value) -> Result<Vec<Value>> {
+fn extract_text_content(content: &Value) -> String {
+    if let Some(s) = content.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = content.as_array() {
+        return arr
+            .iter()
+            .filter_map(|part| {
+                if let Some(s) = part.as_str() {
+                    Some(s)
+                } else if part
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_none_or(|t| t == "text" || t == "input_text" || t == "output_text")
+                {
+                    part.get("text").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    String::new()
+}
+fn parts(api: Api, role: &str, content: &Value) -> Result<Vec<Value>> {
+    let responses_text_type = if role == "assistant" {
+        "output_text"
+    } else {
+        "input_text"
+    };
     if let Some(s) = content.as_str() {
         return Ok(if s.is_empty() {
             vec![]
@@ -142,7 +173,7 @@ fn parts(api: Api, content: &Value) -> Result<Vec<Value>> {
             vec![match api {
                 Api::Gemini | Api::VertexAi => json!({"text":s}),
                 Api::OpenaiResponses => {
-                    json!({"type":"input_text","text":s})
+                    json!({"type":responses_text_type,"text":s})
                 }
                 _ => json!({"type":"text","text":s}),
             }]
@@ -151,7 +182,7 @@ fn parts(api: Api, content: &Value) -> Result<Vec<Value>> {
     array(content).iter().map(|part| match text(&part["type"]) {
         "text" => Ok(match api {
             Api::Gemini | Api::VertexAi => json!({"text":part["text"]}),
-            Api::OpenaiResponses => json!({"type":"input_text","text":part["text"]}),
+            Api::OpenaiResponses => json!({"type":responses_text_type,"text":part["text"]}),
             _ => part.clone(),
         }),
         "image_url" => {
@@ -314,7 +345,7 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
         .count();
     let system = messages[..leading_system_count]
         .iter()
-        .map(|m| text(&m["content"]))
+        .map(|m| extract_text_content(&m["content"]))
         .filter(|s| !s.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -509,7 +540,9 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                     input.extend(native.iter().cloned());
                     continue;
                 }
-                let content = parts(api, &m["content"])?;
+                let raw_role = text(&m["role"]);
+                let role_str = if raw_role == "system" { "user" } else { raw_role };
+                let content = parts(api, role_str, &m["content"])?;
                 if !content.is_empty() {
                     let role = if m["role"] == "system" {
                         json!("user")
@@ -526,23 +559,29 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
             // Reasoning models reject temperature; leave sampling under their API defaults.
             let model_lower = model.to_ascii_lowercase();
             let model_tail = model_lower.rsplit('/').next().unwrap_or(&model_lower);
-            let is_reasoning_model = model_tail.starts_with('o') || model_tail.starts_with("gpt-5");
-            if thinking == Some("disabled") {
-                out["reasoning"] = json!({"effort": "none"});
-            } else if let Some(ref effort) = reasoning_effort {
-                let mapped = match effort.as_str() {
-                    "none" | "off" | "disabled" => "none",
-                    "minimal" => "minimal",
-                    "low" => "low",
-                    "medium" => "medium",
-                    "high" | "max" | "xhigh" => "high",
-                    _ => "medium",
-                };
-                out["reasoning"] = json!({"effort": mapped});
-            } else if thinking.is_some() {
-                out["reasoning"] =
-                    json!({"effort":if thinking == Some("enabled") {"medium"} else {"none"}});
-            } else if !is_reasoning_model {
+            let is_reasoning_model = model_tail.starts_with("o1")
+                || model_tail.starts_with("o3")
+                || model_tail.starts_with("o4")
+                || model_tail.starts_with("gpt-5");
+            if is_reasoning_model {
+                if thinking == Some("disabled") {
+                    out["reasoning"] = json!({"effort": "none"});
+                } else if let Some(ref effort) = reasoning_effort {
+                    let mapped = match effort.as_str() {
+                        "none" | "off" | "disabled" => "none",
+                        "minimal" => "minimal",
+                        "low" => "low",
+                        "medium" => "medium",
+                        "high" | "max" | "xhigh" => "high",
+                        _ => "medium",
+                    };
+                    out["reasoning"] = json!({"effort": mapped});
+                } else if thinking.is_some() {
+                    out["reasoning"] = json!({
+                        "effort": if thinking == Some("enabled") { "medium" } else { "none" }
+                    });
+                }
+            } else if !body["temperature"].is_null() {
                 out["temperature"] = body["temperature"].clone();
             }
             if !tools.is_empty() {
@@ -580,7 +619,7 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 } else if let Some(native) = m["_native"]["anthropic"].as_array() {
                     native.clone()
                 } else {
-                    let mut p = parts(api, &m["content"])?;
+                    let mut p = parts(api, role, &m["content"])?;
                     for call in array(&m["tool_calls"]) {
                         p.push(json!({"type":"tool_use","id":call["id"],"name":call["function"]["name"],"input":arguments(&call["function"]["arguments"])?}));
                     }
@@ -741,6 +780,7 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                     if let Some(obj) = out.as_object_mut() {
                         obj.remove("temperature");
                         obj.remove("top_p");
+                        obj.remove("top_k");
                     }
                 }
             } else if thinking.is_some() || effort_disables_thinking {
@@ -771,7 +811,7 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 } else if let Some(native) = m["_native"]["gemini"].as_array() {
                     native.clone()
                 } else {
-                    let mut p = parts(api, &m["content"])?;
+                    let mut p = parts(api, role, &m["content"])?;
                     if let Some(sig) = m
                         .get("thoughtSignature")
                         .or_else(|| m.get("thought_signature"))
@@ -882,44 +922,55 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 }
             }
             if thinking.is_some() || reasoning_effort.is_some() {
-                let is_gemini_3_or_4 = model.contains("gemini-3") || model.contains("gemini-4");
-                let explicit_disabled = thinking == Some("disabled")
-                    || (thinking.is_none()
-                        && reasoning_effort
-                            .as_deref()
-                            .is_some_and(|e| matches!(e, "none" | "off" | "disabled")));
-                if thinking == Some("disabled")
-                    && (is_gemini_3_or_4 || model.contains("gemini-2.5-pro"))
-                {
-                    return Err(crate::AppError::Unsupported(
-                        "该 Gemini 模型不支持关闭思考，请将思考模式设为跟随接口默认".into(),
-                    ));
-                }
-                out["generationConfig"]["thinkingConfig"] = if is_gemini_3_or_4 {
-                    if explicit_disabled {
-                        json!({"thinkingLevel": "low"})
-                    } else {
-                        let level = match reasoning_effort.as_deref() {
-                            Some("minimal") => "minimal",
-                            Some("low") => "low",
-                            Some("medium") => "medium",
-                            Some("high" | "max" | "xhigh") => "high",
-                            _ if thinking == Some("enabled") => "high",
-                            _ => "low",
-                        };
-                        json!({"thinkingLevel": level, "includeThoughts": true})
+                let model_lower = model.to_ascii_lowercase();
+                let is_gemini_3_or_4 =
+                    model_lower.contains("gemini-3") || model_lower.contains("gemini-4");
+                let is_gemini_25_pro = model_lower.contains("gemini-2.5-pro");
+                let is_thinking_capable = is_gemini_3_or_4
+                    || model_lower.contains("gemini-2.5")
+                    || model_lower.contains("thinking");
+                if is_thinking_capable {
+                    let explicit_disabled = thinking == Some("disabled")
+                        || (thinking.is_none()
+                            && reasoning_effort
+                                .as_deref()
+                                .is_some_and(|e| matches!(e, "none" | "off" | "disabled")));
+                    if thinking == Some("disabled") && (is_gemini_3_or_4 || is_gemini_25_pro) {
+                        return Err(crate::AppError::Unsupported(
+                            "该 Gemini 模型不支持关闭思考，请将思考模式设为跟随接口默认".into(),
+                        ));
                     }
-                } else if explicit_disabled {
-                    json!({"thinkingBudget": 0})
-                } else {
-                    let budget: i64 = match reasoning_effort.as_deref() {
-                        Some("minimal" | "low") => 2048,
-                        Some("medium") => 8192,
-                        Some("high" | "max" | "xhigh") => -1,
-                        _ => -1,
+                    out["generationConfig"]["thinkingConfig"] = if is_gemini_3_or_4 {
+                        if explicit_disabled {
+                            json!({"thinkingLevel": "low"})
+                        } else {
+                            let level = match reasoning_effort.as_deref() {
+                                Some("minimal") => "minimal",
+                                Some("low") => "low",
+                                Some("medium") => "medium",
+                                Some("high" | "max" | "xhigh") => "high",
+                                _ if thinking == Some("enabled") => "high",
+                                _ => "low",
+                            };
+                            json!({"thinkingLevel": level, "includeThoughts": true})
+                        }
+                    } else if explicit_disabled {
+                        if is_gemini_25_pro {
+                            // Gemini 2.5 Pro rejects thinkingBudget: 0 (minimum valid budget is 128).
+                            json!({"thinkingBudget": 128})
+                        } else {
+                            json!({"thinkingBudget": 0})
+                        }
+                    } else {
+                        let budget: i64 = match reasoning_effort.as_deref() {
+                            Some("minimal" | "low") => 2048,
+                            Some("medium") => 8192,
+                            Some("high" | "max" | "xhigh") => -1,
+                            _ => -1,
+                        };
+                        json!({"thinkingBudget": budget, "includeThoughts": true})
                     };
-                    json!({"thinkingBudget": budget, "includeThoughts": true})
-                };
+                }
             }
             let mut endpoint = gemini_endpoint(
                 &base,
@@ -1204,4 +1255,206 @@ pub(super) fn embeddings_response(api: Api, data: Value) -> Result<Value> {
     Ok(
         json!({"data":entries.iter().enumerate().map(|(i,v)|json!({"index":i,"embedding":if api==Api::Gemini{&v["values"]}else{v}})).collect::<Vec<_>>()}),
     )
+}
+
+#[cfg(test)]
+mod p0_protocol_tests {
+    use super::*;
+
+    #[test]
+    fn openai_responses_emits_output_text_for_assistant_and_input_text_for_user() {
+        let payload = json!({
+            "model": "gpt-4o",
+            "max_tokens": 1024,
+            "temperature": 0.7,
+            "messages": [
+                {"role": "system", "content": "Sys"},
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": "Hi there!"},
+                {"role": "assistant", "content": [{"type": "text", "text": "Part 2"}]},
+                {"role": "user", "content": [{"type": "text", "text": "Follow-up"}]}
+            ]
+        });
+        let (_, out) = request(Api::OpenaiResponses, "https://api.openai.com/v1", &payload).unwrap();
+        let input = out["input"].as_array().unwrap();
+        assert_eq!(input[0]["role"], "user");
+        assert_eq!(input[0]["content"][0]["type"], "input_text");
+        assert_eq!(input[1]["role"], "assistant");
+        assert_eq!(input[1]["content"][0]["type"], "output_text");
+        assert_eq!(input[1]["content"][0]["text"], "Hi there!");
+        assert_eq!(input[2]["role"], "assistant");
+        assert_eq!(input[2]["content"][0]["type"], "output_text");
+        assert_eq!(input[2]["content"][0]["text"], "Part 2");
+        assert_eq!(input[3]["role"], "user");
+        assert_eq!(input[3]["content"][0]["type"], "input_text");
+    }
+
+    #[test]
+    fn openai_responses_tightens_reasoning_model_detection_and_omits_reasoning_on_non_reasoning() {
+        // Non-reasoning model starting with 'o' (e.g. omni/orca) and gpt-4o must NOT get `reasoning`
+        // when thinking == "disabled", and must preserve temperature.
+        for model in ["gpt-4o", "orca-mini", "omni-chat"] {
+            let payload = json!({
+                "model": model,
+                "max_tokens": 1024,
+                "temperature": 0.6,
+                "thinking": {"type": "disabled"},
+                "messages": [{"role": "user", "content": "hi"}]
+            });
+            let (_, out) =
+                request(Api::OpenaiResponses, "https://api.openai.com/v1", &payload).unwrap();
+            assert!(
+                out.get("reasoning").is_none(),
+                "{model} must not emit reasoning block"
+            );
+            assert_eq!(out["temperature"], json!(0.6));
+        }
+
+        // Actual reasoning models (o1, o3, o4, gpt-5) emit `reasoning` and omit `temperature`.
+        for model in ["o1-preview", "o3-mini", "o4-mini", "openai/gpt-5-mini"] {
+            let payload = json!({
+                "model": model,
+                "max_tokens": 1024,
+                "temperature": 0.8,
+                "thinking": {"type": "disabled"},
+                "messages": [{"role": "user", "content": "hi"}]
+            });
+            let (_, out) =
+                request(Api::OpenaiResponses, "https://api.openai.com/v1", &payload).unwrap();
+            assert_eq!(out["reasoning"]["effort"], json!("none"), "{model}");
+            assert!(out.get("temperature").is_none(), "{model}");
+        }
+    }
+
+    #[test]
+    fn leading_array_system_message_is_preserved_across_native_apis() {
+        let payload = json!({
+            "model": "claude-sonnet-4-20250514",
+            "max_tokens": 1024,
+            "temperature": 0.7,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": [
+                        {"type": "text", "text": "BLOCK_ONE", "cache_control": {"type": "ephemeral"}},
+                        {"type": "text", "text": "BLOCK_TWO"}
+                    ]
+                },
+                {"role": "user", "content": "Hello"}
+            ]
+        });
+
+        let (_, anth) = request(Api::Anthropic, "https://api.anthropic.com", &payload).unwrap();
+        let anth_sys = anth["system"][0]["text"].as_str().unwrap();
+        assert!(anth_sys.contains("BLOCK_ONE") && anth_sys.contains("BLOCK_TWO"));
+
+        let (_, resp) =
+            request(Api::OpenaiResponses, "https://api.openai.com/v1", &payload).unwrap();
+        let resp_sys = resp["instructions"].as_str().unwrap();
+        assert!(resp_sys.contains("BLOCK_ONE") && resp_sys.contains("BLOCK_TWO"));
+
+        for api in [Api::Gemini, Api::VertexAi] {
+            let mut p = payload.clone();
+            p["model"] = json!("gemini-2.5-flash");
+            let (_, gem) = request(api, "https://example.invalid", &p).unwrap();
+            let gem_sys = gem["systemInstruction"]["parts"][0]["text"].as_str().unwrap();
+            assert!(gem_sys.contains("BLOCK_ONE") && gem_sys.contains("BLOCK_TWO"), "{api:?}");
+        }
+    }
+
+    #[test]
+    fn anthropic_removes_top_k_when_thinking_is_enabled() {
+        let payload = json!({
+            "model": "claude-sonnet-4-20250514",
+            "max_tokens": 4096,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "top_k": 40,
+            "thinking": {"type": "enabled"},
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let (_, out) = request(Api::Anthropic, "https://api.anthropic.com", &payload).unwrap();
+        assert_eq!(out["thinking"]["type"], json!("enabled"));
+        assert!(out.get("temperature").is_none());
+        assert!(out.get("top_p").is_none());
+        assert!(out.get("top_k").is_none(), "Anthropic must remove top_k when thinking is enabled");
+    }
+
+    #[test]
+    fn gemini_thinking_config_handles_case_25_pro_disabled_guard_and_non_thinking_models() {
+        // 1. Uppercase GEMINI-3-PRO still uses thinkingLevel, not thinkingBudget.
+        let upper_g3 = json!({
+            "model": "GEMINI-3-PRO",
+            "max_tokens": 2048,
+            "reasoning_effort": "high",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let (_, out_g3) =
+            request(Api::Gemini, "https://generativelanguage.googleapis.com", &upper_g3).unwrap();
+        assert_eq!(
+            out_g3["generationConfig"]["thinkingConfig"],
+            json!({"thinkingLevel": "high", "includeThoughts": true})
+        );
+
+        // 2. GEMINI-2.5-PRO with reasoning_effort: none/off/disabled NEVER emits thinkingBudget: 0.
+        for effort in ["none", "off", "disabled"] {
+            let p = json!({
+                "model": "GEMINI-2.5-PRO",
+                "max_tokens": 2048,
+                "reasoning_effort": effort,
+                "messages": [{"role": "user", "content": "hi"}]
+            });
+            let (_, out) =
+                request(Api::Gemini, "https://generativelanguage.googleapis.com", &p).unwrap();
+            let budget = out["generationConfig"]["thinkingConfig"]["thinkingBudget"]
+                .as_i64()
+                .expect("2.5-pro thinkingBudget");
+            assert!(
+                budget > 0,
+                "gemini-2.5-pro with reasoning_effort={effort} must never emit thinkingBudget: 0, got {budget}"
+            );
+        }
+
+        // Explicit thinking: disabled on uppercase GEMINI-2.5-PRO returns Unsupported.
+        let p_dis = json!({
+            "model": "GEMINI-2.5-PRO",
+            "max_tokens": 2048,
+            "thinking": {"type": "disabled"},
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        assert!(matches!(
+            request(Api::Gemini, "https://generativelanguage.googleapis.com", &p_dis),
+            Err(crate::AppError::Unsupported(_))
+        ));
+
+        // 3. Non-thinking Gemini 1.5 / 2.0 models must NOT receive thinkingConfig even when reasoning_effort is set.
+        for non_think in ["gemini-1.5-pro", "gemini-2.0-flash", "GEMINI-2.0-PRO"] {
+            let p = json!({
+                "model": non_think,
+                "max_tokens": 2048,
+                "reasoning_effort": "medium",
+                "messages": [{"role": "user", "content": "hi"}]
+            });
+            let (_, out) =
+                request(Api::Gemini, "https://generativelanguage.googleapis.com", &p).unwrap();
+            assert!(
+                out["generationConfig"].get("thinkingConfig").is_none(),
+                "{non_think} must not emit thinkingConfig"
+            );
+        }
+
+        // Explicit thinking model (e.g. gemini-2.0-flash-thinking-exp) IS allowed to emit thinkingConfig.
+        let think_exp = json!({
+            "model": "gemini-2.0-flash-thinking-exp",
+            "max_tokens": 2048,
+            "reasoning_effort": "low",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let (_, out_exp) =
+            request(Api::Gemini, "https://generativelanguage.googleapis.com", &think_exp).unwrap();
+        assert_eq!(
+            out_exp["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            json!(2048)
+        );
+    }
 }

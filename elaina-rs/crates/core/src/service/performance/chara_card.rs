@@ -214,6 +214,26 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
     let tavern_helper_scripts =
         crate::domain::stage::extract_tavern_helper_scripts(data.get("extensions"));
     let ruby_analyzer_config = crate::domain::stage::extract_ruby_analyzer_from_card_data(data);
+    let creator = {
+        let primary = str_field(data, "creator");
+        if !primary.is_empty() {
+            Some(primary)
+        } else {
+            let fallback = str_field(root, "creator");
+            (!fallback.is_empty()).then_some(fallback)
+        }
+    };
+    let depth_prompt = data
+        .get("extensions")
+        .and_then(|e| e.get("depth_prompt"))
+        .or_else(|| data.get("depth_prompt"))
+        .filter(|v| !v.is_null())
+        .cloned();
+    let extensions = data
+        .get("extensions")
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+        .cloned();
     let slug: String = name
         .to_lowercase()
         .chars()
@@ -252,6 +272,10 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
         regex_scripts,
         tavern_helper_scripts,
         ruby_analyzer_config,
+        creator,
+        depth_prompt,
+        extensions,
+        is_summary: false,
     })
 }
 
@@ -2168,5 +2192,45 @@ mod tests {
             parse_chara_card_bytes(&png_ztxt, None).unwrap().name,
             "LenientBase64Card"
         );
+    }
+
+    #[test]
+    fn preserves_creator_depth_prompt_and_raw_extensions_on_st_v2_v3_import() {
+        let v3_json = serde_json::json!({
+            "spec": "chara_card_v3",
+            "spec_version": "3.0",
+            "data": {
+                "name": "FidelityWitch",
+                "description": "Keeps all ST metadata.",
+                "first_mes": "Welcome.",
+                "creator": "WanderingAuthor",
+                "extensions": {
+                    "talkativeness": "0.7",
+                    "fav": true,
+                    "depth_prompt": {
+                        "prompt": "Stay strictly in character.",
+                        "depth": 3,
+                        "role": "system"
+                    },
+                    "custom_ext": { "version": 2, "flags": ["alpha"] }
+                }
+            }
+        })
+        .to_string();
+
+        let card = parse_chara_card_json(&v3_json, None).expect("parse v3 card");
+        assert_eq!(card.creator.as_deref(), Some("WanderingAuthor"));
+        assert_eq!(
+            card.depth_prompt.as_ref().and_then(|v| v.get("depth")),
+            Some(&serde_json::json!(3))
+        );
+        let ext = card.extensions.as_ref().expect("extensions preserved");
+        assert_eq!(ext.get("talkativeness"), Some(&serde_json::json!("0.7")));
+        assert_eq!(ext.get("fav"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            ext.get("custom_ext").and_then(|v| v.get("version")),
+            Some(&serde_json::json!(2))
+        );
+        assert!(!card.is_summary);
     }
 }

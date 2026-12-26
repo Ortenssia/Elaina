@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   theaterApi,
   type TheaterSession,
@@ -21,6 +21,7 @@ export default function PersonasTab({
   setBusy,
   setNotice,
   reloadAll,
+  onReportDirty,
   personas,
   defaultPersonaId,
   activeSession,
@@ -29,6 +30,45 @@ export default function PersonasTab({
   const { cardBg, inputCls } = ui;
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>("");
   const [personaDraft, setPersonaDraft] = useState<TheaterUserPersona | null>(null);
+  const lastLoadedPersonaRef = useRef<{ id: string; json: string } | null>(null);
+  const personaDirtyRef = useRef(false);
+
+  const savedSelectedPersona = useMemo(
+    () =>
+      selectedPersonaId && selectedPersonaId !== "__new__"
+        ? (personas.find((p) => p.id === selectedPersonaId) ?? null)
+        : null,
+    [personas, selectedPersonaId],
+  );
+
+  const personaDirty = useMemo(() => {
+    if (!personaDraft) return false;
+    if (selectedPersonaId === "__new__") return true;
+    if (!savedSelectedPersona) return false;
+    return (
+      personaDraft.name !== savedSelectedPersona.name ||
+      personaDraft.description !== savedSelectedPersona.description ||
+      (personaDraft.avatarPath ?? null) !== (savedSelectedPersona.avatarPath ?? null)
+    );
+  }, [personaDraft, selectedPersonaId, savedSelectedPersona]);
+  personaDirtyRef.current = personaDirty;
+
+  useEffect(() => {
+    onReportDirty?.({ dirty: personaDirty, label: "玩家人设" });
+  }, [personaDirty, onReportDirty]);
+
+  useEffect(() => {
+    return () => {
+      onReportDirty?.({ dirty: false, label: "玩家人设" });
+    };
+  }, [onReportDirty]);
+
+  const confirmDiscardPersonaIfDirty = (actionDesc: string): boolean => {
+    if (!personaDirtyRef.current) return true;
+    return window.confirm(
+      `当前玩家人设存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
+    );
+  };
 
   useEffect(() => {
     if (!selectedPersonaId && personas.length > 0) {
@@ -41,11 +81,38 @@ export default function PersonasTab({
   }, [personas, selectedPersonaId, activeSession?.personaId, defaultPersonaId]);
 
   useEffect(() => {
+    if (selectedPersonaId === "__new__") return;
+    if (!selectedPersonaId) {
+      lastLoadedPersonaRef.current = null;
+      setPersonaDraft(null);
+      return;
+    }
     const found = personas.find((p) => p.id === selectedPersonaId) ?? null;
-    setPersonaDraft(found ? { ...found } : null);
+    if (!found) {
+      lastLoadedPersonaRef.current = null;
+      setPersonaDraft(null);
+      return;
+    }
+    const sourceJson = JSON.stringify(found);
+    const sameLoaded = lastLoadedPersonaRef.current?.id === found.id;
+    if (sameLoaded) {
+      if (personaDirtyRef.current) return;
+      if (lastLoadedPersonaRef.current?.json === sourceJson) return;
+    }
+    lastLoadedPersonaRef.current = { id: found.id, json: sourceJson };
+    setPersonaDraft({ ...found });
   }, [selectedPersonaId, personas]);
 
+  const handleSelectPersona = (personaId: string) => {
+    if (personaId === selectedPersonaId) return;
+    if (!confirmDiscardPersonaIfDirty("切换玩家人设")) return;
+    lastLoadedPersonaRef.current = null;
+    setSelectedPersonaId(personaId);
+  };
+
   const handleCreatePersona = () => {
+    if (selectedPersonaId === "__new__") return;
+    if (!confirmDiscardPersonaIfDirty("新建玩家人设")) return;
     const fresh: TheaterUserPersona = {
       id: "",
       name: "新玩家人设",
@@ -53,6 +120,7 @@ export default function PersonasTab({
       avatarPath: null,
       updatedAt: "",
     };
+    lastLoadedPersonaRef.current = null;
     setSelectedPersonaId("__new__");
     setPersonaDraft(fresh);
   };
@@ -66,9 +134,11 @@ export default function PersonasTab({
     setBusy(true);
     try {
       const saved = await theaterApi.savePersona(personaDraft);
-      await reloadAll();
+      const savedJson = JSON.stringify(saved);
+      lastLoadedPersonaRef.current = { id: saved.id, json: savedJson };
       setSelectedPersonaId(saved.id);
       setPersonaDraft({ ...saved });
+      await reloadAll();
       setNotice(`已保存玩家人设「${saved.name}」`);
     } catch (err) {
       setNotice(`保存玩家人设失败：${String(err)}`);
@@ -82,8 +152,10 @@ export default function PersonasTab({
     setBusy(true);
     try {
       await theaterApi.deletePersona(personaId);
-      await reloadAll();
+      lastLoadedPersonaRef.current = null;
       setSelectedPersonaId("");
+      setPersonaDraft(null);
+      await reloadAll();
       setNotice("已删除该玩家人设档案");
     } catch (err) {
       setNotice(`删除失败：${String(err)}`);
@@ -143,7 +215,7 @@ export default function PersonasTab({
               <button
                 key={p.id}
                 type="button"
-                onClick={() => setSelectedPersonaId(p.id)}
+                onClick={() => handleSelectPersona(p.id)}
                 className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors cursor-pointer ${
                   selected
                     ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
@@ -220,13 +292,18 @@ export default function PersonasTab({
                     删除
                   </GrimoireButton>
                 )}
+                {personaDirty && (
+                  <span className="rounded-full border border-[#C67B5C]/55 bg-[#FBF0EA] px-2 py-0.5 text-[12px] font-medium text-[#8C3726]">
+                    未保存
+                  </span>
+                )}
                 <GrimoireButton
                   variant="seal"
                   size="md"
                   disabled={busy}
                   onClick={() => void handleSavePersona()}
                 >
-                  保存人设档案
+                  {personaDirty ? "保存人设档案 *" : "保存人设档案"}
                 </GrimoireButton>
               </div>
             </div>

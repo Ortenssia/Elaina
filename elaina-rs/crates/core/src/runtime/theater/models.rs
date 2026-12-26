@@ -2093,26 +2093,67 @@ fn unique_atomic_tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(file_name)
 }
 
-pub(super) fn write_atomic_compact_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
+fn is_retryable_rename_error(err: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(err.raw_os_error(), Some(5 | 32))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = unique_atomic_tmp_path(path);
-    std::fs::write(&tmp, bytes)?;
-    if let Err(err) = std::fs::rename(&tmp, path) {
+    let write_res: std::io::Result<()> = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
         let _ = std::fs::remove_file(&tmp);
         return Err(err.into());
     }
-    Ok(())
+
+    const RENAME_BACKOFF_MS: [u64; 5] = [15, 20, 30, 40, 50];
+    let mut last_err = None;
+    for (attempt, delay_ms) in std::iter::once(0u64)
+        .chain(RENAME_BACKOFF_MS.iter().copied())
+        .enumerate()
+    {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < RENAME_BACKOFF_MS.len() && is_retryable_rename_error(&err) => {
+                last_err = Some(err);
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(err.into());
+            }
+        }
+    }
+
+    let _ = std::fs::remove_file(&tmp);
+    Err(last_err
+        .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "atomic rename failed"))
+        .into())
+}
+
+pub(super) fn write_atomic_compact_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    write_atomic_bytes(path, &bytes)
 }
 
 pub(super) fn write_atomic_compact_json_hashed<T: Serialize>(path: &Path, value: &T) -> Result<u64> {
     let bytes = serde_json::to_vec(value)?;
     let hash = fnv1a_bytes(&bytes);
-    let tmp = unique_atomic_tmp_path(path);
-    std::fs::write(&tmp, bytes)?;
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err.into());
-    }
+    write_atomic_bytes(path, &bytes)?;
     Ok(hash)
 }
 

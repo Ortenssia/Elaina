@@ -1,59 +1,34 @@
-import { useEffect, useRef } from "react";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { useRef } from "react";
 
 interface UseWindowLayerCoordinatorParams {
-  /** Whether the Settings managed window is currently open. */
+  /** Whether a managed modal window (Settings or Theater) is currently open. */
   settingsOpen: boolean;
   /**
-   * The user‑configured always‑on‑top preference for the companion window.
-   * This is captured before demotion and restored when Settings closes.
+   * The user-configured always-on-top preference for the companion window.
    */
   companionAlwaysOnTop: boolean;
 }
 
 /**
- * Coordinates window layer (z‑order) between the companion main window and
- * the Settings managed window.
+ * Coordinates window layer (z-order) policy between the companion main window
+ * and managed modal windows (Settings / Theater).
  *
- * **Policy**: While Settings is open, temporarily demote the companion main
- * window from always‑on‑top so the user can interact with Settings without
- * the companion rendering above it. Restore the original preference when
- * Settings closes.
+ * **Single-Writer Policy**:
+ * Rust `WindowManager::apply_main_topmost_policy` is the single authoritative
+ * writer for `main` topmost state, Win32 `WS_EX_TOPMOST` reconciliation, and
+ * `NativeStageBridge::set_host_topmost_allowed`.
  *
- * **Platform support**:
- * - Windows / macOS / Linux (X11): `setAlwaysOnTop` is supported.
- * - Linux (Wayland) / unsupported compositors: degrades silently — the
- *   companion may remain above Settings. The user can still interact with
- *   Settings through the taskbar.
+ * Frontend code must NOT issue direct `appWindow.setAlwaysOnTop(...)` calls:
+ * doing so races with Rust in-place modal morphing, promotes `main` without
+ * syncing `NativeStageBridge::host_topmost_allowed`, and previously skipped
+ * demotion when the user disabled `always_on_top` while Settings was open.
+ * On modal open/close, Rust reads the latest `companion.always_on_top` config
+ * directly and applies the exact topmost policy unconditionally.
  */
 export function useWindowLayerCoordinator({
   settingsOpen,
   companionAlwaysOnTop,
 }: UseWindowLayerCoordinatorParams) {
-  // Snapshot the user's configured preference the last time Settings was
-  // closed, so we restore exactly what they chose — not a transient state.
-  const preferredTopmostRef = useRef(companionAlwaysOnTop);
-
-  // Update the captured preference only while Settings is closed (i.e.
-  // when we are not the one controlling always‑on‑top).
-  if (!settingsOpen) {
-    preferredTopmostRef.current = companionAlwaysOnTop;
-  }
-
-  useEffect(() => {
-    const appWindow = getCurrentWebviewWindow();
-
-    if (settingsOpen) {
-      // Unconditionally demote while an in-place modal (Settings or Theater) is
-      // active so maximizing or Alt+Tab never traps the window above other OS apps.
-      appWindow.setAlwaysOnTop(false).catch((err) => {
-        console.warn("useWindowLayerCoordinator: failed to demote companion window:", err);
-      });
-    } else if (preferredTopmostRef.current) {
-      // Restore the user's configured always-on-top preference once modals close.
-      appWindow.setAlwaysOnTop(preferredTopmostRef.current).catch((err) => {
-        console.warn("useWindowLayerCoordinator: failed to restore companion window layer:", err);
-      });
-    }
-  }, [settingsOpen, companionAlwaysOnTop]);
+  const desiredTopmostRef = useRef(false);
+  desiredTopmostRef.current = !settingsOpen && companionAlwaysOnTop;
 }

@@ -185,16 +185,11 @@ pub fn get_stat_data_path<'a>(stat_data: &'a Value, raw_path: &str) -> Option<&'
     if trimmed.is_empty() || trimmed == "stat_data" {
         return Some(stat_data);
     }
-    let normalized = trimmed
-        .strip_prefix("stat_data.")
-        .or_else(|| trimmed.strip_prefix("stat_data/"))
-        .or_else(|| trimmed.strip_prefix('/'))
-        .unwrap_or(trimmed);
-    if normalized.is_empty() {
+    let segments = split_mvu_path(trimmed);
+    if segments.is_empty() {
         return Some(stat_data);
     }
 
-    let segments = split_variable_path(normalized);
     let mut cur = stat_data;
     for seg in segments {
         match cur {
@@ -211,8 +206,23 @@ pub fn get_stat_data_path<'a>(stat_data: &'a Value, raw_path: &str) -> Option<&'
     Some(cur)
 }
 
-/// Mutate a nested value in `stat_data` via dot/slash path, auto-creating missing objects.
+/// Mutate a nested value in `stat_data` via dot/slash path, auto-creating missing objects/arrays.
 pub fn set_stat_data_path(stat_data: &mut Value, raw_path: &str, new_val: Value) -> bool {
+    set_stat_data_path_inner(stat_data, raw_path, new_val, false)
+}
+
+/// Insert a nested value in `stat_data` following RFC 6902 `add` / `insert` semantics:
+/// on array indices `< arr.len()`, inserts at `idx` (`arr.insert`) rather than overwriting.
+pub fn insert_stat_data_path(stat_data: &mut Value, raw_path: &str, new_val: Value) -> bool {
+    set_stat_data_path_inner(stat_data, raw_path, new_val, true)
+}
+
+fn set_stat_data_path_inner(
+    stat_data: &mut Value,
+    raw_path: &str,
+    new_val: Value,
+    insert_mode: bool,
+) -> bool {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() || trimmed == "stat_data" {
         if new_val.is_object() {
@@ -221,12 +231,16 @@ pub fn set_stat_data_path(stat_data: &mut Value, raw_path: &str, new_val: Value)
         }
         return false;
     }
-    let normalized = trimmed
-        .strip_prefix("stat_data.")
-        .or_else(|| trimmed.strip_prefix("stat_data/"))
-        .or_else(|| trimmed.strip_prefix('/'))
-        .unwrap_or(trimmed);
-    let segments = split_variable_path(normalized);
+    let segments = split_mvu_path(trimmed);
+    set_stat_data_segments(stat_data, &segments, new_val, insert_mode)
+}
+
+fn set_stat_data_segments(
+    stat_data: &mut Value,
+    segments: &[String],
+    new_val: Value,
+    insert_mode: bool,
+) -> bool {
     if segments.is_empty() {
         return false;
     }
@@ -234,14 +248,22 @@ pub fn set_stat_data_path(stat_data: &mut Value, raw_path: &str, new_val: Value)
         *stat_data = Value::Object(Map::new());
     }
     let mut cur = stat_data;
-    for seg in &segments[..segments.len() - 1] {
+    for i in 0..segments.len() - 1 {
+        let seg = &segments[i];
+        let next_seg = &segments[i + 1];
+        let next_looks_array = next_seg == "-" || next_seg.parse::<usize>().is_ok();
+        let make_container = || {
+            if next_looks_array {
+                Value::Array(Vec::new())
+            } else {
+                Value::Object(Map::new())
+            }
+        };
         match cur {
             Value::Object(map) => {
-                cur = map
-                    .entry(seg.clone())
-                    .or_insert_with(|| Value::Object(Map::new()));
+                cur = map.entry(seg.clone()).or_insert_with(make_container);
                 if !cur.is_object() && !cur.is_array() {
-                    *cur = Value::Object(Map::new());
+                    *cur = make_container();
                 }
             }
             Value::Array(arr) => {
@@ -250,6 +272,9 @@ pub fn set_stat_data_path(stat_data: &mut Value, raw_path: &str, new_val: Value)
                 };
                 if idx >= arr.len() {
                     return false;
+                }
+                if !arr[idx].is_object() && !arr[idx].is_array() {
+                    arr[idx] = make_container();
                 }
                 cur = &mut arr[idx];
             }
@@ -279,7 +304,11 @@ pub fn set_stat_data_path(stat_data: &mut Value, raw_path: &str, new_val: Value)
                 true
             } else if let Ok(idx) = last.parse::<usize>() {
                 if idx < arr.len() {
-                    arr[idx] = new_val;
+                    if insert_mode {
+                        arr.insert(idx, new_val);
+                    } else {
+                        arr[idx] = new_val;
+                    }
                     true
                 } else if idx == arr.len() {
                     arr.push(new_val);
@@ -295,14 +324,30 @@ pub fn set_stat_data_path(stat_data: &mut Value, raw_path: &str, new_val: Value)
     }
 }
 
-fn split_variable_path(path: &str) -> Vec<String> {
-    if path.contains('/') && !path.contains('.') {
-        return path
+/// Split an MVU variable path into segments.
+/// Paths starting with `/` or `stat_data/` are parsed strictly as RFC 6901 JSON Pointers
+/// (`/` delimiter + `~1`->`/` and `~0`->`~` ONLY; dots `.` inside keys like `/NPC/Dr. Smith/HP`
+/// or `/物品/v1.2` are preserved intact).
+fn split_mvu_path(raw_path: &str) -> Vec<String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed == "stat_data" {
+        return Vec::new();
+    }
+    if let Some(ptr) = trimmed
+        .strip_prefix("stat_data/")
+        .or_else(|| trimmed.strip_prefix('/'))
+    {
+        return ptr
             .split('/')
             .filter(|s| !s.is_empty())
             .map(|s| s.replace("~1", "/").replace("~0", "~"))
             .collect();
     }
+    let normalized = trimmed.strip_prefix("stat_data.").unwrap_or(trimmed);
+    split_variable_path(normalized)
+}
+
+fn split_variable_path(path: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut current = String::new();
     let mut chars = path.chars().peekable();
@@ -434,6 +479,71 @@ pub fn has_mvu_update_block(raw: &str) -> bool {
     update_variable_open_re().is_match(raw) || json_patch_open_re().is_match(raw)
 }
 
+/// If `text` contains an unclosed `<*UpdateVariable*>` / `<*update_variable*>` / `<*JSONPatch*>`
+/// opening tag (outside any already-closed paired MVU blocks), return the byte offset of the
+/// earliest such unclosed opening tag so a `continue` turn can splice and evaluate the split block.
+pub fn find_unclosed_mvu_open_start(text: &str) -> Option<usize> {
+    if !text.contains('<') {
+        return None;
+    }
+    let paired_uv = find_paired_update_variable_blocks(text);
+    let inside_paired_uv = |pos: usize| {
+        paired_uv
+            .iter()
+            .any(|&(start, end, _, _)| pos >= start && pos < end)
+    };
+
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let Some(caps) = update_variable_open_re().captures(&text[cursor..]) else {
+            break;
+        };
+        let Some(whole) = caps.get(0) else { break };
+        let Some(tag_match) = caps.get(1) else { break };
+        let block_start = cursor + whole.start();
+        let body_start = cursor + whole.end();
+        if inside_paired_uv(block_start) {
+            cursor = body_start;
+            continue;
+        }
+        if let Some((_, block_end)) = find_matching_close_tag(text, body_start, tag_match.as_str())
+        {
+            cursor = block_end;
+        } else {
+            return Some(block_start);
+        }
+    }
+
+    let paired_jp = find_paired_json_patch_blocks(text);
+    let inside_paired_jp = |pos: usize| {
+        paired_jp
+            .iter()
+            .any(|&(start, end, _, _)| pos >= start && pos < end)
+    };
+    let mut jp_cursor = 0usize;
+    while jp_cursor < text.len() {
+        let Some(caps) = json_patch_open_re().captures(&text[jp_cursor..]) else {
+            break;
+        };
+        let Some(whole) = caps.get(0) else { break };
+        let Some(tag_match) = caps.get(1) else { break };
+        let block_start = jp_cursor + whole.start();
+        let body_start = jp_cursor + whole.end();
+        if inside_paired_uv(block_start) || inside_paired_jp(block_start) {
+            jp_cursor = body_start;
+            continue;
+        }
+        if let Some((_, block_end)) = find_matching_close_tag(text, body_start, tag_match.as_str())
+        {
+            jp_cursor = block_end;
+        } else {
+            return Some(block_start);
+        }
+    }
+
+    None
+}
+
 /// Parse `<UpdateVariable>` / `<updatevariable>` / `<GlobalUpdateVariable_*>` / `<*JSONPatch*>`
 /// blocks from raw LLM output, apply all JSON Patch & `_.set`/`_.add`/`_.assign`/`_.insert`/
 /// `_.remove` operations onto `base_stat_data`, and return the updated tree plus prose stripped
@@ -495,14 +605,18 @@ fn apply_mvu_block_body(
         json_candidates.push(body[body_start..body_end].trim().to_string());
     }
 
-    static FENCE_JSON_RE: OnceLock<Regex> = OnceLock::new();
-    let fence_re = FENCE_JSON_RE.get_or_init(|| {
-        Regex::new(r"(?is)```(?:json|jsonpatch)?[ \t]*\r?\n([\s\S]*?)```")
-            .expect("valid fence json regex")
-    });
-    for caps in fence_re.captures_iter(body) {
-        if let Some(m) = caps.get(1) {
-            json_candidates.push(m.as_str().trim().to_string());
+    // Only scan markdown code fences when no `<*JSONPatch*>` tag was present so a fenced
+    // `<JSONPatch>\n```json\n[...]\n```\n</JSONPatch>` never executes twice.
+    if json_candidates.is_empty() {
+        static FENCE_JSON_RE: OnceLock<Regex> = OnceLock::new();
+        let fence_re = FENCE_JSON_RE.get_or_init(|| {
+            Regex::new(r"(?is)```(?:json|jsonpatch)?[ \t]*\r?\n([\s\S]*?)```")
+                .expect("valid fence json regex")
+        });
+        for caps in fence_re.captures_iter(body) {
+            if let Some(m) = caps.get(1) {
+                json_candidates.push(m.as_str().trim().to_string());
+            }
         }
     }
 
@@ -559,20 +673,97 @@ fn apply_mvu_block_body(
         }
     }
 
-    // 2. Also parse JS-style MVU commands: `_.set('a.b', val)`, `_.add('a.b', 5)`, `_.assign(...)`, `_.insert(...)`, `_.remove(...)`
-    static MVU_CALL_RE: OnceLock<Regex> = OnceLock::new();
-    let call_re = MVU_CALL_RE.get_or_init(|| {
-        Regex::new(r"_\.(set|add|assign|insert|remove)\s*\(([^;\n]+)\)")
-            .expect("valid mvu helper regex")
-    });
-    for caps in call_re.captures_iter(body) {
-        let method = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        let args_raw = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+    // 2. Also parse JS-style MVU commands using balanced-paren scanning (supports multi-line
+    // `_.assign(...)` / `_.set(...)`, values containing `;`, and `_.unset(...)`).
+    for (method, args_raw) in extract_mvu_helper_calls(body) {
         if let Some(path) = apply_mvu_helper_call(stat_data, method, args_raw) {
             changed_paths.push(path);
             *applied_ops += 1;
         }
     }
+}
+
+/// Extract balanced `_.(set|add|assign|insert|remove|unset)(...)` calls across single or
+/// multiple lines without terminating prematurely on `;` or `\n` inside nested literals/strings.
+fn extract_mvu_helper_calls(body: &str) -> Vec<(&str, &str)> {
+    static CALL_HEAD_RE: OnceLock<Regex> = OnceLock::new();
+    let head_re = CALL_HEAD_RE.get_or_init(|| {
+        Regex::new(r"_\.(set|add|assign|insert|remove|unset)\s*\(")
+            .expect("valid mvu helper head regex")
+    });
+    let mut calls = Vec::new();
+    let mut cursor = 0usize;
+    let bytes = body.as_bytes();
+
+    while cursor < body.len() {
+        let Some(caps) = head_re.captures(&body[cursor..]) else {
+            break;
+        };
+        let Some(whole) = caps.get(0) else { break };
+        let Some(method_match) = caps.get(1) else { break };
+        let method = &body[cursor + method_match.start()..cursor + method_match.end()];
+        let args_start = cursor + whole.end();
+
+        let mut i = args_start;
+        let mut depth = 1i32;
+        let mut quote: Option<u8> = None;
+        let mut escaped = false;
+        let mut close_idx: Option<usize> = None;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            // Skip line comments `// ... \n` outside strings
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            // Skip block comments `/* ... */` outside strings
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            match b {
+                b'\'' | b'"' | b'`' => quote = Some(b),
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_idx = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+
+        if let Some(end) = close_idx {
+            calls.push((method, &body[args_start..end]));
+            cursor = end + 1;
+        } else {
+            cursor = args_start;
+        }
+    }
+
+    calls
 }
 
 fn json_value_to_f64(v: &Value) -> Option<f64> {
@@ -591,14 +782,17 @@ fn apply_single_json_patch_op(stat_data: &mut Value, op_val: &Value) -> Option<S
         return None;
     }
     match op.as_str() {
-        "replace" | "add" | "insert" => {
+        "replace" => {
             let val = op_val.get("value")?.clone();
-            if let Some(arr_path) = raw_path.strip_suffix("/-") {
-                if !arr_path.is_empty() && get_stat_data_path(stat_data, arr_path).is_none() {
-                    let _ = set_stat_data_path(stat_data, arr_path, Value::Array(Vec::new()));
-                }
-            }
             if set_stat_data_path(stat_data, raw_path, val) {
+                Some(raw_path.to_string())
+            } else {
+                None
+            }
+        }
+        "add" | "insert" => {
+            let val = op_val.get("value")?.clone();
+            if insert_stat_data_path(stat_data, raw_path, val) {
                 Some(raw_path.to_string())
             } else {
                 None
@@ -634,7 +828,7 @@ fn apply_single_json_patch_op(stat_data: &mut Value, op_val: &Value) -> Option<S
             if op == "move" {
                 let _ = remove_stat_data_path(stat_data, from);
             }
-            if set_stat_data_path(stat_data, raw_path, copied) {
+            if insert_stat_data_path(stat_data, raw_path, copied) {
                 Some(raw_path.to_string())
             } else {
                 None
@@ -645,13 +839,11 @@ fn apply_single_json_patch_op(stat_data: &mut Value, op_val: &Value) -> Option<S
 }
 
 fn remove_stat_data_path(stat_data: &mut Value, raw_path: &str) -> bool {
-    let normalized = raw_path
-        .trim()
-        .strip_prefix("stat_data.")
-        .or_else(|| raw_path.trim().strip_prefix("stat_data/"))
-        .or_else(|| raw_path.trim().strip_prefix('/'))
-        .unwrap_or(raw_path.trim());
-    let segments = split_variable_path(normalized);
+    let segments = split_mvu_path(raw_path);
+    remove_stat_data_segments(stat_data, &segments)
+}
+
+fn remove_stat_data_segments(stat_data: &mut Value, segments: &[String]) -> bool {
     if segments.is_empty() {
         return false;
     }
@@ -728,29 +920,35 @@ fn apply_mvu_helper_call(stat_data: &mut Value, method: &str, args_raw: &str) ->
         "assign" => {
             let patch = parse_js_literal(args.get(1)?)?;
             if let Value::Object(patch_map) = patch {
+                let base_segs = split_mvu_path(&path);
+                let mut touched = false;
                 for (k, v) in patch_map {
-                    let full = format!("{path}.{k}");
-                    set_stat_data_path(stat_data, &full, v);
+                    let mut segs = base_segs.clone();
+                    segs.push(k);
+                    if set_stat_data_segments(stat_data, &segs, v, false) {
+                        touched = true;
+                    }
                 }
-                Some(path)
+                touched.then_some(path)
             } else {
                 None
             }
         }
         "insert" => {
             let item = parse_js_literal(args.get(1)?)?;
-            let push_path = format!("{path}/-");
-            if get_stat_data_path(stat_data, &path).is_none() {
-                set_stat_data_path(stat_data, &path, Value::Array(Vec::new()));
-            }
-            set_stat_data_path(stat_data, &push_path, item).then_some(path)
+            let mut segs = split_mvu_path(&path);
+            segs.push("-".to_string());
+            set_stat_data_segments(stat_data, &segs, item, true).then_some(path)
         }
-        "remove" => {
+        "remove" | "unset" => {
             if let Some(target_raw) = args.get(1) {
-                if let Some(target_key) = parse_js_literal(target_raw).and_then(|v| v.as_str().map(ToOwned::to_owned)) {
-                    let full = format!("{path}.{target_key}");
-                    if remove_stat_data_path(stat_data, &full) {
-                        return Some(full);
+                if let Some(target_key) = parse_js_literal(target_raw)
+                    .and_then(|v| v.as_str().map(ToOwned::to_owned))
+                {
+                    let mut segs = split_mvu_path(&path);
+                    segs.push(target_key.clone());
+                    if remove_stat_data_segments(stat_data, &segs) {
+                        return Some(format!("{path}.{target_key}"));
                     }
                 }
             }
@@ -809,21 +1007,57 @@ fn split_top_level_args(raw: &str) -> Vec<String> {
     args
 }
 
+fn strip_js_line_comments_outside_quotes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for (idx, line) in raw.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        let mut quote: Option<u8> = None;
+        let mut escaped = false;
+        let mut cut = line.len();
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'\'' || b == b'"' {
+                quote = Some(b);
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                cut = i;
+                break;
+            }
+            i += 1;
+        }
+        out.push_str(line[..cut].trim_end());
+    }
+    out
+}
+
 fn parse_js_literal(raw: &str) -> Option<Value> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // Strip trailing inline JS comment if present outside quotes
-    let cleaned = if let Some(idx) = trimmed.find("//") {
-        if !trimmed[..idx].contains("http") && trimmed[..idx].matches('\'').count() % 2 == 0 && trimmed[..idx].matches('"').count() % 2 == 0 {
-            trimmed[..idx].trim()
-        } else {
-            trimmed
-        }
-    } else {
-        trimmed
-    };
+    // Strip trailing inline `//` comments per line outside quotes so multi-line JS objects stay valid
+    let cleaned_owned = strip_js_line_comments_outside_quotes(trimmed);
+    let cleaned = cleaned_owned.trim();
+    if cleaned.is_empty() {
+        return None;
+    }
     if let Ok(val) = serde_json::from_str::<Value>(cleaned) {
         return Some(val);
     }
@@ -1143,5 +1377,114 @@ _.set('旅伴.心情', '欣喜');
         assert!(delta.get("$meta").is_none());
 
         assert_eq!(compute_mvu_delta(&next, &next), serde_json::json!({}));
+    }
+
+    #[test]
+    fn fenced_json_patch_inside_update_variable_executes_exactly_once() {
+        let base = serde_json::json!({
+            "旅伴": {
+                "好感度": [20, "0-100"],
+                "物品": ["法杖", "旧地图", "干粮"]
+            }
+        });
+        let llm_output = r#"她收起银币，微微颔首。
+<UpdateVariable>
+<JSONPatch>
+```json
+[
+  { "op": "delta", "path": "/旅伴/好感度", "value": 5 },
+  { "op": "add", "path": "/旅伴/物品/-", "value": "银币" },
+  { "op": "remove", "path": "/旅伴/物品/1" }
+]
+```
+</JSONPatch>
+</UpdateVariable>"#;
+
+        let res = extract_and_apply_mvu_updates(llm_output, &base);
+        assert_eq!(res.applied_ops, 3, "fenced JSONPatch must execute once, not twice");
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/旅伴/好感度/0"),
+            Some(&Value::from(25)),
+            "delta +5 must yield 25 (not 30)"
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/旅伴/物品"),
+            Some(&serde_json::json!(["法杖", "干粮", "银币"])),
+            "append and remove must each execute once"
+        );
+    }
+
+    #[test]
+    fn rfc6901_dotted_keys_array_insert_unset_and_multiline_assign() {
+        let base = serde_json::json!({
+            "NPC": {
+                "Dr. Smith": { "HP": 100, "temp_buff": "shield" }
+            },
+            "物品": {
+                "v1.2": ["短剑", "药水"]
+            }
+        });
+        let llm_output = r#"<UpdateVariable>
+<JSONPatch>
+[
+  { "op": "replace", "path": "/NPC/Dr. Smith/HP", "value": 85 },
+  { "op": "add", "path": "/物品/v1.2/0", "value": "长弓" },
+  { "op": "add", "path": "/新列表/0", "value": "首项" }
+]
+</JSONPatch>
+_.unset('/NPC/Dr. Smith/temp_buff');
+_.assign('/NPC/Dr. Smith', {
+  状态: "警戒; 持杖",
+  心情: "冷静"
+});
+_.set('/物品/版本说明', '含分号;不断裂');
+</UpdateVariable>"#;
+
+        let res = extract_and_apply_mvu_updates(llm_output, &base);
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/NPC/Dr. Smith/HP"),
+            Some(&Value::from(85))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/NPC/Dr. Smith/temp_buff"),
+            None,
+            "_.unset must remove the target key"
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/NPC/Dr. Smith/状态"),
+            Some(&Value::String("警戒; 持杖".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/NPC/Dr. Smith/心情"),
+            Some(&Value::String("冷静".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/物品/v1.2"),
+            Some(&serde_json::json!(["长弓", "短剑", "药水"])),
+            "RFC 6902 add at index 0 must insert rather than overwrite"
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/新列表"),
+            Some(&serde_json::json!(["首项"])),
+            "intermediate numeric segment must auto-create Array"
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/物品/版本说明"),
+            Some(&Value::String("含分号;不断裂".into()))
+        );
+    }
+
+    #[test]
+    fn finds_unclosed_mvu_open_tag_after_closed_blocks() {
+        let closed = "正文\n<UpdateVariable>\n[{\"op\":\"add\",\"path\":\"/a\",\"value\":1}]\n</UpdateVariable>\n结束";
+        assert_eq!(find_unclosed_mvu_open_start(closed), None);
+
+        let split = "正文\n<UpdateVariable>\n[{\"op\":\"add\",\"path\":\"/a\",\"value\":1}]\n</UpdateVariable>\n续写\n<UpdateVariablevariable>\n[{\"op\":\"replace\",";
+        let start = find_unclosed_mvu_open_start(split).expect("must find second unclosed block");
+        assert!(split[start..].starts_with("<UpdateVariablevariable>"));
+
+        let split_jp = "正文\n<JSONPatch>\n[{\"op\":\"replace\",";
+        let jp_start = find_unclosed_mvu_open_start(split_jp).expect("must find unclosed JSONPatch");
+        assert!(split_jp[jp_start..].starts_with("<JSONPatch>"));
     }
 }

@@ -54,6 +54,20 @@ impl AudioSurfaceLease {
             false
         }
     }
+
+    /// Force-release the active lease if it currently belongs to `surface`,
+    /// regardless of token. Used by host lifecycle paths (low-memory sleep,
+    /// Theater close, main window destroy) to clear orphaned leases when the
+    /// owning WebView disappears before sending an async release IPC.
+    pub fn force_release_surface(&self, surface: StageSurface) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(state.active, Some((active_surface, _)) if active_surface == surface) {
+            state.active = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +243,32 @@ mod tests {
         assert!(!lease.release(StageSurface::Companion, comp));
         assert!(lease.release(StageSurface::Theater, theater));
         assert_eq!(lease.active_surface(), None);
+    }
+
+    #[test]
+    fn force_release_surface_clears_orphaned_theater_lease_without_token() {
+        let lease = AudioSurfaceLease::new();
+        let theater_token = lease.acquire(StageSurface::Theater);
+        assert_eq!(lease.active_surface(), Some(StageSurface::Theater));
+        assert!(lease.is_active(StageSurface::Theater, theater_token));
+
+        // Force-releasing a non-matching surface must leave the active owner untouched.
+        assert!(!lease.force_release_surface(StageSurface::Companion));
+        assert_eq!(lease.active_surface(), Some(StageSurface::Theater));
+
+        // Force-releasing Theater clears the orphaned lease without needing theater_token,
+        // restoring Companion TTS eligibility.
+        assert!(lease.force_release_surface(StageSurface::Theater));
+        assert_eq!(lease.active_surface(), None);
+        assert!(!lease.is_active(StageSurface::Theater, theater_token));
+        assert!(!lease.force_release_surface(StageSurface::Theater));
+
+        // Companion can immediately acquire the lease again, and a Theater force-release
+        // will not evict Companion.
+        let companion_token = lease.acquire(StageSurface::Companion);
+        assert!(lease.is_active(StageSurface::Companion, companion_token));
+        assert!(!lease.force_release_surface(StageSurface::Theater));
+        assert_eq!(lease.active_surface(), Some(StageSurface::Companion));
     }
 
     #[test]

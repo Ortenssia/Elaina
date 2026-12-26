@@ -104,14 +104,15 @@ pub fn ordered_candidates(
 /// through every key in the pool.
 pub fn is_key_failover_status(status: reqwest::StatusCode, allow_overload_503: bool) -> bool {
     matches!(status.as_u16(), 401 | 402 | 403 | 429)
-        || (allow_overload_503 && status.as_u16() == 503)
+        || (allow_overload_503
+            && matches!(status.as_u16(), 502 | 503 | 504 | 520..=524 | 529))
 }
 
 pub fn cooldown_for_status(status: Option<u16>) -> Duration {
     match status {
         Some(429) => Duration::from_secs(60),
         Some(401 | 402 | 403) => Duration::from_secs(600),
-        Some(503) => Duration::from_secs(20),
+        Some(502 | 503 | 504 | 520..=524 | 529) => Duration::from_secs(20),
         None => Duration::from_secs(300),
         _ => Duration::from_secs(30),
     }
@@ -233,5 +234,37 @@ mod tests {
         assert!(!redacted.contains("sk-secret-alpha"));
         assert!(!redacted.contains("sk-secret-beta"));
         assert!(!redacted.contains("ya29.live"));
+    }
+
+    #[test]
+    fn key_failover_status_covers_gateway_cloudflare_and_anthropic_overload() {
+        for code in [401, 402, 403, 429, 502, 503, 504, 520, 521, 522, 523, 524, 529] {
+            let status = reqwest::StatusCode::from_u16(code).unwrap();
+            assert!(
+                is_key_failover_status(status, true),
+                "HTTP {code} should trigger key failover"
+            );
+        }
+        // Bad prompt/model errors must never burn through the key pool.
+        for code in [400, 404, 422, 500] {
+            let status = reqwest::StatusCode::from_u16(code).unwrap();
+            assert!(
+                !is_key_failover_status(status, true),
+                "HTTP {code} must not trigger key failover"
+            );
+        }
+        // When overload failover is disabled, only auth/quota codes rotate.
+        assert!(!is_key_failover_status(
+            reqwest::StatusCode::from_u16(502).unwrap(),
+            false
+        ));
+        assert!(!is_key_failover_status(
+            reqwest::StatusCode::from_u16(529).unwrap(),
+            false
+        ));
+        assert!(is_key_failover_status(
+            reqwest::StatusCode::from_u16(429).unwrap(),
+            false
+        ));
     }
 }

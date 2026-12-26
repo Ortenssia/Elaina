@@ -1285,6 +1285,7 @@ pub fn export_sillytavern_worldbook_json(wb: &Worldbook) -> String {
             "constant": entry.constant,
             "selective": entry.selective,
             "selectiveLogic": selective_logic_num,
+            "useRegex": entry.use_regex,
             "order": entry.order,
             "priority": entry.priority,
             "position": pos_num,
@@ -1311,6 +1312,23 @@ pub fn export_sillytavern_worldbook_json(wb: &Worldbook) -> String {
         }
         if let Some(dur) = entry.delay_until_recursion {
             entry_obj["delayUntilRecursion"] = json!(dur);
+        }
+        if let Some(ref ext) = entry.extensions {
+            if let Some(ext_map) = ext.as_object() {
+                let mut merged_ext = ext_map.clone();
+                if merged_ext.contains_key("position") {
+                    merged_ext.insert("position".into(), json!(pos_num));
+                }
+                if merged_ext.contains_key("depth") {
+                    merged_ext.insert("depth".into(), json!(entry.depth));
+                }
+                if merged_ext.contains_key("role") {
+                    merged_ext.insert("role".into(), json!(role_num));
+                }
+                entry_obj["extensions"] = Value::Object(merged_ext);
+            } else if !ext.is_null() {
+                entry_obj["extensions"] = ext.clone();
+            }
         }
         map.insert(idx.to_string(), entry_obj);
     }
@@ -1363,7 +1381,7 @@ pub fn export_preset_to_st_json(preset: &TheaterPreset) -> String {
             doc.insert("reasoning_effort".into(), json!(effort));
         }
     }
-    if !preset.assistant_prefill.is_empty() {
+    if preset.prefill_mode != PrefillMode::Disabled && !preset.assistant_prefill.is_empty() {
         doc.insert("assistant_prefill".into(), json!(preset.assistant_prefill));
     }
     doc.insert(
@@ -2160,5 +2178,75 @@ mod tests {
         assert!(reimported.regex_scripts[0].run_on_edit);
         assert!(reimported.spreset.is_some());
         assert_eq!(reimported.tavern_helper_scripts.len(), 1);
+    }
+
+    #[test]
+    fn export_worldbook_roundtrips_use_regex_and_entry_extensions() {
+        let raw_wb = r#"{
+            "name": "Regex & Ext Worldbook",
+            "description": "Round-trip fidelity test",
+            "entries": {
+                "0": {
+                    "uid": 0,
+                    "key": ["/foo\\d+/i"],
+                    "comment": "Regex Entry",
+                    "content": "Matched regex lore",
+                    "useRegex": true,
+                    "position": 4,
+                    "depth": 3,
+                    "role": 0,
+                    "extensions": {
+                        "display_index": 42,
+                        "custom_vendor_meta": { "tier": "gold" },
+                        "position": 4,
+                        "depth": 3
+                    }
+                }
+            }
+        }"#;
+        let wb = import_sillytavern_worldbook_json(raw_wb, None).expect("import wb");
+        assert!(wb.entries[0].use_regex);
+        assert_eq!(
+            wb.entries[0].extensions.as_ref().unwrap()["display_index"],
+            json!(42)
+        );
+
+        let exported = export_sillytavern_worldbook_json(&wb);
+        let exported_val: Value = serde_json::from_str(&exported).expect("valid exported json");
+        assert_eq!(exported_val["entries"]["0"]["useRegex"], json!(true));
+        assert_eq!(
+            exported_val["entries"]["0"]["extensions"]["custom_vendor_meta"]["tier"],
+            json!("gold")
+        );
+
+        let reimported = import_sillytavern_worldbook_json(&exported, None).expect("reimport wb");
+        assert!(reimported.entries[0].use_regex);
+        assert_eq!(
+            reimported.entries[0].extensions.as_ref().unwrap()["display_index"],
+            json!(42)
+        );
+        assert_eq!(
+            reimported.entries[0].extensions.as_ref().unwrap()["custom_vendor_meta"]["tier"],
+            json!("gold")
+        );
+    }
+
+    #[test]
+    fn export_preset_omits_assistant_prefill_when_prefill_mode_is_disabled() {
+        let mut preset = crate::domain::stage::default_direct_narrative_preset();
+        preset.name = "Disabled Prefill Preset".into();
+        preset.assistant_prefill = "（不应被导出的旧草稿）".into();
+        preset.prefill_mode = PrefillMode::Disabled;
+
+        let exported = export_preset_to_st_json(&preset);
+        let exported_val: Value = serde_json::from_str(&exported).expect("valid preset json");
+        assert!(
+            exported_val.get("assistant_prefill").is_none(),
+            "assistant_prefill must be omitted when prefill_mode is Disabled"
+        );
+
+        let reimported = import_sillytavern_preset_json(&exported, None).expect("reimport");
+        assert_eq!(reimported.prefill_mode, PrefillMode::Disabled);
+        assert!(reimported.assistant_prefill.is_empty());
     }
 }

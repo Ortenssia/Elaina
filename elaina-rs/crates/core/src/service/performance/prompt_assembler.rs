@@ -30,20 +30,67 @@ use crate::service::performance::mvu_engine::strip_mvu_tags_for_display_and_hist
 use crate::service::performance::regex_engine::apply_regex_scripts_with_context;
 use crate::service::performance::scene_compiler::clean_opening_speech_text;
 use crate::service::performance::slash_engine::SlashPromptInjection;
-/// Estimate real BPE token count using cached `tiktoken_rs` (`o200k_base` via `gpt-4o`),
-/// falling back to a conservative UTF-8 char estimate only for oversized >128 KiB single blobs.
+/// Estimate real BPE token count using cached `tiktoken_rs` (`o200k_base` via `gpt-4o`).
+/// Texts exceeding 128 KiB are chunked into `<= 64 KiB` UTF-8-safe slices and summed through
+/// `tiktoken_rs` so long CJK/mixed prompts (50k–120k+ tokens) never hit a token under-estimation cliff.
 pub fn estimate_prompt_tokens(text: &str) -> usize {
     if text.is_empty() {
         return 0;
     }
-    if text.len() > 131_072 {
-        return (text.chars().count() / 2).max(1);
-    }
+    const SINGLE_PASS_LIMIT_BYTES: usize = 131_072;
+    const TIKTOKEN_CHUNK_BYTES: usize = 65_536;
     static BPE: std::sync::LazyLock<Option<&'static tiktoken_rs::CoreBPE>> =
         std::sync::LazyLock::new(|| tiktoken_rs::bpe_for_model("gpt-4o").ok());
     match *BPE {
-        Some(bpe) => bpe.count_ordinary(text),
-        None => ((text.chars().count() as f64) / 2.1).ceil() as usize,
+        Some(bpe) => {
+            if text.len() <= SINGLE_PASS_LIMIT_BYTES {
+                return bpe.count_ordinary(text);
+            }
+            let mut total = 0usize;
+            let mut start = 0usize;
+            while start < text.len() {
+                let mut end = (start + TIKTOKEN_CHUNK_BYTES).min(text.len());
+                while end > start && !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                if end < text.len() {
+                    let mut search_start = end.saturating_sub(1024).max(start);
+                    while search_start < end && !text.is_char_boundary(search_start) {
+                        search_start += 1;
+                    }
+                    if let Some(nl_rel) = text[search_start..end].rfind('\n') {
+                        let candidate = search_start + nl_rel + 1;
+                        if candidate > start {
+                            end = candidate;
+                        }
+                    }
+                }
+                if end == start {
+                    if let Some(ch) = text[start..].chars().next() {
+                        end = start + ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                total = total.saturating_add(bpe.count_ordinary(&text[start..end]));
+                start = end;
+            }
+            total
+        }
+        None => {
+            // Conservative CJK-aware fallback if BPE failed to initialize (~1.0 tok/CJK char, ~0.35 tok/ASCII char)
+            let mut cjk = 0usize;
+            let mut other = 0usize;
+            for ch in text.chars() {
+                if !ch.is_ascii() {
+                    cjk += 1;
+                } else {
+                    other += 1;
+                }
+            }
+            cjk.saturating_add(((other as f64) * 0.35).ceil() as usize)
+                .max(1)
+        }
     }
 }
 
@@ -169,6 +216,12 @@ fn insert_into_pre_history_before_history_boundary(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShedPriority {
+    RecalledMemories,
+    PersonaAnalyzer,
+}
+
 struct DepthInjection {
     depth: usize,
     order: i32,
@@ -176,6 +229,7 @@ struct DepthInjection {
     source: String,
     content: String,
     cached_tokens: Option<usize>,
+    shed_tier: Option<ShedPriority>,
 }
 
 impl DepthInjection {
@@ -187,7 +241,13 @@ impl DepthInjection {
             source,
             content,
             cached_tokens: None,
+            shed_tier: None,
         }
+    }
+
+    fn with_shed_tier(mut self, tier: ShedPriority) -> Self {
+        self.shed_tier = Some(tier);
+        self
     }
 
     fn token_count_with_overhead(&mut self) -> usize {
@@ -1380,7 +1440,7 @@ pub fn assemble_theater_prompt_with_extras(
             score: item.hit.score,
             chars: wi_rx.output.chars().count(),
         });
-        depth_injections.push(DepthInjection::new(
+        let mut depth_inj = DepthInjection::new(
             *effective_depth,
             item.hit.order,
             item.hit.role,
@@ -1390,7 +1450,13 @@ pub fn assemble_theater_prompt_with_extras(
                 format!("世界书「{}」@D{}", item.hit.name, effective_depth)
             },
             wi_rx.output,
-        ));
+        );
+        if item.worldbook_name == "动态人设档案"
+            || item.hit.id.starts_with("__elaina_persona_dossier_")
+        {
+            depth_inj = depth_inj.with_shed_tier(ShedPriority::PersonaAnalyzer);
+        }
+        depth_injections.push(depth_inj);
     }
     if !input.companion_facts.is_empty() {
         let joined = input
@@ -1489,16 +1555,19 @@ pub fn assemble_theater_prompt_with_extras(
         }
         // Sink per-turn history RAG excerpts to `@D1` (order 86, between stage state 84 and
         // Memory Ledger 88) so dynamic RAG hits never invalidate pre-history or history KV cache.
-        depth_injections.push(DepthInjection::new(
-            1,
-            86,
-            PromptRole::System,
-            format!("远古剧情精准召回 (RAG · {} 段 @D1)", input.recalled_memories.len()),
-            format!(
-                "# 远古剧情精准召回（当前时间线历史原文片段，供细节核对）\n{}",
-                lines.join("\n\n")
-            ),
-        ));
+        depth_injections.push(
+            DepthInjection::new(
+                1,
+                86,
+                PromptRole::System,
+                format!("远古剧情精准召回 (RAG · {} 段 @D1)", input.recalled_memories.len()),
+                format!(
+                    "# 远古剧情精准召回（当前时间线历史原文片段，供细节核对）\n{}",
+                    lines.join("\n\n")
+                ),
+            )
+            .with_shed_tier(ShedPriority::RecalledMemories),
+        );
         applied_regex_names.push(format!(
             "历史精准召回 (RAG · {} 段)",
             input.recalled_memories.len()
@@ -1980,6 +2049,42 @@ pub fn assemble_theater_prompt_with_extras(
         &mut cbs_roll_seq,
     );
 
+    // Expand Assistant Prefill upfront so its real BPE token cost is included in `fixed_tokens`
+    // before history eviction & fixed-block overflow shedding.
+    let expanded_prefill = expand_field(
+        &preset.assistant_prefill,
+        cbs_state,
+        &mut warnings,
+        &mut ejs_eval_count,
+        &mut cbs_roll_seq,
+    );
+    let prefill_draft_msg: Option<(PromptRole, String, String, bool)> =
+        if !expanded_prefill.trim().is_empty() {
+            match preset.prefill_mode {
+                PrefillMode::Disabled => None,
+                PrefillMode::AssistantMessage => Some((
+                    PromptRole::Assistant,
+                    "Assistant Prefill".into(),
+                    expanded_prefill.clone(),
+                    true,
+                )),
+                PrefillMode::FallbackUserHint => Some((
+                    PromptRole::User,
+                    "Prefill 续写引导".into(),
+                    format!(
+                        "（请紧接以下开头自然续写本轮正文，保持衔接顺畅）\n{expanded_prefill}"
+                    ),
+                    false,
+                )),
+            }
+        } else {
+            None
+        };
+    let prefill_tokens = prefill_draft_msg
+        .as_ref()
+        .map(|(_, _, body, _)| estimate_prompt_tokens(body).saturating_add(4))
+        .unwrap_or(0);
+
     // Real BPE token-aware budget calculation for history messages (caches per-message counts
     // on `DraftMessage`/`DepthInjection` to avoid repeated `tiktoken_rs` passes later).
     let current_attachments: Vec<String> = input
@@ -1991,7 +2096,7 @@ pub fn assemble_theater_prompt_with_extras(
     let effective_user_tokens = estimate_prompt_tokens(&effective_user_text)
         .saturating_add(4)
         .saturating_add(current_attachments.len().saturating_mul(256));
-    let fixed_tokens: usize = pre_history
+    let mut fixed_tokens: usize = pre_history
         .iter_mut()
         .chain(post_history_rel.iter_mut())
         .map(DraftMessage::token_count_with_overhead)
@@ -2000,7 +2105,8 @@ pub fn assemble_theater_prompt_with_extras(
             .iter_mut()
             .map(DepthInjection::token_count_with_overhead)
             .sum::<usize>()
-        + effective_user_tokens;
+        + effective_user_tokens
+        + prefill_tokens;
     let context_budget_tokens = preset
         .sampling
         .context_budget_tokens
@@ -2009,6 +2115,69 @@ pub fn assemble_theater_prompt_with_extras(
         .unwrap_or_else(|| (preset.sampling.context_budget_chars.max(4_000) / 3).max(1_024));
     let output_reserve_tokens =
         compute_output_reserve_tokens(preset.sampling.max_tokens, context_budget_tokens);
+
+    // Fixed-token overflow guard: when `fixed_tokens + output_reserve_tokens > context_budget_tokens`,
+    // gracefully shed lower-priority tail injections (`recalled_memories` first, then
+    // `persona_analyzer`) and emit a warning so requests don't silently blow past the budget into HTTP 400.
+    if fixed_tokens.saturating_add(output_reserve_tokens) > context_budget_tokens {
+        let initial_fixed = fixed_tokens;
+        let mut shed_rag_count = 0usize;
+        let mut shed_persona_count = 0usize;
+        for tier in [ShedPriority::RecalledMemories, ShedPriority::PersonaAnalyzer] {
+            if fixed_tokens.saturating_add(output_reserve_tokens) <= context_budget_tokens {
+                break;
+            }
+            let mut idx = depth_injections.len();
+            while idx > 0
+                && fixed_tokens.saturating_add(output_reserve_tokens) > context_budget_tokens
+            {
+                idx -= 1;
+                if depth_injections[idx].shed_tier == Some(tier) {
+                    let removed_toks = depth_injections[idx].token_count_with_overhead();
+                    depth_injections.remove(idx);
+                    fixed_tokens = fixed_tokens.saturating_sub(removed_toks);
+                    match tier {
+                        ShedPriority::RecalledMemories => shed_rag_count += 1,
+                        ShedPriority::PersonaAnalyzer => shed_persona_count += 1,
+                    }
+                }
+            }
+        }
+        let mut shed_labels: Vec<String> = Vec::new();
+        if shed_rag_count > 0 {
+            shed_labels.push(format!("远古剧情召回 RAG ({shed_rag_count} 项)"));
+        }
+        if shed_persona_count > 0 {
+            shed_labels.push(format!("动态人设档案 ({shed_persona_count} 项)"));
+        }
+        if !shed_labels.is_empty() {
+            tracing::warn!(
+                initial_fixed_tokens = initial_fixed,
+                after_shed_fixed_tokens = fixed_tokens,
+                output_reserve_tokens,
+                context_budget_tokens,
+                shed_rag_count,
+                shed_persona_count,
+                "Fixed prompt tokens exceeded context budget; shed lower-priority tail blocks"
+            );
+            warnings.push(format!(
+                "固定提示词与输出预留 ({initial_fixed} + {output_reserve_tokens} > {context_budget_tokens} tokens) 超出上下文预算，已按优先级卸载 {}。",
+                shed_labels.join("、")
+            ));
+        }
+        if fixed_tokens.saturating_add(output_reserve_tokens) > context_budget_tokens {
+            tracing::warn!(
+                fixed_tokens,
+                output_reserve_tokens,
+                context_budget_tokens,
+                "Fixed prompt tokens still exceed context budget after shedding tail blocks"
+            );
+            warnings.push(format!(
+                "固定提示词与输出预留 ({fixed_tokens} + {output_reserve_tokens} tokens) 仍超出上下文预算 ({context_budget_tokens} tokens)，请精简世界书/预设或提高上下文预算。"
+            ));
+        }
+    }
+
     let history_token_budget = context_budget_tokens
         .saturating_sub(fixed_tokens)
         .saturating_sub(output_reserve_tokens);
@@ -2312,36 +2481,13 @@ pub fn assemble_theater_prompt_with_extras(
     combined.append(&mut chat_with_injections);
     combined.append(&mut post_history_rel);
 
-    // Optional Assistant Prefill
-    let expanded_prefill = expand_field(
-        &preset.assistant_prefill,
-        cbs_state,
-        &mut warnings,
-        &mut ejs_eval_count,
-        &mut cbs_roll_seq,
-    );
+    // Optional Assistant Prefill (already expanded and budgeted in `fixed_tokens` above)
     let mut prefill_prefix = String::new();
-    if !expanded_prefill.trim().is_empty() {
-        match preset.prefill_mode {
-            PrefillMode::Disabled => {}
-            PrefillMode::AssistantMessage => {
-                prefill_prefix = expanded_prefill.clone();
-                combined.push(DraftMessage::new(
-                    PromptRole::Assistant,
-                    "Assistant Prefill".into(),
-                    expanded_prefill,
-                ));
-            }
-            PrefillMode::FallbackUserHint => {
-                combined.push(DraftMessage::new(
-                    PromptRole::User,
-                    "Prefill 续写引导".into(),
-                    format!(
-                        "（请紧接以下开头自然续写本轮正文，保持衔接顺畅）\n{expanded_prefill}"
-                    ),
-                ));
-            }
+    if let Some((role, source, body, is_assistant_prefill)) = prefill_draft_msg {
+        if is_assistant_prefill {
+            prefill_prefix = expanded_prefill;
         }
+        combined.push(DraftMessage::new(role, source, body));
     }
 
     // Apply role merge strategy (honoring SPreset `ForcedPostProcessing` when active)
@@ -4055,6 +4201,7 @@ mod tests {
             regex_scripts: Vec::new(),
             tavern_helper_scripts: Vec::new(),
             ruby_analyzer_config: None,
+            ..Default::default()
         }
     }
 
@@ -7896,6 +8043,7 @@ mod tests {
             regex_scripts: Vec::new(),
             tavern_helper_scripts: Vec::new(),
             ruby_analyzer_config: None,
+            ..Default::default()
         };
         card.system_prompt = "OVERRIDE_WITH_{{original}}".into();
 
@@ -8783,5 +8931,163 @@ mod tests {
         assert!(full_prompt.contains("ABSENT_SLOT_USER_PERSONA"));
         assert!(full_prompt.contains("ABSENT_SLOT_EM_TOP"));
         assert!(full_prompt.contains("ABSENT_SLOT_POST_HISTORY"));
+    }
+
+    #[test]
+    fn estimate_prompt_tokens_chunks_over_128kib_cjk_without_underestimation_cliff() {
+        // Construct a single CJK-rich unit (~3 KiB, ~1000 Chinese chars) and repeat it past 128 KiB.
+        let unit = "夜雨落在钟楼石阶上，伊蕾娜收起银质怀表与古籍卷宗，沿着回廊望向远处的港湾灯火。".repeat(25);
+        assert!(unit.len() > 2_000);
+        let single_tokens = estimate_prompt_tokens(&unit);
+        let repeat_count = (140_000 / unit.len()) + 2;
+        let big_cjk = unit.repeat(repeat_count);
+        assert!(
+            big_cjk.len() > 131_072,
+            "test fixture must exceed 128 KiB byte threshold (got {} bytes)",
+            big_cjk.len()
+        );
+
+        let big_tokens = estimate_prompt_tokens(&big_cjk);
+        let expected_linear = single_tokens * repeat_count;
+        let naive_half_chars = big_cjk.chars().count() / 2;
+
+        // Chunked BPE must stay within ~5% of linear BPE scaling (no 40-60% drop to chars/2!)
+        assert!(
+            big_tokens >= (expected_linear * 95) / 100
+                && big_tokens <= (expected_linear * 105) / 100,
+            "chunked >128KiB CJK token estimate ({big_tokens}) drifted from linear BPE ({expected_linear})"
+        );
+        assert!(
+            big_tokens > (naive_half_chars * 12) / 10,
+            "chunked CJK estimate ({big_tokens}) must remain well above naive chars/2 ({naive_half_chars})"
+        );
+    }
+
+    #[test]
+    fn fixed_tokens_overflow_counts_prefill_and_sheds_rag_then_persona_analyzer_with_warning() {
+        let mut preset = default_direct_narrative_preset();
+        // Tight budget so fixed blocks + prefill + output_reserve trigger overflow shedding.
+        preset.sampling.context_budget_tokens = Some(1_024);
+        preset.sampling.max_tokens = Some(256);
+        preset.prefill_mode = PrefillMode::AssistantMessage;
+        preset.assistant_prefill = "（她轻轻推开木门，屋内灯火摇曳，桌上铺满手绘星图与旧信笺。）".repeat(8);
+
+        let mut card = sample_card();
+        card.id = "card_budget_shed".into();
+        card.name = "伊蕾娜".into();
+        card.description = "旅人魔女档案。".repeat(25);
+
+        let rag_hits = vec![RecalledHistoryExcerpt {
+            node_id: "node_old".into(),
+            chapter_index: 3,
+            excerpt: "远古召回片段_RAG_SHED_MARKER：".to_string()
+                + &"钟楼密室里藏着一封未曾拆封的星纹密信。".repeat(30),
+            score: 0.9,
+            matched_by_semantic: false,
+        }];
+        let persona_hits = vec![AttributedLoreHit {
+            worldbook_name: "动态人设档案".into(),
+            hit: LorebookMatch {
+                id: "__elaina_persona_dossier_test__".into(),
+                name: "伊蕾娜心境剖析".into(),
+                content: "动态人设剖析_PERSONA_SHED_MARKER：".to_string()
+                    + &"对旅伴保持克制的试探与隐秘关切。".repeat(30),
+                priority: 12,
+                order: 78,
+                position: LorebookPosition::AtDepth,
+                depth: 2,
+                role: PromptRole::System,
+                outlet_name: None,
+                score: 1.0,
+                matched_by_keyword: false,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: true,
+            },
+        }];
+
+        let cbs_ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "sess_budget_shed",
+            turn_index: 5,
+        };
+        let mut local_vars = std::collections::BTreeMap::new();
+        let mut global_vars = std::collections::BTreeMap::new();
+        let mut cbs_state = CbsRuntimeState {
+            local_vars: &mut local_vars,
+            card_vars: None,
+            global_vars: &mut global_vars,
+            stat_data: None,
+            last_user_message: "继续前进",
+            last_char_message: "",
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "继续前进",
+                lore_hits: &persona_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &rag_hits,
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &cbs_ctx,
+            &mut cbs_state,
+        );
+
+        let full_prompt: String = assembled
+            .messages
+            .iter()
+            .filter_map(|m| m.get("content").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            !full_prompt.contains("RAG_SHED_MARKER"),
+            "recalled_memories must be shed first when fixed_tokens + prefill + reserve overflows budget"
+        );
+        assert!(
+            !full_prompt.contains("PERSONA_SHED_MARKER"),
+            "persona_analyzer must also be shed when still over budget"
+        );
+        assert!(
+            assembled
+                .trace
+                .warnings
+                .iter()
+                .any(|w| w.contains("卸载") && w.contains("远古剧情召回")),
+            "shedding must record a visible trace warning; warnings={:?}",
+            assembled.trace.warnings
+        );
     }
 }

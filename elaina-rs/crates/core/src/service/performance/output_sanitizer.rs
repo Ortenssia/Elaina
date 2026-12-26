@@ -109,6 +109,11 @@ static DSML_PARAM_PAIRED_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid dsml param paired regex")
 });
 
+static DSML_PARAM_UNCLOSED_TAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<[｜|]\s*DSML\s*[｜|]\s*parameter\b([^>\r\n]*)>([\s\S]*)$")
+        .expect("valid dsml param unclosed tail regex")
+});
+
 static DSML_SHELL_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)</?[｜|]\s*DSML\s*[｜|][^>\r\n]*>").expect("valid dsml shell regex")
 });
@@ -204,6 +209,11 @@ static AUX_NYA_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid aux nya block regex")
 });
 
+static AUX_NYA_OPEN_TAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<(?:summary_nya~?|after_nya~?|chat_nya~?|comment_nya~?)\b[^>]*>[\s\S]*$")
+        .expect("valid aux nya open tail regex")
+});
+
 fn is_auxiliary_dsml_parameter(attrs: &str) -> bool {
     let lower_attrs = attrs.to_ascii_lowercase();
     let aux_prefixes = [
@@ -294,7 +304,7 @@ fn is_narrative_dsml_parameter(attrs: &str, inner: &str) -> bool {
 
 fn strip_dsml_artifacts(
     input: &str,
-    streaming: bool,
+    _streaming: bool,
     artifacts: &mut Vec<&'static str>,
 ) -> String {
     if !input.to_ascii_lowercase().contains("dsml") {
@@ -315,11 +325,29 @@ fn strip_dsml_artifacts(
             .into_owned();
         push_artifact(artifacts, "dsml");
     }
+    if DSML_PARAM_UNCLOSED_TAIL_RE.is_match(&out) {
+        out = DSML_PARAM_UNCLOSED_TAIL_RE
+            .replace_all(&out, |caps: &regex::Captures<'_>| {
+                let attrs = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                let inner = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+                let trimmed = inner.trim();
+                if is_auxiliary_dsml_parameter(attrs)
+                    || trimmed.starts_with('{')
+                    || trimmed.starts_with('[')
+                {
+                    String::new()
+                } else {
+                    inner.to_string()
+                }
+            })
+            .into_owned();
+        push_artifact(artifacts, "dsml");
+    }
     if DSML_SHELL_TAG_RE.is_match(&out) {
         out = DSML_SHELL_TAG_RE.replace_all(&out, "").into_owned();
         push_artifact(artifacts, "dsml");
     }
-    if streaming && DSML_OPEN_UNCLOSED_TAIL_RE.is_match(&out) {
+    if DSML_OPEN_UNCLOSED_TAIL_RE.is_match(&out) {
         out = DSML_OPEN_UNCLOSED_TAIL_RE.replace_all(&out, "").into_owned();
         push_artifact(artifacts, "dsml");
     }
@@ -351,7 +379,7 @@ fn find_matching_close_tag_ci(text: &str, search_from: usize, tag_name: &str) ->
 
 fn strip_antml_blocks(
     input: &str,
-    streaming: bool,
+    _streaming: bool,
     artifacts: &mut Vec<&'static str>,
 ) -> String {
     if !input.contains("antml:") && !input.contains("ANTML:") {
@@ -382,12 +410,9 @@ fn strip_antml_blocks(
         if let Some(block_end) = find_matching_close_tag_ci(input, body_start, tag_name) {
             changed = true;
             cursor = block_end;
-        } else if streaming {
-            changed = true;
-            break;
         } else {
             changed = true;
-            cursor = body_start;
+            break;
         }
     }
 
@@ -427,11 +452,15 @@ fn strip_model_protocol_artifacts(
             out = AUX_NYA_BLOCK_RE.replace_all(&out, "").into_owned();
             push_artifact(artifacts, "aux_nya");
         }
+        if AUX_NYA_OPEN_TAIL_RE.is_match(&out) {
+            out = AUX_NYA_OPEN_TAIL_RE.replace_all(&out, "").into_owned();
+            push_artifact(artifacts, "aux_nya");
+        }
         if TOOL_CALL_PAIRED_RE.is_match(&out) {
             out = TOOL_CALL_PAIRED_RE.replace_all(&out, "").into_owned();
             push_artifact(artifacts, "tool_call");
         }
-        if streaming && TOOL_CALL_OPEN_TAIL_RE.is_match(&out) {
+        if TOOL_CALL_OPEN_TAIL_RE.is_match(&out) {
             out = TOOL_CALL_OPEN_TAIL_RE.replace_all(&out, "").into_owned();
             push_artifact(artifacts, "tool_call");
         }
@@ -439,7 +468,7 @@ fn strip_model_protocol_artifacts(
             out = FUNCTION_CALLS_PAIRED_RE.replace_all(&out, "").into_owned();
             push_artifact(artifacts, "function_calls");
         }
-        if streaming && FUNCTION_CALLS_OPEN_TAIL_RE.is_match(&out) {
+        if FUNCTION_CALLS_OPEN_TAIL_RE.is_match(&out) {
             out = FUNCTION_CALLS_OPEN_TAIL_RE
                 .replace_all(&out, "")
                 .into_owned();
@@ -604,52 +633,83 @@ pub fn trim_partial_streaming_tail(text: &mut String) {
     }
 
     let lower = slice.to_ascii_lowercase();
-    let is_partial_protocol_tag = lower.starts_with("<｜")
+    const STREAM_PROTOCOL_TAG_NAMES: &[&str] = &[
+        "dsml",
+        "tool_call",
+        "function_calls",
+        "antml:",
+        "updatevariable",
+        "update_variable",
+        "globalupdate",
+        "globalupdatevariable",
+        "global_update",
+        "global_update_variable",
+        "jsonpatch",
+        "json_patch",
+        "gvujson",
+        "memorytableupdate",
+        "memory_table_update",
+        "statusplaceholderimpl",
+        "createcardplaceholder",
+        "think",
+        "thinking",
+        "think_nya",
+        "think_nya~",
+        "thought",
+        "report_nya",
+        "report_nya~",
+        "recorder_thinking",
+        "seed:think",
+        "reasoning",
+        "scratchpad",
+        "cot",
+        "summary_nya",
+        "summary_nya~",
+        "after_nya",
+        "after_nya~",
+        "chat_nya",
+        "chat_nya~",
+        "comment_nya",
+        "comment_nya~",
+        "stage",
+        "sparks",
+        "start_of_turn",
+        "end_of_turn",
+    ];
+
+    let is_partial_protocol_tag = if lower == "<" || lower == "</" {
+        true
+    } else if lower.starts_with("<｜")
         || lower.starts_with("</｜")
         || lower.starts_with("<|")
         || lower.starts_with("</|")
-        || lower.starts_with("<dsml")
-        || lower.starts_with("</dsml")
-        || lower.starts_with("<tool_c")
-        || lower.starts_with("</tool_c")
-        || lower.starts_with("<function_c")
-        || lower.starts_with("</function_c")
-        || lower.starts_with("<antml")
-        || lower.starts_with("</antml")
-        || lower.starts_with("<update")
-        || lower.starts_with("</update")
-        || lower.starts_with("<globalupdate")
-        || lower.starts_with("</globalupdate")
-        || lower.starts_with("<jsonpatch")
-        || lower.starts_with("</jsonpatch")
-        || lower.starts_with("<gvujson")
-        || lower.starts_with("</gvujson")
-        || lower.starts_with("<memorytable")
-        || lower.starts_with("</memorytable")
-        || lower.starts_with("<statusplaceholder")
-        || lower.starts_with("<createcardplaceholder")
-        || lower.starts_with("<think")
-        || lower.starts_with("</think")
-        || lower.starts_with("<thought")
-        || lower.starts_with("</thought")
-        || lower.starts_with("<report_nya")
-        || lower.starts_with("</report_nya")
-        || lower.starts_with("<recorder_thinking")
-        || lower.starts_with("</recorder_thinking")
-        || lower.starts_with("<seed:think")
-        || lower.starts_with("</seed:think")
-        || lower.starts_with("<reasoning")
-        || lower.starts_with("</reasoning")
-        || lower.starts_with("<scratchpad")
-        || lower.starts_with("</scratchpad")
-        || lower.starts_with("<cot")
-        || lower.starts_with("</cot")
-        || lower.starts_with("<stage")
-        || lower.starts_with("</stage")
-        || lower.starts_with("<sparks")
-        || lower.starts_with("</sparks")
-        || lower == "<"
-        || lower == "</";
+    {
+        true
+    } else {
+        let is_closing = lower.starts_with("</");
+        let body = if is_closing { &lower[2..] } else { &lower[1..] };
+        STREAM_PROTOCOL_TAG_NAMES.iter().any(|name| {
+            if name.starts_with(body) {
+                return true;
+            }
+            if let Some(rest) = body.strip_prefix(name) {
+                if name.ends_with(':') {
+                    return rest.is_empty()
+                        || rest.as_bytes()[0].is_ascii_alphanumeric()
+                        || matches!(
+                            rest.as_bytes()[0],
+                            b'_' | b'-' | b' ' | b'\t' | b'\n' | b'\r' | b'/'
+                        );
+                }
+                return rest.is_empty()
+                    || matches!(
+                        rest.as_bytes()[0],
+                        b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'_' | b'-' | b'~' | b':'
+                    );
+            }
+            false
+        })
+    };
 
     if is_partial_protocol_tag {
         text.truncate(abs_lt);
@@ -1210,5 +1270,76 @@ mod tests {
 
         // Legacy `sidecar_message()` stays intact for backward compatibility.
         assert!(!ProxyErrorKind::HtmlErrorPage.sidecar_message().is_empty());
+    }
+
+    #[test]
+    fn trim_partial_streaming_tail_buffers_short_protocol_prefixes_without_cutting_prose() {
+        for partial in [
+            "<th",
+            "<thi",
+            "</thi",
+            "<Upd",
+            "<GlobalUpdateVariable_ns",
+            "<tool",
+            "<ant",
+            "<func",
+            "<Mem",
+            "<sum",
+            "<stage bg=\"rain\"",
+            "<antml:invoke name=\"x\"",
+        ] {
+            let mut s = format!("夜雨落下。{partial}");
+            trim_partial_streaming_tail(&mut s);
+            assert_eq!(s, "夜雨落下。", "short partial `{partial}` must be buffered");
+        }
+
+        // Ordinary prose / HTML tags / comparisons must NOT be falsely trimmed.
+        for prose in [
+            "数值 x < 5",
+            "I <3 tea",
+            "正文 <cotton",
+            "正文 <div class=\"hud\"",
+        ] {
+            let mut s = prose.to_string();
+            trim_partial_streaming_tail(&mut s);
+            assert_eq!(s, prose, "prose `{prose}` must not be trimmed");
+        }
+    }
+
+    #[test]
+    fn commit_strips_unclosed_aux_dsml_and_truncated_tool_call_tails() {
+        // 1. Unclosed auxiliary DSML parameter (`think_nya` / `summary_nya`) must not leak in MainTurnCommit.
+        let dsml_trunc = concat!(
+            "<｜DSML｜calls>\n",
+            "<｜DSML｜invoke name=\"soliumbra_reply\">\n",
+            "<｜DSML｜parameter name=\"game_content\" string=\"true\">窗外雨声渐密，她轻声应答。</｜DSML｜parameter>\n",
+            "<｜DSML｜parameter name=\"summary_nya\" string=\"true\">【时空与在场】被截断的摘要不应泄露"
+        );
+        let res = sanitize_output(dsml_trunc, SanitizeProfile::MainTurnCommit);
+        assert!(res.clean_text.contains("窗外雨声渐密，她轻声应答。"));
+        assert!(!res.clean_text.contains("【时空与在场】"));
+        assert!(!res.clean_text.contains("DSML"));
+
+        let dsml_think_trunc = "<｜DSML｜parameter name=\"think_nya\" string=\"true\">未闭合的思考内容";
+        let res_think = sanitize_output(dsml_think_trunc, SanitizeProfile::MainTurnCommit);
+        assert!(res_think.clean_text.trim().is_empty(), "got: {}", res_think.clean_text);
+
+        // Unclosed narrative DSML parameter preserves prose.
+        let dsml_story_trunc = "<｜DSML｜parameter name=\"game_content\" string=\"true\">雨滴敲打着窗棂。";
+        let res_story = sanitize_output(dsml_story_trunc, SanitizeProfile::MainTurnCommit);
+        assert_eq!(res_story.clean_text.trim(), "雨滴敲打着窗棂。");
+
+        // 2. Unclosed <tool_call>, <function_calls>, and <antml:invoke> tails stripped in MainTurnCommit.
+        let tool_trunc = "她合上书页。<tool_call>{\"name\":\"roll\",\"arguments\":{\"d\":20";
+        let res_tool = sanitize_output(tool_trunc, SanitizeProfile::MainTurnCommit);
+        assert_eq!(res_tool.clean_text, "她合上书页。");
+
+        let fn_trunc = "风吹过长廊。<function_calls><invoke name=\"lookup\"><param>abc";
+        let res_fn = sanitize_output(fn_trunc, SanitizeProfile::MainTurnCommit);
+        assert_eq!(res_fn.clean_text, "风吹过长廊。");
+
+        let antml_trunc = "灯火摇曳。<antml:invoke name=\"secret\">truncated payload";
+        let res_antml = sanitize_output(antml_trunc, SanitizeProfile::MainTurnCommit);
+        assert_eq!(res_antml.clean_text, "灯火摇曳。");
     }
 }

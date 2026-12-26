@@ -369,7 +369,18 @@ pub fn run() {
         .build(app_context())
         .expect("error while building elaina-theater-android tauri application")
         .run(|app_handle, event| {
-            if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
+            let should_flush = matches!(
+                event,
+                tauri::RunEvent::Exit
+                    | tauri::RunEvent::ExitRequested { .. }
+                    | tauri::RunEvent::WindowEvent {
+                        event: tauri::WindowEvent::Focused(false)
+                            | tauri::WindowEvent::CloseRequested { .. }
+                            | tauri::WindowEvent::Destroyed,
+                        ..
+                    }
+            );
+            if should_flush {
                 let runtime_opt = app_handle
                     .try_state::<ManagedMobileState>()
                     .and_then(|s| s.lock().ok().and_then(|g| g.runtime.clone()));

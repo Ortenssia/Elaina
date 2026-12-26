@@ -138,6 +138,44 @@ fn set_tray_tooltip(app_handle: &tauri::AppHandle, tooltip: &str) {
     }
 }
 
+pub(crate) fn force_release_theater_audio_lease(app_handle: &tauri::AppHandle) -> bool {
+    let lease = app_handle
+        .try_state::<ManagedAppState>()
+        .and_then(|state| state.lock().ok().and_then(|s| s.app_context.clone()))
+        .map(|ctx| ctx.runtime.audio_surface_lease());
+    let released = lease.is_some_and(|lease| {
+        lease.force_release_surface(elaina_core::domain::stage::StageSurface::Theater)
+    });
+    if released {
+        tracing::info!("Force-released orphaned Theater AudioSurfaceLease");
+    }
+    released
+}
+
+fn should_enable_tts_on_wake(provider: &str) -> bool {
+    !matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "none" | "disabled" | "off"
+    )
+}
+
+fn restore_speech_after_low_memory_wake(context: &AppContext) {
+    let config = context.runtime.current_runtime_config();
+    let enable_tts = should_enable_tts_on_wake(&config.tts_primary.provider);
+    context
+        .dialogue_service
+        .set_speech_streaming_enabled(enable_tts);
+    context.tts_service.set_enabled(enable_tts);
+    if enable_tts && config.companion.prewarm_tts {
+        context.tts_service.prewarm_native_tts_async();
+    }
+    tracing::info!(
+        enable_tts,
+        prewarm_tts = config.companion.prewarm_tts,
+        "Restored speech services after low-memory wake"
+    );
+}
+
 fn wake_companion_stage_if_idle(app_handle: &tauri::AppHandle) {
     let (low_memory_sleeping, in_place_modal_open) = app_handle
         .state::<ManagedAppState>()
@@ -168,8 +206,19 @@ fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-        if let Ok(mut state) = app_handle.state::<ManagedAppState>().lock() {
-            state.low_memory_sleeping = false;
+        let (was_sleeping, app_context) = app_handle
+            .state::<ManagedAppState>()
+            .lock()
+            .map(|mut state| {
+                let was = state.low_memory_sleeping;
+                state.low_memory_sleeping = false;
+                (was, state.app_context.clone())
+            })
+            .unwrap_or((false, None));
+        if let Some(context) = app_context.as_ref() {
+            if was_sleeping || !context.tts_service.is_enabled() {
+                restore_speech_after_low_memory_wake(context);
+            }
         }
         set_tray_tooltip(app_handle, "Elaina");
         wake_companion_stage_if_idle(app_handle);
@@ -229,6 +278,12 @@ fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
     }
     set_tray_tooltip(app_handle, "Elaina");
 
+    if let Some(context) = app_context.as_ref() {
+        if was_sleeping || !context.tts_service.is_enabled() {
+            restore_speech_after_low_memory_wake(context);
+        }
+    }
+
     if was_sleeping {
         if let Some(context) = app_context {
             tauri::async_runtime::spawn(async move {
@@ -253,8 +308,14 @@ fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
         (state.window_manager.clone(), state.app_context.clone())
     };
     if let Some(window_manager) = window_manager {
+        if window_manager.active_in_place_modal_id().as_deref() == Some("theater") {
+            if let Some(main) = app_handle.get_webview_window("main") {
+                window_manager.snapshot_theater_geometry(&main);
+            }
+        }
         window_manager.close_all_windows();
     }
+    force_release_theater_audio_lease(app_handle);
     app_handle.state::<native_stage::NativeStageBridge>().shutdown();
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.close();
@@ -263,6 +324,8 @@ fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
     tracing::info!("Entered low-memory sleep; WebViews closed and Lumos runtime retained");
 
     if let Some(context) = app_context {
+        context.dialogue_service.set_speech_streaming_enabled(false);
+        context.tts_service.set_enabled(false);
         let release = context.memory_service.release_transient_caches();
         tracing::info!(local_e5 = release.local_e5_release, "Released transient memory for low-memory sleep");
         let _ = elaina_core::infra::providers::tts_elaina_native::shared_native_tts_actor().unload_l2();
@@ -807,8 +870,8 @@ fn collect_system_stats_windows() -> String {
 mod system_stats_collector_tests {
     use super::{
         compute_prewake_point, is_window_effectively_visible, run_system_stats_collector,
-        should_prevent_exit_for_low_memory_sleep, CLICK_THROUGH_POLL_MS,
-        CLICK_THROUGH_PREWAKE_MAX_PX, SYSTEM_STATS_FALLBACK,
+        should_enable_tts_on_wake, should_prevent_exit_for_low_memory_sleep,
+        CLICK_THROUGH_POLL_MS, CLICK_THROUGH_PREWAKE_MAX_PX, SYSTEM_STATS_FALLBACK,
     };
     use elaina_core::domain::life::time_awareness::TimePhase;
 
@@ -852,6 +915,14 @@ mod system_stats_collector_tests {
         assert!(is_window_effectively_visible(true, false));
         assert!(!is_window_effectively_visible(true, true));
         assert!(!is_window_effectively_visible(false, false));
+
+        // Low-memory wake TTS restoration respects explicit disable sentinels while re-enabling active providers.
+        assert!(should_enable_tts_on_wake("elaina-native"));
+        assert!(should_enable_tts_on_wake("kokoro"));
+        assert!(should_enable_tts_on_wake(""));
+        assert!(!should_enable_tts_on_wake("none"));
+        assert!(!should_enable_tts_on_wake("DISABLED"));
+        assert!(!should_enable_tts_on_wake(" off "));
     }
 
     #[cfg(target_os = "windows")]
@@ -985,6 +1056,7 @@ pub fn run() {
                         }
                     }
                     tauri::WindowEvent::Destroyed => {
+                        force_release_theater_audio_lease(window.app_handle());
                         let sleeping = window
                             .app_handle()
                             .state::<ManagedAppState>()
@@ -1091,7 +1163,12 @@ pub fn run() {
                     match bootstrap(bootstrap_bus).await {
                         Ok(ctx) => {
                             let ctx = Arc::new(ctx);
-                            if low_memory_sleep_requested() {
+                            let still_sleeping = app_handle
+                                .state::<ManagedAppState>()
+                                .lock()
+                                .map(|s| s.low_memory_sleeping)
+                                .unwrap_or(false);
+                            if low_memory_sleep_requested() && still_sleeping {
                                 ctx.dialogue_service.set_speech_streaming_enabled(false);
                                 ctx.tts_service.set_enabled(false);
                                 tracing::info!(

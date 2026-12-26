@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { commandBus, type ModelCatalogSnapshot } from "../../../Service/commandBus";
 import { filterEnabledProviderModels } from "../../../Service/settings/modelCatalogState";
 import {
@@ -33,12 +33,17 @@ export default function ModelsTab({
   setBusy,
   showFlash,
   reloadAll,
+  onReportDirty,
   modelProfiles,
   initialModelTarget = null,
 }: ModelsTabProps) {
   const { cardBg, inputCls, selectTone } = ui;
   const [selectedModelProfileId, setSelectedModelProfileId] = useState<string>("");
   const [modelProfileDraft, setModelProfileDraft] = useState<TheaterModelProfile | null>(null);
+  const [newProfileBaselineJson, setNewProfileBaselineJson] = useState<string>("");
+  const lastLoadedProfileRef = useRef<{ id: string; json: string } | null>(null);
+  const lastAppliedInitialTargetKeyRef = useRef<string | null>(null);
+  const modelDirtyRef = useRef(false);
   const [modelSubTab, setModelSubTab] = useState<"core" | "overrides">("core");
   const [codexRuntimeConfig, setCodexRuntimeConfig] = useState<
     Awaited<ReturnType<typeof commandBus.getRuntimeConfig>> | null
@@ -102,44 +107,106 @@ export default function ModelsTab({
     return out;
   }, [initialModelTarget, codexRuntimeConfig, codexModelCatalog]);
 
+  const savedSelectedProfile = useMemo(
+    () =>
+      selectedModelProfileId && selectedModelProfileId !== "__new__"
+        ? (modelProfiles.find((p) => p.id === selectedModelProfileId) ?? null)
+        : null,
+    [modelProfiles, selectedModelProfileId],
+  );
+
+  const modelDirty = useMemo(() => {
+    if (!modelProfileDraft) return false;
+    if (selectedModelProfileId === "__new__") {
+      return newProfileBaselineJson
+        ? JSON.stringify(modelProfileDraft) !== newProfileBaselineJson
+        : true;
+    }
+    if (!savedSelectedProfile) return false;
+    return JSON.stringify(modelProfileDraft) !== JSON.stringify(savedSelectedProfile);
+  }, [modelProfileDraft, selectedModelProfileId, savedSelectedProfile, newProfileBaselineJson]);
+  modelDirtyRef.current = modelDirty;
+
+  useEffect(() => {
+    onReportDirty?.({ dirty: modelDirty, label: "模型配置" });
+  }, [modelDirty, onReportDirty]);
+
+  useEffect(() => {
+    return () => {
+      onReportDirty?.({ dirty: false, label: "模型配置" });
+    };
+  }, [onReportDirty]);
+
+  const confirmDiscardModelIfDirty = (actionDesc: string): boolean => {
+    if (!modelDirtyRef.current) return true;
+    return window.confirm(
+      `当前模型专属配置存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
+    );
+  };
+
   // Initialize Model Profile editor draft when opening "models" tab or switching target
   useEffect(() => {
-    if (initialModelTarget?.model) {
+    const targetKey = initialModelTarget?.model
+      ? `${initialModelTarget.provider}::${initialModelTarget.model}`
+      : null;
+    if (targetKey && targetKey !== lastAppliedInitialTargetKeyRef.current) {
+      lastAppliedInitialTargetKeyRef.current = targetKey;
       const matched = findMatchingModelProfile(
         modelProfiles,
-        initialModelTarget.provider,
-        initialModelTarget.model,
+        initialModelTarget!.provider,
+        initialModelTarget!.model,
       );
       if (matched) {
+        const sourceJson = JSON.stringify(matched);
+        lastLoadedProfileRef.current = { id: matched.id, json: sourceJson };
         setSelectedModelProfileId(matched.id);
-        setModelProfileDraft(JSON.parse(JSON.stringify(matched)));
+        setModelProfileDraft(JSON.parse(sourceJson));
       } else {
-        setSelectedModelProfileId("__new__");
-        setModelProfileDraft(
-          createEmptyModelProfile(initialModelTarget.provider, initialModelTarget.model),
+        const fresh = createEmptyModelProfile(
+          initialModelTarget!.provider,
+          initialModelTarget!.model,
         );
+        const freshJson = JSON.stringify(fresh);
+        lastLoadedProfileRef.current = { id: "__new__", json: freshJson };
+        setNewProfileBaselineJson(freshJson);
+        setSelectedModelProfileId("__new__");
+        setModelProfileDraft(fresh);
       }
       return;
     }
     if (selectedModelProfileId === "__new__") return;
     if (selectedModelProfileId && modelProfiles.some((p) => p.id === selectedModelProfileId)) {
       const found = modelProfiles.find((p) => p.id === selectedModelProfileId);
-      if (found) setModelProfileDraft(JSON.parse(JSON.stringify(found)));
+      if (found) {
+        const sourceJson = JSON.stringify(found);
+        const sameLoaded = lastLoadedProfileRef.current?.id === found.id;
+        if (sameLoaded) {
+          if (modelDirtyRef.current) return;
+          if (lastLoadedProfileRef.current?.json === sourceJson) return;
+        }
+        lastLoadedProfileRef.current = { id: found.id, json: sourceJson };
+        setModelProfileDraft(JSON.parse(sourceJson));
+      }
       return;
     }
     if (modelProfiles.length > 0) {
-      setSelectedModelProfileId(modelProfiles[0].id);
-      setModelProfileDraft(JSON.parse(JSON.stringify(modelProfiles[0])));
+      const first = modelProfiles[0];
+      const sourceJson = JSON.stringify(first);
+      lastLoadedProfileRef.current = { id: first.id, json: sourceJson };
+      setSelectedModelProfileId(first.id);
+      setModelProfileDraft(JSON.parse(sourceJson));
     } else if (configuredModelEntries.length > 0 && !modelProfileDraft) {
-      setSelectedModelProfileId("__new__");
-      setModelProfileDraft(
-        createEmptyModelProfile(
-          configuredModelEntries[0].provider,
-          configuredModelEntries[0].model,
-        ),
+      const fresh = createEmptyModelProfile(
+        configuredModelEntries[0].provider,
+        configuredModelEntries[0].model,
       );
+      const freshJson = JSON.stringify(fresh);
+      lastLoadedProfileRef.current = { id: "__new__", json: freshJson };
+      setNewProfileBaselineJson(freshJson);
+      setSelectedModelProfileId("__new__");
+      setModelProfileDraft(fresh);
     }
-  }, [initialModelTarget, modelProfiles, selectedModelProfileId]);
+  }, [initialModelTarget, modelProfiles, selectedModelProfileId, configuredModelEntries]);
 
   const handleSaveModelProfile = async () => {
     if (!modelProfileDraft || !modelProfileDraft.model.trim()) {
@@ -149,8 +216,10 @@ export default function ModelsTab({
     setBusy(true);
     try {
       const saved = await theaterApi.saveModelProfile(modelProfileDraft);
+      const savedJson = JSON.stringify(saved);
+      lastLoadedProfileRef.current = { id: saved.id, json: savedJson };
       setSelectedModelProfileId(saved.id);
-      setModelProfileDraft(JSON.parse(JSON.stringify(saved)));
+      setModelProfileDraft(JSON.parse(savedJson));
       await reloadAll();
       showFlash(`已保存「${saved.displayName || saved.model}」专属配置`);
     } catch (err) {
@@ -165,6 +234,7 @@ export default function ModelsTab({
     setBusy(true);
     try {
       await theaterApi.deleteModelProfile(id);
+      lastLoadedProfileRef.current = null;
       setSelectedModelProfileId("");
       setModelProfileDraft(null);
       await reloadAll();
@@ -184,13 +254,16 @@ export default function ModelsTab({
           variant="seal"
           size="sm"
           onClick={() => {
-            setSelectedModelProfileId("__new__");
-            setModelProfileDraft(
-              createEmptyModelProfile(
-                initialModelTarget?.provider ?? codexRuntimeConfig?.reason_primary?.provider ?? "",
-                initialModelTarget?.model ?? codexRuntimeConfig?.reason_primary?.model ?? "",
-              ),
+            if (!confirmDiscardModelIfDirty("新建模型专属配置")) return;
+            const fresh = createEmptyModelProfile(
+              initialModelTarget?.provider ?? codexRuntimeConfig?.reason_primary?.provider ?? "",
+              initialModelTarget?.model ?? codexRuntimeConfig?.reason_primary?.model ?? "",
             );
+            const freshJson = JSON.stringify(fresh);
+            lastLoadedProfileRef.current = { id: "__new__", json: freshJson };
+            setNewProfileBaselineJson(freshJson);
+            setSelectedModelProfileId("__new__");
+            setModelProfileDraft(fresh);
           }}
           className="w-full"
         >
@@ -218,8 +291,12 @@ export default function ModelsTab({
                       key={prof.id}
                       type="button"
                       onClick={() => {
+                        if (selectedModelProfileId === prof.id) return;
+                        if (!confirmDiscardModelIfDirty("切换模型档案")) return;
+                        const sourceJson = JSON.stringify(prof);
+                        lastLoadedProfileRef.current = { id: prof.id, json: sourceJson };
                         setSelectedModelProfileId(prof.id);
-                        setModelProfileDraft(JSON.parse(JSON.stringify(prof)));
+                        setModelProfileDraft(JSON.parse(sourceJson));
                       }}
                       className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors cursor-pointer ${
                         active
@@ -277,14 +354,20 @@ export default function ModelsTab({
                       key={`${entry.provider}::${entry.model}`}
                       type="button"
                       onClick={() => {
+                        if (existing && selectedModelProfileId === existing.id) return;
+                        if (!confirmDiscardModelIfDirty("切换模型配置")) return;
                         if (existing) {
+                          const sourceJson = JSON.stringify(existing);
+                          lastLoadedProfileRef.current = { id: existing.id, json: sourceJson };
                           setSelectedModelProfileId(existing.id);
-                          setModelProfileDraft(JSON.parse(JSON.stringify(existing)));
+                          setModelProfileDraft(JSON.parse(sourceJson));
                         } else {
+                          const fresh = createEmptyModelProfile(entry.provider, entry.model);
+                          const freshJson = JSON.stringify(fresh);
+                          lastLoadedProfileRef.current = { id: "__new__", json: freshJson };
+                          setNewProfileBaselineJson(freshJson);
                           setSelectedModelProfileId("__new__");
-                          setModelProfileDraft(
-                            createEmptyModelProfile(entry.provider, entry.model),
-                          );
+                          setModelProfileDraft(fresh);
                         }
                       }}
                       className="flex w-full items-center justify-between gap-1.5 rounded-[7px] border border-transparent px-2 py-1.5 text-left text-[12px] text-[#5B4935] hover:border-[#D9C7A3] hover:bg-[#FAF2E1] cursor-pointer"
@@ -333,6 +416,11 @@ export default function ModelsTab({
               </div>
             </div>
             <div className="flex items-center gap-2">
+              {modelDirty && (
+                <span className="rounded-full border border-[#C67B5C]/55 bg-[#FBF0EA] px-2 py-0.5 text-[12px] font-medium text-[#8C3726]">
+                  未保存
+                </span>
+              )}
               {modelProfileDraft.id && (
                 <GrimoireButton
                   variant="danger"
@@ -349,7 +437,7 @@ export default function ModelsTab({
                 disabled={busy}
                 onClick={() => void handleSaveModelProfile()}
               >
-                {busy ? "保存中…" : "保存模型配置"}
+                {busy ? "保存中…" : modelDirty ? "保存模型配置 *" : "保存模型配置"}
               </GrimoireButton>
             </div>
           </div>

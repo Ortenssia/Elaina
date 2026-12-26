@@ -2410,6 +2410,7 @@ mod tests {
             regex_scripts: Vec::new(),
             tavern_helper_scripts: Vec::new(),
             ruby_analyzer_config: None,
+            ..Default::default()
         };
         let lore_entry: LorebookEntry = serde_json::from_value(json!({
             "id": "e1",

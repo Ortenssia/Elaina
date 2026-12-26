@@ -5056,6 +5056,7 @@ mod tests {
             regex_scripts: Vec::new(),
             tavern_helper_scripts: Vec::new(),
             ruby_analyzer_config: None,
+            ..Default::default()
         };
         card = mgr.save_authored_card(card, None).unwrap();
         let session = mgr.create_session(&card.id, None, Some(0)).unwrap();

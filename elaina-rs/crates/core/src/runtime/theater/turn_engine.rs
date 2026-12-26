@@ -4138,6 +4138,12 @@ impl TheaterManager {
         );
         let merged_metrics = merge_turn_metrics(state.target_node.stage_turn.metrics.as_ref(), delta_metrics);
 
+        let existing_raw = state
+            .target_node
+            .stage_turn
+            .raw_output
+            .as_deref()
+            .unwrap_or(&state.existing_prose);
         let base_stat_data = state
             .target_node
             .stage_turn
@@ -4146,7 +4152,11 @@ impl TheaterManager {
             .or_else(|| state.target_node.stat_data.clone())
             .or_else(|| resolve_branch_stat_data(&state.context_turns, &state.card));
         let (cleaned_new_mvu, next_stat_data, mvu_applied_ops) =
-            apply_mvu_update_if_present(&cleaned_new_raw, base_stat_data.as_ref());
+            apply_continue_mvu_update_if_present(
+                existing_raw,
+                &cleaned_new_raw,
+                base_stat_data.as_ref(),
+            );
         let cleaned_new_mvu_lower = cleaned_new_mvu.to_ascii_lowercase();
         let (cleaned_new_tbl, next_memory_tables, table_applied_ops) =
             if state.session.memory_table_enabled
@@ -4181,12 +4191,6 @@ impl TheaterManager {
             } else {
                 (strip_memory_table_tags(&cleaned_new_mvu), None, 0)
             };
-        let existing_raw = state
-            .target_node
-            .stage_turn
-            .raw_output
-            .as_deref()
-            .unwrap_or(&state.existing_prose);
         let merged_full_raw = merge_continued_structured_raw(existing_raw, &cleaned_new_raw);
         if mvu_applied_ops > 0 {
             state
@@ -4638,6 +4642,34 @@ fn replace_or_append_xml_block(trailing: &str, tag: &str, new_block: &str) -> St
         format!("\n{new_block}")
     } else {
         format!("{}\n{new_block}", trailing.trim_end())
+    }
+}
+
+/// Evaluate MVU updates during a `continue` turn. When `existing_raw` contains an unclosed
+/// `<UpdateVariable>` / `<UpdateVariablevariable>` / `<JSONPatch>` opening tag (e.g. truncated by
+/// max_tokens on the prior turn), splice that unclosed tail with `cleaned_new_raw` BEFORE running
+/// `apply_mvu_update_if_present` so split patches execute cleanly and no raw JSON/closing tags
+/// leak into displayed beats.
+pub(super) fn apply_continue_mvu_update_if_present(
+    existing_raw: &str,
+    cleaned_new_raw: &str,
+    base_stat_data: Option<&Value>,
+) -> (String, Option<Value>, usize) {
+    if let Some(unclosed_start) =
+        crate::service::performance::mvu_engine::find_unclosed_mvu_open_start(existing_raw)
+    {
+        let unclosed_tail = &existing_raw[unclosed_start..];
+        let trimmed_base = unclosed_tail.trim_end();
+        let trimmed_add = cleaned_new_raw.trim_start_matches(['\r', '\n']);
+        let dedup_merged = merge_continued_prose(unclosed_tail, cleaned_new_raw);
+        let combined = if dedup_merged.len() < trimmed_base.len() + trimmed_add.len() {
+            dedup_merged
+        } else {
+            format!("{unclosed_tail}{cleaned_new_raw}")
+        };
+        apply_mvu_update_if_present(&combined, base_stat_data)
+    } else {
+        apply_mvu_update_if_present(cleaned_new_raw, base_stat_data)
     }
 }
 

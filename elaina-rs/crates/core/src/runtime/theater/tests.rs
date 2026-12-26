@@ -996,6 +996,7 @@ fn theater_lazy_load_and_split_storage_migration_preserves_data() {
             regex_scripts: Vec::new(),
             tavern_helper_scripts: Vec::new(),
             ruby_analyzer_config: None,
+            ..Default::default()
         }],
         ..LegacyTheaterCatalog::default()
     };
@@ -1574,6 +1575,7 @@ fn smart_status_pruning_and_clean_external_continue_respect_preset_and_regex() {
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
         ruby_analyzer_config: None,
+        ..Default::default()
     };
 
     // External preset with NO enabled promptOnly regex -> keep host status pruning active.
@@ -2414,6 +2416,7 @@ fn auto_heals_legacy_misclassified_at_depth_lorebook_entries_on_catalog_load() {
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
         ruby_analyzer_config: None,
+        ..Default::default()
     };
 
     {
@@ -2568,6 +2571,7 @@ async fn stale_catgod_oracle_ledger_auto_resets_when_d0_worldbook_active_and_on_
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
         ruby_analyzer_config: None,
+        ..Default::default()
     };
     {
         let mut cat = mgr.lock_catalog();
@@ -2733,6 +2737,7 @@ async fn local_gallery_d1_worldbook_synthesizes_only_without_native_image_rules(
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
         ruby_analyzer_config: None,
+        ..Default::default()
     };
 
     // Card B: native gallery card with `[[ARIKA_GALLERY_ICON]]` in lorebook.
@@ -2919,6 +2924,7 @@ fn snapshot_slim_mode_strips_inactive_cards_preserves_active_and_get_card_hydrat
         regex_scripts: vec![],
         tavern_helper_scripts: vec![],
         ruby_analyzer_config: None,
+        ..Default::default()
     };
 
     let card_inactive = CharacterCard {
@@ -2968,6 +2974,7 @@ fn snapshot_slim_mode_strips_inactive_cards_preserves_active_and_get_card_hydrat
             data_json: None,
         }],
         ruby_analyzer_config: None,
+        ..Default::default()
     };
 
     {
@@ -3073,6 +3080,7 @@ fn load_catalog_raw_byte_hashing_preserves_dirty_tracking_without_rewriting_unto
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
         ruby_analyzer_config: None,
+        ..Default::default()
     };
 
     {
@@ -4323,6 +4331,7 @@ fn sync_read_stripped_avatar_png_removes_chara_text_chunks_and_stays_valid_png()
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
         ruby_analyzer_config: None,
+        ..Default::default()
     };
     let card_png = encode_chara_card_png(&card, Some(&base_png)).unwrap();
     assert!(
@@ -4661,6 +4670,7 @@ async fn card_preset_prefs_persist_inherit_export_and_cleanup_on_delete() {
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
         ruby_analyzer_config: None,
+        ..Default::default()
     };
     let card = runtime.theater().save_authored_card(card, None).unwrap();
 
@@ -7167,6 +7177,238 @@ fn p3a_memory_tables_descendant_progress_and_regenerated_or_deleted_source_node_
     );
     assert_eq!(applied_del, 0);
     assert_eq!(sess.memory_tables, before_regen);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p0_09_split_update_variable_across_continue_applies_patch_and_strips_raw_json() {
+    let base_stat = json!({
+        "旅伴": { "心情": "平静", "好感度": [20, "0-100"] }
+    });
+
+    // Case 1: Turn 1 truncated mid-<UpdateVariable><JSONPatch>, continue closes it + appends prose.
+    let existing_raw = "她轻声说道：「小心脚下。」\n<UpdateVariable>\n<JSONPatch>\n[{\"op\":\"replace\",\"path\":\"/旅伴/心情\",";
+    let continued_raw = "\"value\":\"警惕\"},{\"op\":\"delta\",\"path\":\"/旅伴/好感度\",\"value\":5}]\n</JSONPatch>\n</UpdateVariable>\n她回过头望向你。";
+
+    let (cleaned_new_mvu, next_stat, applied_ops) =
+        turn_engine::apply_continue_mvu_update_if_present(
+            existing_raw,
+            continued_raw,
+            Some(&base_stat),
+        );
+    assert_eq!(applied_ops, 2, "split <UpdateVariable> across continue must apply both ops");
+    assert_eq!(
+        cleaned_new_mvu, "她回过头望向你。",
+        "closing JSON and </UpdateVariable> must be completely stripped from display prose"
+    );
+    let updated = next_stat.expect("updated stat_data must be returned");
+    assert_eq!(updated["旅伴"]["心情"], json!("警惕"));
+    assert_eq!(updated["旅伴"]["好感度"], json!([25, "0-100"]));
+
+    // Case 2: Turn 1 already had one closed <UpdateVariable> (already applied) plus an unclosed
+    // <UpdateVariablevariable> at the tail; continue closes only the second one (must NOT re-apply #1).
+    let existing_two = "正文。\n<UpdateVariable>\n[{\"op\":\"delta\",\"path\":\"/旅伴/好感度\",\"value\":10}]\n</UpdateVariable>\n续段。\n<UpdateVariablevariable>\n[{\"op\":\"delta\",\"path\":\"/旅伴/好感度\",";
+    let continued_two = "\"value\":3}]\n</UpdateVariablevariable>";
+    let (cleaned_two, next_two, ops_two) = turn_engine::apply_continue_mvu_update_if_present(
+        existing_two,
+        continued_two,
+        Some(&updated),
+    );
+    assert_eq!(ops_two, 1, "only the unclosed tail block should run on continue");
+    assert_eq!(cleaned_two, "", "no raw JSON or closing tag may leak into display beats");
+    assert_eq!(next_two.unwrap()["旅伴"]["好感度"], json!([28, "0-100"]));
+
+    // Case 3: Seam overlap during continue inside split <JSONPatch> deduplicates cleanly.
+    let existing_seam = "窗外细雨落下。\n<JSONPatch>\n[{\"op\":\"replace\",\"path\":\"/旅伴/";
+    let continued_seam = "/旅伴/心情\",\"value\":\"欣喜\"}]\n</JSONPatch>";
+    let (cleaned_seam, next_seam, ops_seam) = turn_engine::apply_continue_mvu_update_if_present(
+        existing_seam,
+        continued_seam,
+        Some(&base_stat),
+    );
+    assert_eq!(ops_seam, 1);
+    assert_eq!(cleaned_seam, "");
+    assert_eq!(next_seam.unwrap()["旅伴"]["心情"], json!("欣喜"));
+}
+
+#[test]
+fn p0_10_consolidate_chronicles_preserves_sibling_branch_small_and_verifies_pinned_leaf() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p0_10_chronicle_branch_safety_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let mut sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    sess.ensure_story_tree();
+    let root_id = sess.story_nodes[0].id.clone();
+    let tmpl = sess.story_nodes[0].clone();
+
+    let mk = |id: &str, parent: &str, raw: &str| {
+        let mut n = tmpl.clone();
+        n.id = id.into();
+        n.parent_id = Some(parent.into());
+        n.stage_turn.id = id.into();
+        n.stage_turn.raw_output = Some(raw.into());
+        n
+    };
+
+    // Trunk: root -> t1 -> t2 (shared by Branch A and Branch B)
+    sess.story_nodes.push(mk("t1", &root_id, "主干第1幕"));
+    sess.story_nodes.push(mk("t2", "t1", "主干第2幕"));
+    // Branch A (post-fork): t2 -> a1 -> a2 -> a3 -> a4
+    sess.story_nodes.push(mk("a1", "t2", "分支A第3幕"));
+    sess.story_nodes.push(mk("a2", "a1", "分支A第4幕"));
+    sess.story_nodes.push(mk("a3", "a2", "分支A第5幕"));
+    sess.story_nodes.push(mk("a4", "a3", "分支A第6幕"));
+    // Sibling Branch B (forks at t2): t2 -> b1
+    sess.story_nodes.push(mk("b1", "t2", "分支B第3幕"));
+    sess.active_leaf_id = Some("a4".into());
+
+    let mk_small = |id: &str, nodes: &[&str], s: usize, e: usize| TheaterChronicleEntry {
+        id: id.into(),
+        title: format!("第 {s}–{e} 幕小结"),
+        tier: "small".into(),
+        covered_node_ids: nodes.iter().map(|v| (*v).to_string()).collect(),
+        start_chapter: s,
+        end_chapter: e,
+        content: format!("小结内容 {id}"),
+        hide_covered_turns: true,
+        enabled: true,
+        created_at: "2026-01-01T00:00:00Z".into(),
+    };
+
+    // 1 shared pre-fork trunk small + 2 exclusive Branch A post-fork smalls
+    sess.chronicles.push(mk_small("small_trunk", &["t1", "t2"], 1, 2));
+    sess.chronicles.push(mk_small("small_a1", &["a1", "a2"], 3, 4));
+    sess.chronicles.push(mk_small("small_a2", &["a3", "a4"], 5, 6));
+
+    // 1. Selecting consolidatable smalls on Branch A MUST exclude `small_trunk` (shared with Branch B)
+    //    and include ONLY `small_a1` and `small_a2`.
+    let consolidatable = memory_ops::select_consolidatable_small_chronicles(&sess, Some("a4"));
+    let ids: Vec<&str> = consolidatable.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, vec!["small_a1", "small_a2"]);
+
+    // 2. Capture fingerprints on pinned leaf `a4`, then simulate user switching `active_leaf_id`
+    //    to Branch B (`b1`) while consolidation is in flight.
+    let merged_ids = vec!["a1".into(), "a2".into(), "a3".into(), "a4".into()];
+    let fps = memory_ops::capture_covered_node_fingerprints(&sess, &merged_ids).unwrap();
+    sess.active_leaf_id = Some("b1".into());
+
+    let small_ids_to_replace: std::collections::HashSet<String> =
+        ["small_a1".into(), "small_a2".into()].into_iter().collect();
+    let grand = TheaterChronicleEntry {
+        id: "grand_a".into(),
+        title: "第 3–6 幕阶段大总结".into(),
+        tier: "grand".into(),
+        covered_node_ids: merged_ids.clone(),
+        start_chapter: 3,
+        end_chapter: 6,
+        content: "分支A阶段大总结".into(),
+        hide_covered_turns: true,
+        enabled: true,
+        created_at: "2026-01-01T00:01:00Z".into(),
+    };
+
+    let replaced = memory_ops::commit_consolidated_chronicle(
+        &mut sess,
+        Some("a4"),
+        &fps,
+        &small_ids_to_replace,
+        grand,
+        "2026-01-01T00:01:00Z".into(),
+    )
+    .expect("consolidation on intact pinned leaf a4 must succeed even after switching to b1");
+    assert_eq!(replaced, 2);
+
+    // Branch B MUST STILL have `small_trunk` active and MUST NOT see `grand_a`!
+    let b_nodes = sess.path_to_node(Some("b1"));
+    let b_set: std::collections::HashSet<&str> = b_nodes.iter().map(|n| n.id.as_str()).collect();
+    let b_active: Vec<&str> = sess
+        .active_chronicles_for_nodes(&b_set)
+        .into_iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(
+        b_active,
+        vec!["small_trunk"],
+        "sibling Branch B must retain pre-fork small_trunk after Branch A consolidates"
+    );
+
+    // Branch A has `grand_a` + `small_trunk` (no duplicate coverage, no deleted trunk!)
+    let a_nodes = sess.path_to_node(Some("a4"));
+    let a_set: std::collections::HashSet<&str> = a_nodes.iter().map(|n| n.id.as_str()).collect();
+    let a_active: Vec<&str> = sess
+        .active_chronicles_for_nodes(&a_set)
+        .into_iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(a_active, vec!["grand_a", "small_trunk"]);
+
+    // 3. Fingerprint guard on `commit_archived_chronicle`: if a covered node was edited mid-await,
+    //    write-back MUST fail cleanly without polluting chronicles.
+    let b_fps = memory_ops::capture_covered_node_fingerprints(&sess, &["b1".into()]).unwrap();
+    sess.story_nodes
+        .iter_mut()
+        .find(|n| n.id == "b1")
+        .unwrap()
+        .stage_turn
+        .raw_output = Some("分支B第3幕（已被玩家重写）".into());
+    let stale_archive = mk_small("small_b_stale", &["b1"], 3, 3);
+    let err = memory_ops::commit_archived_chronicle(
+        &mut sess,
+        Some("b1"),
+        &b_fps,
+        stale_archive,
+        "2026-01-01T00:02:00Z".into(),
+    );
+    assert!(
+        err.is_err(),
+        "archive write-back must reject stale node content fingerprint"
+    );
+    assert!(
+        !sess.chronicles.iter().any(|c| c.id == "small_b_stale"),
+        "rejected stale chronicle must not be persisted"
+    );
+
+    // 4. Concurrent fork guard: if a new sibling branch forks off `a2` while consolidating
+    //    `small_c1` (`a1,a2`) + `small_c2` (`a3,a4`), write-back MUST abort and preserve `small_c1`.
+    sess.chronicles.retain(|c| c.id == "small_trunk");
+    sess.chronicles.push(mk_small("small_c1", &["a1", "a2"], 3, 4));
+    sess.chronicles.push(mk_small("small_c2", &["a3", "a4"], 5, 6));
+    let c_fps = memory_ops::capture_covered_node_fingerprints(&sess, &merged_ids).unwrap();
+    // Simulate concurrent fork off `a2` during async LLM await:
+    sess.story_nodes.push(mk("c_fork", "a2", "新分叉分支"));
+    let c_replace: std::collections::HashSet<String> =
+        ["small_c1".into(), "small_c2".into()].into_iter().collect();
+    let grand_c = TheaterChronicleEntry {
+        id: "grand_c_aborted".into(),
+        title: "第 3–6 幕阶段大总结".into(),
+        tier: "grand".into(),
+        covered_node_ids: merged_ids,
+        start_chapter: 3,
+        end_chapter: 6,
+        content: "过时大总结".into(),
+        hide_covered_turns: true,
+        enabled: true,
+        created_at: "2026-01-01T00:03:00Z".into(),
+    };
+    let fork_err = memory_ops::commit_consolidated_chronicle(
+        &mut sess,
+        Some("a4"),
+        &c_fps,
+        &c_replace,
+        grand_c,
+        "2026-01-01T00:03:00Z".into(),
+    );
+    assert!(
+        fork_err.is_err(),
+        "consolidation write-back must abort when a concurrent sibling fork references a source small chronicle"
+    );
+    assert!(
+        sess.chronicles.iter().any(|c| c.id == "small_c1"),
+        "small_c1 must be preserved for the newly forked branch"
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }

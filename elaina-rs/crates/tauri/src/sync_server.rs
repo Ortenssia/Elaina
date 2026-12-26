@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 
 use elaina_core::domain::stage::CharacterCard;
 use elaina_core::runtime::theater::sync::{
@@ -27,6 +27,8 @@ use elaina_core::AppError;
 pub const DEFAULT_LAN_SYNC_PORT: u16 = DEFAULT_SYNC_LAN_PORT;
 pub const MAX_SYNC_HEADER_BYTES: usize = 64 * 1024;
 pub const MAX_SYNC_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_SYNC_CHUNK_LINE_BYTES: usize = 1024;
+const MAX_CONCURRENT_SYNC_CONNECTIONS: usize = 32;
 const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -189,6 +191,7 @@ impl LanSyncServerManager {
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let token_for_loop = Arc::new(token.clone());
+        let conn_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_SYNC_CONNECTIONS));
 
         tokio::spawn(async move {
             tracing::info!(port = bound_port, "LAN Theater sync server listening");
@@ -201,10 +204,30 @@ impl LanSyncServerManager {
                     }
                     accepted = listener.accept() => {
                         match accepted {
-                            Ok((stream, _peer)) => {
+                            Ok((mut stream, _peer)) => {
+                                let Ok(permit) = Arc::clone(&conn_semaphore).try_acquire_owned() else {
+                                    tracing::warn!(
+                                        max = MAX_CONCURRENT_SYNC_CONNECTIONS,
+                                        "LAN sync connection limit reached; rejecting client"
+                                    );
+                                    let resp = HttpResponse::error(
+                                        503,
+                                        "Service Unavailable",
+                                        "Too many concurrent LAN sync connections",
+                                    );
+                                    let wire = resp.into_wire_bytes();
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(2),
+                                        stream.write_all(&wire),
+                                    )
+                                    .await;
+                                    let _ = stream.shutdown().await;
+                                    continue;
+                                };
                                 let backend = backend.clone();
                                 let token = Arc::clone(&token_for_loop);
                                 tokio::spawn(async move {
+                                    let _permit = permit;
                                     handle_connection(stream, backend, &token).await;
                                 });
                             }
@@ -392,6 +415,15 @@ fn extract_query_bool(query: Option<&str>, key: &str) -> Option<bool> {
     None
 }
 
+fn parse_include_api_keys_query(query: Option<&str>) -> Option<bool> {
+    extract_query_bool(query, "include_api_keys")
+        .or_else(|| extract_query_bool(query, "includeApiKeys"))
+}
+
+fn should_export_api_keys(server_opt_in: bool, requested: Option<bool>) -> bool {
+    server_opt_in && requested == Some(true)
+}
+
 #[derive(Debug)]
 struct HttpRequest {
     method: String,
@@ -478,7 +510,10 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, HttpResponse> {
+async fn read_http_request(
+    stream: &mut TcpStream,
+    expected_token: &str,
+) -> Result<HttpRequest, HttpResponse> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 8192];
 
@@ -545,6 +580,25 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, HttpRe
         if let Some((k, v)) = line.split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
+    }
+
+    // Handle preflight without reading any body, and verify Bearer token BEFORE sending
+    // `100 Continue` or buffering up to 32 MiB of request payload.
+    if method == "OPTIONS" {
+        return Ok(HttpRequest {
+            method,
+            target,
+            headers,
+            body: Vec::new(),
+        });
+    }
+    let auth_header = headers.get("authorization").map(String::as_str);
+    if !verify_bearer_token(auth_header, expected_token) {
+        return Err(HttpResponse::error(
+            401,
+            "Unauthorized",
+            "Invalid or missing Bearer pairing token",
+        ));
     }
 
     if headers
@@ -633,10 +687,24 @@ async fn read_chunked_body(
     let mut cursor = 0usize;
 
     loop {
-        // Ensure we have the chunk-size line ending with \r\n.
+        // Ensure we have the chunk-size line ending with \r\n (unconditionally capped at 1 KiB).
         let line_end = loop {
             if let Some(rel) = buf[cursor..].windows(2).position(|w| w == b"\r\n") {
+                if rel > MAX_SYNC_CHUNK_LINE_BYTES {
+                    return Err(HttpResponse::error(
+                        400,
+                        "Bad Request",
+                        "Chunk size header line exceeds 1 KiB limit",
+                    ));
+                }
                 break cursor + rel;
+            }
+            if buf.len().saturating_sub(cursor) > MAX_SYNC_CHUNK_LINE_BYTES {
+                return Err(HttpResponse::error(
+                    400,
+                    "Bad Request",
+                    "Chunk size header line exceeds 1 KiB limit",
+                ));
             }
             let n = match tokio::time::timeout(CONNECTION_IO_TIMEOUT, stream.read(&mut tmp)).await {
                 Ok(Ok(0)) => {
@@ -663,13 +731,6 @@ async fn read_chunked_body(
                 }
             };
             buf.extend_from_slice(&tmp[..n]);
-            if buf.len().saturating_sub(cursor) > 1024 && out.len() > MAX_SYNC_BODY_BYTES {
-                return Err(HttpResponse::error(
-                    413,
-                    "Payload Too Large",
-                    "Chunked body exceeded 32 MiB limit",
-                ));
-            }
         };
 
         let size_line = std::str::from_utf8(&buf[cursor..line_end])
@@ -732,7 +793,7 @@ async fn read_chunked_body(
 }
 
 async fn handle_connection(mut stream: TcpStream, backend: SyncBackend, expected_token: &str) {
-    let response = match read_http_request(&mut stream).await {
+    let response = match read_http_request(&mut stream, expected_token).await {
         Ok(req) => route_request(req, backend, expected_token).await,
         Err(err_resp) => err_resp,
     };
@@ -946,10 +1007,10 @@ async fn route_request(
     if path == "/api/sync/bundle/config" {
         match req.method.as_str() {
             "GET" => {
-                let query_include = extract_query_bool(query, "includeApiKeys");
+                let requested = parse_include_api_keys_query(query);
                 return tokio::task::spawn_blocking(move || {
                     let sync_cfg = backend.theater.load_sync_config().unwrap_or_default();
-                    let include_keys = query_include.unwrap_or(sync_cfg.sync_api_keys);
+                    let include_keys = should_export_api_keys(sync_cfg.sync_api_keys, requested);
                     match backend.theater.export_sync_config_bundle(include_keys) {
                         Ok(bundle) => HttpResponse::json_ok(&bundle),
                         Err(err) => {
@@ -1186,5 +1247,160 @@ mod tests {
 
         server.stop();
         assert!(!server.is_running());
+    }
+
+    #[test]
+    fn include_api_keys_query_parsing_requires_server_opt_in_and_client_true() {
+        assert_eq!(parse_include_api_keys_query(Some("include_api_keys=true")), Some(true));
+        assert_eq!(parse_include_api_keys_query(Some("include_api_keys=false")), Some(false));
+        assert_eq!(parse_include_api_keys_query(Some("includeApiKeys=true")), Some(true));
+        assert_eq!(parse_include_api_keys_query(Some("includeApiKeys=false")), Some(false));
+        assert_eq!(parse_include_api_keys_query(Some("foo=bar")), None);
+        assert_eq!(parse_include_api_keys_query(None), None);
+
+        assert!(should_export_api_keys(true, Some(true)));
+        assert!(!should_export_api_keys(true, Some(false)));
+        assert!(!should_export_api_keys(true, None));
+        assert!(!should_export_api_keys(false, Some(true)));
+        assert!(!should_export_api_keys(false, Some(false)));
+        assert!(!should_export_api_keys(false, None));
+    }
+
+    #[tokio::test]
+    async fn sync_server_gates_api_keys_and_enforces_pre_body_auth_and_chunk_line_cap() {
+        let root = TempRoot::new("auth_and_keys");
+        // Seed minimal runtime config with a provider API key so export_sync_config_bundle(true) returns Some.
+        elaina_core::infra::loader::config::load_or_create_runtime_config(&root.path.join("Config"))
+            .unwrap();
+        let manager = Arc::new(TheaterManager::new(&root.path));
+
+        let server = LanSyncServerManager::new();
+        let token = "tok-security-check".to_string();
+        let status = server
+            .start_with_backend(
+                SocketAddr::from(([127, 0, 0, 1], 0)),
+                token.clone(),
+                SyncBackend {
+                    theater: Arc::clone(&manager),
+                },
+            )
+            .await
+            .expect("server should bind");
+        let base_url = format!("http://127.0.0.1:{}", status.port);
+        let client = reqwest::Client::new();
+
+        // 1. Server opt-in disabled (default): even ?include_api_keys=true must NOT export providerConfigs.
+        let b1: Value = client
+            .get(format!("{base_url}/api/sync/bundle/config?include_api_keys=true"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(b1.get("providerConfigs").is_none());
+
+        // 2. Enable server sync_api_keys = true:
+        manager
+            .save_sync_config(serde_json::from_value(json!({ "syncApiKeys": true })).unwrap())
+            .unwrap();
+
+        // 2a. Client sends include_api_keys=false -> must NOT export providerConfigs.
+        let b2: Value = client
+            .get(format!("{base_url}/api/sync/bundle/config?include_api_keys=false"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(b2.get("providerConfigs").is_none());
+
+        // 2b. Client omits query param -> must NOT export providerConfigs.
+        let b3: Value = client
+            .get(format!("{base_url}/api/sync/bundle/config"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(b3.get("providerConfigs").is_none());
+
+        // 2c. Client sends include_api_keys=true -> exports providerConfigs.
+        let b4: Value = client
+            .get(format!("{base_url}/api/sync/bundle/config?include_api_keys=true"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(b4.get("providerConfigs").is_some());
+
+        // 2d. Client sends includeApiKeys=true -> also exports providerConfigs.
+        let b5: Value = client
+            .get(format!("{base_url}/api/sync/bundle/config?includeApiKeys=true"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(b5.get("providerConfigs").is_some());
+
+        // 3. Unauthenticated request with Expect: 100-continue + huge Content-Length MUST return 401
+        // immediately without sending `100 Continue` or reading body.
+        {
+            let mut stream = TcpStream::connect(format!("127.0.0.1:{}", status.port))
+                .await
+                .unwrap();
+            let raw_req = "PUT /api/sync/card/test HTTP/1.1\r\nHost: 127.0.0.1\r\nExpect: 100-continue\r\nContent-Length: 10485760\r\n\r\n";
+            stream.write_all(raw_req.as_bytes()).await.unwrap();
+            let mut resp_buf = Vec::new();
+            tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut resp_buf))
+                .await
+                .expect("unauthenticated request must not block waiting for body")
+                .unwrap();
+            let resp_str = String::from_utf8_lossy(&resp_buf);
+            assert!(
+                !resp_str.contains("100 Continue"),
+                "must NOT send 100 Continue before Bearer verification: {resp_str}"
+            );
+            assert!(
+                resp_str.starts_with("HTTP/1.1 401"),
+                "expected 401 Unauthorized, got: {resp_str}"
+            );
+        }
+
+        // 4. Oversized chunk-size header line (> 1 KiB without \r\n) MUST return 400 Bad Request
+        // unconditionally even when out.len() == 0.
+        {
+            let mut stream = TcpStream::connect(format!("127.0.0.1:{}", status.port))
+                .await
+                .unwrap();
+            let oversized_line = "a".repeat(MAX_SYNC_CHUNK_LINE_BYTES + 64);
+            let raw_req = format!(
+                "POST /api/sync/bundle/config HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nTransfer-Encoding: chunked\r\n\r\n{oversized_line}"
+            );
+            stream.write_all(raw_req.as_bytes()).await.unwrap();
+            let mut resp_buf = Vec::new();
+            tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut resp_buf))
+                .await
+                .expect("oversized chunk line must be rejected promptly")
+                .unwrap();
+            let resp_str = String::from_utf8_lossy(&resp_buf);
+            assert!(
+                resp_str.starts_with("HTTP/1.1 400"),
+                "expected 400 Bad Request for >1 KiB chunk line, got: {resp_str}"
+            );
+        }
+
+        server.stop();
     }
 }

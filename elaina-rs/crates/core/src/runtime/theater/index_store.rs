@@ -1073,7 +1073,17 @@ fn remove_index_db_files(db_path: &Path) {
     }
 }
 
-fn open_index_db(theater_dir: &Path) -> Option<(Connection, bool)> {
+fn is_sqlite_corruption_error(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
+fn open_index_db_with_busy_timeout(
+    theater_dir: &Path,
+    busy_timeout_ms: u64,
+) -> Option<(Connection, bool)> {
     if !theater_dir.is_dir() && std::fs::create_dir_all(theater_dir).is_err() {
         return None;
     }
@@ -1081,14 +1091,19 @@ fn open_index_db(theater_dir: &Path) -> Option<(Connection, bool)> {
     let existed = db_path.is_file();
     let try_open = |p: &Path| -> rusqlite::Result<(Connection, bool)> {
         let conn = Connection::open(p)?;
+        conn.execute_batch(&format!(
+            "PRAGMA busy_timeout = {busy_timeout_ms};
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;"
+        ))?;
         let schema_reset = init_index_schema(&conn)?;
         Ok((conn, !existed || schema_reset))
     };
     match try_open(&db_path) {
         Ok(res) => Some(res),
-        Err(err) => {
+        Err(err) if is_sqlite_corruption_error(&err) => {
             tracing::warn!(
-                "Theater SQLite metadata index failed to open/init ({err}); rebuilding cleanly"
+                "Theater SQLite metadata index is corrupt ({err}); rebuilding cleanly"
             );
             remove_index_db_files(&db_path);
             match try_open(&db_path) {
@@ -1101,7 +1116,17 @@ fn open_index_db(theater_dir: &Path) -> Option<(Connection, bool)> {
                 }
             }
         }
+        Err(err) => {
+            tracing::warn!(
+                "Theater SQLite metadata index open/init failed without corruption ({err}); preserving DB file"
+            );
+            None
+        }
     }
+}
+
+fn open_index_db(theater_dir: &Path) -> Option<(Connection, bool)> {
+    open_index_db_with_busy_timeout(theater_dir, 5000)
 }
 
 struct CachedIndexRow {
@@ -1661,6 +1686,7 @@ mod tests {
             regex_scripts: Vec::new(),
             tavern_helper_scripts: Vec::new(),
             ruby_analyzer_config: None,
+            ..Default::default()
         }
     }
 
@@ -1790,6 +1816,91 @@ mod tests {
         assert_eq!(found3["name"], "外部手动修改后的新名称");
         assert_eq!(mgr3.cache_stats().hot_cards, 0);
         drop(mgr3);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_index_db_enables_wal_and_busy_timeout_and_preserves_db_on_busy() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_index_wal_busy_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let theater_dir = root.join("Data").join("Theater");
+        std::fs::create_dir_all(&theater_dir).unwrap();
+
+        // 1. open_index_db must configure WAL mode and 5000ms busy_timeout.
+        let (conn, _) = open_index_db(&theater_dir).expect("open_index_db should succeed");
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+            .unwrap();
+        let busy_timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(busy_timeout, 5000);
+        conn.execute(
+            "INSERT INTO pending_catgod_invalidations (session_id) VALUES (?1)",
+            params!["sess_busy_keep"],
+        )
+        .unwrap();
+        drop(conn);
+
+        // 2. Verify corruption classification helper distinguishes busy/locked vs corrupt.
+        assert!(is_sqlite_corruption_error(&rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+            None,
+        )));
+        assert!(is_sqlite_corruption_error(&rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+            None,
+        )));
+        assert!(!is_sqlite_corruption_error(&rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        )));
+        assert!(!is_sqlite_corruption_error(&rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_LOCKED),
+            None,
+        )));
+
+        // 3. Hold an exclusive lock on theater_index.db and verify open_index_db_with_busy_timeout
+        // fails gracefully WITHOUT deleting theater_index.db or wiping pending invalidations.
+        let db_path = theater_dir.join(THEATER_INDEX_DB_FILE);
+        assert!(db_path.is_file());
+        let locker = Connection::open(&db_path).unwrap();
+        locker
+            .execute_batch(
+                "PRAGMA locking_mode = EXCLUSIVE;
+                 BEGIN EXCLUSIVE;
+                 INSERT OR IGNORE INTO pending_catgod_invalidations (session_id) VALUES ('sess_locker');",
+            )
+            .unwrap();
+
+        assert!(
+            open_index_db_with_busy_timeout(&theater_dir, 20).is_none(),
+            "concurrent open under exclusive lock should return None on SQLITE_BUSY"
+        );
+        assert!(
+            db_path.is_file(),
+            "SQLITE_BUSY must NEVER delete theater_index.db"
+        );
+
+        locker.execute_batch("COMMIT;").unwrap();
+        drop(locker);
+
+        // Reopen after lock release and confirm original rows are completely intact.
+        let (reopened, _) = open_index_db(&theater_dir).expect("reopen after lock release");
+        let pending = load_pending_catgod_invalidations(&reopened).unwrap();
+        assert!(
+            pending.contains("sess_busy_keep"),
+            "existing pending_catgod_invalidations row must survive SQLITE_BUSY"
+        );
+        drop(reopened);
 
         let _ = std::fs::remove_dir_all(&root);
     }

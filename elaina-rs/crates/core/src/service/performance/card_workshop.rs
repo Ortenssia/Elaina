@@ -156,45 +156,53 @@ pub fn build_chara_card_spec_value(card: &CharacterCard, spec_v3: bool) -> Value
         .iter()
         .enumerate()
         .map(|(idx, e)| {
-            let mut ext = json!({
-                "position": lorebook_position_to_st_ext_num(e.position),
-                "depth": e.depth,
-                "role": prompt_role_to_st_num(e.role),
-                "selectiveLogic": match e.selective_logic {
+            let mut ext_map = e
+                .extensions
+                .as_ref()
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            ext_map.insert("position".into(), json!(lorebook_position_to_st_ext_num(e.position)));
+            ext_map.insert("depth".into(), json!(e.depth));
+            ext_map.insert("role".into(), json!(prompt_role_to_st_num(e.role)));
+            ext_map.insert(
+                "selectiveLogic".into(),
+                json!(match e.selective_logic {
                     crate::domain::stage::LorebookSelectiveLogic::AndAny => 0,
                     crate::domain::stage::LorebookSelectiveLogic::NotAll => 1,
                     crate::domain::stage::LorebookSelectiveLogic::NotAny => 2,
                     crate::domain::stage::LorebookSelectiveLogic::AndAll => 3,
-                },
-                "probability": e.probability,
-                "useProbability": e.use_probability,
-                "exclude_recursion": e.exclude_recursion,
-                "prevent_recursion": e.prevent_recursion,
-                "match_whole_words": e.match_whole_words,
-                "case_sensitive": e.case_sensitive,
-                "group": e.group,
-                "group_weight": e.group_weight,
-            });
+                }),
+            );
+            ext_map.insert("probability".into(), json!(e.probability));
+            ext_map.insert("useProbability".into(), json!(e.use_probability));
+            ext_map.insert("exclude_recursion".into(), json!(e.exclude_recursion));
+            ext_map.insert("prevent_recursion".into(), json!(e.prevent_recursion));
+            ext_map.insert("match_whole_words".into(), json!(e.match_whole_words));
+            ext_map.insert("case_sensitive".into(), json!(e.case_sensitive));
+            ext_map.insert("group".into(), json!(e.group));
+            ext_map.insert("group_weight".into(), json!(e.group_weight));
             if let Some(s) = e.sticky {
-                ext["sticky"] = json!(s);
+                ext_map.insert("sticky".into(), json!(s));
             }
             if let Some(c) = e.cooldown {
-                ext["cooldown"] = json!(c);
+                ext_map.insert("cooldown".into(), json!(c));
             }
             if let Some(d) = e.delay {
-                ext["delay"] = json!(d);
+                ext_map.insert("delay".into(), json!(d));
             }
             if let Some(sd) = e.scan_depth {
-                ext["scan_depth"] = json!(sd);
+                ext_map.insert("scan_depth".into(), json!(sd));
             }
             if let Some(ref outlet) = e.outlet_name {
                 if !outlet.trim().is_empty() {
-                    ext["outlet_name"] = json!(outlet);
+                    ext_map.insert("outlet_name".into(), json!(outlet));
                 }
             }
             if let Some(dur) = e.delay_until_recursion {
-                ext["delay_until_recursion"] = json!(dur);
+                ext_map.insert("delay_until_recursion".into(), json!(dur));
             }
+            let ext = Value::Object(ext_map);
             json!({
                 "id": idx,
                 "keys": e.keys,
@@ -235,19 +243,66 @@ pub fn build_chara_card_spec_value(card: &CharacterCard, spec_v3: bool) -> Value
         })
         .collect();
 
-    let mut extensions = json!({});
+    let mut extensions = card.extensions.clone().unwrap_or_default();
     if !regex_scripts.is_empty() {
-        extensions["regex_scripts"] = Value::Array(regex_scripts);
+        extensions.insert("regex_scripts".into(), Value::Array(regex_scripts));
+    } else {
+        extensions.remove("regex_scripts");
+    }
+    if !card.tavern_helper_scripts.is_empty() {
+        let th_scripts: Vec<Value> = card
+            .tavern_helper_scripts
+            .iter()
+            .map(|s| {
+                let mut obj = serde_json::Map::new();
+                obj.insert("type".into(), json!("script"));
+                obj.insert("id".into(), json!(s.id));
+                obj.insert("name".into(), json!(s.name));
+                obj.insert("content".into(), json!(s.content));
+                obj.insert("info".into(), json!(s.info));
+                obj.insert("enabled".into(), json!(s.enabled));
+                if !s.buttons.is_empty() {
+                    obj.insert(
+                        "button".into(),
+                        json!({
+                            "enabled": true,
+                            "buttons": s.buttons.iter().map(|b| json!({
+                                "name": b.name,
+                                "visible": b.visible,
+                            })).collect::<Vec<_>>()
+                        }),
+                    );
+                }
+                if let Some(ref dj) = s.data_json {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(dj) {
+                        obj.insert("data".into(), parsed);
+                    }
+                }
+                Value::Object(obj)
+            })
+            .collect();
+        let mut th_obj = extensions
+            .remove("tavern_helper")
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        th_obj.insert("scripts".into(), Value::Array(th_scripts));
+        extensions.insert("tavern_helper".into(), Value::Object(th_obj));
+    }
+    if let Some(ref dp) = card.depth_prompt {
+        if !dp.is_null() {
+            extensions.insert("depth_prompt".into(), dp.clone());
+        }
     }
     if let Some(first_wb) = card.linked_worldbooks.first() {
-        extensions["world"] = json!(first_wb);
+        extensions.insert("world".into(), json!(first_wb));
     }
     if card.linked_worldbooks.len() > 1 {
-        extensions["extra_worlds"] = json!(card.linked_worldbooks[1..]);
+        extensions.insert("extra_worlds".into(), json!(card.linked_worldbooks[1..]));
     }
     if let Some(url) = card.source_update_url.as_deref().filter(|s| !s.trim().is_empty()) {
-        extensions["elaina_update_url"] = json!(url);
+        extensions.insert("elaina_update_url".into(), json!(url));
     }
+    let extensions = Value::Object(extensions);
 
     let character_book = if entries.is_empty() {
         Value::Null
@@ -257,6 +312,13 @@ pub fn build_chara_card_spec_value(card: &CharacterCard, spec_v3: bool) -> Value
             "entries": entries,
         })
     };
+
+    let creator = card
+        .creator
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Elaina Card Workshop");
 
     let data = json!({
         "name": card.name,
@@ -270,7 +332,7 @@ pub fn build_chara_card_spec_value(card: &CharacterCard, spec_v3: bool) -> Value
         "post_history_instructions": card.post_history_instructions,
         "alternate_greetings": card.alternate_greetings,
         "tags": card.tags,
-        "creator": "Elaina Card Workshop",
+        "creator": creator,
         "character_version": if card.character_version.trim().is_empty() { "1.0.0" } else { card.character_version.as_str() },
         "character_book": character_book,
         "extensions": extensions,
@@ -1320,6 +1382,10 @@ pub fn import_card_workspace_dir(
             .map(|c| c.tavern_helper_scripts.clone())
             .unwrap_or_default(),
         ruby_analyzer_config: existing_card.and_then(|c| c.ruby_analyzer_config.clone()),
+        creator: existing_card.and_then(|c| c.creator.clone()),
+        depth_prompt: existing_card.and_then(|c| c.depth_prompt.clone()),
+        extensions: existing_card.and_then(|c| c.extensions.clone()),
+        is_summary: false,
     })
 }
 
@@ -1435,6 +1501,10 @@ mod tests {
             }],
             tavern_helper_scripts: Vec::new(),
             ruby_analyzer_config: None,
+            creator: None,
+            depth_prompt: None,
+            extensions: None,
+            is_summary: false,
         }
     }
 
@@ -1577,5 +1647,84 @@ mod tests {
             .expect_err("corrupted regex.json must block import");
         assert!(err.to_string().contains("regex.json"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round_trips_tavern_helper_scripts_and_lorebook_entry_extensions_through_export_and_import() {
+        let mut card = sample_workshop_card();
+        card.creator = Some("OriginalAuthor".into());
+        card.depth_prompt = Some(json!({
+            "prompt": "Maintain atmospheric tension.",
+            "depth": 2,
+            "role": "system"
+        }));
+        let mut raw_ext = serde_json::Map::new();
+        raw_ext.insert("talkativeness".into(), json!("0.85"));
+        raw_ext.insert("custom_card_meta".into(), json!({ "origin": "chub" }));
+        card.extensions = Some(raw_ext);
+        card.lorebook[0].extensions = Some(json!({
+            "display_index": 7,
+            "custom_plugin_flag": "keep_me",
+            "vectorized": true
+        }));
+        card.tavern_helper_scripts.push(crate::domain::stage::TavernHelperScript {
+            id: "th_card_script_1".into(),
+            name: "HUD Bootstrap".into(),
+            content: "eventOn('msg', () => {});".into(),
+            info: "card helper".into(),
+            enabled: true,
+            buttons: vec![crate::domain::stage::TavernHelperButton {
+                name: "重置状态".into(),
+                visible: true,
+            }],
+            data_json: Some(r#"{"theme":"parchment"}"#.into()),
+        });
+
+        let png = encode_chara_card_png(&card, None).expect("encode png");
+        let parsed = parse_imported_card_bytes(&png).expect("round-trip parse");
+        assert_eq!(parsed.card.creator.as_deref(), Some("OriginalAuthor"));
+        assert_eq!(
+            parsed
+                .card
+                .depth_prompt
+                .as_ref()
+                .and_then(|v| v.get("prompt"))
+                .and_then(Value::as_str),
+            Some("Maintain atmospheric tension.")
+        );
+        let parsed_ext = parsed
+            .card
+            .extensions
+            .as_ref()
+            .expect("card extensions preserved");
+        assert_eq!(parsed_ext.get("talkativeness"), Some(&json!("0.85")));
+        assert_eq!(
+            parsed_ext
+                .get("custom_card_meta")
+                .and_then(|v| v.get("origin")),
+            Some(&json!("chub"))
+        );
+
+        assert_eq!(parsed.card.tavern_helper_scripts.len(), 1);
+        assert_eq!(parsed.card.tavern_helper_scripts[0].id, "th_card_script_1");
+        assert_eq!(parsed.card.tavern_helper_scripts[0].buttons.len(), 1);
+        assert_eq!(parsed.card.tavern_helper_scripts[0].buttons[0].name, "重置状态");
+        assert!(parsed.card.tavern_helper_scripts[0].data_json.is_some());
+
+        let lore_ext = parsed.card.lorebook[0]
+            .extensions
+            .as_ref()
+            .expect("lorebook entry extensions preserved");
+        assert_eq!(lore_ext["display_index"], json!(7));
+        assert_eq!(lore_ext["custom_plugin_flag"], json!("keep_me"));
+        assert_eq!(lore_ext["vectorized"], json!(true));
+
+        // Empty creator falls back to "Elaina Card Workshop"
+        let default_card = sample_workshop_card();
+        let exported_default = build_chara_card_spec_value(&default_card, true);
+        assert_eq!(
+            exported_default["data"]["creator"],
+            json!("Elaina Card Workshop")
+        );
     }
 }

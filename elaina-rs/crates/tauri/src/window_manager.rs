@@ -492,7 +492,7 @@ impl WindowManager {
         }
     }
 
-    fn snapshot_theater_geometry(&self, main: &tauri::WebviewWindow) {
+    pub(crate) fn snapshot_theater_geometry(&self, main: &tauri::WebviewWindow) {
         let was_maximized = main.is_maximized().unwrap_or(false);
         let logical_size = current_window_logical_inner_size(main);
         let updated = {
@@ -777,6 +777,7 @@ impl WindowManager {
                         }
                     } else if prev_id == "theater" {
                         self.snapshot_theater_geometry(&main);
+                        crate::force_release_theater_audio_lease(&self.app_handle);
                         let _ = self
                             .app_handle
                             .state::<crate::sandbox_protocol::SandboxProxyCache>()
@@ -994,6 +995,7 @@ impl WindowManager {
                         let _ = child.destroy();
                     }
                 } else if window_id == "theater" {
+                    crate::force_release_theater_audio_lease(&app_handle);
                     sync_main_taskbar_visibility(&app_handle, false);
                 }
                 if matches!(window_id.as_str(), "settings" | "theater") {
@@ -1042,6 +1044,7 @@ impl WindowManager {
                         let _ = child.destroy();
                     }
                 } else if id == "theater" {
+                    crate::force_release_theater_audio_lease(&self.app_handle);
                     let _ = self
                         .app_handle
                         .state::<crate::sandbox_protocol::SandboxProxyCache>()
@@ -1095,6 +1098,7 @@ impl WindowManager {
             let _ = window.close();
         }
         if id == "theater" {
+            crate::force_release_theater_audio_lease(&self.app_handle);
             sync_main_taskbar_visibility(&self.app_handle, false);
         }
         if let Ok(mut cloaked) = self.cloaked_windows.lock() {
@@ -1110,6 +1114,7 @@ impl WindowManager {
     }
 
     pub fn close_all_windows(&self) {
+        crate::force_release_theater_audio_lease(&self.app_handle);
         self.app_handle
             .state::<crate::native_stage::NativeStageBridge>()
             .set_host_topmost_allowed(false);

@@ -159,10 +159,20 @@ export function computeDeltaData(
 }
 
 function splitMvuPathSegments(rawPath: string): string[] {
-  const normalized = String(rawPath || "")
-    .trim()
-    .replace(/^stat_data[./]/, "")
-    .replace(/^\/+/, "");
+  const trimmed = String(rawPath || "").trim();
+  if (!trimmed || trimmed === "stat_data") return [];
+  // Strict RFC 6901 JSON Pointer when starting with `/` or `stat_data/`:
+  // ONLY `/` is a delimiter (dots `.` inside keys like `/NPC/Dr. Smith/HP` or `/物品/v1.2` stay intact).
+  if (trimmed.startsWith("/") || trimmed.startsWith("stat_data/")) {
+    const ptr = trimmed.startsWith("stat_data/")
+      ? trimmed.slice("stat_data/".length)
+      : trimmed.slice(1);
+    return ptr
+      .split("/")
+      .filter(Boolean)
+      .map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+  }
+  const normalized = trimmed.replace(/^stat_data\./, "");
   if (!normalized) return [];
   const segments: string[] = [];
   let cur = "";
@@ -245,8 +255,12 @@ function getMvuPathValue(root: unknown, rawPath: string): unknown {
   return cur;
 }
 
-function setMvuPathValue(root: Record<string, unknown>, rawPath: string, nextVal: unknown): boolean {
-  const segs = splitMvuPathSegments(rawPath);
+function setMvuPathSegments(
+  root: Record<string, unknown>,
+  segs: string[],
+  nextVal: unknown,
+  insertMode = false,
+): boolean {
   if (segs.length === 0) return false;
   let cur: unknown = root;
   for (let i = 0; i < segs.length - 1; i += 1) {
@@ -278,6 +292,11 @@ function setMvuPathValue(root: Record<string, unknown>, rawPath: string, nextVal
     }
     const idx = Number(last);
     if (!Number.isInteger(idx) || idx < 0) return false;
+    if (insertMode) {
+      if (idx > cur.length) return false;
+      cur.splice(idx, 0, deepClone(nextVal));
+      return true;
+    }
     const existing = cur[idx];
     if (isMvuValueTuple(existing) && (nextVal === null || typeof nextVal !== "object")) {
       cur[idx] = [nextVal, existing[1]];
@@ -299,8 +318,16 @@ function setMvuPathValue(root: Record<string, unknown>, rawPath: string, nextVal
   return false;
 }
 
-function removeMvuPathValue(root: Record<string, unknown>, rawPath: string): boolean {
-  const segs = splitMvuPathSegments(rawPath);
+function setMvuPathValue(
+  root: Record<string, unknown>,
+  rawPath: string,
+  nextVal: unknown,
+  insertMode = false,
+): boolean {
+  return setMvuPathSegments(root, splitMvuPathSegments(rawPath), nextVal, insertMode);
+}
+
+function removeMvuPathSegments(root: Record<string, unknown>, segs: string[]): boolean {
   if (segs.length === 0) return false;
   let cur: unknown = root;
   for (let i = 0; i < segs.length - 1; i += 1) {
@@ -327,6 +354,10 @@ function removeMvuPathValue(root: Record<string, unknown>, rawPath: string): boo
     return true;
   }
   return false;
+}
+
+function removeMvuPathValue(root: Record<string, unknown>, rawPath: string): boolean {
+  return removeMvuPathSegments(root, splitMvuPathSegments(rawPath));
 }
 
 function splitTopLevelMvuArgs(raw: string): string[] {
@@ -479,15 +510,13 @@ function applySingleMvuJsonPatchOp(
   const op = String(obj.op ?? "").trim().toLowerCase();
   const path = String(obj.path ?? "").trim();
   if (!op || !path) return false;
-  if (op === "replace" || op === "add" || op === "insert") {
+  if (op === "replace") {
     if (!("value" in obj)) return false;
-    if (path.endsWith("/-")) {
-      const parentPath = path.slice(0, -2);
-      if (parentPath && getMvuPathValue(stat, parentPath) === undefined) {
-        setMvuPathValue(stat, parentPath, []);
-      }
-    }
-    return setMvuPathValue(stat, path, obj.value);
+    return setMvuPathValue(stat, path, obj.value, false);
+  }
+  if (op === "add" || op === "insert") {
+    if (!("value" in obj)) return false;
+    return setMvuPathValue(stat, path, obj.value, true);
   }
   if (op === "delta") {
     const delta = mvuValToNumber(obj.value);
@@ -549,12 +578,54 @@ export function parseMvuMessageContent(
       }
     }
 
-    // Also evaluate `_.set(...)`, `_.add(...)`, `_.assign(...)`, `_.insert(...)`, `_.remove(...)`
-    const callRe = /_\.(set|add|assign|insert|remove)\s*\(([^;\n]+)\)/g;
-    let cm: RegExpExecArray | null;
-    while ((cm = callRe.exec(body)) !== null) {
-      const method = cm[1];
-      const args = splitTopLevelMvuArgs(cm[2] ?? "");
+    // Also evaluate `_.set(...)`, `_.add(...)`, `_.assign(...)`, `_.insert(...)`, `_.remove(...)`, `_.unset(...)`
+    // using balanced-paren scanning so multi-line object literals & strings with `;` parse cleanly.
+    const headRe = /_\.(set|add|assign|insert|remove|unset)\s*\(/g;
+    let hm: RegExpExecArray | null;
+    while ((hm = headRe.exec(body)) !== null) {
+      const method = hm[1];
+      const argsStart = hm.index + hm[0].length;
+      let i = argsStart;
+      let depth = 1;
+      let quote: "'" | '"' | "`" | null = null;
+      let escaped = false;
+      let closeIdx = -1;
+      while (i < body.length) {
+        const ch = body[i];
+        if (quote) {
+          if (escaped) escaped = false;
+          else if (ch === "\\") escaped = true;
+          else if (ch === quote) quote = null;
+          i += 1;
+          continue;
+        }
+        if (ch === "/" && body[i + 1] === "/") {
+          i += 2;
+          while (i < body.length && body[i] !== "\n") i += 1;
+          continue;
+        }
+        if (ch === "/" && body[i + 1] === "*") {
+          i += 2;
+          while (i + 1 < body.length && !(body[i] === "*" && body[i + 1] === "/")) i += 1;
+          i = Math.min(i + 2, body.length);
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === "`") {
+          quote = ch;
+        } else if (ch === "(") {
+          depth += 1;
+        } else if (ch === ")") {
+          depth -= 1;
+          if (depth === 0) {
+            closeIdx = i;
+            break;
+          }
+        }
+        i += 1;
+      }
+      if (closeIdx < 0) continue;
+      headRe.lastIndex = closeIdx + 1;
+      const args = splitTopLevelMvuArgs(body.slice(argsStart, closeIdx));
       if (args.length === 0) continue;
       const pathRes = parseMvuJsLiteral(args[0]);
       if (!pathRes.ok || typeof pathRes.value !== "string" || !pathRes.value.trim()) continue;
@@ -590,9 +661,10 @@ export function parseMvuMessageContent(
           typeof patchRes.value === "object" &&
           !Array.isArray(patchRes.value)
         ) {
+          const baseSegs = splitMvuPathSegments(path);
           let touched = false;
           for (const [k, v] of Object.entries(patchRes.value as Record<string, unknown>)) {
-            if (setMvuPathValue(working, `${path}.${k}`, v)) touched = true;
+            if (setMvuPathSegments(working, [...baseSegs, k], v, false)) touched = true;
           }
           if (touched) appliedOps += 1;
         }
@@ -601,17 +673,16 @@ export function parseMvuMessageContent(
         if (!itemArg) continue;
         const itemRes = parseMvuJsLiteral(itemArg);
         if (!itemRes.ok) continue;
-        if (getMvuPathValue(working, path) === undefined) {
-          setMvuPathValue(working, path, []);
-        }
-        if (setMvuPathValue(working, `${path}/-`, itemRes.value)) {
+        const segs = [...splitMvuPathSegments(path), "-"];
+        if (setMvuPathSegments(working, segs, itemRes.value, true)) {
           appliedOps += 1;
         }
-      } else if (method === "remove") {
+      } else if (method === "remove" || method === "unset") {
         if (args[1]) {
           const targetRes = parseMvuJsLiteral(args[1]);
           if (targetRes.ok && typeof targetRes.value === "string" && targetRes.value.trim()) {
-            if (removeMvuPathValue(working, `${path}.${targetRes.value.trim()}`)) {
+            const segs = [...splitMvuPathSegments(path), targetRes.value.trim()];
+            if (removeMvuPathSegments(working, segs)) {
               appliedOps += 1;
               continue;
             }
@@ -1356,19 +1427,12 @@ export function installTavernBridge(
       path.startsWith("stat_data.") ||
       path.startsWith("stat_data/")
     ) {
-      const clean = path.replace(/^stat_data[./]/, "");
-      const segs = clean.split(/[./]/).filter(Boolean);
+      const segs = splitMvuPathSegments(path);
       const targetRoot: Record<string, unknown> | undefined =
         scope === "message" && !targetsActiveMessage && resolvedMsgIdx !== undefined
           ? (chatMessages[resolvedMsgIdx]?.data?.stat_data as Record<string, unknown> | undefined)
           : statData;
-      let cur: Record<string, unknown> | undefined = targetRoot;
-      for (let i = 0; i < segs.length - 1; i++) {
-        if (!cur || typeof cur !== "object") break;
-        cur = cur[segs[i]] as Record<string, unknown> | undefined;
-      }
-      if (cur && typeof cur === "object" && segs.length > 0 && segs[segs.length - 1] in cur) {
-        delete cur[segs[segs.length - 1]];
+      if (targetRoot && removeMvuPathSegments(targetRoot, segs)) {
         deletedLocally = true;
       }
       inFlightLocalWrites += 1;
@@ -1387,6 +1451,7 @@ export function installTavernBridge(
       .catch(() => {})
       .finally(() => {
         if (scope === "global") finishGlobalWrite();
+        else if (scope === "character") finishCharWrite();
         else if (scope === "chat" || scope === "message") {
           finishLocalWrite();
         }

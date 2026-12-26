@@ -637,7 +637,14 @@ class TheaterAmbientAudioEngine {
     this.masterGain = null;
     this.pinkBuffer = null;
     this.brownBuffer = null;
+    this.customTrackUrl = null;
     this.customTrackBuffer = null;
+    this.customTrackStatus = "none";
+    this.customTrackError = null;
+    this.ducked = false;
+    this.hiddenPaused = false;
+    this.awaitingGesture = false;
+    this.cachedSnapshot = null;
     this.listeners.clear();
   }
 
@@ -674,6 +681,7 @@ class TheaterAmbientAudioEngine {
   private installVisibilityListener() {
     if (this.visibilityListenerInstalled || typeof document === "undefined") return;
     this.visibilityListenerInstalled = true;
+    this.hiddenPaused = Boolean(document.hidden);
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
   }
 
@@ -711,6 +719,8 @@ class TheaterAmbientAudioEngine {
   private ensureContext(allowWithoutAudible = false): AudioContext | null {
     if (!allowWithoutAudible && !this.prefs.enabled) return null;
     if (typeof window === "undefined") return null;
+
+    this.installVisibilityListener();
 
     const AudioCtx =
       window.AudioContext ||
@@ -781,6 +791,7 @@ class TheaterAmbientAudioEngine {
 
   private tryActivatePlayback() {
     if (!this.prefs.enabled) return;
+    this.installVisibilityListener();
     if (this.hiddenPaused) return;
 
     const ctx = this.ensureContext(false);

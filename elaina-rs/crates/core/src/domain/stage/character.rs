@@ -198,7 +198,11 @@ fn default_lore_group_weight() -> u32 {
     100
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterCard {
     pub id: String,
@@ -247,6 +251,16 @@ pub struct CharacterCard {
     pub tavern_helper_scripts: Vec<TavernHelperScript>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruby_analyzer_config: Option<TheaterPersonaAnalyzerConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_prompt: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Transient flag deserialized from slim IPC summaries (`isSummary: true`).
+    /// Never serialized to disk when false; used to reject slim-card overwrites on save.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_summary: bool,
 }
 
 impl CharacterCard {

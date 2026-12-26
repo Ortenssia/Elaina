@@ -1058,6 +1058,7 @@ fn make_test_card() -> CharacterCard {
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
         ruby_analyzer_config: None,
+        ..Default::default()
     }
 }
 

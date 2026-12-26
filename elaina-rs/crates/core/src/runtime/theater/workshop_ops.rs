@@ -11,6 +11,11 @@ impl TheaterManager {
         mut card: CharacterCard,
         avatar_base64: Option<&str>,
     ) -> Result<CharacterCard> {
+        if card.is_summary {
+            return Err(AppError::Parse(
+                "角色卡仍在按需加载中（摘要状态），已拒绝保存以防覆盖完整设定。".into(),
+            ));
+        }
         card.name = card.name.trim().to_string();
         if card.name.is_empty() {
             return Err(AppError::Parse("角色卡名称不能为空。".into()));
@@ -57,7 +62,7 @@ impl TheaterManager {
 
         let mut catalog = self.lock_catalog();
         if let Some(existing) = catalog.cards.get_mut(&card.id) {
-            // Preserve existing avatar/sprites/voice binding if omitted by partial draft
+            // Preserve existing avatar/sprites/voice binding/helper scripts/ruby analyzer if omitted by partial draft
             if card.avatar_path.is_none() {
                 card.avatar_path = existing.avatar_path.clone();
             }
@@ -67,10 +72,26 @@ impl TheaterManager {
             if card.voice_binding.is_none() && existing.voice_binding.is_some() {
                 card.voice_binding = existing.voice_binding.clone();
             }
+            if card.tavern_helper_scripts.is_empty() && !existing.tavern_helper_scripts.is_empty() {
+                card.tavern_helper_scripts = existing.tavern_helper_scripts.clone();
+            }
+            if card.ruby_analyzer_config.is_none() && existing.ruby_analyzer_config.is_some() {
+                card.ruby_analyzer_config = existing.ruby_analyzer_config.clone();
+            }
+            if card.creator.is_none() && existing.creator.is_some() {
+                card.creator = existing.creator.clone();
+            }
+            if card.depth_prompt.is_none() && existing.depth_prompt.is_some() {
+                card.depth_prompt = existing.depth_prompt.clone();
+            }
+            if card.extensions.is_none() && existing.extensions.is_some() {
+                card.extensions = existing.extensions.clone();
+            }
             *existing = card.clone();
         } else {
             catalog.cards.push(card.clone());
         }
+        self.invalidate_catgod_ledger_for_card(&mut catalog, &card.id)?;
         self.save_catalog(&mut catalog)?;
         Ok(card)
     }
@@ -508,6 +529,93 @@ mod workshop_security_tests {
             !root.join("Data").join("evil_escape.png").exists(),
             "traversal target outside Avatars must never be created"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_authored_card_preserves_helper_scripts_ruby_config_and_invalidates_catgod_ledger() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_workshop_preserve_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+
+        let full_card: CharacterCard = serde_json::from_value(json!({
+            "id": "card_preserve_test",
+            "name": "保存保护测试卡",
+            "description": "original description",
+            "firstMes": "hello",
+            "tavernHelperScripts": [{
+                "id": "th_keep",
+                "name": "Keep Script",
+                "content": "console.log('keep');",
+                "enabled": true
+            }],
+            "rubyAnalyzerConfig": {
+                "enabled": true,
+                "prompt": "analyze"
+            }
+        }))
+        .unwrap();
+        mgr.save_authored_card(full_card, None).unwrap();
+
+        // Create a session referencing this card and seed a CatGod ledger in its chat_metadata
+        let session = mgr
+            .create_session("card_preserve_test", None, None)
+            .unwrap();
+        {
+            let mut catalog = mgr.lock_catalog();
+            let s = catalog.sessions.get_mut(&session.id).unwrap();
+            s.chat_metadata
+                .insert("catgod_oracle".into(), json!({"ledger": {"schema": 4}}));
+            mgr.save_catalog(&mut catalog).unwrap();
+        }
+
+        // Partial update omitting tavernHelperScripts & rubyAnalyzerConfig
+        let partial_card: CharacterCard = serde_json::from_value(json!({
+            "id": "card_preserve_test",
+            "name": "保存保护测试卡（已编辑）",
+            "description": "updated description",
+            "firstMes": "hello again"
+        }))
+        .unwrap();
+        let saved = mgr.save_authored_card(partial_card, None).unwrap();
+        assert_eq!(saved.tavern_helper_scripts.len(), 1);
+        assert_eq!(saved.tavern_helper_scripts[0].id, "th_keep");
+        assert!(saved.ruby_analyzer_config.is_some());
+
+        // Verify CatGod ledger was invalidated for the session referencing this card
+        let reloaded_session = mgr.get_session(&session.id).unwrap();
+        assert!(
+            reloaded_session
+                .chat_metadata
+                .get("catgod_oracle")
+                .and_then(|v| v.get("ledger"))
+                .is_none(),
+            "save_authored_card must invalidate catgod_oracle.ledger for referencing sessions"
+        );
+
+        // Slim summary payload (`isSummary: true`) MUST be rejected without overwriting full card
+        let slim_card: CharacterCard = serde_json::from_value(json!({
+            "id": "card_preserve_test",
+            "name": "保存保护测试卡（摘要）",
+            "description": "",
+            "firstMes": "",
+            "isSummary": true
+        }))
+        .unwrap();
+        let err = mgr
+            .save_authored_card(slim_card, None)
+            .expect_err("must reject slim summary card save");
+        assert!(err.to_string().contains("摘要状态"));
+
+        let untouched = mgr
+            .lock_catalog()
+            .cards
+            .get_cloned("card_preserve_test")
+            .unwrap();
+        assert_eq!(untouched.description, "updated description");
+        assert_eq!(untouched.first_mes, "hello again");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

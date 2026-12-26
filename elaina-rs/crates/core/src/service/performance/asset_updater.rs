@@ -2417,6 +2417,7 @@ mod tests {
             regex_scripts: vec![],
             tavern_helper_scripts: vec![],
             ruby_analyzer_config: None,
+            ..Default::default()
         };
         let mut incoming_card = existing_card.clone();
         incoming_card.id = "card_different_hash".into();
@@ -2673,6 +2674,7 @@ mod tests {
             regex_scripts: vec![],
             tavern_helper_scripts: vec![],
             ruby_analyzer_config: None,
+            ..Default::default()
         };
 
         let mut direct_card = make_card("card_direct", "魔女测试卡");
@@ -2856,6 +2858,7 @@ mod tests {
             regex_scripts: vec![],
             tavern_helper_scripts: vec![],
             ruby_analyzer_config: None,
+            ..Default::default()
         };
 
         // Simulates 肉炉鼎's offline MVU bundled JS + <script> block with npm URLs & NLKASHEI/MVU-offline
@@ -2950,6 +2953,7 @@ mod tests {
             regex_scripts: vec![],
             tavern_helper_scripts: vec![],
             ruby_analyzer_config: None,
+            ..Default::default()
         };
 
         // 1. 命定之诗与黄昏之歌v4.3: CDN roots template with `{version}`

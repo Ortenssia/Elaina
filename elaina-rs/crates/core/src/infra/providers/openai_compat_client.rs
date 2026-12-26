@@ -275,29 +275,32 @@ impl OpenAiCompatClient {
                     }
                 };
             let req = authed.json(&body);
-            let response = if streaming {
+            let send_result = if streaming {
                 match tokio::time::timeout(header_timeout, req.send()).await {
-                    Ok(result) => result?,
-                    Err(_) => {
-                        let err = crate::AppError::Api(format!(
-                            "[timeout] {operation} timed out waiting for response headers after {header_timeout_secs}s ({endpoint})"
-                        ));
-                        key_pool::mark_key_failed(&self.base_url, &candidate_key, Some(504));
-                        if has_next {
-                            tracing::warn!(
-                                slot,
-                                total,
-                                header_timeout_secs,
-                                "{operation} timed out waiting for response headers on key #{slot}/{total} after {header_timeout_secs}s, rotating to next key"
-                            );
-                            last_err = Some(err);
-                            continue;
-                        }
-                        return Err(err);
-                    }
+                    Ok(result) => result.map_err(crate::AppError::from),
+                    Err(_) => Err(crate::AppError::Api(format!(
+                        "[timeout] {operation} timed out waiting for response headers after {header_timeout_secs}s ({endpoint})"
+                    ))),
                 }
             } else {
-                req.send().await?
+                req.send().await.map_err(crate::AppError::from)
+            };
+            let response = match send_result {
+                Ok(resp) => resp,
+                Err(err) => {
+                    key_pool::mark_key_failed(&self.base_url, &candidate_key, Some(504));
+                    if has_next {
+                        tracing::warn!(
+                            slot,
+                            total,
+                            error = %err,
+                            "{operation} transport/timeout error on key #{slot}/{total}, rotating to next key"
+                        );
+                        last_err = Some(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
             };
 
             let status = response.status();
@@ -527,9 +530,14 @@ impl OpenAiCompatClient {
         let content = extract_text(&data);
         let reasoning = data["choices"][0]["message"]["reasoning_content"]
             .as_str()
-            .or_else(|| data["choices"][0]["message"]["reasoning"].as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .or_else(|| {
+                data["choices"][0]["message"]["reasoning"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
             .map(ToOwned::to_owned);
         let usage = if data["usage"].is_object() {
             Some(data["usage"].clone())
@@ -979,7 +987,24 @@ impl OpenAiCompatClient {
                     return Err(err);
                 }
             };
-            let response = authed.json(body).send().await?;
+            let response = match authed.json(body).send().await {
+                Ok(resp) => resp,
+                Err(req_err) => {
+                    let err = crate::AppError::from(req_err);
+                    key_pool::mark_key_failed(&self.base_url, &candidate_key, Some(504));
+                    if has_next {
+                        tracing::warn!(
+                            slot,
+                            total,
+                            error = %err,
+                            "{operation} transport/timeout error on key #{slot}/{total}, rotating to next key"
+                        );
+                        last_err = Some(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
+            };
             let status = response.status();
             if status.is_success() {
                 key_pool::mark_key_succeeded(&self.base_url, &candidate_key);
@@ -1078,7 +1103,7 @@ fn is_stream_options_fallback_error(err_lower: &str) -> bool {
         || err_lower.contains("unrecognized request argument")
         || err_lower.contains("extra inputs are not permitted")
         || err_lower.contains("additional properties are not allowed");
-    if !is_http_400_or_422 && !mentions_unsupported_param {
+    if !(is_http_400_or_422 && mentions_unsupported_param) {
         return false;
     }
     let is_non_stream_options_error = err_lower.contains("tool_choice")
@@ -1903,5 +1928,122 @@ mod tests {
             ApiKeyRotationStrategy::Failover,
         );
         assert_eq!(ordered[0].1, "sk-fast");
+    }
+
+    #[tokio::test]
+    async fn non_streaming_transport_drop_fails_over_to_next_key_and_generic_400_does_not_retry() {
+        use crate::infra::loader::config::ApiKeyRotationStrategy;
+        use crate::infra::providers::key_pool;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        // 1. Non-streaming TCP drop on key #1 rotates to key #2 and succeeds.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        key_pool::clear_pool_state_for_test(&base_url);
+
+        let srv = tokio::spawn(async move {
+            let mut seen_auths = Vec::new();
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&req);
+                let auth = text
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("authorization")
+                            .then(|| v.trim().to_string())
+                    })
+                    .unwrap_or_default();
+                seen_auths.push(auth);
+                if attempt == 0 {
+                    // Close socket immediately without writing an HTTP response (transport error).
+                    drop(socket);
+                } else {
+                    let body = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"ok","reasoning_content":"","reasoning":"fallback thought"}}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(resp.as_bytes()).await.unwrap();
+                }
+            }
+            seen_auths
+        });
+
+        let client = OpenAiCompatClient::new(base_url.clone(), "sk-drop".into(), 5, 128, 0.2)
+            .with_api_keys(vec!["sk-good".into()], ApiKeyRotationStrategy::Failover);
+        let reply = client
+            .chat_raw_messages_once(
+                "gpt-4o",
+                &[json!({"role": "user", "content": "hi"})],
+                None,
+                None,
+            )
+            .await
+            .expect("transport error on key #1 should rotate to key #2");
+        assert_eq!(reply.content, "ok");
+        assert_eq!(reply.reasoning.as_deref(), Some("fallback thought"));
+        assert_eq!(srv.await.unwrap(), vec!["Bearer sk-drop", "Bearer sk-good"]);
+
+        // 2. Generic HTTP 400 (e.g. bad model / safety) must NOT trigger stream_options fallback retry.
+        assert!(!super::is_stream_options_fallback_error(
+            "streaming theater chat provider returned http 400 bad request: model 'bad-model' not found"
+        ));
+        assert!(!super::is_stream_options_fallback_error(
+            "streaming theater chat provider returned http 422 unprocessable entity: content safety policy"
+        ));
+        assert!(super::is_stream_options_fallback_error(
+            "streaming theater chat provider returned http 400 bad request: unknown field: stream_options"
+        ));
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let srv2 = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener2.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"error":{"message":"model 'missing-model' does not exist"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+        let client2 = OpenAiCompatClient::new(format!("http://{addr2}"), "k".into(), 5, 128, 0.2);
+        let err = client2
+            .chat_raw_messages_event_stream(
+                "missing-model",
+                &[json!({"role":"user","content":"hi"})],
+                None,
+                None,
+            )
+            .await;
+        assert!(err.is_err());
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "generic HTTP 400 must not waste a duplicate request"
+        );
+        srv2.abort();
     }
 }

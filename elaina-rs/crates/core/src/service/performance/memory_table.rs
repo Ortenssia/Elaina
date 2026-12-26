@@ -598,6 +598,31 @@ pub fn apply_memory_table_json_body(
         _ => return,
     };
 
+    // Defer positional `delete` / `remove` ops until all `patch` / `update` / `add` ops in the
+    // current batch (or before a `clear` barrier) have executed, then execute deduplicated delete
+    // indices strictly descending per table so ascending multi-row deletes never shift and delete
+    // the wrong row.
+    let mut pending_deletes: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    let flush_pending_deletes =
+        |pending: &mut std::collections::BTreeMap<usize, Vec<usize>>,
+         tables: &mut Vec<TheaterMemoryTable>,
+         applied_ops: &mut usize| {
+            for (table_idx, mut row_indices) in std::mem::take(pending) {
+                let Some(target) = tables.get_mut(table_idx) else {
+                    continue;
+                };
+                row_indices.sort_unstable();
+                row_indices.dedup();
+                for idx in row_indices.into_iter().rev() {
+                    if idx < target.rows.len() {
+                        target.rows.remove(idx);
+                        *applied_ops += 1;
+                    }
+                }
+            }
+        };
+
     for item in ops {
         let Some(obj) = item.as_object() else {
             continue;
@@ -619,9 +644,31 @@ pub fn apply_memory_table_json_body(
         if table_key.is_empty() {
             continue;
         }
-        let Some(target) = find_table_mut(tables, table_key) else {
+        let Some(table_idx) = find_table_index(tables, table_key) else {
             continue;
         };
+
+        if op == "delete" || op == "remove" {
+            if let Some(idx) = obj
+                .get("index")
+                .or_else(|| obj.get("rowIndex"))
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+            {
+                pending_deletes.entry(table_idx).or_default().push(idx);
+            }
+            continue;
+        }
+        if op == "clear" {
+            flush_pending_deletes(&mut pending_deletes, tables, applied_ops);
+            if !tables[table_idx].rows.is_empty() {
+                tables[table_idx].rows.clear();
+                *applied_ops += 1;
+            }
+            continue;
+        }
+
+        let target = &mut tables[table_idx];
         let col_len = target.columns.len().max(1);
 
         match op.as_str() {
@@ -748,28 +795,11 @@ pub fn apply_memory_table_json_body(
                     *applied_ops += 1;
                 }
             }
-            "delete" | "remove" => {
-                if let Some(idx) = obj
-                    .get("index")
-                    .or_else(|| obj.get("rowIndex"))
-                    .and_then(Value::as_u64)
-                    .map(|n| n as usize)
-                {
-                    if idx < target.rows.len() {
-                        target.rows.remove(idx);
-                        *applied_ops += 1;
-                    }
-                }
-            }
-            "clear" => {
-                if !target.rows.is_empty() {
-                    target.rows.clear();
-                    *applied_ops += 1;
-                }
-            }
             _ => {}
         }
     }
+
+    flush_pending_deletes(&mut pending_deletes, tables, applied_ops);
 }
 
 /// Extract and apply SillyTavern `st-memory-enhancement` `<tableEdit>` blocks
@@ -817,6 +847,8 @@ fn apply_st_table_edit_body(
         .trim();
 
     let calls = extract_table_edit_calls(body);
+    let mut pending_deletes: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
     for (func_name, args_raw) in calls {
         let args = split_top_level_call_args(&args_raw);
         match func_name.as_str() {
@@ -907,15 +939,23 @@ fn apply_st_table_edit_body(
                 else {
                     continue;
                 };
-                let Some(target) = tables.get_mut(table_idx) else {
-                    continue;
-                };
-                if row_idx < target.rows.len() {
-                    target.rows.remove(row_idx);
-                    *applied_ops += 1;
-                }
+                pending_deletes.entry(table_idx).or_default().push(row_idx);
             }
             _ => {}
+        }
+    }
+
+    for (table_idx, mut row_indices) in pending_deletes {
+        let Some(target) = tables.get_mut(table_idx) else {
+            continue;
+        };
+        row_indices.sort_unstable();
+        row_indices.dedup();
+        for row_idx in row_indices.into_iter().rev() {
+            if row_idx < target.rows.len() {
+                target.rows.remove(row_idx);
+                *applied_ops += 1;
+            }
         }
     }
 }
@@ -1176,21 +1216,18 @@ pub fn build_memory_table_backfill_messages_with_mvu(
     ]
 }
 
-fn find_table_mut<'a>(
-    tables: &'a mut [TheaterMemoryTable],
-    key: &str,
-) -> Option<&'a mut TheaterMemoryTable> {
+fn find_table_index(tables: &[TheaterMemoryTable], key: &str) -> Option<usize> {
     if let Some(pos) = tables
         .iter()
         .position(|t| t.id.eq_ignore_ascii_case(key) || t.name == key)
     {
-        return tables.get_mut(pos);
+        return Some(pos);
     }
     let lower = key.to_ascii_lowercase();
     if let Some(pos) = tables.iter().position(|t| {
         t.name.to_ascii_lowercase().contains(&lower) || lower.contains(&t.name.to_ascii_lowercase())
     }) {
-        return tables.get_mut(pos);
+        return Some(pos);
     }
     // Legacy 4-sheet & semantic alias fallback so old prompts/LLM habits map cleanly to 6-sheet IDs
     let alias_id = if lower.contains("人物") || lower.contains("角色") {
@@ -1208,7 +1245,7 @@ fn find_table_mut<'a>(
     } else {
         None
     };
-    alias_id.and_then(|id| tables.iter_mut().find(|t| t.id == id))
+    alias_id.and_then(|id| tables.iter().position(|t| t.id == id))
 }
 
 fn find_column_index(columns: &[String], key: &str) -> Option<usize> {
@@ -1564,5 +1601,46 @@ insertRow(2, {broken_json_not_valid
             strip_memory_table_tags("正文片段\n<tableEdit>\n<!-- insertRow(0,"),
             "正文片段"
         );
+    }
+
+    #[test]
+    fn batched_ascending_deletes_and_interleaved_patches_preserve_row_targets() {
+        let mut tables = default_theater_memory_tables();
+        let items_idx = tables.iter().position(|t| t.id == "tbl_items").unwrap();
+        tables[items_idx].rows = vec![
+            vec!["A_旧钥匙".into(), "背包".into(), "1".into(), "完好".into(), "旧".into()],
+            vec!["B_银怀表".into(), "口袋".into(), "1".into(), "完好".into(), "重要".into()],
+            vec!["C_干粮".into(), "背包".into(), "2".into(), "完好".into(), "补给".into()],
+            vec!["D_地图".into(), "行囊".into(), "1".into(), "完好".into(), "关键".into()],
+        ];
+
+        // Ascending deletes (0, 2) + duplicate delete (0) + interleaved patch targeting original row 1 (B_银怀表)
+        let json_raw = r#"<MemoryTableUpdate>
+[
+  {"op":"delete","table":"tbl_items","index":0},
+  {"op":"patch","table":"tbl_items","index":1,"patch":{"状态":"略微划伤"}},
+  {"op":"delete","table":"tbl_items","index":2},
+  {"op":"delete","table":"tbl_items","index":0}
+]
+</MemoryTableUpdate>"#;
+        let res = extract_and_apply_memory_table_updates(json_raw, &tables);
+        assert_eq!(res.applied_ops, 3, "1 patch + 2 unique deletes");
+        let after = &res.updated_tables[items_idx].rows;
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0][0], "B_银怀表");
+        assert_eq!(after[0][3], "略微划伤");
+        assert_eq!(after[1][0], "D_地图");
+
+        // Same invariant for `<tableEdit>` ascending `deleteRow` + interleaved `updateRow`
+        let st_raw = format!(
+            "<tableEdit>\n<!--\ndeleteRow({items_idx}, 0)\nupdateRow({items_idx}, 1, {{\"3\": \"裂纹\"}})\ndeleteRow({items_idx}, 2)\ndeleteRow({items_idx}, 0)\n-->\n</tableEdit>"
+        );
+        let st_res = extract_and_apply_st_table_edit_updates(&st_raw, &tables);
+        assert_eq!(st_res.applied_ops, 3);
+        let st_after = &st_res.updated_tables[items_idx].rows;
+        assert_eq!(st_after.len(), 2);
+        assert_eq!(st_after[0][0], "B_银怀表");
+        assert_eq!(st_after[0][3], "裂纹");
+        assert_eq!(st_after[1][0], "D_地图");
     }
 }

@@ -34,6 +34,9 @@ pub(crate) struct OpenAiSseDecoder {
     data_lines: Vec<String>,
     data_bytes: usize,
     done: bool,
+    saw_finish_or_done: bool,
+    saw_usable_output: bool,
+    saw_usage: bool,
 }
 
 impl OpenAiSseDecoder {
@@ -83,6 +86,13 @@ impl OpenAiSseDecoder {
             self.process_line(line, &mut events)?;
         }
         self.dispatch_event(&mut events)?;
+        if !self.done && !self.saw_finish_or_done && (!self.saw_usable_output || !self.saw_usage) {
+            self.done = true;
+            return Err(crate::AppError::Api(
+                "OpenAI SSE stream ended prematurely before [DONE] or finish_reason; please retry"
+                    .to_string(),
+            ));
+        }
         self.done = true;
         Ok(events)
     }
@@ -134,13 +144,30 @@ impl OpenAiSseDecoder {
         self.data_bytes = 0;
         if data.trim() == "[DONE]" {
             self.done = true;
+            self.saw_finish_or_done = true;
             return Ok(());
         }
 
         let parsed = serde_json::from_str::<Value>(&data).map_err(|error| {
             crate::AppError::Api(format!("Malformed JSON in SSE data event: {error}"))
         })?;
-        events.extend(parse_chat_stream_payload(&parsed)?);
+        let parsed_events = parse_chat_stream_payload(&parsed)?;
+        for event in &parsed_events {
+            match event {
+                ChatStreamEvent::ContentDelta { .. }
+                | ChatStreamEvent::ReasoningDelta { .. }
+                | ChatStreamEvent::ToolCallDelta { .. } => {
+                    self.saw_usable_output = true;
+                }
+                ChatStreamEvent::Finish { .. } => {
+                    self.saw_finish_or_done = true;
+                }
+                ChatStreamEvent::Usage(_) => {
+                    self.saw_usage = true;
+                }
+            }
+        }
+        events.extend(parsed_events);
         Ok(())
     }
 
@@ -181,14 +208,13 @@ fn parse_chat_stream_payload(payload: &Value) -> Result<Vec<ChatStreamEvent>> {
         let delta = &choice["delta"];
         if let Some(text) = delta["reasoning_content"]
             .as_str()
-            .or_else(|| delta["reasoning"].as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| delta["reasoning"].as_str().filter(|s| !s.is_empty()))
         {
-            if !text.is_empty() {
-                events.push(ChatStreamEvent::ReasoningDelta {
-                    choice_index,
-                    text: text.to_string(),
-                });
-            }
+            events.push(ChatStreamEvent::ReasoningDelta {
+                choice_index,
+                text: text.to_string(),
+            });
         }
         if let Some(text) = delta["content"].as_str() {
             if !text.is_empty() {
@@ -217,7 +243,7 @@ fn parse_chat_stream_payload(payload: &Value) -> Result<Vec<ChatStreamEvent>> {
                 });
             }
         }
-        if let Some(reason) = choice["finish_reason"].as_str() {
+        if let Some(reason) = choice["finish_reason"].as_str().filter(|r| !r.is_empty()) {
             events.push(ChatStreamEvent::Finish {
                 choice_index,
                 reason: reason.to_string(),
@@ -299,5 +325,54 @@ mod tests {
         assert!(oversized
             .push(&vec![b'x'; MAX_SSE_BUFFER_BYTES + 1])
             .is_err());
+    }
+
+    #[test]
+    fn decoder_errors_on_premature_eof_and_accepts_done_or_finish_reason() {
+        // 1. 0-byte / keepalive-only clean EOF without [DONE] or finish_reason -> Err.
+        let mut empty = OpenAiSseDecoder::default();
+        assert!(empty.push(b": keepalive\n\n").unwrap().is_empty());
+        let err = empty.finish().unwrap_err().to_string();
+        assert!(err.contains("prematurely"), "{err}");
+
+        // 2. Truncated mid-stream clean EOF (content without finish_reason/[DONE]/usage) -> Err.
+        let mut truncated = OpenAiSseDecoder::default();
+        let evs = truncated
+            .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"half\"},\"finish_reason\":null}]}\n\n")
+            .unwrap();
+        assert_eq!(content(&evs), ["half"]);
+        assert!(truncated.finish().is_err());
+
+        // 3. Valid stream terminated by [DONE] -> Ok.
+        let mut with_done = OpenAiSseDecoder::default();
+        let evs = with_done
+            .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n")
+            .unwrap();
+        assert_eq!(content(&evs), ["hi"]);
+        assert!(with_done.finish().unwrap().is_empty());
+
+        // 4. Valid stream terminated by non-null finish_reason (without [DONE]) -> Ok.
+        let mut with_finish = OpenAiSseDecoder::default();
+        let evs = with_finish
+            .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n")
+            .unwrap();
+        assert_eq!(content(&evs), ["hi"]);
+        assert!(with_finish.finish().unwrap().is_empty());
+    }
+
+    #[test]
+    fn empty_reasoning_content_does_not_shadow_reasoning_field() {
+        let mut dec = OpenAiSseDecoder::default();
+        let payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\",\"reasoning\":\"deep step\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = dec.push(payload.as_bytes()).unwrap();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            ChatStreamEvent::ReasoningDelta { text, .. } if text == "deep step"
+        )));
+        assert_eq!(content(&events), ["answer"]);
     }
 }

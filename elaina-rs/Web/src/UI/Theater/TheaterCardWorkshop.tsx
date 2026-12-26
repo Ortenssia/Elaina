@@ -211,6 +211,12 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   const [dirty, setDirty] = useState(false);
   const dirtyRef = useRef(false);
   const cardLoadSeqRef = useRef(0);
+  const [hydratingCardId, setHydratingCardId] = useState<string | null>(
+    initialCard.isSummary && initialCard.id ? initialCard.id : null,
+  );
+  const isHydrating = Boolean(draft.isSummary || hydratingCardId);
+  const hydratingRef = useRef(isHydrating);
+  hydratingRef.current = isHydrating;
   const [section, setSection] = useState<WorkshopSection>("basic");
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -236,17 +242,27 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   const [coverPromptDraft, setCoverPromptDraft] = useState("");
 
   useEffect(() => {
-    if (!draft.id || !draft.isSummary || !onEnsureFullCard) return;
+    if (!draft.id || !draft.isSummary) return;
     let cancelled = false;
     const seq = ++cardLoadSeqRef.current;
-    void onEnsureFullCard(draft.id).then((full) => {
-      if (cancelled || seq !== cardLoadSeqRef.current || dirtyRef.current || !full || full.isSummary) {
-        return;
-      }
-      setDraft(JSON.parse(JSON.stringify(full)));
-      setSelectedLoreId(full.lorebook[0]?.id ?? "");
-      setSelectedRegexId(full.regexScripts?.[0]?.id ?? "");
-    });
+    setHydratingCardId(draft.id);
+    const fetcher = onEnsureFullCard
+      ? onEnsureFullCard(draft.id)
+      : theaterApi.getCard(draft.id).catch(() => null);
+    void fetcher
+      .then((full) => {
+        if (cancelled || seq !== cardLoadSeqRef.current || dirtyRef.current || !full || full.isSummary) {
+          return;
+        }
+        setDraft(JSON.parse(JSON.stringify(full)));
+        setSelectedLoreId(full.lorebook[0]?.id ?? "");
+        setSelectedRegexId(full.regexScripts?.[0]?.id ?? "");
+      })
+      .finally(() => {
+        if (!cancelled && seq === cardLoadSeqRef.current) {
+          setHydratingCardId(null);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -286,7 +302,11 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
 
   const mutateDraft = useCallback(
     (updater: (prev: TheaterCharacterCard) => TheaterCharacterCard) => {
-      setDraft((prev) => updater(prev));
+      if (hydratingRef.current) return;
+      setDraft((prev) => {
+        if (prev.isSummary) return prev;
+        return updater(prev);
+      });
       dirtyRef.current = true;
       setDirty(true);
     },
@@ -295,6 +315,10 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
 
   // Debounced real-BPE Token budget & static lint
   useEffect(() => {
+    if (draft.isSummary || hydratingCardId) {
+      setLintReport(null);
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void theaterApi
@@ -310,7 +334,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [draft]);
+  }, [draft, hydratingCardId]);
 
   useEffect(() => {
     if (copilotScrollRef.current) {
@@ -321,6 +345,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   const loadCardIntoEditor = (card: TheaterCharacterCard) => {
     cardLoadSeqRef.current += 1;
     dirtyRef.current = false;
+    setHydratingCardId(card.isSummary && card.id ? card.id : null);
     setDraft(JSON.parse(JSON.stringify(card)));
     setPendingAvatarB64(null);
     setDirty(false);
@@ -357,10 +382,15 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   };
 
   const handleDuplicateCurrent = async () => {
+    if (draft.isSummary || hydratingRef.current) {
+      flashNotice("角色卡完整数据正在加载中，请稍候再复刻");
+      return;
+    }
     if (!draft.id) {
       flashNotice("当前是尚未保存的新草稿，直接编辑即可");
       return;
     }
+    if (!confirmDiscardIfDirty("复刻当前角色卡为二创草稿")) return;
     theaterFoley.playClick("brass");
     setSaving(true);
     try {
@@ -376,6 +406,10 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   };
 
   const handleSaveDraft = async (): Promise<TheaterCharacterCard | null> => {
+    if (draft.isSummary || hydratingRef.current) {
+      flashNotice("角色卡完整数据正在加载中，请稍候再保存");
+      return null;
+    }
     if (!draft.name.trim()) {
       flashNotice("请先填写角色卡名称");
       setSection("basic");
@@ -400,6 +434,10 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   };
 
   const handleHotPlaytestClick = async () => {
+    if (draft.isSummary || hydratingRef.current) {
+      flashNotice("角色卡完整数据正在加载中，请稍候再试玩");
+      return;
+    }
     setPlaytesting(true);
     try {
       const saved = dirty || !draft.id ? await handleSaveDraft() : draft;
@@ -411,10 +449,19 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   };
 
   const handleExport = async (format: "png" | "json_v3" | "json_v2") => {
+    if (draft.isSummary || hydratingRef.current) {
+      flashNotice("角色卡完整数据正在加载中，请稍候再导出");
+      return;
+    }
     setExporting(true);
     theaterFoley.playClick("brass");
     try {
-      const targetCard = dirty && draft.name.trim() ? (await handleSaveDraft()) ?? draft : draft;
+      let targetCard = draft;
+      if (dirty) {
+        const saved = await handleSaveDraft();
+        if (!saved) return;
+        targetCard = saved;
+      }
       const res = await theaterApi.exportCard(targetCard, format);
       if (res.base64) {
         triggerBrowserDownload(base64ToBlob(res.base64, res.mimeType), res.filename);
@@ -431,7 +478,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
 
   const handleSendCopilot = async (overrideMessage?: string) => {
     const msg = (overrideMessage ?? copilotInput).trim();
-    if (!msg || copilotBusy) return;
+    if (!msg || copilotBusy || hydratingRef.current) return;
     theaterFoley.playClick("soft");
     if (!overrideMessage) setCopilotInput("");
 
@@ -616,16 +663,18 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               const existingIdx = list.findIndex(
                 (r) => r.id === id || (raw.name && r.name === raw.name),
               );
+              const existing = existingIdx >= 0 ? list[existingIdx] : undefined;
               const merged: TheaterRegexScript = {
-                id: existingIdx >= 0 ? list[existingIdx].id : id,
-                name: raw.name ?? "新轻前端组件",
-                enabled: raw.enabled ?? true,
-                findRegex: raw.findRegex ?? "",
-                replaceString: raw.replaceString ?? "",
-                placement: raw.placement ?? ["ai_output"],
-                markdownOnly: raw.markdownOnly ?? true,
-                promptOnly: raw.promptOnly ?? false,
-                runOnEdit: raw.runOnEdit ?? false,
+                ...(existing ?? {}),
+                id: existing ? existing.id : id,
+                name: raw.name ?? existing?.name ?? "新轻前端组件",
+                enabled: raw.enabled ?? existing?.enabled ?? true,
+                findRegex: raw.findRegex ?? existing?.findRegex ?? "",
+                replaceString: raw.replaceString ?? existing?.replaceString ?? "",
+                placement: raw.placement ?? existing?.placement ?? ["ai_output"],
+                markdownOnly: raw.markdownOnly ?? existing?.markdownOnly ?? true,
+                promptOnly: raw.promptOnly ?? existing?.promptOnly ?? false,
+                runOnEdit: raw.runOnEdit ?? existing?.runOnEdit ?? false,
               };
               if (existingIdx >= 0) {
                 list[existingIdx] = merged;
@@ -647,6 +696,10 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   );
 
   const handleAdoptProposal = (turnId: string, proposal: TheaterCardCopilotProposal) => {
+    if (hydratingRef.current) {
+      flashNotice("角色卡完整数据正在加载中，请稍候再采纳提案");
+      return;
+    }
     theaterFoley.playClick("brass");
     applyProposalToDraft(proposal);
     setCopilotTurns((prev) =>
@@ -671,6 +724,10 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   };
 
   const handleAdoptAllProposals = (turn: CopilotChatTurn) => {
+    if (hydratingRef.current) {
+      flashNotice("角色卡完整数据正在加载中，请稍候再采纳提案");
+      return;
+    }
     if (!turn.proposals?.length) return;
     theaterFoley.playWaxSeal();
     const nextApplied: Record<string, "applied" | "dismissed"> = { ...(turn.appliedIds ?? {}) };
@@ -688,10 +745,15 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   };
 
   const handleUploadCoverFile = (file: File) => {
+    if (hydratingRef.current) {
+      flashNotice("角色卡完整数据正在加载中，请稍候再上传封面");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === "string") {
+      if (typeof reader.result === "string" && !hydratingRef.current) {
         setPendingAvatarB64(reader.result);
+        dirtyRef.current = true;
         setDirty(true);
         flashNotice(`已载入封面预览「${file.name}」，点击保存草稿后生效`);
       }
@@ -712,6 +774,10 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   };
 
   const handleGenerateCover = async () => {
+    if (draft.isSummary || hydratingRef.current) {
+      flashNotice("角色卡完整数据正在加载中，请稍候再生成封面");
+      return;
+    }
     const prompt =
       coverPromptDraft.trim() ||
       `anime visual novel character portrait, ${draft.name}, ${draft.description.slice(0, 260)}, detailed lighting, high quality illustration`;
@@ -733,13 +799,22 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   };
 
   const handleExportWorkspace = async () => {
+    if (draft.isSummary || hydratingRef.current) {
+      flashNotice("角色卡完整数据正在加载中，请稍候再导出");
+      return;
+    }
     if (!workspaceDir.trim()) {
       flashNotice("请填写本地工程目录路径（如 E:/MyCards/my-world）");
       return;
     }
     setSyncingWorkspace(true);
     try {
-      const target = dirty && draft.name.trim() ? (await handleSaveDraft()) ?? draft : draft;
+      let target = draft;
+      if (dirty) {
+        const saved = await handleSaveDraft();
+        if (!saved) return;
+        target = saved;
+      }
       const res = await theaterApi.exportCardWorkspace(target, workspaceDir.trim());
       flashNotice(
         `已导出源码目录（共 ${res.filesWritten} 个文件：${res.lorebookFiles} 条世界书 + ${res.greetingFiles} 条开场白）`,
@@ -848,12 +923,27 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               if (id === "__new__" || id === draft.id) return;
               const found = cards.find((c) => c.id === id);
               if (found && confirmDiscardIfDirty(`切换到「${found.name}」`)) {
-                if (found.isSummary && onEnsureFullCard) {
+                if (found.isSummary) {
                   const seq = ++cardLoadSeqRef.current;
-                  void onEnsureFullCard(found.id).then((full) => {
-                    if (seq !== cardLoadSeqRef.current) return;
-                    loadCardIntoEditor(full ?? found);
-                  });
+                  setHydratingCardId(found.id);
+                  const fetcher = onEnsureFullCard
+                    ? onEnsureFullCard(found.id)
+                    : theaterApi.getCard(found.id).catch(() => null);
+                  void fetcher
+                    .then((full) => {
+                      if (seq !== cardLoadSeqRef.current) return;
+                      if (full && !full.isSummary) {
+                        loadCardIntoEditor(full);
+                      } else {
+                        setHydratingCardId(null);
+                        flashNotice(`加载角色卡「${found.name}」完整内容失败，请重试`);
+                      }
+                    })
+                    .catch(() => {
+                      if (seq !== cardLoadSeqRef.current) return;
+                      setHydratingCardId(null);
+                      flashNotice(`加载角色卡「${found.name}」完整内容失败，请重试`);
+                    });
                 } else {
                   loadCardIntoEditor(found);
                 }
@@ -875,7 +965,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
             <GrimoireButton
               variant="parchment"
               size="xs"
-              disabled={saving || !draft.id}
+              disabled={saving || isHydrating || !draft.id}
               onClick={() => void handleDuplicateCurrent()}
               title="复制当前角色卡为独立草稿用于二创改写"
             >
@@ -901,15 +991,15 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
           <GrimoireButton
             variant={dirty ? "seal" : "parchment"}
             size="xs"
-            disabled={saving}
+            disabled={saving || isHydrating}
             onClick={() => void handleSaveDraft()}
           >
-            {saving ? "保存中…" : dirty ? "● 保存草稿" : "已保存"}
+            {isHydrating ? "加载完整卡中…" : saving ? "保存中…" : dirty ? "● 保存草稿" : "已保存"}
           </GrimoireButton>
           <GrimoireButton
             variant="seal"
             size="xs"
-            disabled={playtesting || saving}
+            disabled={playtesting || saving || isHydrating}
             onClick={() => void handleHotPlaytestClick()}
             title="保存草稿并立刻在剧场中开启新篇章试玩测试"
           >
@@ -919,7 +1009,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
           <GrimoireButton
             variant="parchment"
             size="xs"
-            disabled={exporting}
+            disabled={exporting || isHydrating}
             onClick={() => void handleExport("png")}
             title="导出含 V2 + V3 元数据的标准酒馆 PNG 角色卡"
           >
@@ -1014,6 +1104,20 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
 
         {/* Center Column: Active Section Canvas */}
         <main className="min-h-0 overflow-y-auto p-5 space-y-5">
+          {isHydrating && (
+            <div className="flex items-center gap-2 rounded-[8px] border border-[#D8C194] bg-[#FBF4E4] px-3.5 py-2 text-[12.5px] text-[#7D5B2B]">
+              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-[#8E3535]" />
+              <span>
+                正在按需加载角色卡完整内容（人设、开场白、内嵌世界书与正则），加载完成后即可编辑、试玩或导出……
+              </span>
+            </div>
+          )}
+          <fieldset
+            disabled={isHydrating}
+            className={`min-w-0 border-0 p-0 m-0 space-y-5 ${
+              isHydrating ? "opacity-65 pointer-events-none" : ""
+            }`}
+          >
           {section === "basic" && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-3.5 md:grid-cols-[1fr_120px_1fr]">
@@ -1475,6 +1579,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       <Select
                         tone="auto"
                         size="sm"
+                        disabled={isHydrating}
                         aria-label="注入位置"
                         value={selectedLore.position ?? "after_char"}
                         onChange={(val) => {
@@ -1924,7 +2029,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                   <GrimoireButton
                     variant="seal"
                     size="sm"
-                    disabled={exporting}
+                    disabled={exporting || isHydrating}
                     onClick={() => void handleExport("png")}
                   >
                     导出标准 PNG 卡图（含 chara + ccv3）
@@ -1932,7 +2037,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                   <GrimoireButton
                     variant="parchment"
                     size="sm"
-                    disabled={exporting}
+                    disabled={exporting || isHydrating}
                     onClick={() => void handleExport("json_v3")}
                   >
                     导出 V3 JSON
@@ -1940,7 +2045,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                   <GrimoireButton
                     variant="parchment"
                     size="sm"
-                    disabled={exporting}
+                    disabled={exporting || isHydrating}
                     onClick={() => void handleExport("json_v2")}
                   >
                     导出 V2 JSON
@@ -1966,7 +2071,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                   <GrimoireButton
                     variant="parchment"
                     size="sm"
-                    disabled={syncingWorkspace}
+                    disabled={syncingWorkspace || isHydrating}
                     onClick={() => void handleExportWorkspace()}
                   >
                     导出至目录
@@ -2029,6 +2134,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               </div>
             </div>
           )}
+          </fieldset>
         </main>
 
         {/* Right Column: Built-in AI Card Copilot with Reviewable Diff Proposals */}
@@ -2080,7 +2186,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               <button
                 key={q}
                 type="button"
-                disabled={copilotBusy}
+                disabled={copilotBusy || isHydrating}
                 onClick={() => void handleSendCopilot(q)}
                 className="rounded-full border border-[#D4C09B] bg-[#FBF6EA] px-2.5 py-1 text-[12px] text-[#5B452E] hover:border-[#8E3535] hover:text-[#7D2828] disabled:opacity-45 cursor-pointer"
               >
@@ -2200,6 +2306,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
             <div className="flex gap-2">
               <textarea
                 rows={2}
+                disabled={isHydrating}
                 value={copilotInput}
                 onChange={(e) => setCopilotInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -2208,13 +2315,17 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                     void handleSendCopilot();
                   }
                 }}
-                placeholder="告诉写卡副驾驶你想写什么或怎么改… (Enter 发送)"
-                className="min-w-0 flex-1 rounded-[7px] border border-[#D4C2A2] bg-white px-3 py-2 text-[12.5px] text-[#2F2418] focus:border-[#8E3535] focus:outline-none resize-none select-text"
+                placeholder={
+                  isHydrating
+                    ? "角色卡完整内容加载中，请稍候……"
+                    : "告诉写卡副驾驶你想写什么或怎么改… (Enter 发送)"
+                }
+                className="min-w-0 flex-1 rounded-[7px] border border-[#D4C2A2] bg-white px-3 py-2 text-[12.5px] text-[#2F2418] focus:border-[#8E3535] focus:outline-none resize-none select-text disabled:opacity-60"
               />
               <GrimoireButton
                 variant="seal"
                 size="sm"
-                disabled={copilotBusy || !copilotInput.trim()}
+                disabled={copilotBusy || isHydrating || !copilotInput.trim()}
                 onClick={() => void handleSendCopilot()}
                 className="self-end"
               >

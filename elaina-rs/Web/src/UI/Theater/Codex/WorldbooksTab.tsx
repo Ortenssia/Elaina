@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
   THEATER_LOREBOOK_POSITION_OPTIONS,
   theaterApi,
@@ -97,14 +97,63 @@ export default function WorldbooksTab({
   );
   const lastLoadedWbRef = useRef<{ key: string; json: string } | null>(null);
   const wbDirtyRef = useRef(false);
+  const [hydratedCardsById, setHydratedCardsById] = useState<
+    Record<string, TheaterCharacterCard>
+  >({});
+  const [hydratingCardId, setHydratingCardId] = useState<string | null>(null);
+  const cardHydratingIdsRef = useRef<Set<string>>(new Set());
 
-  const isEditingCardLore = selectedWbKey.startsWith("card:") && Boolean(activeCard);
+  const hydrateSlimCard = useCallback(
+    (cardId: string) => {
+      if (!cardId || cardHydratingIdsRef.current.has(cardId)) return;
+      cardHydratingIdsRef.current.add(cardId);
+      setHydratingCardId(cardId);
+      theaterApi
+        .getCard(cardId)
+        .then((fullCard) => {
+          if (!hydration.isCodexMountedRef.current) return;
+          const normalized: TheaterCharacterCard = {
+            ...fullCard,
+            isSummary: false,
+            lorebookCount: fullCard.lorebookCount ?? fullCard.lorebook?.length ?? 0,
+          };
+          setHydratedCardsById((prev) => ({ ...prev, [normalized.id]: normalized }));
+        })
+        .catch((err) => {
+          if (hydration.isCodexMountedRef.current) {
+            setNotice(`按需加载角色卡内嵌世界书失败：${String(err)}`);
+          }
+        })
+        .finally(() => {
+          cardHydratingIdsRef.current.delete(cardId);
+          if (hydration.isCodexMountedRef.current) {
+            setHydratingCardId((prev) => (prev === cardId ? null : prev));
+          }
+        });
+    },
+    [hydration.isCodexMountedRef, setNotice],
+  );
+
+  const effectiveActiveCard = useMemo(() => {
+    if (!activeCard) return null;
+    if (!activeCard.isSummary) return activeCard;
+    const hydrated = hydratedCardsById[activeCard.id];
+    if (hydrated && !hydrated.isSummary) return hydrated;
+    return activeCard;
+  }, [activeCard, hydratedCardsById]);
+
+  const isEditingCardLore = selectedWbKey.startsWith("card:") && Boolean(effectiveActiveCard);
+  const isCardLoreHydrating = Boolean(
+    isEditingCardLore &&
+      (effectiveActiveCard?.isSummary || hydratingCardId === effectiveActiveCard?.id),
+  );
   const isSelectedWbHydrating = Boolean(
-    !isEditingCardLore &&
-      (wbDraft?.slim ||
-        (selectedWbKey &&
-          !selectedWbKey.startsWith("card:") &&
-          hydration.hydratingWbId === selectedWbKey)),
+    isCardLoreHydrating ||
+      (!isEditingCardLore &&
+        (wbDraft?.slim ||
+          (selectedWbKey &&
+            !selectedWbKey.startsWith("card:") &&
+            hydration.hydratingWbId === selectedWbKey))),
   );
 
   const savedSelectedWb = useMemo(
@@ -117,14 +166,21 @@ export default function WorldbooksTab({
 
   const wbDirty = useMemo(() => {
     if (isSelectedWbHydrating) return false;
-    if (isEditingCardLore && activeCard) {
-      return JSON.stringify(cardLoreDraft) !== JSON.stringify(activeCard.lorebook ?? []);
+    if (isEditingCardLore && effectiveActiveCard && !effectiveActiveCard.isSummary) {
+      return JSON.stringify(cardLoreDraft) !== JSON.stringify(effectiveActiveCard.lorebook ?? []);
     }
     if (wbDraft && savedSelectedWb && !wbDraft.slim && !savedSelectedWb.slim) {
       return JSON.stringify(wbDraft) !== JSON.stringify(savedSelectedWb);
     }
     return false;
-  }, [isSelectedWbHydrating, isEditingCardLore, activeCard, cardLoreDraft, wbDraft, savedSelectedWb]);
+  }, [
+    isSelectedWbHydrating,
+    isEditingCardLore,
+    effectiveActiveCard,
+    cardLoreDraft,
+    wbDraft,
+    savedSelectedWb,
+  ]);
   wbDirtyRef.current = wbDirty;
 
   useEffect(() => {
@@ -157,7 +213,7 @@ export default function WorldbooksTab({
     ) {
       return;
     }
-    const cardKey = activeCard ? `card:${activeCard.id}` : "";
+    const cardKey = effectiveActiveCard ? `card:${effectiveActiveCard.id}` : "";
     const requestedKey = initialWorldbookJump.worldbookKey?.trim() || "";
     const targetNameLower = initialWorldbookJump.entryName?.trim().toLowerCase() || "";
     const findMatch = (entries: TheaterLorebookEntry[]): TheaterLorebookEntry | undefined => {
@@ -177,10 +233,10 @@ export default function WorldbooksTab({
 
     let resolvedWbKey = "";
     let resolvedEntryId = "";
-    if (requestedKey && requestedKey === cardKey && activeCard) {
-      const hit = findMatch(activeCard.lorebook ?? []);
+    if (requestedKey && requestedKey === cardKey && effectiveActiveCard) {
+      const hit = findMatch(effectiveActiveCard.lorebook ?? []);
       resolvedWbKey = cardKey;
-      resolvedEntryId = hit?.id ?? activeCard.lorebook?.[0]?.id ?? "";
+      resolvedEntryId = hit?.id ?? effectiveActiveCard.lorebook?.[0]?.id ?? "";
     } else if (requestedKey) {
       const wb = worldbooks.find((w) => w.id === requestedKey);
       if (wb) {
@@ -190,8 +246,8 @@ export default function WorldbooksTab({
       }
     }
     if (!resolvedWbKey) {
-      if (activeCard && cardKey) {
-        const hit = findMatch(activeCard.lorebook ?? []);
+      if (effectiveActiveCard && cardKey) {
+        const hit = findMatch(effectiveActiveCard.lorebook ?? []);
         if (hit) {
           resolvedWbKey = cardKey;
           resolvedEntryId = hit.id;
@@ -261,13 +317,43 @@ export default function WorldbooksTab({
       scanDepth: null,
     };
 
-    if (targetCardKey && activeCard) {
+    if (targetCardKey && effectiveActiveCard) {
       onSelectedWbKeyChange(targetCardKey);
-      const nextList = [...(activeCard.lorebook ?? []), entry];
-      lastLoadedWbRef.current = { key: targetCardKey, json: JSON.stringify(activeCard.lorebook ?? []) };
-      setCardLoreDraft(nextList);
-      setSelectedEntryId(entryId);
-      setNotice(`已带入摘录词条「${cleanName}」，调整关键词后点击保存即可生效`);
+      if (effectiveActiveCard.isSummary) {
+        void theaterApi
+          .getCard(effectiveActiveCard.id)
+          .then((fullCard) => {
+            if (!hydration.isCodexMountedRef.current) return;
+            const normalized: TheaterCharacterCard = {
+              ...fullCard,
+              isSummary: false,
+              lorebookCount: fullCard.lorebookCount ?? fullCard.lorebook?.length ?? 0,
+            };
+            setHydratedCardsById((prev) => ({ ...prev, [normalized.id]: normalized }));
+            const nextList = [...(normalized.lorebook ?? []), entry];
+            lastLoadedWbRef.current = {
+              key: targetCardKey,
+              json: JSON.stringify(normalized.lorebook ?? []),
+            };
+            setCardLoreDraft(nextList);
+            setSelectedEntryId(entryId);
+            setNotice(`已带入摘录词条「${cleanName}」，调整关键词后点击保存即可生效`);
+          })
+          .catch((err) => {
+            if (hydration.isCodexMountedRef.current) {
+              setNotice(`加载角色卡内嵌世界书失败，无法带入摘录词条：${String(err)}`);
+            }
+          });
+      } else {
+        const nextList = [...(effectiveActiveCard.lorebook ?? []), entry];
+        lastLoadedWbRef.current = {
+          key: targetCardKey,
+          json: JSON.stringify(effectiveActiveCard.lorebook ?? []),
+        };
+        setCardLoreDraft(nextList);
+        setSelectedEntryId(entryId);
+        setNotice(`已带入摘录词条「${cleanName}」，调整关键词后点击保存即可生效`);
+      }
     } else if (firstWb) {
       onSelectedWbKeyChange(firstWb.id);
       if (firstWb.slim) {
@@ -308,9 +394,12 @@ export default function WorldbooksTab({
 
   // Sync selected worldbook / card lorebook draft without wiping unsaved edits on snapshot refresh
   useEffect(() => {
-    const cardKey = activeCard ? `card:${activeCard.id}` : "";
+    const cardKey = effectiveActiveCard ? `card:${effectiveActiveCard.id}` : "";
     if (!selectedWbKey) {
-      if (cardKey && (activeCard?.lorebook?.length ?? 0) > 0) {
+      const cardLoreCount = effectiveActiveCard?.isSummary
+        ? (effectiveActiveCard.lorebookCount ?? effectiveActiveCard.lorebook.length)
+        : (effectiveActiveCard?.lorebook?.length ?? 0);
+      if (cardKey && cardLoreCount > 0) {
         onSelectedWbKeyChange(cardKey);
       } else if (worldbooks.length > 0) {
         onSelectedWbKeyChange(worldbooks[0].id);
@@ -319,9 +408,13 @@ export default function WorldbooksTab({
       }
       return;
     }
-    if (selectedWbKey.startsWith("card:") && activeCard) {
+    if (selectedWbKey.startsWith("card:") && effectiveActiveCard) {
       setWbDraft(null);
-      const sourceJson = JSON.stringify(activeCard.lorebook ?? []);
+      if (effectiveActiveCard.isSummary) {
+        hydrateSlimCard(effectiveActiveCard.id);
+        return;
+      }
+      const sourceJson = JSON.stringify(effectiveActiveCard.lorebook ?? []);
       const sameLoaded = lastLoadedWbRef.current?.key === selectedWbKey;
       if (sameLoaded) {
         if (wbDirtyRef.current) return;
@@ -331,9 +424,19 @@ export default function WorldbooksTab({
       const cloned: TheaterLorebookEntry[] = JSON.parse(sourceJson);
       setCardLoreDraft(cloned);
       const pending = pendingJumpEntryRef.current;
-      if (pending && pending.wbKey === selectedWbKey && cloned.some((e) => e.id === pending.entryId)) {
+      if (pending && pending.wbKey === selectedWbKey) {
+        const targetNameLower = (pending.entryName ?? "").trim().toLowerCase();
+        const matchedEntry =
+          (pending.entryId && cloned.find((e) => e.id === pending.entryId)) ||
+          (targetNameLower
+            ? cloned.find(
+                (e) =>
+                  (e.name ?? "").trim().toLowerCase() === targetNameLower ||
+                  (e.keys ?? []).some((k) => k.trim().toLowerCase() === targetNameLower),
+              )
+            : undefined);
         pendingJumpEntryRef.current = null;
-        setSelectedEntryId(pending.entryId);
+        setSelectedEntryId(matchedEntry?.id ?? cloned[0]?.id ?? "");
       } else if (!selectedEntryId || !cloned.some((e) => e.id === selectedEntryId)) {
         setSelectedEntryId(cloned[0]?.id ?? "");
       }
@@ -378,7 +481,7 @@ export default function WorldbooksTab({
         setWbDraft(null);
       }
     }
-  }, [selectedWbKey, worldbooks, activeCard]);
+  }, [selectedWbKey, worldbooks, effectiveActiveCard, hydrateSlimCard]);
 
   const currentEntries = isEditingCardLore ? cardLoreDraft : (wbDraft?.entries ?? []);
   const activeEntry = currentEntries.find((e) => e.id === selectedEntryId) ?? null;
@@ -393,7 +496,7 @@ export default function WorldbooksTab({
   }, [activeWbEntryScrollKey, wbScrollMapRef]);
 
   const updateActiveEntry = (patch: Partial<TheaterLorebookEntry>) => {
-    if (!selectedEntryId) return;
+    if (!selectedEntryId || isSelectedWbHydrating) return;
     if (isEditingCardLore) {
       setCardLoreDraft((prev) =>
         prev.map((e) => (e.id === selectedEntryId ? { ...e, ...patch } : e)),
@@ -411,6 +514,7 @@ export default function WorldbooksTab({
   };
 
   const addLoreEntry = () => {
+    if (isSelectedWbHydrating) return;
     const entry: TheaterLorebookEntry = {
       id: makeClientId("lore"),
       name: "新词条",
@@ -441,6 +545,7 @@ export default function WorldbooksTab({
   };
 
   const deleteLoreEntry = (entryId: string) => {
+    if (isSelectedWbHydrating) return;
     if (isEditingCardLore) {
       setCardLoreDraft((prev) => prev.filter((e) => e.id !== entryId));
     } else {
@@ -454,20 +559,39 @@ export default function WorldbooksTab({
   };
 
   const handleSaveWorldbook = async () => {
+    if (
+      isEditingCardLore &&
+      (!effectiveActiveCard ||
+        effectiveActiveCard.isSummary ||
+        hydratingCardId === effectiveActiveCard.id)
+    ) {
+      showFlash("角色卡内嵌世界书正在加载中，请稍候再保存");
+      return;
+    }
     if (!isEditingCardLore && (!wbDraft || wbDraft.slim || hydration.hydratingWbId === wbDraft.id)) {
       showFlash("世界书词条正在加载中，请稍候再保存");
       return;
     }
     setBusy(true);
     try {
-      if (isEditingCardLore && activeCard) {
-        await theaterApi.updateCardLorebook(activeCard.id, cardLoreDraft);
+      if (isEditingCardLore && effectiveActiveCard) {
+        await theaterApi.updateCardLorebook(effectiveActiveCard.id, cardLoreDraft);
+        const savedLoreJson = JSON.stringify(cardLoreDraft);
         lastLoadedWbRef.current = {
-          key: `card:${activeCard.id}`,
-          json: JSON.stringify(cardLoreDraft),
+          key: `card:${effectiveActiveCard.id}`,
+          json: savedLoreJson,
         };
+        setHydratedCardsById((prev) => ({
+          ...prev,
+          [effectiveActiveCard.id]: {
+            ...effectiveActiveCard,
+            isSummary: false,
+            lorebook: JSON.parse(savedLoreJson),
+            lorebookCount: cardLoreDraft.length,
+          },
+        }));
         await reloadAll();
-        showFlash(`已保存「${activeCard.name}」卡片内嵌世界书（${cardLoreDraft.length} 条）`);
+        showFlash(`已保存「${effectiveActiveCard.name}」卡片内嵌世界书（${cardLoreDraft.length} 条）`);
       } else if (wbDraft) {
         const saved = await theaterApi.saveWorldbook(wbDraft);
         const normalizedSaved: TheaterWorldbook = {
@@ -895,12 +1019,22 @@ export default function WorldbooksTab({
       {wbDraft || isEditingCardLore ? (
         <div className={`${cardBg} flex min-h-0 flex-col overflow-hidden`}>
           {isSelectedWbHydrating && (
-            <div className="border-b border-[#D8C194] bg-[#FBF4E4] px-4 py-2 text-[12.5px] text-[#7D5B2B]">
-              正在按需加载世界书完整词条内容，加载完成后即可编辑与保存……
+            <div className="flex items-center gap-2 border-b border-[#D8C194] bg-[#FBF4E4] px-4 py-2 text-[12.5px] text-[#7D5B2B]">
+              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-[#8E3535]" />
+              <span>
+                {isCardLoreHydrating
+                  ? "正在按需加载角色卡内嵌世界书，加载完成后即可编辑与保存……"
+                  : "正在按需加载世界书完整词条内容，加载完成后即可编辑与保存……"}
+              </span>
             </div>
           )}
           {/* Worldbook top config bar */}
-          <div className="space-y-2 border-b border-[#E4D5B8] bg-[#F7EFE0]/70 p-3">
+          <fieldset
+            disabled={isSelectedWbHydrating}
+            className={`space-y-2 border-0 border-b border-[#E4D5B8] bg-[#F7EFE0]/70 m-0 p-3 ${
+              isSelectedWbHydrating ? "opacity-65 pointer-events-none" : ""
+            }`}
+          >
             {wbDraft ? (
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -1140,10 +1274,15 @@ export default function WorldbooksTab({
                 )}
               </div>
             )}
-          </div>
+          </fieldset>
 
           {/* Dual-pane entries list + entry editor */}
-          <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[236px_minmax(0,1fr)]">
+          <fieldset
+            disabled={isSelectedWbHydrating}
+            className={`grid min-h-0 flex-1 grid-cols-1 overflow-hidden border-0 m-0 p-0 lg:grid-cols-[236px_minmax(0,1fr)] ${
+              isSelectedWbHydrating ? "opacity-65 pointer-events-none" : ""
+            }`}
+          >
             <div className="flex min-h-0 flex-col border-b border-[#E5D7BC] p-2.5 lg:border-b-0 lg:border-r">
               <button type="button" onClick={addLoreEntry} className={`${btnInk} mb-2 w-full`}>
                 + 新增词条
@@ -1463,11 +1602,13 @@ export default function WorldbooksTab({
                 </div>
               ) : (
                 <div className="flex h-full items-center justify-center text-[12.5px] text-[#8B7659]">
-                  在左侧选择或新增一条词条进行编辑
+                  {isSelectedWbHydrating
+                    ? "正在加载完整词条列表……"
+                    : "在左侧选择或新增一条词条进行编辑"}
                 </div>
               )}
             </div>
-          </div>
+          </fieldset>
 
           <div className="flex items-center justify-end gap-2 border-t border-[#DECBA8] bg-[#F4E9D6]/85 px-4 py-2.5">
             {wbDirty && (

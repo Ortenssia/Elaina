@@ -1,4 +1,4 @@
-import { useEffect, type MouseEvent } from "react";
+import { type MouseEvent } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useFreeWindowSize } from "./useFreeWindowSize";
 import { commandBus } from "./commandBus";
@@ -6,11 +6,15 @@ import { commandBus } from "./commandBus";
 const appWindow = getCurrentWebviewWindow();
 
 interface UseWindowShellParams {
+  /**
+   * Retained for caller compatibility. Rust `WindowManager::apply_main_topmost_policy`
+   * is the single writer for `main` topmost state and `NativeStageBridge::host_topmost_allowed`.
+   */
   alwaysOnTop?: boolean;
   startupVisible?: boolean;
 }
 
-export const useWindowShell = ({ alwaysOnTop = true, startupVisible = false }: UseWindowShellParams) => {
+export const useWindowShell = ({ startupVisible = false }: UseWindowShellParams) => {
   const { isDesktop, isWindowReady } = useFreeWindowSize(startupVisible);
 
   const quitApp = () => {
@@ -25,12 +29,6 @@ export const useWindowShell = ({ alwaysOnTop = true, startupVisible = false }: U
     event.stopPropagation();
     void appWindow.startDragging().catch((err) => console.debug("Window drag ignored:", err));
   };
-
-  useEffect(() => {
-    void appWindow.setAlwaysOnTop(alwaysOnTop).catch((error) => {
-      console.warn("Failed to update window layer:", error);
-    });
-  }, [alwaysOnTop]);
 
   return {
     isDesktop,

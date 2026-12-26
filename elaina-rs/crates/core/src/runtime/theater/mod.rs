@@ -142,6 +142,7 @@ pub struct TheaterManager {
     catalog_loaded: Arc<AtomicBool>,
     storage_tracker: Arc<Mutex<SplitStorageTracker>>,
     dirty_entities: Arc<Mutex<DirtyCatalogSet>>,
+    in_flight_dirty: Arc<Mutex<DirtyCatalogSet>>,
     preset_storage_lock: Mutex<()>,
     catalog_dirty_version: Arc<AtomicU64>,
     catalog_flushed_version: Arc<AtomicU64>,
@@ -206,6 +207,7 @@ impl TheaterManager {
             catalog_loaded: Arc::new(AtomicBool::new(false)),
             storage_tracker: Arc::new(Mutex::new(SplitStorageTracker::default())),
             dirty_entities: Arc::new(Mutex::new(DirtyCatalogSet::default())),
+            in_flight_dirty: Arc::new(Mutex::new(DirtyCatalogSet::default())),
             preset_storage_lock: Mutex::new(()),
             catalog_dirty_version: Arc::new(AtomicU64::new(0)),
             catalog_flushed_version: Arc::new(AtomicU64::new(0)),
@@ -1180,7 +1182,13 @@ impl TheaterManager {
                 .dirty_entities
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            std::mem::take(&mut *d)
+            let mut in_flight = self
+                .in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut combined = std::mem::take(&mut *d);
+            combined.merge_from(std::mem::take(&mut *in_flight));
+            combined
         };
         let ver = self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst) + 1;
         // Always perform a full split write so untracked mutations (e.g. newly authored/duplicated
@@ -1220,6 +1228,10 @@ impl TheaterManager {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             d.clear();
+            self.in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
             self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
             return Ok(());
@@ -1232,8 +1244,13 @@ impl TheaterManager {
                 .dirty_entities
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let mut in_flight = self
+                .in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             pending.dirty_session_ids.remove(session_id);
-            pending.is_empty()
+            in_flight.dirty_session_ids.remove(session_id);
+            pending.is_empty() && in_flight.is_empty()
         };
         if pending_empty && !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
@@ -1260,6 +1277,10 @@ impl TheaterManager {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             d.clear();
+            self.in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
             self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
             return Ok(());
@@ -1275,9 +1296,15 @@ impl TheaterManager {
                 .dirty_entities
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let mut in_flight = self
+                .in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             pending.dirty_session_ids.remove(session_id);
             pending.meta_dirty = false;
-            pending.is_empty()
+            in_flight.dirty_session_ids.remove(session_id);
+            in_flight.meta_dirty = false;
+            pending.is_empty() && in_flight.is_empty()
         };
         if pending_empty && !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
@@ -1304,6 +1331,10 @@ impl TheaterManager {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             d.clear();
+            self.in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
             self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
             return Ok(());
@@ -1316,8 +1347,13 @@ impl TheaterManager {
                 .dirty_entities
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let mut in_flight = self
+                .in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             pending.dirty_card_ids.remove(card_id);
-            pending.is_empty()
+            in_flight.dirty_card_ids.remove(card_id);
+            pending.is_empty() && in_flight.is_empty()
         };
         if pending_empty && !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
@@ -1343,6 +1379,10 @@ impl TheaterManager {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             d.clear();
+            self.in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
             self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
             return Ok(());
@@ -1355,8 +1395,13 @@ impl TheaterManager {
                 .dirty_entities
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let mut in_flight = self
+                .in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             pending.dirty_preset_ids.remove(preset_id);
-            pending.is_empty()
+            in_flight.dirty_preset_ids.remove(preset_id);
+            pending.is_empty() && in_flight.is_empty()
         };
         if pending_empty && !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
@@ -1379,6 +1424,10 @@ impl TheaterManager {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             d.clear();
+            self.in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
             self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
             return Ok(());
@@ -1393,8 +1442,13 @@ impl TheaterManager {
                 .dirty_entities
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let mut in_flight = self
+                .in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             pending.meta_dirty = false;
-            pending.is_empty()
+            in_flight.meta_dirty = false;
+            pending.is_empty() && in_flight.is_empty()
         };
         if pending_empty && !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
@@ -1461,6 +1515,89 @@ impl TheaterManager {
         self.schedule_debounced_flush();
     }
 
+    fn build_dirty_snapshot(
+        guard: &TheaterCatalog,
+        migrated: bool,
+        taken: &DirtyCatalogSet,
+    ) -> DirtyCatalogSnapshot {
+        if !migrated || taken.full_rescan {
+            return DirtyCatalogSnapshot {
+                cards: Vec::new(),
+                sessions: Vec::new(),
+                presets: Vec::new(),
+                meta: None,
+                full_catalog: Some(guard.clone()),
+            };
+        }
+
+        let cards: Vec<(String, Option<(CharacterCard, u64, CardSummary)>)> = taken
+            .dirty_card_ids
+            .iter()
+            .filter_map(|id| {
+                if let Some(e) = guard.cards.get_hot_entry(id) {
+                    Some((
+                        id.clone(),
+                        Some((
+                            e.value.clone(),
+                            e.dirty_gen,
+                            CardSummary::from_card(&e.value),
+                        )),
+                    ))
+                } else if !guard.cards.contains_id(id) {
+                    Some((id.clone(), None))
+                } else {
+                    // Live cold entry already persisted on disk; skip so we never emit
+                    // a spurious deletion tombstone for an evicted session/card.
+                    None
+                }
+            })
+            .collect();
+        let sessions: Vec<(String, Option<(TheaterSession, u64, SessionSummary)>)> = taken
+            .dirty_session_ids
+            .iter()
+            .filter_map(|id| {
+                if let Some(e) = guard.sessions.get_hot_entry(id) {
+                    let card_hint = guard.cards.get_hot(&e.value.card_id);
+                    let prev_g = guard
+                        .sessions
+                        .summary(id)
+                        .and_then(|s| s.greeting_index);
+                    let resolved_g =
+                        infer_session_greeting_index(&e.value, card_hint).or(prev_g);
+                    let preview = extract_session_opening_preview(&e.value);
+                    let summary = SessionSummary::from_session(&e.value, resolved_g, preview);
+                    Some((id.clone(), Some((e.value.clone(), e.dirty_gen, summary))))
+                } else if !guard.sessions.contains_id(id) {
+                    Some((id.clone(), None))
+                } else {
+                    // Live cold entry already persisted on disk; skip so we never emit
+                    // a spurious deletion tombstone for an evicted session.
+                    None
+                }
+            })
+            .collect();
+        let presets: Vec<(String, Option<TheaterPreset>)> = taken
+            .dirty_preset_ids
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    guard.presets.iter().find(|p| &p.id == id).cloned(),
+                )
+            })
+            .collect();
+        let meta = taken
+            .meta_dirty
+            .then(|| TheaterCatalogMetaOwned::from_catalog(guard));
+        DirtyCatalogSnapshot {
+            cards,
+            sessions,
+            presets,
+            meta,
+            full_catalog: None,
+        }
+    }
+
     fn schedule_debounced_flush(&self) {
         self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst);
         if self
@@ -1478,6 +1615,7 @@ impl TheaterManager {
         let catalog = Arc::clone(&self.catalog);
         let tracker = Arc::clone(&self.storage_tracker);
         let dirty_entities = Arc::clone(&self.dirty_entities);
+        let in_flight_dirty = Arc::clone(&self.in_flight_dirty);
         let dirty = Arc::clone(&self.catalog_dirty_version);
         let flushed = Arc::clone(&self.catalog_flushed_version);
         let writes = Arc::clone(&self.catalog_disk_writes);
@@ -1505,82 +1643,18 @@ impl TheaterManager {
                             (None, DirtyCatalogSet::default())
                         } else {
                             let taken = std::mem::take(&mut *d_guard);
-                            let snap = if !migrated || taken.full_rescan {
-                                DirtyCatalogSnapshot {
-                                    cards: Vec::new(),
-                                    sessions: Vec::new(),
-                                    presets: Vec::new(),
-                                    meta: None,
-                                    full_catalog: Some(guard.clone()),
-                                }
-                            } else {
-                                let cards: Vec<(String, Option<(CharacterCard, u64, CardSummary)>)> = taken
-                                    .dirty_card_ids
-                                    .iter()
-                                    .map(|id| {
-                                        let item = guard.cards.get_hot_entry(id).map(|e| {
-                                            (
-                                                e.value.clone(),
-                                                e.dirty_gen,
-                                                CardSummary::from_card(&e.value),
-                                            )
-                                        });
-                                        (id.clone(), item)
-                                    })
-                                    .collect();
-                                let sessions: Vec<(
-                                    String,
-                                    Option<(TheaterSession, u64, SessionSummary)>,
-                                )> = taken
-                                    .dirty_session_ids
-                                    .iter()
-                                    .map(|id| {
-                                        let item = guard.sessions.get_hot_entry(id).map(|e| {
-                                            let card_hint =
-                                                guard.cards.get_hot(&e.value.card_id);
-                                            let prev_g = guard
-                                                .sessions
-                                                .summary(id)
-                                                .and_then(|s| s.greeting_index);
-                                            let resolved_g =
-                                                infer_session_greeting_index(&e.value, card_hint)
-                                                    .or(prev_g);
-                                            let preview = extract_session_opening_preview(&e.value);
-                                            let summary = SessionSummary::from_session(
-                                                &e.value, resolved_g, preview,
-                                            );
-                                            (e.value.clone(), e.dirty_gen, summary)
-                                        });
-                                        (id.clone(), item)
-                                    })
-                                    .collect();
-                                let presets: Vec<(String, Option<TheaterPreset>)> = taken
-                                    .dirty_preset_ids
-                                    .iter()
-                                    .map(|id| {
-                                        (
-                                            id.clone(),
-                                            guard.presets.iter().find(|p| &p.id == id).cloned(),
-                                        )
-                                    })
-                                    .collect();
-                                let meta = taken
-                                    .meta_dirty
-                                    .then(|| TheaterCatalogMetaOwned::from_catalog(&guard));
-                                DirtyCatalogSnapshot {
-                                    cards,
-                                    sessions,
-                                    presets,
-                                    meta,
-                                    full_catalog: None,
-                                }
-                            };
+                            in_flight_dirty
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .merge_from(taken.clone());
+                            let snap = Self::build_dirty_snapshot(&guard, migrated, &taken);
                             (Some(snap), taken)
                         }
                     };
                     if let Some(snapshot) = snapshot_opt {
                         let dir_clone = theater_dir.clone();
                         let tracker_clone = Arc::clone(&tracker);
+                        let in_flight_clone = Arc::clone(&in_flight_dirty);
                         let dirty_clone = Arc::clone(&dirty);
                         let flushed_clone = Arc::clone(&flushed);
                         let write_res =
@@ -1595,6 +1669,11 @@ impl TheaterManager {
                                 }
                                 let flushed_vers =
                                     Self::write_dirty_snapshot(&dir_clone, snapshot, &mut guard)?;
+                                // Clear in_flight_dirty only after durable write succeeds under storage_tracker.
+                                in_flight_clone
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .clear();
                                 flushed_clone.store(latest, Ordering::SeqCst);
                                 Ok(Some(flushed_vers))
                             })
@@ -1626,26 +1705,51 @@ impl TheaterManager {
                                 }
                             }
                             Ok(Ok(None)) => {
-                                // Re-merge taken dirty IDs if a newer mutation superseded this flush.
-                                if flushed.load(Ordering::SeqCst) < dirty.load(Ordering::SeqCst) {
-                                    let mut d_guard = dirty_entities
+                                // Restore any still-unflushed in-flight dirty IDs back to dirty_entities.
+                                // If `flush_catalog_now()` or `save_catalog()` already drained them,
+                                // `remaining` is empty and nothing is redundantly re-queued.
+                                let mut d_guard = dirty_entities
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                let remaining = std::mem::take(
+                                    &mut *in_flight_dirty
                                         .lock()
-                                        .unwrap_or_else(|p| p.into_inner());
-                                    d_guard.merge_from(taken_dirty);
+                                        .unwrap_or_else(|p| p.into_inner()),
+                                );
+                                if !remaining.is_empty() {
+                                    d_guard.merge_from(remaining);
                                 }
                             }
                             Ok(Err(err)) => {
                                 let mut d_guard = dirty_entities
                                     .lock()
                                     .unwrap_or_else(|p| p.into_inner());
-                                d_guard.merge_from(taken_dirty);
+                                let remaining = std::mem::take(
+                                    &mut *in_flight_dirty
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner()),
+                                );
+                                if !remaining.is_empty() {
+                                    d_guard.merge_from(remaining);
+                                } else {
+                                    d_guard.merge_from(taken_dirty);
+                                }
                                 tracing::warn!("Debounced Theater catalog flush failed: {err}");
                             }
                             Err(err) => {
                                 let mut d_guard = dirty_entities
                                     .lock()
                                     .unwrap_or_else(|p| p.into_inner());
-                                d_guard.merge_from(taken_dirty);
+                                let remaining = std::mem::take(
+                                    &mut *in_flight_dirty
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner()),
+                                );
+                                if !remaining.is_empty() {
+                                    d_guard.merge_from(remaining);
+                                } else {
+                                    d_guard.merge_from(taken_dirty);
+                                }
                                 tracing::warn!("Debounced Theater catalog flush join error: {err}");
                             }
                         }
@@ -1667,21 +1771,22 @@ impl TheaterManager {
         });
     }
 
-    /// Immediately flushes any pending debounced catalog mutations to disk
+    /// Immediately flushes any pending or in-flight debounced catalog mutations to disk
     /// (invoked before `send_turn`/`continue_node`/`regenerate_node`, on background pause, and on shutdown).
     pub fn flush_catalog_now(&self) -> Result<bool> {
         if !self.catalog_loaded.load(Ordering::Acquire) {
             return Ok(false);
         }
+        let has_in_flight = !self
+            .in_flight_dirty
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
         let dirty = self.catalog_dirty_version.load(Ordering::SeqCst);
-        if dirty <= self.catalog_flushed_version.load(Ordering::SeqCst) {
+        if !has_in_flight && dirty <= self.catalog_flushed_version.load(Ordering::SeqCst) {
             return Ok(false);
         }
         let mut guard = self.lock_catalog();
-        let latest = self.catalog_dirty_version.load(Ordering::SeqCst);
-        if latest <= self.catalog_flushed_version.load(Ordering::SeqCst) {
-            return Ok(false);
-        }
         let mut tracker = self
             .storage_tracker
             .lock()
@@ -1691,8 +1796,15 @@ impl TheaterManager {
                 .dirty_entities
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            std::mem::take(&mut *d)
+            let mut in_flight = self
+                .in_flight_dirty
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut combined = std::mem::take(&mut *d);
+            combined.merge_from(std::mem::take(&mut *in_flight));
+            combined
         };
+        let latest = self.catalog_dirty_version.load(Ordering::SeqCst);
         if pending_dirty.is_empty() {
             if !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
                 self.catalog_flushed_version.store(latest, Ordering::SeqCst);
@@ -1713,9 +1825,7 @@ impl TheaterManager {
             d.merge_from(pending_dirty);
             return Err(err);
         }
-        if !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
-            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
-        }
+        self.catalog_flushed_version.store(ver, Ordering::SeqCst);
         self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
         Ok(true)
     }
@@ -2087,6 +2197,7 @@ impl TheaterManager {
                 regex_scripts: Vec::new(),
                 tavern_helper_scripts: Vec::new(),
                 ruby_analyzer_config: None,
+                ..Default::default()
             });
     }
 
@@ -4925,6 +5036,128 @@ mod storage_integrity_tests {
             .unwrap();
         assert_eq!(cleared.preset_id, None);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn cold_live_session_in_dirty_entities_is_never_deleted_on_debounced_flush() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_cold_live_debounced_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+
+        // Create 10 sessions (> MAX_HOT_SESSIONS = 8) so early sessions evict cold from LRU.
+        let mut session_ids = Vec::new();
+        for i in 0..10 {
+            let sess = mgr
+                .create_session(
+                    BUILTIN_ELAINA_CARD_ID,
+                    Some(&format!("Cold Session {i}")),
+                    None,
+                )
+                .unwrap();
+            session_ids.push(sess.id);
+        }
+        let cold_sid = session_ids[0].clone();
+
+        // Reload in a fresh manager so all sessions start cold, and confirm cold_sid is live but not hot.
+        let mgr2 = TheaterManager::new(&root);
+        {
+            let guard = mgr2.lock_catalog();
+            assert!(guard.sessions.contains_id(&cold_sid));
+            assert!(
+                guard.sessions.get_hot(&cold_sid).is_none(),
+                "target session should be cold in LRU"
+            );
+
+            // Direct snapshot check: live cold session must be skipped, truly absent ID gets tombstone.
+            let mut dirty = DirtyCatalogSet::default();
+            dirty.dirty_session_ids.insert(cold_sid.clone());
+            dirty
+                .dirty_session_ids
+                .insert("sess_genuinely_deleted".to_string());
+            let snap = TheaterManager::build_dirty_snapshot(&guard, true, &dirty);
+            assert!(
+                !snap.sessions.iter().any(|(id, _)| id == &cold_sid),
+                "live cold session must NEVER emit a deletion tombstone"
+            );
+            assert!(
+                snap.sessions
+                    .iter()
+                    .any(|(id, opt)| id == "sess_genuinely_deleted" && opt.is_none()),
+                "absent session ID must still emit a deletion tombstone"
+            );
+        }
+
+        // End-to-end debounced flush with cold_sid re-inserted into dirty_entities.
+        mgr2.mark_session_dirty(&cold_sid);
+        tokio::time::sleep(std::time::Duration::from_millis(
+            CATALOG_DEBOUNCE_IDLE_MS + 250,
+        ))
+        .await;
+
+        let session_file = root
+            .join("Data")
+            .join("Theater")
+            .join(CATALOG_SESSIONS_DIR)
+            .join(safe_entity_filename(&cold_sid));
+        assert!(
+            session_file.is_file(),
+            "debounced flush must NEVER delete live cold session JSON file"
+        );
+
+        // Fresh manager must still load the cold session intact.
+        let mgr3 = TheaterManager::new(&root);
+        let reloaded = mgr3.get_session_payload(&cold_sid).unwrap();
+        assert_eq!(reloaded["title"], "Cold Session 0");
+
+        drop(mgr3);
+        drop(mgr2);
+        drop(mgr);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn flush_catalog_now_flushes_in_flight_dirty_before_returning() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_inflight_barrier_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+        let sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("Before InFlight"), None)
+            .unwrap();
+
+        // Simulate the exact race window where debounced flush moved dirty_entities -> in_flight_dirty
+        // before spawn_blocking acquired storage_tracker.
+        {
+            let mut cat = mgr.lock_catalog();
+            cat.sessions.get_mut(&sess.id).unwrap().title = "Persisted Via Barrier".into();
+        }
+        {
+            let mut in_flight = mgr.in_flight_dirty.lock().unwrap();
+            in_flight.dirty_session_ids.insert(sess.id.clone());
+        }
+        mgr.catalog_dirty_version.fetch_add(1, Ordering::SeqCst);
+
+        // flush_catalog_now MUST merge in_flight_dirty and write synchronously (never return Ok(false)).
+        let flushed = mgr.flush_catalog_now().unwrap();
+        assert!(
+            flushed,
+            "flush_catalog_now must flush in-flight dirty entries instead of returning Ok(false)"
+        );
+        assert!(
+            mgr.in_flight_dirty.lock().unwrap().is_empty(),
+            "in_flight_dirty must be drained after flush_catalog_now"
+        );
+
+        let reloaded = TheaterManager::new(&root);
+        let payload = reloaded.get_session_payload(&sess.id).unwrap();
+        assert_eq!(payload["title"], "Persisted Via Barrier");
+
+        drop(reloaded);
+        drop(mgr);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

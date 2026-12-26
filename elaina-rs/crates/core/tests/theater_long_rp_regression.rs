@@ -393,6 +393,7 @@ fn make_card(id: &str, name: &str, first_mes: &str, lorebook: Vec<LorebookEntry>
         regex_scripts: Vec::new(),
         tavern_helper_scripts: Vec::new(),
         ruby_analyzer_config: None,
+        ..Default::default()
     }
 }
 

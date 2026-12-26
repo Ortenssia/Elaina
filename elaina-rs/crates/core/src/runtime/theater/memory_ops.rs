@@ -1492,8 +1492,8 @@ impl TheaterManager {
         }
 
         if updated_session.compaction.auto_archive_enabled {
-            let path_nodes =
-                updated_session.path_to_node(updated_session.active_leaf_id.as_deref());
+            let target_leaf_id = updated_session.active_leaf_id.clone();
+            let path_nodes = updated_session.path_to_node(target_leaf_id.as_deref());
             let ordered_ids: Vec<&str> = path_nodes.iter().map(|n| n.id.as_str()).collect();
             let hidden = updated_session.hidden_node_ids_for_stage_order(&ordered_ids);
             let unarchived_count = path_nodes
@@ -1512,7 +1512,10 @@ impl TheaterManager {
                 let consolidate_threshold =
                     updated_session.compaction.auto_consolidate_threshold.max(2);
                 tokio::spawn(async move {
-                    match mgr.archive_batch(&sid, None, None, &cfg).await {
+                    match mgr
+                        .archive_batch_for_leaf(&sid, target_leaf_id.as_deref(), None, None, &cfg)
+                        .await
+                    {
                         Ok(val) => {
                             emit_theater_event(
                                 &bus,
@@ -1525,24 +1528,31 @@ impl TheaterManager {
                                     "entry": val.get("entry").cloned().unwrap_or(Value::Null),
                                 }),
                             );
-                            // Auto-roll small chronicles into a grand arc when threshold is reached.
+                            // Auto-roll branch-exclusive small chronicles into a grand arc when
+                            // threshold is reached on the pinned branch (never destroying shared
+                            // pre-fork small chronicles still referenced by sibling branches).
                             let small_count = val
                                 .get("session")
                                 .and_then(|s| {
                                     serde_json::from_value::<TheaterSession>(s.clone()).ok()
                                 })
                                 .map(|s| {
-                                    let pnodes = s.path_to_node(s.active_leaf_id.as_deref());
-                                    let nset: std::collections::HashSet<&str> =
-                                        pnodes.iter().map(|n| n.id.as_str()).collect();
-                                    s.active_chronicles_for_nodes(&nset)
-                                        .into_iter()
-                                        .filter(|c| c.tier == "small")
-                                        .count()
+                                    select_consolidatable_small_chronicles(
+                                        &s,
+                                        target_leaf_id.as_deref(),
+                                    )
+                                    .len()
                                 })
                                 .unwrap_or(0);
                             if small_count >= consolidate_threshold {
-                                match mgr.consolidate_chronicles(&sid, &cfg).await {
+                                match mgr
+                                    .consolidate_chronicles_for_leaf(
+                                        &sid,
+                                        target_leaf_id.as_deref(),
+                                        &cfg,
+                                    )
+                                    .await
+                                {
                                     Ok(grand_val) => {
                                         emit_theater_event(
                                             &bus,
@@ -2172,6 +2182,28 @@ impl TheaterManager {
         keep_recent_override: Option<usize>,
         config: &RuntimeConfig,
     ) -> Result<Value> {
+        self.archive_batch_for_leaf(
+            session_id,
+            None,
+            batch_size_override,
+            keep_recent_override,
+            config,
+        )
+        .await
+    }
+
+    /// Pin-aware `archive_batch` variant that operates on an explicit `target_leaf_id` (falling
+    /// back to `session.active_leaf_id` when `None`) and verifies node existence + content
+    /// fingerprints before writing back so mid-flight branch switches, edits, or deletions never
+    /// corrupt the active branch.
+    pub async fn archive_batch_for_leaf(
+        self: &Arc<Self>,
+        session_id: &str,
+        target_leaf_id: Option<&str>,
+        batch_size_override: Option<usize>,
+        keep_recent_override: Option<usize>,
+        config: &RuntimeConfig,
+    ) -> Result<Value> {
         {
             let mut active = self
                 .archiving_sessions
@@ -2196,7 +2228,7 @@ impl TheaterManager {
             id: session_id.to_string(),
         };
 
-        let (session, card, persona, preset_framing, path_nodes) = {
+        let (session, card, persona, preset_framing, pinned_leaf_id, path_nodes) = {
             let mut catalog = self.lock_catalog();
             let mut session_clone = catalog
                 .sessions
@@ -2205,7 +2237,17 @@ impl TheaterManager {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             session_clone.ensure_story_tree();
-            let path_nodes = session_clone.path_to_node(session_clone.active_leaf_id.as_deref());
+            let pinned_leaf_id = target_leaf_id
+                .map(ToOwned::to_owned)
+                .or_else(|| session_clone.active_leaf_id.clone());
+            if let Some(ref leaf) = pinned_leaf_id {
+                if !session_clone.story_nodes.iter().any(|n| n.id == *leaf) {
+                    return Err(AppError::NotFound(format!(
+                        "目标归档分支节点 '{leaf}' 不存在，已放弃归档。"
+                    )));
+                }
+            }
+            let path_nodes = session_clone.path_to_node(pinned_leaf_id.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
@@ -2213,7 +2255,14 @@ impl TheaterManager {
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
             let preset_framing =
                 resolve_sidecar_preset_framing(&catalog, &session_clone, &card, &persona);
-            (session_clone, card, persona, preset_framing, path_nodes)
+            (
+                session_clone,
+                card,
+                persona,
+                preset_framing,
+                pinned_leaf_id,
+                path_nodes,
+            )
         };
 
         let keep_recent = keep_recent_override
@@ -2244,6 +2293,10 @@ impl TheaterManager {
         let start_chapter = batch_slice.first().map(|(i, _)| i + 1).unwrap_or(1);
         let end_chapter = batch_slice.last().map(|(i, _)| i + 1).unwrap_or(start_chapter);
         let covered_node_ids: Vec<String> = batch_slice.iter().map(|(_, n)| n.id.clone()).collect();
+        let covered_fingerprints =
+            capture_covered_node_fingerprints(&session, &covered_node_ids).ok_or_else(|| {
+                AppError::Other("归档目标节点快照采集失败，已取消归档。".into())
+            })?;
 
         let mut transcript_parts = Vec::new();
         for (idx, node) in batch_slice {
@@ -2337,8 +2390,13 @@ impl TheaterManager {
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            target.chronicles.push(entry.clone());
-            target.updated_at = now;
+            commit_archived_chronicle(
+                target,
+                pinned_leaf_id.as_deref(),
+                &covered_fingerprints,
+                entry.clone(),
+                now,
+            )?;
             let cloned = target.clone();
             self.save_single_session(&mut catalog, session_id)?;
             cloned
@@ -2350,11 +2408,26 @@ impl TheaterManager {
         }))
     }
 
-    /// Consolidate >=2 active `small` chronicles on the active story branch into a single
-    /// coherent `grand` arc summary, keeping the union of covered node IDs hidden.
+    /// Consolidate >=2 branch-exclusive active `small` chronicles on the active story branch
+    /// into a single coherent `grand` arc summary, keeping the union of covered node IDs hidden
+    /// while NEVER deleting any `small` chronicle still referenced by a sibling branch.
     pub async fn consolidate_chronicles(
         self: &Arc<Self>,
         session_id: &str,
+        config: &RuntimeConfig,
+    ) -> Result<Value> {
+        self.consolidate_chronicles_for_leaf(session_id, None, config)
+            .await
+    }
+
+    /// Pin-aware `consolidate_chronicles` variant operating on `target_leaf_id` (or
+    /// `session.active_leaf_id` when `None`), protecting sibling-referenced `small` chronicles
+    /// both before and after the async LLM await and verifying node existence + content
+    /// fingerprints before write-back.
+    pub async fn consolidate_chronicles_for_leaf(
+        self: &Arc<Self>,
+        session_id: &str,
+        target_leaf_id: Option<&str>,
         config: &RuntimeConfig,
     ) -> Result<Value> {
         {
@@ -2381,9 +2454,9 @@ impl TheaterManager {
             id: session_id.to_string(),
         };
 
-        let (session, preset_framing, small_entries) = {
+        let (session, preset_framing, pinned_leaf_id, small_entries, total_active_smalls) = {
             let mut catalog = self.lock_catalog();
-            let (session_clone, smalls) = {
+            let (session_clone, pinned_leaf, smalls, total_smalls) = {
                 let mut session = catalog
                     .sessions
                     .get_cloned(session_id)
@@ -2391,16 +2464,27 @@ impl TheaterManager {
                         AppError::NotFound(format!("Theater session '{session_id}' not found"))
                     })?;
                 session.ensure_story_tree();
-                let path_nodes = session.path_to_node(session.active_leaf_id.as_deref());
+                let pinned_leaf = target_leaf_id
+                    .map(ToOwned::to_owned)
+                    .or_else(|| session.active_leaf_id.clone());
+                if let Some(ref leaf) = pinned_leaf {
+                    if !session.story_nodes.iter().any(|n| n.id == *leaf) {
+                        return Err(AppError::NotFound(format!(
+                            "目标合并分支节点 '{leaf}' 不存在，已放弃合并卷宗。"
+                        )));
+                    }
+                }
+                let path_nodes = session.path_to_node(pinned_leaf.as_deref());
                 let node_set: std::collections::HashSet<&str> =
                     path_nodes.iter().map(|n| n.id.as_str()).collect();
-                let smalls: Vec<TheaterChronicleEntry> = session
+                let total_smalls = session
                     .active_chronicles_for_nodes(&node_set)
                     .into_iter()
                     .filter(|c| c.tier == "small")
-                    .cloned()
-                    .collect();
-                (session, smalls)
+                    .count();
+                let smalls =
+                    select_consolidatable_small_chronicles(&session, pinned_leaf.as_deref());
+                (session, pinned_leaf, smalls, total_smalls)
             };
             let card = catalog.cards.get_cloned(&session_clone.card_id);
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
@@ -2410,10 +2494,21 @@ impl TheaterManager {
                 card.as_ref(),
                 &persona,
             );
-            (session_clone, preset_framing, smalls)
+            (
+                session_clone,
+                preset_framing,
+                pinned_leaf,
+                smalls,
+                total_smalls,
+            )
         };
 
         if small_entries.len() < 2 {
+            if total_active_smalls >= 2 {
+                return Err(AppError::Parse(
+                    "分叉点之前的共享「小总结」仍被其他平行分支引用，已受保护；当前分支独有的活跃「小总结」不足 2 条，暂不可合并为阶段「大总结」。".into(),
+                ));
+            }
             return Err(AppError::Parse(
                 "当前分支至少需要 2 条活跃「小总结」才可合并为阶段「大总结」。".into(),
             ));
@@ -2440,6 +2535,8 @@ impl TheaterManager {
                 }
             }
         }
+        let covered_fingerprints = capture_covered_node_fingerprints(&session, &merged_ids)
+            .ok_or_else(|| AppError::Other("合并卷宗目标节点快照采集失败，已取消合并。".into()))?;
         let small_ids_to_replace: std::collections::HashSet<String> =
             small_entries.iter().map(|c| c.id.clone()).collect();
 
@@ -2503,7 +2600,7 @@ impl TheaterManager {
             created_at: now.clone(),
         };
 
-        let updated_session = {
+        let (updated_session, replaced_count) = {
             let mut catalog = self.lock_catalog();
             let target = catalog
                 .sessions
@@ -2511,22 +2608,188 @@ impl TheaterManager {
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            target
-                .chronicles
-                .retain(|c| !small_ids_to_replace.contains(&c.id));
-            target.chronicles.push(grand_entry.clone());
-            target.updated_at = now;
+            let replaced = commit_consolidated_chronicle(
+                target,
+                pinned_leaf_id.as_deref(),
+                &covered_fingerprints,
+                &small_ids_to_replace,
+                grand_entry.clone(),
+                now,
+            )?;
             let cloned = target.clone();
             self.save_single_session(&mut catalog, session_id)?;
-            cloned
+            (cloned, replaced)
         };
 
         Ok(json!({
             "session": serialize_session_for_ipc(&updated_session)?,
             "entry": grand_entry,
-            "replacedCount": small_ids_to_replace.len(),
+            "replacedCount": replaced_count,
         }))
     }
+}
+
+/// Compute the set of node IDs on `target_leaf_id`'s branch that are also ancestors of at least
+/// one sibling-branch node outside that branch. Any `small` chronicle covering one of these nodes
+/// is shared with a sibling branch and MUST NOT be deleted when consolidating the current branch.
+pub(crate) fn sibling_referenced_branch_node_ids<'a>(
+    session: &'a TheaterSession,
+    branch_node_set: &std::collections::HashSet<&'a str>,
+) -> (std::collections::HashSet<&'a str>, bool) {
+    let parent_map: std::collections::HashMap<&str, Option<&str>> = session
+        .story_nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let mut sibling_referenced: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut has_sibling_nodes = false;
+
+    for node in &session.story_nodes {
+        if branch_node_set.contains(node.id.as_str()) {
+            continue;
+        }
+        has_sibling_nodes = true;
+        let mut cursor = node.parent_id.as_deref();
+        let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        while let Some(curr) = cursor {
+            if !visited.insert(curr) {
+                break;
+            }
+            if branch_node_set.contains(curr) {
+                if !sibling_referenced.insert(curr) {
+                    // Ancestors above `curr` were already marked by a previous sibling walk.
+                    break;
+                }
+            }
+            cursor = parent_map.get(curr).copied().flatten();
+        }
+    }
+
+    (sibling_referenced, has_sibling_nodes)
+}
+
+/// Select active `small` chronicles on `target_leaf_id`'s branch whose `covered_node_ids` are
+/// strictly exclusive to that branch (never referenced by any sibling branch outside it).
+pub(crate) fn select_consolidatable_small_chronicles(
+    session: &TheaterSession,
+    target_leaf_id: Option<&str>,
+) -> Vec<TheaterChronicleEntry> {
+    let path_nodes = session.path_to_node(target_leaf_id);
+    let branch_node_set: std::collections::HashSet<&str> =
+        path_nodes.iter().map(|n| n.id.as_str()).collect();
+    let (sibling_referenced, has_sibling_nodes) =
+        sibling_referenced_branch_node_ids(session, &branch_node_set);
+
+    session
+        .active_chronicles_for_nodes(&branch_node_set)
+        .into_iter()
+        .filter(|c| {
+            if c.tier != "small" {
+                return false;
+            }
+            if c.covered_node_ids.is_empty() {
+                return !has_sibling_nodes;
+            }
+            !c.covered_node_ids
+                .iter()
+                .any(|nid| sibling_referenced.contains(nid.as_str()))
+        })
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn capture_covered_node_fingerprints(
+    session: &TheaterSession,
+    node_ids: &[String],
+) -> Option<Vec<(String, u64)>> {
+    let mut out = Vec::with_capacity(node_ids.len());
+    for nid in node_ids {
+        let fp = universal_state::story_node_content_fingerprint(session, nid)?;
+        out.push((nid.clone(), fp));
+    }
+    Some(out)
+}
+
+pub(crate) fn verify_pinned_leaf_and_fingerprints(
+    session: &TheaterSession,
+    target_leaf_id: Option<&str>,
+    expected_fingerprints: &[(String, u64)],
+) -> bool {
+    if let Some(leaf) = target_leaf_id {
+        if !session.story_nodes.iter().any(|n| n.id == leaf) {
+            return false;
+        }
+    }
+    let path_nodes = session.path_to_node(target_leaf_id);
+    let branch_node_set: std::collections::HashSet<&str> =
+        path_nodes.iter().map(|n| n.id.as_str()).collect();
+    for (nid, expected_fp) in expected_fingerprints {
+        if !branch_node_set.contains(nid.as_str()) {
+            return false;
+        }
+        if universal_state::story_node_content_fingerprint(session, nid) != Some(*expected_fp) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn commit_archived_chronicle(
+    target: &mut TheaterSession,
+    target_leaf_id: Option<&str>,
+    expected_fingerprints: &[(String, u64)],
+    entry: TheaterChronicleEntry,
+    now: String,
+) -> Result<()> {
+    target.ensure_story_tree();
+    if !verify_pinned_leaf_and_fingerprints(target, target_leaf_id, expected_fingerprints) {
+        return Err(AppError::Other(
+            "目标分支节点在归档期间已变更或删除，已安全放弃写入过时卷宗。".into(),
+        ));
+    }
+    target.chronicles.push(entry);
+    target.updated_at = now;
+    Ok(())
+}
+
+pub(crate) fn commit_consolidated_chronicle(
+    target: &mut TheaterSession,
+    target_leaf_id: Option<&str>,
+    expected_fingerprints: &[(String, u64)],
+    small_ids_to_replace: &std::collections::HashSet<String>,
+    grand_entry: TheaterChronicleEntry,
+    now: String,
+) -> Result<usize> {
+    target.ensure_story_tree();
+    if !verify_pinned_leaf_and_fingerprints(target, target_leaf_id, expected_fingerprints) {
+        return Err(AppError::Other(
+            "目标分支节点在合并卷宗期间已变更或删除，已安全放弃写入过时大总结。".into(),
+        ));
+    }
+    // Re-check live sibling-branch references at write-back time so a concurrent fork off a
+    // covered node during the async LLM call can NEVER cause a shared `small` chronicle to be
+    // deleted.
+    let live_consolidatable_ids: std::collections::HashSet<String> =
+        select_consolidatable_small_chronicles(target, target_leaf_id)
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+    if small_ids_to_replace
+        .iter()
+        .any(|id| !live_consolidatable_ids.contains(id))
+    {
+        return Err(AppError::Other(
+            "合并卷宗期间检测到平行分支新增或源小结变动，已保护共享小结并取消覆盖。".into(),
+        ));
+    }
+    let before = target.chronicles.len();
+    target
+        .chronicles
+        .retain(|c| !small_ids_to_replace.contains(&c.id));
+    let replaced = before.saturating_sub(target.chronicles.len());
+    target.chronicles.push(grand_entry);
+    target.updated_at = now;
+    Ok(replaced)
 }
 
 #[cfg(test)]
@@ -2626,6 +2889,7 @@ mod tests {
             regex_scripts: Vec::new(),
             tavern_helper_scripts: Vec::new(),
             ruby_analyzer_config: None,
+            ..Default::default()
         };
 
         // 1. Non-MVU card + no turn stat_data -> byte-identical to legacy backfill prompt
