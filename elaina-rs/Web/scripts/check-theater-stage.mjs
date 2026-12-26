@@ -4188,6 +4188,549 @@ try {
     );
   }
 
+  // 54. Post-Release Polish — Scheme 1: Generalized Display-Tag Tolerance Repair
+  // (Dynamic declared-tag inspection, pre-regex fullwidth bracket/pipe normalization,
+  //  and single-retry post-regex off-by-1 single-line pipe padding — zero card hardcoding)
+  {
+    const turnPipeMod54 = await import(
+      `${pathToFileURL(join(tempDir, "theaterTurnPipeline.mjs")).href}?t=${Date.now()}`
+    );
+
+    const cardBracketScripts = [
+      {
+        id: "rx_sys_54",
+        name: "系统播报与警告",
+        enabled: true,
+        markdownOnly: true,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex: "/\\[SYS\\][ \\t]*([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^\\r\\n]+?)[ \\t]*\\[\\/SYS\\]/g",
+        replaceString:
+          '<style>.gds-sys-card{padding:8px}</style><div class="gds-sys-card"><b>$1</b><span>$2</span><p>$3</p></div>',
+      },
+      {
+        id: "rx_quest_stage_54",
+        name: "任务与副本面板",
+        enabled: true,
+        markdownOnly: true,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex:
+          "/\\[QUEST\\][ \\t]*([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^|\\r\\n]+?)[ \\t]*\\[\\/QUEST\\]|\\[STAGE\\][ \\t]*([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^\\r\\n]+?)[ \\t]*\\[\\/STAGE\\]/g",
+        replaceString:
+          '<style>.gds-qst-wrap{padding:8px}</style><div class="gds-qst-wrap" data-empty="$1" data-s-empty="$8"><div class="gds-qst-box"><h4>$1</h4><span>$2/$3/$4/$5</span><p>$6</p><em>$7</em></div><div class="gds-stg-box">$8|$9|$10|$11|$12</div></div>',
+      },
+      {
+        id: "rx_shop_54",
+        name: "积分商城面板",
+        enabled: true,
+        markdownOnly: true,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex: "/\\[SHOP\\][ \\t\\r\\n]*([^|\\r\\n]+)\\|(\\d+)[\\r\\n]+([\\s\\S]*?)\\[\\/SHOP\\]/g",
+        replaceString: '<style>.gds-shop{padding:8px}</style><div class="gds-shop">$1 ($2): $3</div>',
+      },
+      {
+        id: "rx_chat_forum_54",
+        name: "手机私聊与论坛",
+        enabled: true,
+        markdownOnly: true,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex:
+          "/\\[CHAT\\][ \\t\\r\\n]*([^|\\r\\n]+)\\|([^\\r\\n]+)[\\r\\n]+([\\s\\S]*?)\\[\\/CHAT\\]|\\[FORUM\\][ \\t\\r\\n]*([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^\\r\\n]+)[\\r\\n]+([^\\r\\n]+)[\\r\\n]+([\\s\\S]*?)\\[\\/FORUM\\]/g",
+        replaceString: '<style>.gds-net-wrap{padding:8px}</style><div class="gds-net-wrap">$1|$4</div>',
+      },
+      {
+        id: "rx_cg_54",
+        name: "角色立绘与体位CG画框",
+        enabled: true,
+        markdownOnly: false,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex:
+          "/\\[CG\\][ \\t]*{?([^|\\r\\n}\\]]+?)}?[ \\t]*(?:\\|[ \\t]*{?([^|\\r\\n}\\]]+?)}?)?(?:\\|[ \\t]*{?([a-zA-Z0-9_]+)}?)?[ \\t]*\\[\\/CG\\]/g",
+        replaceString: '<div class="gds-cg-card">$1|$2|$3</div>',
+      },
+      {
+        id: "rx_prompt_only_54",
+        name: "对AI隐藏扩展面板标记",
+        enabled: true,
+        markdownOnly: false,
+        promptOnly: true,
+        placement: ["ai_output"],
+        findRegex: "/\\[SECRET\\]([^|\\r\\n]+)\\|([^|\\r\\n]+)\\[\\/SECRET\\]/g",
+        replaceString: "",
+      },
+      {
+        id: "rx_disabled_54",
+        name: "禁用规则",
+        enabled: false,
+        markdownOnly: true,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex: "/\\[OFF\\]([^|\\r\\n]+)\\|([^|\\r\\n]+)\\[\\/OFF\\]/g",
+        replaceString: "<div>$1</div>",
+      },
+    ];
+
+    // 54a. Dynamic declared-tag inspector counts exact required pipes and separates single-line vs multi-line/optional
+    const specs54 = turnPipeMod54.extractDeclaredDisplayBracketTagSpecs(cardBracketScripts, 0);
+    const specMap54 = new Map(specs54.map((s) => [s.tagName, s.expectedPipes]));
+    assert.equal(specMap54.get("SYS"), 2, "SYS must dynamically declare expectedPipes === 2");
+    assert.equal(specMap54.get("QUEST"), 6, "QUEST must dynamically declare expectedPipes === 6");
+    assert.equal(specMap54.get("STAGE"), 4, "STAGE must dynamically declare expectedPipes === 4");
+    assert.equal(specMap54.get("SHOP"), null, "Multi-line SHOP must declare expectedPipes === null");
+    assert.equal(specMap54.get("CHAT"), null, "Multi-line CHAT must declare expectedPipes === null");
+    assert.equal(specMap54.get("FORUM"), null, "Multi-line FORUM must declare expectedPipes === null");
+    assert.equal(specMap54.get("CG"), null, "Optional-pipe CG must declare expectedPipes === null");
+    assert.equal(specMap54.has("SECRET"), false, "promptOnly && !markdownOnly script must NOT be declared");
+    assert.equal(specMap54.has("OFF"), false, "disabled script must NOT be declared");
+
+    // 54b. End-to-end TavernCompat regression covering (a) fullwidth 【SYS】, (b) fullwidth 【QUEST】,
+    // (c) Node 24 6-field off-by-1 [QUEST], and (d) undeclared brackets + fenced/inline code untouched
+    const polishRaw54 = [
+      "走廊尽头的吊灯微微晃动。",
+      "",
+      "【SYS】播报｜数值结算｜叮——新手连环任务完成[/SYS]",
+      "",
+      "【QUEST】新手连环任务·第二环｜1｜柳若曦｜10分钟｜10｜请展示你的诚意｜已完成[/QUEST]",
+      "",
+      "[QUEST]沈清的新手礼·第二环|2|沈清|20分钟|30|既已承认母犬编号，便需在接下来的二十分钟内保持屈膝姿态于掌控者视野。[/QUEST]",
+      "",
+      "旁白中出现【普通括号】甲｜乙【/普通括号】与行内示例 `【SYS】示例｜不改｜原文[/SYS]`。",
+      "",
+      "```",
+      "【QUEST】代码块内示例｜1｜角色｜10分钟｜10｜保持原样｜未完成[/QUEST]",
+      "[QUEST]代码块六字段|2|沈清|20分钟|30|绝不可被补齐[/QUEST]",
+      "```",
+    ].join("\n");
+
+    const turn54 = turnPipeMod54.buildCanonicalTheaterTurn({
+      pipeline: "tavern_compat",
+      rawSource: polishRaw54,
+      scripts: cardBracketScripts,
+      statData: null,
+      isStreaming: false,
+    });
+
+    const widgetHtmls54 = turn54.inlineWidgets.map((w) => w.html);
+    assert.equal(
+      turn54.inlineWidgets.length,
+      3,
+      `Expected 3 rendered inline widgets ([SYS], fullwidth [QUEST], repaired 6-field [QUEST]), got ${turn54.inlineWidgets.length}`,
+    );
+    assert.ok(
+      widgetHtmls54.some(
+        (h) => h.includes('class="gds-sys-card"') && h.includes("叮——新手连环任务完成"),
+      ),
+      "(a) Fullwidth 【SYS】...｜...[/SYS] must normalize and render into <div class='gds-sys-card'>",
+    );
+    assert.ok(
+      widgetHtmls54.some(
+        (h) =>
+          h.includes('class="gds-qst-wrap"') &&
+          h.includes("新手连环任务·第二环") &&
+          h.includes("柳若曦") &&
+          h.includes("已完成"),
+      ),
+      "(b) Fullwidth 【QUEST】...｜...[/QUEST] must normalize and render into <div class='gds-qst-wrap'>",
+    );
+    assert.ok(
+      widgetHtmls54.some(
+        (h) =>
+          h.includes('class="gds-qst-wrap"') &&
+          h.includes("沈清的新手礼·第二环") &&
+          h.includes("于掌控者视野。") &&
+          h.includes("<em>—</em>"),
+      ),
+      "(c) Node 24 6-field [QUEST] (5 pipes vs 6 expected) must pad '|—' and render into <div class='gds-qst-wrap'>",
+    );
+
+    // Strip the fenced code block & inline code span before asserting zero raw tag leaks in prose
+    const proseWithoutCode54 = turn54.prose
+      .replace(/```[\s\S]*?```/g, "")
+      .replace(/`[^`\r\n]+`/g, "");
+    assert.ok(
+      !proseWithoutCode54.includes("【SYS】") &&
+        !proseWithoutCode54.includes("[SYS]") &&
+        !proseWithoutCode54.includes("【QUEST】") &&
+        !proseWithoutCode54.includes("[QUEST]"),
+      `Rendered prose outside code blocks must have 0 raw 【SYS】/【QUEST】/[QUEST] leaks, got: ${proseWithoutCode54}`,
+    );
+
+    // (d) Undeclared brackets, inline code, and fenced code blocks must remain 100% untouched
+    assert.ok(
+      turn54.prose.includes("【普通括号】甲｜乙【/普通括号】"),
+      "(d) Undeclared fullwidth bracket tags must remain 100% untouched",
+    );
+    assert.ok(
+      turn54.prose.includes("`【SYS】示例｜不改｜原文[/SYS]`"),
+      "(d) Inline code span containing declared tag must remain 100% untouched",
+    );
+    assert.ok(
+      turn54.prose.includes("【QUEST】代码块内示例｜1｜角色｜10分钟｜10｜保持原样｜未完成[/QUEST]"),
+      "(d) Fenced code block containing fullwidth 【QUEST】 must remain 100% untouched",
+    );
+    assert.ok(
+      turn54.prose.includes("[QUEST]代码块六字段|2|沈清|20分钟|30|绝不可被补齐[/QUEST]"),
+      "(d) Fenced code block containing 6-field [QUEST] must remain 100% untouched without '|—' padding",
+    );
+
+    // 54c. Off-by-2+ tags must NOT be padded (strictly off-by-1 only)
+    const offByTwoRaw54 = "[QUEST]字段一|字段二|字段三|字段四|字段五[/QUEST]";
+    const offByTwoRepair54 = turnPipeMod54.repairUnconsumedSingleLineBracketTags(
+      offByTwoRaw54,
+      specs54,
+    );
+    assert.equal(
+      offByTwoRepair54.repairedCount,
+      0,
+      "Off-by-2 tag (4 pipes vs 6 expected) must NOT be padded",
+    );
+    assert.equal(offByTwoRepair54.text, offByTwoRaw54);
+
+    // 54d. Mixed square/angle delimiter typos on declared bracket tags (e.g. [CG]...[/CG>,
+    // [CG]...</CG>, [QUEST]...[/QUEST>, <SYS]...[/SYS]) must normalize & render cleanly while
+    // pure <CG>xml</CG> XML/HTML tags are NEVER converted to [CG].
+    assert.equal(
+      turnPipeMod54.normalizeDeclaredFullwidthBracketTags(
+        "[CG]柳若曦|SFW|4trix0[/CG>",
+        specs54,
+      ),
+      "[CG]柳若曦|SFW|4trix0[/CG]",
+      "Mixed [/CG> typo must normalize to [CG]...[/CG]",
+    );
+    assert.equal(
+      turnPipeMod54.normalizeDeclaredFullwidthBracketTags(
+        "[CG]柳若曦|SFW|4trix0</CG>",
+        specs54,
+      ),
+      "[CG]柳若曦|SFW|4trix0[/CG]",
+      "Mixed </CG> typo must normalize to [CG]...[/CG]",
+    );
+    assert.equal(
+      turnPipeMod54.normalizeDeclaredFullwidthBracketTags(
+        "<SYS]播报|级别|内容[/SYS]",
+        specs54,
+      ),
+      "[SYS]播报|级别|内容[/SYS]",
+      "Mixed <SYS] typo must normalize to [SYS]...[/SYS]",
+    );
+    assert.equal(
+      turnPipeMod54.normalizeDeclaredFullwidthBracketTags(
+        "[QUEST]一|二|三|四|五|六|七[/QUEST>",
+        specs54,
+      ),
+      "[QUEST]一|二|三|四|五|六|七[/QUEST]",
+      "Mixed [/QUEST> typo must normalize to [QUEST]...[/QUEST]",
+    );
+    assert.equal(
+      turnPipeMod54.normalizeDeclaredFullwidthBracketTags(
+        "<CG>xml</CG>",
+        specs54,
+      ),
+      "<CG>xml</CG>",
+      "Pure XML/HTML <CG>xml</CG> must NEVER be converted to [CG]",
+    );
+
+    const mixedDelimRaw54 = [
+      "走廊灯光斜落下来。",
+      "",
+      "[CG]柳若曦|SFW|4trix0[/CG>",
+      "",
+      "[CG]柳若曦|SFW|4trix0</CG>",
+      "",
+      "<SYS]播报|系统提示|混合括号修复完成[/SYS]",
+      "",
+      "<CG>xml</CG>",
+    ].join("\n");
+
+    const turn54d = turnPipeMod54.buildCanonicalTheaterTurn({
+      pipeline: "tavern_compat",
+      rawSource: mixedDelimRaw54,
+      scripts: cardBracketScripts,
+      statData: null,
+      isStreaming: false,
+    });
+
+    const cgLightBlocks54d = turn54d.blocks.filter(
+      (b) =>
+        b.kind === "light_html" &&
+        b.html.includes('class="gds-cg-card"') &&
+        b.html.includes("柳若曦|SFW|4trix0"),
+    );
+    assert.equal(
+      cgLightBlocks54d.length,
+      2,
+      `Both [CG]柳若曦|SFW|4trix0[/CG> and [CG]柳若曦|SFW|4trix0</CG> must render into <div class="gds-cg-card"> via real 角色立绘与体位CG画框 regex (md=false, pr=false), got ${cgLightBlocks54d.length}`,
+    );
+    assert.ok(
+      turn54d.inlineWidgets.some(
+        (w) => w.html.includes('class="gds-sys-card"') && w.html.includes("混合括号修复完成"),
+      ),
+      "Mixed <SYS]...[/SYS] must render into <div class='gds-sys-card'>",
+    );
+    const proseWithoutPureXml54d = turn54d.prose.replace("<CG>xml</CG>", "");
+    assert.ok(
+      !proseWithoutPureXml54d.includes("[CG]") &&
+        !proseWithoutPureXml54d.includes("[/CG>") &&
+        !proseWithoutPureXml54d.includes("</CG>") &&
+        !proseWithoutPureXml54d.includes("<SYS]"),
+      `Rendered prose must have 0 raw [CG]/[/CG>/</CG>/<SYS] leaks, got: ${turn54d.prose}`,
+    );
+    assert.ok(
+      !turn54d.blocks.some(
+        (b) =>
+          b.kind === "light_html" &&
+          b.html.includes('class="gds-cg-card"') &&
+          b.html.includes("xml"),
+      ),
+      "Pure <CG>xml</CG> must NOT be normalized into [CG] or rendered as a CG card",
+    );
+    assert.ok(
+      turn54d.prose.includes("<CG>xml</CG>"),
+      "Pure <CG>xml</CG> must remain intact in prose",
+    );
+  }
+
+  // 55. Post-`</game>` untagged OOC leak regression (Node 33):
+  // Any leftover plain text strictly after a closed substantial `<game>...</game>` block that
+  // contains post-game protocol blocks (`<options>`, `<summary>`, `<comment>`, `<UpdateVariable>`,
+  // `<StatusPlaceHolderImpl/>`, etc.) must be routed into `presetMetaNotes` (`作者附注`) instead
+  // of leaking into story `prose`, while keeping status & inline widgets cleanly mounted.
+  {
+    const turnPipeMod55 = await import(
+      `${pathToFileURL(join(tempDir, "theaterTurnPipeline.mjs")).href}?t=${Date.now()}`
+    );
+
+    const node33Scripts = [
+      {
+        id: "rx_cg_55",
+        name: "角色立绘与体位CG画框",
+        enabled: true,
+        markdownOnly: false,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex:
+          "/\\[CG\\][ \\t]*{?([^|\\r\\n}\\]]+?)}?[ \\t]*(?:\\|[ \\t]*{?([^|\\r\\n}\\]]+?)}?)?(?:\\|[ \\t]*{?([a-zA-Z0-9_]+)}?)?[ \\t]*\\[\\/CG\\]/g",
+        replaceString: '<div class="gds-cg-card">$1|$2|$3</div>',
+      },
+      {
+        id: "rx_status_55",
+        name: "卡内状态栏",
+        enabled: true,
+        markdownOnly: true,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex: "/<StatusPlaceHolderImpl\\s*\\/?>/gi",
+        replaceString:
+          '<style>.node33-status{padding:8px}</style><div class="node33-status">STATUS OK</div>',
+      },
+    ];
+
+    const node33StoryBody =
+      "大厅里的水晶吊灯在夜风中轻微摇晃，空气里还残留着淡淡的红茶香气。你抬手示意她停在原地，目光平静地扫过桌上的记录册与窗边拉开的帷幕，房间里一时只剩下挂钟规律的滴答声。";
+    const node33Ooc =
+      "喵呜！本喵先理顺了现场局势，决定紧接着猛扇一巴掌立威，同时严格对齐所有卡片、变量更新和角色性格细节喵！";
+    const node33Raw = [
+      `<game>${node33StoryBody}\n\n[CG]柳若曦|NSFW|k1xyzw[/CG]</game>`,
+      "<options><option>选项1</option></options>",
+      "<summary>本轮事件链</summary>",
+      "<StatusPlaceHolderImpl/>",
+      "<UpdateVariable>_.set('a', 1);</UpdateVariable>",
+      "<comment>正常附注内容</comment>",
+      node33Ooc,
+    ].join("\n");
+
+    // 55a. TavernCompat finalized turn: exact Node 33 reproduction
+    const turn55Tavern = turnPipeMod55.buildCanonicalTheaterTurn({
+      pipeline: "tavern_compat",
+      rawSource: node33Raw,
+      scripts: node33Scripts,
+      statData: { a: 1 },
+      isStreaming: false,
+    });
+
+    assert.ok(
+      turn55Tavern.prose.includes(node33StoryBody),
+      "Node 33 prose must preserve story text inside <game>...</game>",
+    );
+    assert.ok(
+      !turn55Tavern.prose.includes("本喵先理顺了现场局势") &&
+        !turn55Tavern.prose.includes("细节喵！"),
+      `Node 33 post-</game> untagged OOC must NOT leak into prose, got: ${turn55Tavern.prose}`,
+    );
+    assert.ok(
+      !turn55Tavern.prose.includes("@@ELAINA_POST_GAME_BOUNDARY@@"),
+      "Post-game boundary sentinel must never leak into prose",
+    );
+    assert.ok(
+      turn55Tavern.blocks.some(
+        (b) =>
+          b.kind === "light_html" &&
+          b.html.includes('class="gds-cg-card"') &&
+          b.html.includes("柳若曦|NSFW|k1xyzw"),
+      ),
+      "In-game [CG] tag inside <game> must still render cleanly",
+    );
+    const summaryNote55 = turn55Tavern.presetMetaNotes.find(
+      (n) => n.label === "本幕小结" && n.kind === "summary",
+    );
+    const commentNote55 = turn55Tavern.presetMetaNotes.find(
+      (n) => n.label === "作者附注" && n.kind === "comment",
+    );
+    assert.ok(
+      summaryNote55 && summaryNote55.content.includes("本轮事件链"),
+      "presetMetaNotes must capture 本幕小结",
+    );
+    assert.ok(
+      commentNote55 &&
+        commentNote55.content.includes("正常附注内容") &&
+        commentNote55.content.includes("本喵先理顺了现场局势"),
+      `presetMetaNotes 作者附注 must merge both <comment> and post-</game> stray OOC, got: ${commentNote55?.content}`,
+    );
+    assert.equal(
+      turn55Tavern.statusWidgets.length,
+      1,
+      "<StatusPlaceHolderImpl/> status widget after </game> must remain mounted cleanly",
+    );
+    assert.deepEqual(
+      turn55Tavern.nativeSparks,
+      ["选项1"],
+      "<options> after </game> must still harvest into nativeSparks",
+    );
+
+    // 55b. Grimoire finalized turn: same Node 33 input must also route post-</game> OOC to presetMetaNotes
+    const turn55Grimoire = turnPipeMod55.buildCanonicalTheaterTurn({
+      pipeline: "grimoire",
+      rawSource: node33Raw,
+      scripts: node33Scripts,
+      statData: { a: 1 },
+      isStreaming: false,
+    });
+    assert.ok(
+      turn55Grimoire.prose.includes(node33StoryBody),
+      "Grimoire must preserve story text inside <game>...</game>",
+    );
+    assert.ok(
+      !turn55Grimoire.prose.includes("本喵先理顺了现场局势") &&
+        !turn55Grimoire.prose.includes("细节喵！"),
+      `Grimoire prose must NOT leak post-</game> OOC, got: ${turn55Grimoire.prose}`,
+    );
+    const grimoireComment55 = turn55Grimoire.presetMetaNotes.find(
+      (n) => n.label === "作者附注" && n.kind === "comment",
+    );
+    assert.ok(
+      grimoireComment55 &&
+        grimoireComment55.content.includes("正常附注内容") &&
+        grimoireComment55.content.includes("本喵先理顺了现场局势"),
+      "Grimoire presetMetaNotes 作者附注 must merge <comment> and post-</game> stray OOC",
+    );
+
+    // 55c. Variant without <comment> tag: creates a fresh 作者附注 note & keeps post-game inline HTML widgets
+    const postGameWidgetRaw = [
+      `<game>${node33StoryBody}</game>`,
+      "<options><option>继续追问</option></options>",
+      "<demo_footer>页脚卡片内容</demo_footer>",
+      "顺手补一句作者碎碎念：本轮节奏控制得很好喵！",
+    ].join("\n");
+    const turn55Widget = turnPipeMod55.buildCanonicalTheaterTurn({
+      pipeline: "tavern_compat",
+      rawSource: postGameWidgetRaw,
+      scripts: [
+        {
+          id: "rx_footer_55",
+          name: "页脚交互卡",
+          enabled: true,
+          markdownOnly: true,
+          promptOnly: false,
+          placement: ["ai_output"],
+          findRegex: "/<demo_footer>([\\s\\S]*?)<\\/demo_footer>/gi",
+          replaceString: '<style>.ft{padding:6px}</style><div class="ft">$1</div>',
+        },
+      ],
+      statData: null,
+      isStreaming: false,
+    });
+    assert.ok(
+      !turn55Widget.prose.includes("作者碎碎念"),
+      "Stray post-</game> OOC without <comment> must not enter prose",
+    );
+    assert.equal(
+      turn55Widget.inlineWidgets.length,
+      1,
+      "Post-</game> inline HTML widget must still be preserved and mounted",
+    );
+    assert.ok(
+      turn55Widget.presetMetaNotes.some(
+        (n) =>
+          n.label === "作者附注" &&
+          n.kind === "comment" &&
+          n.content.includes("顺手补一句作者碎碎念"),
+      ),
+      "Stray post-</game> OOC without existing <comment> must create a new 作者附注 note",
+    );
+
+    // 55d. Zero-false-positive guards:
+    // (1) No protocol blocks after </game> -> trailing prose stays in prose
+    const noProtocolAfterGameRaw = `<game>${node33StoryBody}</game>\n\n窗外忽然落下一阵细雨，远处的钟楼敲响了整点。`;
+    const turn55NoProto = turnPipeMod55.buildCanonicalTheaterTurn({
+      pipeline: "tavern_compat",
+      rawSource: noProtocolAfterGameRaw,
+      scripts: [],
+      statData: null,
+      isStreaming: false,
+    });
+    assert.ok(
+      turn55NoProto.prose.includes("窗外忽然落下一阵细雨"),
+      "Without post-game protocol blocks, prose after </game> must NOT be stripped",
+    );
+
+    // (2) Tiny <game> (< 60 non-whitespace chars) -> never triggers
+    const tinyGameRaw =
+      "<game>短短一句。</game>\n<options><option>选项1</option></options>\n这里是紧随其后的正文，不应被误杀。";
+    const turn55Tiny = turnPipeMod55.buildCanonicalTheaterTurn({
+      pipeline: "tavern_compat",
+      rawSource: tinyGameRaw,
+      scripts: [],
+      statData: null,
+      isStreaming: false,
+    });
+    assert.ok(
+      turn55Tiny.prose.includes("这里是紧随其后的正文"),
+      "Tiny <game> block (< 60 non-whitespace chars) must never trigger post-game OOC stripping",
+    );
+
+    // (3) Backtick-quoted `</game>` inside <comment> must not break boundary detection
+    const backtickCloseInCommentRaw = [
+      `<game>${node33StoryBody}</game>`,
+      "<options><option>选项A</option></options>",
+      "<comment>记得始终闭合 `</game>` 标签哦</comment>",
+      "额外附言：未包裹的尾部碎碎念。",
+    ].join("\n");
+    const turn55Backtick = turnPipeMod55.buildCanonicalTheaterTurn({
+      pipeline: "tavern_compat",
+      rawSource: backtickCloseInCommentRaw,
+      scripts: [],
+      statData: null,
+      isStreaming: false,
+    });
+    assert.ok(
+      !turn55Backtick.prose.includes("未包裹的尾部碎碎念"),
+      "Quoted `</game>` inside <comment> must not prevent post-</game> stray OOC folding",
+    );
+    assert.ok(
+      turn55Backtick.presetMetaNotes.some(
+        (n) =>
+          n.label === "作者附注" &&
+          n.content.includes("记得始终闭合 `</game>` 标签哦") &&
+          n.content.includes("未包裹的尾部碎碎念"),
+      ),
+      "Both <comment> (with backtick `</game>`) and trailing OOC must fold cleanly into 作者附注",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

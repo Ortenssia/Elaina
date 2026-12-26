@@ -10,7 +10,11 @@ import {
 } from "../../../Service/theaterApi";
 import { Select } from "../../ui/select";
 import { assetBadgeToneClass, classifyGlobalRegexScript } from "../theaterAssetBadges";
-import { makeClientId } from "./codexHelpers";
+import {
+  detectPromptOnlyShellStripRisk,
+  makeClientId,
+  parseOptionalInt,
+} from "./codexHelpers";
 import type { CodexHydrationBridge, CodexSharedTabProps } from "./codexTypes";
 
 export interface RegexTabProps extends CodexSharedTabProps {
@@ -27,6 +31,7 @@ export interface RegexTabProps extends CodexSharedTabProps {
 
 export default function RegexTab({
   ui,
+  isDarkCodex,
   busy,
   setBusy,
   showFlash,
@@ -82,24 +87,33 @@ export default function RegexTab({
         ? (effectiveRegexPreset.regexScripts ?? [])
         : globalRegexScripts;
 
-  const handleSaveRegex = async () => {
-    if (!editingRegex) return;
+  const editingShellRisk = useMemo(
+    () => (editingRegex ? detectPromptOnlyShellStripRisk(editingRegex) : null),
+    [editingRegex],
+  );
+
+  const persistRegexScript = async (
+    target: TheaterRegexScript,
+    options?: { keepEditing?: boolean; flashMessage?: string },
+  ) => {
     setBusy(true);
     try {
+      let persisted: TheaterRegexScript;
       if (regexScope === "card" && activeCard) {
         const list = [...(activeCard.regexScripts ?? [])];
-        const idx = list.findIndex((r) => r.id === editingRegex.id);
-        const withId = editingRegex.id ? editingRegex : { ...editingRegex, id: makeClientId("rx") };
+        const idx = list.findIndex((r) => r.id === target.id);
+        const withId = target.id ? target : { ...target, id: makeClientId("rx") };
         if (idx >= 0) list[idx] = withId;
         else list.push(withId);
         await theaterApi.updateCardRegex(activeCard.id, list);
+        persisted = withId;
       } else if (regexScope === "preset" && effectiveRegexPreset) {
         const fullPreset = effectiveRegexPreset.slim
           ? await theaterApi.getPreset(effectiveRegexPreset.id)
           : effectiveRegexPreset;
         const list = [...(fullPreset.regexScripts ?? [])];
-        const idx = list.findIndex((r) => r.id === editingRegex.id);
-        const withId = editingRegex.id ? editingRegex : { ...editingRegex, id: makeClientId("rx") };
+        const idx = list.findIndex((r) => r.id === target.id);
+        const withId = target.id ? target : { ...target, id: makeClientId("rx") };
         if (idx >= 0) list[idx] = withId;
         else list.push(withId);
         const saved = await theaterApi.savePreset({
@@ -114,17 +128,41 @@ export default function RegexTab({
           regexCount: saved.regexCount ?? saved.regexScripts?.length ?? 0,
           helperScriptCount: saved.helperScriptCount ?? saved.tavernHelperScripts?.length ?? 0,
         });
+        persisted = withId;
       } else {
-        await theaterApi.saveRegexScript(editingRegex);
+        persisted = await theaterApi.saveRegexScript(target);
       }
       await reloadAll();
-      setEditingRegex(null);
-      showFlash(`已保存正则脚本「${editingRegex.name || "未命名"}」`);
+      setEditingRegex(options?.keepEditing ? persisted : null);
+      showFlash(options?.flashMessage ?? `已保存正则脚本「${persisted.name || "未命名"}」`);
     } catch (err) {
       showFlash(`保存正则失败：${String(err)}`);
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSaveRegex = async () => {
+    if (!editingRegex) return;
+    await persistRegexScript(editingRegex);
+  };
+
+  const handleQuickDisableShellRisk = async () => {
+    if (!editingRegex) return;
+    const patched: TheaterRegexScript = { ...editingRegex, enabled: false };
+    await persistRegexScript(patched, {
+      keepEditing: true,
+      flashMessage: `已关闭正则脚本「${patched.name || "未命名"}」`,
+    });
+  };
+
+  const handleQuickRaiseMinDepth = async () => {
+    if (!editingRegex) return;
+    const patched: TheaterRegexScript = { ...editingRegex, minDepth: 8 };
+    await persistRegexScript(patched, {
+      keepEditing: true,
+      flashMessage: `已将「${patched.name || "未命名"}」最小深度调整为 8`,
+    });
   };
 
   const handleDeleteRegex = async (scriptId: string) => {
@@ -276,6 +314,7 @@ export default function RegexTab({
           {currentRegexList.map((rx) => {
             const attr =
               regexScope === "global" ? classifyGlobalRegexScript(rx, worldbooks) : null;
+            const shellRisk = detectPromptOnlyShellStripRisk(rx);
             return (
               <button
                 key={rx.id}
@@ -299,18 +338,35 @@ export default function RegexTab({
                     {rx.enabled ? "启用" : "停用"}
                   </span>
                 </div>
-                {attr && (
+                {(attr || shellRisk) && (
                   <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                    <span
-                      className={`rounded-full border px-2 py-0.5 text-[11.5px] ${assetBadgeToneClass(
-                        attr.tone,
-                      )}`}
-                    >
-                      {attr.label}
-                    </span>
-                    <span className="rounded-full border border-[#DFCFAF] bg-[#FBF6EA] px-2 py-0.5 text-[11.5px] text-[#7A6347]">
-                      {attr.directionLabel}
-                    </span>
+                    {attr && (
+                      <>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[11.5px] ${assetBadgeToneClass(
+                            attr.tone,
+                          )}`}
+                        >
+                          {attr.label}
+                        </span>
+                        <span className="rounded-full border border-[#DFCFAF] bg-[#FBF6EA] px-2 py-0.5 text-[11.5px] text-[#7A6347]">
+                          {attr.directionLabel}
+                        </span>
+                      </>
+                    )}
+                    {shellRisk && (
+                      <span
+                        title={shellRisk.reason}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                          isDarkCodex
+                            ? "border-[#d4a843]/45 bg-[#d4a843]/15 text-[#f3d17a]"
+                            : "border-[#C58C38]/50 bg-[#FBF1DC] text-[#7A4D18]"
+                        }`}
+                      >
+                        <span aria-hidden="true">⚠</span>
+                        <span>可能诱导漏标签</span>
+                      </span>
+                    )}
                   </div>
                 )}
                 <div className="mt-1 truncate font-mono text-[12px] text-[#8B7658]">
@@ -347,6 +403,57 @@ export default function RegexTab({
                 启用该脚本
               </label>
             </div>
+
+            {editingShellRisk && (
+              <div
+                role="alert"
+                className={`rounded-[8px] border px-3 py-2.5 text-[12.5px] leading-relaxed ${
+                  isDarkCodex
+                    ? "border-[#d4a843]/40 bg-[#d4a843]/10 text-[#f3e3bd]"
+                    : "border-[#d4a843]/60 bg-[#FBF4E2] text-[#6B4316]"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 font-medium ${
+                      isDarkCodex ? "text-[#f3d17a]" : "text-[#7A4D18]"
+                    }`}
+                  >
+                    <span aria-hidden="true">⚠</span>
+                    <span>可能诱导漏标签（当前最小深度：{editingRegex.minDepth ?? "不限"}）</span>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleQuickDisableShellRisk()}
+                      className={`cursor-pointer rounded-[6px] border px-2.5 py-1 text-[11.5px] font-medium transition-colors disabled:opacity-50 ${
+                        isDarkCodex
+                          ? "border-[#d4a843]/45 bg-[#d4a843]/15 text-[#f6d98c] hover:bg-[#d4a843]/25"
+                          : "border-[#C58C38]/55 bg-[#FFFDF8] text-[#7A4D18] hover:bg-[#F6E6C4]"
+                      }`}
+                    >
+                      关闭此规则
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleQuickRaiseMinDepth()}
+                      className={`cursor-pointer rounded-[6px] border px-2.5 py-1 text-[11.5px] font-medium transition-colors disabled:opacity-50 ${
+                        isDarkCodex
+                          ? "border-[#d4a843]/45 bg-[#d4a843]/15 text-[#f6d98c] hover:bg-[#d4a843]/25"
+                          : "border-[#C58C38]/55 bg-[#FFFDF8] text-[#7A4D18] hover:bg-[#F6E6C4]"
+                      }`}
+                    >
+                      调大最小深度 (8)
+                    </button>
+                  </div>
+                </div>
+                <p className="mt-1.5 text-[12px] opacity-95">
+                  此规则仅删除起止标签外壳（如 {editingShellRisk.tags.slice(0, 6).join(" / ")}）而保留内部正文，历史对话超过 minDepth 后模型可能模仿无标签写法，导致私聊/任务等卡片无法渲染。
+                </p>
+              </div>
+            )}
 
             <div>
               <label className="text-[12.5px] font-medium text-[#7A664C]">
@@ -444,6 +551,40 @@ export default function RegexTab({
                   }
                 />
                 仅影响提示词（promptOnly）
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <span className="text-[#7A664C]">最小深度 (minDepth)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  placeholder="不限"
+                  className={`${inputCls} !w-20 !px-2 !py-0.5 text-[12px]`}
+                  value={editingRegex.minDepth ?? ""}
+                  onChange={(e) =>
+                    setEditingRegex({
+                      ...editingRegex,
+                      minDepth: parseOptionalInt(e.target.value),
+                    })
+                  }
+                />
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <span className="text-[#7A664C]">最大深度 (maxDepth)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  placeholder="不限"
+                  className={`${inputCls} !w-20 !px-2 !py-0.5 text-[12px]`}
+                  value={editingRegex.maxDepth ?? ""}
+                  onChange={(e) =>
+                    setEditingRegex({
+                      ...editingRegex,
+                      maxDepth: parseOptionalInt(e.target.value),
+                    })
+                  }
+                />
               </label>
             </div>
 

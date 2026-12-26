@@ -3,6 +3,7 @@ import {
   type TheaterLorebookPosition,
   type TheaterModelProfile,
   type TheaterPromptRole,
+  type TheaterRegexScript,
   type TheaterSPresetConfig,
 } from "../../../Service/theaterApi";
 import type { TheaterWorldbookGlossTerm } from "../theaterRichText";
@@ -153,5 +154,290 @@ export function buildCodexUiTokens(
     btnPrimary: "grimoire-seal-btn",
     btnInk: "grimoire-brass-btn",
     checkCls: "h-3.5 w-3.5 cursor-pointer accent-[#8E3535]",
+  };
+}
+
+export interface PromptOnlyShellStripRisk {
+  tags: string[];
+  reason: string;
+}
+
+const PROMPT_ONLY_SHELL_SAFE_MIN_DEPTH = 6;
+const SHELL_BODY_WILDCARD_RE = /(?:\[\\s\\S\]|\.\*|\.\+|\[\^<\]|\[\^\\\]\])/;
+const SHELL_EDGE_LEAD_RE =
+  /^(?:\^|\\s[*+?]?|\[[ \t\r\n\\trns]*\][*+?]?|\(\?:[ \t\r\n\\trns|]+\)[*+?]?)+/;
+const SHELL_EDGE_TRAIL_RE =
+  /(?:\$|\\s[*+?]?|\[[ \t\r\n\\trns]*\][*+?]?|\\r\?\\n\??|\(\?:\\r\?\\n\)[*+?]?)+$/;
+
+const BRACKET_OPT_SLASH_SHELL_RE =
+  /^\\\[(?:\\\/|\/|\[\\?\/\]|\(\?:\\?\/\))\?(?:\(\?:|\()?([A-Za-z0-9_\u4e00-\u9fff|-]+)\)?(?:\\b|\\s[*+?]?|\[[^\]]*\][*+?]?)*\\\]$/;
+const ANGLE_OPT_SLASH_SHELL_RE =
+  /^<(?:\\\/|\/|\[\\?\/\]|\(\?:\\?\/\))\?(?:\(\?:|\()?([A-Za-z0-9_\u4e00-\u9fff|-]+)\)?(?:\\b|\\s[*+?]?|\[[^\]]*\][*+?]?|(?:\\\/|\/)\?)*>$/;
+
+const BRACKET_OPEN_ONLY_RE =
+  /^\\\[(?:\(\?:|\()?([A-Za-z0-9_\u4e00-\u9fff|-]+)\)?(?:\\b|\\s[*+?]?|\[[^\]]*\][*+?]?)*\\\]$/;
+const BRACKET_CLOSE_ONLY_RE =
+  /^\\\[(?:\\\/|\/)(?:\(\?:|\()?([A-Za-z0-9_\u4e00-\u9fff|-]+)\)?(?:\\b|\\s[*+?]?|\[[^\]]*\][*+?]?)*\\\]$/;
+const ANGLE_OPEN_ONLY_RE =
+  /^<(?:\(\?:|\()?([A-Za-z0-9_\u4e00-\u9fff|-]+)\)?(?:\\b|\\s[*+?]?|\[[^\]]*\][*+?]?)*>$/;
+const ANGLE_CLOSE_ONLY_RE =
+  /^<(?:\\\/|\/)(?:\(\?:|\()?([A-Za-z0-9_\u4e00-\u9fff|-]+)\)?(?:\\b|\\s[*+?]?|\[[^\]]*\][*+?]?)*>$/;
+
+const BRACKET_FULL_BODY_LEAD_RE =
+  /^\\\[(?:\(\?:|\()?([A-Za-z0-9_\u4e00-\u9fff|-]+)\)?(?:\\b|\\s[*+?]?|\[[^\]]*\][*+?]?)*\\\]/;
+const ANGLE_FULL_BODY_LEAD_RE =
+  /^<(?:\(\?:|\()?([A-Za-z0-9_\u4e00-\u9fff|-]+)\)?(?:\\b|\\s[*+?]?|\[[^\]]*\][*+?]?)*>/;
+
+function stripJsRegexLiteral(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("/")) {
+    const lastSlash = trimmed.lastIndexOf("/");
+    if (lastSlash > 0 && /^[gimsuydv]*$/.test(trimmed.slice(lastSlash + 1))) {
+      return trimmed.slice(1, lastSlash);
+    }
+  }
+  return trimmed;
+}
+
+function splitTopLevelAlternation(pattern: string): string[] {
+  const parts: string[] = [];
+  let escaped = false;
+  let inCharClass = false;
+  let parenDepth = 0;
+  let start = 0;
+
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth > 0) parenDepth -= 1;
+      continue;
+    }
+    if (ch === "|" && parenDepth === 0) {
+      parts.push(pattern.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(pattern.slice(start));
+  return parts;
+}
+
+function unwrapSingleOuterGroup(branch: string): string {
+  let cur = branch.trim();
+  for (let guard = 0; guard < 4; guard += 1) {
+    const trimmed = cur.replace(SHELL_EDGE_LEAD_RE, "").replace(SHELL_EDGE_TRAIL_RE, "").trim();
+    if (!trimmed.startsWith("(") || !trimmed.endsWith(")")) {
+      return trimmed;
+    }
+    // Verify the opening '(' matches the very last ')'
+    let escaped = false;
+    let inCharClass = false;
+    let depth = 0;
+    let matchesEnd = true;
+    for (let i = 0; i < trimmed.length; i += 1) {
+      const ch = trimmed[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (inCharClass) {
+        if (ch === "]") inCharClass = false;
+        continue;
+      }
+      if (ch === "[") {
+        inCharClass = true;
+        continue;
+      }
+      if (ch === "(") {
+        depth += 1;
+      } else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0 && i < trimmed.length - 1) {
+          matchesEnd = false;
+          break;
+        }
+      }
+    }
+    if (!matchesEnd || depth !== 0) {
+      return trimmed;
+    }
+    // Do not unwrap lookarounds such as (?=...) or (?!...)
+    if (/^\(\?[=!<]/.test(trimmed)) {
+      return trimmed;
+    }
+    cur = trimmed.startsWith("(?:") ? trimmed.slice(3, -1) : trimmed.slice(1, -1);
+  }
+  return cur.trim();
+}
+
+function collectNormalizedBranches(pattern: string, depth = 0): string[] {
+  if (depth > 3) return [pattern];
+  const rawBranches = splitTopLevelAlternation(pattern);
+  const out: string[] = [];
+  for (const rawBranch of rawBranches) {
+    const trimmed = rawBranch.replace(SHELL_EDGE_LEAD_RE, "").replace(SHELL_EDGE_TRAIL_RE, "").trim();
+    if (!trimmed) continue;
+    const unwrapped = unwrapSingleOuterGroup(trimmed);
+    if (unwrapped !== trimmed) {
+      const inner = splitTopLevelAlternation(unwrapped);
+      if (inner.length > 1) {
+        for (const sub of inner) {
+          out.push(...collectNormalizedBranches(sub, depth + 1));
+        }
+        continue;
+      }
+      out.push(unwrapped);
+    } else {
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function splitTagAlternatives(groupBody: string): string[] {
+  return groupBody
+    .split("|")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+/**
+ * Detects enabled `promptOnly` regex scripts that delete only opening/closing wrapper tags
+ * (e.g. `\[\/?(?:SYS|QUEST|CHAT)\]` or `<\/?(?:CHAT|QUEST)>`) while leaving the inner body
+ * intact in prompt history, which can teach the LLM to emit tagless structured text after `minDepth`.
+ */
+export function detectPromptOnlyShellStripRisk(
+  script: TheaterRegexScript,
+): PromptOnlyShellStripRisk | null {
+  if (!script || script.enabled === false) return null;
+  if (!script.promptOnly || script.markdownOnly) return null;
+  if ((script.replaceString ?? "").trim() !== "") return null;
+  if (script.minDepth != null && script.minDepth >= PROMPT_ONLY_SHELL_SAFE_MIN_DEPTH) {
+    return null;
+  }
+
+  const pattern = stripJsRegexLiteral(script.findRegex ?? "");
+  if (!pattern) return null;
+
+  const branches = collectNormalizedBranches(pattern);
+  if (branches.length === 0) return null;
+
+  const bodyStrippedLower = new Set<string>();
+  const optSlashTags: string[] = [];
+  const openOnlyTags = new Map<string, string>();
+  const closeOnlyTags = new Map<string, string>();
+
+  for (const branch of branches) {
+    const bracketShell = branch.match(BRACKET_OPT_SLASH_SHELL_RE);
+    if (bracketShell?.[1]) {
+      optSlashTags.push(...splitTagAlternatives(bracketShell[1]));
+      continue;
+    }
+
+    const angleShell = branch.match(ANGLE_OPT_SLASH_SHELL_RE);
+    if (angleShell?.[1]) {
+      optSlashTags.push(...splitTagAlternatives(angleShell[1]));
+      continue;
+    }
+
+    // Track paired full-body removals so tags already removed with their body are not flagged
+    if (SHELL_BODY_WILDCARD_RE.test(branch)) {
+      const bracketFull = branch.match(BRACKET_FULL_BODY_LEAD_RE);
+      if (bracketFull?.[1] && /(?:\\\[\\?\/|\\\d|\$)/.test(branch)) {
+        for (const tag of splitTagAlternatives(bracketFull[1])) {
+          bodyStrippedLower.add(tag.toLowerCase());
+        }
+        continue;
+      }
+      const angleFull = branch.match(ANGLE_FULL_BODY_LEAD_RE);
+      if (angleFull?.[1] && /(?:<\\?\/|\\\d|\$)/.test(branch)) {
+        for (const tag of splitTagAlternatives(angleFull[1])) {
+          bodyStrippedLower.add(tag.toLowerCase());
+        }
+        continue;
+      }
+      continue;
+    }
+
+    // Also detect paired separate open-only and close-only tag branches (e.g. `\[SYS\]|\[\/SYS\]`)
+    const bOpen = branch.match(BRACKET_OPEN_ONLY_RE);
+    if (bOpen?.[1]) {
+      for (const tag of splitTagAlternatives(bOpen[1])) {
+        const key = `bracket:${tag.toLowerCase()}`;
+        if (!openOnlyTags.has(key)) openOnlyTags.set(key, tag);
+      }
+      continue;
+    }
+    const bClose = branch.match(BRACKET_CLOSE_ONLY_RE);
+    if (bClose?.[1]) {
+      for (const tag of splitTagAlternatives(bClose[1])) {
+        const key = `bracket:${tag.toLowerCase()}`;
+        if (!closeOnlyTags.has(key)) closeOnlyTags.set(key, tag);
+      }
+      continue;
+    }
+    const aOpen = branch.match(ANGLE_OPEN_ONLY_RE);
+    if (aOpen?.[1]) {
+      for (const tag of splitTagAlternatives(aOpen[1])) {
+        const key = `angle:${tag.toLowerCase()}`;
+        if (!openOnlyTags.has(key)) openOnlyTags.set(key, tag);
+      }
+      continue;
+    }
+    const aClose = branch.match(ANGLE_CLOSE_ONLY_RE);
+    if (aClose?.[1]) {
+      for (const tag of splitTagAlternatives(aClose[1])) {
+        const key = `angle:${tag.toLowerCase()}`;
+        if (!closeOnlyTags.has(key)) closeOnlyTags.set(key, tag);
+      }
+    }
+  }
+
+  const riskyTags: string[] = [];
+  const seenLower = new Set<string>();
+  const pushIfRisky = (tag: string) => {
+    const lower = tag.toLowerCase();
+    if (bodyStrippedLower.has(lower) || seenLower.has(lower)) return;
+    seenLower.add(lower);
+    riskyTags.push(tag);
+  };
+
+  for (const tag of optSlashTags) {
+    pushIfRisky(tag);
+  }
+  for (const [key, tag] of openOnlyTags) {
+    if (closeOnlyTags.has(key)) {
+      pushIfRisky(tag);
+    }
+  }
+
+  if (riskyTags.length === 0) return null;
+
+  return {
+    tags: riskyTags,
+    reason: `此规则仅删除起止标签外壳（如 ${riskyTags.slice(0, 6).join(" / ")}）而保留内部正文，历史对话超过 minDepth 后模型可能模仿无标签写法，导致私聊/任务等卡片无法渲染。`,
   };
 }

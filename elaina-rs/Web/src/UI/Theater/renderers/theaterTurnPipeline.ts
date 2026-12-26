@@ -38,6 +38,7 @@ export type { TheaterPresetMetaKind, TheaterPresetMetaNote };
 import {
   dedupeStatusWidgets,
   expandNestedWidgetSentinels,
+  findBalancedBlockEnd,
   isHtmlUiString,
   isPureStylesheetFragment,
   isStaticLightHtmlMarkup,
@@ -48,6 +49,7 @@ import {
   TAVERN_WIDGET_SENTINEL_PREFIX,
   TAVERN_WIDGET_SENTINEL_RE,
   type CapturedTheaterHtmlWidget,
+  type RunTheaterDisplayRegexResult,
   type TheaterDisplayRegexMacroNames,
   type TheaterDisplayRegexScriptLike,
 } from "./theaterDisplayRegex";
@@ -686,6 +688,879 @@ function dedupeStrings(items: string[]): string[] {
   return out;
 }
 
+// ── Generalized Display-Tag Tolerance Repair ────────────────────────────────────────────────
+
+export interface DeclaredDisplayBracketTagSpec {
+  /** Declared canonical tag casing as written in `findRegex` (e.g. `"QUEST"`, `"SYS"`). */
+  tagName: string;
+  /** Lowercase lookup key. */
+  lowerName: string;
+  /**
+   * Required number of ASCII `|` separators for single-line pipe-delimited rules (`>= 1`),
+   * or `null` for multi-line / non-pipe / optional-pipe rules (still eligible for fullwidth
+   * bracket/pipe normalization, NOT eligible for single-line off-by-1 pipe padding).
+   */
+  expectedPipes: number | null;
+}
+
+export interface RepairedSingleLineBracketTagResult {
+  text: string;
+  repairedCount: number;
+  replacements: Array<{ original: string; repaired: string }>;
+}
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasOddPrecedingBackslashes(str: string, index: number): boolean {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && str.charCodeAt(i) === 92; i--) {
+    count += 1;
+  }
+  return (count & 1) === 1;
+}
+
+function unwrapFindRegexPatternAndFlags(raw: string): { pattern: string; flags: string } {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("/")) {
+    const lastSlash = trimmed.lastIndexOf("/");
+    if (lastSlash > 0) {
+      return {
+        pattern: trimmed.slice(1, lastSlash),
+        flags: trimmed.slice(lastSlash + 1),
+      };
+    }
+  }
+  return { pattern: trimmed, flags: "" };
+}
+
+/**
+ * Inspects the regex body between `\[TAG\]` and `\[\/TAG\]` in one pass:
+ * - Rejects cross-branch pairings that contain a top-level unescaped `|` or unbalanced groups.
+ * - Detects multi-line rules (`[\s\S]`, positive `[\r\n]` classes, outside-class `\n`/`\r`,
+ *   `dotAll` `.`, or `[^]`) while keeping negated single-line classes like `[^|\r\n]` single-line.
+ * - Counts required unescaped literal `\|` separators outside `[...]` character classes,
+ *   lookarounds, and optional `(...)?` / `(...)*` / `(...){0,...}` groups.
+ */
+function analyzeBracketTagPatternBody(
+  body: string,
+  hasDotAllFlag: boolean,
+): { valid: boolean; expectedPipes: number | null } {
+  type GroupFrame = {
+    alternatives: number[];
+    isLookaround: boolean;
+  };
+  const stack: GroupFrame[] = [{ alternatives: [0], isLookaround: false }];
+  let inCharClass = false;
+  let charClassNegated = false;
+  let charClassStart = -1;
+  let charClassHasLowerS = false;
+  let charClassHasUpperS = false;
+  let charClassHasBodyChar = false;
+  let isMultiLine = false;
+  let hasVariablePipes = false;
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+
+    if (inCharClass) {
+      if (ch === "\\" && i + 1 < body.length) {
+        const next = body[i + 1];
+        charClassHasBodyChar = true;
+        if (!charClassNegated) {
+          if (next === "n" || next === "r") {
+            isMultiLine = true;
+          } else if (next === "s") {
+            charClassHasLowerS = true;
+          } else if (next === "S") {
+            charClassHasUpperS = true;
+          }
+          if (charClassHasLowerS && charClassHasUpperS) {
+            isMultiLine = true;
+          }
+        }
+        i += 1;
+        continue;
+      }
+      const isLeadingRightBracket =
+        ch === "]" &&
+        (i === charClassStart + 1 || (charClassNegated && i === charClassStart + 2));
+      if (ch === "]" && !isLeadingRightBracket) {
+        if (charClassNegated && !charClassHasBodyChar) {
+          // Empty negated class `[^]` matches any character including newlines.
+          isMultiLine = true;
+        }
+        inCharClass = false;
+        charClassNegated = false;
+        continue;
+      }
+      charClassHasBodyChar = true;
+      if (!charClassNegated && (ch === "\n" || ch === "\r")) {
+        isMultiLine = true;
+      }
+      continue;
+    }
+
+    if (ch === "\\" && i + 1 < body.length) {
+      const next = body[i + 1];
+      if (next === "|") {
+        const top = stack[stack.length - 1];
+        top.alternatives[top.alternatives.length - 1] += 1;
+      } else if (next === "n" || next === "r") {
+        isMultiLine = true;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "[") {
+      inCharClass = true;
+      charClassStart = i;
+      charClassNegated = body[i + 1] === "^";
+      charClassHasLowerS = false;
+      charClassHasUpperS = false;
+      charClassHasBodyChar = false;
+      if (charClassNegated) {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "\n" || ch === "\r") {
+      isMultiLine = true;
+      continue;
+    }
+
+    if (hasDotAllFlag && ch === ".") {
+      isMultiLine = true;
+      continue;
+    }
+
+    if (ch === "|") {
+      if (stack.length === 1) {
+        // Unescaped top-level alternation means open and close belonged to different branches.
+        return { valid: false, expectedPipes: null };
+      }
+      stack[stack.length - 1].alternatives.push(0);
+      continue;
+    }
+
+    if (ch === "(") {
+      const isLookaround =
+        body.startsWith("(?=", i) ||
+        body.startsWith("(?!", i) ||
+        body.startsWith("(?<=", i) ||
+        body.startsWith("(?<!", i);
+      stack.push({ alternatives: [0], isLookaround });
+      continue;
+    }
+
+    if (ch === ")") {
+      if (stack.length <= 1) {
+        return { valid: false, expectedPipes: null };
+      }
+      const frame = stack.pop()!;
+      const parent = stack[stack.length - 1];
+      const next = body[i + 1];
+      const hasAnyPipe = frame.alternatives.some((c) => c > 0);
+      const uniformPipes = frame.alternatives.every((c) => c === frame.alternatives[0])
+        ? frame.alternatives[0]
+        : -1;
+
+      if (frame.isLookaround) {
+        continue;
+      }
+
+      if (next === "?" || next === "*") {
+        // Optional or zero-or-more group: its pipes are NOT required.
+        continue;
+      }
+
+      if (next === "+") {
+        if (hasAnyPipe) hasVariablePipes = true;
+        continue;
+      }
+
+      if (next === "{") {
+        const quantMatch = body.slice(i + 1).match(/^\{(\d+)(?:,(\d*))?\}/);
+        if (quantMatch) {
+          const minRep = Number(quantMatch[1]);
+          const hasComma = quantMatch[0].includes(",");
+          const maxRep = quantMatch[2] ? Number(quantMatch[2]) : null;
+          if (minRep === 0) {
+            // Optional `{0,...}` group.
+            continue;
+          }
+          if (!hasComma || maxRep === minRep) {
+            if (uniformPipes >= 0) {
+              parent.alternatives[parent.alternatives.length - 1] += uniformPipes * minRep;
+            } else {
+              hasVariablePipes = true;
+            }
+            continue;
+          }
+          if (hasAnyPipe) hasVariablePipes = true;
+          continue;
+        }
+      }
+
+      if (uniformPipes >= 0) {
+        parent.alternatives[parent.alternatives.length - 1] += uniformPipes;
+      } else {
+        hasVariablePipes = true;
+      }
+    }
+  }
+
+  if (inCharClass || stack.length !== 1) {
+    return { valid: false, expectedPipes: null };
+  }
+  if (isMultiLine || hasVariablePipes) {
+    return { valid: true, expectedPipes: null };
+  }
+  const requiredPipes = stack[0].alternatives[0];
+  return {
+    valid: true,
+    expectedPipes: requiredPipes >= 1 ? requiredPipes : null,
+  };
+}
+
+/**
+ * Dynamically inspects enabled display regex scripts (zero card-specific hardcoding) to
+ * discover paired ASCII bracket tags (`\[TAG\]...\[\/TAG\]`) and, for single-line
+ * pipe-delimited rules, the required literal `\|` count outside character classes.
+ */
+export function extractDeclaredDisplayBracketTagSpecs(
+  scripts?: TheaterDisplayRegexScriptLike[] | null,
+  floorDepth?: number,
+): DeclaredDisplayBracketTagSpec[] {
+  if (!scripts || scripts.length === 0) return [];
+
+  const specsByLower = new Map<
+    string,
+    DeclaredDisplayBracketTagSpec & { conflicted?: boolean }
+  >();
+
+  for (const script of scripts) {
+    if (!script || script.enabled === false || !script.findRegex?.trim()) continue;
+    if (script.promptOnly && !script.markdownOnly) continue;
+    if (typeof floorDepth === "number" && Number.isFinite(floorDepth)) {
+      if (
+        typeof script.minDepth === "number" &&
+        Number.isFinite(script.minDepth) &&
+        floorDepth < script.minDepth
+      ) {
+        continue;
+      }
+      if (
+        typeof script.maxDepth === "number" &&
+        Number.isFinite(script.maxDepth) &&
+        floorDepth > script.maxDepth
+      ) {
+        continue;
+      }
+    }
+    if (
+      script.placement &&
+      script.placement.length > 0 &&
+      !script.placement.includes("ai_output")
+    ) {
+      continue;
+    }
+
+    const { pattern, flags } = unwrapFindRegexPatternAndFlags(script.findRegex);
+    if (!pattern || !pattern.includes("\\[")) continue;
+    const hasDotAll = flags.includes("s");
+
+    const openTagRe = /\\\[([A-Za-z][A-Za-z0-9_-]{1,24})\\\]/g;
+    let openMatch: RegExpExecArray | null;
+    while ((openMatch = openTagRe.exec(pattern)) !== null) {
+      if (hasOddPrecedingBackslashes(pattern, openMatch.index)) continue;
+      const tagName = openMatch[1];
+      const openEnd = openMatch.index + openMatch[0].length;
+      const closeTagRe = new RegExp(
+        `\\\\\\[\\\\?/${escapeRegExpLiteral(tagName)}\\\\\\]`,
+        "gi",
+      );
+      closeTagRe.lastIndex = openEnd;
+
+      let closeMatch: RegExpExecArray | null = null;
+      while ((closeMatch = closeTagRe.exec(pattern)) !== null) {
+        if (!hasOddPrecedingBackslashes(pattern, closeMatch.index)) {
+          break;
+        }
+      }
+      if (!closeMatch) continue;
+
+      const body = pattern.slice(openEnd, closeMatch.index);
+      const analyzed = analyzeBracketTagPatternBody(body, hasDotAll);
+      if (!analyzed.valid) continue;
+
+      const lowerName = tagName.toLowerCase();
+      const existing = specsByLower.get(lowerName);
+      if (!existing) {
+        specsByLower.set(lowerName, {
+          tagName,
+          lowerName,
+          expectedPipes: analyzed.expectedPipes,
+        });
+      } else if (!existing.conflicted && analyzed.expectedPipes !== null) {
+        if (existing.expectedPipes === null) {
+          existing.expectedPipes = analyzed.expectedPipes;
+        } else if (existing.expectedPipes !== analyzed.expectedPipes) {
+          existing.expectedPipes = null;
+          existing.conflicted = true;
+        }
+      }
+    }
+  }
+
+  return Array.from(specsByLower.values()).map(({ tagName, lowerName, expectedPipes }) => ({
+    tagName,
+    lowerName,
+    expectedPipes,
+  }));
+}
+
+function maskProtectedCodeAndHtmlSpans(
+  source: string,
+  options: { protectHtmlBlocks: boolean },
+): { masked: string; restore: (text: string) => string } {
+  const saved: string[] = [];
+  const tokenOf = (idx: number) => `\u0000ELAINA_TAG_PROTECT_${idx}\u0000`;
+  const push = (chunk: string): string => {
+    const idx = saved.length;
+    saved.push(chunk);
+    return tokenOf(idx);
+  };
+
+  // 1. Protect fenced code blocks and inline code spans first.
+  let masked = source.replace(/```[\s\S]*?(?:```|$)|`[^`\r\n]+`/g, (full) => push(full));
+
+  // 2. Optionally protect already-rendered HTML widget/style/script/div blocks.
+  if (options.protectHtmlBlocks && masked.includes("<")) {
+    masked = masked.replace(
+      /<(style|script|html)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+      (full) => push(full),
+    );
+
+    if (/<div\b/i.test(masked)) {
+      const divOpenRe = /<div\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+      let cursor = 0;
+      let rebuilt = "";
+      let m: RegExpExecArray | null;
+      while ((m = divOpenRe.exec(masked)) !== null) {
+        const openStart = m.index;
+        const openEnd = openStart + m[0].length;
+        if (/\/\s*$/.test(m[1] || "")) continue;
+        const closeEnd = findBalancedBlockEnd(masked, "div", openEnd);
+        if (closeEnd === -1) continue;
+        rebuilt += masked.slice(cursor, openStart) + push(masked.slice(openStart, closeEnd));
+        cursor = closeEnd;
+        divOpenRe.lastIndex = closeEnd;
+      }
+      if (cursor > 0) {
+        masked = rebuilt + masked.slice(cursor);
+      }
+    }
+  }
+
+  const restore = (text: string): string => {
+    if (saved.length === 0 || !text.includes("\u0000ELAINA_TAG_PROTECT_")) return text;
+    let out = text;
+    // Restore in reverse order in case an HTML block wrapped an earlier code placeholder.
+    for (let i = saved.length - 1; i >= 0; i--) {
+      const tok = tokenOf(i);
+      if (out.includes(tok)) {
+        out = out.split(tok).join(saved[i]);
+      }
+    }
+    return out;
+  };
+
+  return { masked, restore };
+}
+
+/**
+ * Pre-regex normalizer for declared display bracket tags:
+ * - Strictly touches ONLY tags declared in `specs`.
+ * - Leaves fenced code blocks (` ```...``` `) and inline code spans (`` `...` ``) 100% untouched.
+ * - Normalizes fullwidth/mixed brackets (`【TAG】...【/TAG】`, `【TAG】...[/TAG]`,
+ *   `[TAG]...【/TAG】`, `【／TAG】`) and mixed square/angle delimiter typos
+ *   (`[TAG]...[/TAG>`, `[TAG]...</TAG>`, `<TAG]...[/TAG]`) to canonical `[TAG]...[/TAG]`
+ *   while NEVER touching pure `<TAG>...</TAG>` XML/HTML tags (requires at least one of the
+ *   4 delimiters to be `[`, `]`, `【`, or `】`), and replaces fullwidth `｜` (`\uFF5C`) inside
+ *   the matched body with ASCII `|`.
+ */
+export function normalizeDeclaredFullwidthBracketTags(
+  source: string,
+  specs: DeclaredDisplayBracketTagSpec[],
+): string {
+  if (!source || specs.length === 0) return source;
+  if (!/[【】｜／<>]/.test(source)) return source;
+
+  const specByLower = new Map<string, DeclaredDisplayBracketTagSpec>();
+  const singleLineNames: string[] = [];
+  const multiLineNames: string[] = [];
+  for (const spec of specs) {
+    specByLower.set(spec.lowerName, spec);
+    if (spec.expectedPipes !== null) {
+      singleLineNames.push(spec.tagName);
+    } else {
+      multiLineNames.push(spec.tagName);
+    }
+  }
+
+  const { masked, restore } = maskProtectedCodeAndHtmlSpans(source, {
+    protectHtmlBlocks: false,
+  });
+  let working = masked;
+
+  const normalizeGroup = (tagNames: string[], allowMultiLine: boolean) => {
+    if (tagNames.length === 0) return;
+    const alt = [...tagNames]
+      .sort((a, b) => b.length - a.length)
+      .map(escapeRegExpLiteral)
+      .join("|");
+    const bodyPattern = allowMultiLine ? "[\\s\\S]*?" : "[^\\r\\n]*?";
+    const pairRe = new RegExp(
+      `(\\[|【|<)(${alt})(\\]|】|>)(${bodyPattern})(\\[|【|<)([/／])\\2(\\]|】|>)`,
+      "gi",
+    );
+    working = working.replace(
+      pairRe,
+      (
+        full,
+        openBr: string,
+        rawTag: string,
+        openEndBr: string,
+        body: string,
+        closeBr: string,
+        slash: string,
+        closeEndBr: string,
+      ) => {
+        const spec = specByLower.get(rawTag.toLowerCase());
+        if (!spec) return full;
+        const hasSquareOrFullwidthBracket =
+          openBr === "[" ||
+          openBr === "【" ||
+          openEndBr === "]" ||
+          openEndBr === "】" ||
+          closeBr === "[" ||
+          closeBr === "【" ||
+          closeEndBr === "]" ||
+          closeEndBr === "】";
+        if (!hasSquareOrFullwidthBracket) {
+          return full;
+        }
+        const hasNonCanonicalBracketOrSlash =
+          openBr !== "[" ||
+          openEndBr !== "]" ||
+          closeBr !== "[" ||
+          closeEndBr !== "]" ||
+          slash !== "/";
+        const hasFullwidthPipe = body.includes("\uFF5C");
+        if (!hasNonCanonicalBracketOrSlash && !hasFullwidthPipe) {
+          return full;
+        }
+        const normalizedBody = hasFullwidthPipe ? body.replace(/\uFF5C/g, "|") : body;
+        return `[${spec.tagName}]${normalizedBody}[/${spec.tagName}]`;
+      },
+    );
+  };
+
+  normalizeGroup(singleLineNames, false);
+  normalizeGroup(multiLineNames, true);
+
+  return restore(working);
+}
+
+/**
+ * Post-regex fallback for declared single-line pipe-delimited `[TAG]body[/TAG]` rules:
+ * scans unconsumed single-line occurrences (skipping fenced code blocks, inline code spans,
+ * and already-rendered `<style>`/`<script>`/`<html>`/`<div>` blocks) and pads a neutral
+ * trailing `|—` ONLY when `actualPipes === expectedPipes - 1` (off by exactly 1 field).
+ */
+export function repairUnconsumedSingleLineBracketTags(
+  text: string,
+  specs: DeclaredDisplayBracketTagSpec[],
+): RepairedSingleLineBracketTagResult {
+  if (!text || !text.includes("[") || specs.length === 0) {
+    return { text, repairedCount: 0, replacements: [] };
+  }
+
+  const singleLineSpecs = specs.filter(
+    (s) => s.expectedPipes !== null && s.expectedPipes >= 1,
+  );
+  if (singleLineSpecs.length === 0) {
+    return { text, repairedCount: 0, replacements: [] };
+  }
+
+  const specByLower = new Map<string, DeclaredDisplayBracketTagSpec>();
+  for (const spec of singleLineSpecs) {
+    specByLower.set(spec.lowerName, spec);
+  }
+  const alt = singleLineSpecs
+    .map((s) => s.tagName)
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExpLiteral)
+    .join("|");
+
+  const { masked, restore } = maskProtectedCodeAndHtmlSpans(text, {
+    protectHtmlBlocks: true,
+  });
+
+  const tagRe = new RegExp(`\\[(${alt})\\]([^\\r\\n]+?)\\[/\\1\\]`, "gi");
+  let repairedCount = 0;
+  const replacements: Array<{ original: string; repaired: string }> = [];
+
+  const repairedMasked = masked.replace(
+    tagRe,
+    (full, rawTag: string, body: string) => {
+      const spec = specByLower.get(rawTag.toLowerCase());
+      if (!spec || spec.expectedPipes === null || spec.expectedPipes < 1) {
+        return full;
+      }
+      const restoredBody = restore(body);
+      if (!restoredBody.trim() || /[\r\n]/.test(restoredBody)) {
+        return full;
+      }
+      let actualPipes = 0;
+      for (let i = 0; i < restoredBody.length; i++) {
+        if (restoredBody.charCodeAt(i) === 124) actualPipes += 1;
+      }
+      if (actualPipes !== spec.expectedPipes - 1) {
+        return full;
+      }
+      const originalRestored = restore(full);
+      const repairedStr = `[${spec.tagName}]${restoredBody.trimEnd()}|—[/${spec.tagName}]`;
+      repairedCount += 1;
+      replacements.push({ original: originalRestored, repaired: repairedStr });
+      return repairedStr;
+    },
+  );
+
+  return {
+    text: repairedCount > 0 ? restore(repairedMasked) : text,
+    repairedCount,
+    replacements,
+  };
+}
+
+function applySingleLineBracketTagRepairsOutsideProtected(
+  source: string,
+  replacements: Array<{ original: string; repaired: string }>,
+): string {
+  if (!source || replacements.length === 0) return source;
+  const { masked, restore } = maskProtectedCodeAndHtmlSpans(source, {
+    protectHtmlBlocks: true,
+  });
+  let working = masked;
+  for (const { original, repaired } of replacements) {
+    if (!original || original === repaired) continue;
+    if (working.includes(original)) {
+      working = working.split(original).join(repaired);
+    }
+  }
+  return restore(working);
+}
+
+function retryDisplayRegexOnRepairedTextOnce(
+  repairedText: string,
+  pass1: RunTheaterDisplayRegexResult,
+  scripts: TheaterDisplayRegexScriptLike[] | null | undefined,
+  options: {
+    floorDepth: number;
+    charName?: string;
+    userName?: string;
+    statData?: Record<string, unknown> | null;
+  },
+): RunTheaterDisplayRegexResult {
+  const pass1SentinelRe = /@@ELAINA_TAVERN_WIDGET_(\d+)@@/g;
+  const maskedPass1Text = repairedText.replace(
+    pass1SentinelRe,
+    "\u0000ELAINA_P1_WIDGET_$1\u0000",
+  );
+  const pass2 = runTheaterDisplayRegexScripts(maskedPass1Text, scripts, {
+    widgetPolicy: "capture",
+    floorDepth: options.floorDepth,
+    charName: options.charName,
+    userName: options.userName,
+    statData: options.statData,
+    normalizeStaticLightHtml: normalizeStaticLightHtmlFragment,
+  });
+
+  const baseOffset = pass1.inlineWidgets.length;
+  const shiftSentinels = (value: string): string =>
+    value.includes(TAVERN_WIDGET_SENTINEL_PREFIX)
+      ? value.replace(
+          pass1SentinelRe,
+          (_m, rawIdx: string) =>
+            `${TAVERN_WIDGET_SENTINEL_PREFIX}${baseOffset + Number(rawIdx)}@@`,
+        )
+      : value;
+
+  const mergedInlineWidgets: CapturedTheaterHtmlWidget[] = [
+    ...pass1.inlineWidgets,
+    ...pass2.inlineWidgets.map((w, idx) => ({
+      ...w,
+      id: `${w.id}_retry_${idx}`,
+      html: shiftSentinels(w.html),
+    })),
+  ];
+  const mergedConsumedSlots = new Set<number>(pass1.consumedInlineSlots);
+  for (const slot of pass2.consumedInlineSlots) {
+    mergedConsumedSlots.add(baseOffset + slot);
+  }
+  const mergedStatusWidgets = dedupeStatusWidgets([
+    ...pass1.statusWidgets,
+    ...pass2.statusWidgets
+      .filter((w) => !w.isSyntheticStatus)
+      .map((w, idx) => ({
+        ...w,
+        id: `${w.id}_retry_${idx}`,
+        html: shiftSentinels(w.html),
+      })),
+  ]);
+  const mergedSharedStyles = [...pass1.sharedStyles];
+  for (const css of pass2.sharedStyles) {
+    if (!mergedSharedStyles.includes(css)) {
+      mergedSharedStyles.push(css);
+    }
+  }
+
+  const mergedText = shiftSentinels(pass2.text).replace(
+    /\u0000ELAINA_P1_WIDGET_(\d+)\u0000/g,
+    (_m, rawIdx: string) => `${TAVERN_WIDGET_SENTINEL_PREFIX}${rawIdx}@@`,
+  );
+
+  return {
+    text: mergedText,
+    inlineWidgets: mergedInlineWidgets,
+    consumedInlineSlots: mergedConsumedSlots,
+    statusWidgets: mergedStatusWidgets,
+    sharedStyles: mergedSharedStyles,
+  };
+}
+
+// ── Post-</game> Stray OOC Extraction ───────────────────────────────────────────────────────
+
+const POST_GAME_BOUNDARY_SENTINEL = "@@ELAINA_POST_GAME_BOUNDARY@@";
+const POST_GAME_BOUNDARY_SENTINEL_RE = /@@ELAINA_POST_GAME_BOUNDARY@@/g;
+const POST_GAME_MIN_INNER_CHARS = 60;
+const POST_GAME_PROTOCOL_BLOCK_RE =
+  /<(?:options|option_list|options_list|action_options|action_list|choices|choice_list|suggestions|ta_choices|tw_choices|sparks|summary|comment|UpdateVariable|GlobalUpdateVariable(?:_[A-Za-z0-9_-]+)?|MemoryTableUpdate|StatusPlaceHolderImpl|Status_block|status_block|status_bar|status_panel|ta_status|tw_status|ta_hub|tw_hub|ta_record|tw_record|mind_log|mind_veil|details)\b[^>]*\/?>/i;
+const POST_GAME_NY_GEMINI_SMALL_RE =
+  /<small\b[^>]*>[\s\S]*?1\uFE0F?\u20E3[\s\S]*?2\uFE0F?\u20E3[\s\S]*?<\/small>/i;
+
+/**
+ * Detects an explicit closed `<game>...</game>` story wrapper with substantial inner prose
+ * (`>= 60` non-whitespace chars) followed by at least one post-game protocol block
+ * (`<options>`, `<summary>`, `<comment>`, `<UpdateVariable>`, `<StatusPlaceHolderImpl/>`, etc.).
+ * Skips fenced code blocks, inline backticks, HTML comments, thinking blocks, and closed
+ * protocol tags so quoted `</game>` examples can never trigger or shift the boundary.
+ */
+function detectClosedGameBoundary(source: string): { closeEnd: number } | null {
+  if (!source || !/<\/game\s*>/i.test(source)) return null;
+
+  const tokenRe =
+    /```[\s\S]*?```|`[^`\r\n]+`|<!--[\s\S]*?-->|<(think_nya~?|report_nya~?|recorder_thinking|antml:thinking|seed:think|thinking|thought|think|reasoning|scratchpad|cot|[A-Za-z0-9_-]+_cot|comment|summary|UpdateVariable|GlobalUpdateVariable(?:_[A-Za-z0-9_-]+)?|MemoryTableUpdate)\b[^>]*>[\s\S]*?<\/\1\s*>|(<game(?:\s[^>]*)?>)|(<\/game\s*>)/gi;
+
+  let firstOpenEnd = -1;
+  let lastCloseStart = -1;
+  let lastCloseEnd = -1;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(source)) !== null) {
+    if (m[2]) {
+      if (firstOpenEnd === -1) {
+        firstOpenEnd = m.index + m[0].length;
+      }
+    } else if (m[3] && firstOpenEnd !== -1) {
+      lastCloseStart = m.index;
+      lastCloseEnd = m.index + m[0].length;
+    }
+  }
+
+  if (firstOpenEnd === -1 || lastCloseEnd === -1 || lastCloseStart <= firstOpenEnd) {
+    return null;
+  }
+
+  const innerBody = source.slice(firstOpenEnd, lastCloseStart);
+  const innerNonWsLen = innerBody
+    .replace(/<\/?game\b[^>]*>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\s+/g, "").length;
+  if (innerNonWsLen < POST_GAME_MIN_INNER_CHARS) {
+    return null;
+  }
+
+  const afterGame = source.slice(lastCloseEnd);
+  if (!afterGame.trim()) {
+    return null;
+  }
+  const hasPostGameProtocol =
+    POST_GAME_PROTOCOL_BLOCK_RE.test(afterGame) ||
+    POST_GAME_NY_GEMINI_SMALL_RE.test(afterGame);
+  if (!hasPostGameProtocol) {
+    return null;
+  }
+
+  return { closeEnd: lastCloseEnd };
+}
+
+function insertPostGameBoundarySentinel(source: string): string {
+  const boundary = detectClosedGameBoundary(source);
+  if (!boundary) return source;
+  return `${source.slice(0, boundary.closeEnd)}\n${POST_GAME_BOUNDARY_SENTINEL}\n${source.slice(boundary.closeEnd)}`;
+}
+
+function cleanStrayPostGamePlainText(raw: string): string {
+  return decodeBasicHtmlEntities(
+    raw
+      .replace(/@@ELAINA_(?:TAVERN_WIDGET|PRESET_META|FOLD_BLOCK|BANNER_BLOCK|HTML_BLOCK)_\d+@@/g, "")
+      .replace(POST_GAME_BOUNDARY_SENTINEL_RE, "")
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/?(?:p|div|li)\b[^>]*>/gi, "\n")
+      .replace(/`[^`\r\n]+`|<[^>]+>/g, (m: string) => (m.startsWith("`") ? m : ""))
+      .replace(/\r\n?/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim(),
+  ).trim();
+}
+
+function extractPostGameStrayOocFromTavernWorking(working: string): {
+  working: string;
+  strayOoc: string;
+} {
+  const boundaryIdx = working.indexOf(POST_GAME_BOUNDARY_SENTINEL);
+  if (boundaryIdx === -1) {
+    return { working, strayOoc: "" };
+  }
+  const beforeBoundary = working
+    .slice(0, boundaryIdx)
+    .replace(POST_GAME_BOUNDARY_SENTINEL_RE, "");
+  const afterBoundary = working
+    .slice(boundaryIdx + POST_GAME_BOUNDARY_SENTINEL.length)
+    .replace(POST_GAME_BOUNDARY_SENTINEL_RE, "");
+
+  const keptAfterParts: string[] = [];
+  const strayPlainParts: string[] = [];
+  const parts = afterBoundary.split(/(@@ELAINA_TAVERN_WIDGET_\d+@@)/g);
+
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith(TAVERN_WIDGET_SENTINEL_PREFIX)) {
+      keptAfterParts.push(part);
+      continue;
+    }
+    const cleanPart = part.replace(/<!--[\s\S]*?-->/g, "").trim();
+    if (!cleanPart) continue;
+    const segments = splitTavernProseAndHtmlSegments(cleanPart);
+    for (const seg of segments) {
+      if (seg.kind === "html") {
+        keptAfterParts.push(seg.text);
+      } else {
+        const cleaned = cleanStrayPostGamePlainText(seg.text);
+        if (cleaned && !isPresetMetaPlaceholderBody(cleaned)) {
+          strayPlainParts.push(cleaned);
+        }
+      }
+    }
+  }
+
+  const rebuiltWorking =
+    keptAfterParts.length > 0
+      ? `${beforeBoundary}\n\n${keptAfterParts.join("\n\n")}`
+      : beforeBoundary;
+
+  return {
+    working: rebuiltWorking,
+    strayOoc: strayPlainParts.join("\n\n").trim(),
+  };
+}
+
+function extractPostGameStrayOocFromGrimoireProse(prose: string): {
+  prose: string;
+  strayOoc: string;
+} {
+  const boundaryIdx = prose.indexOf(POST_GAME_BOUNDARY_SENTINEL);
+  if (boundaryIdx === -1) {
+    return { prose, strayOoc: "" };
+  }
+  const beforeBoundary = prose
+    .slice(0, boundaryIdx)
+    .replace(POST_GAME_BOUNDARY_SENTINEL_RE, "")
+    .trim();
+  const afterBoundary = prose
+    .slice(boundaryIdx + POST_GAME_BOUNDARY_SENTINEL.length)
+    .replace(POST_GAME_BOUNDARY_SENTINEL_RE, "");
+
+  const keptAfterParts: string[] = [];
+  const strayPlainParts: string[] = [];
+  const parts = afterBoundary.split(/(@@ELAINA_(?:FOLD|BANNER|HTML)_BLOCK_\d+@@)/g);
+
+  for (const part of parts) {
+    if (!part) continue;
+    if (/^@@ELAINA_(?:FOLD|BANNER|HTML)_BLOCK_\d+@@$/.test(part)) {
+      keptAfterParts.push(part);
+      continue;
+    }
+    const cleaned = cleanStrayPostGamePlainText(part);
+    if (cleaned && !isPresetMetaPlaceholderBody(cleaned)) {
+      strayPlainParts.push(cleaned);
+    }
+  }
+
+  const rebuiltProse =
+    keptAfterParts.length > 0
+      ? [beforeBoundary, ...keptAfterParts].filter(Boolean).join("\n\n").trim()
+      : beforeBoundary;
+
+  return {
+    prose: rebuiltProse,
+    strayOoc: strayPlainParts.join("\n\n").trim(),
+  };
+}
+
+function foldStrayPostGameOocIntoMetaNotes(
+  notes: TheaterPresetMetaNote[],
+  rawStrayText: string,
+): TheaterPresetMetaNote[] {
+  const strayText = rawStrayText.trim();
+  if (!strayText || isPresetMetaPlaceholderBody(strayText)) {
+    return notes;
+  }
+  const exactIdx = notes.findIndex(
+    (n) => n.kind === "comment" && n.label === "作者附注",
+  );
+  const targetIdx =
+    exactIdx !== -1 ? exactIdx : notes.findIndex((n) => n.kind === "comment");
+  if (targetIdx !== -1) {
+    const existing = notes[targetIdx];
+    const existingContent = existing.content.trim();
+    if (existingContent.includes(strayText)) {
+      return notes;
+    }
+    const updated = [...notes];
+    updated[targetIdx] = {
+      ...existing,
+      content: existingContent ? `${existingContent}\n\n${strayText}` : strayText,
+    };
+    return updated;
+  }
+  return [
+    ...notes,
+    {
+      id: `post_game_ooc_meta_${notes.length}`,
+      label: "作者附注",
+      kind: "comment",
+      content: strayText,
+    },
+  ];
+}
+
 // ── Main Canonical Turn Builder ─────────────────────────────────────────────────────────────
 
 /**
@@ -795,9 +1670,10 @@ export function buildCanonicalTheaterTurn(
     ): string => {
       const cleanBody = rawInner
         .replace(/@@ELAINA_(?:TAVERN_WIDGET|PRESET_META)_\d+@@/g, "")
+        .replace(POST_GAME_BOUNDARY_SENTINEL_RE, "")
         .replace(/<br\s*\/?>/gi, "\n")
         .replace(/<\/?(?:p|div|li)\b[^>]*>/gi, "\n")
-        .replace(/`[^`\r\n]+`|<[^>]+>/g, (m) => (m.startsWith("`") ? m : ""))
+        .replace(/`[^`\r\n]+`|<[^>]+>/g, (m: string) => (m.startsWith("`") ? m : ""))
         .replace(/\r\n?/g, "\n")
         .replace(/\n{3,}/g, "\n\n")
         .trim();
@@ -876,15 +1752,25 @@ export function buildCanonicalTheaterTurn(
         (/options/i.test(s.findRegex) && /comment/i.test(s.findRegex)),
     );
 
-    let preRegexSource = expandedSource;
+    const declaredTagSpecs = extractDeclaredDisplayBracketTagSpecs(
+      input.scripts,
+      floorDepth,
+    );
+    let preRegexSource = insertPostGameBoundarySentinel(expandedSource);
     if (!hasDisplayRegexForComment) {
       preRegexSource = extractStandaloneCommentBlocks(preRegexSource);
     }
     if (!hasDisplayRegexForSummary) {
       preRegexSource = extractStandaloneSummaryBlocks(preRegexSource);
     }
+    if (declaredTagSpecs.length > 0) {
+      preRegexSource = normalizeDeclaredFullwidthBracketTags(
+        preRegexSource,
+        declaredTagSpecs,
+      );
+    }
 
-    const regexResult = runTheaterDisplayRegexScripts(preRegexSource, input.scripts, {
+    let regexResult = runTheaterDisplayRegexScripts(preRegexSource, input.scripts, {
       widgetPolicy: "capture",
       floorDepth,
       charName,
@@ -892,6 +1778,43 @@ export function buildCanonicalTheaterTurn(
       statData: input.statData,
       normalizeStaticLightHtml: normalizeStaticLightHtmlFragment,
     });
+
+    if (
+      declaredTagSpecs.some((s) => s.expectedPipes !== null && s.expectedPipes >= 1)
+    ) {
+      const repaired = repairUnconsumedSingleLineBracketTags(
+        regexResult.text,
+        declaredTagSpecs,
+      );
+      if (repaired.repairedCount > 0) {
+        const patchedPreRegex = applySingleLineBracketTagRepairsOutsideProtected(
+          preRegexSource,
+          repaired.replacements,
+        );
+        if (patchedPreRegex !== preRegexSource) {
+          regexResult = runTheaterDisplayRegexScripts(patchedPreRegex, input.scripts, {
+            widgetPolicy: "capture",
+            floorDepth,
+            charName,
+            userName,
+            statData: input.statData,
+            normalizeStaticLightHtml: normalizeStaticLightHtmlFragment,
+          });
+        } else {
+          regexResult = retryDisplayRegexOnRepairedTextOnce(
+            repaired.text,
+            regexResult,
+            input.scripts,
+            {
+              floorDepth,
+              charName,
+              userName,
+              statData: input.statData,
+            },
+          );
+        }
+      }
+    }
 
     let working = regexResult.text;
     const { inlineWidgets, consumedInlineSlots, statusWidgets, sharedStyles } = regexResult;
@@ -943,6 +1866,9 @@ export function buildCanonicalTheaterTurn(
       if (w.html.includes("@@ELAINA_PRESET_META_")) {
         w.html = w.html.replace(/@@ELAINA_PRESET_META_\d+@@/g, "");
       }
+      if (w.html.includes(POST_GAME_BOUNDARY_SENTINEL)) {
+        w.html = w.html.replace(POST_GAME_BOUNDARY_SENTINEL_RE, "");
+      }
     }
     for (const w of statusWidgets) {
       if (w.html.includes(TAVERN_WIDGET_SENTINEL_PREFIX)) {
@@ -950,6 +1876,9 @@ export function buildCanonicalTheaterTurn(
       }
       if (w.html.includes("@@ELAINA_PRESET_META_")) {
         w.html = w.html.replace(/@@ELAINA_PRESET_META_\d+@@/g, "");
+      }
+      if (w.html.includes(POST_GAME_BOUNDARY_SENTINEL)) {
+        w.html = w.html.replace(POST_GAME_BOUNDARY_SENTINEL_RE, "");
       }
     }
 
@@ -1019,7 +1948,18 @@ export function buildCanonicalTheaterTurn(
       }
       working = working.replace(/@@ELAINA_PRESET_META_\d+@@/g, "");
     }
-    const presetMetaNotes = dedupePresetMetaNotes(orderedPresetMetaNotesRaw);
+    let presetMetaNotes = dedupePresetMetaNotes(orderedPresetMetaNotesRaw);
+
+    if (working.includes(POST_GAME_BOUNDARY_SENTINEL)) {
+      const postGameSplit = extractPostGameStrayOocFromTavernWorking(working);
+      working = postGameSplit.working;
+      if (postGameSplit.strayOoc) {
+        presetMetaNotes = foldStrayPostGameOocIntoMetaNotes(
+          presetMetaNotes,
+          postGameSplit.strayOoc,
+        );
+      }
+    }
 
     // Build both coarse `tavernCompatBlocks` (prose chunk | widget) and canonical
     // `blocks` (prose group | light_html | widget) + exact 1-to-1 `readableParagraphs`.
@@ -1174,10 +2114,26 @@ export function buildCanonicalTheaterTurn(
   const inlineThinkingParts: string[] = [];
   const proseParts: string[] = [];
 
+  const declaredTagSpecs = extractDeclaredDisplayBracketTagSpecs(
+    input.scripts,
+    floorDepth,
+  );
+  const canRetryGrimoireSingleLinePipeRepair =
+    !isStreaming &&
+    declaredTagSpecs.some((s) => s.expectedPipes !== null && s.expectedPipes >= 1);
+
   for (let bIdx = 0; bIdx < inputBeats.length; bIdx++) {
     const beat = inputBeats[bIdx];
-    const sourceText = useTurnRawOutput && bIdx === 0 ? input.rawSource : beat.displayText;
-    const extracted = extractTheaterStatusBlocks(
+    const rawBeatSource = useTurnRawOutput && bIdx === 0 ? input.rawSource : beat.displayText;
+    const rawWithGameBoundary =
+      !isStreaming && statusExtractMode !== "preserve_raw"
+        ? insertPostGameBoundarySentinel(rawBeatSource)
+        : rawBeatSource;
+    const sourceText =
+      declaredTagSpecs.length > 0
+        ? normalizeDeclaredFullwidthBracketTags(rawWithGameBoundary, declaredTagSpecs)
+        : rawWithGameBoundary;
+    let extracted = extractTheaterStatusBlocks(
       sourceText,
       statusExtractMode,
       false,
@@ -1185,6 +2141,72 @@ export function buildCanonicalTheaterTurn(
       macroNames,
       { isStreaming, floorDepth },
     );
+    if (canRetryGrimoireSingleLinePipeRepair && extracted.prose.includes("[")) {
+      const repaired = repairUnconsumedSingleLineBracketTags(
+        extracted.prose,
+        declaredTagSpecs,
+      );
+      if (repaired.repairedCount > 0) {
+        const patchedSource = applySingleLineBracketTagRepairsOutsideProtected(
+          sourceText,
+          repaired.replacements,
+        );
+        if (patchedSource !== sourceText) {
+          extracted = extractTheaterStatusBlocks(
+            patchedSource,
+            statusExtractMode,
+            false,
+            input.scripts,
+            macroNames,
+            { isStreaming, floorDepth },
+          );
+        }
+      }
+    }
+
+    if (extracted.prose.includes(POST_GAME_BOUNDARY_SENTINEL)) {
+      const postGameSplit = extractPostGameStrayOocFromGrimoireProse(extracted.prose);
+      const nextMetaNotes = postGameSplit.strayOoc
+        ? foldStrayPostGameOocIntoMetaNotes(
+            extracted.presetMetaNotes ?? [],
+            postGameSplit.strayOoc,
+          )
+        : extracted.presetMetaNotes;
+      extracted = {
+        ...extracted,
+        prose: postGameSplit.prose,
+        ...(nextMetaNotes && nextMetaNotes.length > 0
+          ? { presetMetaNotes: nextMetaNotes }
+          : {}),
+      };
+    }
+    if (extracted.inlineFoldBlocks?.some((b) => b.body.includes(POST_GAME_BOUNDARY_SENTINEL))) {
+      extracted = {
+        ...extracted,
+        inlineFoldBlocks: extracted.inlineFoldBlocks.map((b) => ({
+          ...b,
+          body: b.body.replace(POST_GAME_BOUNDARY_SENTINEL_RE, "").trim(),
+        })),
+      };
+    }
+    if (extracted.inlineBannerBlocks?.some((b) => b.text.includes(POST_GAME_BOUNDARY_SENTINEL))) {
+      extracted = {
+        ...extracted,
+        inlineBannerBlocks: extracted.inlineBannerBlocks.map((b) => ({
+          ...b,
+          text: b.text.replace(POST_GAME_BOUNDARY_SENTINEL_RE, "").trim(),
+        })),
+      };
+    }
+    if (extracted.presetMetaNotes?.some((n) => n.content.includes(POST_GAME_BOUNDARY_SENTINEL))) {
+      extracted = {
+        ...extracted,
+        presetMetaNotes: extracted.presetMetaNotes.map((n) => ({
+          ...n,
+          content: n.content.replace(POST_GAME_BOUNDARY_SENTINEL_RE, "").trim(),
+        })),
+      };
+    }
 
     grimoireBeats.push({
       sequence: beat.sequence,
