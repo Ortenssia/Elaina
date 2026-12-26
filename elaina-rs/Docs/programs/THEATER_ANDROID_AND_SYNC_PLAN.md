@@ -63,6 +63,9 @@ Build a lightweight, standalone offline Android edition of 《妮可冒险谭》
   - `node Web/scripts/check-theater-stage.mjs` (incl. Section 41 pure-TS QR matrix/SVG & mobile/sync contracts): **PASSED**.
   - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–N + L3e desktop QR/WebDAV + Scenario M2 `390x844` `?mobile=1` zero overflow / hidden TTS / `elaina-sync://` auto-fill & merge summary): **PASSED**.
   - `node scripts/check-doc-links.mjs`: **PASSED**.
-- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`67.5 MB`, SHA-256 `FD22114EB5521ECE31B0C463B6C7D3BC2DC6FD191C8A98203510AE7323584084`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup in `Startup\.backup\elaina-tauri-debug.previous.exe`).
-- **Remaining Unverified Boundary**: Actual Ubuntu GitHub Actions `aarch64-linux-android` NDK cross-compile / APK install on a physical Android phone and real LAN/Tailscale + WebDAV PC↔phone sync transfer await cloud workflow execution and live device testing (only desktop host `cargo check -p elaina-theater-android`, loopback `sync_server` integration test, and `390x844` Playwright mobile checks ran locally).
-- **Commit**: `1801808e` (initial push); `7d08f93c` (preinstalled `sdkmanager`); `d25251d4` (Node 22 + `@tauri-apps/cli@^2`); follow-up CI fix using `--apk` boolean flag and release-optimized ARM64 APK signing.
+- **Startup Sync Result**:
+  - Debug: `Startup/elaina-tauri-debug.exe` (`67.5 MB`, SHA-256 `FD22114EB5521ECE31B0C463B6C7D3BC2DC6FD191C8A98203510AE7323584084`).
+  - Release: `Startup/elaina-tauri.exe` (`36.38 MB`, SHA-256 `D40282D07AA86263A58B6F2126A6C25B4310AA2495D21C96E0AF580CC6291F20`, previous backup in `Startup\.backup\elaina-tauri.previous.exe`).
+  - Cloud Android APK (`android-v1.0.0`, GitHub Actions Run `51918972564`, `12m10s` PASS): `Elaina-Theater-arm64.apk` (`31.58 MB`, SHA-256 `d2c5a0888bfe12b5d6a128e6d3934df310526b709c9529ca1fbef034cd7973fc`, published to `https://github.com/Ortenssia/Elaina/releases/tag/android-v1.0.0`).
+- **Remaining Unverified Boundary**: Physical Android phone installation, touch interaction on a real handset, and live PC↔phone Wi-Fi/Tailscale + WebDAV sync transfer await real-device testing.
+- **Commit**: `1801808e` (initial push); `7d08f93c` (preinstalled `sdkmanager`); `d25251d4` (Node 22 + `@tauri-apps/cli@^2`); `86bbc5c2` (`--apk` flag & release-optimized ARM64 APK signing, tagged `android-v1.0.0`); followed by this Release/APK verification record commit.
