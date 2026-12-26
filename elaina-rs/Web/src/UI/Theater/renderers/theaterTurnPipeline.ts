@@ -776,7 +776,115 @@ export function buildCanonicalTheaterTurn(
     const inlineThinking = thinkingSplit.thinkingText?.trim() || undefined;
     const expandedSource = expandLegacyAngleMacros(thinkingSplit.prose, userName, charName);
 
-    const regexResult = runTheaterDisplayRegexScripts(expandedSource, input.scripts, {
+    // Stage standalone preset `<comment>` and `<summary>` blocks into the unified Preset Meta
+    // Rail (`presetMetaNotes`) while:
+    // - skipping fenced code blocks & inline backtick spans (so `` `<summary>` `` inside `<comment>` is never hijacked)
+    // - preserving HTML `<details>...<summary>...</summary>...</details>`
+    // - ignoring placeholder-only bodies matching `^[.…·\-_\s]+$`
+    const stagedPresetMetaNotes: TheaterPresetMetaNote[] = [];
+    const stagePresetMetaNote = (note: TheaterPresetMetaNote): string => {
+      const slot = stagedPresetMetaNotes.length;
+      stagedPresetMetaNotes.push(note);
+      return `\n\n@@ELAINA_PRESET_META_${slot}@@\n\n`;
+    };
+    const pushStandalonePresetMeta = (
+      label: string,
+      kind: TheaterPresetMetaKind,
+      rawInner: string,
+      idPrefix: string,
+    ): string => {
+      const cleanBody = rawInner
+        .replace(/@@ELAINA_(?:TAVERN_WIDGET|PRESET_META)_\d+@@/g, "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/?(?:p|div|li)\b[^>]*>/gi, "\n")
+        .replace(/`[^`\r\n]+`|<[^>]+>/g, (m) => (m.startsWith("`") ? m : ""))
+        .replace(/\r\n?/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      if (!cleanBody || isPresetMetaPlaceholderBody(cleanBody)) return "";
+      return stagePresetMetaNote({
+        id: `${idPrefix}_${stagedPresetMetaNotes.length}`,
+        label,
+        kind,
+        content: cleanBody,
+      });
+    };
+    const extractStandaloneCommentBlocks = (src: string): string =>
+      src.replace(
+        /```[\s\S]*?```|`[^`\r\n]+`|<comment\b[^>]*>([\s\S]*?)<\/comment\s*>/gi,
+        (full, inner: string | undefined) =>
+          inner === undefined
+            ? full
+            : pushStandalonePresetMeta("作者附注", "comment", inner, "preset_comment_meta"),
+      );
+    const extractUnclosedTrailingComment = (src: string): string =>
+      src.replace(
+        /```[\s\S]*?```|`[^`\r\n]+`|<comment\b[^>]*>([\s\S]*)$/gi,
+        (full, inner: string | undefined) =>
+          inner === undefined
+            ? full
+            : pushStandalonePresetMeta("作者附注", "comment", inner, "preset_comment_meta"),
+      );
+    const extractStandaloneSummaryBlocks = (src: string): string =>
+      src.replace(
+        /```[\s\S]*?```|`[^`\r\n]+`|<details\b[^>]*>[\s\S]*?<\/details\s*>|<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/gi,
+        (full, inner: string | undefined, offset: number, srcText: string) => {
+          if (inner === undefined) return full;
+          if (/<details\b[^>]*>\s*$/i.test(srcText.slice(Math.max(0, offset - 200), offset))) {
+            return full;
+          }
+          return pushStandalonePresetMeta("本幕小结", "summary", inner, "preset_summary_meta");
+        },
+      );
+
+    // Pre-regex extraction guard: when no active display regex targets `<comment>` or `<summary>`,
+    // extract standalone blocks BEFORE `runTheaterDisplayRegexScripts` runs so card MVU unclosed-tag
+    // cleanup regexes (e.g. `/<UpdateVariable...>(?!.*<\/UpdateVariable...>)\s*(.*)\s*$/gsi`)
+    // cannot match backtick-quoted tags inside `<comment>`/`<summary>` and swallow `</comment>`.
+    const activeDisplayScripts = (input.scripts ?? []).filter((s) => {
+      if (!s || s.enabled === false || !s.findRegex?.trim()) return false;
+      if (!s.markdownOnly || s.promptOnly) return false;
+      if (
+        typeof s.minDepth === "number" &&
+        Number.isFinite(s.minDepth) &&
+        floorDepth < s.minDepth
+      ) {
+        return false;
+      }
+      if (
+        typeof s.maxDepth === "number" &&
+        Number.isFinite(s.maxDepth) &&
+        floorDepth > s.maxDepth
+      ) {
+        return false;
+      }
+      if (
+        s.placement &&
+        s.placement.length > 0 &&
+        !s.placement.includes("ai_output")
+      ) {
+        return false;
+      }
+      return true;
+    });
+    const hasDisplayRegexForComment = activeDisplayScripts.some((s) =>
+      /comment/i.test(s.findRegex),
+    );
+    const hasDisplayRegexForSummary = activeDisplayScripts.some(
+      (s) =>
+        /summary/i.test(s.findRegex) ||
+        (/options/i.test(s.findRegex) && /comment/i.test(s.findRegex)),
+    );
+
+    let preRegexSource = expandedSource;
+    if (!hasDisplayRegexForComment) {
+      preRegexSource = extractStandaloneCommentBlocks(preRegexSource);
+    }
+    if (!hasDisplayRegexForSummary) {
+      preRegexSource = extractStandaloneSummaryBlocks(preRegexSource);
+    }
+
+    const regexResult = runTheaterDisplayRegexScripts(preRegexSource, input.scripts, {
       widgetPolicy: "capture",
       floorDepth,
       charName,
@@ -806,56 +914,11 @@ export function buildCanonicalTheaterTurn(
       }
     }
 
-    // Route any un-consumed standalone preset `<comment>...</comment>` BEFORE
-    // `<summary>...</summary>` into the unified Preset Meta Rail (`presetMetaNotes`) while:
-    // - skipping fenced code blocks & inline backtick spans (so `` `<summary>` `` inside `<comment>` is never hijacked)
-    // - preserving HTML `<details>...<summary>...</summary>...</details>`
-    // - ignoring placeholder-only bodies matching `^[.…·\-_\s]+$`
-    const stagedPresetMetaNotes: TheaterPresetMetaNote[] = [];
-    const stagePresetMetaNote = (note: TheaterPresetMetaNote): string => {
-      const slot = stagedPresetMetaNotes.length;
-      stagedPresetMetaNotes.push(note);
-      return `\n\n@@ELAINA_PRESET_META_${slot}@@\n\n`;
-    };
-    const pushStandalonePresetMeta = (
-      label: string,
-      kind: TheaterPresetMetaKind,
-      rawInner: string,
-      idPrefix: string,
-    ): string => {
-      const cleanBody = rawInner
-        .replace(/<br\s*\/?>/gi, "\n")
-        .replace(/<\/?(?:p|div|li)\b[^>]*>/gi, "\n")
-        .replace(/`[^`\r\n]+`|<[^>]+>/g, (m) => (m.startsWith("`") ? m : ""))
-        .replace(/\r\n?/g, "\n")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim();
-      if (!cleanBody || isPresetMetaPlaceholderBody(cleanBody)) return "";
-      return stagePresetMetaNote({
-        id: `${idPrefix}_${stagedPresetMetaNotes.length}`,
-        label,
-        kind,
-        content: cleanBody,
-      });
-    };
-    working = working
-      .replace(
-        /```[\s\S]*?```|`[^`\r\n]+`|<comment\b[^>]*>([\s\S]*?)<\/comment\s*>/gi,
-        (full, inner: string | undefined) =>
-          inner === undefined
-            ? full
-            : pushStandalonePresetMeta("作者附注", "comment", inner, "preset_comment_meta"),
-      )
-      .replace(
-        /```[\s\S]*?```|`[^`\r\n]+`|<details\b[^>]*>[\s\S]*?<\/details\s*>|<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/gi,
-        (full, inner: string | undefined, offset: number, src: string) => {
-          if (inner === undefined) return full;
-          if (/<details\b[^>]*>\s*$/i.test(src.slice(Math.max(0, offset - 200), offset))) {
-            return full;
-          }
-          return pushStandalonePresetMeta("本幕小结", "summary", inner, "preset_summary_meta");
-        },
-      );
+    // Post-regex sweep: catch any `<comment>`/`<summary>` emitted or left unconsumed by display
+    // regexes, plus defense-in-depth capture for truncated unclosed trailing `<comment>...$`.
+    working = extractStandaloneSummaryBlocks(
+      extractUnclosedTrailingComment(extractStandaloneCommentBlocks(working)),
+    );
 
     const hadStatusBlockWrapper = /<Status_block\b/i.test(working);
     working = expandLegacyAngleMacros(
@@ -877,10 +940,16 @@ export function buildCanonicalTheaterTurn(
           w.html = normalizeStaticLightHtmlFragment(w.html);
         }
       }
+      if (w.html.includes("@@ELAINA_PRESET_META_")) {
+        w.html = w.html.replace(/@@ELAINA_PRESET_META_\d+@@/g, "");
+      }
     }
     for (const w of statusWidgets) {
       if (w.html.includes(TAVERN_WIDGET_SENTINEL_PREFIX)) {
         w.html = expandNestedWidgetSentinels(w.html, inlineWidgets, consumedInlineSlots);
+      }
+      if (w.html.includes("@@ELAINA_PRESET_META_")) {
+        w.html = w.html.replace(/@@ELAINA_PRESET_META_\d+@@/g, "");
       }
     }
 

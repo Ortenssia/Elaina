@@ -3033,6 +3033,10 @@ try {
       join(webRoot, "..", "crates", "tauri", "src", "sandbox_protocol.rs"),
       "utf8",
     );
+    const coreSandboxProtocolRsSrc = readFileSync(
+      join(webRoot, "..", "crates", "core", "src", "infra", "sandbox_protocol.rs"),
+      "utf8",
+    );
 
     const mediaProxySrc45 = readFileSync(
       join(webRoot, "src", "Service", "theaterMediaProxy.ts"),
@@ -3047,18 +3051,28 @@ try {
 
     assert.match(
       sandboxProtocolRsSrc,
-      /fn\s+build_response\b[\s\S]*?"Cross-Origin-Resource-Policy",\s*"same-origin"/,
-      "sandbox_protocol.rs build_response must keep Cross-Origin-Resource-Policy: same-origin for sandbox assets",
+      /core_proto::handle_sandbox_http_request/,
+      "tauri sandbox_protocol.rs must delegate to shared elaina_core::infra::sandbox_protocol::handle_sandbox_http_request",
     );
     assert.match(
-      sandboxProtocolRsSrc,
-      /fn\s+build_file_response\b[\s\S]*?"Cross-Origin-Resource-Policy",\s*"same-origin"/,
-      "sandbox_protocol.rs build_file_response must keep Cross-Origin-Resource-Policy: same-origin for local files",
+      coreSandboxProtocolRsSrc,
+      /pub\s+fn\s+desktop\s*\(\)[\s\S]*?proxy_corp_policy:\s*"cross-origin"[\s\S]*?static_asset_corp_policy:\s*"same-origin"/,
+      "core sandbox_protocol.rs Desktop profile must keep proxy CORP cross-origin and static asset CORP same-origin",
     );
     assert.match(
-      sandboxProtocolRsSrc,
-      /pub\s+fn\s+build_media_or_ranged_response\b[\s\S]*?"Cross-Origin-Resource-Policy",\s*"cross-origin"/,
-      "sandbox_protocol.rs /proxy responses must set Cross-Origin-Resource-Policy: cross-origin",
+      coreSandboxProtocolRsSrc,
+      /pub\s+fn\s+build_response\b[\s\S]*?"Cross-Origin-Resource-Policy"/,
+      "core sandbox_protocol.rs build_response must emit Cross-Origin-Resource-Policy",
+    );
+    assert.match(
+      coreSandboxProtocolRsSrc,
+      /pub\s+fn\s+build_file_response\b[\s\S]*?"Cross-Origin-Resource-Policy"/,
+      "core sandbox_protocol.rs build_file_response must emit Cross-Origin-Resource-Policy",
+    );
+    assert.match(
+      coreSandboxProtocolRsSrc,
+      /pub\s+fn\s+build_media_or_ranged_response_with_profile\b[\s\S]*?"Cross-Origin-Resource-Policy"[\s\S]*?profile\.proxy_corp_policy/,
+      "core sandbox_protocol.rs /proxy responses must emit profile.proxy_corp_policy (cross-origin)",
     );
 
     assert.match(tavernSrc, /data-testid="tavern-frameless-status-panel"/, "TavernCompatRenderer must render frameless status panel container");
@@ -3376,6 +3390,10 @@ try {
       join(webRoot, "..", "crates", "theater-android", "src", "sandbox_protocol.rs"),
       "utf8",
     );
+    const coreSandboxRsSrc48 = readFileSync(
+      join(webRoot, "..", "crates", "core", "src", "infra", "sandbox_protocol.rs"),
+      "utf8",
+    );
     assert.match(
       tauriLibRsSrc,
       /SandboxProxyCache>\(\)\s*\.purge_memory\(\)/,
@@ -3387,8 +3405,13 @@ try {
     );
     assert.match(
       androidSandboxRsSrc,
-      /"Cross-Origin-Resource-Policy",\s*"cross-origin"/,
-      "theater-android/src/sandbox_protocol.rs must emit Cross-Origin-Resource-Policy: cross-origin for /proxy responses",
+      /SandboxPlatformProfile::android\(\)[\s\S]*?core_proto::handle_sandbox_http_request/,
+      "theater-android/src/sandbox_protocol.rs must delegate to shared core sandbox_protocol with SandboxPlatformProfile::android()",
+    );
+    assert.match(
+      coreSandboxRsSrc48,
+      /pub\s+fn\s+android\s*\(\)[\s\S]*?proxy_corp_policy:\s*"cross-origin"/,
+      "core sandbox_protocol.rs Android profile must enforce Cross-Origin-Resource-Policy: cross-origin for /proxy responses",
     );
 
     // 48b. Unified theaterMediaProxy.ts routing & zero `_r=` pollution inside `url=`
@@ -3861,6 +3884,129 @@ try {
           "grimoire: card-authored styled <details class=\"card-status-box\"> must stay intact in prose/fold blocks",
         );
       }
+    }
+
+    // Regression: MVU unclosed `<UpdateVariable>` cleanup regex + `<StatusPlaceHolderImpl/>`
+    // must NEVER match backtick-quoted tags inside `<comment>` and swallow `</comment>` into prose
+    // (reproduces `女神堕落系统` + `Meowssiah-2.1.9-3` node 5 live leak), AND unclosed trailing
+    // `<comment>` truncated by `max_tokens` must route to `presetMetaNotes` instead of leaking.
+    {
+      const mvuScripts = [
+        {
+          id: "mvu_unclosed_cleanup",
+          name: "去除未闭合变量更新标签",
+          enabled: true,
+          markdownOnly: true,
+          promptOnly: false,
+          placement: ["ai_output"],
+          findRegex: "/<UpdateVariable(?:variable)?>(?!.*<\\/UpdateVariable(?:variable)?>)\\s*(.*)\\s*$/gsi",
+          replaceString: "",
+        },
+        {
+          id: "mvu_closed_cleanup",
+          name: "去除已闭合变量更新标签",
+          enabled: true,
+          markdownOnly: true,
+          promptOnly: false,
+          placement: ["ai_output"],
+          findRegex: "/<UpdateVariable(?:variable)?>[\\s\\S]*?<\\/UpdateVariable(?:variable)?>/gi",
+          replaceString: "",
+        },
+        {
+          id: "mvu_status_placeholder",
+          name: "状态栏占位符",
+          enabled: true,
+          markdownOnly: true,
+          promptOnly: false,
+          placement: ["ai_output"],
+          findRegex: "/<StatusPlaceHolderImpl\\/>/g",
+          replaceString: "<html><body><div class='goddess-status'>女神状态面板</div></body></html>",
+        },
+      ];
+      const goddessMeowRaw = [
+        "夜雨顺着琉璃瓦檐滴落，她抬眸看向阶下灯火。",
+        "",
+        "<options>",
+        "<option>迎上前去接过伞柄</option>",
+        "<option>退后半步保持距离</option>",
+        "</options>",
+        "<summary>雨夜回廊重逢，双方暂未摊牌。</summary>",
+        "<StatusPlaceHolderImpl/>",
+        "<UpdateVariable>",
+        "_.set('女神状态.好感度', 42);",
+        "</UpdateVariable>",
+        "<comment>",
+        "喵呜~本喵把这轮写得超细致啦！...最后也补全了 `<options>`、`<summary>`、`<StatusPlaceHolderImpl/>` 和严谨的 `<UpdateVariable>` 啦~ 大快朵颐地期待人类大人的下一轮指令和草莓味小鱼干喵！",
+        "</comment>",
+      ].join("\n");
+
+      const canonicalGoddess = turnPipeMod52.buildCanonicalTheaterTurn({
+        pipeline: "tavern_compat",
+        rawSource: goddessMeowRaw,
+        scripts: mvuScripts,
+        statData: null,
+        isStreaming: false,
+      });
+      assert.ok(
+        canonicalGoddess.prose.includes("夜雨顺着琉璃瓦檐滴落"),
+        "tavern_compat: story prose must be preserved intact",
+      );
+      assert.ok(
+        !canonicalGoddess.prose.includes("喵呜~") &&
+          !canonicalGoddess.prose.includes("小鱼干") &&
+          !canonicalGoddess.prose.includes("<comment"),
+        `tavern_compat: <comment> OOC text must NOT leak into prose, got: ${canonicalGoddess.prose}`,
+      );
+      const commentNote = (canonicalGoddess.presetMetaNotes ?? []).find(
+        (n) => n.label === "作者附注" && n.kind === "comment",
+      );
+      assert.ok(
+        commentNote &&
+          commentNote.content.includes("喵呜~本喵把这轮写得超细致啦！") &&
+          commentNote.content.includes("`<UpdateVariable>`") &&
+          commentNote.content.includes("`<StatusPlaceHolderImpl/>`") &&
+          commentNote.content.includes("草莓味小鱼干喵！"),
+        `tavern_compat: presetMetaNotes must capture full 作者附注 with backtick-quoted \`<UpdateVariable>\` intact, got: ${JSON.stringify(commentNote)}`,
+      );
+      const summaryNote = (canonicalGoddess.presetMetaNotes ?? []).find(
+        (n) => n.label === "本幕小结" && n.kind === "summary",
+      );
+      assert.ok(
+        summaryNote && summaryNote.content.includes("雨夜回廊重逢"),
+        `tavern_compat: presetMetaNotes must capture standalone <summary> before MVU regexes, got: ${JSON.stringify(summaryNote)}`,
+      );
+      assert.equal(
+        canonicalGoddess.statusWidgets.length,
+        1,
+        "tavern_compat: card <StatusPlaceHolderImpl/> widget must still mount cleanly",
+      );
+
+      // Defense-in-depth: truncated unclosed trailing `<comment>` (e.g. max_tokens cutoff)
+      // must be captured into `presetMetaNotes`, while inline backtick `` `<comment>` `` in prose stays intact.
+      const truncatedCommentRaw = [
+        "他在手记里标注了 `<comment>` 示例标签，随后合上书页。",
+        "",
+        "<comment>",
+        "喵呜~本喵刚写到这里就被 max_tokens 截断了",
+      ].join("\n");
+      const canonicalTruncated = turnPipeMod52.buildCanonicalTheaterTurn({
+        pipeline: "tavern_compat",
+        rawSource: truncatedCommentRaw,
+        scripts: mvuScripts,
+        statData: null,
+        isStreaming: false,
+      });
+      assert.ok(
+        canonicalTruncated.prose.includes("`<comment>`") &&
+          !canonicalTruncated.prose.includes("喵呜~"),
+        `tavern_compat: unclosed trailing <comment> must not leak into prose while keeping inline backtick \`<comment>\`, got: ${canonicalTruncated.prose}`,
+      );
+      assert.ok(
+        (canonicalTruncated.presetMetaNotes ?? []).some(
+          (n) => n.label === "作者附注" && n.content.includes("max_tokens 截断"),
+        ),
+        `tavern_compat: unclosed trailing <comment> body must be captured in presetMetaNotes, got: ${JSON.stringify(canonicalTruncated.presetMetaNotes)}`,
+      );
     }
   }
 

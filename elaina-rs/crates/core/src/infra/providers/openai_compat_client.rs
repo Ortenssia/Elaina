@@ -180,10 +180,19 @@ impl OpenAiCompatClient {
             .timeout(std::time::Duration::from_secs(timeout_secs))
     }
 
-    fn request_for_streaming_model(&self, endpoint: String, model: &str) -> reqwest::RequestBuilder {
+    fn request_for_streaming_model(
+        &self,
+        endpoint: String,
+        model: &str,
+        header_timeout_secs: u64,
+    ) -> reqwest::RequestBuilder {
         // Streaming responses enforce per-phase header + chunk-idle timeouts via tokio::time::timeout;
-        // keep a generous outer socket cap so healthy long-form RP streams are not aborted mid-reply.
-        let total_cap_secs = self.timeout_seconds_for(model).saturating_mul(6).max(300);
+        // keep a generous outer socket cap so healthy long-form RP streams are not aborted mid-reply
+        // even after a long thinking/prefill header wait.
+        let total_cap_secs = self
+            .timeout_seconds_for(model)
+            .saturating_mul(6)
+            .max(header_timeout_secs.saturating_add(300));
         self.client
             .post(endpoint)
             .timeout(std::time::Duration::from_secs(total_cap_secs))
@@ -210,11 +219,30 @@ impl OpenAiCompatClient {
         operation: &str,
         pre_budgeted: bool,
     ) -> Result<reqwest::Response> {
+        self.send_chat_with_header_timeout_override(body, operation, pre_budgeted, None)
+            .await
+    }
+
+    async fn send_chat_with_header_timeout_override(
+        &self,
+        body: Value,
+        operation: &str,
+        pre_budgeted: bool,
+        header_timeout_override: Option<std::time::Duration>,
+    ) -> Result<reqwest::Response> {
         let body = self.prepare_chat_body(body, pre_budgeted).await?;
         let model = body["model"].as_str().unwrap_or_default().to_string();
         let streaming = body["stream"] == true;
         let (endpoint, body) = protocol::request(self.api_type, &self.base_url, &body)?;
         let timeout_secs = self.timeout_seconds_for(&model);
+        let header_timeout = header_timeout_override.unwrap_or_else(|| {
+            std::time::Duration::from_secs(streaming_header_timeout_secs(
+                timeout_secs,
+                operation,
+                pre_budgeted,
+            ))
+        });
+        let header_timeout_secs = header_timeout.as_secs();
         let pool = self.effective_keys();
         let candidates = key_pool::ordered_candidates(&self.base_url, &pool, self.api_key_strategy);
         let total = candidates.len();
@@ -223,7 +251,7 @@ impl OpenAiCompatClient {
         for (attempt_idx, (slot, candidate_key)) in candidates.into_iter().enumerate() {
             let has_next = attempt_idx + 1 < total;
             let builder = if streaming {
-                self.request_for_streaming_model(endpoint.clone(), &model)
+                self.request_for_streaming_model(endpoint.clone(), &model, header_timeout_secs)
             } else {
                 self.request_for_model(endpoint.clone(), &model)
             };
@@ -248,13 +276,26 @@ impl OpenAiCompatClient {
                 };
             let req = authed.json(&body);
             let response = if streaming {
-                tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), req.send())
-                    .await
-                    .map_err(|_| {
-                        crate::AppError::Api(format!(
-                            "[timeout] {operation} timed out waiting for response headers after {timeout_secs}s ({endpoint})"
-                        ))
-                    })??
+                match tokio::time::timeout(header_timeout, req.send()).await {
+                    Ok(result) => result?,
+                    Err(_) => {
+                        let err = crate::AppError::Api(format!(
+                            "[timeout] {operation} timed out waiting for response headers after {header_timeout_secs}s ({endpoint})"
+                        ));
+                        key_pool::mark_key_failed(&self.base_url, &candidate_key, Some(504));
+                        if has_next {
+                            tracing::warn!(
+                                slot,
+                                total,
+                                header_timeout_secs,
+                                "{operation} timed out waiting for response headers on key #{slot}/{total} after {header_timeout_secs}s, rotating to next key"
+                            );
+                            last_err = Some(err);
+                            continue;
+                        }
+                        return Err(err);
+                    }
+                }
             } else {
                 req.send().await?
             };
@@ -1010,6 +1051,23 @@ impl OpenAiCompatClient {
 
 // ── Helpers ─────────────────────────────────────────────────────
 
+/// Computes the response-header wait timeout for streaming chat requests.
+/// Long-context Theater turns with thinking or anti-truncation relays frequently spend 45-120s+
+/// in prefill/buffered reasoning before emitting HTTP headers, so Theater streams enforce a 180s
+/// floor while standard streaming calls enforce a 60s floor. Higher user-configured timeouts are
+/// always preserved.
+fn streaming_header_timeout_secs(
+    configured_timeout_secs: u64,
+    operation: &str,
+    pre_budgeted: bool,
+) -> u64 {
+    if pre_budgeted || operation.to_ascii_lowercase().contains("theater") {
+        configured_timeout_secs.max(180)
+    } else {
+        configured_timeout_secs.max(60)
+    }
+}
+
 fn is_stream_options_fallback_error(err_lower: &str) -> bool {
     let is_http_400_or_422 =
         err_lower.contains("http 400") || err_lower.contains("http 422");
@@ -1732,5 +1790,118 @@ mod tests {
         };
         super::apply_theater_request_extras(&mut body2, &extras_override);
         assert_eq!(body2["reasoning_effort"], json!("low"));
+    }
+
+    #[test]
+    fn streaming_header_timeout_lifts_theater_floor_and_honors_higher_configs() {
+        assert_eq!(
+            super::streaming_header_timeout_secs(45, "Streaming theater chat", true),
+            180
+        );
+        assert_eq!(
+            super::streaming_header_timeout_secs(45, "Streaming theater chat", false),
+            180
+        );
+        assert_eq!(
+            super::streaming_header_timeout_secs(45, "Streaming chat", true),
+            180
+        );
+        assert_eq!(
+            super::streaming_header_timeout_secs(240, "Streaming theater chat", true),
+            240
+        );
+        assert_eq!(
+            super::streaming_header_timeout_secs(45, "Streaming chat", false),
+            60
+        );
+        assert_eq!(
+            super::streaming_header_timeout_secs(90, "Streaming chat", false),
+            90
+        );
+    }
+
+    #[tokio::test]
+    async fn streaming_header_timeout_fails_over_to_next_key_in_pool() {
+        use crate::infra::loader::config::ApiKeyRotationStrategy;
+        use crate::infra::providers::key_pool;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        key_pool::clear_pool_state_for_test(&base_url);
+
+        let srv = tokio::spawn(async move {
+            let mut seen_auths = Vec::new();
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&req);
+                let auth = text
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("authorization")
+                            .then(|| v.trim().to_string())
+                    })
+                    .unwrap_or_default();
+                seen_auths.push(auth);
+                if attempt == 0 {
+                    // Hold the first socket open in the background so the listener immediately
+                    // accepts the failover attempt while key #1 stalls past the header timeout.
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        drop(socket);
+                    });
+                } else {
+                    let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    );
+                    socket.write_all(resp.as_bytes()).await.unwrap();
+                }
+            }
+            seen_auths
+        });
+
+        let client = OpenAiCompatClient::new(base_url.clone(), "sk-slow".into(), 45, 128, 0.2)
+            .with_api_keys(vec!["sk-fast".into()], ApiKeyRotationStrategy::Failover);
+        let body = json!({
+            "model": "gemini-4-hydrogen",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": true,
+        });
+        let resp = client
+            .send_chat_with_header_timeout_override(
+                body,
+                "Streaming theater chat",
+                true,
+                Some(std::time::Duration::from_millis(120)),
+            )
+            .await
+            .expect("header timeout on key #1 should fail over to key #2");
+        assert!(resp.status().is_success());
+
+        let seen_auths = srv.await.unwrap();
+        assert_eq!(seen_auths, vec!["Bearer sk-slow", "Bearer sk-fast"]);
+
+        // Key #1 must now be cooled down so subsequent candidate ordering prefers key #2.
+        let ordered = key_pool::ordered_candidates(
+            &base_url,
+            &["sk-slow".into(), "sk-fast".into()],
+            ApiKeyRotationStrategy::Failover,
+        );
+        assert_eq!(ordered[0].1, "sk-fast");
     }
 }

@@ -113,7 +113,7 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
     - Startup sync result: Deployed Wave 1 + hotfixes to `Startup/elaina-tauri-debug.exe` (`72,929,792 B`, SHA-256 `55F4EDA45FAE5167D02D50E50B00A56280FFC5FB80220F56401DC900EAD3AF37`); hidden 4s `--low-memory-sleep` smoke `PID 27768` (`ALIVE_AT_4S=True`). Release `Startup/elaina-tauri.exe` untouched.
     - Problems encountered: None.
     - Remaining risks/follow-up: Wave 1 (Steps 1–5) complete; Wave 2 (Step 6 Codex 8-module split, Step 7 `TheaterWindow` domain stores, Step 8 on-demand card/session loading + SQLite index) ready next.
-    - Commit: `refactor(sandbox): share Desktop and Android sandbox_protocol via elaina-core::infra (Step 5)`.
+    - Commit: `refactor(sandbox): share Desktop and Android sandbox_protocol via elaina-core::infra (Step 5)` (`ab7cb311`).
 - **2026-12-27 (Live Production Hotfixes — 180s Stream Header Timeout & MVU-Protected `<comment>`/`<summary>` Extraction)**:
   - Scope:
     1. Fix premature `45s` `Streaming theater chat timed out waiting for response headers after 45s` failures on long-context (`35k–50k+` tokens) thinking / anti-truncation relays (e.g. `api.chr1.com`) by lifting Theater streaming response-header timeout floor to `180s` (and `60s` for non-Theater streaming, still respecting higher user configs) with `key_pool` failover on header timeout.
@@ -128,4 +128,11 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
   - Real-run plan: Deploy verified Debug build to `Startup/elaina-tauri-debug.exe` so user can re-test `女神堕落系统` + `gemini-4-hydrogen-抗截断` immediately.
   - Startup sync plan: `deploy-debug.ps1 -NoRestart -SkipWeb` (release `Startup/elaina-tauri.exe` untouched).
   - Rollback/follow-up risks: None; pre-regex extraction only runs when no enabled display regex targets `comment`/`summary`.
-  - Result: In progress.
+  - Result:
+    - Changed: (1) `openai_compat_client.rs`: added `streaming_header_timeout_secs` (`180s` floor for Theater / `pre_budgeted`, `60s` floor for non-Theater streaming, preserving higher user configs), `total_cap_secs = max(header_timeout + 300)`, and `key_pool` failover on header timeout + 2 new unit tests. (2) `theaterTurnPipeline.ts`: extracted standalone `<comment>`/`<summary>` into `presetMetaNotes` BEFORE `runTheaterDisplayRegexScripts` whenever no active display regex targets them, plus unclosed trailing `<comment>` defense-in-depth fallback. (3) `check-theater-stage.mjs`: updated Checks #45b/#48a for shared `core::infra::sandbox_protocol` and added Check #52 executable regression reproducing `女神堕落系统` unclosed `<UpdateVariable>` regex + `<comment>...\`<UpdateVariable>\`...</comment>` (`0` OOC leak).
+    - Verified: `cargo test -p elaina-core openai_compat_client` **34/34 PASS**; `Web npm run build` (14 gates + `tsc` + `vite build`, `check:docs` 192 links / 54 files), `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs` (Playwright Scenarios A–N, M2, P, Q), and `check-theater-corpus-compat.mjs` (104 cards / 458 openings / 9 presets) all PASS (`WAVE1_WEB_EXITS: build=0 stage=0 runtime=0 corpus=0`).
+    - Real-run result: Verified executable regression against exact `女神堕落系统` + `Meowssiah-2.1.9-3` payload (`0` OOC prose leak, full `作者附注` captured in `presetMetaNotes`, `<StatusPlaceHolderImpl/>` intact); foreground live relay & WebView2 re-test pending user confirmation on `Startup/elaina-tauri-debug.exe`.
+    - Startup sync result: Deployed to `Startup/elaina-tauri-debug.exe` (`72,929,792 B`, SHA-256 `55F4EDA45FAE5167D02D50E50B00A56280FFC5FB80220F56401DC900EAD3AF37`), hidden 4s `--low-memory-sleep` smoke `PID 27768` (`ALIVE_AT_4S=True`). Release `Startup/elaina-tauri.exe` untouched.
+    - Problems encountered: None.
+    - Remaining risks/follow-up: Ready for Wave 2 (Step 6 `TheaterCodexView` 8-module split -> Step 7 `TheaterWindow` domain-scoped external stores -> Step 8 on-demand card/session loading + SQLite index -> Step 9 final comparison).
+    - Commit: `fix(theater): lift stream header timeout to 180s and protect <comment>/<summary> from MVU regexes`.
