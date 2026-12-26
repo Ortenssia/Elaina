@@ -115,46 +115,59 @@ jobs:
           OUT_APK="${GITHUB_WORKSPACE}/Elaina-Theater-arm64.apk"
           BUILD_TOOLS_DIR="${ANDROID_HOME}/build-tools/35.0.0"
 
-          if [[ "${USE_RELEASE}" == "1" ]]; then
-            echo "Building release ARM64 APK..."
-            tauri android build --apk true --target aarch64
-            RAW_APK="$(find gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
-            if [[ -z "${RAW_APK}" ]]; then
-              echo "No APK found under gen/android/app/build/outputs/apk" >&2
-              exit 1
-            fi
-            if [[ "${HAS_KEYSTORE}" == "1" ]]; then
-              KEYSTORE_PATH="$(mktemp /tmp/elaina-release-XXXXXX.jks)"
-              trap 'rm -f "${KEYSTORE_PATH}"' EXIT
-              printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
-              STORE_PASS="${ANDROID_STORE_PASSWORD:-$ANDROID_KEY_PASSWORD}"
-              ALIGNED_APK="/tmp/elaina-aligned.apk"
-              "${BUILD_TOOLS_DIR}/zipalign" -f -p 4 "${RAW_APK}" "${ALIGNED_APK}"
-              ANDROID_EFFECTIVE_STORE_PASS="${STORE_PASS}" \
-              ANDROID_EFFECTIVE_KEY_PASS="${ANDROID_KEY_PASSWORD}" \
-                "${BUILD_TOOLS_DIR}/apksigner" sign \
-                  --ks "${KEYSTORE_PATH}" \
-                  --ks-key-alias "${ANDROID_KEY_ALIAS}" \
-                  --ks-pass env:ANDROID_EFFECTIVE_STORE_PASS \
-                  --key-pass env:ANDROID_EFFECTIVE_KEY_PASS \
-                  --out "${OUT_APK}" \
-                  "${ALIGNED_APK}"
-              "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${OUT_APK}"
-            else
-              echo "Release keystore secrets not configured; falling back to debug-signed installable APK..."
-              tauri android build --apk true --debug --target aarch64
-              DEBUG_APK="$(find gen/android/app/build/outputs/apk -type f -name '*debug*.apk' | sort | head -n 1)"
-              cp "${DEBUG_APK}" "${OUT_APK}"
-            fi
-          else
-            echo "Building debug-signed installable ARM64 APK..."
-            tauri android build --apk true --debug --target aarch64
+          if [[ "${BUILD_PROFILE}" == "debug" ]]; then
+            echo "Building debug ARM64 APK..."
+            tauri android build --apk --debug --target aarch64
             DEBUG_APK="$(find gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
             if [[ -z "${DEBUG_APK}" ]]; then
               echo "No debug APK found under gen/android/app/build/outputs/apk" >&2
               exit 1
             fi
             cp "${DEBUG_APK}" "${OUT_APK}"
+          else
+            echo "Building release-optimized ARM64 APK..."
+            tauri android build --apk --target aarch64
+            RAW_APK="$(find gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
+            if [[ -z "${RAW_APK}" ]]; then
+              echo "No APK found under gen/android/app/build/outputs/apk" >&2
+              exit 1
+            fi
+            KEYSTORE_PATH="$(mktemp /tmp/elaina-sign-XXXXXX.jks)"
+            trap 'rm -f "${KEYSTORE_PATH}"' EXIT
+            if [[ "${HAS_KEYSTORE}" == "1" ]]; then
+              printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+              SIGN_ALIAS="${ANDROID_KEY_ALIAS}"
+              STORE_PASS="${ANDROID_STORE_PASSWORD:-$ANDROID_KEY_PASSWORD}"
+              KEY_PASS="${ANDROID_KEY_PASSWORD}"
+            else
+              echo "Release keystore secrets not configured; signing release APK with ad-hoc dev keystore..."
+              rm -f "${KEYSTORE_PATH}"
+              keytool -genkeypair -noprompt \
+                -keystore "${KEYSTORE_PATH}" \
+                -storetype PKCS12 \
+                -storepass android \
+                -alias elainadev \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Elaina Theater,O=Elaina,C=CN"
+              SIGN_ALIAS="elainadev"
+              STORE_PASS="android"
+              KEY_PASS="android"
+            fi
+            ALIGNED_APK="/tmp/elaina-aligned.apk"
+            "${BUILD_TOOLS_DIR}/zipalign" -f -p 4 "${RAW_APK}" "${ALIGNED_APK}"
+            ANDROID_EFFECTIVE_STORE_PASS="${STORE_PASS}" \
+            ANDROID_EFFECTIVE_KEY_PASS="${KEY_PASS}" \
+              "${BUILD_TOOLS_DIR}/apksigner" sign \
+                --ks "${KEYSTORE_PATH}" \
+                --ks-key-alias "${SIGN_ALIAS}" \
+                --ks-pass env:ANDROID_EFFECTIVE_STORE_PASS \
+                --key-pass env:ANDROID_EFFECTIVE_KEY_PASS \
+                --out "${OUT_APK}" \
+                "${ALIGNED_APK}"
+            "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${OUT_APK}"
           fi
           ls -lh "${OUT_APK}"
 
