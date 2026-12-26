@@ -87,11 +87,32 @@ jobs:
           npm --prefix elaina-rs/Web ci
           npm --prefix elaina-rs/Web run build
 
-      - name: Initialize Tauri Android project & apply WindowInsets safe-area
+      - name: Initialize Tauri Android project, app icon, CAMERA perm & WindowInsets
         working-directory: elaina-rs/crates/theater-android
         run: |
           set -euo pipefail
           tauri android init --ci
+          echo "Generating Android launcher mipmap icons from icons/icon.png..."
+          tauri icon icons/icon.png
+          MANIFEST="gen/android/app/src/main/AndroidManifest.xml"
+          if ! grep -q 'android.permission.CAMERA' "${MANIFEST}"; then
+            python3 - "${MANIFEST}" <<'PY'
+          import sys
+          p = sys.argv[1]
+          with open(p, "r", encoding="utf-8") as f:
+              s = f.read()
+          inject = (
+              '    <uses-permission android:name="android.permission.CAMERA" />\n'
+              '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
+              '    <application'
+          )
+          assert "<application" in s, "Missing <application tag in AndroidManifest.xml"
+          s = s.replace("<application", inject, 1)
+          with open(p, "w", encoding="utf-8") as f:
+              f.write(s)
+          PY
+          fi
+          grep -n 'CAMERA' "${MANIFEST}"
           MAIN_KT="gen/android/app/src/main/java/com/elaina/theater/MainActivity.kt"
           cat <<'EOF' > "${MAIN_KT}"
           package com.elaina.theater

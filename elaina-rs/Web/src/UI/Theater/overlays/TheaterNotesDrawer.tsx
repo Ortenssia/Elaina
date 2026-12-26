@@ -19,6 +19,7 @@ import {
 } from "../theaterVoiceCasting";
 import { TheaterMemoryLedgerPanel } from "../TheaterMemoryLedgerPanel";
 import { TheaterPersonaAnalyzerPanel } from "../TheaterPersonaAnalyzerPanel";
+import { isTheaterMobileRuntime } from "../utils/mobileRuntime";
 
 export type TheaterNotesTabId = "persona" | "chronicles" | "tables" | "analyzer";
 
@@ -955,12 +956,15 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
               >
                 <div className="flex items-center gap-2">
                   <span>IV</span>
-                  <span>同场客串与声线分配</span>
+                  <span>{isTheaterMobileRuntime() ? "同场客串角色" : "同场客串与声线分配"}</span>
                 </div>
                 <div className="flex items-center gap-2 font-normal text-[10.5px] text-[#7D6A50]">
-                  {(currentGuestIds.length > 0 || voiceMapEntries.length > 0) && (
+                  {(currentGuestIds.length > 0 ||
+                    (!isTheaterMobileRuntime() && voiceMapEntries.length > 0)) && (
                     <span className="tabular-nums text-[#7A2A34]">
-                      客串 {currentGuestIds.length}/3 · 声线 {voiceMapEntries.length}
+                      {isTheaterMobileRuntime()
+                        ? `客串 ${currentGuestIds.length}/3`
+                        : `客串 ${currentGuestIds.length}/3 · 声线 ${voiceMapEntries.length}`}
                     </span>
                   )}
                   <span>{castSectionOpen ? "收起 ▴" : "展开 ▾"}</span>
@@ -1035,7 +1039,8 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                     )}
                   </div>
 
-                  {/* Speaker -> Voice Map */}
+                  {/* Speaker -> Voice Map (hidden on mobile where TTS is disabled) */}
+                  {!isTheaterMobileRuntime() && (
                   <div className="space-y-2 border-t border-[#E2D0B0]/85 pt-2.5">
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="font-medium text-[#3E2F20]">角色声线分配表</span>
@@ -1187,6 +1192,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                       </div>
                     )}
                   </div>
+                  )}
                 </div>
               )}
             </div>

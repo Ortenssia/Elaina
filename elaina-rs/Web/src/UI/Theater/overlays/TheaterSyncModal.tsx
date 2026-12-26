@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   theaterApi,
   type TheaterSyncReport,
@@ -93,6 +93,42 @@ const CloseLinearIcon: React.FC<{ className?: string }> = ({ className = "h-3.5 
   </svg>
 );
 
+const QrScanIcon: React.FC<{ className?: string }> = ({ className = "h-3.5 w-3.5" }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    <path d="M2.5 5.5V3.5a1 1 0 0 1 1-1h2" />
+    <path d="M10.5 2.5h2a1 1 0 0 1 1 1v2" />
+    <path d="M13.5 10.5v2a1 1 0 0 1-1 1h-2" />
+    <path d="M5.5 13.5h-2a1 1 0 0 1-1-1v-2" />
+    <line x1="3.5" y1="8" x2="12.5" y2="8" />
+  </svg>
+);
+
+const ImageScanIcon: React.FC<{ className?: string }> = ({ className = "h-3.5 w-3.5" }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    <rect x="2.25" y="3" width="11.5" height="10" rx="1.5" />
+    <circle cx="5.75" cy="6.25" r="1" />
+    <path d="M3.25 11.5l3-3 2 2 2.25-2.5 2.25 3.5" />
+  </svg>
+);
+
 export function parseElainaSyncPairingUri(raw: string): { url: string; token: string } | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -146,6 +182,227 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
   const [webdavUserDraft, setWebdavUserDraft] = useState("");
   const [webdavPassDraft, setWebdavPassDraft] = useState("");
   const [autoSyncDraft, setAutoSyncDraft] = useState(false);
+
+  // Camera & image QR scanner state
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerStatus, setScannerStatus] = useState<string>("");
+  const scannerVideoRef = useRef<HTMLVideoElement | null>(null);
+  const scannerStreamRef = useRef<MediaStream | null>(null);
+  const scannerTimerRef = useRef<number | null>(null);
+  const qrImageInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stopQrCameraScan = useCallback(() => {
+    if (scannerTimerRef.current !== null) {
+      window.clearInterval(scannerTimerRef.current);
+      scannerTimerRef.current = null;
+    }
+    if (scannerStreamRef.current) {
+      for (const track of scannerStreamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      scannerStreamRef.current = null;
+    }
+    if (scannerVideoRef.current) {
+      scannerVideoRef.current.srcObject = null;
+    }
+    setScannerOpen(false);
+    setScannerStatus("");
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      stopQrCameraScan();
+    }
+    return () => {
+      stopQrCameraScan();
+    };
+  }, [open, stopQrCameraScan]);
+
+  const applyDecodedQrText = useCallback(
+    (rawText: string): boolean => {
+      const parsed = parseElainaSyncPairingUri(rawText);
+      if (!parsed || (!parsed.url && !parsed.token)) {
+        return false;
+      }
+      setPairingPasteDraft(rawText.trim());
+      if (parsed.url) setLanUrlDraft(parsed.url);
+      if (parsed.token) setLanTokenDraft(parsed.token);
+      setErrorText(null);
+      stopQrCameraScan();
+      onShowNotice("扫码成功：已自动填入同步地址与密钥，点「立即双向同步」即可合并");
+      return true;
+    },
+    [onShowNotice, stopQrCameraScan],
+  );
+
+  const decodeQrFromImageData = useCallback(async (imgData: ImageData): Promise<string | null> => {
+    const mod = await import("jsqr");
+    const decode = (mod.default ?? mod) as unknown as (
+      data: Uint8ClampedArray,
+      width: number,
+      height: number,
+      options?: { inversionAttempts?: string },
+    ) => { data?: string } | null;
+    const hit = decode(imgData.data, imgData.width, imgData.height, {
+      inversionAttempts: "attemptBoth",
+    });
+    return hit?.data?.trim() || null;
+  }, []);
+
+  const startQrCameraScan = useCallback(async () => {
+    theaterFoley.playClick("soft");
+    setErrorText(null);
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== "function"
+    ) {
+      setErrorText("当前环境不支持摄像头扫码，请点「选图识别」或直接粘贴配对码");
+      return;
+    }
+    setScannerOpen(true);
+    setScannerStatus("正在启动后置摄像头…");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+      scannerStreamRef.current = stream;
+      const video = scannerVideoRef.current;
+      if (video) {
+        video.srcObject = stream;
+        await video.play().catch(() => {});
+      }
+      setScannerStatus("请将电脑端的配对二维码对准取景框");
+
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      type NativeBarcodeDetector = {
+        detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>;
+      };
+      const BarcodeDetectorCtor = (
+        window as unknown as {
+          BarcodeDetector?: new (opts: { formats: string[] }) => NativeBarcodeDetector;
+        }
+      ).BarcodeDetector;
+      let nativeDetector: NativeBarcodeDetector | null = null;
+      if (BarcodeDetectorCtor) {
+        try {
+          nativeDetector = new BarcodeDetectorCtor({ formats: ["qr_code"] });
+        } catch {
+          nativeDetector = null;
+        }
+      }
+
+      let scanningFrame = false;
+      scannerTimerRef.current = window.setInterval(() => {
+        if (scanningFrame) return;
+        const v = scannerVideoRef.current;
+        if (!v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
+        scanningFrame = true;
+        void (async () => {
+          try {
+            if (nativeDetector) {
+              const hits = await nativeDetector.detect(v);
+              for (const h of hits) {
+                if (h.rawValue && applyDecodedQrText(h.rawValue)) {
+                  return;
+                }
+              }
+            }
+            if (ctx) {
+              const maxSide = 720;
+              const scale = Math.min(1, maxSide / Math.max(v.videoWidth, v.videoHeight));
+              const w = Math.max(1, Math.round(v.videoWidth * scale));
+              const h = Math.max(1, Math.round(v.videoHeight * scale));
+              if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+              }
+              ctx.drawImage(v, 0, 0, w, h);
+              const imgData = ctx.getImageData(0, 0, w, h);
+              const text = await decodeQrFromImageData(imgData);
+              if (text) {
+                if (!applyDecodedQrText(text)) {
+                  setScannerStatus("已识别二维码，但不是 Elaina 同步配对码，请对准电脑同步二维码");
+                }
+              }
+            }
+          } catch {
+            // ignore transient frame errors
+          } finally {
+            scanningFrame = false;
+          }
+        })();
+      }, 220);
+    } catch (err) {
+      stopQrCameraScan();
+      setErrorText(
+        `无法开启摄像头（${String(err)}）。请在系统设置允许相机权限，或点「选图识别」直接拍照/选二维码截图。`,
+      );
+    }
+  }, [applyDecodedQrText, decodeQrFromImageData, stopQrCameraScan]);
+
+  const handleQrImageSelected = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0] ?? null;
+      e.target.value = "";
+      if (!file) return;
+      setErrorText(null);
+      try {
+        const bitmap =
+          typeof createImageBitmap === "function" ? await createImageBitmap(file) : null;
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) throw new Error("Canvas 不可用");
+        if (bitmap) {
+          const maxSide = 1280;
+          const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+          canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+          canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+          ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          bitmap.close();
+        } else {
+          const url = URL.createObjectURL(file);
+          try {
+            const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = () => reject(new Error("无法读取所选图片"));
+              el.src = url;
+            });
+            const maxSide = 1280;
+            const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+            canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        }
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const text = await decodeQrFromImageData(imgData);
+        if (!text) {
+          setErrorText("未能从图片中识别出二维码，请确保二维码清晰完整");
+          return;
+        }
+        if (!applyDecodedQrText(text)) {
+          setErrorText("识别到的二维码不是 Elaina 配对码（需以 elaina-sync:// 开头）");
+        }
+      } catch (err) {
+        setErrorText(`识别二维码图片失败：${String(err)}`);
+      }
+    },
+    [applyDecodedQrText, decodeQrFromImageData],
+  );
 
   const hydrateFromStatus = useCallback((res: TheaterSyncStatusResponse) => {
     setStatus(res);
@@ -504,9 +761,81 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
 
               {/* Connect to Peer & Bidirectional Sync */}
               <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/75 p-3 space-y-2.5">
-                <div className="font-semibold text-[12px]">
-                  {isMobileRuntime ? "连接 PC 同步服务" : "连接另一台设备双向同步"}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-[12px]">
+                    {isMobileRuntime ? "连接 PC 同步服务" : "连接另一台设备双向同步"}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={qrImageInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => void handleQrImageSelected(e)}
+                    />
+                    <GrimoireButton
+                      variant={scannerOpen ? "seal" : "parchment"}
+                      size="xs"
+                      data-testid="sync-scan-qr-btn"
+                      onClick={() => {
+                        if (scannerOpen) {
+                          stopQrCameraScan();
+                        } else {
+                          void startQrCameraScan();
+                        }
+                      }}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <QrScanIcon className="h-3 w-3" />
+                        <span>{scannerOpen ? "停止扫码" : "扫码配对"}</span>
+                      </span>
+                    </GrimoireButton>
+                    <GrimoireButton
+                      variant="parchment"
+                      size="xs"
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        qrImageInputRef.current?.click();
+                      }}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <ImageScanIcon className="h-3 w-3" />
+                        <span>选图识别</span>
+                      </span>
+                    </GrimoireButton>
+                  </div>
                 </div>
+
+                {scannerOpen && (
+                  <div
+                    data-testid="sync-qr-scanner"
+                    className="relative overflow-hidden rounded-xl border border-[#C5A265]/75 bg-[#121015] text-white"
+                  >
+                    <video
+                      ref={scannerVideoRef}
+                      playsInline
+                      muted
+                      autoPlay
+                      className="block h-[220px] w-full object-cover"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                    >
+                      <div className="h-36 w-36 rounded-xl border-2 border-[#E7C686]/90 shadow-[0_0_0_9999px_rgba(12,10,16,0.38)]" />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 bg-[#18151B]/90 px-3 py-1.5 text-[11px] text-[#E9DFC9]">
+                      <span className="truncate">{scannerStatus || "对准电脑同步二维码…"}</span>
+                      <button
+                        type="button"
+                        onClick={stopQrCameraScan}
+                        className="shrink-0 rounded border border-white/25 px-2 py-0.5 text-[10.5px] hover:bg-white/10 cursor-pointer"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <label className="block space-y-1">
                   <span className="text-[11px] opacity-80">快捷粘贴配对码</span>

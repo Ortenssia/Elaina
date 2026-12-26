@@ -28,6 +28,7 @@ import {
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
 import type { TheaterScriptShortcutItem } from "./TheaterSessionScriptHost";
+import { isTheaterMobileRuntime } from "./utils/mobileRuntime";
 
 export interface TheaterComposerToolbarProps {
   activeSession: TheaterSession | null;
@@ -1442,7 +1443,8 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
       </div>
 
       {/* Compact Multi-Speaker Voice Casting Toggle Pill */}
-      {onToggleMultiSpeaker &&
+      {!isTheaterMobileRuntime() &&
+        onToggleMultiSpeaker &&
         (isModernTavernSurface ? (
           <button
             type="button"
