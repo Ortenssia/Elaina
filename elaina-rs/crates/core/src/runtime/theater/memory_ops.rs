@@ -343,19 +343,18 @@ impl TheaterManager {
             base_tables_opt,
         ) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
+            let mut session_clone = catalog
                 .sessions
-                .get_mut(session_id)
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            session.ensure_story_tree();
+            session_clone.ensure_story_tree();
             let leaf_id = target_node_id
                 .map(ToOwned::to_owned)
-                .or_else(|| session.active_leaf_id.clone());
-            let active_turns = session.turns_for_node_path(leaf_id.as_deref());
-            let branch_tables = session.resolve_branch_memory_tables(leaf_id.as_deref());
-            let session_clone = session.clone();
+                .or_else(|| session_clone.active_leaf_id.clone());
+            let active_turns = session_clone.turns_for_node_path(leaf_id.as_deref());
+            let branch_tables = session_clone.resolve_branch_memory_tables(leaf_id.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
@@ -431,45 +430,47 @@ impl TheaterManager {
         // so manual edits or concurrent turns submitted while Sidecar ran are never clobbered.
         let (updated_session, applied_ops) = {
             let mut catalog = self.lock_catalog();
-            let target = catalog
+            let (changed, (cloned, applied_ops)) = catalog
                 .sessions
-                .get_mut(session_id)
+                .mutate_if_changed(session_id, |target| {
+                    target.ensure_story_tree();
+                    let applied_ops = if let Some(tid) = target_node_id {
+                        apply_sidecar_delta_and_propagate(target, tid, &cleaned_reply)
+                    } else {
+                        apply_manual_memory_table_refresh(
+                            target,
+                            resolved_leaf_id.as_deref(),
+                            &cleaned_reply,
+                        )
+                    };
+                    if applied_ops > 0 {
+                        target.updated_at = Utc::now().to_rfc3339();
+                        (true, (target.clone(), applied_ops))
+                    } else {
+                        (false, (target.clone(), 0))
+                    }
+                })
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            target.ensure_story_tree();
-            let applied_ops = if let Some(tid) = target_node_id {
-                apply_sidecar_delta_and_propagate(target, tid, &cleaned_reply)
-            } else {
-                apply_manual_memory_table_refresh(
-                    target,
-                    resolved_leaf_id.as_deref(),
-                    &cleaned_reply,
-                )
-            };
-            let cloned = if applied_ops > 0 {
-                target.updated_at = Utc::now().to_rfc3339();
-                let cloned = target.clone();
+            if changed {
                 self.save_single_session(&mut catalog, session_id)?;
-                cloned
-            } else {
-                target.clone()
-            };
+            }
             (cloned, applied_ops)
         };
         Ok(json!({
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "appliedOps": applied_ops,
         }))
     }
 
     pub(crate) fn session_has_story_node(&self, session_id: &str, node_id: &str) -> bool {
         let mut catalog = self.lock_catalog();
-        let Some(session) = catalog.sessions.get_mut(session_id) else {
+        let Some(session) = catalog.sessions.get(session_id) else {
             return false;
         };
-        session.ensure_story_tree();
         session.story_nodes.iter().any(|n| n.id == node_id)
+            || (session.story_nodes.is_empty() && session.turns.iter().any(|t| t.id == node_id))
     }
 
     /// Spawn optional fire-and-forget post-turn maintenance tasks:
@@ -715,15 +716,15 @@ impl TheaterManager {
             context_turns,
         ) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
+            let mut session_clone = catalog
                 .sessions
-                .get_mut(session_id)
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            session.ensure_story_tree();
-            let context_turns = session.turns_for_node_path(session.active_leaf_id.as_deref());
-            let session_clone = session.clone();
+            session_clone.ensure_story_tree();
+            let context_turns =
+                session_clone.turns_for_node_path(session_clone.active_leaf_id.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
@@ -866,20 +867,19 @@ impl TheaterManager {
     ) -> Result<Value> {
         let (session, card, persona, preset_framing, active_turns, resolved_node_id) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
+            let mut session_clone = catalog
                 .sessions
-                .get_mut(session_id)
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            session.ensure_story_tree();
+            session_clone.ensure_story_tree();
             let target_nid = node_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
-                .or_else(|| session.active_leaf_id.clone());
-            let turns = session.turns_for_node_path(target_nid.as_deref());
-            let session_clone = session.clone();
+                .or_else(|| session_clone.active_leaf_id.clone());
+            let turns = session_clone.turns_for_node_path(target_nid.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
@@ -1058,7 +1058,7 @@ impl TheaterManager {
         Ok(json!({
             "sparks": sparks,
             "modelUsed": format!("{eff_provider} · {eff_model}"),
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
         }))
     }
 
@@ -1070,16 +1070,15 @@ impl TheaterManager {
     ) -> Result<Value> {
         let (session, card, persona, preset_framing, active_turns, captured_leaf_id) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
+            let mut session_clone = catalog
                 .sessions
-                .get_mut(session_id)
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            session.ensure_story_tree();
-            let leaf_id = session.active_leaf_id.clone();
-            let turns = session.turns_for_node_path(leaf_id.as_deref());
-            let session_clone = session.clone();
+            session_clone.ensure_story_tree();
+            let leaf_id = session_clone.active_leaf_id.clone();
+            let turns = session_clone.turns_for_node_path(leaf_id.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
@@ -1237,7 +1236,7 @@ impl TheaterManager {
         };
 
         Ok(json!({
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "summary": final_summary,
         }))
     }
@@ -1318,15 +1317,14 @@ impl TheaterManager {
 
         let (session, card, persona, preset_framing, path_nodes) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
+            let mut session_clone = catalog
                 .sessions
-                .get_mut(session_id)
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            session.ensure_story_tree();
-            let path_nodes = session.path_to_node(session.active_leaf_id.as_deref());
-            let session_clone = session.clone();
+            session_clone.ensure_story_tree();
+            let path_nodes = session_clone.path_to_node(session_clone.active_leaf_id.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
@@ -1466,7 +1464,7 @@ impl TheaterManager {
         };
 
         Ok(json!({
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "entry": entry,
         }))
     }
@@ -1505,9 +1503,9 @@ impl TheaterManager {
         let (session, preset_framing, small_entries) = {
             let mut catalog = self.lock_catalog();
             let (session_clone, smalls) = {
-                let session = catalog
+                let mut session = catalog
                     .sessions
-                    .get_mut(session_id)
+                    .get_cloned(session_id)
                     .ok_or_else(|| {
                         AppError::NotFound(format!("Theater session '{session_id}' not found"))
                     })?;
@@ -1521,7 +1519,7 @@ impl TheaterManager {
                     .filter(|c| c.tier == "small")
                     .cloned()
                     .collect();
-                (session.clone(), smalls)
+                (session, smalls)
             };
             let card = catalog.cards.get_cloned(&session_clone.card_id);
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
@@ -1643,7 +1641,7 @@ impl TheaterManager {
         };
 
         Ok(json!({
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "entry": grand_entry,
             "replacedCount": small_ids_to_replace.len(),
         }))

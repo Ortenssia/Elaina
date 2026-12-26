@@ -466,6 +466,27 @@ impl CardStore {
         Some(&mut entry.value)
     }
 
+    /// Loads a card cleanly and marks it dirty ONLY if `f` reports a state mutation (`changed == true`).
+    pub(crate) fn mutate_if_changed<R, F>(&mut self, id: &str, f: F) -> Option<(bool, R)>
+    where
+        F: FnOnce(&mut CharacterCard) -> (bool, R),
+    {
+        if !self.ensure_loaded(id) {
+            return None;
+        }
+        let (changed, res) = {
+            let entry = self.hot.get_mut(id)?;
+            f(&mut entry.value)
+        };
+        if changed {
+            let dirty_gen = self.next_dirty();
+            if let Some(entry) = self.hot.get_mut(id) {
+                entry.dirty_gen = dirty_gen;
+            }
+        }
+        Some((changed, res))
+    }
+
     pub(super) fn upsert(&mut self, card: CharacterCard) {
         let id = card.id.clone();
         let summary = CardSummary::from_card(&card);
@@ -654,12 +675,103 @@ impl SessionStore {
             .filter_map(|id| self.summaries.get(id))
     }
 
+    fn theater_dir(&self) -> Option<&Path> {
+        self.sessions_dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+    }
+
     pub(crate) fn get_hot(&self, id: &str) -> Option<&TheaterSession> {
         self.hot.get(id).map(|e| &e.value)
     }
 
-    pub(crate) fn get_hot_mut_without_load(&mut self, id: &str) -> Option<&mut TheaterSession> {
-        self.hot.get_mut(id).map(|e| &mut e.value)
+    /// Mutates an already-hot session without loading cold sessions from disk, and bumps
+    /// `dirty_gen` ONLY when `f` reports `changed == true`.
+    pub(crate) fn mutate_hot_if_changed<R, F>(&mut self, id: &str, f: F) -> Option<(bool, R)>
+    where
+        F: FnOnce(&mut TheaterSession) -> (bool, R),
+    {
+        if !self.hot.contains_key(id) {
+            return None;
+        }
+        let (changed, res) = {
+            let entry = self.hot.get_mut(id)?;
+            f(&mut entry.value)
+        };
+        if changed {
+            let dirty_gen = self.next_dirty();
+            if let Some(entry) = self.hot.get_mut(id) {
+                entry.dirty_gen = dirty_gen;
+            }
+        }
+        Some((changed, res))
+    }
+
+    /// Loads a session cleanly and bumps `dirty_gen` ONLY if `f` returns `Ok`.
+    /// Failed validation or cancelled paths never leak a dirty LRU pin.
+    pub(crate) fn try_mutate<R, E, F>(&mut self, id: &str, f: F) -> std::result::Result<Option<R>, E>
+    where
+        F: FnOnce(&mut TheaterSession) -> std::result::Result<R, E>,
+    {
+        if !self.ensure_loaded(id) {
+            return Ok(None);
+        }
+        let res = {
+            let Some(entry) = self.hot.get_mut(id) else {
+                return Ok(None);
+            };
+            f(&mut entry.value)
+        };
+        match res {
+            Ok(val) => {
+                let dirty_gen = self.next_dirty();
+                if let Some(entry) = self.hot.get_mut(id) {
+                    entry.dirty_gen = dirty_gen;
+                }
+                Ok(Some(val))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Loads a session cleanly and bumps `dirty_gen` ONLY when `f` reports `changed == true`.
+    pub(crate) fn mutate_if_changed<R, F>(&mut self, id: &str, f: F) -> Option<(bool, R)>
+    where
+        F: FnOnce(&mut TheaterSession) -> (bool, R),
+    {
+        if !self.ensure_loaded(id) {
+            return None;
+        }
+        let (changed, res) = {
+            let entry = self.hot.get_mut(id)?;
+            f(&mut entry.value)
+        };
+        if changed {
+            let dirty_gen = self.next_dirty();
+            if let Some(entry) = self.hot.get_mut(id) {
+                entry.dirty_gen = dirty_gen;
+            }
+        }
+        Some((changed, res))
+    }
+
+    pub(super) fn record_pending_catgod_invalidations(&mut self, session_ids: &[String]) {
+        if session_ids.is_empty() {
+            return;
+        }
+        for sid in session_ids {
+            self.pending_catgod_invalidations.insert(sid.clone());
+        }
+        if let Some(tdir) = self.theater_dir() {
+            persist_pending_catgod_invalidations(tdir, session_ids);
+        }
+    }
+
+    pub(super) fn clear_pending_catgod_invalidation(&mut self, session_id: &str) {
+        self.pending_catgod_invalidations.remove(session_id);
+        if let Some(tdir) = self.theater_dir() {
+            remove_pending_catgod_invalidation(tdir, session_id);
+        }
     }
 
     pub(super) fn get_hot_entry(&self, id: &str) -> Option<&HotEntry<TheaterSession>> {
@@ -707,8 +819,37 @@ impl SessionStore {
             return false;
         };
         let was_invalidated = self.pending_catgod_invalidations.remove(id);
+        let mut initial_dirty_gen = 0u64;
         if was_invalidated {
-            invalidate_session_catgod_oracle_ledger(&mut session);
+            let stripped = invalidate_session_catgod_oracle_ledger(&mut session);
+            if stripped {
+                let prev_greeting = self.summaries.get(id).and_then(|s| s.greeting_index);
+                let resolved_g = session.greeting_index.or(prev_greeting);
+                let preview = extract_session_opening_preview(&session);
+                let summary = SessionSummary::from_session(&session, resolved_g, preview);
+                let persisted = if let (Some(tdir), Some(fname)) =
+                    (self.theater_dir(), self.file_names.get(id))
+                {
+                    persist_cleaned_session_and_clear_pending(
+                        tdir,
+                        &self.sessions_dir,
+                        id,
+                        fname,
+                        &session,
+                        &summary,
+                    )
+                } else {
+                    false
+                };
+                if persisted {
+                    self.summaries.insert(id.to_string(), summary);
+                } else {
+                    self.pending_catgod_invalidations.insert(id.to_string());
+                    initial_dirty_gen = self.next_dirty();
+                }
+            } else if let Some(tdir) = self.theater_dir() {
+                remove_pending_catgod_invalidation(tdir, id);
+            }
         }
         let tick = self.next_access();
         self.hot.insert(
@@ -716,7 +857,7 @@ impl SessionStore {
             HotEntry {
                 value: session,
                 last_access: tick,
-                dirty_gen: 0,
+                dirty_gen: initial_dirty_gen,
             },
         );
         self.evict_if_needed(Some(id));
@@ -798,6 +939,9 @@ impl SessionStore {
             self.hot.remove(id);
             self.file_names.remove(id);
             self.pending_catgod_invalidations.remove(id);
+            if let Some(tdir) = self.theater_dir() {
+                remove_pending_catgod_invalidation(tdir, id);
+            }
         }
         existed
     }
@@ -810,6 +954,7 @@ impl SessionStore {
         expected_dirty_gen: Option<u64>,
     ) {
         self.file_names.insert(id.to_string(), file_name);
+        self.pending_catgod_invalidations.remove(id);
         let prev_greeting = self.summaries.get(id).and_then(|s| s.greeting_index);
         if let Some(entry) = self.hot.get_mut(id) {
             let resolved_g =
@@ -906,6 +1051,9 @@ fn init_index_schema(conn: &Connection) -> rusqlite::Result<bool> {
              mtime_secs INTEGER NOT NULL,
              mtime_nanos INTEGER NOT NULL,
              summary_json TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS pending_catgod_invalidations (
+             session_id TEXT PRIMARY KEY
          );",
     )?;
     if version != INDEX_SCHEMA_VERSION {
@@ -993,6 +1141,95 @@ fn load_index_rows(conn: &Connection, table: &str) -> rusqlite::Result<HashMap<S
         map.insert(file_name, row);
     }
     Ok(map)
+}
+
+fn load_pending_catgod_invalidations(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT session_id FROM pending_catgod_invalidations")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut set = HashSet::new();
+    for item in rows {
+        set.insert(item?);
+    }
+    Ok(set)
+}
+
+pub(super) fn persist_pending_catgod_invalidations(theater_dir: &Path, session_ids: &[String]) {
+    if session_ids.is_empty() {
+        return;
+    }
+    let Some((mut conn, _)) = open_index_db(theater_dir) else {
+        return;
+    };
+    let Ok(tx) = conn.transaction() else {
+        return;
+    };
+    for sid in session_ids {
+        let _ = tx.execute(
+            "INSERT OR IGNORE INTO pending_catgod_invalidations (session_id) VALUES (?1)",
+            params![sid],
+        );
+    }
+    let _ = tx.commit();
+}
+
+pub(super) fn remove_pending_catgod_invalidation(theater_dir: &Path, session_id: &str) {
+    let db_path = theater_dir.join(THEATER_INDEX_DB_FILE);
+    if !db_path.is_file() {
+        return;
+    }
+    let Some((conn, _)) = open_index_db(theater_dir) else {
+        return;
+    };
+    let _ = conn.execute(
+        "DELETE FROM pending_catgod_invalidations WHERE session_id = ?1",
+        params![session_id],
+    );
+}
+
+fn persist_cleaned_session_and_clear_pending(
+    theater_dir: &Path,
+    sessions_dir: &Path,
+    session_id: &str,
+    file_name: &str,
+    session: &TheaterSession,
+    summary: &SessionSummary,
+) -> bool {
+    let session_path = sessions_dir.join(file_name);
+    let disk_view = TheaterSessionDiskRef::from_session(session);
+    if let Err(err) = write_atomic_compact_json(&session_path, &disk_view) {
+        tracing::warn!(
+            session_id,
+            "Failed to persist cleaned CatGod-invalidated cold session to disk: {err}"
+        );
+        return false;
+    }
+    if let Some((mut conn, _)) = open_index_db(theater_dir) {
+        if let Ok(tx) = conn.transaction() {
+            if let (Some((size, secs, nanos)), Ok(summary_json)) = (
+                file_stat_signature(&session_path),
+                serde_json::to_string(summary),
+            ) {
+                let _ = tx.execute(
+                    "INSERT OR REPLACE INTO session_index (id, file_name, file_size, mtime_secs, mtime_nanos, summary_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        session_id,
+                        file_name,
+                        size as i64,
+                        secs,
+                        nanos as i64,
+                        summary_json
+                    ],
+                );
+            }
+            let _ = tx.execute(
+                "DELETE FROM pending_catgod_invalidations WHERE session_id = ?1",
+                params![session_id],
+            );
+            let _ = tx.commit();
+        }
+    }
+    true
 }
 
 pub(super) struct ReconciledCatalogStores {
@@ -1249,12 +1486,27 @@ pub(super) fn reconcile_split_stores(
     }
     session_store.set_order(ordered_session_ids);
 
+    // 2b. Hydrate durable pending CatGod invalidations from SQLite and prune any deleted session IDs.
+    let loaded_pending_catgod: HashSet<String> = db_conn
+        .as_ref()
+        .and_then(|(conn, _)| load_pending_catgod_invalidations(conn).ok())
+        .unwrap_or_default();
+    let mut stale_pending_catgod: Vec<String> = Vec::new();
+    for sid in loaded_pending_catgod {
+        if session_store.contains_id(&sid) {
+            session_store.pending_catgod_invalidations.insert(sid);
+        } else {
+            stale_pending_catgod.push(sid);
+        }
+    }
+
     // 3. Persist any index deltas in a single SQLite transaction (0 writes on warm unchanged boot).
     if let Some((ref mut conn, _)) = db_conn {
         if !card_upserts.is_empty()
             || !stale_card_ids.is_empty()
             || !session_upserts.is_empty()
             || !stale_session_ids.is_empty()
+            || !stale_pending_catgod.is_empty()
         {
             if let Ok(tx) = conn.transaction() {
                 for id in &stale_card_ids {
@@ -1275,6 +1527,12 @@ pub(super) fn reconcile_split_stores(
                         "INSERT OR REPLACE INTO session_index (id, file_name, file_size, mtime_secs, mtime_nanos, summary_json)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![id, fname, *size as i64, secs, *nanos as i64, summary_json],
+                    );
+                }
+                for sid in &stale_pending_catgod {
+                    let _ = tx.execute(
+                        "DELETE FROM pending_catgod_invalidations WHERE session_id = ?1",
+                        params![sid],
                     );
                 }
                 let _ = tx.commit();
@@ -1347,6 +1605,10 @@ pub(super) fn apply_index_batch(theater_dir: &Path, batch: &IndexBatchUpdate) {
     }
     for id in &batch.session_deletes {
         let _ = tx.execute("DELETE FROM session_index WHERE id = ?1", params![id]);
+        let _ = tx.execute(
+            "DELETE FROM pending_catgod_invalidations WHERE session_id = ?1",
+            params![id],
+        );
     }
     for (id, file_name, summary) in &batch.session_upserts {
         let Some((size, secs, nanos)) = file_stat_signature(&sessions_dir.join(file_name)) else {
@@ -1359,6 +1621,10 @@ pub(super) fn apply_index_batch(theater_dir: &Path, batch: &IndexBatchUpdate) {
                 params![id, file_name, size as i64, secs, nanos as i64, summary_json],
             );
         }
+        let _ = tx.execute(
+            "DELETE FROM pending_catgod_invalidations WHERE session_id = ?1",
+            params![id],
+        );
     }
     let _ = tx.commit();
 }

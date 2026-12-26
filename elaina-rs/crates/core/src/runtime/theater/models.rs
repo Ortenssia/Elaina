@@ -753,11 +753,289 @@ impl<'a> TheaterSessionIpcRef<'a> {
     }
 }
 
+const IPC_BLOB_MIN_BYTES: usize = 512;
+const IPC_BLOB_REF_KEY: &str = "$elainaBlobRef";
+const IPC_DEDUP_BLOBS_KEY: &str = "ipcDedupBlobs";
+
+struct JsonHashLenWriter {
+    hash: u64,
+    len: usize,
+}
+
+impl JsonHashLenWriter {
+    fn new() -> Self {
+        Self {
+            hash: 0xcbf29ce484222325u64,
+            len: 0,
+        }
+    }
+}
+
+impl std::io::Write for JsonHashLenWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        for &b in buf {
+            self.hash ^= b as u64;
+            self.hash = self.hash.wrapping_mul(0x100000001b3u64);
+        }
+        self.len += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn is_ipc_blob_ref_object(val: &Value) -> bool {
+    val.as_object()
+        .is_some_and(|m| m.len() == 1 && m.contains_key(IPC_BLOB_REF_KEY))
+}
+
+fn ipc_blob_fingerprint(val: &Value) -> Option<(u64, usize)> {
+    match val {
+        Value::Null | Value::Bool(_) | Value::Number(_) => return None,
+        Value::String(s) if s.len() < IPC_BLOB_MIN_BYTES => return None,
+        Value::Object(m) if m.len() == 1 && m.contains_key(IPC_BLOB_REF_KEY) => return None,
+        _ => {}
+    }
+    let mut w = JsonHashLenWriter::new();
+    if serde_json::to_writer(&mut w, val).is_err() || w.len < IPC_BLOB_MIN_BYTES {
+        return None;
+    }
+    Some((w.hash, w.len))
+}
+
+#[derive(Clone, Copy)]
+enum IpcMetaSlot {
+    RootChatMeta,
+    NodeChatMeta(usize),
+    NodeExtra(usize),
+}
+
+fn for_each_session_ipc_metadata_slot<'a>(
+    root: &'a Value,
+    mut f: impl FnMut(IpcMetaSlot, &'a serde_json::Map<String, Value>),
+) {
+    if let Some(cm) = root.get("chatMetadata").and_then(Value::as_object) {
+        f(IpcMetaSlot::RootChatMeta, cm);
+    }
+    if let Some(nodes) = root.get("storyNodes").and_then(Value::as_array) {
+        for (idx, node) in nodes.iter().enumerate() {
+            if let Some(cm) = node.get("chatMetadata").and_then(Value::as_object) {
+                f(IpcMetaSlot::NodeChatMeta(idx), cm);
+            }
+            if let Some(ex) = node.get("extra").and_then(Value::as_object) {
+                f(IpcMetaSlot::NodeExtra(idx), ex);
+            }
+        }
+    }
+}
+
+fn get_session_ipc_metadata_slot_mut<'a>(
+    root: &'a mut Value,
+    slot: IpcMetaSlot,
+) -> Option<&'a mut serde_json::Map<String, Value>> {
+    let root_obj = root.as_object_mut()?;
+    match slot {
+        IpcMetaSlot::RootChatMeta => root_obj
+            .get_mut("chatMetadata")
+            .and_then(Value::as_object_mut),
+        IpcMetaSlot::NodeChatMeta(idx) => root_obj
+            .get_mut("storyNodes")
+            .and_then(Value::as_array_mut)?
+            .get_mut(idx)?
+            .as_object_mut()?
+            .get_mut("chatMetadata")
+            .and_then(Value::as_object_mut),
+        IpcMetaSlot::NodeExtra(idx) => root_obj
+            .get_mut("storyNodes")
+            .and_then(Value::as_array_mut)?
+            .get_mut(idx)?
+            .as_object_mut()?
+            .get_mut("extra")
+            .and_then(Value::as_object_mut),
+    }
+}
+
+/// Transport-layer-only deduplication for repeated large JSON blobs (`>= 512` bytes, occurring
+/// `>= 2` times) across `session.chatMetadata`, `storyNodes[*].chatMetadata`, and
+/// `storyNodes[*].extra` (both top-level keys such as `catgod_oracle` and 1-level nested object
+/// fields such as `catgod_oracle.ledger` or `extra.catgod_oracle.activePostHistBlocks`).
+///
+/// Never alters on-disk JSON or in-memory `TheaterSession`; frontend `hydrateDerivedSessionTurns`
+/// transparently restores all `{ "$elainaBlobRef": "bN" }` markers before deriving turns.
+fn dedup_session_ipc_blobs(root: &mut Value) {
+    let has_nodes = root
+        .get("storyNodes")
+        .and_then(Value::as_array)
+        .is_some_and(|n| !n.is_empty());
+    if !has_nodes {
+        return;
+    }
+
+    let mut blobs = serde_json::Map::new();
+    let mut pass1_registered: std::collections::HashMap<(u64, usize), Vec<(String, Value)>> =
+        std::collections::HashMap::new();
+    let mut next_blob_idx = 0usize;
+
+    // Pass 1: Top-level keys of `chatMetadata` and `extra`.
+    // Records exact `(slot, key)` locations during counting so replacement never re-hashes.
+    let pass1_replacements: Vec<(IpcMetaSlot, String, String)> = {
+        let mut counts: std::collections::HashMap<
+            (u64, usize),
+            Vec<(&Value, Vec<(IpcMetaSlot, String)>, usize)>,
+        > = std::collections::HashMap::new();
+        let mut seq = 0usize;
+        for_each_session_ipc_metadata_slot(root, |slot, map| {
+            for (k, val) in map {
+                let Some(fp) = ipc_blob_fingerprint(val) else {
+                    continue;
+                };
+                let entry = counts.entry(fp).or_default();
+                if let Some(existing) = entry.iter_mut().find(|(sample, _, _)| *sample == val) {
+                    existing.1.push((slot, k.clone()));
+                } else {
+                    entry.push((val, vec![(slot, k.clone())], seq));
+                    seq += 1;
+                }
+            }
+        });
+
+        let mut repeated: Vec<(usize, (u64, usize), Value, Vec<(IpcMetaSlot, String)>)> =
+            Vec::new();
+        for (fp, list) in counts {
+            for (sample, locs, first_seq) in list {
+                if locs.len() >= 2 {
+                    repeated.push((first_seq, fp, sample.clone(), locs));
+                }
+            }
+        }
+        repeated.sort_by_key(|(first_seq, _, _, _)| *first_seq);
+        let mut replacements = Vec::new();
+        for (_, fp, val, locs) in repeated {
+            let blob_id = format!("b{next_blob_idx}");
+            next_blob_idx += 1;
+            blobs.insert(blob_id.clone(), val.clone());
+            pass1_registered
+                .entry(fp)
+                .or_default()
+                .push((blob_id.clone(), val));
+            for (slot, key) in locs {
+                replacements.push((slot, key, blob_id.clone()));
+            }
+        }
+        replacements
+    };
+
+    for (slot, key, blob_id) in pass1_replacements {
+        if let Some(map) = get_session_ipc_metadata_slot_mut(root, slot) {
+            if let Some(val) = map.get_mut(&key) {
+                *val = json!({ IPC_BLOB_REF_KEY: blob_id });
+            }
+        }
+    }
+
+    // Pass 2: 1-level nested object fields (e.g. `catgod_oracle.ledger` or
+    // `extra.catgod_oracle.{activeD0Chunks,activePostHistBlocks,activeRuleContents}`) inside any
+    // parent object that wasn't already deduplicated as a whole in Pass 1.
+    let pass2_replacements: Vec<(IpcMetaSlot, String, String, String)> = {
+        let mut counts: std::collections::HashMap<
+            (u64, usize),
+            Vec<(&Value, Vec<(IpcMetaSlot, String, String)>, usize)>,
+        > = std::collections::HashMap::new();
+        let mut replacements = Vec::new();
+        let mut seq = 0usize;
+        for_each_session_ipc_metadata_slot(root, |slot, map| {
+            for (parent_key, val) in map {
+                if is_ipc_blob_ref_object(val) {
+                    continue;
+                }
+                let Some(sub_map) = val.as_object() else {
+                    continue;
+                };
+                for (sub_key, sub_val) in sub_map {
+                    let Some(fp) = ipc_blob_fingerprint(sub_val) else {
+                        continue;
+                    };
+                    if let Some(existing_blobs) = pass1_registered.get(&fp) {
+                        if let Some((blob_id, _)) =
+                            existing_blobs.iter().find(|(_, sample)| sample == sub_val)
+                        {
+                            replacements.push((
+                                slot,
+                                parent_key.clone(),
+                                sub_key.clone(),
+                                blob_id.clone(),
+                            ));
+                            continue;
+                        }
+                    }
+                    let entry = counts.entry(fp).or_default();
+                    if let Some(existing) =
+                        entry.iter_mut().find(|(sample, _, _)| *sample == sub_val)
+                    {
+                        existing
+                            .1
+                            .push((slot, parent_key.clone(), sub_key.clone()));
+                    } else {
+                        entry.push((
+                            sub_val,
+                            vec![(slot, parent_key.clone(), sub_key.clone())],
+                            seq,
+                        ));
+                        seq += 1;
+                    }
+                }
+            }
+        });
+
+        let mut repeated: Vec<(usize, Value, Vec<(IpcMetaSlot, String, String)>)> = Vec::new();
+        for list in counts.into_values() {
+            for (sample, locs, first_seq) in list {
+                if locs.len() >= 2 {
+                    repeated.push((first_seq, sample.clone(), locs));
+                }
+            }
+        }
+        repeated.sort_by_key(|(first_seq, _, _)| *first_seq);
+        for (_, val, locs) in repeated {
+            let blob_id = format!("b{next_blob_idx}");
+            next_blob_idx += 1;
+            blobs.insert(blob_id.clone(), val);
+            for (slot, parent_key, sub_key) in locs {
+                replacements.push((slot, parent_key, sub_key, blob_id.clone()));
+            }
+        }
+        replacements
+    };
+
+    for (slot, parent_key, sub_key, blob_id) in pass2_replacements {
+        if let Some(map) = get_session_ipc_metadata_slot_mut(root, slot) {
+            if let Some(sub_map) = map.get_mut(&parent_key).and_then(Value::as_object_mut) {
+                if let Some(sub_val) = sub_map.get_mut(&sub_key) {
+                    *sub_val = json!({ IPC_BLOB_REF_KEY: blob_id });
+                }
+            }
+        }
+    }
+
+    if !blobs.is_empty() {
+        if let Some(root_obj) = root.as_object_mut() {
+            root_obj.insert(IPC_DEDUP_BLOBS_KEY.into(), Value::Object(blobs));
+        }
+    }
+}
+
 /// Zero-clone IPC serialization of `TheaterSession`: deduplicates derived `turns` when
 /// `story_nodes` is non-empty (`"turns": []`, `"turnsDerivedFromStoryNodes": true`) while
-/// preserving full `turns` for legacy empty-tree sessions (`"turnsDerivedFromStoryNodes": false`).
+/// preserving full `turns` for legacy empty-tree sessions (`"turnsDerivedFromStoryNodes": false`),
+/// and shares repeated large transport blobs (`>= 512` bytes) inside `chatMetadata` / `extra` via
+/// top-level `ipcDedupBlobs`.
 pub fn serialize_session_for_ipc(session: &TheaterSession) -> Result<Value> {
-    serde_json::to_value(TheaterSessionIpcRef::from_session(session)).map_err(AppError::from)
+    let mut val =
+        serde_json::to_value(TheaterSessionIpcRef::from_session(session)).map_err(AppError::from)?;
+    dedup_session_ipc_blobs(&mut val);
+    Ok(val)
 }
 
 /// Serialize a `TheaterPreset` for IPC, either as a lightweight catalog summary (`slim == true`)

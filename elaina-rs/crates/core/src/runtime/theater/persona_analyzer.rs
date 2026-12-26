@@ -925,69 +925,72 @@ impl TheaterManager {
         delete: bool,
     ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
-        let target = catalog
+        let cloned = catalog
             .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
-        target.ensure_story_tree();
+            .try_mutate(session_id, |target| -> Result<TheaterSession> {
+                target.ensure_story_tree();
 
-        let leaf_id = target
-            .active_leaf_id
-            .clone()
-            .unwrap_or_else(|| "__root__".to_string());
-        let mut state = target.resolve_branch_persona_state(Some(leaf_id.as_str()));
+                let leaf_id = target
+                    .active_leaf_id
+                    .clone()
+                    .unwrap_or_else(|| "__root__".to_string());
+                let mut state = target.resolve_branch_persona_state(Some(leaf_id.as_str()));
 
-        if delete {
-            let before = state.entries.len();
-            state.entries.retain(|e| e.id != entry_id);
-            if state.entries.len() == before {
-                return Err(AppError::NotFound(format!(
-                    "Persona dossier entry '{entry_id}' not found on active branch"
-                )));
-            }
-        } else {
-            let entry = state
-                .entries
-                .iter_mut()
-                .find(|e| e.id == entry_id)
-                .ok_or_else(|| {
-                    AppError::NotFound(format!(
-                        "Persona dossier entry '{entry_id}' not found on active branch"
-                    ))
-                })?;
-            if let Some(t) = title {
-                entry.title = t.trim().to_string();
-            }
-            if let Some(c) = content {
-                entry.content = c;
-            }
-            if let Some(g) = group {
-                let normalized = match g.trim().to_ascii_lowercase().as_str() {
-                    "history" => "history",
-                    "pinned" => "pinned",
-                    _ => "active",
-                };
-                entry.group = normalized.to_string();
-            }
-            if let Some(en) = enabled {
-                entry.enabled = en;
-            }
-            if let Some(co) = constant {
-                entry.constant = co;
-            }
-            if let Some(keys) = extra_keys {
-                entry.extra_keys = keys
-                    .into_iter()
-                    .map(|k| k.trim().to_string())
-                    .filter(|k| !k.is_empty())
-                    .collect();
-            }
-            entry.updated_at = unix_now_secs();
-        }
+                if delete {
+                    let before = state.entries.len();
+                    state.entries.retain(|e| e.id != entry_id);
+                    if state.entries.len() == before {
+                        return Err(AppError::NotFound(format!(
+                            "Persona dossier entry '{entry_id}' not found on active branch"
+                        )));
+                    }
+                } else {
+                    let entry = state
+                        .entries
+                        .iter_mut()
+                        .find(|e| e.id == entry_id)
+                        .ok_or_else(|| {
+                            AppError::NotFound(format!(
+                                "Persona dossier entry '{entry_id}' not found on active branch"
+                            ))
+                        })?;
+                    if let Some(t) = title {
+                        entry.title = t.trim().to_string();
+                    }
+                    if let Some(c) = content {
+                        entry.content = c;
+                    }
+                    if let Some(g) = group {
+                        let normalized = match g.trim().to_ascii_lowercase().as_str() {
+                            "history" => "history",
+                            "pinned" => "pinned",
+                            _ => "active",
+                        };
+                        entry.group = normalized.to_string();
+                    }
+                    if let Some(en) = enabled {
+                        entry.enabled = en;
+                    }
+                    if let Some(co) = constant {
+                        entry.constant = co;
+                    }
+                    if let Some(keys) = extra_keys {
+                        entry.extra_keys = keys
+                            .into_iter()
+                            .map(|k| k.trim().to_string())
+                            .filter(|k| !k.is_empty())
+                            .collect();
+                    }
+                    entry.updated_at = unix_now_secs();
+                }
 
-        target.set_branch_persona_state(&leaf_id, state);
-        target.updated_at = Utc::now().to_rfc3339();
-        let cloned = target.clone();
+                target.set_branch_persona_state(&leaf_id, state);
+                target.updated_at = Utc::now().to_rfc3339();
+                Ok(target.clone())
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
         self.save_single_session(&mut catalog, session_id)?;
         Ok(cloned)
     }
@@ -1289,28 +1292,28 @@ impl TheaterManager {
                 .get(&card_id)
                 .and_then(|c| c.ruby_analyzer_config.clone());
 
-            let mut synced_card_cfg = false;
-            let resolved_cfg = {
-                let session = catalog
-                    .sessions
-                    .get_mut(session_id)
-                    .ok_or_else(|| {
-                        AppError::NotFound(format!("Theater session '{session_id}' not found"))
-                    })?;
-                if session.persona_analyzer_config.is_none() {
-                    if let Some(cfg) = card_ruby_cfg.clone() {
-                        session.persona_analyzer_config = Some(cfg);
-                        session.persona_analyzer_enabled = true;
-                        session.updated_at = Utc::now().to_rfc3339();
-                        synced_card_cfg = true;
+            let (synced_card_cfg, resolved_cfg) = catalog
+                .sessions
+                .mutate_if_changed(session_id, |session| {
+                    let mut synced = false;
+                    if session.persona_analyzer_config.is_none() {
+                        if let Some(cfg) = card_ruby_cfg.clone() {
+                            session.persona_analyzer_config = Some(cfg);
+                            session.persona_analyzer_enabled = true;
+                            session.updated_at = Utc::now().to_rfc3339();
+                            synced = true;
+                        }
                     }
-                }
-                session
-                    .persona_analyzer_config
-                    .clone()
-                    .or(card_ruby_cfg)
-                    .unwrap_or_else(default_universal_persona_analyzer_config)
-            };
+                    let resolved = session
+                        .persona_analyzer_config
+                        .clone()
+                        .or(card_ruby_cfg)
+                        .unwrap_or_else(default_universal_persona_analyzer_config);
+                    (synced, resolved)
+                })
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
             if synced_card_cfg {
                 let _ = self.save_single_session(&mut catalog, session_id);
             }
@@ -1466,9 +1469,9 @@ impl TheaterManager {
         ) = {
             let mut catalog = self.lock_catalog();
             let (leaf_id, branch_state, session_cfg, session_clone) = {
-                let session = catalog
+                let mut session = catalog
                     .sessions
-                    .get_mut(session_id)
+                    .get_cloned(session_id)
                     .ok_or_else(|| {
                         AppError::NotFound(format!("Theater session '{session_id}' not found"))
                     })?;
@@ -1478,7 +1481,7 @@ impl TheaterManager {
                     .or_else(|| session.active_leaf_id.clone());
                 let branch_state = session.resolve_branch_persona_state(leaf_id.as_deref());
                 let session_cfg = session.persona_analyzer_config.clone();
-                (leaf_id, branch_state, session_cfg, session.clone())
+                (leaf_id, branch_state, session_cfg, session)
             };
             let card = catalog
                 .cards
@@ -1533,7 +1536,7 @@ impl TheaterManager {
         if tasks_to_run.is_empty() {
             return Ok(json!({
                 "ok": true,
-                "session": &session,
+                "session": serialize_session_for_ipc(&session)?,
                 "ranCount": 0,
                 "updatedEntries": [],
             }));
@@ -1878,7 +1881,7 @@ impl TheaterManager {
 
         Ok(json!({
             "ok": true,
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "ranCount": ran_count,
             "updatedEntries": updated_entries,
         }))

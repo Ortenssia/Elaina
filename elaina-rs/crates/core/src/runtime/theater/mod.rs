@@ -404,12 +404,12 @@ impl TheaterManager {
         let mut healed_wb_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let hot_card_ids = catalog.cards.hot_ids();
         for cid in hot_card_ids {
-            if let Some(card) = catalog.cards.get_mut(&cid) {
+            if let Some((true, n)) = catalog.cards.mutate_if_changed(&cid, |card| {
                 let n = heal_lorebook_entries_at_depth(&mut card.lorebook);
-                if n > 0 {
-                    total += n;
-                    healed_card_ids.insert(cid);
-                }
+                (n > 0, n)
+            }) {
+                total += n;
+                healed_card_ids.insert(cid);
             }
         }
         for wb in &mut catalog.worldbooks {
@@ -420,37 +420,69 @@ impl TheaterManager {
             }
         }
         for cid in &healed_card_ids {
-            Self::invalidate_catgod_ledger_for_card(catalog, cid);
+            let _ = Self::invalidate_catgod_ledger_for_card_in_catalog(catalog, cid);
         }
         for wid in &healed_wb_ids {
             if let Some(wb) = catalog.worldbooks.iter().find(|w| &w.id == wid).cloned() {
-                Self::invalidate_catgod_ledger_for_worldbook(catalog, &wb, wb.enabled_globally);
+                let _ = Self::invalidate_catgod_ledger_for_worldbook_in_catalog(
+                    catalog,
+                    &wb,
+                    wb.enabled_globally,
+                );
             }
         }
         total
     }
 
-    pub(super) fn invalidate_catgod_ledger_for_card(catalog: &mut TheaterCatalog, card_id: &str) {
+    fn invalidate_catgod_ledger_for_sids_in_catalog(
+        catalog: &mut TheaterCatalog,
+        matching_sids: Vec<String>,
+    ) -> Vec<String> {
+        let mut invalidated_hot_sids: Vec<String> = Vec::new();
+        let mut cold_sids: Vec<String> = Vec::new();
+        for sid in matching_sids {
+            if let Some((changed, ())) = catalog
+                .sessions
+                .mutate_hot_if_changed(&sid, |session| {
+                    let changed = invalidate_session_catgod_oracle_ledger(session);
+                    (changed, ())
+                })
+            {
+                if changed {
+                    invalidated_hot_sids.push(sid);
+                } else {
+                    catalog.sessions.clear_pending_catgod_invalidation(&sid);
+                }
+            } else {
+                cold_sids.push(sid);
+            }
+        }
+        if !cold_sids.is_empty() {
+            catalog
+                .sessions
+                .record_pending_catgod_invalidations(&cold_sids);
+        }
+        invalidated_hot_sids
+    }
+
+    pub(super) fn invalidate_catgod_ledger_for_card_in_catalog(
+        catalog: &mut TheaterCatalog,
+        card_id: &str,
+    ) -> Vec<String> {
         let matching_sids: Vec<String> = catalog
             .sessions
             .summaries_in_order()
             .filter(|s| s.card_id == card_id)
             .map(|s| s.id.clone())
             .collect();
-        for sid in matching_sids {
-            if let Some(session) = catalog.sessions.get_hot_mut_without_load(&sid) {
-                invalidate_session_catgod_oracle_ledger(session);
-            } else {
-                catalog.sessions.pending_catgod_invalidations.insert(sid);
-            }
-        }
+        Self::invalidate_catgod_ledger_for_sids_in_catalog(catalog, matching_sids)
     }
 
-    pub(super) fn invalidate_catgod_ledger_for_worldbook(
+    pub(super) fn invalidate_catgod_ledger_for_worldbook_in_catalog(
         catalog: &mut TheaterCatalog,
         wb: &Worldbook,
         was_enabled_globally: bool,
-    ) {
+    ) -> Vec<String> {
         let linked_card_ids: std::collections::HashSet<String> = catalog
             .cards
             .summaries_in_order()
@@ -468,13 +500,39 @@ impl TheaterManager {
             })
             .map(|s| s.id.clone())
             .collect();
-        for sid in matching_sids {
-            if let Some(session) = catalog.sessions.get_hot_mut_without_load(&sid) {
-                invalidate_session_catgod_oracle_ledger(session);
-            } else {
-                catalog.sessions.pending_catgod_invalidations.insert(sid);
-            }
+        Self::invalidate_catgod_ledger_for_sids_in_catalog(catalog, matching_sids)
+    }
+
+    /// Durably invalidates `catgod_oracle.ledger` for all sessions referencing `card_id`:
+    /// - Hot sessions are stripped and immediately persisted to disk (and cleared from SQLite pending table).
+    /// - Cold sessions are durably recorded in SQLite `pending_catgod_invalidations` and stripped+persisted on first load.
+    pub(super) fn invalidate_catgod_ledger_for_card(
+        &self,
+        catalog: &mut TheaterCatalog,
+        card_id: &str,
+    ) -> Result<()> {
+        let hot_sids = Self::invalidate_catgod_ledger_for_card_in_catalog(catalog, card_id);
+        for sid in hot_sids {
+            self.save_single_session(catalog, &sid)?;
         }
+        Ok(())
+    }
+
+    /// Durably invalidates `catgod_oracle.ledger` for all sessions referencing `wb`:
+    /// - Hot sessions are stripped and immediately persisted to disk (and cleared from SQLite pending table).
+    /// - Cold sessions are durably recorded in SQLite `pending_catgod_invalidations` and stripped+persisted on first load.
+    pub(super) fn invalidate_catgod_ledger_for_worldbook(
+        &self,
+        catalog: &mut TheaterCatalog,
+        wb: &Worldbook,
+        was_enabled_globally: bool,
+    ) -> Result<()> {
+        let hot_sids =
+            Self::invalidate_catgod_ledger_for_worldbook_in_catalog(catalog, wb, was_enabled_globally);
+        for sid in hot_sids {
+            self.save_single_session(catalog, &sid)?;
+        }
+        Ok(())
     }
 
     pub(super) fn migrate_legacy_builtin_presets(presets: &mut [TheaterPreset]) -> usize {
@@ -1705,7 +1763,7 @@ impl TheaterManager {
             let (mut loaded, mut loaded_tracker, reconciled_healed_lore, reconciled_healed_cards) =
                 Self::load_catalog(&self.theater_dir);
             for cid in &reconciled_healed_cards {
-                Self::invalidate_catgod_ledger_for_card(&mut loaded, cid);
+                let _ = Self::invalidate_catgod_ledger_for_card_in_catalog(&mut loaded, cid);
             }
             Self::ensure_builtin_companion_card(&mut loaded);
             Self::ensure_builtin_presets(&mut loaded);
@@ -2298,7 +2356,7 @@ impl TheaterManager {
         let existed = catalog.cards.contains_id(&card.id);
         catalog.cards.upsert(card.clone());
         if existed {
-            Self::invalidate_catgod_ledger_for_card(&mut catalog, &card.id);
+            self.invalidate_catgod_ledger_for_card(&mut catalog, &card.id)?;
         }
         self.save_single_card(&mut catalog, &card.id)?;
         Ok(card)
@@ -3273,68 +3331,74 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let valid_preset_ids: Vec<String> = catalog.presets.iter().map(|p| p.id.clone()).collect();
         let valid_wb_ids: Vec<String> = catalog.worldbooks.iter().map(|w| w.id.clone()).collect();
-        let session = catalog
+        let (updated, remember_worldbooks) = catalog
             .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
-
-        if let Some(scope) = memory_scope {
-            if scope == MemoryScope::CompanionShared && session.card_id != BUILTIN_ELAINA_CARD_ID {
-                return Err(AppError::PermissionDenied(
-                    "外部导入角色卡受记忆防火墙保护，仅主伴侣角色支持共享记忆。".into(),
-                ));
-            }
-            session.memory_scope = scope;
-            if scope == MemoryScope::Isolated {
-                session.flowback_opt_in = false;
-            }
-        }
-        if let Some(opt_in) = flowback_opt_in {
-            if opt_in && session.memory_scope != MemoryScope::CompanionShared {
-                return Err(AppError::PermissionDenied(
-                    "请先开启与主伴侣共享记忆，才能允许剧情回流到主记忆。".into(),
-                ));
-            }
-            session.flowback_opt_in = opt_in;
-        }
-        if let Some(pid_opt) = preset_id {
-            match pid_opt {
-                Some(pid) if !pid.trim().is_empty() => {
-                    let trimmed = pid.trim().to_string();
-                    if !valid_preset_ids.iter().any(|existing| existing == &trimmed) {
-                        return Err(AppError::NotFound(format!("Preset '{trimmed}' not found")));
+            .try_mutate(session_id, |session| -> Result<(TheaterSession, Option<(String, Vec<String>)>)> {
+                if let Some(scope) = memory_scope {
+                    if scope == MemoryScope::CompanionShared
+                        && session.card_id != BUILTIN_ELAINA_CARD_ID
+                    {
+                        return Err(AppError::PermissionDenied(
+                            "外部导入角色卡受记忆防火墙保护，仅主伴侣角色支持共享记忆。".into(),
+                        ));
                     }
-                    session.preset_id = Some(trimmed);
+                    session.memory_scope = scope;
+                    if scope == MemoryScope::Isolated {
+                        session.flowback_opt_in = false;
+                    }
                 }
-                _ => {
-                    session.preset_id = None;
+                if let Some(opt_in) = flowback_opt_in {
+                    if opt_in && session.memory_scope != MemoryScope::CompanionShared {
+                        return Err(AppError::PermissionDenied(
+                            "请先开启与主伴侣共享记忆，才能允许剧情回流到主记忆。".into(),
+                        ));
+                    }
+                    session.flowback_opt_in = opt_in;
                 }
-            }
-        }
-        let mut remember_worldbooks: Option<(String, Vec<String>)> = None;
-        if let Some(wb_ids) = worldbook_ids {
-            let cleaned: Vec<String> = wb_ids
-                .into_iter()
-                .filter(|id| valid_wb_ids.iter().any(|existing| existing == id))
-                .collect();
-            if session.worldbook_ids != cleaned {
-                invalidate_session_catgod_oracle_ledger(session);
-            }
-            session.worldbook_ids = cleaned.clone();
-            remember_worldbooks = Some((session.card_id.clone(), cleaned));
-        }
-        if let Some(prov_opt) = provider_override {
-            session.provider_override = prov_opt
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-        }
-        if let Some(mod_opt) = model_override {
-            session.model_override = mod_opt
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-        }
-        session.updated_at = Utc::now().to_rfc3339();
-        let updated = session.clone();
+                if let Some(pid_opt) = preset_id {
+                    match pid_opt {
+                        Some(pid) if !pid.trim().is_empty() => {
+                            let trimmed = pid.trim().to_string();
+                            if !valid_preset_ids.iter().any(|existing| existing == &trimmed) {
+                                return Err(AppError::NotFound(format!(
+                                    "Preset '{trimmed}' not found"
+                                )));
+                            }
+                            session.preset_id = Some(trimmed);
+                        }
+                        _ => {
+                            session.preset_id = None;
+                        }
+                    }
+                }
+                let mut remember_worldbooks: Option<(String, Vec<String>)> = None;
+                if let Some(wb_ids) = worldbook_ids {
+                    let cleaned: Vec<String> = wb_ids
+                        .into_iter()
+                        .filter(|id| valid_wb_ids.iter().any(|existing| existing == id))
+                        .collect();
+                    if session.worldbook_ids != cleaned {
+                        invalidate_session_catgod_oracle_ledger(session);
+                    }
+                    session.worldbook_ids = cleaned.clone();
+                    remember_worldbooks = Some((session.card_id.clone(), cleaned));
+                }
+                if let Some(prov_opt) = provider_override {
+                    session.provider_override = prov_opt
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                }
+                if let Some(mod_opt) = model_override {
+                    session.model_override = mod_opt
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                }
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok((session.clone(), remember_worldbooks))
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
         let meta_changed = if let Some((cid, wbs)) = remember_worldbooks {
             if wbs.is_empty() {
                 catalog.card_worldbook_prefs.remove(&cid);
@@ -3383,53 +3447,51 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let valid_persona_ids: Vec<String> = catalog.personas.iter().map(|p| p.id.clone()).collect();
         let should_remember_card_pref = persona_id.is_some() || user_name_override.is_some();
-        let (card_id, updated) = {
-            let session = catalog
-                .sessions
-                .get_mut(session_id)
-                .ok_or_else(|| {
-                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
-                })?;
-
-            if let Some(pid_opt) = persona_id {
-                match pid_opt {
-                    Some(pid) if !pid.trim().is_empty() => {
-                        let trimmed = pid.trim().to_string();
-                        if trimmed != PERSONA_CARD_NATIVE_ID
-                            && !valid_persona_ids.iter().any(|existing| existing == &trimmed)
-                        {
-                            return Err(AppError::NotFound(format!(
-                                "Persona '{trimmed}' not found"
-                            )));
+        let (card_id, updated) = catalog
+            .sessions
+            .try_mutate(session_id, |session| -> Result<(String, TheaterSession)> {
+                if let Some(pid_opt) = persona_id {
+                    match pid_opt {
+                        Some(pid) if !pid.trim().is_empty() => {
+                            let trimmed = pid.trim().to_string();
+                            if trimmed != PERSONA_CARD_NATIVE_ID
+                                && !valid_persona_ids.iter().any(|existing| existing == &trimmed)
+                            {
+                                return Err(AppError::NotFound(format!(
+                                    "Persona '{trimmed}' not found"
+                                )));
+                            }
+                            session.persona_id = Some(trimmed);
                         }
-                        session.persona_id = Some(trimmed);
-                    }
-                    _ => {
-                        session.persona_id = None;
+                        _ => {
+                            session.persona_id = None;
+                        }
                     }
                 }
-            }
-            if let Some(name_opt) = user_name_override {
-                session.user_name_override = name_opt
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
-            }
-            if let Some(note) = author_note {
-                session.author_note = note;
-            }
-            if let Some(depth) = author_note_depth {
-                session.author_note_depth = depth.min(24);
-            }
-            if let Some(role) = author_note_role {
-                session.author_note_role = role;
-            }
-            if let Some(summary) = story_summary {
-                session.ensure_story_tree();
-                session.set_branch_story_summary(summary);
-            }
-            session.updated_at = Utc::now().to_rfc3339();
-            (session.card_id.clone(), session.clone())
-        };
+                if let Some(name_opt) = user_name_override {
+                    session.user_name_override = name_opt
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                }
+                if let Some(note) = author_note {
+                    session.author_note = note;
+                }
+                if let Some(depth) = author_note_depth {
+                    session.author_note_depth = depth.min(24);
+                }
+                if let Some(role) = author_note_role {
+                    session.author_note_role = role;
+                }
+                if let Some(summary) = story_summary {
+                    session.ensure_story_tree();
+                    session.set_branch_story_summary(summary);
+                }
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok((session.card_id.clone(), session.clone()))
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
         if should_remember_card_pref {
             if updated.persona_id.is_none() && updated.user_name_override.is_none() {
                 catalog.card_persona_prefs.remove(&card_id);
@@ -3726,25 +3788,27 @@ impl TheaterManager {
         rel_paths: Vec<String>,
     ) -> Result<()> {
         let mut catalog = self.lock_catalog();
-        let session = catalog
+        catalog
             .sessions
-            .get_mut(session_id)
+            .try_mutate(session_id, |session| -> Result<()> {
+                session.ensure_story_tree();
+                let node = session
+                    .story_nodes
+                    .iter_mut()
+                    .find(|n| n.id == node_id)
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!(
+                            "Story node '{node_id}' not found in session '{session_id}'"
+                        ))
+                    })?;
+                node.user_attachments = rel_paths;
+                session.rebuild_active_turns();
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok(())
+            })?
             .ok_or_else(|| {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
-        session.ensure_story_tree();
-        let node = session
-            .story_nodes
-            .iter_mut()
-            .find(|n| n.id == node_id)
-            .ok_or_else(|| {
-                AppError::NotFound(format!(
-                    "Story node '{node_id}' not found in session '{session_id}'"
-                ))
-            })?;
-        node.user_attachments = rel_paths;
-        session.rebuild_active_turns();
-        session.updated_at = Utc::now().to_rfc3339();
         self.save_single_session(&mut catalog, session_id)?;
         Ok(())
     }
@@ -3823,51 +3887,59 @@ impl TheaterManager {
         enabled: Option<bool>,
     ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
-        let session = catalog
+        let updated = catalog
             .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
-        let entry = session
-            .chronicles
-            .iter_mut()
-            .find(|c| c.id == chronicle_id)
-            .ok_or_else(|| AppError::NotFound(format!("Chronicle '{chronicle_id}' not found")))?;
-        if let Some(t) = title {
-            let trimmed = t.trim();
-            if !trimmed.is_empty() {
-                entry.title = trimmed.to_string();
-            }
-        }
-        if let Some(c) = content {
-            entry.content = c.trim().to_string();
-        }
-        if let Some(h) = hide_covered_turns {
-            entry.hide_covered_turns = h;
-        }
-        if let Some(e) = enabled {
-            entry.enabled = e;
-        }
-        session.updated_at = Utc::now().to_rfc3339();
-        let updated = session.clone();
+            .try_mutate(session_id, |session| -> Result<TheaterSession> {
+                let entry = session
+                    .chronicles
+                    .iter_mut()
+                    .find(|c| c.id == chronicle_id)
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("Chronicle '{chronicle_id}' not found"))
+                    })?;
+                if let Some(t) = title {
+                    let trimmed = t.trim();
+                    if !trimmed.is_empty() {
+                        entry.title = trimmed.to_string();
+                    }
+                }
+                if let Some(c) = content {
+                    entry.content = c.trim().to_string();
+                }
+                if let Some(h) = hide_covered_turns {
+                    entry.hide_covered_turns = h;
+                }
+                if let Some(e) = enabled {
+                    entry.enabled = e;
+                }
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok(session.clone())
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
         self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
     pub fn delete_chronicle(&self, session_id: &str, chronicle_id: &str) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
-        let session = catalog
+        let updated = catalog
             .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
-        let before = session.chronicles.len();
-        session.chronicles.retain(|c| c.id != chronicle_id);
-        if session.chronicles.len() == before {
-            return Err(AppError::NotFound(format!(
-                "Chronicle '{chronicle_id}' not found"
-            )));
-        }
-        session.updated_at = Utc::now().to_rfc3339();
-        let updated = session.clone();
+            .try_mutate(session_id, |session| -> Result<TheaterSession> {
+                let before = session.chronicles.len();
+                session.chronicles.retain(|c| c.id != chronicle_id);
+                if session.chronicles.len() == before {
+                    return Err(AppError::NotFound(format!(
+                        "Chronicle '{chronicle_id}' not found"
+                    )));
+                }
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok(session.clone())
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
         self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
@@ -4056,11 +4128,15 @@ impl TheaterManager {
                 .collect();
             let mut dirty_sessions = Vec::new();
             for sid in affected_sessions {
-                if let Some(s) = catalog.sessions.get_mut(&sid) {
+                if let Some((true, ())) = catalog.sessions.mutate_if_changed(&sid, |s| {
                     if s.persona_id.as_deref() == Some(persona_id) {
                         s.persona_id = None;
-                        dirty_sessions.push(sid);
+                        (true, ())
+                    } else {
+                        (false, ())
                     }
+                }) {
+                    dirty_sessions.push(sid);
                 }
             }
             for pref in catalog.card_persona_prefs.values_mut() {
@@ -4134,11 +4210,15 @@ impl TheaterManager {
                 .collect();
             let mut dirty_sessions = Vec::new();
             for sid in affected_sessions {
-                if let Some(s) = catalog.sessions.get_mut(&sid) {
+                if let Some((true, ())) = catalog.sessions.mutate_if_changed(&sid, |s| {
                     if s.preset_id.as_deref() == Some(preset_id) {
                         s.preset_id = None;
-                        dirty_sessions.push(sid);
+                        (true, ())
+                    } else {
+                        (false, ())
                     }
+                }) {
+                    dirty_sessions.push(sid);
                 }
             }
             catalog.card_preset_prefs.retain(|_, pid| pid != preset_id);
@@ -4187,7 +4267,7 @@ impl TheaterManager {
         } else {
             catalog.worldbooks.push(wb.clone());
         }
-        Self::invalidate_catgod_ledger_for_worldbook(&mut catalog, &wb, was_enabled_globally);
+        self.invalidate_catgod_ledger_for_worldbook(&mut catalog, &wb, was_enabled_globally)?;
         self.save_meta_only(&mut catalog)?;
         Ok(wb)
     }
@@ -4200,7 +4280,7 @@ impl TheaterManager {
         let removed = catalog.worldbooks.len() < before;
         if removed {
             if let Some(ref wb) = removed_wb {
-                Self::invalidate_catgod_ledger_for_worldbook(&mut catalog, wb, wb.enabled_globally);
+                self.invalidate_catgod_ledger_for_worldbook(&mut catalog, wb, wb.enabled_globally)?;
             }
             let affected_sessions: Vec<String> = catalog
                 .sessions
@@ -4210,12 +4290,12 @@ impl TheaterManager {
                 .collect();
             let mut dirty_sessions = Vec::new();
             for sid in affected_sessions {
-                if let Some(s) = catalog.sessions.get_mut(&sid) {
+                if let Some((true, ())) = catalog.sessions.mutate_if_changed(&sid, |s| {
                     let before_len = s.worldbook_ids.len();
                     s.worldbook_ids.retain(|id| id != wb_id);
-                    if s.worldbook_ids.len() < before_len {
-                        dirty_sessions.push(sid);
-                    }
+                    (s.worldbook_ids.len() < before_len, ())
+                }) {
+                    dirty_sessions.push(sid);
                 }
             }
             for prefs in catalog.card_worldbook_prefs.values_mut() {
@@ -4256,7 +4336,7 @@ impl TheaterManager {
             updated_wbs.push((wb, was_global));
         }
         for (wb, was_global) in &updated_wbs {
-            Self::invalidate_catgod_ledger_for_worldbook(&mut catalog, wb, *was_global);
+            self.invalidate_catgod_ledger_for_worldbook(&mut catalog, wb, *was_global)?;
         }
         for rx in bundle.regex_scripts {
             if let Some(slot) = catalog.regex_scripts.iter_mut().find(|r| r.id == rx.id) {
@@ -4435,7 +4515,7 @@ impl TheaterManager {
             .ok_or_else(|| AppError::NotFound(format!("Card '{card_id}' not found")))?;
         card.lorebook = entries;
         let updated = card.clone();
-        Self::invalidate_catgod_ledger_for_card(&mut catalog, card_id);
+        self.invalidate_catgod_ledger_for_card(&mut catalog, card_id)?;
         self.save_single_card(&mut catalog, card_id)?;
         Ok(updated)
     }

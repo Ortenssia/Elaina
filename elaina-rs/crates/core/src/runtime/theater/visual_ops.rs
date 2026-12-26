@@ -1319,7 +1319,7 @@ impl TheaterManager {
         };
 
         Ok(json!({
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "illustrations": illustrations,
             "activeEntries": compiled.active_entry_count,
             "triggeredEntries": compiled.triggered_entry_count,
@@ -1597,7 +1597,7 @@ impl TheaterManager {
         }
 
         Ok(json!({
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "illustration": updated_item,
         }))
     }
@@ -1656,7 +1656,7 @@ impl TheaterManager {
         }
         let session = self.get_session(session_id)?;
         Ok(json!({
-            "session": session,
+            "session": serialize_session_for_ipc(&session)?,
             "rendered": rendered,
             "failed": failed,
         }))
@@ -1842,7 +1842,7 @@ impl TheaterManager {
             "visualDnaMap": merged_map,
             "extractedCount": extracted_count,
             "model": llm_model,
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
         }))
     }
 }

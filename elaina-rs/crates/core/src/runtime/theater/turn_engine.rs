@@ -92,15 +92,15 @@ impl TheaterManager {
             guest_character_bios,
         ) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
+            let mut session_clone = catalog
                 .sessions
-                .get_mut(session_id)
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            session.ensure_story_tree();
-            let context_turns = session.turns_for_node_path(session.active_leaf_id.as_deref());
-            let session_clone = session.clone();
+            session_clone.ensure_story_tree();
+            let context_turns =
+                session_clone.turns_for_node_path(session_clone.active_leaf_id.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
@@ -254,21 +254,25 @@ impl TheaterManager {
             guest_character_bios,
         ) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
+            let mut session_clone = catalog
                 .sessions
-                .get_mut(session_id)
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            session.ensure_story_tree();
+            session_clone.ensure_story_tree();
             let (parent_id, effective_text, continue_target, regen_attachments) = match mode {
                 "regenerate" => {
                     let nid = node_id
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .or(session.active_leaf_id.as_deref())
+                        .or(session_clone.active_leaf_id.as_deref())
                         .unwrap_or("");
-                    let target = session.story_nodes.iter().find(|n| n.id == nid).cloned();
+                    let target = session_clone
+                        .story_nodes
+                        .iter()
+                        .find(|n| n.id == nid)
+                        .cloned();
                     if let Some(node) = target {
                         let prompt = node
                             .user_input
@@ -284,7 +288,7 @@ impl TheaterManager {
                         )
                     } else {
                         (
-                            session.active_leaf_id.clone(),
+                            session_clone.active_leaf_id.clone(),
                             user_text.trim().to_string(),
                             None,
                             Vec::new(),
@@ -295,9 +299,13 @@ impl TheaterManager {
                     let nid = node_id
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .or(session.active_leaf_id.as_deref())
+                        .or(session_clone.active_leaf_id.as_deref())
                         .unwrap_or("");
-                    let target = session.story_nodes.iter().find(|n| n.id == nid).cloned();
+                    let target = session_clone
+                        .story_nodes
+                        .iter()
+                        .find(|n| n.id == nid)
+                        .cloned();
                     if let Some(node) = target {
                         let anchor = node
                             .user_input
@@ -310,7 +318,7 @@ impl TheaterManager {
                         (pid, anchor, Some(node), Vec::new())
                     } else {
                         (
-                            session.active_leaf_id.clone(),
+                            session_clone.active_leaf_id.clone(),
                             user_text.trim().to_string(),
                             None,
                             Vec::new(),
@@ -320,13 +328,12 @@ impl TheaterManager {
                 _ => {
                     let pid = match explicit_parent {
                         Some(p) => p.map(ToOwned::to_owned),
-                        None => session.active_leaf_id.clone(),
+                        None => session_clone.active_leaf_id.clone(),
                     };
                     (pid, user_text.trim().to_string(), None, Vec::new())
                 }
             };
-            let context_turns = session.turns_for_node_path(parent_id.as_deref());
-            let session_clone = session.clone();
+            let context_turns = session_clone.turns_for_node_path(parent_id.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
@@ -775,10 +782,14 @@ impl TheaterManager {
                 }
             }
             let mut catalog = self.lock_catalog();
-            if let Some(target) = catalog.sessions.get_mut(&session.id) {
-                if invalidate_session_catgod_oracle_ledger(target) {
-                    let _ = self.save_single_session(&mut catalog, &session.id);
-                }
+            if let Some((true, ())) = catalog
+                .sessions
+                .mutate_if_changed(&session.id, |target| {
+                    let changed = invalidate_session_catgod_oracle_ledger(target);
+                    (changed, ())
+                })
+            {
+                let _ = self.save_single_session(&mut catalog, &session.id);
             }
         }
 
@@ -835,122 +846,126 @@ impl TheaterManager {
 
     pub fn rewind_to_turn(&self, session_id: &str, keep_turns: usize) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
-        let session = catalog
+        let updated = catalog
             .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
-        session.ensure_story_tree();
-        if keep_turns > session.turns.len() {
-            return Err(AppError::Parse("Rewind index exceeds turn count".into()));
-        }
-        session.turns.truncate(keep_turns);
-        let kept_leaf = session
-            .turns
-            .iter()
-            .rev()
-            .find(|t| t.role == "stage")
-            .map(|t| t.id.clone());
-
-        // Prune all discarded `story_nodes` beyond `kept_leaf` (or ALL nodes when `kept_leaf` is
-        // `None`, e.g. `keep_turns == 0`) so `ensure_story_tree()` never resurrects old nodes.
-        let mut to_remove = std::collections::HashSet::new();
-        if let Some(ref leaf_id) = kept_leaf {
-            for n in &session.story_nodes {
-                if n.parent_id.as_deref() == Some(leaf_id.as_str()) {
-                    to_remove.insert(n.id.clone());
+            .try_mutate(session_id, |session| -> Result<TheaterSession> {
+                session.ensure_story_tree();
+                if keep_turns > session.turns.len() {
+                    return Err(AppError::Parse("Rewind index exceeds turn count".into()));
                 }
-            }
-            loop {
-                let mut added = false;
-                for n in &session.story_nodes {
-                    if !to_remove.contains(&n.id) {
-                        if let Some(ref pid) = n.parent_id {
-                            if to_remove.contains(pid) {
-                                to_remove.insert(n.id.clone());
-                                added = true;
+                session.turns.truncate(keep_turns);
+                let kept_leaf = session
+                    .turns
+                    .iter()
+                    .rev()
+                    .find(|t| t.role == "stage")
+                    .map(|t| t.id.clone());
+
+                // Prune all discarded `story_nodes` beyond `kept_leaf` (or ALL nodes when `kept_leaf` is
+                // `None`, e.g. `keep_turns == 0`) so `ensure_story_tree()` never resurrects old nodes.
+                let mut to_remove = std::collections::HashSet::new();
+                if let Some(ref leaf_id) = kept_leaf {
+                    for n in &session.story_nodes {
+                        if n.parent_id.as_deref() == Some(leaf_id.as_str()) {
+                            to_remove.insert(n.id.clone());
+                        }
+                    }
+                    loop {
+                        let mut added = false;
+                        for n in &session.story_nodes {
+                            if !to_remove.contains(&n.id) {
+                                if let Some(ref pid) = n.parent_id {
+                                    if to_remove.contains(pid) {
+                                        to_remove.insert(n.id.clone());
+                                        added = true;
+                                    }
+                                }
+                            }
+                        }
+                        if !added {
+                            break;
+                        }
+                    }
+                } else {
+                    for n in &session.story_nodes {
+                        to_remove.insert(n.id.clone());
+                    }
+                }
+
+                let had_node_chat_metadata =
+                    session.story_nodes.iter().any(|n| n.chat_metadata.is_some());
+                if !to_remove.is_empty() {
+                    session.story_nodes.retain(|n| !to_remove.contains(&n.id));
+                    session.hidden_turn_ids.retain(|tid| {
+                        let base = tid.strip_prefix("user_").unwrap_or(tid.as_str());
+                        !to_remove.contains(base)
+                    });
+                    session
+                        .branch_summaries
+                        .retain(|k, _| !to_remove.contains(k));
+                    session
+                        .branch_persona_dossiers
+                        .retain(|k, _| !to_remove.contains(k));
+                    session
+                        .branch_universal_states
+                        .retain(|k, _| !to_remove.contains(k));
+                    session
+                        .branch_history_window_anchors
+                        .retain(|k, v| !to_remove.contains(k) && !to_remove.contains(v));
+                    if session
+                        .history_window_anchor_node_id
+                        .as_ref()
+                        .is_some_and(|id| to_remove.contains(id))
+                    {
+                        session.history_window_anchor_node_id = None;
+                    }
+                    session.chronicles.retain_mut(|c| {
+                        if c.covered_node_ids.is_empty() {
+                            return kept_leaf.is_some();
+                        }
+                        c.covered_node_ids.retain(|id| !to_remove.contains(id));
+                        !c.covered_node_ids.is_empty()
+                    });
+                }
+
+                session.active_leaf_id = kept_leaf.clone();
+                if kept_leaf.is_none() {
+                    session.story_summary.clear();
+                    session.variables.clear();
+                    session.chat_metadata.clear();
+                    session.current_background_path = None;
+                    session.memory_tables = if session.memory_table_enabled {
+                        default_theater_memory_tables()
+                    } else {
+                        Vec::new()
+                    };
+                } else if had_node_chat_metadata {
+                    // Snapshot-backed session: `rebuild_active_turns()` restores `kept_leaf`'s exact
+                    // branch snapshot; if all remaining nodes predate snapshots, clear cleanly so
+                    // discarded future-branch metadata never leaks back.
+                    if !session.story_nodes.iter().any(|n| n.chat_metadata.is_some()) {
+                        session.chat_metadata.clear();
+                    }
+                } else {
+                    invalidate_chat_metadata_catgod_oracle(&mut session.chat_metadata);
+                    if !to_remove.is_empty() {
+                        if let Some(ref leaf_id) = kept_leaf {
+                            if let Some(leaf_node) =
+                                session.story_nodes.iter_mut().find(|n| n.id == *leaf_id)
+                            {
+                                strip_catgod_oracle_extra_from_map(&mut leaf_node.extra);
+                                strip_catgod_oracle_extra_from_map(&mut leaf_node.stage_turn.extra);
                             }
                         }
                     }
                 }
-                if !added {
-                    break;
-                }
-            }
-        } else {
-            for n in &session.story_nodes {
-                to_remove.insert(n.id.clone());
-            }
-        }
-
-        let had_node_chat_metadata = session.story_nodes.iter().any(|n| n.chat_metadata.is_some());
-        if !to_remove.is_empty() {
-            session.story_nodes.retain(|n| !to_remove.contains(&n.id));
-            session.hidden_turn_ids.retain(|tid| {
-                let base = tid.strip_prefix("user_").unwrap_or(tid.as_str());
-                !to_remove.contains(base)
-            });
-            session
-                .branch_summaries
-                .retain(|k, _| !to_remove.contains(k));
-            session
-                .branch_persona_dossiers
-                .retain(|k, _| !to_remove.contains(k));
-            session
-                .branch_universal_states
-                .retain(|k, _| !to_remove.contains(k));
-            session
-                .branch_history_window_anchors
-                .retain(|k, v| !to_remove.contains(k) && !to_remove.contains(v));
-            if session
-                .history_window_anchor_node_id
-                .as_ref()
-                .is_some_and(|id| to_remove.contains(id))
-            {
-                session.history_window_anchor_node_id = None;
-            }
-            session.chronicles.retain_mut(|c| {
-                if c.covered_node_ids.is_empty() {
-                    return kept_leaf.is_some();
-                }
-                c.covered_node_ids.retain(|id| !to_remove.contains(id));
-                !c.covered_node_ids.is_empty()
-            });
-        }
-
-        session.active_leaf_id = kept_leaf.clone();
-        if kept_leaf.is_none() {
-            session.story_summary.clear();
-            session.variables.clear();
-            session.chat_metadata.clear();
-            session.current_background_path = None;
-            session.memory_tables = if session.memory_table_enabled {
-                default_theater_memory_tables()
-            } else {
-                Vec::new()
-            };
-        } else if had_node_chat_metadata {
-            // Snapshot-backed session: `rebuild_active_turns()` restores `kept_leaf`'s exact
-            // branch snapshot; if all remaining nodes predate snapshots, clear cleanly so
-            // discarded future-branch metadata never leaks back.
-            if !session.story_nodes.iter().any(|n| n.chat_metadata.is_some()) {
-                session.chat_metadata.clear();
-            }
-        } else {
-            invalidate_chat_metadata_catgod_oracle(&mut session.chat_metadata);
-            if !to_remove.is_empty() {
-                if let Some(ref leaf_id) = kept_leaf {
-                    if let Some(leaf_node) =
-                        session.story_nodes.iter_mut().find(|n| n.id == *leaf_id)
-                    {
-                        strip_catgod_oracle_extra_from_map(&mut leaf_node.extra);
-                        strip_catgod_oracle_extra_from_map(&mut leaf_node.stage_turn.extra);
-                    }
-                }
-            }
-        }
-        session.rebuild_active_turns();
-        session.updated_at = Utc::now().to_rfc3339();
-        let updated = session.clone();
+                session.rebuild_active_turns();
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok(session.clone())
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
         self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
@@ -1001,112 +1016,115 @@ impl TheaterManager {
                 })
                 .unwrap_or((None, Vec::new()))
         };
-        let session = catalog
+        let updated = catalog
             .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
-        session.ensure_story_tree();
+            .try_mutate(session_id, |session| -> Result<TheaterSession> {
+                session.ensure_story_tree();
 
-        let mut edited_root = false;
-        let node = session
-            .story_nodes
-            .iter_mut()
-            .find(|n| n.id == node_id)
-            .ok_or_else(|| AppError::NotFound(format!("Story node '{node_id}' not found")))?;
-        if node.parent_id.is_none() {
-            edited_root = true;
-        }
-
-        if let Some(next_user) = user_input {
-            let trimmed = next_user.trim().to_string();
-            let processed = if !trimmed.is_empty() && !edit_regex_scripts.is_empty() {
-                crate::service::performance::apply_regex_scripts(
-                    &trimmed,
-                    &edit_regex_scripts,
-                    crate::domain::stage::RegexPlacement::UserInput,
-                    false,
-                )
-                .output
-            } else {
-                trimmed
-            };
-            node.user_input = if processed.trim().is_empty() {
-                None
-            } else {
-                Some(processed)
-            };
-        }
-
-        if let Some(next_display) = display_text {
-            let trimmed = next_display.trim().to_string();
-            let processed = if !trimmed.is_empty() && !edit_regex_scripts.is_empty() {
-                crate::service::performance::apply_regex_scripts(
-                    &trimmed,
-                    &edit_regex_scripts,
-                    crate::domain::stage::RegexPlacement::AiOutput,
-                    false,
-                )
-                .output
-            } else {
-                trimmed
-            };
-            if !processed.trim().is_empty() {
-                let raw_snapshot = processed.clone();
-                let cleaned_display = strip_mvu_tags_for_display_and_history(&processed);
-                let final_display = if cleaned_display.is_empty() {
-                    processed
-                } else {
-                    cleaned_display
-                };
-                let next_speech = clean_opening_speech_text(&final_display);
-                node.stage_turn.raw_output = Some(raw_snapshot);
-                if let Some(first) = node.stage_turn.beats.first_mut() {
-                    first.display_text = final_display;
-                    first.speech_text = next_speech;
-                    first.final_beat = true;
-                    node.stage_turn.beats.truncate(1);
-                } else {
-                    node.stage_turn.beats.push(StageBeat {
-                        schema_id: STAGE_BEAT_SCHEMA_ID.into(),
-                        sequence: 1,
-                        surface: StageSurface::Theater,
-                        speaker_id: "旁白".into(),
-                        display_text: final_display,
-                        speech_text: next_speech,
-                        speech_language: "ja".into(),
-                        emotion: "calm".into(),
-                        motion: "none".into(),
-                        posture: None,
-                        pause_after_ms: 250,
-                        presence_level: PresenceLevel::L3Dialogue,
-                        camera: Some(crate::domain::stage::CameraCue::FocusSpeaker),
-                        scene_directive: None,
-                        final_beat: true,
-                    });
+                let mut edited_root = false;
+                let node = session
+                    .story_nodes
+                    .iter_mut()
+                    .find(|n| n.id == node_id)
+                    .ok_or_else(|| AppError::NotFound(format!("Story node '{node_id}' not found")))?;
+                if node.parent_id.is_none() {
+                    edited_root = true;
                 }
-            }
-        }
 
-        if edited_root {
-            if let Some(g_idx) = greeting_index {
-                session.greeting_index = Some(g_idx);
-                if let Some((ref cname, has_alts)) = card_name_and_alts {
-                    if has_alts && is_auto_session_title(&session.title, cname) {
-                        session.title = format!("{cname} · 开场白 {}", g_idx + 1);
+                if let Some(next_user) = user_input {
+                    let trimmed = next_user.trim().to_string();
+                    let processed = if !trimmed.is_empty() && !edit_regex_scripts.is_empty() {
+                        crate::service::performance::apply_regex_scripts(
+                            &trimmed,
+                            &edit_regex_scripts,
+                            crate::domain::stage::RegexPlacement::UserInput,
+                            false,
+                        )
+                        .output
+                    } else {
+                        trimmed
+                    };
+                    node.user_input = if processed.trim().is_empty() {
+                        None
+                    } else {
+                        Some(processed)
+                    };
+                }
+
+                if let Some(next_display) = display_text {
+                    let trimmed = next_display.trim().to_string();
+                    let processed = if !trimmed.is_empty() && !edit_regex_scripts.is_empty() {
+                        crate::service::performance::apply_regex_scripts(
+                            &trimmed,
+                            &edit_regex_scripts,
+                            crate::domain::stage::RegexPlacement::AiOutput,
+                            false,
+                        )
+                        .output
+                    } else {
+                        trimmed
+                    };
+                    if !processed.trim().is_empty() {
+                        let raw_snapshot = processed.clone();
+                        let cleaned_display = strip_mvu_tags_for_display_and_history(&processed);
+                        let final_display = if cleaned_display.is_empty() {
+                            processed
+                        } else {
+                            cleaned_display
+                        };
+                        let next_speech = clean_opening_speech_text(&final_display);
+                        node.stage_turn.raw_output = Some(raw_snapshot);
+                        if let Some(first) = node.stage_turn.beats.first_mut() {
+                            first.display_text = final_display;
+                            first.speech_text = next_speech;
+                            first.final_beat = true;
+                            node.stage_turn.beats.truncate(1);
+                        } else {
+                            node.stage_turn.beats.push(StageBeat {
+                                schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                                sequence: 1,
+                                surface: StageSurface::Theater,
+                                speaker_id: "旁白".into(),
+                                display_text: final_display,
+                                speech_text: next_speech,
+                                speech_language: "ja".into(),
+                                emotion: "calm".into(),
+                                motion: "none".into(),
+                                posture: None,
+                                pause_after_ms: 250,
+                                presence_level: PresenceLevel::L3Dialogue,
+                                camera: Some(crate::domain::stage::CameraCue::FocusSpeaker),
+                                scene_directive: None,
+                                final_beat: true,
+                            });
+                        }
                     }
                 }
-            }
-        }
 
-        // Editing any node invalidates session-global SPreset CatGod ledger state and
-        // `extra.catgod_oracle` snapshots on the edited node and its descendants so
-        // incremental deltas rebuild accurately against the edited text.
-        invalidate_chat_metadata_catgod_oracle(&mut session.chat_metadata);
-        strip_catgod_oracle_from_subtree(session, node_id);
+                if edited_root {
+                    if let Some(g_idx) = greeting_index {
+                        session.greeting_index = Some(g_idx);
+                        if let Some((ref cname, has_alts)) = card_name_and_alts {
+                            if has_alts && is_auto_session_title(&session.title, cname) {
+                                session.title = format!("{cname} · 开场白 {}", g_idx + 1);
+                            }
+                        }
+                    }
+                }
 
-        session.rebuild_active_turns();
-        session.updated_at = Utc::now().to_rfc3339();
-        let updated = session.clone();
+                // Editing any node invalidates session-global SPreset CatGod ledger state and
+                // `extra.catgod_oracle` snapshots on the edited node and its descendants so
+                // incremental deltas rebuild accurately against the edited text.
+                invalidate_chat_metadata_catgod_oracle(&mut session.chat_metadata);
+                strip_catgod_oracle_from_subtree(session, node_id);
+
+                session.rebuild_active_turns();
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok(session.clone())
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
         self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
@@ -1119,40 +1137,45 @@ impl TheaterManager {
         merge: bool,
     ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
-        let target = catalog
+        let cloned = catalog
             .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
-        target.ensure_story_tree();
-        let target_node_id = node_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| target.active_leaf_id.clone())
-            .ok_or_else(|| AppError::NotFound("当前剧场没有可更新状态变量的节点".into()))?;
-        let node = target
-            .story_nodes
-            .iter_mut()
-            .find(|n| n.id == target_node_id)
-            .ok_or_else(|| AppError::NotFound(format!("Story node '{target_node_id}' not found")))?;
+            .try_mutate(session_id, |target| -> Result<TheaterSession> {
+                target.ensure_story_tree();
+                let target_node_id = node_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| target.active_leaf_id.clone())
+                    .ok_or_else(|| AppError::NotFound("当前剧场没有可更新状态变量的节点".into()))?;
+                let node = target
+                    .story_nodes
+                    .iter_mut()
+                    .find(|n| n.id == target_node_id)
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("Story node '{target_node_id}' not found"))
+                    })?;
 
-        let next_val = if merge {
-            let mut base = node
-                .stage_turn
-                .stat_data
-                .clone()
-                .or_else(|| node.stat_data.clone())
-                .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-            deep_merge_json(&mut base, stat_data);
-            base
-        } else {
-            stat_data
-        };
-        node.stat_data = Some(next_val.clone());
-        node.stage_turn.stat_data = Some(next_val);
-        target.rebuild_active_turns();
-        target.updated_at = Utc::now().to_rfc3339();
-        let cloned = target.clone();
+                let next_val = if merge {
+                    let mut base = node
+                        .stage_turn
+                        .stat_data
+                        .clone()
+                        .or_else(|| node.stat_data.clone())
+                        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+                    deep_merge_json(&mut base, stat_data);
+                    base
+                } else {
+                    stat_data
+                };
+                node.stat_data = Some(next_val.clone());
+                node.stage_turn.stat_data = Some(next_val);
+                target.rebuild_active_turns();
+                target.updated_at = Utc::now().to_rfc3339();
+                Ok(target.clone())
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
         drop(catalog);
         self.mark_session_dirty(session_id);
         Ok(cloned)
@@ -1165,33 +1188,38 @@ impl TheaterManager {
         follow_latest_descendant: bool,
     ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
-        let session = catalog
+        let updated = catalog
             .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
-        session.ensure_story_tree();
+            .try_mutate(session_id, |session| -> Result<TheaterSession> {
+                session.ensure_story_tree();
 
-        if !session.story_nodes.iter().any(|n| n.id == node_id) {
-            return Err(AppError::NotFound(format!("Story node '{node_id}' not found")));
-        }
+                if !session.story_nodes.iter().any(|n| n.id == node_id) {
+                    return Err(AppError::NotFound(format!("Story node '{node_id}' not found")));
+                }
 
-        let target_leaf = if follow_latest_descendant {
-            session.latest_descendant_of(node_id)
-        } else {
-            node_id.to_string()
-        };
-        let has_node_chat_metadata = session.story_nodes.iter().any(|n| n.chat_metadata.is_some());
-        if !has_node_chat_metadata && session.active_leaf_id.as_deref() != Some(target_leaf.as_str())
-        {
-            // Legacy session without per-node snapshots: invalidate session-global `catgod_oracle`
-            // metadata so another branch's ledger never leaks into the selected branch.
-            invalidate_chat_metadata_catgod_oracle(&mut session.chat_metadata);
-        }
-        session.active_leaf_id = Some(target_leaf);
+                let target_leaf = if follow_latest_descendant {
+                    session.latest_descendant_of(node_id)
+                } else {
+                    node_id.to_string()
+                };
+                let has_node_chat_metadata =
+                    session.story_nodes.iter().any(|n| n.chat_metadata.is_some());
+                if !has_node_chat_metadata
+                    && session.active_leaf_id.as_deref() != Some(target_leaf.as_str())
+                {
+                    // Legacy session without per-node snapshots: invalidate session-global `catgod_oracle`
+                    // metadata so another branch's ledger never leaks into the selected branch.
+                    invalidate_chat_metadata_catgod_oracle(&mut session.chat_metadata);
+                }
+                session.active_leaf_id = Some(target_leaf);
 
-        session.rebuild_active_turns();
-        session.updated_at = Utc::now().to_rfc3339();
-        let updated = session.clone();
+                session.rebuild_active_turns();
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok(session.clone())
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
         self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
@@ -1207,131 +1235,135 @@ impl TheaterManager {
         mode: &str,
     ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
-        let session = catalog
+        let updated = catalog
             .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
-        session.ensure_story_tree();
+            .try_mutate(session_id, |session| -> Result<TheaterSession> {
+                session.ensure_story_tree();
 
-        if session.story_nodes.len() <= 1 {
-            return Err(AppError::Config(
-                "至少保留一页开篇章节，无法删除整篇唯一节点".into(),
-            ));
-        }
-
-        let target_parent = session
-            .story_nodes
-            .iter()
-            .find(|n| n.id == node_id)
-            .map(|n| n.parent_id.clone())
-            .ok_or_else(|| AppError::NotFound(format!("Story node '{node_id}' not found")))?;
-
-        let mut to_remove = std::collections::HashSet::new();
-        to_remove.insert(node_id.to_string());
-
-        let mut stitched_children: Vec<String> = Vec::new();
-        if mode.eq_ignore_ascii_case("single") {
-            // Stitch direct children onto `target_parent` so subsequent chapters stay intact.
-            for n in &mut session.story_nodes {
-                if n.parent_id.as_deref() == Some(node_id) {
-                    n.parent_id = target_parent.clone();
-                    stitched_children.push(n.id.clone());
+                if session.story_nodes.len() <= 1 {
+                    return Err(AppError::Config(
+                        "至少保留一页开篇章节，无法删除整篇唯一节点".into(),
+                    ));
                 }
-            }
-        } else {
-            // Collect target node and all descendants recursively ("prune").
-            loop {
-                let mut added = false;
-                for n in &session.story_nodes {
-                    if !to_remove.contains(&n.id) {
-                        if let Some(pid) = &n.parent_id {
-                            if to_remove.contains(pid) {
-                                to_remove.insert(n.id.clone());
-                                added = true;
-                            }
+
+                let target_parent = session
+                    .story_nodes
+                    .iter()
+                    .find(|n| n.id == node_id)
+                    .map(|n| n.parent_id.clone())
+                    .ok_or_else(|| AppError::NotFound(format!("Story node '{node_id}' not found")))?;
+
+                let mut to_remove = std::collections::HashSet::new();
+                to_remove.insert(node_id.to_string());
+
+                let mut stitched_children: Vec<String> = Vec::new();
+                if mode.eq_ignore_ascii_case("single") {
+                    // Stitch direct children onto `target_parent` so subsequent chapters stay intact.
+                    for n in &mut session.story_nodes {
+                        if n.parent_id.as_deref() == Some(node_id) {
+                            n.parent_id = target_parent.clone();
+                            stitched_children.push(n.id.clone());
                         }
                     }
+                } else {
+                    // Collect target node and all descendants recursively ("prune").
+                    loop {
+                        let mut added = false;
+                        for n in &session.story_nodes {
+                            if !to_remove.contains(&n.id) {
+                                if let Some(pid) = &n.parent_id {
+                                    if to_remove.contains(pid) {
+                                        to_remove.insert(n.id.clone());
+                                        added = true;
+                                    }
+                                }
+                            }
+                        }
+                        if !added {
+                            break;
+                        }
+                    }
+                    if to_remove.len() >= session.story_nodes.len() {
+                        return Err(AppError::Config(
+                            "无法剪除整篇所有章节，请保留至少一页开篇节点".into(),
+                        ));
+                    }
                 }
-                if !added {
-                    break;
+
+                let had_node_chat_metadata =
+                    session.story_nodes.iter().any(|n| n.chat_metadata.is_some());
+                session.story_nodes.retain(|n| !to_remove.contains(&n.id));
+                session.hidden_turn_ids.retain(|tid| {
+                    let base = tid.strip_prefix("user_").unwrap_or(tid.as_str());
+                    !to_remove.contains(base)
+                });
+                session
+                    .branch_summaries
+                    .retain(|k, _| !to_remove.contains(k));
+                session
+                    .branch_persona_dossiers
+                    .retain(|k, _| !to_remove.contains(k));
+                session
+                    .branch_universal_states
+                    .retain(|k, _| !to_remove.contains(k));
+                session
+                    .branch_history_window_anchors
+                    .retain(|k, v| !to_remove.contains(k) && !to_remove.contains(v));
+                if session
+                    .history_window_anchor_node_id
+                    .as_ref()
+                    .is_some_and(|id| to_remove.contains(id))
+                {
+                    session.history_window_anchor_node_id = None;
                 }
-            }
-            if to_remove.len() >= session.story_nodes.len() {
-                return Err(AppError::Config(
-                    "无法剪除整篇所有章节，请保留至少一页开篇节点".into(),
-                ));
-            }
-        }
 
-        let had_node_chat_metadata = session.story_nodes.iter().any(|n| n.chat_metadata.is_some());
-        session.story_nodes.retain(|n| !to_remove.contains(&n.id));
-        session.hidden_turn_ids.retain(|tid| {
-            let base = tid.strip_prefix("user_").unwrap_or(tid.as_str());
-            !to_remove.contains(base)
-        });
-        session
-            .branch_summaries
-            .retain(|k, _| !to_remove.contains(k));
-        session
-            .branch_persona_dossiers
-            .retain(|k, _| !to_remove.contains(k));
-        session
-            .branch_universal_states
-            .retain(|k, _| !to_remove.contains(k));
-        session
-            .branch_history_window_anchors
-            .retain(|k, v| !to_remove.contains(k) && !to_remove.contains(v));
-        if session
-            .history_window_anchor_node_id
-            .as_ref()
-            .is_some_and(|id| to_remove.contains(id))
-        {
-            session.history_window_anchor_node_id = None;
-        }
+                // Clean removed node IDs out of chronicle coverage records. Any chronicle (including
+                // `grand` tier) that previously covered specific nodes and became empty due to deletion
+                // MUST be removed so it never leaks globally to sibling branches.
+                session.chronicles.retain_mut(|c| {
+                    if c.covered_node_ids.is_empty() {
+                        return true;
+                    }
+                    c.covered_node_ids.retain(|id| !to_remove.contains(id));
+                    !c.covered_node_ids.is_empty()
+                });
 
-        // Clean removed node IDs out of chronicle coverage records. Any chronicle (including
-        // `grand` tier) that previously covered specific nodes and became empty due to deletion
-        // MUST be removed so it never leaks globally to sibling branches.
-        session.chronicles.retain_mut(|c| {
-            if c.covered_node_ids.is_empty() {
-                return true;
-            }
-            c.covered_node_ids.retain(|id| !to_remove.contains(id));
-            !c.covered_node_ids.is_empty()
-        });
+                // Ensure active_leaf_id stays valid.
+                let need_rehome = session
+                    .active_leaf_id
+                    .as_ref()
+                    .map(|id| to_remove.contains(id))
+                    .unwrap_or(true);
+                if need_rehome {
+                    let sibling_leaf = session
+                        .story_nodes
+                        .iter()
+                        .rev()
+                        .find(|n| n.parent_id == target_parent)
+                        .map(|n| session.latest_descendant_of(&n.id));
+                    session.active_leaf_id = sibling_leaf
+                        .or(target_parent)
+                        .or_else(|| session.story_nodes.last().map(|n| n.id.clone()));
+                }
 
-        // Ensure active_leaf_id stays valid.
-        let need_rehome = session
-            .active_leaf_id
-            .as_ref()
-            .map(|id| to_remove.contains(id))
-            .unwrap_or(true);
-        if need_rehome {
-            let sibling_leaf = session
-                .story_nodes
-                .iter()
-                .rev()
-                .find(|n| n.parent_id == target_parent)
-                .map(|n| session.latest_descendant_of(&n.id));
-            session.active_leaf_id = sibling_leaf
-                .or(target_parent)
-                .or_else(|| session.story_nodes.last().map(|n| n.id.clone()));
-        }
+                for child_id in &stitched_children {
+                    strip_catgod_oracle_from_subtree(session, child_id);
+                }
+                if had_node_chat_metadata {
+                    if !session.story_nodes.iter().any(|n| n.chat_metadata.is_some()) {
+                        session.chat_metadata.clear();
+                    }
+                } else {
+                    invalidate_chat_metadata_catgod_oracle(&mut session.chat_metadata);
+                }
 
-        for child_id in &stitched_children {
-            strip_catgod_oracle_from_subtree(session, child_id);
-        }
-        if had_node_chat_metadata {
-            if !session.story_nodes.iter().any(|n| n.chat_metadata.is_some()) {
-                session.chat_metadata.clear();
-            }
-        } else {
-            invalidate_chat_metadata_catgod_oracle(&mut session.chat_metadata);
-        }
-
-        session.rebuild_active_turns();
-        session.updated_at = Utc::now().to_rfc3339();
-        let updated = session.clone();
+                session.rebuild_active_turns();
+                session.updated_at = Utc::now().to_rfc3339();
+                Ok(session.clone())
+            })?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
         self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
@@ -1388,25 +1420,24 @@ impl TheaterManager {
         self.flush_catalog_now()?;
         let (target_node, card, root_count, persona) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
+            let mut session_clone = catalog
                 .sessions
-                .get_mut(session_id)
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            session.ensure_story_tree();
-            let node = session
+            session_clone.ensure_story_tree();
+            let node = session_clone
                 .story_nodes
                 .iter()
                 .find(|n| n.id == node_id)
                 .cloned()
                 .ok_or_else(|| AppError::NotFound(format!("Story node '{node_id}' not found")))?;
-            let root_count = session
+            let root_count = session_clone
                 .story_nodes
                 .iter()
                 .filter(|n| n.parent_id.is_none())
                 .count();
-            let session_clone = session.clone();
             let card_id = session_clone.card_id.clone();
             let card = catalog
                 .cards
@@ -1569,7 +1600,7 @@ impl TheaterManager {
         };
 
         Ok(json!({
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "latestTurn": stage_turn,
             "sceneStatus": null,
             "loreMatched": 0,
@@ -1806,19 +1837,18 @@ impl TheaterManager {
             guest_character_bios,
         ) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
+            let mut session_clone = catalog
                 .sessions
-                .get_mut(session_id)
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            session.ensure_story_tree();
+            session_clone.ensure_story_tree();
             let effective_parent_id: Option<String> = match explicit_parent {
                 Some(p) => p.map(ToOwned::to_owned),
-                None => session.active_leaf_id.clone(),
+                None => session_clone.active_leaf_id.clone(),
             };
-            let context_turns = session.turns_for_node_path(effective_parent_id.as_deref());
-            let session_clone = session.clone();
+            let context_turns = session_clone.turns_for_node_path(effective_parent_id.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
@@ -2354,7 +2384,7 @@ impl TheaterManager {
                 }),
             );
             return Ok(json!({
-                "session": session,
+                "session": serialize_session_for_ipc(&session)?,
                 "latestTurn": Value::Null,
                 "sceneStatus": Value::Null,
                 "loreMatched": lore_matched_count,
@@ -2519,7 +2549,7 @@ impl TheaterManager {
                 }),
             );
             return Ok(json!({
-                "session": session,
+                "session": serialize_session_for_ipc(&session)?,
                 "latestTurn": Value::Null,
                 "sceneStatus": Value::Null,
                 "loreMatched": lore_matched_count,
@@ -2945,7 +2975,7 @@ impl TheaterManager {
         );
 
         Ok(json!({
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "latestTurn": stage_turn,
             "sceneStatus": state.scene_status,
             "loreMatched": state.lore_matched_count,
@@ -3009,21 +3039,21 @@ impl TheaterManager {
             guest_character_bios,
         ) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
+            let mut session_clone = catalog
                 .sessions
-                .get_mut(session_id)
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            session.ensure_story_tree();
+            session_clone.ensure_story_tree();
             let resolved_node_id = if node_id.trim().is_empty() {
-                session.active_leaf_id.clone().ok_or_else(|| {
+                session_clone.active_leaf_id.clone().ok_or_else(|| {
                     AppError::Parse("当前剧场还没有可续写的书页。".into())
                 })?
             } else {
                 node_id.trim().to_string()
             };
-            let target_node = session
+            let target_node = session_clone
                 .story_nodes
                 .iter()
                 .find(|n| n.id == resolved_node_id)
@@ -3031,8 +3061,7 @@ impl TheaterManager {
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Story node '{resolved_node_id}' not found"))
                 })?;
-            let context_turns = session.turns_for_node_path(target_node.parent_id.as_deref());
-            let session_clone = session.clone();
+            let context_turns = session_clone.turns_for_node_path(target_node.parent_id.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
@@ -3650,7 +3679,7 @@ impl TheaterManager {
                 }),
             );
             return Ok(json!({
-                "session": session,
+                "session": serialize_session_for_ipc(&session)?,
                 "latestTurn": target_node.stage_turn,
                 "continued": true,
                 "cancelled": true,
@@ -3796,7 +3825,7 @@ impl TheaterManager {
                 }),
             );
             return Ok(json!({
-                "session": pending_state.session,
+                "session": serialize_session_for_ipc(&pending_state.session)?,
                 "latestTurn": pending_state.target_node.stage_turn,
                 "continued": true,
                 "cancelled": true,
@@ -4114,7 +4143,7 @@ impl TheaterManager {
         );
 
         Ok(json!({
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "latestTurn": updated_turn,
             "promptTrace": state.final_trace,
             "metrics": merged_metrics,

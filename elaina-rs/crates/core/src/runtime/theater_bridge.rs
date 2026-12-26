@@ -26,8 +26,9 @@ use crate::service::performance::{evaluate_slash_pipeline, SlashExecutionHost};
 use crate::{AppError, Result};
 
 use super::theater::{
-    collect_active_worldbooks, resolve_effective_persona, worldbook_matches_card_links,
-    TheaterCatalog, TheaterManager, TheaterSession, TheaterStoryNode, TheaterTurn,
+    collect_active_worldbooks, resolve_effective_persona, serialize_session_for_ipc,
+    worldbook_matches_card_links, TheaterCatalog, TheaterManager, TheaterSession, TheaterStoryNode,
+    TheaterTurn,
 };
 use crate::infra::providers::client_factory::build_clients;
 
@@ -1164,7 +1165,7 @@ impl TheaterManager {
         }
 
         Ok(json!({
-            "session": session_clone,
+            "session": serialize_session_for_ipc(&session_clone)?,
             "globalVars": global_vars,
             "charVars": char_vars,
             "activeStatData": active_stat,
@@ -1923,7 +1924,7 @@ impl TheaterManager {
         }
 
         Ok(json!({
-            "session": session_clone,
+            "session": serialize_session_for_ipc(&session_clone)?,
             "messages": formatted,
             "lastMessageId": last_message_id,
             "mutated": mutated,
@@ -2542,7 +2543,7 @@ impl TheaterManager {
         Ok(json!({
             "worldbooks": worldbooks,
             "cardLorebook": card_lorebook,
-            "session": session_clone,
+            "session": serialize_session_for_ipc(&session_clone)?,
             "mutated": mutated,
             "results": results,
         }))
@@ -3034,7 +3035,7 @@ impl TheaterManager {
             "d0Injections": outcome.d0_injections,
             "bgmDirectives": outcome.bgm_directives,
             "ephemeralInjections": active_injections,
-            "session": session,
+            "session": serialize_session_for_ipc(&session)?,
             "turnResponse": turn_response,
         }))
     }
@@ -5198,6 +5199,144 @@ mod tests {
             mgr.get_session(&session.id).unwrap().active_leaf_id.as_deref(),
             Some("sib_b")
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn bridge_session_endpoints_serialize_sessions_via_ipc_dedup() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_ipc_dedup_test_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = Arc::new(TheaterManager::new(&root));
+        let session = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("BridgeIpcDedup"), None)
+            .unwrap();
+
+        let shared_blob = json!({
+            "payload": "x".repeat(800),
+            "tag": "shared_meta",
+        });
+        {
+            let mut catalog = mgr.lock_catalog();
+            let sess = catalog.sessions.get_mut(&session.id).unwrap();
+            sess.ensure_story_tree();
+            sess.chat_metadata
+                .insert("sharedA".into(), shared_blob.clone());
+            sess.chat_metadata
+                .insert("sharedB".into(), shared_blob.clone());
+            if let Some(node) = sess.story_nodes.first_mut() {
+                node.extra.insert("sharedNode".into(), shared_blob.clone());
+            }
+            sess.rebuild_active_turns();
+        }
+
+        let assert_deduped_session = |label: &str, sess_val: &Value| {
+            assert_eq!(
+                sess_val["turns"],
+                json!([]),
+                "{label}: tree session IPC payload must omit duplicate turns"
+            );
+            assert_eq!(
+                sess_val["turnsDerivedFromStoryNodes"],
+                json!(true),
+                "{label}: tree session IPC payload must set turnsDerivedFromStoryNodes=true"
+            );
+            let blobs = sess_val["ipcDedupBlobs"]
+                .as_object()
+                .expect("repeated >=512B blobs should be hoisted into ipcDedupBlobs");
+            assert!(
+                !blobs.is_empty(),
+                "{label}: ipcDedupBlobs must contain the shared blob"
+            );
+            let ref_a = sess_val["chatMetadata"]["sharedA"]
+                .get("$elainaBlobRef")
+                .and_then(Value::as_str);
+            let ref_b = sess_val["chatMetadata"]["sharedB"]
+                .get("$elainaBlobRef")
+                .and_then(Value::as_str);
+            assert!(
+                ref_a.is_some() && ref_a == ref_b,
+                "{label}: chatMetadata.sharedA/sharedB should share the same $elainaBlobRef"
+            );
+            assert_eq!(
+                blobs.get(ref_a.unwrap()),
+                Some(&shared_blob),
+                "{label}: ipcDedupBlobs entry should match original blob"
+            );
+        };
+
+        let vars_res = mgr
+            .bridge_variables_batch(
+                &session.id,
+                vec![VariableBatchOp {
+                    op: "get".into(),
+                    scope: Some("chat".into()),
+                    message_id: None,
+                    key: None,
+                    value: None,
+                    vars: None,
+                }],
+            )
+            .unwrap();
+        assert_deduped_session("bridge_variables_batch", &vars_res["session"]);
+
+        let msgs_res = mgr
+            .bridge_messages_batch(
+                &session.id,
+                vec![MessageBatchOp {
+                    op: "get".into(),
+                    range: None,
+                    message_id: None,
+                    message_ids: None,
+                    message: None,
+                    role: None,
+                    swipe_id: None,
+                    direction: None,
+                    hidden: None,
+                    stat_data: None,
+                    messages: None,
+                }],
+            )
+            .unwrap();
+        assert_deduped_session("bridge_messages_batch", &msgs_res["session"]);
+
+        let lb_res = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![LorebookBatchOp {
+                    op: "list_worldbook_names".into(),
+                    worldbook_name: None,
+                    worldbook_id: None,
+                    worldbook_names: None,
+                    entries: None,
+                    entry_ids: None,
+                }],
+            )
+            .unwrap();
+        assert_deduped_session("bridge_lorebook_batch", &lb_res["session"]);
+
+        let config = RuntimeConfig::default();
+        let embedder = LocalE5Embedder::new();
+        let repo: Arc<dyn MemoryRepo> = Arc::new(
+            crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory()
+                .unwrap(),
+        );
+        let (bus, _rx) = EventBus::new(16);
+        let slash_res = mgr
+            .execute_slash_command(
+                &session.id,
+                "/echo ok",
+                false,
+                &config,
+                embedder,
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        assert_deduped_session("execute_slash_command", &slash_res["session"]);
 
         let _ = std::fs::remove_dir_all(&root);
     }

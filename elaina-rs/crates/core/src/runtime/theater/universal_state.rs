@@ -641,6 +641,26 @@ impl TheaterManager {
         enable_if_unconfigured: bool,
     ) -> Result<(TheaterSession, TheaterUniversalWorldState, usize)> {
         let mut catalog = self.lock_catalog();
+        // Guard against deleted branch node while the sidecar LLM was in-flight (clean read first
+        // so missing-node early return never leaks a dirty LRU pin).
+        if resolved_leaf_id != "__root__" {
+            let mut session_check = catalog
+                .sessions
+                .get_cloned(session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            session_check.ensure_story_tree();
+            if !session_check
+                .story_nodes
+                .iter()
+                .any(|n| n.id == resolved_leaf_id)
+            {
+                let fallback_state = session_check
+                    .resolve_branch_universal_state(session_check.active_leaf_id.as_deref());
+                return Ok((session_check, fallback_state, 0));
+            }
+        }
         let target = catalog
             .sessions
             .get_mut(session_id)
@@ -648,15 +668,6 @@ impl TheaterManager {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
         target.ensure_story_tree();
-
-        // Guard against deleted branch node while the sidecar LLM was in-flight.
-        if resolved_leaf_id != "__root__"
-            && !target.story_nodes.iter().any(|n| n.id == resolved_leaf_id)
-        {
-            let fallback_state =
-                target.resolve_branch_universal_state(target.active_leaf_id.as_deref());
-            return Ok((target.clone(), fallback_state, 0));
-        }
 
         let mut latest_state = target.resolve_branch_universal_state(Some(resolved_leaf_id));
         let mut applied_changes = 0usize;
@@ -761,9 +772,9 @@ impl TheaterManager {
         ) = {
             let mut catalog = self.lock_catalog();
             let (leaf_id, current_state, status_cfg, session_clone) = {
-                let session = catalog
+                let mut session = catalog
                     .sessions
-                    .get_mut(session_id)
+                    .get_cloned(session_id)
                     .ok_or_else(|| {
                         AppError::NotFound(format!("Theater session '{session_id}' not found"))
                     })?;
@@ -778,7 +789,7 @@ impl TheaterManager {
                     .universal_status_config
                     .clone()
                     .unwrap_or_default();
-                (leaf_id, current_state, status_cfg, session.clone())
+                (leaf_id, current_state, status_cfg, session)
             };
             let card = catalog
                 .cards
@@ -825,7 +836,7 @@ impl TheaterManager {
         if incremental_turns.is_empty() {
             return Ok(json!({
                 "ok": true,
-                "session": &session,
+                "session": serialize_session_for_ipc(&session)?,
                 "worldState": current_state,
                 "appliedChanges": 0,
             }));
@@ -952,7 +963,7 @@ impl TheaterManager {
 
         Ok(json!({
             "ok": true,
-            "session": updated_session,
+            "session": serialize_session_for_ipc(&updated_session)?,
             "worldState": persisted_state,
             "appliedChanges": applied_changes,
         }))

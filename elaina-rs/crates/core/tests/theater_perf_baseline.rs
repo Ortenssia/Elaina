@@ -734,6 +734,16 @@ fn baseline_local_library_slim_and_session_ipc() {
     let warm_serialize_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(warm_bytes.len(), total_bytes);
 
+    let dedup_blob_count = warm_val
+        .get("ipcDedupBlobs")
+        .and_then(Value::as_object)
+        .map(serde_json::Map::len)
+        .unwrap_or(0);
+    let dedup_blobs_bytes = warm_val
+        .get("ipcDedupBlobs")
+        .map(|v| serde_json::to_vec(v).expect("serialize ipcDedupBlobs").len())
+        .unwrap_or(0);
+
     let turns_pct = (turns_bytes as f64 / total_bytes as f64) * 100.0;
     let nodes_pct = (story_nodes_bytes as f64 / total_bytes as f64) * 100.0;
     println!("LARGEST_SESSION_ID={largest_id}");
@@ -753,8 +763,20 @@ fn baseline_local_library_slim_and_session_ipc() {
         story_nodes_bytes as f64 / (1024.0 * 1024.0)
     );
     println!(
+        "LARGEST_SESSION_IPC_DEDUP_BLOBS={dedup_blob_count} (bytes={dedup_blobs_bytes}, {:.2} KiB)",
+        dedup_blobs_bytes as f64 / 1024.0
+    );
+    println!(
         "LARGEST_SESSION_SERIALIZE_MS={warm_serialize_ms:.2} (with_clone_ms={serialize_ms:.2}, node_count={node_count}, turn_count={turn_count})"
     );
+    if node_count <= 40 && dedup_blob_count > 0 {
+        const MAX_DEDUP_SESSION_IPC_BYTES: usize = 2_621_440; // 2.5 MiB
+        assert!(
+            total_bytes <= MAX_DEDUP_SESSION_IPC_BYTES,
+            "deduplicated {node_count}-node session IPC payload ({total_bytes} bytes / {:.3} MiB) must stay <= 2.5 MiB",
+            total_bytes as f64 / (1024.0 * 1024.0)
+        );
+    }
 }
 
 /// Test 3: Golden structural contract for `TheaterSession::turns_for_node_path`

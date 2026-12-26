@@ -1924,28 +1924,148 @@ export function deriveTurnsFromStoryNodes(
   return out;
 }
 
+function cloneJsonValue<T>(value: T): T {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => cloneJsonValue(item)) as unknown as T;
+  }
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(src)) {
+    out[k] = cloneJsonValue(v);
+  }
+  return out as T;
+}
+
+function resolveIpcBlobRefs(
+  value: unknown,
+  blobs: Record<string, unknown>,
+): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (
+    keys.length === 1 &&
+    keys[0] === "$elainaBlobRef" &&
+    typeof obj.$elainaBlobRef === "string" &&
+    Object.prototype.hasOwnProperty.call(blobs, obj.$elainaBlobRef)
+  ) {
+    return cloneJsonValue(blobs[obj.$elainaBlobRef]);
+  }
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    const child = obj[key];
+    const resolved = resolveIpcBlobRefs(child, blobs);
+    if (resolved !== child) {
+      changed = true;
+    }
+    out[key] = resolved;
+  }
+  return changed ? out : obj;
+}
+
+function hydrateIpcDedupBlobs(session: TheaterSession): TheaterSession {
+  const raw = session as TheaterSession & {
+    ipcDedupBlobs?: Record<string, unknown>;
+    chatMetadata?: Record<string, unknown>;
+  };
+  const blobs = raw.ipcDedupBlobs;
+  if (!blobs || typeof blobs !== "object" || Array.isArray(blobs)) {
+    return session;
+  }
+  const hasBlobs = Object.keys(blobs).length > 0;
+  const { ipcDedupBlobs: _stripped, ...rest } = raw;
+  if (!hasBlobs) {
+    return rest as TheaterSession;
+  }
+
+  let nextChatMetadata = rest.chatMetadata;
+  if (nextChatMetadata && typeof nextChatMetadata === "object") {
+    nextChatMetadata = resolveIpcBlobRefs(nextChatMetadata, blobs) as Record<
+      string,
+      unknown
+    >;
+  }
+
+  let nextStoryNodes = rest.storyNodes;
+  if (Array.isArray(nextStoryNodes) && nextStoryNodes.length > 0) {
+    let anyNodeChanged = false;
+    const mapped = nextStoryNodes.map((node) => {
+      const nodeAny = node as TheaterStoryNode & {
+        chatMetadata?: Record<string, unknown> | null;
+      };
+      const resolvedCm =
+        nodeAny.chatMetadata && typeof nodeAny.chatMetadata === "object"
+          ? (resolveIpcBlobRefs(nodeAny.chatMetadata, blobs) as Record<
+              string,
+              unknown
+            >)
+          : nodeAny.chatMetadata;
+      const resolvedExtra =
+        nodeAny.extra && typeof nodeAny.extra === "object"
+          ? (resolveIpcBlobRefs(nodeAny.extra, blobs) as Record<
+              string,
+              unknown
+            >)
+          : nodeAny.extra;
+      if (
+        resolvedCm !== nodeAny.chatMetadata ||
+        resolvedExtra !== nodeAny.extra
+      ) {
+        anyNodeChanged = true;
+        return {
+          ...nodeAny,
+          ...(resolvedCm !== undefined ? { chatMetadata: resolvedCm } : {}),
+          ...(resolvedExtra !== undefined ? { extra: resolvedExtra } : {}),
+        };
+      }
+      return node;
+    });
+    if (anyNodeChanged) {
+      nextStoryNodes = mapped;
+    }
+  }
+
+  return {
+    ...rest,
+    ...(nextChatMetadata !== undefined
+      ? { chatMetadata: nextChatMetadata }
+      : {}),
+    ...(nextStoryNodes !== undefined ? { storyNodes: nextStoryNodes } : {}),
+  } as TheaterSession;
+}
+
 /**
- * Ensures any `TheaterSession` returned from IPC has its `turns` populated from `storyNodes`
- * whenever IPC omitted redundant `turns` (`turnsDerivedFromStoryNodes` or empty `turns`).
+ * Ensures any `TheaterSession` returned from IPC has:
+ * 1) Transport-level `ipcDedupBlobs` (`{ "$elainaBlobRef": "bN" }`) transparently restored
+ *    across `chatMetadata`, `storyNodes[*].chatMetadata`, and `storyNodes[*].extra`.
+ * 2) Derived `turns` populated from `storyNodes` whenever IPC omitted redundant `turns`
+ *    (`turnsDerivedFromStoryNodes` or empty `turns`).
  */
 export function hydrateDerivedSessionTurns(session: TheaterSession): TheaterSession {
   if (!session || typeof session !== "object") return session;
-  const storyNodes = session.storyNodes;
+  const resolvedSession = hydrateIpcDedupBlobs(session);
+  const storyNodes = resolvedSession.storyNodes;
   if (
     Array.isArray(storyNodes) &&
     storyNodes.length > 0 &&
-    (session.turnsDerivedFromStoryNodes ||
-      !Array.isArray(session.turns) ||
-      session.turns.length === 0)
+    (resolvedSession.turnsDerivedFromStoryNodes ||
+      !Array.isArray(resolvedSession.turns) ||
+      resolvedSession.turns.length === 0)
   ) {
     const effectiveLeafId =
-      session.activeLeafId ?? storyNodes[storyNodes.length - 1]?.id ?? null;
+      resolvedSession.activeLeafId ?? storyNodes[storyNodes.length - 1]?.id ?? null;
     return {
-      ...session,
+      ...resolvedSession,
       turns: deriveTurnsFromStoryNodes(storyNodes, effectiveLeafId),
     };
   }
-  return session;
+  return resolvedSession;
 }
 
 function hydrateSessionEnvelope<T extends { session?: TheaterSession | null }>(res: T): T {

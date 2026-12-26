@@ -5841,3 +5841,447 @@ fn sidecar_preset_framing_extracts_unlock_blocks_excludes_formatting_and_respect
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn p1_01_catgod_ledger_invalidation_persists_across_lru_eviction_and_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p1_01_catgod_durable_{}",
+        new_protocol_id("t")
+    ));
+    let has_any_ledger = |sess: &TheaterSession| -> bool {
+        let top_has = sess
+            .chat_metadata
+            .get("catgod_oracle")
+            .and_then(|v| v.get("ledger"))
+            .is_some();
+        let node_has = sess.story_nodes.iter().any(|n| {
+            n.chat_metadata
+                .as_ref()
+                .and_then(|cm| cm.get("catgod_oracle"))
+                .and_then(|v| v.get("ledger"))
+                .is_some()
+        });
+        top_has || node_has
+    };
+
+    let wb = Worldbook {
+        id: "wb_p1_01".into(),
+        name: "P1-01 Durable Ledger WB".into(),
+        description: String::new(),
+        scope_tag: String::new(),
+        tags: Vec::new(),
+        enabled_globally: false,
+        use_semantic: false,
+        scan_depth: 4,
+        max_entries: 16,
+        max_chars: 12_000,
+        entries: vec![LorebookEntry {
+            id: "lore_p1_01".into(),
+            name: "测试词条".into(),
+            keys: vec!["测试".into()],
+            secondary_keys: Vec::new(),
+            content: "初始世界书内容".into(),
+            priority: 10,
+            order: 100,
+            position: crate::domain::stage::LorebookPosition::AtDepth,
+            depth: 0,
+            role: PromptRole::System,
+            enabled: true,
+            constant: true,
+            selective: false,
+            use_regex: false,
+            recursive: false,
+            prevent_recursion: false,
+            case_sensitive: false,
+            match_whole_words: false,
+            scan_depth: None,
+            selective_logic: LorebookSelectiveLogic::AndAny,
+            exclude_recursion: false,
+            sticky: None,
+            cooldown: None,
+            delay: None,
+            use_probability: false,
+            probability: 100,
+            group: String::new(),
+            group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
+            extensions: Default::default(),
+        }],
+        updated_at: Utc::now().to_rfc3339(),
+    };
+
+    let (hot_sid, cold_sid, cold_restart_sid, filler_sids) = {
+        let mgr = TheaterManager::new(&root);
+        mgr.save_worldbook(wb.clone()).unwrap();
+
+        let make_stale_session = |title: &str| -> String {
+            let s = mgr
+                .create_session(BUILTIN_ELAINA_CARD_ID, Some(title), None)
+                .unwrap();
+            let sid = s.id.clone();
+            {
+                let mut cat = mgr.lock_catalog();
+                if let Some(target) = cat.sessions.get_mut(&sid) {
+                    target.ensure_story_tree();
+                    target.worldbook_ids.push(wb.id.clone());
+                    let stale_oracle = json!({
+                        "schema": 1,
+                        "ledger": { "entries": { "old": "stale_payload" } },
+                        "keepField": "preserved"
+                    });
+                    target
+                        .chat_metadata
+                        .insert("catgod_oracle".into(), stale_oracle.clone());
+                    if let Some(node) = target.story_nodes.first_mut() {
+                        let mut cm = serde_json::Map::new();
+                        cm.insert("catgod_oracle".into(), stale_oracle);
+                        node.chat_metadata = Some(cm);
+                    }
+                }
+                mgr.save_single_session(&mut cat, &sid).unwrap();
+            }
+            sid
+        };
+
+        let hot_sid = make_stale_session("Hot Ledger Session");
+        let cold_sid = make_stale_session("Cold Ledger Session");
+        let cold_restart_sid = make_stale_session("Cold Survive Restart Session");
+
+        // Create 12 filler sessions to allow forcing LRU eviction (> MAX_HOT_SESSIONS = 8).
+        let mut filler_sids = Vec::new();
+        for i in 0..12 {
+            let fs = mgr
+                .create_session(BUILTIN_ELAINA_CARD_ID, Some(&format!("Filler {i}")), None)
+                .unwrap();
+            filler_sids.push(fs.id);
+        }
+        (hot_sid, cold_sid, cold_restart_sid, filler_sids)
+    };
+
+    // Start a fresh manager: all sessions start cold; load ONLY `hot_sid` so `hot_sid` is hot
+    // while `cold_sid` and `cold_restart_sid` remain cold on disk.
+    {
+        let mgr = TheaterManager::new(&root);
+        let hot_before = mgr.get_session(&hot_sid).unwrap();
+        assert!(has_any_ledger(&hot_before), "precondition: hot_sid has stale ledger");
+        assert_eq!(mgr.cache_stats().hot_sessions, 1);
+
+        // Modify the worldbook -> invalidates hot immediately AND persists pending invalidation
+        // for cold sessions into SQLite `pending_catgod_invalidations`.
+        let mut updated_wb = wb.clone();
+        updated_wb.entries[0].content = "更新后的世界书内容 v2".into();
+        mgr.save_worldbook(updated_wb).unwrap();
+
+        // 1. Hot & cold sessions both lose stale ledger immediately on read (`get_session`).
+        let hot_after = mgr.get_session(&hot_sid).unwrap();
+        assert!(
+            !has_any_ledger(&hot_after),
+            "hot session must lose stale catgod_oracle.ledger immediately"
+        );
+        let cold_after = mgr.get_session(&cold_sid).unwrap();
+        assert!(
+            !has_any_ledger(&cold_after),
+            "cold session must lose stale catgod_oracle.ledger upon first load"
+        );
+
+        // 2. Load 12 filler sessions to force LRU eviction of BOTH `hot_sid` and `cold_sid`!
+        for fid in &filler_sids {
+            let _ = mgr.get_session_payload(fid).unwrap();
+        }
+        assert!(
+            mgr.cache_stats().hot_sessions <= 8,
+            "LRU cap must hold after filler loads"
+        );
+
+        // 3. Reload BOTH from disk after LRU eviction -> stale ledger MUST NOT resurrect!
+        let hot_reloaded = mgr.get_session(&hot_sid).unwrap();
+        assert!(
+            !has_any_ledger(&hot_reloaded),
+            "hot session stale ledger MUST NOT resurrect after LRU eviction"
+        );
+        let cold_reloaded = mgr.get_session(&cold_sid).unwrap();
+        assert!(
+            !has_any_ledger(&cold_reloaded),
+            "cold session stale ledger MUST NOT resurrect after LRU eviction"
+        );
+        // Note: intentionally do NOT load `cold_restart_sid` before dropping `mgr`!
+    }
+
+    // 4. Drop & recreate a brand-new `TheaterManager` on the same directory:
+    //    - `hot_sid` and `cold_sid` must STILL be clean on disk.
+    //    - `cold_restart_sid` (never loaded before restart!) must STILL be invalidated via
+    //      persisted SQLite `pending_catgod_invalidations`, stripped, and persisted cleanly!
+    {
+        let mgr_restarted = TheaterManager::new(&root);
+        let hot_r = mgr_restarted.get_session(&hot_sid).unwrap();
+        assert!(
+            !has_any_ledger(&hot_r),
+            "hot session stale ledger MUST NOT resurrect after TheaterManager restart"
+        );
+        let cold_r = mgr_restarted.get_session(&cold_sid).unwrap();
+        assert!(
+            !has_any_ledger(&cold_r),
+            "cold session stale ledger MUST NOT resurrect after TheaterManager restart"
+        );
+        let cold_never_loaded_r = mgr_restarted.get_session(&cold_restart_sid).unwrap();
+        assert!(
+            !has_any_ledger(&cold_never_loaded_r),
+            "cold session invalidated before restart must be stripped on first load after restart"
+        );
+    }
+
+    // 5. One more restart confirms `cold_restart_sid` was persisted cleanly to disk as well.
+    {
+        let mgr_final = TheaterManager::new(&root);
+        let cold_final = mgr_final.get_session(&cold_restart_sid).unwrap();
+        assert!(
+            !has_any_ledger(&cold_final),
+            "cold_restart_sid must stay clean across subsequent restart"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn p1_02_readonly_preview_and_failed_ops_never_leak_dirty_pins_or_breach_lru_cap() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p1_02_lru_64_sessions_{}",
+        new_protocol_id("t")
+    ));
+    let mut session_ids = Vec::with_capacity(64);
+    {
+        let mgr = TheaterManager::new(&root);
+        for i in 0..64 {
+            let sess = mgr
+                .create_session(BUILTIN_ELAINA_CARD_ID, Some(&format!("Session #{i:02}")), None)
+                .unwrap();
+            session_ids.push(sess.id);
+        }
+        mgr.flush_catalog_now().unwrap();
+    }
+
+    let mgr = Arc::new(TheaterManager::new(&root));
+    assert_eq!(mgr.cache_stats().indexed_sessions, 64);
+    assert_eq!(mgr.cache_stats().hot_sessions, 0);
+
+    let config = RuntimeConfig::default();
+    let e5 = LocalE5Embedder::new();
+    let repo: Arc<dyn MemoryRepo> = Arc::new(
+        crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+    );
+
+    // Sequentially run read-only `preview_prompt`, `get_session_payload`, and a failing
+    // `select_node` across ALL 64 sessions: hot_sessions MUST stay <= 8 at every step!
+    for (idx, sid) in session_ids.iter().enumerate() {
+        let trace = mgr
+            .preview_prompt(sid, "你好，今天天气真不错。", &config, e5.clone(), &repo)
+            .await
+            .expect("preview_prompt succeeds");
+        assert!(!trace.messages.is_empty());
+
+        let _ = mgr.get_session_payload(sid).expect("get_session_payload succeeds");
+        assert!(
+            mgr.select_node(sid, "nonexistent_node_id", false).is_err(),
+            "invalid node selection returns Err"
+        );
+
+        let stats = mgr.cache_stats();
+        assert!(
+            stats.hot_sessions <= 8,
+            "step {idx}: hot_sessions {} breached 8-session LRU cap after read-only preview/error",
+            stats.hot_sessions
+        );
+    }
+
+    // Also run `prepare_turn_request` on 16 sessions (without ever sending/committing) and flush.
+    for sid in session_ids.iter().take(16) {
+        let _ = mgr
+            .prepare_turn_request(
+                sid,
+                "normal",
+                "试探性提问",
+                None,
+                None,
+                None,
+                &config,
+                e5.clone(),
+                &repo,
+            )
+            .await
+            .expect("prepare_turn_request succeeds");
+        let stats = mgr.cache_stats();
+        assert!(
+            stats.hot_sessions <= 8,
+            "prepare_turn_request leaked dirty pin: hot_sessions={}",
+            stats.hot_sessions
+        );
+    }
+
+    mgr.flush_catalog_now().unwrap();
+    let final_stats = mgr.cache_stats();
+    assert!(
+        final_stats.hot_sessions <= 8,
+        "post-flush hot_sessions {} must remain <= 8",
+        final_stats.hot_sessions
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn serialize_session_for_ipc_dedups_repeated_metadata_and_extra_blobs_losslessly() {
+    fn resolve_refs_like_frontend(val: &Value, blobs: &serde_json::Map<String, Value>) -> Value {
+        match val {
+            Value::Object(map) => {
+                if map.len() == 1 {
+                    if let Some(blob_key) = map.get("$elainaBlobRef").and_then(Value::as_str) {
+                        if let Some(blob) = blobs.get(blob_key) {
+                            return blob.clone();
+                        }
+                    }
+                }
+                let mut out = serde_json::Map::new();
+                for (k, v) in map {
+                    out.insert(k.clone(), resolve_refs_like_frontend(v, blobs));
+                }
+                Value::Object(out)
+            }
+            other => other.clone(),
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!(
+        "elaina_ipc_blob_dedup_test_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let mut sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    sess.ensure_story_tree();
+
+    // Large ~12 KiB CatGod ledger blob and ~4 KiB repeated extra rule chunk.
+    let shared_ledger = json!({
+        "entries": (0..60).map(|i| json!({
+            "id": format!("rule_{i:02}"),
+            "content": format!("长期世界规则条目#{i:02}：异国旅店雨夜长廊壁炉红茶怀表古籍设定细节。").repeat(3)
+        })).collect::<Vec<_>>()
+    });
+    let shared_oracle = json!({
+        "schema": 1,
+        "ledger": shared_ledger.clone(),
+    });
+    let shared_extra_post_hist = json!({
+        "blocks": (0..25).map(|i| format!("post_hist_rule_{i:02}: 严禁抢话与越权改写玩家行动描述。")).collect::<Vec<_>>()
+    });
+
+    sess.chat_metadata
+        .insert("catgod_oracle".into(), shared_oracle.clone());
+
+    let template_node = sess.story_nodes[0].clone();
+    sess.story_nodes.clear();
+    let mut prev_id: Option<String> = None;
+    for i in 0..16 {
+        let mut node = template_node.clone();
+        let nid = format!("node_{i:02}");
+        node.id = nid.clone();
+        node.parent_id = prev_id.clone();
+        node.stage_turn.id = nid.clone();
+        node.user_input = (i > 0).then(|| format!("回合 {i}"));
+
+        // First 12 nodes share identical `chat_metadata.catgod_oracle` (Pass 1 dedup).
+        // Last 4 nodes vary `updatedAt` while sharing identical `ledger` (Pass 2 nested dedup).
+        let mut cm = serde_json::Map::new();
+        if i < 12 {
+            cm.insert("catgod_oracle".into(), shared_oracle.clone());
+        } else {
+            cm.insert(
+                "catgod_oracle".into(),
+                json!({
+                    "schema": 1,
+                    "updatedAt": 1700000000 + i,
+                    "ledger": shared_ledger.clone(),
+                }),
+            );
+        }
+        node.chat_metadata = Some(cm);
+
+        // Every node has unique `extra.catgod_oracle.updatedAt` while sharing identical nested
+        // `activePostHistBlocks` (Pass 2 nested dedup on `extra`).
+        let mut ex = serde_json::Map::new();
+        ex.insert(
+            "catgod_oracle".into(),
+            json!({
+                "schema": 1,
+                "updatedAt": 1800000000 + i,
+                "activePostHistBlocks": shared_extra_post_hist.clone(),
+            }),
+        );
+        node.extra = ex;
+
+        sess.story_nodes.push(node);
+        prev_id = Some(nid);
+    }
+    sess.active_leaf_id = prev_id;
+
+    let raw_without_blob_dedup =
+        serde_json::to_vec(&TheaterSessionIpcRef::from_session(&sess)).unwrap();
+    let ipc_val = serialize_session_for_ipc(&sess).unwrap();
+    let ipc_bytes = serde_json::to_vec(&ipc_val).unwrap();
+
+    // Must shrink drastically (> 65% savings on 16 repeated nodes).
+    assert!(
+        ipc_bytes.len() * 3 < raw_without_blob_dedup.len(),
+        "expected >66% IPC size reduction: dedup={} vs raw={}",
+        ipc_bytes.len(),
+        raw_without_blob_dedup.len()
+    );
+
+    let blobs = ipc_val
+        .get("ipcDedupBlobs")
+        .and_then(Value::as_object)
+        .expect("ipcDedupBlobs map must be emitted");
+    assert!(!blobs.is_empty());
+
+    // Rehydrate like frontend `hydrateDerivedSessionTurns` and verify 100% lossless equality!
+    let top_cm = resolve_refs_like_frontend(ipc_val.get("chatMetadata").unwrap(), blobs);
+    assert_eq!(top_cm.get("catgod_oracle"), Some(&shared_oracle));
+
+    let ipc_nodes = ipc_val.get("storyNodes").and_then(Value::as_array).unwrap();
+    assert_eq!(ipc_nodes.len(), 16);
+    for (i, node_val) in ipc_nodes.iter().enumerate() {
+        let cm = resolve_refs_like_frontend(node_val.get("chatMetadata").unwrap(), blobs);
+        if i < 12 {
+            assert_eq!(cm.get("catgod_oracle"), Some(&shared_oracle));
+        } else {
+            assert_eq!(
+                cm.get("catgod_oracle").and_then(|v| v.get("updatedAt")),
+                Some(&json!(1700000000 + i))
+            );
+            assert_eq!(
+                cm.get("catgod_oracle").and_then(|v| v.get("ledger")),
+                Some(&shared_ledger)
+            );
+        }
+        let ex = resolve_refs_like_frontend(node_val.get("extra").unwrap(), blobs);
+        assert_eq!(
+            ex.get("catgod_oracle").and_then(|v| v.get("updatedAt")),
+            Some(&json!(1800000000 + i))
+        );
+        assert_eq!(
+            ex.get("catgod_oracle")
+                .and_then(|v| v.get("activePostHistBlocks")),
+            Some(&shared_extra_post_hist)
+        );
+    }
+
+    // In-memory `TheaterSession` and disk serialization must remain completely un-deduplicated!
+    assert_eq!(sess.chat_metadata.get("catgod_oracle"), Some(&shared_oracle));
+    let disk_val = serde_json::to_value(TheaterSessionDiskRef::from_session(&sess)).unwrap();
+    assert!(
+        disk_val.get("ipcDedupBlobs").is_none(),
+        "disk JSON format must NEVER contain transport ipcDedupBlobs"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
