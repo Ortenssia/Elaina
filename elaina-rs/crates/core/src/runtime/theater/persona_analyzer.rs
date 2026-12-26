@@ -32,16 +32,19 @@ fn unix_now_secs() -> u64 {
 /// Uses 1-based cycle position `((ai_turn_count - 1) % cycle_length) + 1`, with
 /// missed-floor catch-up whenever `task_bookmarks[task.id]` fell behind a scheduled
 /// floor on this branch. Never re-triggers on the exact same leaf node.
-pub(crate) fn select_due_tasks(
+pub(crate) fn select_due_tasks<N: std::borrow::Borrow<TheaterStoryNode>>(
     config: &TheaterPersonaAnalyzerConfig,
-    branch_nodes: &[TheaterStoryNode],
+    branch_nodes: &[N],
     state: &TheaterBranchPersonaState,
 ) -> Vec<TheaterPersonaAnalyzerTask> {
     let ai_turn_count = branch_nodes.len() as u32;
     if ai_turn_count == 0 {
         return Vec::new();
     }
-    let active_leaf_id = branch_nodes.last().map(|n| n.id.as_str()).unwrap_or("");
+    let active_leaf_id = branch_nodes
+        .last()
+        .map(|n| n.borrow().id.as_str())
+        .unwrap_or("");
     let cycle_len = config.cycle_length.max(1);
 
     let mut due = Vec::new();
@@ -54,7 +57,7 @@ pub(crate) fn select_due_tasks(
             continue;
         }
         let last_idx = bookmark
-            .and_then(|bm| branch_nodes.iter().position(|n| n.id == bm))
+            .and_then(|bm| branch_nodes.iter().position(|n| n.borrow().id == bm))
             .map(|i| (i + 1) as u32)
             .unwrap_or(0);
 
@@ -221,8 +224,8 @@ pub(crate) fn clean_turn_for_persona_analysis(
 }
 
 /// Collect ONLY incremental active-branch turns strictly after `bookmark_node_id` (capped at 20 floors).
-pub(crate) fn collect_incremental_branch_turns(
-    branch_nodes: &[TheaterStoryNode],
+pub(crate) fn collect_incremental_branch_turns<N: std::borrow::Borrow<TheaterStoryNode>>(
+    branch_nodes: &[N],
     bookmark_node_id: Option<&str>,
     task: &TheaterPersonaAnalyzerTask,
     fp: &TheaterPersonaFormatProtection,
@@ -230,7 +233,7 @@ pub(crate) fn collect_incremental_branch_turns(
     persona_name: &str,
 ) -> Vec<String> {
     let start_idx = bookmark_node_id
-        .and_then(|bm| branch_nodes.iter().position(|n| n.id == bm))
+        .and_then(|bm| branch_nodes.iter().position(|n| n.borrow().id == bm))
         .map(|i| i + 1)
         .unwrap_or(0);
     let slice = &branch_nodes[start_idx.min(branch_nodes.len())..];
@@ -240,7 +243,8 @@ pub(crate) fn collect_incremental_branch_turns(
 
     let mut excerpts = Vec::new();
     let mut used_chars = 0usize;
-    for (rel_idx, node) in windowed.iter().enumerate() {
+    for (rel_idx, node_entry) in windowed.iter().enumerate() {
+        let node = node_entry.borrow();
         let floor_no = floor_base + rel_idx + 1;
         let mut block_parts = Vec::new();
         if let Some(u) = node
@@ -1230,23 +1234,10 @@ impl TheaterManager {
 
         // Forward-propagate deltas onto any descendant node that already has its own
         // `branch_persona_dossiers` snapshot (e.g. concurrent manual edit on a newer turn).
-        let mut descendant_ids: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-        queue.push_back(resolved_leaf_id.to_string());
-        while let Some(pid) = queue.pop_front() {
-            let children: Vec<String> = target
-                .story_nodes
-                .iter()
-                .filter(|n| n.parent_id.as_deref() == Some(pid.as_str()))
-                .map(|n| n.id.clone())
-                .collect();
-            for cid in children {
-                if descendant_ids.insert(cid.clone()) {
-                    if let Some(desc_state) = target.branch_persona_dossiers.get_mut(&cid) {
-                        replay_deltas(desc_state);
-                    }
-                    queue.push_back(cid);
+        if target.branch_persona_dossiers.len() > 1 {
+            for cid in target.descendant_ids_of(resolved_leaf_id) {
+                if let Some(desc_state) = target.branch_persona_dossiers.get_mut(&cid) {
+                    replay_deltas(desc_state);
                 }
             }
         }
@@ -1456,47 +1447,45 @@ impl TheaterManager {
             id: session_id.to_string(),
         };
 
-        let (session, card, persona, worldbooks, branch_nodes, leaf_id, analyzer_cfg, mut branch_state) =
-            {
-                let mut catalog = self.lock_catalog();
-                let session = catalog
-                    .sessions
-                    .iter_mut()
-                    .find(|s| s.id == session_id)
-                    .ok_or_else(|| {
-                        AppError::NotFound(format!("Theater session '{session_id}' not found"))
-                    })?;
-                session.ensure_story_tree();
-                let leaf_id = target_node_id
-                    .map(ToOwned::to_owned)
-                    .or_else(|| session.active_leaf_id.clone());
-                let branch_nodes = session.path_to_node(leaf_id.as_deref());
-                let branch_state = session.resolve_branch_persona_state(leaf_id.as_deref());
-                let session_cfg = session.persona_analyzer_config.clone();
-                let session_clone = session.clone();
-                let card = catalog
-                    .cards
-                    .iter()
-                    .find(|c| c.id == session_clone.card_id)
-                    .cloned()
-                    .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
-                let cfg = session_cfg
-                    .or_else(|| card.ruby_analyzer_config.clone())
-                    .unwrap_or_else(default_universal_persona_analyzer_config);
-                let persona = resolve_effective_persona(&catalog, Some(&session_clone));
-                let worldbooks = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
-                (
-                    session_clone,
-                    card,
-                    persona,
-                    worldbooks,
-                    branch_nodes,
-                    leaf_id,
-                    cfg,
-                    branch_state,
-                )
-            };
+        let (session, card, persona, worldbooks, leaf_id, analyzer_cfg, mut branch_state) = {
+            let mut catalog = self.lock_catalog();
+            let session = catalog
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            session.ensure_story_tree();
+            let leaf_id = target_node_id
+                .map(ToOwned::to_owned)
+                .or_else(|| session.active_leaf_id.clone());
+            let branch_state = session.resolve_branch_persona_state(leaf_id.as_deref());
+            let session_cfg = session.persona_analyzer_config.clone();
+            let session_clone = session.clone();
+            let card = catalog
+                .cards
+                .iter()
+                .find(|c| c.id == session_clone.card_id)
+                .cloned()
+                .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
+            let cfg = session_cfg
+                .or_else(|| card.ruby_analyzer_config.clone())
+                .unwrap_or_else(default_universal_persona_analyzer_config);
+            let persona = resolve_effective_persona(&catalog, Some(&session_clone));
+            let worldbooks = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
+            (
+                session_clone,
+                card,
+                persona,
+                worldbooks,
+                leaf_id,
+                cfg,
+                branch_state,
+            )
+        };
 
+        let branch_nodes = session.path_node_refs(leaf_id.as_deref());
         if branch_nodes.is_empty() {
             return Err(AppError::Parse("当前篇章尚无可供分析的剧情节点。".into()));
         }
@@ -1526,7 +1515,7 @@ impl TheaterManager {
         if tasks_to_run.is_empty() {
             return Ok(json!({
                 "ok": true,
-                "session": session,
+                "session": &session,
                 "ranCount": 0,
                 "updatedEntries": [],
             }));
@@ -1890,7 +1879,7 @@ impl TheaterManager {
             .persona_analyzer_config
             .clone()
             .unwrap_or_else(default_universal_persona_analyzer_config);
-        let branch_nodes = updated_session.path_to_node(Some(turn_id));
+        let branch_nodes = updated_session.path_node_refs(Some(turn_id));
         let branch_state = updated_session.resolve_branch_persona_state(Some(turn_id));
         if select_due_tasks(&cfg, &branch_nodes, &branch_state).is_empty() {
             return;

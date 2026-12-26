@@ -694,19 +694,58 @@ impl TheaterSession {
         self.active_leaf_id = parent_id;
     }
 
-    pub fn path_to_node(&self, leaf_id: Option<&str>) -> Vec<TheaterStoryNode> {
-        let Some(mut cursor) = leaf_id.map(ToOwned::to_owned) else {
+    /// Resolve the root-to-leaf story node chain as borrowed references in `O(n)` time
+    /// with zero `TheaterStoryNode` cloning. Preserves first-match duplicate-ID semantics
+    /// and guards against parent cycles.
+    pub fn path_node_refs<'a>(&'a self, leaf_id: Option<&str>) -> Vec<&'a TheaterStoryNode> {
+        let Some(mut cursor) = leaf_id else {
             return Vec::new();
         };
-        let mut visited = std::collections::HashSet::new();
+        if self.story_nodes.is_empty() {
+            return Vec::new();
+        }
+        // Zero-allocation fast path for small story trees (<= 16 nodes): avoids HashMap/HashSet.
+        if self.story_nodes.len() <= 16 {
+            let mut visited_mask: u16 = 0;
+            let mut rev = Vec::new();
+            while let Some((idx, node)) = self
+                .story_nodes
+                .iter()
+                .enumerate()
+                .find(|(_, n)| n.id == cursor)
+            {
+                let bit = 1u16 << idx;
+                if (visited_mask & bit) != 0 {
+                    break;
+                }
+                visited_mask |= bit;
+                rev.push(node);
+                match node.parent_id.as_deref() {
+                    Some(pid) => cursor = pid,
+                    None => break,
+                }
+            }
+            rev.reverse();
+            return rev;
+        }
+
+        let mut index_by_id: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::with_capacity(self.story_nodes.len());
+        for (idx, node) in self.story_nodes.iter().enumerate() {
+            index_by_id.entry(node.id.as_str()).or_insert(idx);
+        }
+
+        let mut visited: std::collections::HashSet<usize> =
+            std::collections::HashSet::with_capacity(self.story_nodes.len().min(64));
         let mut rev = Vec::new();
-        while visited.insert(cursor.clone()) {
-            let Some(node) = self.story_nodes.iter().find(|n| n.id == cursor) else {
+        while let Some(&idx) = index_by_id.get(cursor) {
+            if !visited.insert(idx) {
                 break;
-            };
-            rev.push(node.clone());
-            match &node.parent_id {
-                Some(pid) => cursor = pid.clone(),
+            }
+            let node = &self.story_nodes[idx];
+            rev.push(node);
+            match node.parent_id.as_deref() {
+                Some(pid) => cursor = pid,
                 None => break,
             }
         }
@@ -714,9 +753,13 @@ impl TheaterSession {
         rev
     }
 
-    pub fn turns_for_node_path(&self, leaf_id: Option<&str>) -> Vec<TheaterTurn> {
-        let mut out = Vec::new();
-        for node in self.path_to_node(leaf_id) {
+    pub fn path_to_node(&self, leaf_id: Option<&str>) -> Vec<TheaterStoryNode> {
+        self.path_node_refs(leaf_id).into_iter().cloned().collect()
+    }
+
+    fn turns_for_node_refs(path: &[&TheaterStoryNode]) -> Vec<TheaterTurn> {
+        let mut out = Vec::with_capacity(path.len() * 2);
+        for &node in path {
             if node.user_input.is_some() || !node.user_attachments.is_empty() {
                 out.push(TheaterTurn {
                     id: format!("user_{}", node.id),
@@ -737,14 +780,21 @@ impl TheaterSession {
                     created_at: node.created_at.clone(),
                 });
             }
-            let mut stage = node.stage_turn;
-            stage.stat_data = node.stat_data.clone().or(stage.stat_data);
+            let mut stage = node.stage_turn.clone();
+            if node.stat_data.is_some() {
+                stage.stat_data = node.stat_data.clone();
+            }
             if stage.extra.is_empty() && node.user_input.is_none() && !node.extra.is_empty() {
-                stage.extra = node.extra;
+                stage.extra = node.extra.clone();
             }
             out.push(stage);
         }
         out
+    }
+
+    pub fn turns_for_node_path(&self, leaf_id: Option<&str>) -> Vec<TheaterTurn> {
+        let path = self.path_node_refs(leaf_id);
+        Self::turns_for_node_refs(&path)
     }
 
     /// Resolve the active branch's manual/AI story summary by walking ancestors from `leaf_id`.
@@ -754,7 +804,7 @@ impl TheaterSession {
         if self.branch_summaries.is_empty() {
             return self.story_summary.clone();
         }
-        for node in self.path_to_node(leaf_id).into_iter().rev() {
+        for node in self.path_node_refs(leaf_id).into_iter().rev() {
             if let Some(summary) = self.branch_summaries.get(&node.id) {
                 return summary.clone();
             }
@@ -813,13 +863,15 @@ impl TheaterSession {
                 }
                 None => {
                     self.branch_history_window_anchors.remove(&leaf_id);
-                    let path_nodes = self.path_to_node(Some(leaf_id.as_str()));
-                    let ordered_ids: Vec<&str> =
-                        path_nodes.iter().map(|n| n.id.as_str()).collect();
-                    let needs_sentinel = if ordered_ids.is_empty() {
-                        !self.branch_history_window_anchors.is_empty()
-                    } else {
-                        self.resolve_history_window_anchor(&ordered_ids).is_some()
+                    let needs_sentinel = {
+                        let path_nodes = self.path_node_refs(Some(leaf_id.as_str()));
+                        let ordered_ids: Vec<&str> =
+                            path_nodes.iter().map(|n| n.id.as_str()).collect();
+                        if ordered_ids.is_empty() {
+                            !self.branch_history_window_anchors.is_empty()
+                        } else {
+                            self.resolve_history_window_anchor(&ordered_ids).is_some()
+                        }
                     };
                     if needs_sentinel {
                         self.branch_history_window_anchors
@@ -832,12 +884,12 @@ impl TheaterSession {
 
     pub fn resolve_branch_memory_tables(&self, leaf_id: Option<&str>) -> Vec<TheaterMemoryTable> {
         if let Some(found) = self
-            .path_to_node(leaf_id)
+            .path_node_refs(leaf_id)
             .into_iter()
             .rev()
-            .find_map(|n| n.memory_tables)
+            .find_map(|n| n.memory_tables.as_ref())
         {
-            return found;
+            return found.clone();
         }
         // If branch-scoped snapshots exist anywhere in the story tree, an ancestor-less branch
         // must NOT inherit another branch's session-level `memory_tables`.
@@ -853,12 +905,12 @@ impl TheaterSession {
 
     pub fn resolve_branch_variables(&self, leaf_id: Option<&str>) -> BTreeMap<String, String> {
         if let Some(found) = self
-            .path_to_node(leaf_id)
+            .path_node_refs(leaf_id)
             .into_iter()
             .rev()
-            .find_map(|n| n.variables)
+            .find_map(|n| n.variables.as_ref())
         {
-            return found;
+            return found.clone();
         }
         // If branch-scoped variable snapshots exist in the tree, switching to a fresh/root branch
         // with no ancestor snapshot must reset cleanly instead of leaking another branch's variables.
@@ -869,10 +921,11 @@ impl TheaterSession {
     }
 
     pub fn resolve_branch_lorebook_state(&self, leaf_id: Option<&str>) -> LorebookTemporalState {
-        self.path_to_node(leaf_id)
+        self.path_node_refs(leaf_id)
             .into_iter()
             .rev()
-            .find_map(|n| n.lorebook_state)
+            .find_map(|n| n.lorebook_state.as_ref())
+            .cloned()
             .unwrap_or_default()
     }
 
@@ -886,12 +939,12 @@ impl TheaterSession {
         leaf_id: Option<&str>,
     ) -> serde_json::Map<String, Value> {
         if let Some(found) = self
-            .path_to_node(leaf_id)
+            .path_node_refs(leaf_id)
             .into_iter()
             .rev()
-            .find_map(|n| n.chat_metadata)
+            .find_map(|n| n.chat_metadata.as_ref())
         {
-            return found;
+            return found.clone();
         }
         if self.story_nodes.iter().any(|n| n.chat_metadata.is_some()) {
             return serde_json::Map::new();
@@ -905,13 +958,11 @@ impl TheaterSession {
         if self.branch_persona_dossiers.is_empty() {
             return TheaterBranchPersonaState::default();
         }
-        for node in self.path_to_node(leaf_id).into_iter().rev() {
-            if let Some(state) = self.branch_persona_dossiers.get(&node.id) {
-                return state.clone();
-            }
+        if let Some(state) = leaf_id.and_then(|lid| self.branch_persona_dossiers.get(lid)) {
+            return state.clone();
         }
-        if let Some(lid) = leaf_id {
-            if let Some(state) = self.branch_persona_dossiers.get(lid) {
+        for node in self.path_node_refs(leaf_id).into_iter().rev() {
+            if let Some(state) = self.branch_persona_dossiers.get(&node.id) {
                 return state.clone();
             }
         }
@@ -930,13 +981,11 @@ impl TheaterSession {
         if self.branch_universal_states.is_empty() {
             return TheaterUniversalWorldState::default();
         }
-        for node in self.path_to_node(leaf_id).into_iter().rev() {
-            if let Some(state) = self.branch_universal_states.get(&node.id) {
-                return state.clone();
-            }
+        if let Some(state) = leaf_id.and_then(|lid| self.branch_universal_states.get(lid)) {
+            return state.clone();
         }
-        if let Some(lid) = leaf_id {
-            if let Some(state) = self.branch_universal_states.get(lid) {
+        for node in self.path_node_refs(leaf_id).into_iter().rev() {
+            if let Some(state) = self.branch_universal_states.get(&node.id) {
                 return state.clone();
             }
         }
@@ -956,64 +1005,157 @@ impl TheaterSession {
         }
     }
 
-
     pub fn rebuild_active_turns(&mut self) {
-        let path = self.path_to_node(self.active_leaf_id.as_deref());
-        self.turns = self.turns_for_node_path(self.active_leaf_id.as_deref());
-        self.current_background_path = self
-            .turns
-            .iter()
-            .rev()
-            .find_map(|t| t.background_path.clone());
-        if let Some(branch_tables) = path.iter().rev().find_map(|n| n.memory_tables.clone()) {
-            self.memory_tables = branch_tables;
-        } else {
-            self.memory_tables = if self.memory_table_enabled {
+        let (
+            next_turns,
+            next_bg_path,
+            next_memory_tables,
+            next_variables,
+            next_chat_metadata,
+            next_story_summary,
+            next_anchor,
+        ) = {
+            let path = self.path_node_refs(self.active_leaf_id.as_deref());
+            let turns = Self::turns_for_node_refs(&path);
+            let bg_path = turns.iter().rev().find_map(|t| t.background_path.clone());
+            let memory_tables = if let Some(branch_tables) =
+                path.iter().rev().find_map(|n| n.memory_tables.as_ref())
+            {
+                branch_tables.clone()
+            } else if self.memory_table_enabled {
                 default_theater_memory_tables()
             } else {
                 Vec::new()
             };
-        }
-        if let Some(branch_vars) = path.iter().rev().find_map(|n| n.variables.clone()) {
-            self.variables = branch_vars;
-        } else {
-            self.variables.clear();
-        }
-        if self.story_nodes.iter().any(|n| n.chat_metadata.is_some()) {
-            self.chat_metadata = path
+            let variables = path
                 .iter()
                 .rev()
-                .find_map(|n| n.chat_metadata.clone())
+                .find_map(|n| n.variables.as_ref())
+                .cloned();
+            let chat_metadata = if self.story_nodes.iter().any(|n| n.chat_metadata.is_some()) {
+                Some(
+                    path.iter()
+                        .rev()
+                        .find_map(|n| n.chat_metadata.as_ref())
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+            } else {
+                None
+            };
+            let story_summary = path
+                .iter()
+                .rev()
+                .find_map(|n| self.branch_summaries.get(&n.id))
+                .cloned()
                 .unwrap_or_default();
+            let anchor = if !self.branch_history_window_anchors.is_empty()
+                || self.history_window_anchor_node_id.is_some()
+            {
+                let ordered_ids: Vec<&str> = path.iter().map(|n| n.id.as_str()).collect();
+                Some(
+                    self.resolve_history_window_anchor(&ordered_ids)
+                        .map(ToOwned::to_owned),
+                )
+            } else {
+                None
+            };
+            (
+                turns,
+                bg_path,
+                memory_tables,
+                variables,
+                chat_metadata,
+                story_summary,
+                anchor,
+            )
+        };
+
+        self.turns = next_turns;
+        self.current_background_path = next_bg_path;
+        self.memory_tables = next_memory_tables;
+        match next_variables {
+            Some(branch_vars) => self.variables = branch_vars,
+            None => self.variables.clear(),
         }
-        self.story_summary = path
-            .iter()
-            .rev()
-            .find_map(|n| self.branch_summaries.get(&n.id).cloned())
-            .unwrap_or_default();
-        let ordered_ids: Vec<&str> = path.iter().map(|n| n.id.as_str()).collect();
-        if !self.branch_history_window_anchors.is_empty() || self.history_window_anchor_node_id.is_some() {
-            self.history_window_anchor_node_id = self
-                .resolve_history_window_anchor(&ordered_ids)
-                .map(ToOwned::to_owned);
+        if let Some(meta) = next_chat_metadata {
+            self.chat_metadata = meta;
+        }
+        self.story_summary = next_story_summary;
+        if let Some(anchor) = next_anchor {
+            self.history_window_anchor_node_id = anchor;
         }
     }
+
     pub fn latest_descendant_of(&self, start_id: &str) -> String {
-        let mut current = start_id.to_string();
-        let mut visited = std::collections::HashSet::new();
-        visited.insert(current.clone());
-        while let Some(child) = self
-            .story_nodes
-            .iter()
-            .rev()
-            .find(|n| n.parent_id.as_deref() == Some(current.as_str()))
-        {
-            if !visited.insert(child.id.clone()) {
+        if self.story_nodes.len() <= 16 {
+            let mut current = start_id;
+            let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            visited.insert(current);
+            while let Some(child) = self
+                .story_nodes
+                .iter()
+                .rev()
+                .find(|n| n.parent_id.as_deref() == Some(current))
+            {
+                if !visited.insert(child.id.as_str()) {
+                    break;
+                }
+                current = child.id.as_str();
+            }
+            return current.to_string();
+        }
+
+        let mut latest_child: std::collections::HashMap<&str, &str> =
+            std::collections::HashMap::with_capacity(self.story_nodes.len());
+        for node in &self.story_nodes {
+            if let Some(pid) = node.parent_id.as_deref() {
+                latest_child.insert(pid, node.id.as_str());
+            }
+        }
+        let mut current = start_id;
+        let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        visited.insert(current);
+        while let Some(&child_id) = latest_child.get(current) {
+            if !visited.insert(child_id) {
                 break;
             }
-            current = child.id.clone();
+            current = child_id;
         }
-        current
+        current.to_string()
+    }
+
+    /// Collect all strict descendant node IDs of `root_id` in `O(n)` time (cycle-safe BFS).
+    pub(super) fn descendant_ids_of(&self, root_id: &str) -> Vec<String> {
+        if self.story_nodes.is_empty() {
+            return Vec::new();
+        }
+        let mut children_by_parent: std::collections::HashMap<&str, Vec<&str>> =
+            std::collections::HashMap::new();
+        for node in &self.story_nodes {
+            if let Some(pid) = node.parent_id.as_deref() {
+                children_by_parent
+                    .entry(pid)
+                    .or_default()
+                    .push(node.id.as_str());
+            }
+        }
+        let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        visited.insert(root_id);
+        let mut queue: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
+        queue.push_back(root_id);
+        let mut out = Vec::new();
+        while let Some(pid) = queue.pop_front() {
+            if let Some(children) = children_by_parent.get(pid) {
+                for &cid in children {
+                    if visited.insert(cid) {
+                        out.push(cid.to_string());
+                        queue.push_back(cid);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Return chronicles valid on the given branch node set (chronologically sorted:
@@ -2893,6 +3035,180 @@ mod disk_persistence_tests {
         let reloaded: TheaterSession = serde_json::from_value(disk).unwrap();
         assert_eq!(reloaded.resolve_branch_chat_metadata(Some("branch_a")), meta_a);
         assert_eq!(reloaded.resolve_branch_chat_metadata(Some("branch_b")), meta_b);
+    }
+
+    #[test]
+    fn path_node_refs_handles_small_large_cycles_missing_and_duplicate_ids() {
+        let mk_node = |id: &str, parent_id: Option<&str>, text: &str| TheaterStoryNode {
+            id: id.into(),
+            parent_id: parent_id.map(ToOwned::to_owned),
+            user_input: None,
+            user_attachments: Vec::new(),
+            stage_turn: TheaterTurn {
+                id: id.into(),
+                role: "stage".into(),
+                user_input: None,
+                user_attachments: Vec::new(),
+                beats: vec![StageBeat {
+                    schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                    sequence: 1,
+                    surface: StageSurface::Theater,
+                    speaker_id: "elaina".into(),
+                    display_text: text.into(),
+                    speech_text: String::new(),
+                    speech_language: "zh".into(),
+                    emotion: "calm".into(),
+                    motion: "none".into(),
+                    posture: None,
+                    pause_after_ms: 0,
+                    presence_level: Default::default(),
+                    camera: None,
+                    scene_directive: None,
+                    final_beat: true,
+                }],
+                suggested_actions: Vec::new(),
+                background_path: None,
+                cg_path: None,
+                cg_prompt: None,
+                inline_illustrations: Vec::new(),
+                thinking_text: None,
+                metrics: None,
+                stat_data: None,
+                raw_output: None,
+                extra: serde_json::Map::new(),
+                created_at: "2026-12-26T00:00:00Z".into(),
+            },
+            stat_data: None,
+            memory_tables: None,
+            variables: None,
+            lorebook_state: None,
+            chat_metadata: None,
+            extra: serde_json::Map::new(),
+            created_at: "2026-12-26T00:00:00Z".into(),
+        };
+
+        let make_session = |nodes: Vec<TheaterStoryNode>| TheaterSession {
+            id: "sess_path_refs".into(),
+            title: "Path Refs Test".into(),
+            card_id: "card_test".into(),
+            greeting_index: Some(0),
+            memory_scope: MemoryScope::Isolated,
+            flowback_opt_in: false,
+            current_scene_tag: None,
+            current_lighting: None,
+            current_bgm_mood: None,
+            current_background_path: None,
+            turns: Vec::new(),
+            story_nodes: nodes,
+            active_leaf_id: None,
+            preset_id: None,
+            persona_id: None,
+            user_name_override: None,
+            author_note: String::new(),
+            author_note_depth: 4,
+            author_note_role: PromptRole::System,
+            story_summary: String::new(),
+            branch_summaries: BTreeMap::new(),
+            chronicles: Vec::new(),
+            memory_tables: Vec::new(),
+            memory_table_enabled: false,
+            memory_table_auto_extract: true,
+            memory_table_update_mode: TheaterMemoryTableUpdateMode::Sidecar,
+            compaction: TheaterCompactionSettings::default(),
+            stream_output: true,
+            drawing: TheaterDrawingConfig::default(),
+            provider_override: None,
+            model_override: None,
+            worldbook_ids: Vec::new(),
+            variables: BTreeMap::new(),
+            chat_metadata: serde_json::Map::new(),
+            hidden_turn_ids: Vec::new(),
+            history_window_anchor_node_id: None,
+            branch_history_window_anchors: BTreeMap::new(),
+            persona_analyzer_enabled: false,
+            persona_analyzer_config: None,
+            branch_persona_dossiers: BTreeMap::new(),
+            universal_status_config: None,
+            branch_universal_states: BTreeMap::new(),
+            guest_card_ids: Vec::new(),
+            speaker_voice_map: BTreeMap::new(),
+            prompt_injections: Vec::new(),
+            last_prompt_trace: None,
+            updated_at: "2026-12-26T00:00:00Z".into(),
+        };
+
+        // 1. Small tree (<= 16): cycle guard, missing parent, duplicate-ID first-match.
+        let small = make_session(vec![
+            mk_node("cyc_a", Some("cyc_b"), "first_a"),
+            mk_node("cyc_b", Some("cyc_a"), "b"),
+            mk_node("dup", None, "first_dup"),
+            mk_node("dup", Some("cyc_a"), "second_dup"),
+            mk_node("orphan", Some("missing_parent"), "orphan"),
+        ]);
+        let cyc_ids: Vec<&str> = small
+            .path_node_refs(Some("cyc_a"))
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(cyc_ids, vec!["cyc_b", "cyc_a"]);
+        assert_eq!(
+            small.path_node_refs(Some("dup"))[0].stage_turn.beats[0].display_text,
+            "first_dup"
+        );
+        let orphan_ids: Vec<&str> = small
+            .path_node_refs(Some("orphan"))
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(orphan_ids, vec!["orphan"]);
+        assert!(small.path_node_refs(Some("nonexistent")).is_empty());
+        assert!(small.path_node_refs(None).is_empty());
+
+        // 2. Large tree (> 16 nodes): HashMap index path, branching, cycle guard, descendants.
+        let mut nodes = Vec::new();
+        for i in 0..32 {
+            let pid = if i == 0 {
+                None
+            } else {
+                Some(format!("n_{:02}", i - 1))
+            };
+            nodes.push(mk_node(&format!("n_{i:02}"), pid.as_deref(), "main"));
+        }
+        // Fork branch B at n_10 and add cycle nodes.
+        nodes.push(mk_node("b_01", Some("n_10"), "branch_b_1"));
+        nodes.push(mk_node("b_02", Some("b_01"), "branch_b_2"));
+        nodes.push(mk_node("l_cyc_a", Some("l_cyc_b"), "la"));
+        nodes.push(mk_node("l_cyc_b", Some("l_cyc_a"), "lb"));
+
+        let large = make_session(nodes);
+        let branch_b_refs = large.path_node_refs(Some("b_02"));
+        let branch_b_owned = large.path_to_node(Some("b_02"));
+        assert_eq!(branch_b_refs.len(), 13);
+        assert_eq!(
+            branch_b_refs.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            branch_b_owned
+                .iter()
+                .map(|n| n.id.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(branch_b_refs.first().map(|n| n.id.as_str()), Some("n_00"));
+        assert_eq!(branch_b_refs.last().map(|n| n.id.as_str()), Some("b_02"));
+
+        // Large-tree cycle guard
+        let l_cyc_ids: Vec<&str> = large
+            .path_node_refs(Some("l_cyc_a"))
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(l_cyc_ids, vec!["l_cyc_b", "l_cyc_a"]);
+
+        // latest_descendant_of picks latest child appended (b_01 was appended after n_11 under n_10)
+        assert_eq!(large.latest_descendant_of("n_10"), "b_02");
+        assert_eq!(large.latest_descendant_of("n_11"), "n_31");
+
+        // descendant_ids_of isolates branch_b from main sibling n_11..n_31
+        let desc_b = large.descendant_ids_of("b_01");
+        assert_eq!(desc_b, vec!["b_02".to_string()]);
     }
 }
 

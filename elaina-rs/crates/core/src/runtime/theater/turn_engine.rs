@@ -2855,7 +2855,7 @@ impl TheaterManager {
             story_node.variables = Some(merged_local_vars.clone());
             target.variables = merged_local_vars;
             let has_ancestor_chat_meta = target
-                .path_to_node(story_node_parent_id.as_deref())
+                .path_node_refs(story_node_parent_id.as_deref())
                 .iter()
                 .any(|n| n.chat_metadata.is_some());
             target.chat_metadata = match state.chat_metadata_update {
@@ -4022,7 +4022,7 @@ impl TheaterManager {
                 }
             }
             let has_branch_chat_meta = target
-                .path_to_node(Some(state.turn_id.as_str()))
+                .path_node_refs(Some(state.turn_id.as_str()))
                 .iter()
                 .any(|n| n.chat_metadata.is_some());
             target.chat_metadata = match state.chat_metadata_update {

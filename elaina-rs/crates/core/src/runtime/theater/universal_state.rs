@@ -127,7 +127,7 @@ fn clean_turn_prose_for_universal(raw: &str) -> String {
 }
 
 fn collect_universal_incremental_turns(
-    branch_nodes: &[TheaterStoryNode],
+    branch_nodes: &[&TheaterStoryNode],
     last_analyzed_node_id: Option<&str>,
     card_name: &str,
     persona_name: &str,
@@ -143,7 +143,7 @@ fn collect_universal_incremental_turns(
 
     let mut excerpts = Vec::new();
     let mut used_chars = 0usize;
-    for (rel_idx, node) in windowed.iter().enumerate() {
+    for (rel_idx, &node) in windowed.iter().enumerate() {
         let floor_no = floor_base + rel_idx + 1;
         let mut parts = Vec::new();
         if let Some(u) = node
@@ -682,24 +682,11 @@ impl TheaterManager {
         // `branch_universal_states` snapshot (e.g. concurrent manual edit on a newer turn)
         // while keeping sibling branches 100% isolated.
         if let Some(p) = patch {
-            let mut descendant_ids: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
-            let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-            queue.push_back(resolved_leaf_id.to_string());
-            while let Some(pid) = queue.pop_front() {
-                let children: Vec<String> = target
-                    .story_nodes
-                    .iter()
-                    .filter(|n| n.parent_id.as_deref() == Some(pid.as_str()))
-                    .map(|n| n.id.clone())
-                    .collect();
-                for cid in children {
-                    if descendant_ids.insert(cid.clone()) {
-                        if let Some(desc_state) = target.branch_universal_states.get_mut(&cid) {
-                            let _ = apply_universal_state_patch(desc_state, p, now_ts);
-                            desc_state.last_error = None;
-                        }
-                        queue.push_back(cid);
+            if target.branch_universal_states.len() > 1 {
+                for cid in target.descendant_ids_of(resolved_leaf_id) {
+                    if let Some(desc_state) = target.branch_universal_states.get_mut(&cid) {
+                        let _ = apply_universal_state_patch(desc_state, p, now_ts);
+                        desc_state.last_error = None;
                     }
                 }
             }
@@ -764,49 +751,47 @@ impl TheaterManager {
             id: session_id.to_string(),
         };
 
-        let (session, card, persona, worldbooks, branch_nodes, leaf_id, status_cfg, current_state) =
-            {
-                let mut catalog = self.lock_catalog();
-                let session = catalog
-                    .sessions
-                    .iter_mut()
-                    .find(|s| s.id == session_id)
-                    .ok_or_else(|| {
-                        AppError::NotFound(format!("Theater session '{session_id}' not found"))
-                    })?;
-                session.ensure_story_tree();
-                let leaf_id = target_node_id
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                    .or_else(|| session.active_leaf_id.clone());
-                let branch_nodes = session.path_to_node(leaf_id.as_deref());
-                let current_state = session.resolve_branch_universal_state(leaf_id.as_deref());
-                let status_cfg = session
-                    .universal_status_config
-                    .clone()
-                    .unwrap_or_default();
-                let session_clone = session.clone();
-                let card = catalog
-                    .cards
-                    .iter()
-                    .find(|c| c.id == session_clone.card_id)
-                    .cloned()
-                    .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
-                let persona = resolve_effective_persona(&catalog, Some(&session_clone));
-                let worldbooks = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
-                (
-                    session_clone,
-                    card,
-                    persona,
-                    worldbooks,
-                    branch_nodes,
-                    leaf_id,
-                    status_cfg,
-                    current_state,
-                )
-            };
+        let (session, card, persona, worldbooks, leaf_id, status_cfg, current_state) = {
+            let mut catalog = self.lock_catalog();
+            let session = catalog
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            session.ensure_story_tree();
+            let leaf_id = target_node_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| session.active_leaf_id.clone());
+            let current_state = session.resolve_branch_universal_state(leaf_id.as_deref());
+            let status_cfg = session
+                .universal_status_config
+                .clone()
+                .unwrap_or_default();
+            let session_clone = session.clone();
+            let card = catalog
+                .cards
+                .iter()
+                .find(|c| c.id == session_clone.card_id)
+                .cloned()
+                .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
+            let persona = resolve_effective_persona(&catalog, Some(&session_clone));
+            let worldbooks = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
+            (
+                session_clone,
+                card,
+                persona,
+                worldbooks,
+                leaf_id,
+                status_cfg,
+                current_state,
+            )
+        };
 
+        let branch_nodes = session.path_node_refs(leaf_id.as_deref());
         if branch_nodes.is_empty() {
             return Err(AppError::Parse("当前篇章尚无可供采集世界状态的剧情节点。".into()));
         }
@@ -831,7 +816,7 @@ impl TheaterManager {
         if incremental_turns.is_empty() {
             return Ok(json!({
                 "ok": true,
-                "session": session,
+                "session": &session,
                 "worldState": current_state,
                 "appliedChanges": 0,
             }));

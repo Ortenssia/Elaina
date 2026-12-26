@@ -10,7 +10,7 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
 |---|---:|---:|---:|---:|
 | Slim catalog snapshot JSON | 3.12 MiB | **3.116 MiB** (`3,267,122 B`; presets 79.2%, worldbooks 13.1%) | ≤ 300 KiB | 3.116 MiB |
 | Largest session IPC JSON | 4.16 MiB | **4.157 MiB** (`4,358,880 B`; turns 1.747 MiB / storyNodes 2.269 MiB; 86.06 ms) | ≤ 2.5 MiB | 4.157 MiB |
-| 500-heavy-node 5× branch queries (Debug) | 182 ms | **624.66 ms** (+ `turns_for_node_path` 100.27 ms) | ≤ 30 ms | 624.66 ms |
+| 500-heavy-node 5× branch queries (Debug) | 182 ms | **624.66 ms** (+ `turns_for_node_path` 100.27 ms) | ≤ 30 ms | **0.75 ms** (832× faster; Step 3) |
 | TavernCompat steady page flip | 10–15 ms | 10–15 ms (verified prior) | No regression | 10–15 ms |
 | 104-card backend private memory | ~143 MiB | ~143 MiB (cold load 3.24 s) | ≤ 60 MiB (Step 8) | ~143 MiB |
 
@@ -61,4 +61,28 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
   - Real-run plan: Measure post-Step-3 `BASELINE_500_NODE_MS` (target `<= 30 ms`, down from `624.66 ms`) and verify all 4 baseline tests + 125+ theater tests pass.
   - Startup sync plan: Deferred until governance wave verification (no UI/IPC changes in Step 3).
   - Rollback/follow-up risks: Ensure zero-copy path walking handles cycle guards (`visited` set) and deleted/missing `parent_id` identically to `path_to_node`.
+  - Result:
+    - Changed: Implemented Step 3 across 2 disjoint slices — Slice 3A (`models.rs`, `persona_analyzer.rs`, `universal_state.rs`, `turn_engine.rs`): added O(n) zero-clone `path_node_refs` (`<=16`-node `u16` bitmask fast path + `>16`-node `HashMap<&str, usize>` index + cycle guard), `turns_for_node_refs`, and `descendant_ids_of`; migrated all branch resolvers (`variables`, `memory_tables`, `lorebook_state`, `chat_metadata`, `persona_state`, `universal_state`, `story_summary`, `history_window_anchor`, `rebuild_active_turns`, `latest_descendant_of`) and analyzer/universal-state callers to zero-clone traversal. Slice 3B (`memory_ops.rs` `4,298 -> 1,759`, new `visual_ops.rs` `2,550`, `mod.rs`): cleanly separated all 22 visual-generation methods, 9 visual continuity/DNA helpers, and 4 visual unit tests into `visual_ops.rs` with zero behavior change.
+    - Verified: `cargo test -p elaina-core --test theater_perf_baseline -- --nocapture` **4/4 PASS**; `cargo test -p elaina-core runtime::theater` **126/126 PASS**; `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace --all-targets` **PASS** (0 new warnings); `npm --prefix elaina-rs/Web run check:docs` PASS.
+    - Real-run result: `BASELINE_500_NODE_MS` dropped from **`624.66 ms` -> `0.75 ms`** (**832× faster**, target `<= 30 ms`); `turns_for_node_path` dropped from `100.27 ms` -> `51.69 ms`.
+    - Startup sync result: Deferred to governance wave deploy (no UI/IPC change).
+    - Problems encountered: None.
+    - Remaining risks/follow-up: Proceed directly to Step 4 (Slim Preset/Worldbook summarization + Session IPC `turns` deduplication with strict Rust↔TS derivation parity tests).
+    - Commit: `refactor(theater): add O(n) zero-clone story-tree path_node_refs and split visual_ops.rs (Step 3)`.
+- **2026-12-27 (Step 4 — Slim Preset/Worldbook IPC Summarization & Session `turns` Deduplication)**:
+  - Scope:
+    1. **Slim Catalog Preset & Worldbook Summarization (`3.116 MiB -> <= 300 KiB`)**: In `snapshot_with_options(slim=true)`, serialize ONLY the active preset in full (`slim: false`) and summarize inactive presets (metadata + `promptCount` + `regexCount` + `prompts: []`, `regexScripts: []`, `slim: true`) and summarize all standalone worldbooks (`entries: []`, `entryCount`, `slim: true`, keeping bound/active lightweight metadata); add on-demand IPC commands `theater_preset` (`preset_id`) and `theater_worldbook` (`worldbook_id`) so `TheaterCodexView`, `TheaterPresetTuningDrawer`, and `TheaterWindow` hydrate full preset/worldbook payloads on demand transparently!
+    2. **Session IPC `turns` Deduplication (`4.157 MiB -> <= 2.5 MiB`)**: In `serialize_session_for_ipc` / `get_session_payload` (and `turn_engine` / `memory_ops` / `persona_analyzer` / `universal_state` session responses), omit redundant `turns` array (`turns: []`) whenever `story_nodes` is non-empty (preserving `turns` ONLY for legacy tree-less sessions where `story_nodes` is empty!), and derive exact `turns` on the frontend inside `normalizeSession` (`theaterApi.ts`) using a pure exported helper `deriveTurnsFromStoryNodes(storyNodes, activeLeafId)` proven 100% identical to Rust's `turns_for_node_path`!
+  - Affected surfaces:
+    - Rust: `elaina-rs/crates/core/src/runtime/theater/{mod.rs,models.rs,dispatch.rs}`, `elaina-rs/crates/core/tests/theater_perf_baseline.rs` (update IPC size checks if needed without weakening invariants).
+    - Web: `elaina-rs/Web/src/Service/{commandBus.ts,theaterApi.ts}`, `elaina-rs/Web/src/UI/Theater/{TheaterWindow.tsx,TheaterCodexView.tsx}`, `elaina-rs/Web/scripts/{check-theater-stage.mjs,check-theater-compat-runtime.mjs}`.
+  - Path/OS compatibility check: Backward-compatible IPC JSON (`slim?: boolean`, `promptCount`, `entryCount`, `turns` reconstructed transparently in `theaterApi.ts` before reaching any React component or Sandbox bridge); portable across Desktop & Android.
+  - Implementation steps:
+    1. Rust (`ipc-slim-rust-dev`): Add `serialize_preset_for_ipc(preset, slim)` & `serialize_worldbook_for_ipc(wb, slim)` + `get_preset_payload` / `get_worldbook_payload` (`theater_preset`, `theater_worldbook`) in `mod.rs`/`dispatch.rs`; omit redundant `turns` in session IPC serialization when `story_nodes` is non-empty (while keeping Rust in-memory `session.turns` & disk persistence untouched so zero internal Rust callers break!). Add Rust unit tests!
+    2. Web (`ipc-slim-web-dev`): Implement `deriveTurnsFromStoryNodes(storyNodes, activeLeafId)` in `theaterApi.ts` matching Rust `turns_for_node_path` field-for-field (`id: "user_${node.id}"`, `userInput`, `userAttachments`, `stageTurn`, `statData` precedence, cycle guard), wire `commandBus.getTheaterPreset` & `getTheaterWorldbook`, and hydrate slim presets/worldbooks transparently on selection in `TheaterWindow.tsx` & `TheaterCodexView.tsx`.
+    3. Verify via `theater_perf_baseline` (Slim snapshot `<= 300 KiB`, Largest session IPC `<= 2.5 MiB`), full Rust tests, full Web build + Playwright + corpus tests!
+  - Verification: `cargo test -p elaina-core --test theater_perf_baseline -- --nocapture`, `cargo test -p elaina-core runtime::theater`, `Set-Location E:\Elaina\elaina-rs\Web; npm run build`, `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs`, `check-theater-corpus-compat.mjs`.
+  - Real-run plan: Measure post-Step-4 `SLIM_SNAPSHOT_BYTES` (`<= 300 KiB` vs `3.116 MiB` baseline) and `LARGEST_SESSION_TOTAL_BYTES` (`<= 2.5 MiB` vs `4.157 MiB` baseline), and verify Playwright Scenarios A–Q + M2 (Codex preset/worldbook editing, switching, MVU floor numbers, Sandbox `getChatMessages`) pass 100% with slim payloads!
+  - Startup sync plan: Deferred until Wave 1 (Steps 3–5) completes and verifies cleanly.
+  - Rollback/follow-up risks: Ensure `TheaterWindow.tsx` hydrates the active preset whenever user switches active preset or opens Codex/Preset Tuning, and ensure worldbook entry count badges (`世界书 30` / `词条 (12)`) fall back to `wb.entryCount ?? wb.entries.length` so slim worldbooks never display `0 条`!
   - Result: In progress.

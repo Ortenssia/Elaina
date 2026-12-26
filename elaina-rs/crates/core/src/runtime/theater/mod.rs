@@ -79,6 +79,7 @@ mod persona_analyzer;
 pub mod sync;
 mod turn_engine;
 mod universal_state;
+mod visual_ops;
 mod workshop_ops;
 #[cfg(test)]
 mod tests;
