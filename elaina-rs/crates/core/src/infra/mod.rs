@@ -7,6 +7,7 @@ pub mod loader;
 pub mod media_disk_cache;
 pub mod providers;
 pub mod public_page;
+pub mod sandbox_protocol;
 pub mod scheduler;
 pub mod tool_discovery;
 pub mod vfs;

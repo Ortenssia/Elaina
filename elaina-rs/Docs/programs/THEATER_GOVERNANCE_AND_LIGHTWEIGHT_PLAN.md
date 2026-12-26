@@ -106,4 +106,26 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
   - Real-run plan: Verify both Desktop (`elaina-tauri`) and Android (`elaina-theater-android`) compile cleanly against the shared core with all sandbox protocol unit tests passing, and deploy verified Debug binary to `Startup/elaina-tauri-debug.exe`.
   - Startup sync plan: Deploy verified debug build via `elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` at completion of Wave 1 (Steps 2–5).
   - Rollback/follow-up risks: Preserve Android `CORP: cross-origin` and `512 MiB` cache cap verbatim; guard `check:core-boundaries` so `elaina-core::infra::sandbox_protocol` imports only `infra`/std/third-party crates.
+  - Result:
+    - Changed: Implemented Step 5 — extracted Tauri-free shared `elaina-sandbox` protocol engine (`SandboxHttpRequest`/`SandboxHttpResponse`, `SandboxPlatformProfile::desktop()`/`android()`, SSRF guards, proxy fetch, `MediaDiskCache`, MIME sniffing, CSP/CORP headers, local gallery & static asset callbacks, 18 shared unit tests) into `elaina-rs/crates/core/src/infra/sandbox_protocol.rs` (2,787 lines, wired in `infra/mod.rs`), reducing `crates/tauri/src/sandbox_protocol.rs` from `2,521 -> 260` lines (-89.7%) and `crates/theater-android/src/sandbox_protocol.rs` from `1,566 -> 190` lines (-87.9%) (-850 net lines, 0 duplicated engine logic); updated static Rust CORP assertions in `check-theater-stage.mjs` (#45b, #48a).
+    - Verified: `cargo test -p elaina-core sandbox_protocol` (18/18), `media_disk_cache` (5/5), `elaina-tauri sandbox_protocol` (2/2), `elaina-theater-android sandbox_protocol` (1/1) PASS; `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace --all-targets` PASS; `npm run check:core-boundaries` (0 violations) & `check:linux-compat` PASS.
+    - Real-run result: `Web npm run build` (14 gates + `tsc` + `vite build`), `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs` (Scenarios A–N, M2, P, Q), and `check-theater-corpus-compat.mjs` (104 cards / 458 openings / 9 presets) all PASS (`WAVE1_WEB_EXITS: build=0 stage=0 runtime=0 corpus=0`).
+    - Startup sync result: Deployed Wave 1 + hotfixes to `Startup/elaina-tauri-debug.exe` (`72,929,792 B`, SHA-256 `55F4EDA45FAE5167D02D50E50B00A56280FFC5FB80220F56401DC900EAD3AF37`); hidden 4s `--low-memory-sleep` smoke `PID 27768` (`ALIVE_AT_4S=True`). Release `Startup/elaina-tauri.exe` untouched.
+    - Problems encountered: None.
+    - Remaining risks/follow-up: Wave 1 (Steps 1–5) complete; Wave 2 (Step 6 Codex 8-module split, Step 7 `TheaterWindow` domain stores, Step 8 on-demand card/session loading + SQLite index) ready next.
+    - Commit: `refactor(sandbox): share Desktop and Android sandbox_protocol via elaina-core::infra (Step 5)`.
+- **2026-12-27 (Live Production Hotfixes — 180s Stream Header Timeout & MVU-Protected `<comment>`/`<summary>` Extraction)**:
+  - Scope:
+    1. Fix premature `45s` `Streaming theater chat timed out waiting for response headers after 45s` failures on long-context (`35k–50k+` tokens) thinking / anti-truncation relays (e.g. `api.chr1.com`) by lifting Theater streaming response-header timeout floor to `180s` (and `60s` for non-Theater streaming, still respecting higher user configs) with `key_pool` failover on header timeout.
+    2. Fix `<comment>...</comment>` OOC prose leak on MVU cards + presets (e.g. `女神堕落系统` + `Meowssiah-2.1.9-3`) where card-level unclosed `<UpdateVariable>` regexes matched backtick-quoted `` `<UpdateVariable>` `` inside `<comment>` and swallowed `</comment>`, by extracting standalone `<comment>`/`<summary>` into `presetMetaNotes` BEFORE `runTheaterDisplayRegexScripts` whenever no active display regex targets them (plus unclosed trailing `<comment>` fallback).
+  - Affected surfaces: `elaina-rs/crates/core/src/infra/providers/openai_compat_client.rs`, `elaina-rs/Web/src/UI/Theater/renderers/theaterTurnPipeline.ts`, `elaina-rs/Web/scripts/check-theater-stage.mjs`.
+  - Path/OS compatibility check: Pure Rust + TypeScript; portable across all OSes.
+  - Implementation steps:
+    1. Add `streaming_header_timeout_secs` + key-pool header-timeout failover + 2 unit tests in `openai_compat_client.rs`.
+    2. Extract unconsumed `<comment>`/`<summary>` pre-regex + add unclosed trailing `<comment>` defense-in-depth in `theaterTurnPipeline.ts` + executable regression test in `check-theater-stage.mjs` Check #52.
+    3. Run full Rust + Web + Playwright + Corpus verification and deploy Debug binary to `Startup/elaina-tauri-debug.exe`.
+  - Verification: `cargo test -p elaina-core openai_compat_client` (34/34), `Web npm run build` (14 gates), `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs`, `check-theater-corpus-compat.mjs`, `deploy-debug.ps1 -NoRestart -SkipWeb`, hidden 4s smoke.
+  - Real-run plan: Deploy verified Debug build to `Startup/elaina-tauri-debug.exe` so user can re-test `女神堕落系统` + `gemini-4-hydrogen-抗截断` immediately.
+  - Startup sync plan: `deploy-debug.ps1 -NoRestart -SkipWeb` (release `Startup/elaina-tauri.exe` untouched).
+  - Rollback/follow-up risks: None; pre-regex extraction only runs when no enabled display regex targets `comment`/`summary`.
   - Result: In progress.
