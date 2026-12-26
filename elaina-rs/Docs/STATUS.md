@@ -54,6 +54,7 @@ This table is the authoritative list. A plan not listed here is historical.
 | [AVATAR_WORKSHOP_PLAN.md](./programs/AVATAR_WORKSHOP_PLAN.md) | Wardrobe one-click `.elaina-avatar.zip` package importer (`elaina-core` + `Web`) and standalone cross-platform Grimoire Atelier (`Workshop/`). |
 | [PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md](./programs/PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md) | Path decoupling (read-only resources vs writable user data), zero-config embedded SQLite memory backend alongside PostgreSQL, and future installer/asset-pack distribution. |
 | [THEATER_ANDROID_AND_SYNC_PLAN.md](./programs/THEATER_ANDROID_AND_SYNC_PLAN.md) | Standalone offline Android Theater (Tauri v2 mobile, zero mobile TTS), conflict-free story-tree bidirectional sync (LAN/Tailscale + WebDAV), mobile responsive shell, and GitHub Actions APK pipeline. |
+| [THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md](./programs/THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md) | 9-step Theater performance baseline, IPC lightweighting, story-tree indexing, cross-platform sandbox consolidation, and Codex/Window architecture governance. |
 
 ## Now And Next
 
