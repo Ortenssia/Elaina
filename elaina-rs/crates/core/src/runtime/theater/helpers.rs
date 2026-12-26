@@ -372,17 +372,21 @@ pub(super) fn normalize_worldbook_link_name(raw: &str) -> String {
     without_ext.trim().to_ascii_lowercase()
 }
 
-pub(crate) fn worldbook_matches_card_links(wb: &Worldbook, card: &CharacterCard) -> bool {
-    if card.linked_worldbooks.is_empty() {
+pub(super) fn worldbook_matches_links(wb: &Worldbook, linked_worldbooks: &[String]) -> bool {
+    if linked_worldbooks.is_empty() {
         return false;
     }
     let wb_norm = normalize_worldbook_link_name(&wb.name);
     if wb_norm.is_empty() {
         return false;
     }
-    card.linked_worldbooks
+    linked_worldbooks
         .iter()
         .any(|link| normalize_worldbook_link_name(link) == wb_norm)
+}
+
+pub(crate) fn worldbook_matches_card_links(wb: &Worldbook, card: &CharacterCard) -> bool {
+    worldbook_matches_links(wb, &card.linked_worldbooks)
 }
 
 pub(crate) fn collect_active_worldbooks(
@@ -420,7 +424,7 @@ fn truncate_concise_bio(raw: &str, max_chars: usize) -> String {
 /// Collect concise read-only character dossiers `(name, bio)` for up to 3 guest cards
 /// co-starring in `session.guest_card_ids` (never duplicating the primary `session.card_id`).
 pub(super) fn collect_guest_character_bios(
-    catalog: &TheaterCatalog,
+    catalog: &mut TheaterCatalog,
     session: &TheaterSession,
 ) -> Vec<(String, String)> {
     if session.guest_card_ids.is_empty() {
@@ -434,7 +438,7 @@ pub(super) fn collect_guest_character_bios(
         if trimmed.is_empty() || !seen.insert(trimmed) {
             continue;
         }
-        let Some(guest) = catalog.cards.iter().find(|c| c.id == trimmed) else {
+        let Some(guest) = catalog.cards.get(trimmed) else {
             continue;
         };
         let mut sections = Vec::new();
@@ -2579,9 +2583,7 @@ mod tests {
         let mut card = mgr
             .lock_catalog()
             .cards
-            .iter()
-            .find(|c| c.id == BUILTIN_ELAINA_CARD_ID)
-            .cloned()
+            .get_cloned(BUILTIN_ELAINA_CARD_ID)
             .expect("builtin elaina card present in catalog");
         let _ = std::fs::remove_dir_all(&tmp);
         card.id = "card_test_lore".into();

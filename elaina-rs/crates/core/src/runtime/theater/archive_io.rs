@@ -342,8 +342,7 @@ impl TheaterManager {
         let source = {
             let src = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -441,8 +440,11 @@ impl TheaterManager {
         }
 
         forked.updated_at = now;
-        catalog.sessions.insert(0, forked.clone());
-        self.save_single_session(&catalog, &new_session_id)?;
+        let card_hint = catalog.cards.get_hot(&forked.card_id).cloned();
+        catalog
+            .sessions
+            .insert_front(forked.clone(), card_hint.as_ref());
+        self.save_single_session(&mut catalog, &new_session_id)?;
         Ok(forked)
     }
 
@@ -453,18 +455,13 @@ impl TheaterManager {
         let (session, card, persona) = {
             let sess = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             sess.ensure_story_tree();
             let sess_clone = sess.clone();
-            let card = catalog
-                .cards
-                .iter()
-                .find(|c| c.id == sess_clone.card_id)
-                .cloned();
+            let card = catalog.cards.get_cloned(&sess_clone.card_id);
             let persona = resolve_effective_persona(&catalog, Some(&sess_clone));
             (sess_clone, card, persona)
         };
@@ -636,9 +633,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let card = catalog
             .cards
-            .iter()
-            .find(|c| c.id == card_id)
-            .cloned()
+            .get_cloned(card_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater card '{card_id}' not found")))?;
 
         let now = Utc::now().to_rfc3339();
@@ -977,8 +972,10 @@ impl TheaterManager {
         };
         session.rebuild_active_turns();
 
-        catalog.sessions.insert(0, session.clone());
-        self.save_single_session(&catalog, &session_id)?;
+        catalog
+            .sessions
+            .insert_front(session.clone(), Some(&card));
+        self.save_single_session(&mut catalog, &session_id)?;
         Ok(session)
     }
 
@@ -1091,18 +1088,13 @@ impl TheaterManager {
         let (session, card, persona) = {
             let sess = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             sess.ensure_story_tree();
             let sess_clone = sess.clone();
-            let card = catalog
-                .cards
-                .iter()
-                .find(|c| c.id == sess_clone.card_id)
-                .cloned();
+            let card = catalog.cards.get_cloned(&sess_clone.card_id);
             let persona = resolve_effective_persona(&catalog, Some(&sess_clone));
             (sess_clone, card, persona)
         };
@@ -1658,7 +1650,7 @@ mod archive_io_tests {
         let root_id = base_sess.story_nodes[0].id.clone();
         {
             let mut cat = mgr.lock_catalog();
-            let s = cat.sessions.iter_mut().find(|s| s.id == base_sess.id).unwrap();
+            let s = cat.sessions.get_mut(&base_sess.id).unwrap();
 
             let mut n1 = make_stage_node("n1", Some(&root_id), Some("走进雨夜酒馆"), "炉火暖洋洋的。", None, None);
             n1.variables = Some(BTreeMap::from([("loc".into(), "tavern".into())]));
@@ -1746,7 +1738,7 @@ mod archive_io_tests {
                 }),
             );
             s.rebuild_active_turns();
-            mgr.save_single_session(&cat, &base_sess.id).unwrap();
+            mgr.save_single_session(&mut cat, &base_sess.id).unwrap();
         }
 
         // Fork at `n1`: path is `[root_id, "n1"]` (turns: root stage + user_n1 + n1 stage = 3 turns).
@@ -1813,7 +1805,7 @@ mod archive_io_tests {
 
         {
             let mut cat = mgr.lock_catalog();
-            let s = cat.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
             s.story_nodes[0].stat_data = Some(json!({ "hp": 100 }));
             s.story_nodes[0].stage_turn.stat_data = Some(json!({ "hp": 100 }));
 
@@ -1840,7 +1832,7 @@ mod archive_io_tests {
             s.hidden_turn_ids = vec!["user_n_swipe_b".into()];
             s.chat_metadata.insert("custom_flag".into(), json!("ok"));
             s.rebuild_active_turns();
-            mgr.save_single_session(&cat, &sess.id).unwrap();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
         }
 
         let exported = mgr.export_session_jsonl(&sess.id).unwrap();
@@ -1931,7 +1923,7 @@ mod archive_io_tests {
 
         {
             let mut cat = mgr.lock_catalog();
-            let s = cat.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
             let dirty_prose = concat!(
                 "<think>内部推演内容不应出现</think>\n",
                 "<style>.hud { color: red; }</style>\n",
@@ -1963,7 +1955,7 @@ mod archive_io_tests {
             s.story_nodes.push(n1);
             s.active_leaf_id = Some("ln_n1".into());
             s.rebuild_active_turns();
-            mgr.save_single_session(&cat, &sess.id).unwrap();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
         }
 
         // 1. Markdown export

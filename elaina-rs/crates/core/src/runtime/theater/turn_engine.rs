@@ -94,8 +94,7 @@ impl TheaterManager {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -104,9 +103,7 @@ impl TheaterManager {
             let session_clone = session.clone();
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session_clone.card_id)
-                .cloned()
+                .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
             let eff_prov = session_clone
@@ -124,7 +121,7 @@ impl TheaterManager {
                 .unwrap_or(base_preset);
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
             let active_wbs = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
-            let guest_bios = collect_guest_character_bios(&catalog, &session_clone);
+            let guest_bios = collect_guest_character_bios(&mut catalog, &session_clone);
             let card_vars = catalog.card_vars.get(&card.id).cloned();
             (
                 session_clone,
@@ -259,8 +256,7 @@ impl TheaterManager {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -333,9 +329,7 @@ impl TheaterManager {
             let session_clone = session.clone();
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session_clone.card_id)
-                .cloned()
+                .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
             let eff_prov = session_clone
@@ -367,7 +361,7 @@ impl TheaterManager {
             };
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
             let active_wbs = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
-            let guest_bios = collect_guest_character_bios(&catalog, &session_clone);
+            let guest_bios = collect_guest_character_bios(&mut catalog, &session_clone);
             let card_vars = catalog.card_vars.get(&card.id).cloned();
             (
                 session_clone,
@@ -781,9 +775,9 @@ impl TheaterManager {
                 }
             }
             let mut catalog = self.lock_catalog();
-            if let Some(target) = catalog.sessions.iter_mut().find(|s| s.id == session.id) {
+            if let Some(target) = catalog.sessions.get_mut(&session.id) {
                 if invalidate_session_catgod_oracle_ledger(target) {
-                    let _ = self.save_single_session(&catalog, &session.id);
+                    let _ = self.save_single_session(&mut catalog, &session.id);
                 }
             }
         }
@@ -843,8 +837,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         session.ensure_story_tree();
         if keep_turns > session.turns.len() {
@@ -958,7 +951,7 @@ impl TheaterManager {
         session.rebuild_active_turns();
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -971,30 +964,46 @@ impl TheaterManager {
         greeting_index: Option<usize>,
     ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
-        let (card_name_and_alts, edit_regex_scripts) = catalog
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .and_then(|s| {
-                let card = catalog.cards.iter().find(|c| c.id == s.card_id)?;
-                let preset = resolve_effective_preset(&catalog, s, card);
-                let mut scripts = Vec::new();
-                scripts.extend(catalog.regex_scripts.iter().filter(|r| r.enabled && r.run_on_edit).cloned());
-                scripts.extend(preset.regex_scripts.iter().filter(|r| r.enabled && r.run_on_edit).cloned());
-                scripts.extend(card.regex_scripts.iter().filter(|r| r.enabled && r.run_on_edit).cloned());
-                Some((
+        let (card_name_and_alts, edit_regex_scripts) = {
+            let sess_snapshot = catalog.sessions.get_cloned(session_id);
+            sess_snapshot
+                .and_then(|s| {
+                    let card = catalog.cards.get_cloned(&s.card_id)?;
+                    let preset = resolve_effective_preset(&catalog, &s, &card);
+                    let mut scripts = Vec::new();
+                    scripts.extend(
+                        catalog
+                            .regex_scripts
+                            .iter()
+                            .filter(|r| r.enabled && r.run_on_edit)
+                            .cloned(),
+                    );
+                    scripts.extend(
+                        preset
+                            .regex_scripts
+                            .iter()
+                            .filter(|r| r.enabled && r.run_on_edit)
+                            .cloned(),
+                    );
+                    scripts.extend(
+                        card.regex_scripts
+                            .iter()
+                            .filter(|r| r.enabled && r.run_on_edit)
+                            .cloned(),
+                    );
                     Some((
-                        card.name.clone(),
-                        card.alternate_greetings.iter().any(|g| !g.trim().is_empty()),
-                    )),
-                    scripts,
-                ))
-            })
-            .unwrap_or((None, Vec::new()));
+                        Some((
+                            card.name.clone(),
+                            card.alternate_greetings.iter().any(|g| !g.trim().is_empty()),
+                        )),
+                        scripts,
+                    ))
+                })
+                .unwrap_or((None, Vec::new()))
+        };
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         session.ensure_story_tree();
 
@@ -1098,7 +1107,7 @@ impl TheaterManager {
         session.rebuild_active_turns();
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -1112,8 +1121,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let target = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         target.ensure_story_tree();
         let target_node_id = node_id
@@ -1159,8 +1167,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         session.ensure_story_tree();
 
@@ -1185,7 +1192,7 @@ impl TheaterManager {
         session.rebuild_active_turns();
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -1202,8 +1209,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         session.ensure_story_tree();
 
@@ -1326,7 +1332,7 @@ impl TheaterManager {
         session.rebuild_active_turns();
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -1384,8 +1390,7 @@ impl TheaterManager {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -1405,9 +1410,7 @@ impl TheaterManager {
             let card_id = session_clone.card_id.clone();
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == card_id)
-                .cloned()
+                .get_cloned(&card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
             (node, card, root_count, persona)
@@ -1530,8 +1533,7 @@ impl TheaterManager {
             };
             let target = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -1559,9 +1561,9 @@ impl TheaterManager {
             target.updated_at = now;
             let cloned = target.clone();
             if global_vars_changed {
-                self.save_session_and_meta(&catalog, session_id)?;
+                self.save_session_and_meta(&mut catalog, session_id)?;
             } else {
-                self.save_single_session(&catalog, session_id)?;
+                self.save_single_session(&mut catalog, session_id)?;
             }
             (stage_turn, cloned)
         };
@@ -1806,8 +1808,7 @@ impl TheaterManager {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -1820,9 +1821,7 @@ impl TheaterManager {
             let session_clone = session.clone();
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session_clone.card_id)
-                .cloned()
+                .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
             let eff_prov = session_clone
@@ -1842,7 +1841,7 @@ impl TheaterManager {
                 .unwrap_or(base_preset);
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
             let active_wbs = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
-            let guest_bios = collect_guest_character_bios(&catalog, &session_clone);
+            let guest_bios = collect_guest_character_bios(&mut catalog, &session_clone);
             let card_vars = catalog.card_vars.get(&card.id).cloned();
             (
                 session_clone,
@@ -2829,8 +2828,7 @@ impl TheaterManager {
             let worldbooks_ref = &catalog_ref.worldbooks;
             let target = catalog_ref
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == state.session_id)
+                .get_mut(&state.session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{}' not found", state.session_id))
                 })?;
@@ -2904,9 +2902,9 @@ impl TheaterManager {
             target.updated_at = now;
             let cloned = target.clone();
             if global_vars_changed {
-                self.save_session_and_meta(&catalog, &state.session_id)?;
+                self.save_session_and_meta(&mut catalog, &state.session_id)?;
             } else {
-                self.save_single_session(&catalog, &state.session_id)?;
+                self.save_single_session(&mut catalog, &state.session_id)?;
             }
             cloned
         };
@@ -3013,8 +3011,7 @@ impl TheaterManager {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -3038,9 +3035,7 @@ impl TheaterManager {
             let session_clone = session.clone();
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session_clone.card_id)
-                .cloned()
+                .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
             let eff_prov = session_clone
@@ -3060,7 +3055,7 @@ impl TheaterManager {
                 .unwrap_or(base_preset);
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
             let active_wbs = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
-            let guest_bios = collect_guest_character_bios(&catalog, &session_clone);
+            let guest_bios = collect_guest_character_bios(&mut catalog, &session_clone);
             let card_vars = catalog.card_vars.get(&card.id).cloned();
             (
                 session_clone,
@@ -4003,8 +3998,7 @@ impl TheaterManager {
             let worldbooks_ref = &catalog_ref.worldbooks;
             let target = catalog_ref
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == state.session_id)
+                .get_mut(&state.session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{}' not found", state.session_id))
                 })?;
@@ -4078,9 +4072,9 @@ impl TheaterManager {
             target.updated_at = now;
             let cloned = target.clone();
             if global_vars_changed {
-                self.save_session_and_meta(&catalog, &state.session_id)?;
+                self.save_session_and_meta(&mut catalog, &state.session_id)?;
             } else {
-                self.save_single_session(&catalog, &state.session_id)?;
+                self.save_single_session(&mut catalog, &state.session_id)?;
             }
             cloned
         };
@@ -4735,7 +4729,7 @@ mod turn_engine_wave_tests {
 
         {
             let mut cat = mgr.lock_catalog();
-            let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
             let mut root_vars = BTreeMap::new();
             root_vars.insert("mood".into(), "calm".into());
             s.story_nodes[0].variables = Some(root_vars);
@@ -4786,7 +4780,7 @@ mod turn_engine_wave_tests {
             s.branch_persona_dossiers
                 .insert("node_branch".into(), TheaterBranchPersonaState::default());
             s.rebuild_active_turns();
-            mgr.save_single_session(&cat, &sess.id).unwrap();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
         }
 
         // 1. Rewind to root (keep 1 turn = root stage turn) must prune discarded `node_branch`,
@@ -4804,7 +4798,7 @@ mod turn_engine_wave_tests {
         //    `grand_branch_2` while keeping `grand_global` and prunes `branch_persona_dossiers`.
         {
             let mut cat = mgr.lock_catalog();
-            let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
             let mut branch_turn = s.story_nodes[0].stage_turn.clone();
             branch_turn.id = "node_branch_2".into();
             s.story_nodes.push(TheaterStoryNode {
@@ -4837,7 +4831,7 @@ mod turn_engine_wave_tests {
             s.branch_persona_dossiers
                 .insert("node_branch_2".into(), TheaterBranchPersonaState::default());
             s.rebuild_active_turns();
-            mgr.save_single_session(&cat, &sess.id).unwrap();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
         }
         let after_del = mgr
             .delete_node_with_mode(&sess.id, "node_branch_2", "prune")
@@ -4936,7 +4930,7 @@ mod turn_engine_wave_tests {
 
         {
             let mut cat = mgr.lock_catalog();
-            let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
             // Simulate legacy/uninitialized root (variables: None, memory_tables: None) +
             // alternate root with None + mutated child branch on root 0.
             s.story_nodes[0].variables = None;
@@ -4969,7 +4963,7 @@ mod turn_engine_wave_tests {
             s.rebuild_active_turns();
             assert_eq!(s.variables.get("secret_flag").map(String::as_str), Some("leaked"));
             assert!(!s.memory_tables[0].rows.is_empty());
-            mgr.save_single_session(&cat, &sess.id).unwrap();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
         }
 
         // Switching back to root (whose ancestor path has variables=None & memory_tables=None)
@@ -5117,8 +5111,8 @@ mod turn_engine_wave_tests {
             g4.id.clone(),
         ];
         let bios = {
-            let cat = mgr.lock_catalog();
-            collect_guest_character_bios(&cat, &sess)
+            let mut cat = mgr.lock_catalog();
+            collect_guest_character_bios(&mut cat, &sess)
         };
         assert_eq!(bios.len(), 3);
         assert_eq!(bios[0].0, "客串一");
@@ -5145,10 +5139,10 @@ mod turn_engine_wave_tests {
                 p.spreset_enabled = true;
             }
             let first_preset_id = cat.presets.first().map(|p| p.id.clone());
-            if let Some(s) = cat.sessions.iter_mut().find(|s| s.id == sess.id) {
+            if let Some(s) = cat.sessions.get_mut(&sess.id) {
                 s.preset_id = first_preset_id;
             }
-            mgr.save_catalog(&cat).unwrap();
+            mgr.save_catalog(&mut cat).unwrap();
         }
 
         let config = RuntimeConfig::default();
@@ -5192,13 +5186,13 @@ mod turn_engine_wave_tests {
         // 2. CachedPreparedTurn MUST retain the intact multimodal image_url block for re-attach!
         let token = prepared["prepareToken"].as_str().unwrap();
         let expected_fp = {
-            let cat = mgr.lock_catalog();
-            let s = cat.sessions.iter().find(|s| s.id == sess.id).unwrap();
-            let card = cat.cards.iter().find(|c| c.id == s.card_id).unwrap();
-            let preset = resolve_effective_preset(&cat, s, card);
-            let wbs = collect_active_worldbooks(&cat, s, Some(card));
-            let (prov, model) = resolve_session_route_for_fingerprint(s, &config);
-            compute_prepared_turn_context_fingerprint(card, &preset, &wbs, prov, model, "看看这张地图")
+            let mut cat = mgr.lock_catalog();
+            let s = cat.sessions.get_cloned(&sess.id).unwrap();
+            let card = cat.cards.get_cloned(&s.card_id).unwrap();
+            let preset = resolve_effective_preset(&cat, &s, &card);
+            let wbs = collect_active_worldbooks(&cat, &s, Some(&card));
+            let (prov, model) = resolve_session_route_for_fingerprint(&s, &config);
+            compute_prepared_turn_context_fingerprint(&card, &preset, &wbs, prov, model, "看看这张地图")
         };
         let cached = mgr
             .take_prepared_turn(token, &sess.id, "normal", sess.active_leaf_id.as_deref(), &expected_fp)
@@ -5270,10 +5264,10 @@ mod turn_engine_wave_tests {
                 });
             }
             let first_preset_id = cat.presets.first().map(|p| p.id.clone());
-            if let Some(s) = cat.sessions.iter_mut().find(|s| s.id == sess.id) {
+            if let Some(s) = cat.sessions.get_mut(&sess.id) {
                 s.preset_id = first_preset_id;
             }
-            mgr.save_catalog(&cat).unwrap();
+            mgr.save_catalog(&mut cat).unwrap();
         }
 
         let config = RuntimeConfig::default();
@@ -5403,7 +5397,7 @@ mod turn_engine_wave_tests {
 
         {
             let mut cat = mgr.lock_catalog();
-            let s = cat.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
             s.story_nodes.push(mk_node("n_a1", &root_node_id, "Branch A1"));
             s.story_nodes.push(mk_node("n_a2", "n_a1", "Branch A2"));
             s.story_nodes.push(mk_node("n_b1", &root_node_id, "Branch B1"));
@@ -5412,7 +5406,7 @@ mod turn_engine_wave_tests {
                 .insert("catgod_oracle".into(), json!({"ledger": {"schema": 4}}));
             s.chat_metadata.insert("custom_flag".into(), json!(true));
             s.rebuild_active_turns();
-            mgr.save_single_session(&cat, &sess.id).unwrap();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
         }
 
         // 1. select_node switching branch clears `chat_metadata.catgod_oracle` while keeping other keys
@@ -5423,10 +5417,10 @@ mod turn_engine_wave_tests {
         // 2. edit_node clears `chat_metadata.catgod_oracle` AND clears `extra.catgod_oracle` on edited node & descendants
         {
             let mut cat = mgr.lock_catalog();
-            let s = cat.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
             s.chat_metadata
                 .insert("catgod_oracle".into(), json!({"ledger": {"schema": 4}}));
-            mgr.save_single_session(&cat, &sess.id).unwrap();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
         }
         let after_edit = mgr
             .edit_node(&sess.id, "n_a1", None, Some("Edited A1".into()), None)
@@ -5441,10 +5435,10 @@ mod turn_engine_wave_tests {
         // 3. delete_node_with_mode clears `chat_metadata.catgod_oracle`
         {
             let mut cat = mgr.lock_catalog();
-            let s = cat.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
             s.chat_metadata
                 .insert("catgod_oracle".into(), json!({"ledger": {"schema": 4}}));
-            mgr.save_single_session(&cat, &sess.id).unwrap();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
         }
         let after_del = mgr.delete_node_with_mode(&sess.id, "n_b1", "prune").unwrap();
         assert!(after_del.chat_metadata.get("catgod_oracle").is_none());
@@ -5452,11 +5446,11 @@ mod turn_engine_wave_tests {
         // 4. rewind_to_turn(0) clears entire `chat_metadata`
         {
             let mut cat = mgr.lock_catalog();
-            let s = cat.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
             s.chat_metadata
                 .insert("catgod_oracle".into(), json!({"ledger": {"schema": 4}}));
             s.chat_metadata.insert("custom_flag".into(), json!(true));
-            mgr.save_single_session(&cat, &sess.id).unwrap();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
         }
         let after_rewind_0 = mgr.rewind_to_turn(&sess.id, 0).unwrap();
         assert!(after_rewind_0.chat_metadata.is_empty());

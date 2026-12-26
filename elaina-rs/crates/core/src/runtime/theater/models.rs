@@ -1580,9 +1580,37 @@ pub struct TheaterGalleryDownloadReport {
     pub scan: TheaterCardGalleryScan,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TheaterCatalog {
+    pub version: u32,
+    pub cards: CardStore,
+    pub sessions: SessionStore,
+    pub presets: Vec<TheaterPreset>,
+    pub active_preset_id: Option<String>,
+    pub worldbooks: Vec<Worldbook>,
+    pub regex_scripts: Vec<RegexScript>,
+    pub model_profiles: Vec<TheaterModelProfile>,
+    pub personas: Vec<UserPersona>,
+    pub default_persona_id: Option<String>,
+    pub card_persona_prefs: BTreeMap<String, TheaterCardPersonaPref>,
+    pub card_worldbook_prefs: BTreeMap<String, Vec<String>>,
+    pub card_preset_prefs: BTreeMap<String, String>,
+    pub card_render_mode_prefs: BTreeMap<String, TheaterRenderMode>,
+    pub card_consciousness_prefs: BTreeMap<String, TheaterCardConsciousnessPref>,
+    pub card_universal_status_prefs: BTreeMap<String, TheaterUniversalStatusConfig>,
+    pub card_gallery_dirs: BTreeMap<String, String>,
+    pub inject_typography_guide: bool,
+    pub card_vars: BTreeMap<String, BTreeMap<String, String>>,
+    pub global_vars: BTreeMap<String, String>,
+    pub subscriptions: Vec<TheaterAssetSubscription>,
+}
+
+/// Legacy monolithic `Data/Theater/catalog.json` schema used solely for one-shot migration
+/// into split storage (`catalog_meta.json` + `cards/*.json` + `sessions/*.json` + `presets/*.json`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct TheaterCatalog {
+pub(super) struct LegacyTheaterCatalog {
+    #[serde(default)]
     pub version: u32,
     #[serde(default)]
     pub cards: Vec<CharacterCard>,
@@ -1590,7 +1618,7 @@ pub(crate) struct TheaterCatalog {
     pub sessions: Vec<TheaterSession>,
     #[serde(default)]
     pub presets: Vec<TheaterPreset>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub active_preset_id: Option<String>,
     #[serde(default)]
     pub worldbooks: Vec<Worldbook>,
@@ -1600,7 +1628,7 @@ pub(crate) struct TheaterCatalog {
     pub model_profiles: Vec<TheaterModelProfile>,
     #[serde(default)]
     pub personas: Vec<UserPersona>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub default_persona_id: Option<String>,
     #[serde(default)]
     pub card_persona_prefs: BTreeMap<String, TheaterCardPersonaPref>,
@@ -1610,9 +1638,9 @@ pub(crate) struct TheaterCatalog {
     pub card_preset_prefs: BTreeMap<String, String>,
     #[serde(default)]
     pub card_render_mode_prefs: BTreeMap<String, TheaterRenderMode>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub card_consciousness_prefs: BTreeMap<String, TheaterCardConsciousnessPref>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub card_universal_status_prefs: BTreeMap<String, TheaterUniversalStatusConfig>,
     #[serde(default)]
     pub card_gallery_dirs: BTreeMap<String, String>,
@@ -1624,6 +1652,51 @@ pub(crate) struct TheaterCatalog {
     pub global_vars: BTreeMap<String, String>,
     #[serde(default)]
     pub subscriptions: Vec<TheaterAssetSubscription>,
+}
+
+/// Auto-heal legacy lorebook entries whose `extensions.position: 4` (`AtDepth`) was previously
+/// shadowed by top-level CCv2 `position: "after_char"` / `"before_char"`. Idempotent.
+pub(super) fn heal_lorebook_entries_at_depth(entries: &mut [LorebookEntry]) -> usize {
+    use crate::domain::stage::LorebookPosition;
+
+    let mut repaired = 0usize;
+    for entry in entries.iter_mut() {
+        if entry.position == LorebookPosition::AtDepth {
+            continue;
+        }
+        let Some(ext) = entry.extensions.as_ref().and_then(Value::as_object) else {
+            continue;
+        };
+        let is_ext_at_depth = ext
+            .get("position")
+            .and_then(|v| {
+                v.as_u64().map(|n| n == 4).or_else(|| {
+                    v.as_str().map(|s| {
+                        matches!(
+                            s.trim().to_ascii_lowercase().as_str(),
+                            "4" | "at_depth" | "in_chat"
+                        )
+                    })
+                })
+            })
+            .unwrap_or(false);
+        if !is_ext_at_depth {
+            continue;
+        }
+        entry.position = LorebookPosition::AtDepth;
+        if let Some(d) = ext.get("depth").and_then(Value::as_u64) {
+            entry.depth = d as usize;
+        }
+        if let Some(r) = ext.get("role").and_then(Value::as_u64) {
+            entry.role = match r {
+                1 => PromptRole::User,
+                2 => PromptRole::Assistant,
+                _ => PromptRole::System,
+            };
+        }
+        repaired += 1;
+    }
+    repaired
 }
 
 pub(super) const CATALOG_DEBOUNCE_IDLE_MS: u64 = 400;
@@ -1810,11 +1883,18 @@ impl DirtyCatalogSet {
 }
 
 pub(super) struct DirtyCatalogSnapshot {
-    pub(super) cards: Vec<(String, Option<CharacterCard>)>,
-    pub(super) sessions: Vec<(String, Option<TheaterSession>)>,
+    /// `(card_id, Some((card, dirty_gen, summary)))` or `(card_id, None)` for deletion.
+    pub(super) cards: Vec<(String, Option<(CharacterCard, u64, CardSummary)>)>,
+    /// `(session_id, Some((session, dirty_gen, summary)))` or `(session_id, None)` for deletion.
+    pub(super) sessions: Vec<(String, Option<(TheaterSession, u64, SessionSummary)>)>,
     pub(super) presets: Vec<(String, Option<TheaterPreset>)>,
     pub(super) meta: Option<TheaterCatalogMetaOwned>,
     pub(super) full_catalog: Option<TheaterCatalog>,
+}
+
+pub(super) struct FlushedEntityVersions {
+    pub(super) cards: Vec<(String, String, u64)>,
+    pub(super) sessions: Vec<(String, String, u64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1858,8 +1938,8 @@ impl<'a> TheaterCatalogMetaRef<'a> {
     pub(super) fn from_catalog(catalog: &'a TheaterCatalog) -> Self {
         Self {
             version: catalog.version,
-            card_order: catalog.cards.iter().map(|c| c.id.as_str()).collect(),
-            session_order: catalog.sessions.iter().map(|s| s.id.as_str()).collect(),
+            card_order: catalog.cards.order().iter().map(String::as_str).collect(),
+            session_order: catalog.sessions.order().iter().map(String::as_str).collect(),
             preset_order: catalog.presets.iter().map(|p| p.id.as_str()).collect(),
             active_preset_id: &catalog.active_preset_id,
             worldbooks: &catalog.worldbooks,
@@ -1936,8 +2016,8 @@ impl TheaterCatalogMetaOwned {
     pub(super) fn from_catalog(catalog: &TheaterCatalog) -> Self {
         Self {
             version: catalog.version,
-            card_order: catalog.cards.iter().map(|c| c.id.clone()).collect(),
-            session_order: catalog.sessions.iter().map(|s| s.id.clone()).collect(),
+            card_order: catalog.cards.order().to_vec(),
+            session_order: catalog.sessions.order().to_vec(),
             preset_order: catalog.presets.iter().map(|p| p.id.clone()).collect(),
             presets: Vec::new(),
             active_preset_id: catalog.active_preset_id.clone(),

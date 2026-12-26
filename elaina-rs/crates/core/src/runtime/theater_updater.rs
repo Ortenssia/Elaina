@@ -62,8 +62,7 @@ impl TheaterManager {
             AssetKind::Card | AssetKind::Bundle => {
                 let card = catalog
                     .cards
-                    .iter()
-                    .find(|c| c.id == sub.target_id)
+                    .summary(&sub.target_id)
                     .ok_or_else(|| {
                         AppError::NotFound(format!("未找到目标角色卡 '{}'", sub.target_id))
                     })?;
@@ -116,7 +115,7 @@ impl TheaterManager {
         } else {
             catalog.subscriptions.push(sub.clone());
         }
-        self.save_catalog(&catalog)?;
+        self.save_catalog(&mut catalog)?;
         Ok(sub)
     }
 
@@ -126,7 +125,7 @@ impl TheaterManager {
         catalog.subscriptions.retain(|s| s.id != subscription_id);
         let removed = catalog.subscriptions.len() < before;
         if removed {
-            self.save_catalog(&catalog)?;
+            self.save_catalog(&mut catalog)?;
         }
         Ok(removed)
     }
@@ -135,8 +134,14 @@ impl TheaterManager {
     /// subscribable auto-update sources and reference/companion links (no re-import required).
     pub fn discover_update_sources(&self) -> Vec<DiscoveredUpdateSource> {
         let catalog = self.lock_catalog();
+        let all_cards: Vec<CharacterCard> = catalog
+            .cards
+            .order()
+            .iter()
+            .filter_map(|id| catalog.cards.read_transient(id))
+            .collect();
         discover_updatable_assets(
-            &catalog.cards,
+            &all_cards,
             &catalog.worldbooks,
             &catalog.presets,
             &catalog.subscriptions,
@@ -182,7 +187,7 @@ impl TheaterManager {
                     }
                     slot.last_error = res.error.clone();
                 }
-                let _ = self.save_catalog(&catalog);
+                let _ = self.save_catalog(&mut catalog);
             }
             results.push(res);
         }
@@ -661,10 +666,10 @@ impl TheaterManager {
     }
 
     fn preview_diff_for_bytes(&self, sub: &TheaterAssetSubscription, bytes: &[u8]) -> Vec<String> {
-        let catalog = self.lock_catalog();
+        let mut catalog = self.lock_catalog();
         match sub.asset_kind {
             AssetKind::Card => {
-                let Some(existing) = catalog.cards.iter().find(|c| c.id == sub.target_id) else {
+                let Some(existing) = catalog.cards.get(&sub.target_id) else {
                     return Vec::new();
                 };
                 match parse_imported_card_bytes(bytes) {
@@ -895,7 +900,7 @@ impl TheaterManager {
             slot.last_updated_at = Some(now);
             slot.last_error = None;
             let cloned = slot.clone();
-            self.save_catalog(&catalog)?;
+            self.save_catalog(&mut catalog)?;
             cloned
         };
 
@@ -964,8 +969,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let existing = catalog
             .cards
-            .iter_mut()
-            .find(|c| c.id == target_card_id)
+            .get_mut(target_card_id)
             .ok_or_else(|| AppError::NotFound(format!("未找到角色卡 '{target_card_id}'")))?;
         let bak = write_asset_backup(
             &self.theater_dir,
@@ -977,7 +981,7 @@ impl TheaterManager {
         )?;
         let (merged, diff) = merge_card_in_place(existing, incoming);
         *existing = merged;
-        self.save_catalog(&catalog)?;
+        self.save_catalog(&mut catalog)?;
         Ok((diff, bak.backup_id))
     }
 
@@ -1007,7 +1011,7 @@ impl TheaterManager {
                 let (merged, diff) = merge_worldbook_in_place(existing, incoming);
                 let applied_id = merged.id.clone();
                 *existing = merged;
-                self.save_catalog(&catalog)?;
+                self.save_catalog(&mut catalog)?;
                 return Ok((diff, Some(bak.backup_id), applied_id));
             }
         }
@@ -1015,7 +1019,7 @@ impl TheaterManager {
         let count = incoming.entries.len();
         let applied_id = incoming.id.clone();
         catalog.worldbooks.push(incoming);
-        self.save_catalog(&catalog)?;
+        self.save_catalog(&mut catalog)?;
         Ok((
             vec![format!("已新增关联世界书「{name}」（共 {count} 条）")],
             None,
@@ -1045,14 +1049,14 @@ impl TheaterManager {
                 let (merged, diff) = merge_preset_in_place(existing, incoming, policy);
                 let applied_id = merged.id.clone();
                 *existing = merged;
-                self.save_catalog(&catalog)?;
+                self.save_catalog(&mut catalog)?;
                 return Ok((diff, Some(bak.backup_id), applied_id));
             }
         }
         let name = incoming.name.clone();
         let applied_id = incoming.id.clone();
         catalog.presets.push(incoming);
-        self.save_catalog(&catalog)?;
+        self.save_catalog(&mut catalog)?;
         Ok((vec![format!("已新增配套预设「{name}」")], None, applied_id))
     }
 
@@ -1079,8 +1083,7 @@ impl TheaterManager {
                     .map_err(|e| AppError::Parse(format!("备份角色卡反序列化失败: {e}")))?;
                 let slot = catalog
                     .cards
-                    .iter_mut()
-                    .find(|c| c.id == target_id)
+                    .get_mut(target_id)
                     .ok_or_else(|| AppError::NotFound(format!("未找到角色卡 '{target_id}'")))?;
                 let _ = write_asset_backup(
                     &self.theater_dir,
@@ -1129,7 +1132,7 @@ impl TheaterManager {
                 *slot = restored;
             }
         }
-        self.save_catalog(&catalog)?;
+        self.save_catalog(&mut catalog)?;
         drop(catalog);
         Ok(json!({
             "restoredVersion": restored_version,

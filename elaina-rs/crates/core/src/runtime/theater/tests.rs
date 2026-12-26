@@ -183,7 +183,7 @@ fn story_tree_supports_edit_branch_select_and_prune() {
     // Append two sibling branches under root directly to verify tree switching & pruning.
     {
         let mut catalog = mgr.lock_catalog();
-        let s = catalog.sessions.iter_mut().find(|s| s.id == session.id).unwrap();
+        let s = catalog.sessions.get_mut(&session.id).unwrap();
         let mk_node = |id: &str, prompt: &str, reply: &str| TheaterStoryNode {
             id: id.into(),
             parent_id: Some(root_id.clone()),
@@ -235,7 +235,7 @@ fn story_tree_supports_edit_branch_select_and_prune() {
         s.story_nodes.push(mk_node("branch_b", "向右走", "走向港湾。"));
         s.active_leaf_id = Some("branch_b".into());
         s.rebuild_active_turns();
-        mgr.save_catalog(&catalog).unwrap();
+        mgr.save_catalog(&mut catalog).unwrap();
     }
 
     let switched = mgr.select_node(&session.id, "branch_a", true).unwrap();
@@ -694,7 +694,7 @@ fn chronicles_respect_branch_isolation_hide_covered_turns_and_promote_to_worldbo
 
     {
         let mut cat = mgr.lock_catalog();
-        let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+        let s = cat.sessions.get_mut(&sess.id).unwrap();
         s.story_nodes = vec![
             make_node("n1", None, "第一幕原文"),
             make_node("n2", Some("n1"), "第二幕原文"),
@@ -703,7 +703,7 @@ fn chronicles_respect_branch_isolation_hide_covered_turns_and_promote_to_worldbo
         ];
         s.active_leaf_id = Some("n3a".into());
         s.chronicles.push(chron_a);
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
 
     let loaded = mgr.get_session(&sess.id).unwrap();
@@ -840,7 +840,7 @@ fn branch_switch_restores_memory_tables_variables_and_lorebook_state_without_lea
 
     {
         let mut catalog = mgr.lock_catalog();
-        let s = catalog.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+        let s = catalog.sessions.get_mut(&sess.id).unwrap();
         let mk_branch = |id: &str,
                          tables: Vec<TheaterMemoryTable>,
                          vars: BTreeMap<String, String>,
@@ -969,7 +969,7 @@ fn theater_lazy_load_and_split_storage_migration_preserves_data() {
     std::fs::create_dir_all(&theater_dir).unwrap();
 
     // Seed a legacy monolithic catalog.json
-    let legacy = TheaterCatalog {
+    let legacy = LegacyTheaterCatalog {
         version: 2,
         cards: vec![CharacterCard {
             id: "card.legacy.1".into(),
@@ -997,7 +997,7 @@ fn theater_lazy_load_and_split_storage_migration_preserves_data() {
             tavern_helper_scripts: Vec::new(),
             ruby_analyzer_config: None,
         }],
-        ..TheaterCatalog::default()
+        ..LegacyTheaterCatalog::default()
     };
     std::fs::write(
         theater_dir.join("catalog.json"),
@@ -1021,16 +1021,16 @@ fn theater_lazy_load_and_split_storage_migration_preserves_data() {
     // 3. Single-session fast save works and survives clean reload from split files.
     {
         let mut cat = mgr.lock_catalog();
-        let target = cat.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+        let target = cat.sessions.get_mut(&sess.id).unwrap();
         target.title = "Split Persisted Session".into();
-        mgr.save_single_session(&cat, &sess.id).unwrap();
+        mgr.save_single_session(&mut cat, &sess.id).unwrap();
     }
 
     let mgr2 = TheaterManager::new(&root);
     assert!(!mgr2.is_catalog_loaded());
-    let cat2 = mgr2.lock_catalog();
-    assert!(cat2.cards.iter().any(|c| c.id == "card.legacy.1"));
-    let reloaded = cat2.sessions.iter().find(|s| s.id == sess.id).unwrap();
+    let mut cat2 = mgr2.lock_catalog();
+    assert!(cat2.cards.contains_id("card.legacy.1"));
+    let reloaded = cat2.sessions.get(&sess.id).unwrap();
     assert_eq!(reloaded.title, "Split Persisted Session");
     drop(cat2);
 
@@ -1193,7 +1193,7 @@ fn delete_node_single_stitches_children_and_prune_removes_subtree() {
     ));
     let _ = std::fs::remove_dir_all(&root);
     let mgr = TheaterManager::new(&root);
-    let card_id = mgr.lock_catalog().cards[0].id.clone();
+    let card_id = mgr.lock_catalog().cards.first_id().unwrap().to_string();
     let created = mgr.create_session(&card_id, None, None).unwrap();
     let sid = created.id.clone();
 
@@ -1201,7 +1201,7 @@ fn delete_node_single_stitches_children_and_prune_removes_subtree() {
     let n1_id = created.story_nodes[0].id.clone();
     {
         let mut cat = mgr.lock_catalog();
-        let sess = cat.sessions.iter_mut().find(|s| s.id == sid).unwrap();
+        let sess = cat.sessions.get_mut(&sid).unwrap();
         let template = sess.story_nodes[0].clone();
         let make_node = |id: &str, parent: &str, text: &str| {
             let mut node = template.clone();
@@ -1219,7 +1219,7 @@ fn delete_node_single_stitches_children_and_prune_removes_subtree() {
         sess.story_nodes.push(make_node("n4", "n3", "ch4"));
         sess.active_leaf_id = Some("n4".into());
         sess.rebuild_active_turns();
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
 
     // Single-delete middle node n2: n3 should re-parent cleanly to n1, keeping n4 intact.
@@ -1288,7 +1288,7 @@ fn card_gallery_dir_binding_scans_images_and_clears_cleanly() {
     std::fs::write(pack_dir.join("readme.txt"), b"ignore").unwrap();
 
     let mgr = TheaterManager::new(&root);
-    let card_id = mgr.lock_catalog().cards[0].id.clone();
+    let card_id = mgr.lock_catalog().cards.first_id().unwrap().to_string();
 
     let initial = mgr.list_card_gallery_files(&card_id).unwrap();
     assert!(!initial.exists);
@@ -1447,9 +1447,7 @@ fn legacy_cards_backfill_tavern_helper_scripts_from_archived_avatar_png() {
     let restored = mgr2
         .lock_catalog()
         .cards
-        .iter()
-        .find(|c| c.id == card.id)
-        .cloned()
+        .get_cloned(&card.id)
         .unwrap();
     assert_eq!(restored.tavern_helper_scripts.len(), 1);
     assert_eq!(restored.tavern_helper_scripts[0].name, "旧卡回填脚本");
@@ -1523,7 +1521,7 @@ fn migrates_legacy_external_preset_caps_without_clobbering_higher_or_builtin() {
         let mut cat = mgr1.lock_catalog();
         cat.presets.push(legacy_ext);
         cat.presets.push(high_ext);
-        mgr1.save_catalog(&cat).unwrap();
+        mgr1.save_catalog(&mut cat).unwrap();
     }
 
     // Reload from disk triggers smooth migration on catalog load.
@@ -1636,7 +1634,7 @@ fn branch_isolated_story_summary_and_stride_anchor_prevent_cross_branch_leakage(
     // Create two diverging branches: n1 -> n2a -> n3a and n1 -> n2b
     {
         let mut cat = mgr.lock_catalog();
-        let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+        let s = cat.sessions.get_mut(&sess.id).unwrap();
         let tmpl = s.story_nodes[0].clone();
         let mk = |id: &str, parent: &str| {
             let mut node = tmpl.clone();
@@ -1654,7 +1652,7 @@ fn branch_isolated_story_summary_and_stride_anchor_prevent_cross_branch_leakage(
         s.set_branch_history_window_anchor(Some("n2a".into()));
         s.active_leaf_id = Some("n3a".into());
         s.rebuild_active_turns();
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
 
     let loaded = mgr.get_session(&sess.id).unwrap();
@@ -1813,7 +1811,7 @@ async fn external_preset_keeps_chronicle_summary_and_st_chat_appends_current_use
     let n1_id = sess.story_nodes[0].id.clone();
     {
         let mut cat = mgr.lock_catalog();
-        let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+        let s = cat.sessions.get_mut(&sess.id).unwrap();
         let mut n2 = s.story_nodes[0].clone();
         n2.id = "n2".into();
         n2.parent_id = Some(n1_id.clone());
@@ -1839,7 +1837,7 @@ async fn external_preset_keeps_chronicle_summary_and_st_chat_appends_current_use
             created_at: "2026-12-24T00:00:00Z".into(),
         });
         s.rebuild_active_turns();
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
 
     let config = RuntimeConfig::default();
@@ -1948,7 +1946,7 @@ async fn last_user_message_macro_uses_current_input_and_falls_back_on_continue()
     let n1_id = sess.story_nodes[0].id.clone();
     {
         let mut cat = mgr.lock_catalog();
-        let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+        let s = cat.sessions.get_mut(&sess.id).unwrap();
         let mut n2 = s.story_nodes[0].clone();
         n2.id = "n2".into();
         n2.parent_id = Some(n1_id.clone());
@@ -1959,7 +1957,7 @@ async fn last_user_message_macro_uses_current_input_and_falls_back_on_continue()
         s.story_nodes.push(n2);
         s.active_leaf_id = Some("n2".into());
         s.rebuild_active_turns();
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
 
     let config = RuntimeConfig::default();
@@ -2034,9 +2032,9 @@ async fn last_user_message_macro_uses_current_input_and_falls_back_on_continue()
     // Direct build_turn_assembly with empty user_text and prior history ->
     // falls back to latest history user message ("第五轮旧玩家发言") and lastCharMessage on continue.
     let (session_snap, card_snap, preset_snap, persona_snap, context_turns) = {
-        let cat = mgr.lock_catalog();
-        let s = cat.sessions.iter().find(|x| x.id == sess.id).unwrap().clone();
-        let c = cat.cards.iter().find(|x| x.id == s.card_id).unwrap().clone();
+        let mut cat = mgr.lock_catalog();
+        let s = cat.sessions.get_cloned(&sess.id).unwrap();
+        let c = cat.cards.get_cloned(&s.card_id).unwrap();
         let p = resolve_effective_preset(&cat, &s, &c);
         let per = resolve_effective_persona(&cat, Some(&s));
         let turns = s.turns_for_node_path(s.active_leaf_id.as_deref());
@@ -2265,19 +2263,19 @@ async fn continue_places_prose_before_post_history_avoids_double_append_and_rege
     // Verify CachedPreparedTurn did NOT duplicate `existing_prose` when retrieved via token.
     let token = prep_cont["prepareToken"].as_str().unwrap();
     let cont_fp = {
-        let cat = mgr.lock_catalog();
-        let s = cat.sessions.iter().find(|s| s.id == sess.id).unwrap();
-        let card = cat.cards.iter().find(|c| c.id == s.card_id).unwrap();
-        let preset = resolve_effective_preset(&cat, s, card);
-        let wbs = collect_active_worldbooks(&cat, s, Some(card));
-        let (prov, model) = turn_engine::resolve_session_route_for_fingerprint(s, &config);
+        let mut cat = mgr.lock_catalog();
+        let s = cat.sessions.get_cloned(&sess.id).unwrap();
+        let card = cat.cards.get_cloned(&s.card_id).unwrap();
+        let preset = resolve_effective_preset(&cat, &s, &card);
+        let wbs = collect_active_worldbooks(&cat, &s, Some(&card));
+        let (prov, model) = turn_engine::resolve_session_route_for_fingerprint(&s, &config);
         let anchor_text = if preset.effective_capabilities().inject_stage_protocol {
             "（请顺着当前开场剧情继续往下推进）"
         } else {
             ""
         };
         turn_engine::compute_prepared_turn_context_fingerprint(
-            card, &preset, &wbs, prov, model, anchor_text,
+            &card, &preset, &wbs, prov, model, anchor_text,
         )
     };
     let cached = mgr
@@ -2325,13 +2323,13 @@ async fn continue_places_prose_before_post_history_avoids_double_append_and_rege
     );
     let regen_tok = prep_regen["prepareToken"].as_str().unwrap();
     let regen_fp = {
-        let cat = mgr.lock_catalog();
-        let s = cat.sessions.iter().find(|s| s.id == sess.id).unwrap();
-        let card = cat.cards.iter().find(|c| c.id == s.card_id).unwrap();
-        let preset = resolve_effective_preset(&cat, s, card);
-        let wbs = collect_active_worldbooks(&cat, s, Some(card));
-        let (prov, model) = turn_engine::resolve_session_route_for_fingerprint(s, &config);
-        turn_engine::compute_prepared_turn_context_fingerprint(card, &preset, &wbs, prov, model, "")
+        let mut cat = mgr.lock_catalog();
+        let s = cat.sessions.get_cloned(&sess.id).unwrap();
+        let card = cat.cards.get_cloned(&s.card_id).unwrap();
+        let preset = resolve_effective_preset(&cat, &s, &card);
+        let wbs = collect_active_worldbooks(&cat, &s, Some(&card));
+        let (prov, model) = turn_engine::resolve_session_route_for_fingerprint(&s, &config);
+        turn_engine::compute_prepared_turn_context_fingerprint(&card, &preset, &wbs, prov, model, "")
     };
     assert!(
         mgr.take_prepared_turn(regen_tok, &sess.id, "regenerate", None, &regen_fp)
@@ -2421,18 +2419,17 @@ fn auto_heals_legacy_misclassified_at_depth_lorebook_entries_on_catalog_load() {
     {
         let mut cat = mgr1.lock_catalog();
         cat.cards.push(card);
-        mgr1.save_catalog(&cat).unwrap();
+        mgr1.save_catalog(&mut cat).unwrap();
     }
 
     // Fresh manager load must auto-heal position -> AtDepth, depth -> 0, role -> User,
     // and persist the repaired card to disk.
     let mgr2 = TheaterManager::new(&root);
     {
-        let cat2 = mgr2.lock_catalog();
+        let mut cat2 = mgr2.lock_catalog();
         let healed_card = cat2
             .cards
-            .iter()
-            .find(|c| c.id == "card.legacy.mvu")
+            .get("card.legacy.mvu")
             .expect("legacy card present");
         let entry = &healed_card.lorebook[0];
         assert_eq!(entry.position, LorebookPosition::AtDepth);
@@ -2443,11 +2440,10 @@ fn auto_heals_legacy_misclassified_at_depth_lorebook_entries_on_catalog_load() {
     // Reload a third time to verify healed state was persisted cleanly (and migration is idempotent).
     let mgr3 = TheaterManager::new(&root);
     {
-        let cat3 = mgr3.lock_catalog();
+        let mut cat3 = mgr3.lock_catalog();
         let entry = &cat3
             .cards
-            .iter()
-            .find(|c| c.id == "card.legacy.mvu")
+            .get("card.legacy.mvu")
             .unwrap()
             .lorebook[0];
         assert_eq!(entry.position, LorebookPosition::AtDepth);
@@ -2576,7 +2572,7 @@ async fn stale_catgod_oracle_ledger_auto_resets_when_d0_worldbook_active_and_on_
     {
         let mut cat = mgr.lock_catalog();
         cat.cards.push(card);
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
 
     let mut ext_preset = default_direct_narrative_preset();
@@ -2599,7 +2595,7 @@ async fn stale_catgod_oracle_ledger_auto_resets_when_d0_worldbook_active_and_on_
     // Seed a stale Meowssiah ledger (`baseD0Chunks: []`) + historical extra recovery snapshot.
     {
         let mut cat = mgr.lock_catalog();
-        let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+        let s = cat.sessions.get_mut(&sess.id).unwrap();
         s.chat_metadata.insert(
             "catgod_oracle".into(),
             json!({
@@ -2618,7 +2614,7 @@ async fn stale_catgod_oracle_ledger_auto_resets_when_d0_worldbook_active_and_on_
             node.extra.insert("activeD0Chunks".into(), json!([]));
         }
         s.rebuild_active_turns();
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
 
     let config = RuntimeConfig::default();
@@ -2671,7 +2667,7 @@ async fn stale_catgod_oracle_ledger_auto_resets_when_d0_worldbook_active_and_on_
     // Re-seed a non-empty ledger and verify `update_card_lorebook` invalidates it immediately.
     {
         let mut cat = mgr.lock_catalog();
-        let s = cat.sessions.iter_mut().find(|x| x.id == sess.id).unwrap();
+        let s = cat.sessions.get_mut(&sess.id).unwrap();
         s.chat_metadata.insert(
             "catgod_oracle".into(),
             json!({
@@ -2681,7 +2677,7 @@ async fn stale_catgod_oracle_ledger_auto_resets_when_d0_worldbook_active_and_on_
                 }
             }),
         );
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
     mgr.update_card_lorebook("card.catgod.d0", vec![d0_entry])
         .unwrap();
@@ -2781,7 +2777,7 @@ async fn local_gallery_d1_worldbook_synthesizes_only_without_native_image_rules(
         let mut cat = mgr.lock_catalog();
         cat.cards.push(plain_card);
         cat.cards.push(native_card);
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
 
     let config = RuntimeConfig::default();
@@ -2978,7 +2974,7 @@ fn snapshot_slim_mode_strips_inactive_cards_preserves_active_and_get_card_hydrat
         let mut cat = mgr.lock_catalog();
         cat.cards.push(card_active);
         cat.cards.push(card_inactive);
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
 
     let full_snap = mgr.snapshot().unwrap();
@@ -3084,7 +3080,7 @@ fn load_catalog_raw_byte_hashing_preserves_dirty_tracking_without_rewriting_unto
         let mut cat = mgr1.lock_catalog();
         cat.cards.push(make_card("card_alpha", "Alpha"));
         cat.cards.push(make_card("card_beta", "Beta"));
-        mgr1.save_catalog(&cat).unwrap();
+        mgr1.save_catalog(&mut cat).unwrap();
     }
 
     let alpha_path = root.join("Data").join("Theater").join("cards").join("card_alpha.json");
@@ -3103,8 +3099,8 @@ fn load_catalog_raw_byte_hashing_preserves_dirty_tracking_without_rewriting_unto
 
     // 1. Saving unmodified catalog must NOT rewrite either card file.
     {
-        let cat = mgr2.lock_catalog();
-        mgr2.save_catalog(&cat).unwrap();
+        let mut cat = mgr2.lock_catalog();
+        mgr2.save_catalog(&mut cat).unwrap();
     }
     assert_eq!(
         std::fs::metadata(&alpha_path).unwrap().modified().unwrap(),
@@ -3121,9 +3117,9 @@ fn load_catalog_raw_byte_hashing_preserves_dirty_tracking_without_rewriting_unto
     std::thread::sleep(std::time::Duration::from_millis(50));
     {
         let mut cat = mgr2.lock_catalog();
-        let beta = cat.cards.iter_mut().find(|c| c.id == "card_beta").unwrap();
+        let beta = cat.cards.get_mut("card_beta").unwrap();
         beta.description = "Updated Beta description".into();
-        mgr2.save_catalog(&cat).unwrap();
+        mgr2.save_catalog(&mut cat).unwrap();
     }
     assert_eq!(
         std::fs::metadata(&alpha_path).unwrap().modified().unwrap(),
@@ -3275,7 +3271,7 @@ fn persona_analyzer_parses_ruby_card_and_standalone_presets_and_backfills_from_p
     {
         let mut cat = mgr.lock_catalog();
         cat.cards.push(parsed_card.clone());
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
     let slim_snap = mgr.snapshot_with_options(true, None).unwrap();
     let slim_card = slim_snap["cards"]
@@ -3484,7 +3480,11 @@ fn persona_analyzer_kv_safe_d2_injection_preserves_prefix_messages() {
     assert!(hits[0].hit.content.contains("防备心已略微松动"));
 
     // Verify prefix system messages stay byte-identical before vs after adding @D2 dossier
-    let card = mgr.lock_catalog().cards[0].clone();
+    let card = {
+        let mut cat = mgr.lock_catalog();
+        let first_id = cat.cards.first_id().unwrap().to_string();
+        cat.cards.get_cloned(&first_id).unwrap()
+    };
     let preset = default_direct_narrative_preset();
     let persona = default_user_persona();
     let history = vec![
@@ -3807,11 +3807,9 @@ async fn external_preset_capabilities_override_drives_lore_sinking_raw_history_a
     );
 
     let mut card = {
-        let cat = mgr.lock_catalog();
+        let mut cat = mgr.lock_catalog();
         cat.cards
-            .iter()
-            .find(|c| c.id == BUILTIN_ELAINA_CARD_ID)
-            .cloned()
+            .get_cloned(BUILTIN_ELAINA_CARD_ID)
             .unwrap()
     };
     card.lorebook.push(LorebookEntry {
@@ -4007,13 +4005,13 @@ async fn prepare_turn_request_exposes_card_vars_and_branch_chat_metadata_snapsho
             .entry(BUILTIN_ELAINA_CARD_ID.to_string())
             .or_default()
             .insert("guild_rank".into(), "S".into());
-        let s = cat.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+        let s = cat.sessions.get_mut(&sess.id).unwrap();
         s.story_nodes.push(mk_node("n_a1", &root_id, "Branch A1", Some(meta_a1.clone())));
         s.story_nodes.push(mk_node("n_a2", "n_a1", "Branch A2", Some(meta_a2.clone())));
         s.story_nodes.push(mk_node("n_b1", &root_id, "Branch B1", Some(meta_b1.clone())));
         s.active_leaf_id = Some("n_a2".into());
         s.rebuild_active_turns();
-        mgr.save_session_and_meta(&cat, &sess.id).unwrap();
+        mgr.save_session_and_meta(&mut cat, &sess.id).unwrap();
     }
 
     // 1. `prepare_turn_request_with_extras` exposes `cardVars` and resolves branch `chatMetadata`.
@@ -4533,7 +4531,7 @@ fn edit_node_executes_run_on_edit_regexes_and_skips_non_edit_scripts() {
             trim_strings: Vec::new(),
             substitute_regex: 0,
         });
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
     let session = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
     let root_node_id = session.story_nodes[0].id.clone();
@@ -4720,7 +4718,7 @@ async fn card_preset_prefs_persist_inherit_export_and_cleanup_on_delete() {
                 user_name_override: Some("星旅人".into()),
             },
         );
-        theater.save_meta_only(&cat).unwrap();
+        theater.save_meta_only(&mut cat).unwrap();
     }
 
     // 3. Snapshot exports cardWorldbookPrefs, cardPresetPrefs, and cardPersonaPrefs.
@@ -5321,10 +5319,10 @@ async fn cached_prepared_turn_preserves_concurrent_global_vars_and_invalidates_o
             });
         }
         let pid = cat.presets.first().map(|p| p.id.clone());
-        if let Some(s) = cat.sessions.iter_mut().find(|s| s.id == sess.id) {
+        if let Some(s) = cat.sessions.get_mut(&sess.id) {
             s.preset_id = pid;
         }
-        mgr.save_catalog(&cat).unwrap();
+        mgr.save_catalog(&mut cat).unwrap();
     }
 
     let config = RuntimeConfig::default();
@@ -5334,14 +5332,14 @@ async fn cached_prepared_turn_preserves_concurrent_global_vars_and_invalidates_o
     );
 
     let compute_fp = |mgr: &TheaterManager, user_text: &str| {
-        let cat = mgr.lock_catalog();
-        let s = cat.sessions.iter().find(|s| s.id == sess.id).unwrap();
-        let card = cat.cards.iter().find(|c| c.id == s.card_id).unwrap();
-        let preset = resolve_effective_preset(&cat, s, card);
-        let wbs = collect_active_worldbooks(&cat, s, Some(card));
-        let (prov, model) = turn_engine::resolve_session_route_for_fingerprint(s, &config);
+        let mut cat = mgr.lock_catalog();
+        let s = cat.sessions.get_cloned(&sess.id).unwrap();
+        let card = cat.cards.get_cloned(&s.card_id).unwrap();
+        let preset = resolve_effective_preset(&cat, &s, &card);
+        let wbs = collect_active_worldbooks(&cat, &s, Some(&card));
+        let (prov, model) = turn_engine::resolve_session_route_for_fingerprint(&s, &config);
         turn_engine::compute_prepared_turn_context_fingerprint(
-            card, &preset, &wbs, prov, model, user_text,
+            &card, &preset, &wbs, prov, model, user_text,
         )
     };
 
@@ -5441,7 +5439,7 @@ async fn cached_prepared_turn_preserves_concurrent_global_vars_and_invalidates_o
     let tok3 = prep3["prepareToken"].as_str().unwrap();
     {
         let mut cat = mgr.lock_catalog();
-        if let Some(s) = cat.sessions.iter_mut().find(|s| s.id == sess.id) {
+        if let Some(s) = cat.sessions.get_mut(&sess.id) {
             s.model_override = Some("claude-sonnet-4-6".into());
         }
     }

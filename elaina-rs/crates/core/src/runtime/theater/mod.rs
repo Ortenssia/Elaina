@@ -73,6 +73,7 @@ mod archive_io;
 mod colab_comfy;
 mod dispatch;
 mod helpers;
+mod index_store;
 mod memory_ops;
 mod models;
 mod persona_analyzer;
@@ -88,10 +89,12 @@ use colab_comfy::{
     ColabComfyConfig, ColabComfyManager, MANAGED_COLAB_PROVIDER_ID, MANAGED_COLAB_WORKFLOW_ID,
 };
 use helpers::*;
+use index_store::*;
 use models::*;
 use persona_analyzer::*;
 use universal_state::*;
 
+pub use index_store::TheaterCacheStats;
 pub use models::{
     serialize_preset_for_ipc, serialize_session_for_ipc, serialize_worldbook_for_ipc,
     TheaterCardConsciousnessPref, TheaterCardPersonaPref, TheaterChronicleEntry,
@@ -228,98 +231,23 @@ impl TheaterManager {
         }
     }
 
-    fn load_catalog(theater_dir: &Path) -> (TheaterCatalog, SplitStorageTracker) {
+    fn load_catalog(theater_dir: &Path) -> (TheaterCatalog, SplitStorageTracker, usize, Vec<String>) {
         let meta_path = theater_dir.join(CATALOG_META_FILE);
         if meta_path.is_file() {
             if let Ok(raw_meta) = std::fs::read(&meta_path) {
                 if let Ok(meta) = serde_json::from_slice::<TheaterCatalogMetaOwned>(&raw_meta) {
+                    let reconciled = reconcile_split_stores(
+                        theater_dir,
+                        &meta.card_order,
+                        &meta.session_order,
+                    );
                     let mut tracker = SplitStorageTracker {
                         migrated: true,
                         meta_hash: None,
-                        card_files: std::collections::HashMap::new(),
-                        session_files: std::collections::HashMap::new(),
+                        card_files: reconciled.card_files,
+                        session_files: reconciled.session_files,
                         preset_files: std::collections::HashMap::new(),
                     };
-
-                    let mut cards_by_id: std::collections::HashMap<String, CharacterCard> =
-                        std::collections::HashMap::new();
-                    let cards_dir = theater_dir.join(CATALOG_CARDS_DIR);
-                    if let Ok(entries) = std::fs::read_dir(&cards_dir) {
-                        for entry in entries.flatten() {
-                            let path = entry.path();
-                            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                                continue;
-                            }
-                            if let Ok(bytes) = std::fs::read(&path) {
-                                if let Ok(card) = serde_json::from_slice::<CharacterCard>(&bytes) {
-                                    let file_name = path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .map(ToOwned::to_owned)
-                                        .unwrap_or_else(|| safe_entity_filename(&card.id));
-                                    let h = fnv1a_bytes(&bytes);
-                                    tracker.card_files.insert(card.id.clone(), (file_name, h));
-                                    cards_by_id.insert(card.id.clone(), card);
-                                }
-                            }
-                        }
-                    }
-
-                    let mut cards = Vec::with_capacity(cards_by_id.len());
-                    for id in &meta.card_order {
-                        if let Some(card) = cards_by_id.remove(id) {
-                            cards.push(card);
-                        }
-                    }
-                    let mut extra_cards: Vec<CharacterCard> = cards_by_id.into_values().collect();
-                    extra_cards.sort_by(|a, b| a.id.cmp(&b.id));
-                    cards.extend(extra_cards);
-
-                    let mut sessions_by_id: std::collections::HashMap<String, TheaterSession> =
-                        std::collections::HashMap::new();
-                    let sessions_dir = theater_dir.join(CATALOG_SESSIONS_DIR);
-                    if let Ok(entries) = std::fs::read_dir(&sessions_dir) {
-                        for entry in entries.flatten() {
-                            let path = entry.path();
-                            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                                continue;
-                            }
-                            if let Ok(bytes) = std::fs::read(&path) {
-                                if let Ok(mut session) =
-                                    serde_json::from_slice::<TheaterSession>(&bytes)
-                                {
-                                    let needs_tree_migration =
-                                        session.story_nodes.is_empty() && !session.turns.is_empty();
-                                    session.ensure_story_tree();
-                                    let file_name = path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .map(ToOwned::to_owned)
-                                        .unwrap_or_else(|| safe_entity_filename(&session.id));
-                                    let h = if needs_tree_migration {
-                                        0
-                                    } else {
-                                        fnv1a_bytes(&bytes)
-                                    };
-                                    tracker
-                                        .session_files
-                                        .insert(session.id.clone(), (file_name, h));
-                                    sessions_by_id.insert(session.id.clone(), session);
-                                }
-                            }
-                        }
-                    }
-
-                    let mut sessions = Vec::with_capacity(sessions_by_id.len());
-                    for id in &meta.session_order {
-                        if let Some(session) = sessions_by_id.remove(id) {
-                            sessions.push(session);
-                        }
-                    }
-                    let mut extra_sessions: Vec<TheaterSession> =
-                        sessions_by_id.into_values().collect();
-                    extra_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                    sessions.extend(extra_sessions);
 
                     let mut presets_by_id: std::collections::HashMap<String, TheaterPreset> =
                         std::collections::HashMap::new();
@@ -371,8 +299,8 @@ impl TheaterManager {
 
                     let catalog = TheaterCatalog {
                         version: meta.version.max(2),
-                        cards,
-                        sessions,
+                        cards: reconciled.cards,
+                        sessions: reconciled.sessions,
                         presets,
                         active_preset_id: meta.active_preset_id,
                         worldbooks: meta.worldbooks,
@@ -397,42 +325,59 @@ impl TheaterManager {
                     } else {
                         Some(fnv1a_bytes(&raw_meta))
                     };
-                    return (catalog, tracker);
+                    return (
+                        catalog,
+                        tracker,
+                        reconciled.healed_lore_entries,
+                        reconciled.healed_card_ids,
+                    );
                 }
             }
         }
 
         let path = theater_dir.join("catalog.json");
-        let mut catalog = std::fs::read(&path)
+        let legacy = std::fs::read(&path)
             .ok()
-            .and_then(|raw| serde_json::from_slice::<TheaterCatalog>(&raw).ok())
-            .unwrap_or(TheaterCatalog {
+            .and_then(|raw| serde_json::from_slice::<LegacyTheaterCatalog>(&raw).ok())
+            .unwrap_or_else(|| LegacyTheaterCatalog {
                 version: 2,
-                cards: Vec::new(),
-                sessions: Vec::new(),
-                presets: Vec::new(),
-                active_preset_id: None,
-                worldbooks: Vec::new(),
-                regex_scripts: Vec::new(),
-                model_profiles: Vec::new(),
-                personas: Vec::new(),
-                default_persona_id: None,
-                card_persona_prefs: BTreeMap::new(),
-                card_worldbook_prefs: BTreeMap::new(),
-                card_preset_prefs: BTreeMap::new(),
-                card_render_mode_prefs: BTreeMap::new(),
-                card_consciousness_prefs: BTreeMap::new(),
-                card_universal_status_prefs: BTreeMap::new(),
-                card_gallery_dirs: BTreeMap::new(),
-                inject_typography_guide: false,
-                card_vars: BTreeMap::new(),
-                global_vars: BTreeMap::new(),
-                subscriptions: Vec::new(),
+                ..Default::default()
             });
-        for session in &mut catalog.sessions {
-            session.ensure_story_tree();
+        let mut cards = CardStore::new(theater_dir.join(CATALOG_CARDS_DIR), MAX_HOT_CARDS);
+        for card in legacy.cards {
+            cards.push(card);
         }
-        (catalog, SplitStorageTracker::default())
+        let mut sessions =
+            SessionStore::new(theater_dir.join(CATALOG_SESSIONS_DIR), MAX_HOT_SESSIONS);
+        for mut session in legacy.sessions {
+            session.ensure_story_tree();
+            let card_hint = cards.get_hot(&session.card_id).cloned();
+            sessions.push(session, card_hint.as_ref());
+        }
+        let catalog = TheaterCatalog {
+            version: legacy.version.max(2),
+            cards,
+            sessions,
+            presets: legacy.presets,
+            active_preset_id: legacy.active_preset_id,
+            worldbooks: legacy.worldbooks,
+            regex_scripts: legacy.regex_scripts,
+            model_profiles: legacy.model_profiles,
+            personas: legacy.personas,
+            default_persona_id: legacy.default_persona_id,
+            card_persona_prefs: legacy.card_persona_prefs,
+            card_worldbook_prefs: legacy.card_worldbook_prefs,
+            card_preset_prefs: legacy.card_preset_prefs,
+            card_render_mode_prefs: legacy.card_render_mode_prefs,
+            card_consciousness_prefs: legacy.card_consciousness_prefs,
+            card_universal_status_prefs: legacy.card_universal_status_prefs,
+            card_gallery_dirs: legacy.card_gallery_dirs,
+            inject_typography_guide: legacy.inject_typography_guide,
+            card_vars: legacy.card_vars,
+            global_vars: legacy.global_vars,
+            subscriptions: legacy.subscriptions,
+        };
+        (catalog, SplitStorageTracker::default(), 0, Vec::new())
     }
 
     pub(super) fn ensure_builtin_personas(catalog: &mut TheaterCatalog) {
@@ -449,65 +394,26 @@ impl TheaterManager {
         }
     }
 
-    /// Auto-heal already-imported cards and worldbooks whose lorebook entries were previously
-    /// misclassified as `after_char`/`before_char` because top-level CCv2 `position` shadowed
-    /// `extensions.position: 4` (`AtDepth`). Idempotent and leaves already-`AtDepth` entries untouched.
+    /// Auto-heal already-imported worldbooks and any hot (e.g. legacy-migrated) cards whose
+    /// lorebook entries were previously misclassified as `after_char`/`before_char` because
+    /// top-level CCv2 `position` shadowed `extensions.position: 4` (`AtDepth`).
+    /// Cold indexed cards are healed automatically when parsed during index reconciliation or load.
     pub(super) fn heal_legacy_at_depth_lorebook_entries(catalog: &mut TheaterCatalog) -> usize {
-        use crate::domain::stage::LorebookPosition;
-
-        let heal_entries = |entries: &mut [LorebookEntry]| -> usize {
-            let mut repaired = 0usize;
-            for entry in entries.iter_mut() {
-                if entry.position == LorebookPosition::AtDepth {
-                    continue;
-                }
-                let Some(ext) = entry.extensions.as_ref().and_then(Value::as_object) else {
-                    continue;
-                };
-                let is_ext_at_depth = ext
-                    .get("position")
-                    .and_then(|v| {
-                        v.as_u64().map(|n| n == 4).or_else(|| {
-                            v.as_str().map(|s| {
-                                matches!(
-                                    s.trim().to_ascii_lowercase().as_str(),
-                                    "4" | "at_depth" | "in_chat"
-                                )
-                            })
-                        })
-                    })
-                    .unwrap_or(false);
-                if !is_ext_at_depth {
-                    continue;
-                }
-                entry.position = LorebookPosition::AtDepth;
-                if let Some(d) = ext.get("depth").and_then(Value::as_u64) {
-                    entry.depth = d as usize;
-                }
-                if let Some(r) = ext.get("role").and_then(Value::as_u64) {
-                    entry.role = match r {
-                        1 => PromptRole::User,
-                        2 => PromptRole::Assistant,
-                        _ => PromptRole::System,
-                    };
-                }
-                repaired += 1;
-            }
-            repaired
-        };
-
         let mut total = 0usize;
         let mut healed_card_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut healed_wb_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for card in &mut catalog.cards {
-            let n = heal_entries(&mut card.lorebook);
-            if n > 0 {
-                total += n;
-                healed_card_ids.insert(card.id.clone());
+        let hot_card_ids = catalog.cards.hot_ids();
+        for cid in hot_card_ids {
+            if let Some(card) = catalog.cards.get_mut(&cid) {
+                let n = heal_lorebook_entries_at_depth(&mut card.lorebook);
+                if n > 0 {
+                    total += n;
+                    healed_card_ids.insert(cid);
+                }
             }
         }
         for wb in &mut catalog.worldbooks {
-            let n = heal_entries(&mut wb.entries);
+            let n = heal_lorebook_entries_at_depth(&mut wb.entries);
             if n > 0 {
                 total += n;
                 healed_wb_ids.insert(wb.id.clone());
@@ -525,9 +431,17 @@ impl TheaterManager {
     }
 
     pub(super) fn invalidate_catgod_ledger_for_card(catalog: &mut TheaterCatalog, card_id: &str) {
-        for session in &mut catalog.sessions {
-            if session.card_id == card_id {
+        let matching_sids: Vec<String> = catalog
+            .sessions
+            .summaries_in_order()
+            .filter(|s| s.card_id == card_id)
+            .map(|s| s.id.clone())
+            .collect();
+        for sid in matching_sids {
+            if let Some(session) = catalog.sessions.get_hot_mut_without_load(&sid) {
                 invalidate_session_catgod_oracle_ledger(session);
+            } else {
+                catalog.sessions.pending_catgod_invalidations.insert(sid);
             }
         }
     }
@@ -539,17 +453,26 @@ impl TheaterManager {
     ) {
         let linked_card_ids: std::collections::HashSet<String> = catalog
             .cards
-            .iter()
-            .filter(|c| worldbook_matches_card_links(wb, c))
+            .summaries_in_order()
+            .filter(|c| worldbook_matches_links(wb, &c.linked_worldbooks))
             .map(|c| c.id.clone())
             .collect();
-        for session in &mut catalog.sessions {
-            let affected = wb.enabled_globally
-                || was_enabled_globally
-                || session.worldbook_ids.iter().any(|id| id == &wb.id)
-                || linked_card_ids.contains(&session.card_id);
-            if affected {
+        let matching_sids: Vec<String> = catalog
+            .sessions
+            .summaries_in_order()
+            .filter(|s| {
+                wb.enabled_globally
+                    || was_enabled_globally
+                    || s.worldbook_ids.iter().any(|id| id == &wb.id)
+                    || linked_card_ids.contains(&s.card_id)
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        for sid in matching_sids {
+            if let Some(session) = catalog.sessions.get_hot_mut_without_load(&sid) {
                 invalidate_session_catgod_oracle_ledger(session);
+            } else {
+                catalog.sessions.pending_catgod_invalidations.insert(sid);
             }
         }
     }
@@ -717,7 +640,7 @@ impl TheaterManager {
 
     fn write_catalog_split_full(
         theater_dir: &Path,
-        catalog: &TheaterCatalog,
+        catalog: &mut TheaterCatalog,
         tracker: &mut SplitStorageTracker,
     ) -> Result<()> {
         let cards_dir = theater_dir.join(CATALOG_CARDS_DIR);
@@ -727,64 +650,102 @@ impl TheaterManager {
         std::fs::create_dir_all(&sessions_dir)?;
         std::fs::create_dir_all(&presets_dir)?;
 
-        let live_card_ids: std::collections::HashSet<&str> =
-            catalog.cards.iter().map(|c| c.id.as_str()).collect();
+        let mut index_batch = IndexBatchUpdate::new();
+
         let removed_cards: Vec<(String, String)> = tracker
             .card_files
             .iter()
-            .filter(|(id, _)| !live_card_ids.contains(id.as_str()))
+            .filter(|(id, _)| !catalog.cards.contains_id(id.as_str()))
             .map(|(id, (file, _))| (id.clone(), file.clone()))
             .collect();
         for (id, file) in removed_cards {
             let _ = std::fs::remove_file(cards_dir.join(file));
             tracker.card_files.remove(&id);
+            index_batch.card_deletes.push(id);
         }
-        for card in &catalog.cards {
+
+        let cards_to_write = if tracker.migrated {
+            catalog.cards.dirty_or_unbacked_hot_ids()
+        } else {
+            catalog.cards.hot_ids()
+        };
+        for card_id in cards_to_write {
+            let Some(card) = catalog.cards.get_hot(&card_id) else {
+                continue;
+            };
             let h = hash_json_streaming(card);
             let unchanged = tracker
                 .card_files
-                .get(&card.id)
-                .is_some_and(|(_, prev)| *prev == h);
+                .get(&card_id)
+                .is_some_and(|(_, prev)| *prev != 0 && *prev == h);
             if !unchanged || !tracker.migrated {
                 let file_name = tracker
                     .card_files
-                    .get(&card.id)
+                    .get(&card_id)
                     .map(|(f, _)| f.clone())
-                    .unwrap_or_else(|| safe_entity_filename(&card.id));
+                    .unwrap_or_else(|| safe_entity_filename(&card_id));
                 write_atomic_compact_json(&cards_dir.join(&file_name), card)?;
-                tracker.card_files.insert(card.id.clone(), (file_name, h));
+                tracker
+                    .card_files
+                    .insert(card_id.clone(), (file_name.clone(), h));
+                let summary = CardSummary::from_card(card);
+                index_batch
+                    .card_upserts
+                    .push((card_id.clone(), file_name.clone(), summary));
+                catalog.cards.mark_persisted(&card_id, file_name, None);
+            } else if let Some((file_name, _)) = tracker.card_files.get(&card_id).cloned() {
+                catalog.cards.mark_persisted(&card_id, file_name, None);
             }
         }
 
-        let live_session_ids: std::collections::HashSet<&str> =
-            catalog.sessions.iter().map(|s| s.id.as_str()).collect();
         let removed_sessions: Vec<(String, String)> = tracker
             .session_files
             .iter()
-            .filter(|(id, _)| !live_session_ids.contains(id.as_str()))
+            .filter(|(id, _)| !catalog.sessions.contains_id(id.as_str()))
             .map(|(id, (file, _))| (id.clone(), file.clone()))
             .collect();
         for (id, file) in removed_sessions {
             let _ = std::fs::remove_file(sessions_dir.join(file));
             tracker.session_files.remove(&id);
+            index_batch.session_deletes.push(id);
         }
-        for session in &catalog.sessions {
+
+        let sessions_to_write = catalog.sessions.dirty_or_unbacked_hot_ids();
+        for session_id in sessions_to_write {
+            let Some(session) = catalog.sessions.get_hot(&session_id) else {
+                continue;
+            };
             let disk_view = TheaterSessionDiskRef::from_session(session);
             let h = hash_json_streaming(&disk_view);
             let unchanged = tracker
                 .session_files
-                .get(&session.id)
-                .is_some_and(|(_, prev)| *prev == h);
+                .get(&session_id)
+                .is_some_and(|(_, prev)| *prev != 0 && *prev == h);
+            let card_id = session.card_id.clone();
             if !unchanged || !tracker.migrated {
                 let file_name = tracker
                     .session_files
-                    .get(&session.id)
+                    .get(&session_id)
                     .map(|(f, _)| f.clone())
-                    .unwrap_or_else(|| safe_entity_filename(&session.id));
+                    .unwrap_or_else(|| safe_entity_filename(&session_id));
                 write_atomic_compact_json(&sessions_dir.join(&file_name), &disk_view)?;
                 tracker
                     .session_files
-                    .insert(session.id.clone(), (file_name, h));
+                    .insert(session_id.clone(), (file_name.clone(), h));
+                let card_hint = catalog.cards.get_hot(&card_id).cloned();
+                catalog
+                    .sessions
+                    .mark_persisted(&session_id, file_name.clone(), card_hint.as_ref(), None);
+                if let Some(summary) = catalog.sessions.summary(&session_id).cloned() {
+                    index_batch
+                        .session_upserts
+                        .push((session_id, file_name, summary));
+                }
+            } else if let Some((file_name, _)) = tracker.session_files.get(&session_id).cloned() {
+                let card_hint = catalog.cards.get_hot(&card_id).cloned();
+                catalog
+                    .sessions
+                    .mark_persisted(&session_id, file_name, card_hint.as_ref(), None);
             }
         }
 
@@ -826,6 +787,8 @@ impl TheaterManager {
             tracker.meta_hash = Some(meta_hash);
         }
 
+        apply_index_batch(theater_dir, &index_batch);
+
         if !tracker.migrated {
             tracker.migrated = true;
             let legacy_path = theater_dir.join("catalog.json");
@@ -843,7 +806,7 @@ impl TheaterManager {
 
     fn write_catalog_split_dirty(
         theater_dir: &Path,
-        catalog: &TheaterCatalog,
+        catalog: &mut TheaterCatalog,
         dirty: &DirtyCatalogSet,
         tracker: &mut SplitStorageTracker,
     ) -> Result<()> {
@@ -852,12 +815,13 @@ impl TheaterManager {
         }
 
         let mut need_meta = dirty.meta_dirty;
+        let mut index_batch = IndexBatchUpdate::new();
 
         if !dirty.dirty_card_ids.is_empty() {
             let cards_dir = theater_dir.join(CATALOG_CARDS_DIR);
             std::fs::create_dir_all(&cards_dir)?;
             for card_id in &dirty.dirty_card_ids {
-                if let Some(card) = catalog.cards.iter().find(|c| &c.id == card_id) {
+                if let Some(card) = catalog.cards.get_hot(card_id) {
                     let is_new = !tracker.card_files.contains_key(card_id);
                     let file_name = tracker
                         .card_files
@@ -865,13 +829,23 @@ impl TheaterManager {
                         .map(|(f, _)| f.clone())
                         .unwrap_or_else(|| safe_entity_filename(card_id));
                     let h = write_atomic_compact_json_hashed(&cards_dir.join(&file_name), card)?;
-                    tracker.card_files.insert(card_id.clone(), (file_name, h));
+                    tracker
+                        .card_files
+                        .insert(card_id.clone(), (file_name.clone(), h));
+                    let summary = CardSummary::from_card(card);
+                    index_batch
+                        .card_upserts
+                        .push((card_id.clone(), file_name.clone(), summary));
+                    catalog.cards.mark_persisted(card_id, file_name, None);
                     if is_new {
                         need_meta = true;
                     }
-                } else if let Some((file_name, _)) = tracker.card_files.remove(card_id) {
-                    let _ = std::fs::remove_file(cards_dir.join(file_name));
-                    need_meta = true;
+                } else if !catalog.cards.contains_id(card_id) {
+                    if let Some((file_name, _)) = tracker.card_files.remove(card_id) {
+                        let _ = std::fs::remove_file(cards_dir.join(file_name));
+                        need_meta = true;
+                    }
+                    index_batch.card_deletes.push(card_id.clone());
                 }
             }
         }
@@ -880,7 +854,7 @@ impl TheaterManager {
             let sessions_dir = theater_dir.join(CATALOG_SESSIONS_DIR);
             std::fs::create_dir_all(&sessions_dir)?;
             for session_id in &dirty.dirty_session_ids {
-                if let Some(session) = catalog.sessions.iter().find(|s| &s.id == session_id) {
+                if let Some(session) = catalog.sessions.get_hot(session_id) {
                     let is_new = !tracker.session_files.contains_key(session_id);
                     let file_name = tracker
                         .session_files
@@ -888,17 +862,35 @@ impl TheaterManager {
                         .map(|(f, _)| f.clone())
                         .unwrap_or_else(|| safe_entity_filename(session_id));
                     let disk_view = TheaterSessionDiskRef::from_session(session);
-                    let h =
-                        write_atomic_compact_json_hashed(&sessions_dir.join(&file_name), &disk_view)?;
+                    let card_id = session.card_id.clone();
+                    let h = write_atomic_compact_json_hashed(
+                        &sessions_dir.join(&file_name),
+                        &disk_view,
+                    )?;
                     tracker
                         .session_files
-                        .insert(session_id.clone(), (file_name, h));
+                        .insert(session_id.clone(), (file_name.clone(), h));
+                    let card_hint = catalog.cards.get_hot(&card_id).cloned();
+                    catalog.sessions.mark_persisted(
+                        session_id,
+                        file_name.clone(),
+                        card_hint.as_ref(),
+                        None,
+                    );
+                    if let Some(summary) = catalog.sessions.summary(session_id).cloned() {
+                        index_batch
+                            .session_upserts
+                            .push((session_id.clone(), file_name, summary));
+                    }
                     if is_new {
                         need_meta = true;
                     }
-                } else if let Some((file_name, _)) = tracker.session_files.remove(session_id) {
-                    let _ = std::fs::remove_file(sessions_dir.join(file_name));
-                    need_meta = true;
+                } else if !catalog.sessions.contains_id(session_id) {
+                    if let Some((file_name, _)) = tracker.session_files.remove(session_id) {
+                        let _ = std::fs::remove_file(sessions_dir.join(file_name));
+                        need_meta = true;
+                    }
+                    index_batch.session_deletes.push(session_id.clone());
                 }
             }
         }
@@ -935,32 +927,48 @@ impl TheaterManager {
                 write_atomic_compact_json_hashed(&theater_dir.join(CATALOG_META_FILE), &meta_ref)?;
             tracker.meta_hash = Some(meta_h);
         }
+
+        apply_index_batch(theater_dir, &index_batch);
         Ok(())
     }
 
     fn write_dirty_snapshot(
         theater_dir: &Path,
-        snapshot: DirtyCatalogSnapshot,
+        mut snapshot: DirtyCatalogSnapshot,
         tracker: &mut SplitStorageTracker,
-    ) -> Result<()> {
-        if let Some(full_catalog) = snapshot.full_catalog {
-            return Self::write_catalog_split_full(theater_dir, &full_catalog, tracker);
+    ) -> Result<FlushedEntityVersions> {
+        let mut flushed = FlushedEntityVersions {
+            cards: Vec::new(),
+            sessions: Vec::new(),
+        };
+        if let Some(ref mut full_catalog) = snapshot.full_catalog {
+            Self::write_catalog_split_full(theater_dir, full_catalog, tracker)?;
+            return Ok(flushed);
         }
+
+        let mut index_batch = IndexBatchUpdate::new();
 
         if !snapshot.cards.is_empty() {
             let cards_dir = theater_dir.join(CATALOG_CARDS_DIR);
             std::fs::create_dir_all(&cards_dir)?;
             for (card_id, card_opt) in snapshot.cards {
-                if let Some(card) = card_opt {
+                if let Some((card, dirty_gen, summary)) = card_opt {
                     let file_name = tracker
                         .card_files
                         .get(&card_id)
                         .map(|(f, _)| f.clone())
                         .unwrap_or_else(|| safe_entity_filename(&card_id));
                     let h = write_atomic_compact_json_hashed(&cards_dir.join(&file_name), &card)?;
-                    tracker.card_files.insert(card_id, (file_name, h));
+                    tracker
+                        .card_files
+                        .insert(card_id.clone(), (file_name.clone(), h));
+                    index_batch
+                        .card_upserts
+                        .push((card_id.clone(), file_name.clone(), summary));
+                    flushed.cards.push((card_id, file_name, dirty_gen));
                 } else if let Some((file_name, _)) = tracker.card_files.remove(&card_id) {
                     let _ = std::fs::remove_file(cards_dir.join(file_name));
+                    index_batch.card_deletes.push(card_id);
                 }
             }
         }
@@ -969,18 +977,27 @@ impl TheaterManager {
             let sessions_dir = theater_dir.join(CATALOG_SESSIONS_DIR);
             std::fs::create_dir_all(&sessions_dir)?;
             for (session_id, session_opt) in snapshot.sessions {
-                if let Some(session) = session_opt {
+                if let Some((session, dirty_gen, summary)) = session_opt {
                     let file_name = tracker
                         .session_files
                         .get(&session_id)
                         .map(|(f, _)| f.clone())
                         .unwrap_or_else(|| safe_entity_filename(&session_id));
                     let disk_view = TheaterSessionDiskRef::from_session(&session);
-                    let h =
-                        write_atomic_compact_json_hashed(&sessions_dir.join(&file_name), &disk_view)?;
-                    tracker.session_files.insert(session_id, (file_name, h));
+                    let h = write_atomic_compact_json_hashed(
+                        &sessions_dir.join(&file_name),
+                        &disk_view,
+                    )?;
+                    tracker
+                        .session_files
+                        .insert(session_id.clone(), (file_name.clone(), h));
+                    index_batch
+                        .session_upserts
+                        .push((session_id.clone(), file_name.clone(), summary));
+                    flushed.sessions.push((session_id, file_name, dirty_gen));
                 } else if let Some((file_name, _)) = tracker.session_files.remove(&session_id) {
                     let _ = std::fs::remove_file(sessions_dir.join(file_name));
+                    index_batch.session_deletes.push(session_id);
                 }
             }
         }
@@ -997,7 +1014,9 @@ impl TheaterManager {
                         .unwrap_or_else(|| safe_entity_filename(&preset_id));
                     let h =
                         write_atomic_compact_json_hashed(&presets_dir.join(&file_name), &preset)?;
-                    tracker.preset_files.insert(preset_id, (file_name, h));
+                    tracker
+                        .preset_files
+                        .insert(preset_id, (file_name, h));
                 } else if let Some((file_name, _)) = tracker.preset_files.remove(&preset_id) {
                     let _ = std::fs::remove_file(presets_dir.join(file_name));
                 }
@@ -1009,7 +1028,9 @@ impl TheaterManager {
                 write_atomic_compact_json_hashed(&theater_dir.join(CATALOG_META_FILE), &meta)?;
             tracker.meta_hash = Some(meta_h);
         }
-        Ok(())
+
+        apply_index_batch(theater_dir, &index_batch);
+        Ok(flushed)
     }
 
     fn get_preset_storage_unlocked(&self, preset_id: &str) -> Result<BTreeMap<String, String>> {
@@ -1090,7 +1111,7 @@ impl TheaterManager {
         self.set_preset_storage_unlocked(preset_id, current)
     }
 
-    pub(crate) fn save_catalog(&self, catalog: &TheaterCatalog) -> Result<()> {
+    pub(crate) fn save_catalog(&self, catalog: &mut TheaterCatalog) -> Result<()> {
         self.sync_gallery_dir_index(catalog);
         let mut tracker = self
             .storage_tracker
@@ -1124,7 +1145,11 @@ impl TheaterManager {
     /// (plus `catalog_meta.json` if the session is brand-new or deleted) without hashing or touching
     /// any unchanged cards, presets, or other sessions, and without degrading to full `save_catalog`
     /// when unrelated entities are pending debounced flush.
-    pub(crate) fn save_single_session(&self, catalog: &TheaterCatalog, session_id: &str) -> Result<()> {
+    pub(crate) fn save_single_session(
+        &self,
+        catalog: &mut TheaterCatalog,
+        session_id: &str,
+    ) -> Result<()> {
         let mut tracker = self
             .storage_tracker
             .lock()
@@ -1161,7 +1186,7 @@ impl TheaterManager {
 
     pub(crate) fn save_session_and_meta(
         &self,
-        catalog: &TheaterCatalog,
+        catalog: &mut TheaterCatalog,
         session_id: &str,
     ) -> Result<()> {
         self.sync_gallery_dir_index(catalog);
@@ -1203,7 +1228,11 @@ impl TheaterManager {
         Ok(())
     }
 
-    pub(crate) fn save_single_card(&self, catalog: &TheaterCatalog, card_id: &str) -> Result<()> {
+    pub(crate) fn save_single_card(
+        &self,
+        catalog: &mut TheaterCatalog,
+        card_id: &str,
+    ) -> Result<()> {
         self.sync_gallery_dir_index(catalog);
         let mut tracker = self
             .storage_tracker
@@ -1241,7 +1270,7 @@ impl TheaterManager {
 
     pub(crate) fn save_single_preset(
         &self,
-        catalog: &TheaterCatalog,
+        catalog: &mut TheaterCatalog,
         preset_id: &str,
     ) -> Result<()> {
         let mut tracker = self
@@ -1278,7 +1307,7 @@ impl TheaterManager {
         Ok(())
     }
 
-    pub(crate) fn save_meta_only(&self, catalog: &TheaterCatalog) -> Result<()> {
+    pub(crate) fn save_meta_only(&self, catalog: &mut TheaterCatalog) -> Result<()> {
         self.sync_gallery_dir_index(catalog);
         let mut tracker = self
             .storage_tracker
@@ -1427,24 +1456,44 @@ impl TheaterManager {
                                     full_catalog: Some(guard.clone()),
                                 }
                             } else {
-                                let cards: Vec<(String, Option<CharacterCard>)> = taken
+                                let cards: Vec<(String, Option<(CharacterCard, u64, CardSummary)>)> = taken
                                     .dirty_card_ids
                                     .iter()
                                     .map(|id| {
-                                        (
-                                            id.clone(),
-                                            guard.cards.iter().find(|c| &c.id == id).cloned(),
-                                        )
+                                        let item = guard.cards.get_hot_entry(id).map(|e| {
+                                            (
+                                                e.value.clone(),
+                                                e.dirty_gen,
+                                                CardSummary::from_card(&e.value),
+                                            )
+                                        });
+                                        (id.clone(), item)
                                     })
                                     .collect();
-                                let sessions: Vec<(String, Option<TheaterSession>)> = taken
+                                let sessions: Vec<(
+                                    String,
+                                    Option<(TheaterSession, u64, SessionSummary)>,
+                                )> = taken
                                     .dirty_session_ids
                                     .iter()
                                     .map(|id| {
-                                        (
-                                            id.clone(),
-                                            guard.sessions.iter().find(|s| &s.id == id).cloned(),
-                                        )
+                                        let item = guard.sessions.get_hot_entry(id).map(|e| {
+                                            let card_hint =
+                                                guard.cards.get_hot(&e.value.card_id);
+                                            let prev_g = guard
+                                                .sessions
+                                                .summary(id)
+                                                .and_then(|s| s.greeting_index);
+                                            let resolved_g =
+                                                infer_session_greeting_index(&e.value, card_hint)
+                                                    .or(prev_g);
+                                            let preview = extract_session_opening_preview(&e.value);
+                                            let summary = SessionSummary::from_session(
+                                                &e.value, resolved_g, preview,
+                                            );
+                                            (e.value.clone(), e.dirty_gen, summary)
+                                        });
+                                        (id.clone(), item)
                                     })
                                     .collect();
                                 let presets: Vec<(String, Option<TheaterPreset>)> = taken
@@ -1476,24 +1525,49 @@ impl TheaterManager {
                         let tracker_clone = Arc::clone(&tracker);
                         let dirty_clone = Arc::clone(&dirty);
                         let flushed_clone = Arc::clone(&flushed);
-                        let write_res = tokio::task::spawn_blocking(move || -> Result<bool> {
-                            let mut guard = tracker_clone.lock().unwrap_or_else(|p| p.into_inner());
-                            // Abort stale snapshot write if a newer synchronous save or mutation advanced dirty_version.
-                            if dirty_clone.load(Ordering::SeqCst) != latest
-                                || flushed_clone.load(Ordering::SeqCst) >= latest
-                            {
-                                return Ok(false);
-                            }
-                            Self::write_dirty_snapshot(&dir_clone, snapshot, &mut guard)?;
-                            flushed_clone.store(latest, Ordering::SeqCst);
-                            Ok(true)
-                        })
-                        .await;
+                        let write_res =
+                            tokio::task::spawn_blocking(move || -> Result<Option<FlushedEntityVersions>> {
+                                let mut guard =
+                                    tracker_clone.lock().unwrap_or_else(|p| p.into_inner());
+                                // Abort stale snapshot write if a newer synchronous save or mutation advanced dirty_version.
+                                if dirty_clone.load(Ordering::SeqCst) != latest
+                                    || flushed_clone.load(Ordering::SeqCst) >= latest
+                                {
+                                    return Ok(None);
+                                }
+                                let flushed_vers =
+                                    Self::write_dirty_snapshot(&dir_clone, snapshot, &mut guard)?;
+                                flushed_clone.store(latest, Ordering::SeqCst);
+                                Ok(Some(flushed_vers))
+                            })
+                            .await;
                         match write_res {
-                            Ok(Ok(true)) => {
+                            Ok(Ok(Some(flushed_vers))) => {
                                 writes.fetch_add(1, Ordering::SeqCst);
+                                if !flushed_vers.cards.is_empty()
+                                    || !flushed_vers.sessions.is_empty()
+                                {
+                                    let mut cat_guard =
+                                        catalog.lock().unwrap_or_else(|p| p.into_inner());
+                                    for (cid, fname, gen) in flushed_vers.cards {
+                                        cat_guard.cards.mark_persisted(&cid, fname, Some(gen));
+                                    }
+                                    for (sid, fname, gen) in flushed_vers.sessions {
+                                        let card_hint = cat_guard
+                                            .sessions
+                                            .get_hot(&sid)
+                                            .and_then(|s| cat_guard.cards.get_hot(&s.card_id))
+                                            .cloned();
+                                        cat_guard.sessions.mark_persisted(
+                                            &sid,
+                                            fname,
+                                            card_hint.as_ref(),
+                                            Some(gen),
+                                        );
+                                    }
+                                }
                             }
-                            Ok(Ok(false)) => {
+                            Ok(Ok(None)) => {
                                 // Re-merge taken dirty IDs if a newer mutation superseded this flush.
                                 if flushed.load(Ordering::SeqCst) < dirty.load(Ordering::SeqCst) {
                                     let mut d_guard = dirty_entities
@@ -1545,7 +1619,7 @@ impl TheaterManager {
         if dirty <= self.catalog_flushed_version.load(Ordering::SeqCst) {
             return Ok(false);
         }
-        let guard = self.lock_catalog();
+        let mut guard = self.lock_catalog();
         let latest = self.catalog_dirty_version.load(Ordering::SeqCst);
         if latest <= self.catalog_flushed_version.load(Ordering::SeqCst) {
             return Ok(false);
@@ -1568,9 +1642,12 @@ impl TheaterManager {
             return Ok(false);
         }
         let ver = self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Err(err) =
-            Self::write_catalog_split_dirty(&self.theater_dir, &guard, &pending_dirty, &mut tracker)
-        {
+        if let Err(err) = Self::write_catalog_split_dirty(
+            &self.theater_dir,
+            &mut guard,
+            &pending_dirty,
+            &mut tracker,
+        ) {
             let mut d = self
                 .dirty_entities
                 .lock()
@@ -1595,7 +1672,21 @@ impl TheaterManager {
         self.catalog_loaded.load(Ordering::Acquire)
     }
 
-    /// Pre-hydrate the split Theater catalog into RAM when not yet loaded.
+    /// Returns lightweight cache residency and index statistics for telemetry and baseline tests.
+    pub fn cache_stats(&self) -> TheaterCacheStats {
+        let catalog = self.lock_catalog();
+        TheaterCacheStats {
+            indexed_cards: catalog.cards.len(),
+            hot_cards: catalog.cards.hot_len(),
+            max_hot_cards: catalog.cards.max_hot(),
+            indexed_sessions: catalog.sessions.len(),
+            hot_sessions: catalog.sessions.hot_len(),
+            max_hot_sessions: catalog.sessions.max_hot(),
+            index_db_exists: self.theater_dir.join(THEATER_INDEX_DB_FILE).is_file(),
+        }
+    }
+
+    /// Pre-hydrate the split Theater catalog metadata index when not yet loaded.
     /// Designed for low-priority background `spawn_blocking` warm-up after companion startup.
     pub fn prewarm_catalog(&self) -> bool {
         if self.catalog_loaded.load(Ordering::Acquire) {
@@ -1611,7 +1702,11 @@ impl TheaterManager {
             poisoned.into_inner()
         });
         if !self.catalog_loaded.load(Ordering::Acquire) {
-            let (mut loaded, mut loaded_tracker) = Self::load_catalog(&self.theater_dir);
+            let (mut loaded, mut loaded_tracker, reconciled_healed_lore, reconciled_healed_cards) =
+                Self::load_catalog(&self.theater_dir);
+            for cid in &reconciled_healed_cards {
+                Self::invalidate_catgod_ledger_for_card(&mut loaded, cid);
+            }
             Self::ensure_builtin_companion_card(&mut loaded);
             Self::ensure_builtin_presets(&mut loaded);
             let migrated_builtin_presets =
@@ -1619,7 +1714,8 @@ impl TheaterManager {
             let migrated_presets = Self::migrate_legacy_external_preset_caps(&mut loaded);
             let migrated_post_history_presets =
                 Self::migrate_stale_post_history_blocks(&mut loaded.presets);
-            let healed_lore_entries = Self::heal_legacy_at_depth_lorebook_entries(&mut loaded);
+            let healed_lore_entries =
+                reconciled_healed_lore + Self::heal_legacy_at_depth_lorebook_entries(&mut loaded);
             Self::ensure_builtin_personas(&mut loaded);
             let backfilled = Self::backfill_card_tavern_helper_scripts_from_avatars(
                 &self.theater_dir,
@@ -1636,9 +1732,11 @@ impl TheaterManager {
                 || migrated_post_history_presets > 0
                 || healed_lore_entries > 0
             {
-                if let Err(err) =
-                    Self::write_catalog_split_full(&self.theater_dir, &loaded, &mut loaded_tracker)
-                {
+                if let Err(err) = Self::write_catalog_split_full(
+                    &self.theater_dir,
+                    &mut loaded,
+                    &mut loaded_tracker,
+                ) {
                     tracing::warn!(
                         "Failed to persist migrated builtins ({migrated_builtin_presets}) / migrated presets ({migrated_presets}) / migrated postHistory ({migrated_post_history_presets}) / healed lore entries ({healed_lore_entries}) / backfilled scripts ({backfilled}) / backfilled ruby ({backfilled_ruby}): {err}"
                     );
@@ -1695,15 +1793,15 @@ impl TheaterManager {
 
     pub(super) fn sync_gallery_dir_index(&self, catalog: &TheaterCatalog) {
         let mut next = BTreeMap::new();
-        for card in &catalog.cards {
+        for card_id in catalog.cards.order() {
             let dir = catalog
                 .card_gallery_dirs
-                .get(&card.id)
+                .get(card_id)
                 .map(String::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from)
-                .unwrap_or_else(|| self.default_card_gallery_dir(&card.id));
-            next.insert(card.id.clone(), dir);
+                .unwrap_or_else(|| self.default_card_gallery_dir(card_id));
+            next.insert(card_id.clone(), dir);
         }
         if let Ok(mut idx) = self.gallery_dir_index.write() {
             *idx = next;
@@ -1769,16 +1867,20 @@ impl TheaterManager {
         let project_root = theater_dir.parent().and_then(Path::parent);
         let mut backfilled = 0usize;
 
-        for card in &mut catalog.cards {
-            if card.id == BUILTIN_ELAINA_CARD_ID || !card.tavern_helper_scripts.is_empty() {
-                continue;
-            }
+        let candidate_cards: Vec<(String, Option<String>)> = catalog
+            .cards
+            .summaries_in_order()
+            .filter(|c| c.id != BUILTIN_ELAINA_CARD_ID && c.tavern_helper_script_count == 0)
+            .map(|c| (c.id.clone(), c.avatar_path.clone()))
+            .collect();
+
+        for (card_id, avatar_path) in candidate_cards {
             let mut candidates: Vec<PathBuf> = Vec::with_capacity(6);
             for ext in ["png", "webp", "jpg"] {
-                candidates.push(avatars_dir_upper.join(format!("{}.{ext}", card.id)));
-                candidates.push(avatars_dir_lower.join(format!("{}.{ext}", card.id)));
+                candidates.push(avatars_dir_upper.join(format!("{card_id}.{ext}")));
+                candidates.push(avatars_dir_lower.join(format!("{card_id}.{ext}")));
             }
-            if let Some(raw_av) = card.avatar_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(raw_av) = avatar_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 let av_path = PathBuf::from(raw_av);
                 if av_path.is_absolute() {
                     candidates.push(av_path);
@@ -1808,8 +1910,10 @@ impl TheaterManager {
                         data.get("extensions"),
                     );
                     if !scripts.is_empty() {
-                        card.tavern_helper_scripts = scripts;
-                        backfilled += 1;
+                        if let Some(card) = catalog.cards.get_mut(&card_id) {
+                            card.tavern_helper_scripts = scripts;
+                            backfilled += 1;
+                        }
                     }
                     break;
                 }
@@ -1841,21 +1945,20 @@ impl TheaterManager {
         let project_root = theater_dir.parent().and_then(Path::parent);
         let mut backfilled = 0usize;
 
-        for card in &mut catalog.cards {
-            if card.id == BUILTIN_ELAINA_CARD_ID || card.ruby_analyzer_config.is_some() {
-                continue;
-            }
+        let candidate_cards: Vec<(String, Option<String>)> = catalog
+            .cards
+            .summaries_in_order()
+            .filter(|c| c.id != BUILTIN_ELAINA_CARD_ID && !c.has_ruby_analyzer)
+            .map(|c| (c.id.clone(), c.avatar_path.clone()))
+            .collect();
+
+        for (card_id, avatar_path) in candidate_cards {
             let mut candidates: Vec<PathBuf> = Vec::with_capacity(6);
             for ext in ["png", "webp", "jpg"] {
-                candidates.push(avatars_dir_upper.join(format!("{}.{ext}", card.id)));
-                candidates.push(avatars_dir_lower.join(format!("{}.{ext}", card.id)));
+                candidates.push(avatars_dir_upper.join(format!("{card_id}.{ext}")));
+                candidates.push(avatars_dir_lower.join(format!("{card_id}.{ext}")));
             }
-            if let Some(raw_av) = card
-                .avatar_path
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+            if let Some(raw_av) = avatar_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 let av_path = PathBuf::from(raw_av);
                 if av_path.is_absolute() {
                     candidates.push(av_path);
@@ -1882,8 +1985,10 @@ impl TheaterManager {
                         .filter(|v| v.is_object())
                         .unwrap_or(&root_val);
                     if let Some(cfg) = extract_ruby_analyzer_from_card_data(data) {
-                        card.ruby_analyzer_config = Some(cfg);
-                        backfilled += 1;
+                        if let Some(card) = catalog.cards.get_mut(&card_id) {
+                            card.ruby_analyzer_config = Some(cfg);
+                            backfilled += 1;
+                        }
                     }
                     break;
                 }
@@ -1896,12 +2001,10 @@ impl TheaterManager {
         backfilled
     }
     pub(super) fn ensure_builtin_companion_card(catalog: &mut TheaterCatalog) {
-        if catalog.cards.iter().any(|c| c.id == BUILTIN_ELAINA_CARD_ID) {
+        if catalog.cards.contains_id(BUILTIN_ELAINA_CARD_ID) {
             return;
         }
-        catalog.cards.insert(
-            0,
-            CharacterCard {
+        catalog.cards.insert_front(CharacterCard {
                 id: BUILTIN_ELAINA_CARD_ID.into(),
                 name: "伊蕾娜 (灰之魔女)".into(),
                 character_version: String::new(),
@@ -1926,8 +2029,7 @@ impl TheaterManager {
                 regex_scripts: Vec::new(),
                 tavern_helper_scripts: Vec::new(),
                 ruby_analyzer_config: None,
-            },
-        );
+            });
     }
 
     pub fn snapshot(&self) -> Result<Value> {
@@ -1939,85 +2041,118 @@ impl TheaterManager {
         slim: bool,
         active_card_id: Option<&str>,
     ) -> Result<Value> {
-        let catalog = self.lock_catalog();
+        let mut catalog = self.lock_catalog();
         let active_card_id = active_card_id.map(str::trim).filter(|s| !s.is_empty());
-        let cards_by_id: std::collections::HashMap<&str, &CharacterCard> = catalog
-            .cards
-            .iter()
-            .map(|c| (c.id.as_str(), c))
-            .collect();
         let mut summary_cache = self
             .session_summary_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let live_session_ids: std::collections::HashSet<&str> =
-            catalog.sessions.iter().map(|s| s.id.as_str()).collect();
+        let live_session_ids: std::collections::HashSet<&str> = catalog
+            .sessions
+            .order()
+            .iter()
+            .map(String::as_str)
+            .collect();
         summary_cache.retain(|id, _| live_session_ids.contains(id.as_str()));
 
-        let sessions: Vec<Value> = catalog
-            .sessions
+        let session_ids: Vec<String> = catalog.sessions.order().to_vec();
+        let sessions: Vec<Value> = session_ids
             .iter()
-            .map(|s| {
-                let opening_len = s
-                    .turns
-                    .iter()
-                    .find(|t| t.role == "stage")
-                    .and_then(|t| t.beats.first())
-                    .map(|b| b.display_text.len())
-                    .unwrap_or(0);
-                let fp = (s.updated_at.clone(), s.greeting_index, s.turns.len(), opening_len);
-                let (resolved_greeting_idx, opening_preview) = match summary_cache.get(&s.id) {
-                    Some(cached) if cached.fingerprint == fp => {
-                        (cached.greeting_index, cached.opening_preview.clone())
-                    }
-                    _ => {
-                        let card = cards_by_id.get(s.card_id.as_str()).copied();
-                        let g_idx = infer_session_greeting_index(s, card);
-                        let preview = extract_session_opening_preview(s);
-                        summary_cache.insert(
-                            s.id.clone(),
-                            CachedSessionSummary {
-                                fingerprint: fp,
-                                greeting_index: g_idx,
-                                opening_preview: preview.clone(),
-                            },
-                        );
-                        (g_idx, preview)
-                    }
-                };
-                json!({
-                    "id": s.id,
-                    "title": s.title,
-                    "cardId": s.card_id,
-                    "greetingIndex": resolved_greeting_idx,
-                    "openingPreview": opening_preview,
-                    "memoryScope": s.memory_scope,
-                    "flowbackOptIn": s.flowback_opt_in,
-                    "presetId": s.preset_id,
-                    "personaId": s.persona_id,
-                    "userNameOverride": s.user_name_override,
-                    "providerOverride": s.provider_override,
-                    "modelOverride": s.model_override,
-                    "worldbookIds": s.worldbook_ids,
-                    "turnCount": s.turns.len(),
-                    "currentSceneTag": s.current_scene_tag,
-                    "currentBackgroundPath": s.current_background_path,
-                    "guestCardIds": s.guest_card_ids,
-                    "speakerVoiceMap": s.speaker_voice_map,
-                    "updatedAt": s.updated_at,
-                })
+            .filter_map(|sid| {
+                if let Some(s) = catalog.sessions.get_hot(sid) {
+                    let opening_len = s
+                        .turns
+                        .iter()
+                        .find(|t| t.role == "stage")
+                        .and_then(|t| t.beats.first())
+                        .map(|b| b.display_text.len())
+                        .unwrap_or(0);
+                    let fp = (s.updated_at.clone(), s.greeting_index, s.turns.len(), opening_len);
+                    let (resolved_greeting_idx, opening_preview) = match summary_cache.get(&s.id) {
+                        Some(cached) if cached.fingerprint == fp => {
+                            (cached.greeting_index, cached.opening_preview.clone())
+                        }
+                        _ => {
+                            let card = catalog.cards.get_hot(&s.card_id);
+                            let g_idx = infer_session_greeting_index(s, card).or_else(|| {
+                                catalog
+                                    .sessions
+                                    .summary(&s.id)
+                                    .and_then(|sum| sum.greeting_index)
+                            });
+                            let preview = extract_session_opening_preview(s);
+                            summary_cache.insert(
+                                s.id.clone(),
+                                CachedSessionSummary {
+                                    fingerprint: fp,
+                                    greeting_index: g_idx,
+                                    opening_preview: preview.clone(),
+                                },
+                            );
+                            (g_idx, preview)
+                        }
+                    };
+                    Some(json!({
+                        "id": s.id,
+                        "title": s.title,
+                        "cardId": s.card_id,
+                        "greetingIndex": resolved_greeting_idx,
+                        "openingPreview": opening_preview,
+                        "memoryScope": s.memory_scope,
+                        "flowbackOptIn": s.flowback_opt_in,
+                        "presetId": s.preset_id,
+                        "personaId": s.persona_id,
+                        "userNameOverride": s.user_name_override,
+                        "providerOverride": s.provider_override,
+                        "modelOverride": s.model_override,
+                        "worldbookIds": s.worldbook_ids,
+                        "turnCount": s.turns.len(),
+                        "currentSceneTag": s.current_scene_tag,
+                        "currentBackgroundPath": s.current_background_path,
+                        "guestCardIds": s.guest_card_ids,
+                        "speakerVoiceMap": s.speaker_voice_map,
+                        "updatedAt": s.updated_at,
+                    }))
+                } else {
+                    catalog
+                        .sessions
+                        .summary(sid)
+                        .map(SessionSummary::to_snapshot_ipc_value)
+                }
             })
             .collect();
         drop(summary_cache);
 
-        let cards: Vec<Value> = catalog
-            .cards
+        let card_ids: Vec<String> = catalog.cards.order().to_vec();
+        let cards: Vec<Value> = card_ids
             .iter()
-            .map(|c| {
-                let is_slim_card = slim && active_card_id != Some(c.id.as_str());
-                let gallery_dir = catalog.card_gallery_dirs.get(&c.id).map(String::as_str);
-                let mut val = serialize_card_for_ipc(c, is_slim_card, gallery_dir);
-                if let Some(pref) = catalog.card_consciousness_prefs.get(&c.id) {
+            .filter_map(|cid| {
+                let is_slim_card = slim && active_card_id != Some(cid.as_str());
+                let gallery_dir = catalog.card_gallery_dirs.get(cid).cloned();
+                let mut val = if is_slim_card {
+                    if let Some(hot_card) = catalog.cards.get_hot(cid) {
+                        serialize_card_for_ipc(hot_card, true, gallery_dir.as_deref())
+                    } else {
+                        catalog
+                            .cards
+                            .summary(cid)?
+                            .to_slim_ipc_value(gallery_dir.as_deref())
+                    }
+                } else if slim {
+                    // Explicit active card in slim mode: load into hot cache on demand.
+                    let full_card = catalog.cards.get(cid)?;
+                    serialize_card_for_ipc(full_card, false, gallery_dir.as_deref())
+                } else {
+                    // Full snapshot (`slim=false`): read cold cards transiently so we do NOT
+                    // bloat or thrash the bounded LRU hot cache.
+                    if let Some(hot_card) = catalog.cards.get_hot(cid) {
+                        serialize_card_for_ipc(hot_card, false, gallery_dir.as_deref())
+                    } else {
+                        let transient = catalog.cards.read_transient(cid)?;
+                        serialize_card_for_ipc(&transient, false, gallery_dir.as_deref())
+                    }
+                };
+                if let Some(pref) = catalog.card_consciousness_prefs.get(cid) {
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert("consciousnessEnabledPref".into(), json!(pref.enabled));
                         if !is_slim_card {
@@ -2027,7 +2162,7 @@ impl TheaterManager {
                         }
                     }
                 }
-                val
+                Some(val)
             })
             .collect();
 
@@ -2067,15 +2202,15 @@ impl TheaterManager {
     }
 
     pub fn get_card_payload(&self, card_id: &str) -> Result<Value> {
-        let catalog = self.lock_catalog();
+        let mut catalog = self.lock_catalog();
+        let gallery_dir = catalog.card_gallery_dirs.get(card_id).cloned();
+        let pref = catalog.card_consciousness_prefs.get(card_id).cloned();
         let card = catalog
             .cards
-            .iter()
-            .find(|c| c.id == card_id)
+            .get(card_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater card '{card_id}' not found")))?;
-        let gallery_dir = catalog.card_gallery_dirs.get(&card.id).map(String::as_str);
-        let mut card_val = serialize_card_for_ipc(card, false, gallery_dir);
-        if let Some(pref) = catalog.card_consciousness_prefs.get(&card.id) {
+        let mut card_val = serialize_card_for_ipc(card, false, gallery_dir.as_deref());
+        if let Some(pref) = pref {
             if let Some(obj) = card_val.as_object_mut() {
                 obj.insert("consciousnessEnabledPref".into(), json!(pref.enabled));
                 if let Some(ref cfg) = pref.config {
@@ -2120,11 +2255,10 @@ impl TheaterManager {
     }
 
     pub fn get_session_payload(&self, session_id: &str) -> Result<Value> {
-        let catalog = self.lock_catalog();
+        let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter()
-            .find(|s| s.id == session_id)
+            .get(session_id)
             .ok_or_else(|| {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
@@ -2132,12 +2266,10 @@ impl TheaterManager {
     }
 
     pub fn get_session(&self, session_id: &str) -> Result<TheaterSession> {
-        let catalog = self.lock_catalog();
+        let mut catalog = self.lock_catalog();
         catalog
             .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .cloned()
+            .get_cloned(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))
     }
 
@@ -2163,13 +2295,12 @@ impl TheaterManager {
             card.visual_kind = CharacterVisualKind::PortraitSprites;
         }
         let mut catalog = self.lock_catalog();
-        if let Some(existing) = catalog.cards.iter_mut().find(|c| c.id == card.id) {
-            *existing = card.clone();
+        let existed = catalog.cards.contains_id(&card.id);
+        catalog.cards.upsert(card.clone());
+        if existed {
             Self::invalidate_catgod_ledger_for_card(&mut catalog, &card.id);
-        } else {
-            catalog.cards.push(card.clone());
         }
-        self.save_single_card(&catalog, &card.id)?;
+        self.save_single_card(&mut catalog, &card.id)?;
         Ok(card)
     }
 
@@ -2182,13 +2313,12 @@ impl TheaterManager {
         let updated = {
             let card = catalog
                 .cards
-                .iter_mut()
-                .find(|c| c.id == card_id)
+                .get_mut(card_id)
                 .ok_or_else(|| AppError::NotFound(format!("Theater card '{card_id}' not found")))?;
             card.voice_binding = voice_binding;
             card.clone()
         };
-        self.save_single_card(&catalog, card_id)?;
+        self.save_single_card(&mut catalog, card_id)?;
         Ok(updated)
     }
 
@@ -2309,7 +2439,7 @@ impl TheaterManager {
 
     pub fn list_card_gallery_files(&self, card_id: &str) -> Result<TheaterCardGalleryScan> {
         let catalog = self.lock_catalog();
-        if !catalog.cards.iter().any(|c| c.id == card_id) {
+        if !catalog.cards.contains_id(card_id) {
             return Err(AppError::NotFound(format!(
                 "Theater card '{card_id}' not found"
             )));
@@ -2410,7 +2540,7 @@ impl TheaterManager {
         }
         {
             let mut catalog = self.lock_catalog();
-            if !catalog.cards.iter().any(|c| c.id == card_id) {
+            if !catalog.cards.contains_id(card_id) {
                 return Err(AppError::NotFound(format!(
                     "Theater card '{card_id}' not found"
                 )));
@@ -2423,7 +2553,7 @@ impl TheaterManager {
                     catalog.card_gallery_dirs.remove(card_id);
                 }
             }
-            self.save_meta_only(&catalog)?;
+            self.save_meta_only(&mut catalog)?;
         }
         self.list_card_gallery_files(card_id)
     }
@@ -2817,9 +2947,7 @@ impl TheaterManager {
             ));
         }
         let mut catalog = self.lock_catalog();
-        let before = catalog.cards.len();
-        catalog.cards.retain(|c| c.id != card_id);
-        let removed = catalog.cards.len() < before;
+        let removed = catalog.cards.remove(card_id);
         if removed {
             catalog.card_persona_prefs.remove(card_id);
             catalog.card_worldbook_prefs.remove(card_id);
@@ -2830,8 +2958,8 @@ impl TheaterManager {
             catalog.card_gallery_dirs.remove(card_id);
             catalog.card_vars.remove(card_id);
             catalog.subscriptions.retain(|s| s.target_id != card_id);
-            self.save_single_card(&catalog, card_id)?;
-            self.save_meta_only(&catalog)?;
+            self.save_single_card(&mut catalog, card_id)?;
+            self.save_meta_only(&mut catalog)?;
         }
         Ok(removed)
     }
@@ -2842,7 +2970,7 @@ impl TheaterManager {
         mode: TheaterRenderMode,
     ) -> Result<BTreeMap<String, TheaterRenderMode>> {
         let mut catalog = self.lock_catalog();
-        if !catalog.cards.iter().any(|c| c.id == card_id) {
+        if !catalog.cards.contains_id(card_id) {
             return Err(AppError::NotFound(format!(
                 "Theater card '{card_id}' not found"
             )));
@@ -2855,7 +2983,7 @@ impl TheaterManager {
                 .insert(card_id.to_string(), mode);
         }
         let prefs = catalog.card_render_mode_prefs.clone();
-        self.save_meta_only(&catalog)?;
+        self.save_meta_only(&mut catalog)?;
         Ok(prefs)
     }
 
@@ -2865,7 +2993,7 @@ impl TheaterManager {
         preset_id: Option<&str>,
     ) -> Result<BTreeMap<String, String>> {
         let mut catalog = self.lock_catalog();
-        if !catalog.cards.iter().any(|c| c.id == card_id) {
+        if !catalog.cards.contains_id(card_id) {
             return Err(AppError::NotFound(format!(
                 "Theater card '{card_id}' not found"
             )));
@@ -2884,14 +3012,14 @@ impl TheaterManager {
             catalog.card_preset_prefs.remove(card_id);
         }
         let prefs = catalog.card_preset_prefs.clone();
-        self.save_meta_only(&catalog)?;
+        self.save_meta_only(&mut catalog)?;
         Ok(prefs)
     }
 
     pub fn set_typography_guide(&self, enabled: bool) -> Result<bool> {
         let mut catalog = self.lock_catalog();
         catalog.inject_typography_guide = enabled;
-        self.save_meta_only(&catalog)?;
+        self.save_meta_only(&mut catalog)?;
         Ok(enabled)
     }
 
@@ -2904,9 +3032,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let card = catalog
             .cards
-            .iter()
-            .find(|c| c.id == card_id)
-            .cloned()
+            .get_cloned(card_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater card '{card_id}' not found")))?;
 
         let now = Utc::now().to_rfc3339();
@@ -3113,25 +3239,23 @@ impl TheaterManager {
             root.variables = Some(init_local_vars);
         }
         let new_session_id = session.id.clone();
-        catalog.sessions.insert(0, session.clone());
+        catalog.sessions.insert_front(session.clone(), Some(&card));
         if global_vars_changed {
-            self.save_session_and_meta(&catalog, &new_session_id)?;
+            self.save_session_and_meta(&mut catalog, &new_session_id)?;
         } else {
-            self.save_single_session(&catalog, &new_session_id)?;
+            self.save_single_session(&mut catalog, &new_session_id)?;
         }
         Ok(session)
     }
 
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
         let mut catalog = self.lock_catalog();
-        let before = catalog.sessions.len();
-        catalog.sessions.retain(|s| s.id != session_id);
-        let removed = catalog.sessions.len() < before;
+        let removed = catalog.sessions.remove(session_id);
         if removed {
             if let Ok(mut cache) = self.session_summary_cache.lock() {
                 cache.remove(session_id);
             }
-            self.save_single_session(&catalog, session_id)?;
+            self.save_single_session(&mut catalog, session_id)?;
         }
         Ok(removed)
     }
@@ -3151,8 +3275,7 @@ impl TheaterManager {
         let valid_wb_ids: Vec<String> = catalog.worldbooks.iter().map(|w| w.id.clone()).collect();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
 
         if let Some(scope) = memory_scope {
@@ -3223,9 +3346,9 @@ impl TheaterManager {
             false
         };
         if meta_changed {
-            self.save_session_and_meta(&catalog, session_id)?;
+            self.save_session_and_meta(&mut catalog, session_id)?;
         } else {
-            self.save_single_session(&catalog, session_id)?;
+            self.save_single_session(&mut catalog, session_id)?;
         }
         Ok(updated)
     }
@@ -3238,13 +3361,12 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         session.title = trimmed.chars().take(80).collect();
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -3264,8 +3386,7 @@ impl TheaterManager {
         let (card_id, updated) = {
             let session = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -3321,9 +3442,9 @@ impl TheaterManager {
                     },
                 );
             }
-            self.save_session_and_meta(&catalog, session_id)?;
+            self.save_session_and_meta(&mut catalog, session_id)?;
         } else {
-            self.save_single_session(&catalog, session_id)?;
+            self.save_single_session(&mut catalog, session_id)?;
         }
         Ok(updated)
     }
@@ -3358,13 +3479,12 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         session.compaction = compaction;
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -3376,13 +3496,12 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         session.stream_output = stream_output;
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -3434,13 +3553,12 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         session.drawing = drawing;
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -3610,8 +3728,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
@@ -3628,7 +3745,7 @@ impl TheaterManager {
         node.user_attachments = rel_paths;
         session.rebuild_active_turns();
         session.updated_at = Utc::now().to_rfc3339();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(())
     }
 
@@ -3645,11 +3762,10 @@ impl TheaterManager {
 
         let mut catalog = self.lock_catalog();
         let valid_card_ids: std::collections::HashSet<String> =
-            catalog.cards.iter().map(|c| c.id.clone()).collect();
+            catalog.cards.order().iter().cloned().collect();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
@@ -3693,7 +3809,7 @@ impl TheaterManager {
 
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -3709,8 +3825,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         let entry = session
             .chronicles
@@ -3734,7 +3849,7 @@ impl TheaterManager {
         }
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -3742,8 +3857,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         let before = session.chronicles.len();
         session.chronicles.retain(|c| c.id != chronicle_id);
@@ -3754,7 +3868,7 @@ impl TheaterManager {
         }
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(updated)
     }
 
@@ -3767,25 +3881,30 @@ impl TheaterManager {
         keys: Option<Vec<String>>,
     ) -> Result<Value> {
         let mut catalog = self.lock_catalog();
-        let session_idx = catalog
-            .sessions
-            .iter()
-            .position(|s| s.id == session_id)
-            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
+        let (sess_card_id, chronicle) = {
+            let session = catalog
+                .sessions
+                .get(session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            let chronicle = session
+                .chronicles
+                .iter()
+                .find(|c| c.id == chronicle_id)
+                .cloned()
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Chronicle '{chronicle_id}' not found"))
+                })?;
+            (session.card_id.clone(), chronicle)
+        };
         let card_name = catalog
             .cards
-            .iter()
-            .find(|c| c.id == catalog.sessions[session_idx].card_id)
+            .summary(&sess_card_id)
             .map(|c| c.name.clone())
             .unwrap_or_else(|| "旅途".into());
-        let chronicle = catalog.sessions[session_idx]
-            .chronicles
-            .iter()
-            .find(|c| c.id == chronicle_id)
-            .cloned()
-            .ok_or_else(|| AppError::NotFound(format!("Chronicle '{chronicle_id}' not found")))?;
 
-        let wb_id = format!("wb_memory_{}", catalog.sessions[session_idx].card_id);
+        let wb_id = format!("wb_memory_{sess_card_id}");
         let wb_name = format!("《{card_name}》· 旅途记忆书");
         let now = Utc::now().to_rfc3339();
 
@@ -3868,14 +3987,21 @@ impl TheaterManager {
             wb
         };
 
-        let session = &mut catalog.sessions[session_idx];
-        if !session.worldbook_ids.iter().any(|id| id == &wb_id) {
-            session.worldbook_ids.push(wb_id);
-        }
-        invalidate_session_catgod_oracle_ledger(session);
-        session.updated_at = now;
-        let session_clone = session.clone();
-        self.save_session_and_meta(&catalog, session_id)?;
+        let session_clone = {
+            let session = catalog
+                .sessions
+                .get_mut(session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            if !session.worldbook_ids.iter().any(|id| id == &wb_id) {
+                session.worldbook_ids.push(wb_id);
+            }
+            invalidate_session_catgod_oracle_ledger(session);
+            session.updated_at = now;
+            session.clone()
+        };
+        self.save_session_and_meta(&mut catalog, session_id)?;
 
         Ok(json!({
             "session": serialize_session_for_ipc(&session_clone)?,
@@ -3904,7 +4030,7 @@ impl TheaterManager {
         if catalog.default_persona_id.is_none() {
             catalog.default_persona_id = Some(persona.id.clone());
         }
-        self.save_meta_only(&catalog)?;
+        self.save_meta_only(&mut catalog)?;
         Ok(persona)
     }
 
@@ -3922,11 +4048,19 @@ impl TheaterManager {
             if catalog.default_persona_id.as_deref() == Some(persona_id) {
                 catalog.default_persona_id = catalog.personas.first().map(|p| p.id.clone());
             }
+            let affected_sessions: Vec<String> = catalog
+                .sessions
+                .summaries_in_order()
+                .filter(|s| s.persona_id.as_deref() == Some(persona_id))
+                .map(|s| s.id.clone())
+                .collect();
             let mut dirty_sessions = Vec::new();
-            for s in &mut catalog.sessions {
-                if s.persona_id.as_deref() == Some(persona_id) {
-                    s.persona_id = None;
-                    dirty_sessions.push(s.id.clone());
+            for sid in affected_sessions {
+                if let Some(s) = catalog.sessions.get_mut(&sid) {
+                    if s.persona_id.as_deref() == Some(persona_id) {
+                        s.persona_id = None;
+                        dirty_sessions.push(sid);
+                    }
                 }
             }
             for pref in catalog.card_persona_prefs.values_mut() {
@@ -3938,9 +4072,9 @@ impl TheaterManager {
                 .card_persona_prefs
                 .retain(|_, pref| pref.persona_id.is_some() || pref.user_name_override.is_some());
             for sid in &dirty_sessions {
-                self.save_single_session(&catalog, sid)?;
+                self.save_single_session(&mut catalog, sid)?;
             }
-            self.save_meta_only(&catalog)?;
+            self.save_meta_only(&mut catalog)?;
         }
         Ok(removed)
     }
@@ -3951,7 +4085,7 @@ impl TheaterManager {
             return Err(AppError::NotFound(format!("Persona '{persona_id}' not found")));
         }
         catalog.default_persona_id = Some(persona_id.to_string());
-        self.save_meta_only(&catalog)?;
+        self.save_meta_only(&mut catalog)?;
         Ok(persona_id.to_string())
     }
 
@@ -3974,7 +4108,7 @@ impl TheaterManager {
             preset.builtin = false;
             catalog.presets.push(preset.clone());
         }
-        self.save_single_preset(&catalog, &preset.id)?;
+        self.save_single_preset(&mut catalog, &preset.id)?;
         Ok(preset)
     }
 
@@ -3992,20 +4126,28 @@ impl TheaterManager {
             if catalog.active_preset_id.as_deref() == Some(preset_id) {
                 catalog.active_preset_id = Some(BUILTIN_PRESET_DIRECT_ID.to_string());
             }
+            let affected_sessions: Vec<String> = catalog
+                .sessions
+                .summaries_in_order()
+                .filter(|s| s.preset_id.as_deref() == Some(preset_id))
+                .map(|s| s.id.clone())
+                .collect();
             let mut dirty_sessions = Vec::new();
-            for s in &mut catalog.sessions {
-                if s.preset_id.as_deref() == Some(preset_id) {
-                    s.preset_id = None;
-                    dirty_sessions.push(s.id.clone());
+            for sid in affected_sessions {
+                if let Some(s) = catalog.sessions.get_mut(&sid) {
+                    if s.preset_id.as_deref() == Some(preset_id) {
+                        s.preset_id = None;
+                        dirty_sessions.push(sid);
+                    }
                 }
             }
             catalog.card_preset_prefs.retain(|_, pid| pid != preset_id);
             catalog.subscriptions.retain(|s| s.target_id != preset_id);
             for sid in &dirty_sessions {
-                self.save_single_session(&catalog, sid)?;
+                self.save_single_session(&mut catalog, sid)?;
             }
-            self.save_single_preset(&catalog, preset_id)?;
-            self.save_meta_only(&catalog)?;
+            self.save_single_preset(&mut catalog, preset_id)?;
+            self.save_meta_only(&mut catalog)?;
         }
         Ok(removed)
     }
@@ -4016,7 +4158,7 @@ impl TheaterManager {
             return Err(AppError::NotFound(format!("Preset '{preset_id}' not found")));
         }
         catalog.active_preset_id = Some(preset_id.to_string());
-        self.save_meta_only(&catalog)?;
+        self.save_meta_only(&mut catalog)?;
         Ok(preset_id.to_string())
     }
 
@@ -4046,7 +4188,7 @@ impl TheaterManager {
             catalog.worldbooks.push(wb.clone());
         }
         Self::invalidate_catgod_ledger_for_worldbook(&mut catalog, &wb, was_enabled_globally);
-        self.save_meta_only(&catalog)?;
+        self.save_meta_only(&mut catalog)?;
         Ok(wb)
     }
 
@@ -4060,12 +4202,20 @@ impl TheaterManager {
             if let Some(ref wb) = removed_wb {
                 Self::invalidate_catgod_ledger_for_worldbook(&mut catalog, wb, wb.enabled_globally);
             }
+            let affected_sessions: Vec<String> = catalog
+                .sessions
+                .summaries_in_order()
+                .filter(|s| s.worldbook_ids.iter().any(|id| id == wb_id))
+                .map(|s| s.id.clone())
+                .collect();
             let mut dirty_sessions = Vec::new();
-            for s in &mut catalog.sessions {
-                let before_len = s.worldbook_ids.len();
-                s.worldbook_ids.retain(|id| id != wb_id);
-                if s.worldbook_ids.len() < before_len {
-                    dirty_sessions.push(s.id.clone());
+            for sid in affected_sessions {
+                if let Some(s) = catalog.sessions.get_mut(&sid) {
+                    let before_len = s.worldbook_ids.len();
+                    s.worldbook_ids.retain(|id| id != wb_id);
+                    if s.worldbook_ids.len() < before_len {
+                        dirty_sessions.push(sid);
+                    }
                 }
             }
             for prefs in catalog.card_worldbook_prefs.values_mut() {
@@ -4074,9 +4224,9 @@ impl TheaterManager {
             catalog.card_worldbook_prefs.retain(|_, v| !v.is_empty());
             catalog.subscriptions.retain(|s| s.target_id != wb_id);
             for sid in &dirty_sessions {
-                self.save_single_session(&catalog, sid)?;
+                self.save_single_session(&mut catalog, sid)?;
             }
-            self.save_meta_only(&catalog)?;
+            self.save_meta_only(&mut catalog)?;
         }
         Ok(removed)
     }
@@ -4115,7 +4265,7 @@ impl TheaterManager {
                 catalog.regex_scripts.push(rx);
             }
         }
-        self.save_meta_only(&catalog)?;
+        self.save_meta_only(&mut catalog)?;
         Ok(primary)
     }
 
@@ -4162,7 +4312,7 @@ impl TheaterManager {
     }
 
     pub fn test_worldbook(&self, wb_id: &str, sample_text: &str) -> Result<Vec<LorebookHitTrace>> {
-        let catalog = self.lock_catalog();
+        let mut catalog = self.lock_catalog();
         let active_preset = catalog
             .active_preset_id
             .as_deref()
@@ -4192,8 +4342,7 @@ impl TheaterManager {
             if let Some(card_id) = wb_id.strip_prefix("card:") {
                 let card = catalog
                     .cards
-                    .iter()
-                    .find(|c| c.id == card_id)
+                    .get(card_id)
                     .ok_or_else(|| AppError::NotFound(format!("Card '{card_id}' not found")))?;
                 (
                     format!("{} · 内嵌世界书", card.name),
@@ -4211,8 +4360,8 @@ impl TheaterManager {
                     .ok_or_else(|| AppError::NotFound(format!("Worldbook '{wb_id}' not found")))?;
                 let linked_char = catalog
                     .cards
-                    .iter()
-                    .find(|c| worldbook_matches_card_links(wb, c))
+                    .summaries_in_order()
+                    .find(|c| worldbook_matches_links(wb, &c.linked_worldbooks))
                     .map(|c| c.name.clone());
                 let wb_scan_depth = if wb.scan_depth > 0 {
                     wb.scan_depth
@@ -4282,13 +4431,12 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let card = catalog
             .cards
-            .iter_mut()
-            .find(|c| c.id == card_id)
+            .get_mut(card_id)
             .ok_or_else(|| AppError::NotFound(format!("Card '{card_id}' not found")))?;
         card.lorebook = entries;
         let updated = card.clone();
         Self::invalidate_catgod_ledger_for_card(&mut catalog, card_id);
-        self.save_single_card(&catalog, card_id)?;
+        self.save_single_card(&mut catalog, card_id)?;
         Ok(updated)
     }
 
@@ -4300,12 +4448,11 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let card = catalog
             .cards
-            .iter_mut()
-            .find(|c| c.id == card_id)
+            .get_mut(card_id)
             .ok_or_else(|| AppError::NotFound(format!("Card '{card_id}' not found")))?;
         card.regex_scripts = scripts;
         let updated = card.clone();
-        self.save_single_card(&catalog, card_id)?;
+        self.save_single_card(&mut catalog, card_id)?;
         Ok(updated)
     }
 
@@ -4319,7 +4466,7 @@ impl TheaterManager {
         } else {
             catalog.regex_scripts.push(script.clone());
         }
-        self.save_meta_only(&catalog)?;
+        self.save_meta_only(&mut catalog)?;
         Ok(script)
     }
 
@@ -4329,7 +4476,7 @@ impl TheaterManager {
         catalog.regex_scripts.retain(|r| r.id != script_id);
         let removed = catalog.regex_scripts.len() < before;
         if removed {
-            self.save_meta_only(&catalog)?;
+            self.save_meta_only(&mut catalog)?;
         }
         Ok(removed)
     }
@@ -4358,7 +4505,7 @@ impl TheaterManager {
         } else {
             catalog.model_profiles.push(profile.clone());
         }
-        self.save_meta_only(&catalog)?;
+        self.save_meta_only(&mut catalog)?;
         Ok(profile)
     }
 
@@ -4368,7 +4515,7 @@ impl TheaterManager {
         catalog.model_profiles.retain(|p| p.id != profile_id);
         let removed = catalog.model_profiles.len() < before;
         if removed {
-            self.save_meta_only(&catalog)?;
+            self.save_meta_only(&mut catalog)?;
         }
         Ok(removed)
     }
@@ -4424,8 +4571,8 @@ mod storage_integrity_tests {
         let ver_before = mgr.catalog_dirty_version.load(Ordering::SeqCst);
         {
             let mut cat = mgr.lock_catalog();
-            cat.sessions[0].title = "同步版本更新".into();
-            mgr.save_single_session(&cat, &sess.id).unwrap();
+            cat.sessions.get_mut(&sess.id).unwrap().title = "同步版本更新".into();
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
         }
         let ver_after = mgr.catalog_dirty_version.load(Ordering::SeqCst);
         assert!(

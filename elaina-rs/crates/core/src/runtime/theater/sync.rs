@@ -68,14 +68,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn sha256_json<T: Serialize>(value: &T) -> String {
+pub(super) fn sha256_json<T: Serialize>(value: &T) -> String {
     match serde_json::to_vec(value) {
         Ok(bytes) => sha256_hex(&bytes),
         Err(_) => String::new(),
     }
 }
 
-fn canonical_card_sha256(card: &CharacterCard) -> String {
+pub(super) fn canonical_card_sha256(card: &CharacterCard) -> String {
     // Strip OS-specific local `avatar_path` before hashing so Windows and Android paths
     // for identical cards produce the exact same SHA-256.
     let mut normalized = card.clone();
@@ -745,12 +745,15 @@ impl TheaterManager {
     }
 
     fn resolve_card_avatar_file(&self, card: &CharacterCard) -> Option<PathBuf> {
-        if let Some(raw) = card
-            .avatar_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        self.resolve_card_avatar_file_by_parts(&card.id, card.avatar_path.as_deref())
+    }
+
+    fn resolve_card_avatar_file_by_parts(
+        &self,
+        card_id: &str,
+        avatar_path: Option<&str>,
+    ) -> Option<PathBuf> {
+        if let Some(raw) = avatar_path.map(str::trim).filter(|s| !s.is_empty()) {
             let p = PathBuf::from(raw);
             if p.is_file() {
                 return Some(p);
@@ -764,11 +767,11 @@ impl TheaterManager {
                 return Some(under_theater);
             }
         }
-        let stem = safe_sync_filename_stem(&card.id);
+        let stem = safe_sync_filename_stem(card_id);
         for dir_name in ["Avatars", "avatars"] {
             let dir = self.theater_dir.join(dir_name);
             for ext in ["png", "webp", "jpg", "jpeg"] {
-                let by_id = dir.join(format!("{}.{ext}", card.id));
+                let by_id = dir.join(format!("{card_id}.{ext}"));
                 if by_id.is_file() {
                     return Some(by_id);
                 }
@@ -898,35 +901,68 @@ impl TheaterManager {
         let cards_dir = self.theater_dir.join(CATALOG_CARDS_DIR);
         let cards: Vec<TheaterSyncCardSummary> = catalog
             .cards
+            .order()
             .iter()
-            .map(|card| {
+            .filter_map(|id| {
+                let (name, sha256, avatar_path) = if let Some(hot) = catalog.cards.get_hot(id) {
+                    (
+                        hot.name.clone(),
+                        canonical_card_sha256(hot),
+                        hot.avatar_path.as_deref(),
+                    )
+                } else {
+                    let sum = catalog.cards.summary(id)?;
+                    (
+                        sum.name.clone(),
+                        sum.canonical_sha256.clone(),
+                        sum.avatar_path.as_deref(),
+                    )
+                };
                 let avatar_sha256 = self
-                    .resolve_card_avatar_file(card)
+                    .resolve_card_avatar_file_by_parts(id, avatar_path)
                     .and_then(|p| read_stripped_avatar_png(&p).ok())
                     .map(|b| sha256_hex(&b));
-                let card_file = cards_dir.join(safe_entity_filename(&card.id));
-                TheaterSyncCardSummary {
-                    id: card.id.clone(),
-                    name: card.name.clone(),
-                    sha256: canonical_card_sha256(card),
+                let file_name = catalog
+                    .cards
+                    .file_name(id)
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| safe_entity_filename(id));
+                let card_file = cards_dir.join(file_name);
+                Some(TheaterSyncCardSummary {
+                    id: id.clone(),
+                    name,
+                    sha256,
                     updated_at: file_mtime_rfc3339(&card_file),
                     avatar_sha256,
-                }
+                })
             })
             .collect();
 
         let sessions: Vec<TheaterSyncSessionSummary> = catalog
             .sessions
+            .order()
             .iter()
-            .map(|session| {
-                let disk_view = TheaterSessionDiskRef::from_session(session);
-                TheaterSyncSessionSummary {
-                    id: session.id.clone(),
-                    card_id: session.card_id.clone(),
-                    updated_at: session.updated_at.clone(),
-                    active_leaf_id: session.active_leaf_id.clone(),
-                    node_count: session.story_nodes.len(),
-                    sha256: sha256_json(&disk_view),
+            .filter_map(|id| {
+                if let Some(hot) = catalog.sessions.get_hot(id) {
+                    let disk_view = TheaterSessionDiskRef::from_session(hot);
+                    Some(TheaterSyncSessionSummary {
+                        id: hot.id.clone(),
+                        card_id: hot.card_id.clone(),
+                        updated_at: hot.updated_at.clone(),
+                        active_leaf_id: hot.active_leaf_id.clone(),
+                        node_count: hot.story_nodes.len(),
+                        sha256: sha256_json(&disk_view),
+                    })
+                } else {
+                    let sum = catalog.sessions.summary(id)?;
+                    Some(TheaterSyncSessionSummary {
+                        id: sum.id.clone(),
+                        card_id: sum.card_id.clone(),
+                        updated_at: sum.updated_at.clone(),
+                        active_leaf_id: sum.active_leaf_id.clone(),
+                        node_count: sum.node_count,
+                        sha256: sum.disk_sha256.clone(),
+                    })
                 }
             })
             .collect();
@@ -965,12 +1001,10 @@ impl TheaterManager {
     }
 
     pub fn export_sync_card(&self, card_id: &str) -> Result<CharacterCard> {
-        let catalog = self.lock_catalog();
+        let mut catalog = self.lock_catalog();
         catalog
             .cards
-            .iter()
-            .find(|c| c.id == card_id)
-            .cloned()
+            .get_cloned(card_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater card '{card_id}' not found")))
     }
 
@@ -981,9 +1015,9 @@ impl TheaterManager {
         // Preserve local OS-valid avatar_path rather than blindly storing a foreign OS path.
         let existing_avatar = catalog
             .cards
-            .iter()
-            .find(|c| c.id == card.id)
-            .and_then(|c| c.avatar_path.clone());
+            .get_hot(&card.id)
+            .and_then(|c| c.avatar_path.clone())
+            .or_else(|| catalog.cards.summary(&card.id).and_then(|s| s.avatar_path.clone()));
         let incoming_path_valid_locally = card
             .avatar_path
             .as_deref()
@@ -1007,15 +1041,18 @@ impl TheaterManager {
         }
 
         let card_id = card.id.clone();
-        if let Some(existing) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
-            if canonical_card_sha256(existing) == incoming_hash {
+        if catalog.cards.contains_id(&card_id) {
+            let existing_hash = catalog
+                .cards
+                .get_hot(&card_id)
+                .map(canonical_card_sha256)
+                .or_else(|| catalog.cards.summary(&card_id).map(|s| s.canonical_sha256.clone()));
+            if existing_hash.as_deref() == Some(incoming_hash.as_str()) {
                 return Ok(false);
             }
-            *existing = card;
-        } else {
-            catalog.cards.push(card);
         }
-        self.save_single_card(&catalog, &card_id)?;
+        catalog.cards.upsert(card);
+        self.save_single_card(&mut catalog, &card_id)?;
         Ok(true)
     }
 
@@ -1047,20 +1084,18 @@ impl TheaterManager {
         std::fs::write(&file_path, &cleaned)?;
 
         let mut catalog = self.lock_catalog();
-        if let Some(card) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
+        if let Some(card) = catalog.cards.get_mut(card_id) {
             card.avatar_path = Some(file_path.to_string_lossy().to_string());
-            self.save_single_card(&catalog, card_id)?;
+            self.save_single_card(&mut catalog, card_id)?;
         }
         Ok(())
     }
 
     pub fn export_sync_session(&self, session_id: &str) -> Result<TheaterSession> {
-        let catalog = self.lock_catalog();
+        let mut catalog = self.lock_catalog();
         catalog
             .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .cloned()
+            .get_cloned(session_id)
             .ok_or_else(|| {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })
@@ -1074,18 +1109,19 @@ impl TheaterManager {
         let session_id = remote.id.clone();
         let mut catalog = self.lock_catalog();
 
-        let (merged, preserved_branch) =
-            if let Some(existing) = catalog.sessions.iter_mut().find(|s| s.id == session_id) {
-                let (m, preserved) = merge_theater_session(existing, &remote);
-                *existing = m.clone();
-                (m, preserved)
-            } else {
-                remote.rebuild_active_turns();
-                catalog.sessions.push(remote.clone());
-                (remote, false)
-            };
+        let (merged, preserved_branch) = if let Some(existing) = catalog.sessions.get_mut(&session_id)
+        {
+            let (m, preserved) = merge_theater_session(existing, &remote);
+            *existing = m.clone();
+            (m, preserved)
+        } else {
+            remote.rebuild_active_turns();
+            let card_hint = catalog.cards.get_hot(&remote.card_id).cloned();
+            catalog.sessions.push(remote.clone(), card_hint.as_ref());
+            (remote, false)
+        };
 
-        self.save_single_session(&catalog, &session_id)?;
+        self.save_single_session(&mut catalog, &session_id)?;
         Ok((merged, preserved_branch))
     }
 
@@ -1173,10 +1209,10 @@ impl TheaterManager {
             }
 
             for pid in &dirty_presets {
-                self.save_single_preset(&catalog, pid)?;
+                self.save_single_preset(&mut catalog, pid)?;
             }
             if meta_changed {
-                self.save_meta_only(&catalog)?;
+                self.save_meta_only(&mut catalog)?;
                 changed = true;
             }
         }

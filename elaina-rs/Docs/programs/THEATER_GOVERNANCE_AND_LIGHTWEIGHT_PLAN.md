@@ -12,7 +12,7 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
 | Largest session IPC JSON | 4.16 MiB | **4.157 MiB** (`4,358,880 B`; turns 1.747 MiB / storyNodes 2.269 MiB; 86.06 ms) | ≤ 2.5 MiB | **2.410 MiB** (-42.0%, 58.55 ms; Step 4) |
 | 500-heavy-node 5× branch queries (Debug) | 182 ms | **624.66 ms** (+ `turns_for_node_path` 100.27 ms) | ≤ 30 ms | **0.75 ms** (832× faster; Step 3) |
 | TavernCompat steady page flip | 10–15 ms | 10–15 ms (verified prior) | No regression | 10–15 ms |
-| 104-card backend private memory | ~143 MiB | ~143 MiB (cold load 3.24 s) | ≤ 60 MiB (Step 8) | ~143 MiB |
+| 104-card backend private memory | ~143 MiB | ~143 MiB (cold load 3.24 s) | ≤ 60 MiB (Step 8) | **+3.09 MiB** on open / **+38.62 MiB** at full LRU cap (warm load **44.15 ms**; Step 8) |
 
 ## Step Roadmap (1 Step = 1 Verified Commit)
 
@@ -190,4 +190,26 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
   - Real-run plan: Measure isolated 104-card / 61-session cold-load time and private memory delta in `theater_perf_baseline.rs` (target `≤ 60 MiB` vs `~143 MiB` baseline) and verify full Rust test suite passes.
   - Startup sync plan: Deferred until Wave 2 completion + Release deploy.
   - Rollback/follow-up risks: Ensure lazy-loaded cards/sessions never silently drop unsaved mutations on eviction (always flush dirty items first or pin dirty items until flushed), and ensure `snapshot_with_options(slim=false)` and archive export still work seamlessly by streaming/loading on demand.
+  - Result:
+    - Changed: Implemented SQLite metadata index (`Data/Theater/theater_index.db`, schema v1 via already-bundled `rusqlite`, 0 `Cargo.toml` changes) + bounded LRU hot caches (`CardStore` cap `12`, `SessionStore` cap `8`) with dirty-generation pinning in `crates/core/src/runtime/theater/index_store.rs` and wired across `runtime/theater/{mod,models,helpers,sync,archive_io,memory_ops,visual_ops,turn_engine,persona_analyzer,universal_state,workshop_ops,tests}.rs`, `runtime/{theater_bridge,theater_updater}.rs`; extended `tests/theater_perf_baseline.rs` with Test 5 measuring warm-index cold load latency and Windows `K32GetProcessMemoryInfo` / Linux `/proc/self/statm` resident memory delta.
+    - Verified: `cargo test -p elaina-core runtime::theater` **131/131 PASS** (+ `theater_bridge` 14/14, `theater_updater` 3/3); `cargo test -p elaina-core --test theater_perf_baseline -- --nocapture` **5/5 PASS**; `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace --all-targets` **PASS**; `check:core-boundaries` (0 violations) & `check:linux-compat` **PASS**.
+    - Real-run result: Warm-index cold load dropped **`3,240 ms` -> `44.15 ms`** (~73× faster); 104-card / 61-session process private memory delta dropped from **`~143 MiB` -> `+3.09 MiB`** on open (`0/104` cards, `0/61` sessions hot) and **`+38.62 MiB`** after loading 20 cards + 12 sessions to full LRU capacity (`12/104` cards, `8/61` sessions hot, well below `≤ 60 MiB` target); `Slim` `254.93 KiB`, `Largest session` `2.410 MiB`, `500-node` `0.81 ms`.
+    - Startup sync result: Deferred to Step 9 Release deploy.
+    - Problems encountered: None.
+    - Remaining risks/follow-up: Execute user-requested Sidecar Active-Preset Jailbreak Framing + accurate proxy error messages, then Step 9 final full verification + Release build & Startup deploy.
+    - Commit: `perf(theater): add SQLite metadata index and LRU on-demand card/session loading (Step 8)`.
+- **2026-12-27 (User-Requested Sidecar Active-Preset Jailbreak Framing & Per-Task Proxy Error Messages)**:
+  - Scope:
+    1. Extract lightweight jailbreak / safety-unlock / prefill framing from the session's active preset (strictly filtering out main-story formatting, `<StatusPlaceHolderImpl/>`, `<options>`, MVU/COT, and worldbook directives so JSON/plain-text sidecars stay clean and compact) and prepend/apply it to Theater sidecar LLM requests (`generate_sparks` 续写灵感, `persona_analyzer` 意识引擎, `summarize_session`, `impersonate_user`, `update_memory_tables`) so NSFW/mature cards avoid unnecessary upstream HTML refusal cards when using the active relay model.
+    2. Fix misleading `ProxyErrorKind::sidecar_message()` copy in `elaina-rs/crates/core/src/service/performance/output_sanitizer.rs` (which previously hardcoded `而非纯文本人设档案…保留原有档案` for every sidecar including `generate_sparks`) by adding a task-scoped message helper `sidecar_message_for(task_label)` and updating every sidecar caller to pass its accurate Chinese task label (`续写灵感`, `意识档案`, `剧情摘要`, `记忆表格`, `玩家代写`, etc.).
+  - Affected surfaces: `elaina-rs/crates/core/src/service/performance/output_sanitizer.rs`, `elaina-rs/crates/core/src/runtime/theater/{helpers.rs,memory_ops.rs,persona_analyzer.rs,universal_state.rs,tests.rs}` (only actual sidecar callers).
+  - Path/OS compatibility check: Pure Rust string/message assembly; portable across all targets.
+  - Implementation steps:
+    1. Add `ProxyErrorKind::sidecar_message_for(task_label: &str) -> String` in `output_sanitizer.rs` (keeping `sidecar_message()` backward-compatible or updating all callers).
+    2. Add a clean helper `extract_sidecar_preset_framing(preset: &NarrativePreset) -> Option<SidecarPresetFraming>` (extracting enabled system/jailbreak/NSFW-unlock blocks while excluding markers, main-story formatting/style/COT/status-bar/options/MVU instructions, capped cleanly in length so sidecar calls remain fast and cheap) and wire it into `generate_sparks`, `persona_analyzer`, `summarize_session`, `impersonate_user`, and `update_memory_tables` (and `universal_state` if it calls sidecar LLM).
+    3. Add unit tests verifying (a) active preset jailbreak framing is extracted cleanly without leaking `<StatusPlaceHolderImpl/>`/`<options>`/`<UpdateVariable>` rules, (b) `generate_sparks` / sidecars receive accurate task-specific error messages on `HtmlErrorPage` / `RelayEmptyCard` / `JsonErrorEnvelope`, and (c) existing `runtime::theater` & `output_sanitizer` tests pass 100%.
+  - Verification: `cargo test -p elaina-core output_sanitizer`, `cargo test -p elaina-core runtime::theater`, `cargo test -p elaina-core --test theater_perf_baseline`, `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace --all-targets`.
+  - Real-run plan: Include in Step 9 full Release build (`Startup/elaina-tauri.exe`) + hidden 4s smoke; foreground live-relay re-test on `女神堕落系统` 续写灵感 pending user confirmation.
+  - Startup sync plan: Included in Step 9 explicit Release deploy (`Startup/elaina-tauri.exe`).
+  - Rollback/follow-up risks: Guard against overly long or format-polluting preset blocks breaking JSON parsing in `generate_sparks` / `update_memory_tables` / `universal_state` by keeping an explicit formatting-instruction filter + character budget cap + placing the sidecar's own strict output-format instruction LAST (highest recency priority).
   - Result: In progress.

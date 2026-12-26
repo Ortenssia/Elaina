@@ -159,11 +159,10 @@ impl TheaterManager {
         }
 
         let (drawing_cfg, is_elaina_card) = {
-            let catalog = self.lock_catalog();
+            let mut catalog = self.lock_catalog();
             catalog
                 .sessions
-                .iter()
-                .find(|s| s.id == session_id)
+                .get(session_id)
                 .map(|s| (s.drawing.clone(), s.card_id == BUILTIN_ELAINA_CARD_ID))
                 .unwrap_or_else(|| (TheaterDrawingConfig::default(), false))
         };
@@ -264,7 +263,7 @@ impl TheaterManager {
                     let path_str = path.to_string_lossy().to_string();
                     {
                         let mut catalog = mgr.lock_catalog();
-                        if let Some(target) = catalog.sessions.iter_mut().find(|s| s.id == sid) {
+                        if let Some(target) = catalog.sessions.get_mut(&sid) {
                             target.ensure_story_tree();
                             target.current_background_path = Some(path_str.clone());
                             if let Some(node) = target.story_nodes.iter_mut().find(|n| n.id == tid) {
@@ -279,7 +278,7 @@ impl TheaterManager {
                             }
                             target.updated_at = Utc::now().to_rfc3339();
                         }
-                        let _ = mgr.save_single_session(&catalog, &sid);
+                        let _ = mgr.save_single_session(&mut catalog, &sid);
                     }
                     emit_theater_event(
                         &bus,
@@ -822,20 +821,16 @@ impl TheaterManager {
         custom_distill_override: Option<&str>,
     ) -> Result<Value> {
         let (session, card, turn) = {
-            let catalog = self.lock_catalog();
+            let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter()
-                .find(|s| s.id == session_id)
-                .cloned()
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session.card_id)
-                .cloned()
+                .get_cloned(&session.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let turn = session
                 .turns
@@ -920,20 +915,16 @@ impl TheaterManager {
         opts: TheaterGenerateCgOptions,
     ) -> Result<Value> {
         let (session, card, turn) = {
-            let catalog = self.lock_catalog();
+            let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter()
-                .find(|s| s.id == session_id)
-                .cloned()
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session.card_id)
-                .cloned()
+                .get_cloned(&session.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let turn = session
                 .turns
@@ -1112,7 +1103,7 @@ impl TheaterManager {
         if let Some(path) = &resolution.image_path {
             let path_str = path.to_string_lossy().to_string();
             let mut catalog = self.lock_catalog();
-            if let Some(session) = catalog.sessions.iter_mut().find(|s| s.id == session_id) {
+            if let Some(session) = catalog.sessions.get_mut(session_id) {
                 if let Some(t) = session.turns.iter_mut().find(|t| t.id == turn_id) {
                     t.cg_path = Some(path_str.clone());
                     t.cg_prompt = Some(prompt.clone());
@@ -1125,7 +1116,7 @@ impl TheaterManager {
                 }
                 session.updated_at = Utc::now().to_rfc3339();
             }
-            self.save_single_session(&catalog, session_id)?;
+            self.save_single_session(&mut catalog, session_id)?;
         }
 
         let used_provider = route_override
@@ -1188,20 +1179,16 @@ impl TheaterManager {
         user_requirement: Option<&str>,
     ) -> Result<Value> {
         let (session, card, worldbooks, turn) = {
-            let catalog = self.lock_catalog();
+            let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter()
-                .find(|s| s.id == session_id)
-                .cloned()
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session.card_id)
-                .cloned()
+                .get_cloned(&session.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let worldbooks = collect_active_worldbooks(&catalog, &session, Some(&card));
             let turn = session
@@ -1312,8 +1299,7 @@ impl TheaterManager {
             let mut catalog = self.lock_catalog();
             let target = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -1327,7 +1313,7 @@ impl TheaterManager {
             }
             target.updated_at = Utc::now().to_rfc3339();
             let cloned = target.clone();
-            self.save_single_session(&catalog, session_id)?;
+            self.save_single_session(&mut catalog, session_id)?;
             cloned
         };
 
@@ -1350,20 +1336,16 @@ impl TheaterManager {
         event_bus: Option<&EventBus>,
     ) -> Result<Value> {
         let (session, card, turn, target_item) = {
-            let catalog = self.lock_catalog();
+            let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter()
-                .find(|s| s.id == session_id)
-                .cloned()
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session.card_id)
-                .cloned()
+                .get_cloned(&session.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let turn = session
                 .turns
@@ -1562,8 +1544,7 @@ impl TheaterManager {
             let mut catalog = self.lock_catalog();
             let target = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -1590,7 +1571,7 @@ impl TheaterManager {
             }
             target.updated_at = Utc::now().to_rfc3339();
             let cloned = target.clone();
-            self.save_single_session(&catalog, session_id)?;
+            self.save_single_session(&mut catalog, session_id)?;
             cloned
         };
 
@@ -1628,11 +1609,10 @@ impl TheaterManager {
         event_bus: &EventBus,
     ) -> Result<Value> {
         let pending_ids: Vec<String> = {
-            let catalog = self.lock_catalog();
+            let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter()
-                .find(|s| s.id == session_id)
+                .get(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -1690,8 +1670,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let target = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
@@ -1707,7 +1686,7 @@ impl TheaterManager {
         }
         target.updated_at = Utc::now().to_rfc3339();
         let cloned = target.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(cloned)
     }
 
@@ -1720,20 +1699,16 @@ impl TheaterManager {
         config: &RuntimeConfig,
     ) -> Result<Value> {
         let (session, card, worldbooks, recent_prose) = {
-            let catalog = self.lock_catalog();
+            let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
-                .iter()
-                .find(|s| s.id == session_id)
-                .cloned()
+                .get_cloned(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session.card_id)
-                .cloned()
+                .get_cloned(&session.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let worldbooks = collect_active_worldbooks(&catalog, &session, Some(&card));
             let path = session.path_to_node(session.active_leaf_id.as_deref());
@@ -1838,8 +1813,7 @@ impl TheaterManager {
             let mut catalog = self.lock_catalog();
             let target = catalog
                 .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
+                .get_mut(session_id)
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
@@ -1858,7 +1832,7 @@ impl TheaterManager {
             target.updated_at = Utc::now().to_rfc3339();
             let merged = target.drawing.visual_dna_map.clone();
             let cloned = target.clone();
-            self.save_single_session(&catalog, session_id)?;
+            self.save_single_session(&mut catalog, session_id)?;
             (merged, cloned)
         };
 

@@ -441,67 +441,66 @@ impl TheaterManager {
         target_node_id: Option<&str>,
     ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
-        let session_idx = catalog
-            .sessions
-            .iter()
-            .position(|s| s.id == session_id)
-            .ok_or_else(|| {
-                AppError::NotFound(format!("Theater session '{session_id}' not found"))
-            })?;
-        let card_id = catalog.sessions[session_idx].card_id.clone();
+        let (card_id, cfg, cloned) = {
+            let target = catalog
+                .sessions
+                .get_mut(session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            let card_id = target.card_id.clone();
+            target.ensure_story_tree();
 
-        let target = &mut catalog.sessions[session_idx];
-        target.ensure_story_tree();
+            let mut cfg = target
+                .universal_status_config
+                .clone()
+                .unwrap_or_default();
+            if let Some(flag) = enabled {
+                cfg.enabled = flag;
+            }
+            if let Some(next_theme) = theme {
+                cfg.theme = next_theme;
+            }
+            if let Some(mode) = update_mode {
+                cfg.update_mode = mode;
+            }
+            if let Some(prov) = provider_override {
+                cfg.provider_override = prov
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+            }
+            if let Some(model) = model_override {
+                cfg.model_override = model
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+            }
+            if let Some(inject) = inject_d2_projection {
+                cfg.inject_d2_projection = inject;
+            }
+            if let Some(map_img) = custom_map_image_path {
+                cfg.custom_map_image_path = map_img
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+            }
+            target.universal_status_config = Some(cfg.clone());
 
-        let mut cfg = target
-            .universal_status_config
-            .clone()
-            .unwrap_or_default();
-        if let Some(flag) = enabled {
-            cfg.enabled = flag;
-        }
-        if let Some(next_theme) = theme {
-            cfg.theme = next_theme;
-        }
-        if let Some(mode) = update_mode {
-            cfg.update_mode = mode;
-        }
-        if let Some(prov) = provider_override {
-            cfg.provider_override = prov
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-        }
-        if let Some(model) = model_override {
-            cfg.model_override = model
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-        }
-        if let Some(inject) = inject_d2_projection {
-            cfg.inject_d2_projection = inject;
-        }
-        if let Some(map_img) = custom_map_image_path {
-            cfg.custom_map_image_path = map_img
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-        }
-        target.universal_status_config = Some(cfg.clone());
+            if let Some(mut next_state) = state_override {
+                let leaf_id = target_node_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| target.active_leaf_id.clone())
+                    .unwrap_or_else(|| "__root__".to_string());
+                next_state.last_updated_at = Some(unix_now_secs());
+                next_state.last_error = None;
+                target.set_branch_universal_state(&leaf_id, next_state);
+            }
 
-        if let Some(mut next_state) = state_override {
-            let leaf_id = target_node_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .or_else(|| target.active_leaf_id.clone())
-                .unwrap_or_else(|| "__root__".to_string());
-            next_state.last_updated_at = Some(unix_now_secs());
-            next_state.last_error = None;
-            target.set_branch_universal_state(&leaf_id, next_state);
-        }
-
-        target.updated_at = Utc::now().to_rfc3339();
-        let cloned = target.clone();
+            target.updated_at = Utc::now().to_rfc3339();
+            (card_id, cfg, target.clone())
+        };
         catalog.card_universal_status_prefs.insert(card_id, cfg);
-        self.save_session_and_meta(&catalog, session_id)?;
+        self.save_session_and_meta(&mut catalog, session_id)?;
         Ok(cloned)
     }
 
@@ -644,8 +643,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let target = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
@@ -694,7 +692,7 @@ impl TheaterManager {
 
         target.updated_at = Utc::now().to_rfc3339();
         let cloned = target.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok((cloned, latest_state, applied_changes))
     }
 
@@ -753,30 +751,29 @@ impl TheaterManager {
 
         let (session, card, persona, worldbooks, leaf_id, status_cfg, current_state) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
-                .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
-                .ok_or_else(|| {
-                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
-                })?;
-            session.ensure_story_tree();
-            let leaf_id = target_node_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .or_else(|| session.active_leaf_id.clone());
-            let current_state = session.resolve_branch_universal_state(leaf_id.as_deref());
-            let status_cfg = session
-                .universal_status_config
-                .clone()
-                .unwrap_or_default();
-            let session_clone = session.clone();
+            let (leaf_id, current_state, status_cfg, session_clone) = {
+                let session = catalog
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                    })?;
+                session.ensure_story_tree();
+                let leaf_id = target_node_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| session.active_leaf_id.clone());
+                let current_state = session.resolve_branch_universal_state(leaf_id.as_deref());
+                let status_cfg = session
+                    .universal_status_config
+                    .clone()
+                    .unwrap_or_default();
+                (leaf_id, current_state, status_cfg, session.clone())
+            };
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session_clone.card_id)
-                .cloned()
+                .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
             let worldbooks = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
@@ -1077,9 +1074,7 @@ mod runtime_tests {
         let card = mgr
             .lock_catalog()
             .cards
-            .iter()
-            .find(|c| c.id == BUILTIN_ELAINA_CARD_ID)
-            .cloned()
+            .get_cloned(BUILTIN_ELAINA_CARD_ID)
             .expect("builtin card");
 
         // Disabled / unset -> 0 lorebook hits (zero KV-cache impact).

@@ -56,7 +56,7 @@ impl TheaterManager {
         }
 
         let mut catalog = self.lock_catalog();
-        if let Some(existing) = catalog.cards.iter_mut().find(|c| c.id == card.id) {
+        if let Some(existing) = catalog.cards.get_mut(&card.id) {
             // Preserve existing avatar/sprites/voice binding if omitted by partial draft
             if card.avatar_path.is_none() {
                 card.avatar_path = existing.avatar_path.clone();
@@ -71,7 +71,7 @@ impl TheaterManager {
         } else {
             catalog.cards.push(card.clone());
         }
-        self.save_catalog(&catalog)?;
+        self.save_catalog(&mut catalog)?;
         Ok(card)
     }
 
@@ -83,9 +83,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let source = catalog
             .cards
-            .iter()
-            .find(|c| c.id == source_card_id)
-            .cloned()
+            .get_cloned(source_card_id)
             .ok_or_else(|| {
                 AppError::NotFound(format!("Theater card '{source_card_id}' not found"))
             })?;
@@ -126,7 +124,7 @@ impl TheaterManager {
         }
 
         catalog.cards.push(cloned.clone());
-        self.save_catalog(&catalog)?;
+        self.save_catalog(&mut catalog)?;
         Ok(cloned)
     }
 
@@ -253,27 +251,24 @@ impl TheaterManager {
             return Err(AppError::Parse("封面生图提示词不能为空。".into()));
         }
         let (card, fallback_drawing) = {
-            let catalog = self.lock_catalog();
+            let mut catalog = self.lock_catalog();
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == card_id)
-                .cloned()
+                .get_cloned(card_id)
                 .ok_or_else(|| AppError::NotFound(format!("Theater card '{card_id}' not found")))?;
-            let drawing = session_id
-                .and_then(|sid| catalog.sessions.iter().find(|s| s.id == sid))
+            let fallback_sid = session_id
+                .map(ToOwned::to_owned)
+                .filter(|sid| catalog.sessions.contains_id(sid))
                 .or_else(|| {
                     catalog
                         .sessions
-                        .iter()
-                        .filter(|s| {
-                            s.drawing
-                                .provider
-                                .as_deref()
-                                .is_some_and(|p| !p.trim().is_empty())
-                        })
+                        .summaries_in_order()
+                        .filter(|s| s.has_drawing_provider)
                         .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                })
+                        .map(|s| s.id.clone())
+                });
+            let drawing = fallback_sid
+                .and_then(|sid| catalog.sessions.get(&sid))
                 .map(|s| s.drawing.clone());
             (card, drawing)
         };
@@ -434,14 +429,15 @@ impl TheaterManager {
 
         let updated = {
             let mut catalog = self.lock_catalog();
-            let target = catalog
-                .cards
-                .iter_mut()
-                .find(|c| c.id == card.id)
-                .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
-            target.avatar_path = Some(dst_str.clone());
-            let cloned = target.clone();
-            self.save_catalog(&catalog)?;
+            let cloned = {
+                let target = catalog
+                    .cards
+                    .get_mut(&card.id)
+                    .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
+                target.avatar_path = Some(dst_str.clone());
+                target.clone()
+            };
+            self.save_catalog(&mut catalog)?;
             cloned
         };
         Ok(json!({
@@ -469,8 +465,8 @@ impl TheaterManager {
             return Err(AppError::Parse("请先填写有效的本地工程目录路径。".into()));
         }
         let existing = target_card_id.and_then(|id| {
-            let catalog = self.lock_catalog();
-            catalog.cards.iter().find(|c| c.id == id).cloned()
+            let mut catalog = self.lock_catalog();
+            catalog.cards.get_cloned(id)
         });
         let loaded = import_card_workspace_dir(Path::new(trimmed), existing.as_ref())?;
         self.save_authored_card(loaded, None)

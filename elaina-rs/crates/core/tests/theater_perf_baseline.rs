@@ -1388,3 +1388,236 @@ fn baseline_rp_prompt_and_branch_invariants() {
         .resolve_branch_universal_state(Some("root"))
         .is_empty_world());
 }
+
+#[derive(Debug, Clone, Copy)]
+struct ProcessMemSnapshot {
+    working_set_bytes: u64,
+    private_bytes: u64,
+}
+
+#[cfg(windows)]
+fn read_process_memory_snapshot() -> Option<ProcessMemSnapshot> {
+    #[repr(C)]
+    struct ProcessMemoryCountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+    extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut core::ffi::c_void,
+            ppsmem_counters: *mut ProcessMemoryCountersEx,
+            cb: u32,
+        ) -> i32;
+    }
+    let mut counters = ProcessMemoryCountersEx {
+        cb: std::mem::size_of::<ProcessMemoryCountersEx>() as u32,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+        private_usage: 0,
+    };
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut counters as *mut ProcessMemoryCountersEx,
+            counters.cb,
+        )
+    };
+    if ok != 0 {
+        Some(ProcessMemSnapshot {
+            working_set_bytes: counters.working_set_size as u64,
+            private_bytes: counters.private_usage as u64,
+        })
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_process_memory_snapshot() -> Option<ProcessMemSnapshot> {
+    let raw = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let mut parts = raw.split_whitespace();
+    let _size_pages: u64 = parts.next()?.parse().ok()?;
+    let resident_pages: u64 = parts.next()?.parse().ok()?;
+    let shared_pages: u64 = parts.next()?.parse().ok()?;
+    let page_size: u64 = 4096;
+    let working_set_bytes = resident_pages.saturating_mul(page_size);
+    let private_bytes = resident_pages
+        .saturating_sub(shared_pages)
+        .saturating_mul(page_size);
+    Some(ProcessMemSnapshot {
+        working_set_bytes,
+        private_bytes,
+    })
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn read_process_memory_snapshot() -> Option<ProcessMemSnapshot> {
+    None
+}
+
+/// Test 5 (Step 8): Repeatable warm-index cold load, bounded LRU hot-cache residency, and
+/// process memory delta measurement against an isolated clone of local `Data/Theater`.
+#[test]
+fn baseline_warm_index_cold_load_and_memory_governance() {
+    let Some(src_theater_dir) = find_local_theater_dir() else {
+        println!("SKIPPED (no local Data/Theater)");
+        return;
+    };
+
+    let temp_ws = TempWorkspaceGuard::new("warm_index_mem");
+    clone_theater_catalog_to_temp(&src_theater_dir, &temp_ws.root)
+        .expect("clone Data/Theater JSON catalog into isolated temp dir");
+
+    // 1. Cold index build pass (builds `theater_index.db` once) then drop manager cleanly.
+    let t_cold_build = Instant::now();
+    {
+        let warmup_mgr = TheaterManager::new(&temp_ws.root);
+        let _ = warmup_mgr.prewarm_catalog();
+        let build_stats = warmup_mgr.cache_stats();
+        assert!(build_stats.index_db_exists, "theater_index.db must be created");
+        assert_eq!(
+            build_stats.hot_cards, 0,
+            "cold index build must not retain full cards in hot cache"
+        );
+        assert_eq!(
+            build_stats.hot_sessions, 0,
+            "cold index build must not retain full sessions in hot cache"
+        );
+    }
+    let cold_index_build_ms = t_cold_build.elapsed().as_secs_f64() * 1000.0;
+
+    // 2. Measure fresh `TheaterManager` opening on the warm SQLite metadata index.
+    let mem_before = read_process_memory_snapshot();
+    let t_warm_load = Instant::now();
+    let manager = TheaterManager::new(&temp_ws.root);
+    let _ = manager.prewarm_catalog();
+    let warm_cold_load_ms = t_warm_load.elapsed().as_secs_f64() * 1000.0;
+
+    let t_slim = Instant::now();
+    let slim_val = manager
+        .snapshot_with_options(true, None)
+        .expect("slim snapshot from warm index");
+    let slim_bytes = serde_json::to_vec(&slim_val).expect("serialize slim snapshot");
+    let slim_ms = t_slim.elapsed().as_secs_f64() * 1000.0;
+
+    let stats_after_open = manager.cache_stats();
+    let mem_after_open = read_process_memory_snapshot();
+
+    assert!(
+        stats_after_open.index_db_exists,
+        "warm index db must exist"
+    );
+    assert_eq!(
+        stats_after_open.hot_cards, 0,
+        "opening Theater slim snapshot with no active card must load 0 full cards into RAM"
+    );
+    assert_eq!(
+        stats_after_open.hot_sessions, 0,
+        "opening Theater slim snapshot must load 0 full sessions into RAM"
+    );
+    assert!(
+        slim_bytes.len() <= 300 * 1024,
+        "slim snapshot must remain <= 300 KiB, got {} B",
+        slim_bytes.len()
+    );
+
+    // 3. Exercise on-demand loading across >MAX_HOT cards and >MAX_HOT sessions to verify
+    // bounded LRU eviction keeps hot residency capped.
+    let card_ids: Vec<String> = slim_val["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str().map(ToOwned::to_owned))
+        .take(20)
+        .collect();
+    for cid in &card_ids {
+        let payload = manager.get_card_payload(cid).expect("on-demand card load");
+        assert_eq!(payload["ok"].as_bool(), Some(true));
+        assert_eq!(payload["card"]["isSummary"].as_bool(), Some(false));
+    }
+
+    let session_ids: Vec<String> = slim_val["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["id"].as_str().map(ToOwned::to_owned))
+        .take(12)
+        .collect();
+    for sid in &session_ids {
+        let _ = manager
+            .get_session_payload(sid)
+            .expect("on-demand session load");
+    }
+
+    let stats_after_ondemand = manager.cache_stats();
+    let mem_after_ondemand = read_process_memory_snapshot();
+
+    assert!(
+        stats_after_ondemand.hot_cards <= stats_after_ondemand.max_hot_cards,
+        "hot_cards {} exceeded cap {}",
+        stats_after_ondemand.hot_cards,
+        stats_after_ondemand.max_hot_cards
+    );
+    assert!(
+        stats_after_ondemand.hot_sessions <= stats_after_ondemand.max_hot_sessions,
+        "hot_sessions {} exceeded cap {}",
+        stats_after_ondemand.hot_sessions,
+        stats_after_ondemand.max_hot_sessions
+    );
+
+    let (open_priv_delta_mib, open_ws_delta_mib, ondemand_priv_delta_mib, ondemand_ws_delta_mib) =
+        match (mem_before, mem_after_open, mem_after_ondemand) {
+            (Some(b), Some(a), Some(d)) => (
+                a.private_bytes.saturating_sub(b.private_bytes) as f64 / (1024.0 * 1024.0),
+                a.working_set_bytes.saturating_sub(b.working_set_bytes) as f64 / (1024.0 * 1024.0),
+                d.private_bytes.saturating_sub(b.private_bytes) as f64 / (1024.0 * 1024.0),
+                d.working_set_bytes.saturating_sub(b.working_set_bytes) as f64 / (1024.0 * 1024.0),
+            ),
+            _ => (0.0, 0.0, 0.0, 0.0),
+        };
+
+    println!(
+        "STEP8_WARM_INDEX_LOAD_MS={warm_cold_load_ms:.2} (cold_index_build_ms={cold_index_build_ms:.2}, slim_snapshot_ms={slim_ms:.2}, slim_bytes={})",
+        slim_bytes.len()
+    );
+    println!(
+        "STEP8_HOT_CACHE_STATS={}",
+        json!({
+            "afterOpen": stats_after_open,
+            "afterOnDemand20Cards12Sessions": stats_after_ondemand,
+            "memoryDeltaOpenMiB": {
+                "privateMiB": (open_priv_delta_mib * 100.0).round() / 100.0,
+                "workingSetMiB": (open_ws_delta_mib * 100.0).round() / 100.0,
+            },
+            "memoryDeltaAfterOnDemandMiB": {
+                "privateMiB": (ondemand_priv_delta_mib * 100.0).round() / 100.0,
+                "workingSetMiB": (ondemand_ws_delta_mib * 100.0).round() / 100.0,
+            },
+        })
+    );
+    if let (Some(b), Some(a), Some(d)) = (mem_before, mem_after_open, mem_after_ondemand) {
+        println!(
+            "STEP8_MEMORY_MIB: before_priv={:.2} after_open_priv={:.2} (delta={open_priv_delta_mib:.2} MiB) after_ondemand_priv={:.2} (delta={ondemand_priv_delta_mib:.2} MiB) | working_set_delta_open={open_ws_delta_mib:.2} MiB",
+            b.private_bytes as f64 / (1024.0 * 1024.0),
+            a.private_bytes as f64 / (1024.0 * 1024.0),
+            d.private_bytes as f64 / (1024.0 * 1024.0),
+        );
+    }
+}

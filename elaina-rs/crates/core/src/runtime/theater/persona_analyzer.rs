@@ -829,79 +829,84 @@ impl TheaterManager {
             .filter(|s| !s.is_empty());
 
         let mut catalog = self.lock_catalog();
-        let session_idx = catalog
+        let card_id = catalog
             .sessions
-            .iter()
-            .position(|s| s.id == session_id)
+            .summary(session_id)
+            .map(|s| s.card_id.clone())
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
-        let card_id = catalog.sessions[session_idx].card_id.clone();
         let card_ruby_cfg = catalog
             .cards
-            .iter()
-            .find(|c| c.id == card_id)
+            .get(&card_id)
             .and_then(|c| c.ruby_analyzer_config.clone());
 
-        let target = &mut catalog.sessions[session_idx];
-        target.ensure_story_tree();
+        let (pref, cloned) = {
+            let target = catalog
+                .sessions
+                .get_mut(session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            target.ensure_story_tree();
 
-        let preserve_sidecar_prefs = |next: &mut TheaterPersonaAnalyzerConfig,
-                                      prev: Option<&TheaterPersonaAnalyzerConfig>| {
-            if let Some(p) = prev {
-                next.provider_override = p.provider_override.clone();
-                next.model_override = p.model_override.clone();
-                next.use_kv_safe_depth = p.use_kv_safe_depth;
-                next.kv_safe_depth = p.kv_safe_depth;
-                next.sanitize_cliches = p.sanitize_cliches;
-            }
-        };
-
-        if let Some(mut ruby_cfg) = imported_cfg {
-            preserve_sidecar_prefs(&mut ruby_cfg, target.persona_analyzer_config.as_ref());
-            target.persona_analyzer_config = Some(ruby_cfg);
-            if enabled.is_none() {
-                target.persona_analyzer_enabled = true;
-            }
-        } else if let Some(tid) = normalized_template_id {
-            let mut tpl_cfg = if tid.eq_ignore_ascii_case("ruby") {
-                card_ruby_cfg
-                    .clone()
-                    .unwrap_or_else(default_universal_persona_analyzer_config)
-            } else {
-                persona_analyzer_config_by_template(tid).ok_or_else(|| {
-                    AppError::Parse(format!("未知的意识模板 ID: '{tid}'"))
-                })?
+            let preserve_sidecar_prefs = |next: &mut TheaterPersonaAnalyzerConfig,
+                                          prev: Option<&TheaterPersonaAnalyzerConfig>| {
+                if let Some(p) = prev {
+                    next.provider_override = p.provider_override.clone();
+                    next.model_override = p.model_override.clone();
+                    next.use_kv_safe_depth = p.use_kv_safe_depth;
+                    next.kv_safe_depth = p.kv_safe_depth;
+                    next.sanitize_cliches = p.sanitize_cliches;
+                }
             };
-            preserve_sidecar_prefs(&mut tpl_cfg, target.persona_analyzer_config.as_ref());
-            target.persona_analyzer_config = Some(tpl_cfg);
-            if enabled.is_none() {
-                target.persona_analyzer_enabled = true;
-            }
-        } else if init_default {
-            let mut default_cfg = default_universal_persona_analyzer_config();
-            preserve_sidecar_prefs(&mut default_cfg, target.persona_analyzer_config.as_ref());
-            target.persona_analyzer_config = Some(default_cfg);
-            if enabled.is_none() {
-                target.persona_analyzer_enabled = true;
-            }
-        } else if let Some(next_cfg) = config {
-            target.persona_analyzer_config = Some(next_cfg);
-        }
 
-        if let Some(flag) = enabled {
-            target.persona_analyzer_enabled = flag;
-            if flag && target.persona_analyzer_config.is_none() {
-                target.persona_analyzer_config = Some(living_mind_lite_persona_analyzer_config());
+            if let Some(mut ruby_cfg) = imported_cfg {
+                preserve_sidecar_prefs(&mut ruby_cfg, target.persona_analyzer_config.as_ref());
+                target.persona_analyzer_config = Some(ruby_cfg);
+                if enabled.is_none() {
+                    target.persona_analyzer_enabled = true;
+                }
+            } else if let Some(tid) = normalized_template_id {
+                let mut tpl_cfg = if tid.eq_ignore_ascii_case("ruby") {
+                    card_ruby_cfg
+                        .clone()
+                        .unwrap_or_else(default_universal_persona_analyzer_config)
+                } else {
+                    persona_analyzer_config_by_template(tid).ok_or_else(|| {
+                        AppError::Parse(format!("未知的意识模板 ID: '{tid}'"))
+                    })?
+                };
+                preserve_sidecar_prefs(&mut tpl_cfg, target.persona_analyzer_config.as_ref());
+                target.persona_analyzer_config = Some(tpl_cfg);
+                if enabled.is_none() {
+                    target.persona_analyzer_enabled = true;
+                }
+            } else if init_default {
+                let mut default_cfg = default_universal_persona_analyzer_config();
+                preserve_sidecar_prefs(&mut default_cfg, target.persona_analyzer_config.as_ref());
+                target.persona_analyzer_config = Some(default_cfg);
+                if enabled.is_none() {
+                    target.persona_analyzer_enabled = true;
+                }
+            } else if let Some(next_cfg) = config {
+                target.persona_analyzer_config = Some(next_cfg);
             }
-        }
 
-        target.updated_at = Utc::now().to_rfc3339();
-        let pref = TheaterCardConsciousnessPref {
-            enabled: target.persona_analyzer_enabled,
-            config: target.persona_analyzer_config.clone(),
+            if let Some(flag) = enabled {
+                target.persona_analyzer_enabled = flag;
+                if flag && target.persona_analyzer_config.is_none() {
+                    target.persona_analyzer_config = Some(living_mind_lite_persona_analyzer_config());
+                }
+            }
+
+            target.updated_at = Utc::now().to_rfc3339();
+            let pref = TheaterCardConsciousnessPref {
+                enabled: target.persona_analyzer_enabled,
+                config: target.persona_analyzer_config.clone(),
+            };
+            (pref, target.clone())
         };
-        let cloned = target.clone();
         catalog.card_consciousness_prefs.insert(card_id, pref);
-        self.save_session_and_meta(&catalog, session_id)?;
+        self.save_session_and_meta(&mut catalog, session_id)?;
         Ok(cloned)
     }
 
@@ -921,8 +926,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let target = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         target.ensure_story_tree();
 
@@ -983,7 +987,7 @@ impl TheaterManager {
         target.set_branch_persona_state(&leaf_id, state);
         target.updated_at = Utc::now().to_rfc3339();
         let cloned = target.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(cloned)
     }
 
@@ -1200,8 +1204,7 @@ impl TheaterManager {
         let mut catalog = self.lock_catalog();
         let target = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         target.ensure_story_tree();
         let replay_deltas = |state: &mut TheaterBranchPersonaState| {
@@ -1244,7 +1247,7 @@ impl TheaterManager {
 
         target.updated_at = Utc::now().to_rfc3339();
         let cloned = target.clone();
-        self.save_single_session(&catalog, session_id)?;
+        self.save_single_session(&mut catalog, session_id)?;
         Ok(cloned)
     }
 
@@ -1273,23 +1276,26 @@ impl TheaterManager {
     ) -> Result<Value> {
         let analyzer_cfg = {
             let mut catalog = self.lock_catalog();
-            let session_idx = catalog
+            let card_id = catalog
                 .sessions
-                .iter()
-                .position(|s| s.id == session_id)
+                .summary(session_id)
+                .map(|s| s.card_id.clone())
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            let card_id = catalog.sessions[session_idx].card_id.clone();
             let card_ruby_cfg = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == card_id)
+                .get(&card_id)
                 .and_then(|c| c.ruby_analyzer_config.clone());
 
             let mut synced_card_cfg = false;
             let resolved_cfg = {
-                let session = &mut catalog.sessions[session_idx];
+                let session = catalog
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                    })?;
                 if session.persona_analyzer_config.is_none() {
                     if let Some(cfg) = card_ruby_cfg.clone() {
                         session.persona_analyzer_config = Some(cfg);
@@ -1305,7 +1311,7 @@ impl TheaterManager {
                     .unwrap_or_else(default_universal_persona_analyzer_config)
             };
             if synced_card_cfg {
-                let _ = self.save_single_session(&catalog, session_id);
+                let _ = self.save_single_session(&mut catalog, session_id);
             }
             resolved_cfg
         };
@@ -1449,25 +1455,24 @@ impl TheaterManager {
 
         let (session, card, persona, worldbooks, leaf_id, analyzer_cfg, mut branch_state) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
-                .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
-                .ok_or_else(|| {
-                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
-                })?;
-            session.ensure_story_tree();
-            let leaf_id = target_node_id
-                .map(ToOwned::to_owned)
-                .or_else(|| session.active_leaf_id.clone());
-            let branch_state = session.resolve_branch_persona_state(leaf_id.as_deref());
-            let session_cfg = session.persona_analyzer_config.clone();
-            let session_clone = session.clone();
+            let (leaf_id, branch_state, session_cfg, session_clone) = {
+                let session = catalog
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                    })?;
+                session.ensure_story_tree();
+                let leaf_id = target_node_id
+                    .map(ToOwned::to_owned)
+                    .or_else(|| session.active_leaf_id.clone());
+                let branch_state = session.resolve_branch_persona_state(leaf_id.as_deref());
+                let session_cfg = session.persona_analyzer_config.clone();
+                (leaf_id, branch_state, session_cfg, session.clone())
+            };
             let card = catalog
                 .cards
-                .iter()
-                .find(|c| c.id == session_clone.card_id)
-                .cloned()
+                .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let cfg = session_cfg
                 .or_else(|| card.ruby_analyzer_config.clone())
