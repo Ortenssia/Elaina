@@ -742,7 +742,11 @@ const WorldbookGlossSpan: React.FC<{
           ) : (
             <span
               role="tooltip"
-              className="pointer-events-none fixed z-[92] w-[292px] max-w-[calc(100vw-24px)] rounded-[9px] border border-[#C8B289] bg-[#FBF6EA]/98 p-2.5 text-left not-italic font-normal leading-relaxed text-[#2F2418] shadow-[0_12px_28px_rgba(52,36,18,0.24)]"
+              className={`pointer-events-none fixed z-[92] w-[292px] max-w-[calc(100vw-24px)] rounded-[9px] border p-2.5 text-left not-italic font-normal leading-relaxed ${
+                isDarkSurface
+                  ? "border-[rgba(148,163,184,0.34)] bg-[#1B1D22]/98 text-[#E4E2DC] shadow-[0_14px_32px_rgba(0,0,0,0.52)]"
+                  : "border-[#C8B289] bg-[#FBF6EA]/98 text-[#2F2418] shadow-[0_12px_28px_rgba(52,36,18,0.24)]"
+              }`}
               style={{
                 fontSize: "12px",
                 left: `${tipPos.left}px`,
@@ -750,26 +754,50 @@ const WorldbookGlossSpan: React.FC<{
                 ...(tipPos.bottom !== undefined ? { bottom: `${tipPos.bottom}px` } : {}),
               }}
             >
-              <span className="mb-1 flex items-center justify-between gap-2 border-b border-[#E3D3B3] pb-1">
+              <span
+                className={`mb-1 flex items-center justify-between gap-2 border-b pb-1 ${
+                  isDarkSurface ? "border-white/12" : "border-[#E3D3B3]"
+                }`}
+              >
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span
                     className="shrink-0 rounded px-1 py-[1px] text-[9.5px] font-medium"
-                    style={{ backgroundColor: `${glossColor}18`, color: glossColor }}
+                    style={{
+                      backgroundColor: `${glossColor}${isDarkSurface ? "28" : "18"}`,
+                      color: isDarkSurface ? "#F3F4F6" : glossColor,
+                    }}
                   >
                     {categoryBadge}
                   </span>
-                  <span className="truncate font-semibold" style={{ color: glossColor }}>
+                  <span
+                    className="truncate font-semibold"
+                    style={{ color: isDarkSurface ? "#F3F4F6" : glossColor }}
+                  >
                     {gloss.entryName}
                   </span>
                 </span>
-                <span className="max-w-[116px] shrink-0 truncate text-[10px] text-[#8E7757]">
+                <span
+                  className={`max-w-[116px] shrink-0 truncate text-[10px] ${
+                    isDarkSurface ? "text-[#9CA3AF]" : "text-[#8E7757]"
+                  }`}
+                >
                   {gloss.worldbookName}
                 </span>
               </span>
-              <span className="block max-h-[120px] overflow-hidden whitespace-pre-line break-words text-[11.5px] leading-[1.55] text-[#473828]">
+              <span
+                className={`block max-h-[120px] overflow-hidden whitespace-pre-line break-words text-[11.5px] leading-[1.55] ${
+                  isDarkSurface ? "text-[#E4E2DC]" : "text-[#473828]"
+                }`}
+              >
                 {snippet || "（该世界书条目暂无纯文本摘要）"}
               </span>
-              <span className="mt-1.5 flex items-center justify-between border-t border-[#E3D3B3]/70 pt-1 text-[10px] text-[#8E7757]">
+              <span
+                className={`mt-1.5 flex items-center justify-between border-t pt-1 text-[10px] ${
+                  isDarkSurface
+                    ? "border-white/12 text-[#B8B5AD]"
+                    : "border-[#E3D3B3]/70 text-[#8E7757]"
+                }`}
+              >
                 <span>{isTruncated ? "点击展开全文" : "点击固定查看"}</span>
                 <span>{jumpLabel}</span>
               </span>

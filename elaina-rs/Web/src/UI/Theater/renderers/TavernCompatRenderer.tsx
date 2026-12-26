@@ -141,6 +141,7 @@ export interface TavernCompatRendererProps {
   } | null;
   universalStatusBar?: TheaterUniversalStatusBarHostProps | null;
   showUniversalStatusBar?: boolean;
+  universalStatusExplicitOptIn?: boolean;
 }
 
 const MAX_HYDRATED_FRAGMENT_CACHE = 96;
@@ -311,6 +312,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
   unsupportedPlaceholderBanner,
   universalStatusBar = null,
   showUniversalStatusBar = false,
+  universalStatusExplicitOptIn,
 }) => {
   const [activeJsWidgetIds, setActiveJsWidgetIds] = useState<string[]>([]);
   const [reloadCounts, setReloadCounts] = useState<Record<string, number>>({});
@@ -1313,11 +1315,12 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
         </div>
       )}
 
-      {/* Universal Fallback Status Bar directly below prose when card has no native status widget */}
+      {/* Universal Status Bar below prose: show when card has no native status widget OR user explicitly opted in */}
       {!isLiveStreamingTurn &&
         showUniversalStatusBar &&
         universalStatusBar &&
-        effectiveStatusWidgets.length === 0 && (
+        (effectiveStatusWidgets.length === 0 ||
+          (universalStatusExplicitOptIn ?? Boolean(universalStatusBar.config?.enabled))) && (
           <TheaterUniversalStatusBar
             {...universalStatusBar}
             isDarkSurface={isDarkStage}

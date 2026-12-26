@@ -32,6 +32,7 @@ export interface UseTheaterKeyboardShortcutsParams {
   chapterJumpOpen: boolean;
   clampedBeatIndex: number;
   codexOpen: boolean;
+  consciousnessOpen: boolean;
   contextMenu: TheaterContextMenuState | null;
   currentBeat: TheaterStageBeat | null;
   currentBeatsLength: number;
@@ -59,6 +60,7 @@ export interface UseTheaterKeyboardShortcutsParams {
   isViewingHistory: boolean;
   jumpToPage: (idx: number) => void;
   lightboxState: { items: CardGalleryItem[]; index: number } | null;
+  localPopoverBlocking?: boolean;
   metricsPopoverOpen: boolean;
   modelMenuOpen: boolean;
   notesOpen: boolean;
@@ -103,6 +105,7 @@ export interface UseTheaterKeyboardShortcutsParams {
     React.SetStateAction<TheaterCodexWorldbookJump | null>
   >;
   setCodexOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setConsciousnessOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setComposerCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   setComposerFocusNonce: React.Dispatch<React.SetStateAction<number>>;
   setContextMenu: React.Dispatch<React.SetStateAction<TheaterContextMenuState | null>>;
@@ -305,6 +308,11 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
           p.setNotesOpen(false);
           return;
         }
+        if (p.consciousnessOpen) {
+          e.preventDefault();
+          p.setConsciousnessOpen(false);
+          return;
+        }
         if (p.backlogOpen) {
           e.preventDefault();
           p.setBacklogOpen(false);
@@ -397,6 +405,7 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         }
         const overlayOpen =
           p.codexOpen ||
+          p.consciousnessOpen ||
           p.workshopOpen ||
           p.cgStudioOpen ||
           p.cgOverlayPath !== null ||
@@ -438,10 +447,11 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         return;
       }
 
-      // 5. Block single-key reading shortcuts when typing or any modal/drawer/overlay is open
+      // 5. Block single-key reading shortcuts when typing or any modal/drawer/popover is open
       const modalBlocking =
         inEditable ||
         p.codexOpen ||
+        p.consciousnessOpen ||
         p.workshopOpen ||
         p.cgStudioOpen ||
         p.cgOverlayPath !== null ||
@@ -457,7 +467,15 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         p.shortcutsHelpOpen ||
         p.chapterJumpOpen ||
         Boolean(p.pendingDeleteChapter) ||
-        Boolean(p.contextMenu);
+        Boolean(p.contextMenu) ||
+        p.searchOpen ||
+        p.modelMenuOpen ||
+        p.viewMenuOpen ||
+        p.directorPopoverOpen ||
+        p.sparksPopoverOpen ||
+        p.toolkitMenuOpen ||
+        p.metricsPopoverOpen ||
+        Boolean(p.localPopoverBlocking);
       if (modalBlocking) return;
 
       if (e.shiftKey && e.key === "Delete") {
@@ -575,6 +593,7 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
     p.chapterJumpOpen,
     p.clampedBeatIndex,
     p.codexOpen,
+    p.consciousnessOpen,
     p.contextMenu,
     p.currentBeat,
     p.currentBeatsLength,
@@ -625,6 +644,8 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
     p.openingPickerState,
     p.galleryOpen,
     p.lightboxState,
+    p.localPopoverBlocking,
+    p.setConsciousnessOpen,
     p.workshopOpen,
   ]);
 }

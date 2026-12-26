@@ -246,6 +246,7 @@ export default function TheaterWindow() {
     toolkitMenuOpen,
     metricsPopoverOpen,
     closeLocalPopoversNonce,
+    localPopoverCount,
     searchOpen,
     searchQuery,
     searchMatchIdx,
@@ -409,6 +410,7 @@ export default function TheaterWindow() {
   const [sparksCacheByKey, setSparksCacheByKey] = useState<
     Record<string, { sparks: string[]; modelUsed?: string }>
   >({});
+  const [sparksErrorByKey, setSparksErrorByKey] = useState<Record<string, string>>({});
   const sparksReqSeqRef = useRef<number>(0);
   const sparksInFlightRef = useRef<Set<string>>(new Set());
   const latestStageTurnIdRef = useRef<string | null>(null);
@@ -797,6 +799,7 @@ export default function TheaterWindow() {
 
   useEffect(() => {
     setUniversalStatusRunning(false);
+    setSparksErrorByKey({});
     setScriptShortcutsState({ buttons: [], hasHostWidget: false });
     setScriptViewportExpanded(false);
     sessionInjectedStylesRef.current = [];
@@ -2826,6 +2829,12 @@ export default function TheaterWindow() {
       const reqSeq = ++sparksReqSeqRef.current;
       sparksInFlightRef.current.add(cacheKey);
       setGeneratingSparksKey(cacheKey);
+      setSparksErrorByKey((prev) => {
+        if (!(cacheKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[cacheKey];
+        return next;
+      });
       theaterFoley.playClick("soft");
       try {
         const res = await theaterApi.generateSparks(capturedSessionId, {
@@ -2854,11 +2863,21 @@ export default function TheaterWindow() {
           theaterFoley.playClick("brass");
         }
       } catch (err) {
+        const errMsg = String(err instanceof Error ? err.message : err || "未知错误").trim();
+        if (
+          activeSessionIdRef.current === capturedSessionId &&
+          latestStageTurnIdRef.current === turnId
+        ) {
+          setSparksErrorByKey((prev) => ({
+            ...prev,
+            [cacheKey]: errMsg,
+          }));
+        }
         if (
           activeSessionIdRef.current === capturedSessionId &&
           sparksReqSeqRef.current === reqSeq
         ) {
-          showNotice(`生成「${chosenStyle}」续写灵感失败：${String(err)}`);
+          showNotice(`生成「${chosenStyle}」续写灵感失败：${errMsg}`);
         }
       } finally {
         sparksInFlightRef.current.delete(cacheKey);
@@ -3941,6 +3960,7 @@ export default function TheaterWindow() {
     chapterJumpOpen,
     clampedBeatIndex,
     codexOpen,
+    consciousnessOpen,
     contextMenu,
     currentBeat,
     currentBeatsLength: currentBeats.length,
@@ -3965,6 +3985,7 @@ export default function TheaterWindow() {
     isViewingHistory,
     jumpToPage,
     lightboxState,
+    localPopoverBlocking: localPopoverCount > 0,
     metricsPopoverOpen,
     modelMenuOpen,
     notesOpen,
@@ -4001,6 +4022,7 @@ export default function TheaterWindow() {
     setCodexInitialWorldbookSeed,
     setCodexInitialWorldbookJump,
     setCodexOpen,
+    setConsciousnessOpen,
     setComposerCollapsed,
     setComposerFocusNonce,
     setContextMenu,
@@ -4099,79 +4121,6 @@ export default function TheaterWindow() {
       return next;
     });
   }, []);
-
-  // Esc closes TheaterConsciousnessDrawer cleanly when it is the active top layer.
-  useEffect(() => {
-    if (!consciousnessOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (
-        e.defaultPrevented ||
-        editingNodeId ||
-        document.querySelector("[data-elaina-select-content]")
-      ) {
-        return;
-      }
-      if (
-        contextMenu ||
-        selectionAnchor ||
-        pendingDeleteChapter ||
-        chapterJumpOpen ||
-        shortcutsHelpOpen ||
-        syncOpen ||
-        searchOpen ||
-        lightboxState ||
-        presetTuningOpen ||
-        galleryOpen ||
-        openingPickerState ||
-        modelMenuOpen ||
-        viewMenuOpen ||
-        directorPopoverOpen ||
-        sparksPopoverOpen ||
-        toolkitMenuOpen ||
-        metricsPopoverOpen ||
-        wideWidgetModalOpen ||
-        cgStudioOpen ||
-        cgOverlayPath ||
-        workshopOpen ||
-        codexOpen ||
-        notesOpen
-      ) {
-        return;
-      }
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      setConsciousnessOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [
-    consciousnessOpen,
-    editingNodeId,
-    contextMenu,
-    selectionAnchor,
-    pendingDeleteChapter,
-    chapterJumpOpen,
-    shortcutsHelpOpen,
-    syncOpen,
-    searchOpen,
-    lightboxState,
-    presetTuningOpen,
-    galleryOpen,
-    openingPickerState,
-    modelMenuOpen,
-    viewMenuOpen,
-    directorPopoverOpen,
-    sparksPopoverOpen,
-    toolkitMenuOpen,
-    metricsPopoverOpen,
-    wideWidgetModalOpen,
-    cgStudioOpen,
-    cgOverlayPath,
-    workshopOpen,
-    codexOpen,
-    notesOpen,
-  ]);
 
   // F11 toggles Zen full-canvas mode; unconsumed Esc exits Zen mode cleanly.
   useEffect(() => {
@@ -4738,17 +4687,19 @@ export default function TheaterWindow() {
     ],
   );
 
+  // Do not synthesize `enabled: true` when backend `universalStatusConfig` is unset (`None`),
+  // since the backend sidecar & `@D2` projection only run once explicitly enabled.
   const effectiveUniversalStatusConfig = useMemo<TheaterUniversalStatusConfig>(() => {
     if (activeSession?.universalStatusConfig) {
       return activeSession.universalStatusConfig;
     }
     return {
-      enabled: !hasNativeCardStatusBar,
+      enabled: false,
       theme: "auto",
       updateMode: "sidecar",
       injectD2Projection: true,
     };
-  }, [activeSession?.universalStatusConfig, hasNativeCardStatusBar]);
+  }, [activeSession?.universalStatusConfig]);
 
   const resolvedUniversalTheme = useMemo<TheaterUniversalResolvedTheme>(() => {
     if (effectiveUniversalStatusConfig.theme !== "auto") {
@@ -4938,6 +4889,12 @@ export default function TheaterWindow() {
     handleSetUniversalEnabled,
   ]);
 
+  const currentSparksError = useMemo(() => {
+    if (!latestStageTurnId) return null;
+    const key = `${latestStageTurnId}::${sparksStyleHint}`;
+    return sparksErrorByKey[key] ?? null;
+  }, [latestStageTurnId, sparksStyleHint, sparksErrorByKey]);
+
   const composerFooterLeft = useMemo(
     () => (
       <TheaterComposerToolbar
@@ -4981,6 +4938,7 @@ export default function TheaterWindow() {
         sparksCacheByKey={sparksCacheByKey}
         generatingSparks={generatingSparks}
         generatingSparksKey={generatingSparksKey}
+        sparksError={currentSparksError}
         latestStageTurnId={latestStageTurnId}
         expandingSparkIdx={expandingSparkIdx}
         sparksSourceInfo={sparksSourceInfo}
@@ -5058,6 +5016,7 @@ export default function TheaterWindow() {
       sparksCacheByKey,
       generatingSparks,
       generatingSparksKey,
+      currentSparksError,
       latestStageTurnId,
       expandingSparkIdx,
       sparksSourceInfo,
@@ -5558,15 +5517,48 @@ export default function TheaterWindow() {
         </div>
       )}
 
-      {/* Theme-Adaptive Toast Notice (bottom-centered above composer & above all modals/lightboxes) */}
-      {notice && (
-        <div
-          role="status"
-          className="theater-subpanel pointer-events-none absolute bottom-[96px] left-1/2 -translate-x-1/2 z-[110] max-w-[82vw] truncate px-4 py-1.5 rounded-full bg-[#FBF7EE] border border-[#C5A265]/75 text-xs font-medium text-[#2F231D] shadow-[0_8px_22px_rgba(68,50,30,0.18)]"
-        >
-          {notice}
-        </div>
-      )}
+      {/* Theme-Adaptive Toast Notice (top-center below TheaterTopBar, multi-line & dismissible) */}
+      {notice &&
+        (() => {
+          const isErrorNotice = /失败|错误|异常|无法|超时|未完成|不可达|error|failed/i.test(
+            notice,
+          );
+          return (
+            <div
+              role={isErrorNotice ? "alert" : "status"}
+              aria-live={isErrorNotice ? "assertive" : "polite"}
+              data-testid="theater-stage-toast"
+              className={`pointer-events-auto absolute top-[56px] left-1/2 -translate-x-1/2 z-[110] flex items-start gap-2.5 max-w-[min(560px,calc(100vw-32px))] rounded-[12px] border px-3.5 py-2 text-xs font-medium leading-[1.45] shadow-[0_10px_26px_rgba(32,22,12,0.22)] backdrop-blur-md ${
+                isDarkResolvedSurface
+                  ? isErrorNotice
+                    ? "bg-[#2A1B1E]/96 border-[#E07A86]/55 text-[#FDE8EA]"
+                    : "bg-[#1D2028]/96 border-white/18 text-[#F3F4F6]"
+                  : isErrorNotice
+                    ? "bg-[#FDF2F0]/98 border-[#C8646E]/65 text-[#6E1F29]"
+                    : isModernTavernSurface
+                      ? "bg-white/98 border-black/12 text-[#1F2328]"
+                      : "bg-[#FBF7EE]/98 border-[#C5A265]/75 text-[#2F231D]"
+              }`}
+            >
+              <span className="min-w-0 flex-1 line-clamp-2 break-words">{notice}</span>
+              <button
+                type="button"
+                onClick={() => theaterOverlayStore.dismissNotice()}
+                aria-label="关闭提示"
+                title="关闭提示"
+                className={`-mr-1 -mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[13px] leading-none transition-colors cursor-pointer ${
+                  isDarkResolvedSurface
+                    ? "text-white/65 hover:bg-white/12 hover:text-white"
+                    : isErrorNotice
+                      ? "text-[#8B3A42] hover:bg-[#9E3B49]/12 hover:text-[#5B1820]"
+                      : "text-[#7D6A50] hover:bg-black/8 hover:text-[#2F231D]"
+                }`}
+              >
+                ×
+              </button>
+            </div>
+          );
+        })()}
 
       {/* Drag-and-Drop Overlay for SillyTavern PNG / JPG / WebP / JSON / CHARX */}
       {dragOver && (

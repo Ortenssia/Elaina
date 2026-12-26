@@ -30,6 +30,7 @@ import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
 import type { TheaterScriptShortcutItem } from "./TheaterSessionScriptHost";
 import { isTheaterMobileRuntime } from "./utils/mobileRuntime";
+import { theaterOverlayStore } from "./stores";
 import {
   ChevronDownIcon,
   ExternalLinkIcon,
@@ -91,6 +92,7 @@ export interface TheaterComposerToolbarProps {
   sparksCacheByKey: Record<string, { sparks: string[]; modelUsed?: string }>;
   generatingSparks: boolean;
   generatingSparksKey: string | null;
+  sparksError?: string | null;
   latestStageTurnId: string | null;
   expandingSparkIdx: number | null;
   sparksSourceInfo: {
@@ -181,6 +183,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
   sparksCacheByKey,
   generatingSparks,
   generatingSparksKey,
+  sparksError = null,
   latestStageTurnId,
   expandingSparkIdx,
   sparksSourceInfo,
@@ -242,6 +245,13 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
     setScriptPopoverOpen(false);
     setAmbientPopoverOpen(false);
   }, [closeLocalPopoversNonce]);
+
+  const anyLocalToolbarPopoverOpen = scriptPopoverOpen || ambientPopoverOpen;
+  useEffect(() => {
+    if (!anyLocalToolbarPopoverOpen) return;
+    theaterOverlayStore.adjustLocalPopoverCount(1);
+    return () => theaterOverlayStore.adjustLocalPopoverCount(-1);
+  }, [anyLocalToolbarPopoverOpen]);
 
   const historicalPageOptions = useMemo(() => {
     if (!isViewingHistory || !displayedStageTurn) return [];
@@ -1499,70 +1509,114 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                     <div className="h-5 w-[84%] animate-pulse rounded bg-[#EADBC0]/65" />
                     <div className="h-5 w-[76%] animate-pulse rounded bg-[#EADBC0]/55" />
                   </div>
-                ) : displayedSparksList.length === 0 ? (
-                  <div className="rounded-[8px] border border-dashed border-[#D8C29B] bg-[#FAF4E7]/75 px-3 py-3 text-center text-[12.5px] text-[#7D6A50]">
-                    {sparksStyleHint === "综合"
-                      ? "当前幕尚未附带选项，点击右上角「换一批」由副模型结合近文即时构思。"
-                      : `暂无「${sparksStyleHint}」方向灵感，点击右上角「换一批」重试生成。`}
-                  </div>
                 ) : (
-                  displayedSparksList.map((spark, idx) => {
-                    const isExpanding = !isViewingHistory && expandingSparkIdx === idx;
-                    return (
-                      <div key={`pop-spark-${idx}-${spark}`} className="flex items-center gap-1.5">
+                  <>
+                    {!isViewingHistory && sparksError && (
+                      <div
+                        role="alert"
+                        data-testid="sparks-inline-error"
+                        className={`flex items-start justify-between gap-2.5 rounded-[8px] border px-3 py-2 text-[12px] leading-snug ${
+                          isDarkResolvedSurface
+                            ? "border-[#E07A86]/45 bg-[#2A1B1E]/90 text-[#FDE8EA]"
+                            : "border-[#C8646E]/50 bg-[#FDF2F0] text-[#7A232D]"
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="font-medium">
+                            生成「{sparksStyleHint}」方向灵感失败
+                          </div>
+                          <div
+                            className={`line-clamp-3 break-words text-[11.5px] ${
+                              isDarkResolvedSurface ? "text-[#F4C4CA]" : "text-[#8A3B44]"
+                            }`}
+                          >
+                            {sparksError}
+                          </div>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            theaterFoley.playClick("soft");
-                            onRestoreComposerDraft({
-                              id: Date.now(),
-                              text: spark,
-                              mode: "append",
-                            });
-                            setSparksPopoverOpen(false);
-                          }}
-                          title="点击填入输入框微调后再发送"
-                          className="theater-ink-choice flex-1"
+                          disabled={generatingSparks || sending}
+                          onClick={() => onGenerateSparks(sparksStyleHint)}
+                          data-testid="sparks-inline-retry-btn"
+                          className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                            isDarkResolvedSurface
+                              ? "border-[#E07A86]/55 bg-[#9E3B49]/35 text-[#FDE8EA] hover:bg-[#9E3B49]/55"
+                              : "border-[#9E3B49]/60 bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
+                          }`}
                         >
-                          <svg
-                            viewBox="0 0 12 12"
-                            className="theater-ink-choice-ornament h-2.5 w-2.5"
-                            fill="currentColor"
-                            aria-hidden="true"
-                          >
-                            <path d="M6 0.8 L11.2 6 L6 11.2 L0.8 6 Z" />
-                          </svg>
-                          <span className="leading-snug">{spark}</span>
+                          <RefreshCwIcon className="h-3 w-3" />
+                          <span>重试</span>
                         </button>
-                        {!isViewingHistory && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={sending || impersonating || expandingSparkIdx !== null}
-                              onClick={() => onExpandSpark(spark, idx)}
-                              title="以这条灵感为方向，让 AI 替你扩写成完整动作与台词并填入输入框"
-                              className="shrink-0 rounded-md border border-[#D8C29B]/80 bg-[#F7EFE0]/90 px-2 py-1 text-[12px] text-[#6E5637] hover:border-[#B08A4E] hover:text-[#2F2418] disabled:opacity-45 cursor-pointer"
-                            >
-                              {isExpanding ? "扩写…" : "扩写"}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={sending}
-                              onClick={() => {
-                                theaterFoley.playClick("brass");
-                                setSparksPopoverOpen(false);
-                                onSend(spark);
-                              }}
-                              title="不经修改直接作为本轮行动发送"
-                              className="shrink-0 rounded-md border border-[#9E3B49]/45 bg-[#F8E9E4]/90 px-2 py-1 text-[12px] font-medium text-[#862D3A] hover:bg-[#9E3B49] hover:text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
-                            >
-                              直发
-                            </button>
-                          </>
-                        )}
                       </div>
-                    );
-                  })
+                    )}
+                    {displayedSparksList.length === 0 ? (
+                      !sparksError ? (
+                        <div className="rounded-[8px] border border-dashed border-[#D8C29B] bg-[#FAF4E7]/75 px-3 py-3 text-center text-[12.5px] text-[#7D6A50]">
+                          {sparksStyleHint === "综合"
+                            ? "当前幕尚未附带选项，点击右上角「换一批」由副模型结合近文即时构思。"
+                            : `暂无「${sparksStyleHint}」方向灵感，点击右上角「换一批」重试生成。`}
+                        </div>
+                      ) : null
+                    ) : (
+                      displayedSparksList.map((spark, idx) => {
+                        const isExpanding = !isViewingHistory && expandingSparkIdx === idx;
+                        return (
+                          <div key={`pop-spark-${idx}-${spark}`} className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                theaterFoley.playClick("soft");
+                                onRestoreComposerDraft({
+                                  id: Date.now(),
+                                  text: spark,
+                                  mode: "append",
+                                });
+                                setSparksPopoverOpen(false);
+                              }}
+                              title="点击填入输入框微调后再发送"
+                              className="theater-ink-choice flex-1"
+                            >
+                              <svg
+                                viewBox="0 0 12 12"
+                                className="theater-ink-choice-ornament h-2.5 w-2.5"
+                                fill="currentColor"
+                                aria-hidden="true"
+                              >
+                                <path d="M6 0.8 L11.2 6 L6 11.2 L0.8 6 Z" />
+                              </svg>
+                              <span className="leading-snug">{spark}</span>
+                            </button>
+                            {!isViewingHistory && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={sending || impersonating || expandingSparkIdx !== null}
+                                  onClick={() => onExpandSpark(spark, idx)}
+                                  title="以这条灵感为方向，让 AI 替你扩写成完整动作与台词并填入输入框"
+                                  className="shrink-0 rounded-md border border-[#D8C29B]/80 bg-[#F7EFE0]/90 px-2 py-1 text-[12px] text-[#6E5637] hover:border-[#B08A4E] hover:text-[#2F2418] disabled:opacity-45 cursor-pointer"
+                                >
+                                  {isExpanding ? "扩写…" : "扩写"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={sending}
+                                  onClick={() => {
+                                    theaterFoley.playClick("brass");
+                                    setSparksPopoverOpen(false);
+                                    onSend(spark);
+                                  }}
+                                  title="不经修改直接作为本轮行动发送"
+                                  className="shrink-0 rounded-md border border-[#9E3B49]/45 bg-[#F8E9E4]/90 px-2 py-1 text-[12px] font-medium text-[#862D3A] hover:bg-[#9E3B49] hover:text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
+                                >
+                                  直发
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </>
                 )}
               </div>
             </div>

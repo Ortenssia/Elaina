@@ -1047,7 +1047,26 @@ const LightboxSlot: React.FC = React.memo(() => {
 });
 
 const PresetTuningMounted: React.FC = () => {
-  const activePreset = useTheaterSessionStore((s) => s.activePreset);
+  const {
+    activePreset,
+    activeCard,
+    activeSession,
+    activePresetId,
+    cards,
+    cardPresetPrefs,
+    sessions,
+  } = useTheaterSessionStore(
+    (s) => ({
+      activePreset: s.activePreset,
+      activeCard: s.activeCard,
+      activeSession: s.activeSession,
+      activePresetId: s.theaterSnapshot?.activePresetId ?? null,
+      cards: s.cards,
+      cardPresetPrefs: s.theaterSnapshot?.cardPresetPrefs,
+      sessions: s.sessions,
+    }),
+    shallowEqual,
+  );
   const savingPresetTuning = useTheaterOverlayStore((s) => s.savingPresetTuning);
   if (!activePreset) return null;
   const sessionHandlers = theaterSessionStore.getHandlers();
@@ -1057,6 +1076,12 @@ const PresetTuningMounted: React.FC = () => {
       <TheaterPresetTuningDrawer
         open={true}
         preset={activePreset}
+        activeCard={activeCard}
+        activeSession={activeSession}
+        activePresetId={activePresetId}
+        cards={cards}
+        cardPresetPrefs={cardPresetPrefs}
+        sessions={sessions}
         saving={savingPresetTuning}
         onSavePreset={async (nextPreset) => {
           theaterOverlayStore.setSavingPresetTuning(true);

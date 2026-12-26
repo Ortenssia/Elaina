@@ -47,15 +47,32 @@ const BackdropStage = React.memo(function BackdropStage({
   const [displayedSrc, setDisplayedSrc] = useState<string | null>(src);
   const [fadingPrevSrc, setFadingPrevSrc] = useState<string | null>(null);
   const [fadeInActive, setFadeInActive] = useState(true);
+  const displayedSrcRef = useRef<string | null>(src);
+  const fadeRafRef = useRef<number | null>(null);
+  const clearPrevTimerRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
+    const clearTransitionTimers = () => {
+      if (fadeRafRef.current !== null) {
+        cancelAnimationFrame(fadeRafRef.current);
+        fadeRafRef.current = null;
+      }
+      if (clearPrevTimerRef.current !== null) {
+        window.clearTimeout(clearPrevTimerRef.current);
+        clearPrevTimerRef.current = null;
+      }
+    };
+
     if (!src) {
+      clearTransitionTimers();
+      displayedSrcRef.current = null;
       setDisplayedSrc(null);
       setFadingPrevSrc(null);
+      setFadeInActive(true);
       return;
     }
-    if (src === displayedSrc) return;
+    if (src === displayedSrcRef.current) return;
     let cancelled = false;
     const preload = new Image();
     preload.src = src;
@@ -64,20 +81,28 @@ const BackdropStage = React.memo(function BackdropStage({
       .catch(() => {})
       .finally(() => {
         if (cancelled) return;
-        setFadingPrevSrc(displayedSrc);
+        clearTransitionTimers();
+        const prevSrc = displayedSrcRef.current;
+        displayedSrcRef.current = src;
+        setFadingPrevSrc(prevSrc);
         setDisplayedSrc(src);
         setFadeInActive(false);
-        requestAnimationFrame(() => {
-          if (!cancelled) setFadeInActive(true);
+        fadeRafRef.current = requestAnimationFrame(() => {
+          fadeRafRef.current = requestAnimationFrame(() => {
+            fadeRafRef.current = null;
+            if (!cancelled) setFadeInActive(true);
+          });
         });
-        window.setTimeout(() => {
+        clearPrevTimerRef.current = window.setTimeout(() => {
+          clearPrevTimerRef.current = null;
           if (!cancelled) setFadingPrevSrc(null);
         }, 1250);
       });
     return () => {
       cancelled = true;
+      clearTransitionTimers();
     };
-  }, [src, displayedSrc]);
+  }, [src]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

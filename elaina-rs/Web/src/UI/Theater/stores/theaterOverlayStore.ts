@@ -50,6 +50,7 @@ export interface TheaterOverlayState {
   toolkitMenuOpen: boolean;
   metricsPopoverOpen: boolean;
   closeLocalPopoversNonce: number;
+  localPopoverCount: number;
   // In-session search overlay
   searchOpen: boolean;
   searchQuery: string;
@@ -89,6 +90,7 @@ function createInitialOverlayState(): TheaterOverlayState {
     toolkitMenuOpen: false,
     metricsPopoverOpen: false,
     closeLocalPopoversNonce: 0,
+    localPopoverCount: 0,
     searchOpen: false,
     searchQuery: "",
     searchMatchIdx: 0,
@@ -152,13 +154,28 @@ export const theaterOverlayStore = {
     clearNoticeTimer();
     baseStore.setState({ notice: msg });
     if (typeof window !== "undefined") {
+      const isErrorLike = /失败|错误|异常|无法|超时|未完成|不可达|error|failed/i.test(msg);
+      const durationMs = isErrorLike ? 6500 : 3800;
       noticeTimerId = window.setTimeout(() => {
         noticeTimerId = null;
         if (baseStore.getState().notice === msg) {
           baseStore.setState({ notice: null });
         }
-      }, 3600);
+      }, durationMs);
     }
+  },
+
+  dismissNotice(): void {
+    clearNoticeTimer();
+    if (baseStore.getState().notice !== null) {
+      baseStore.setState({ notice: null });
+    }
+  },
+
+  adjustLocalPopoverCount(delta: 1 | -1): void {
+    baseStore.setState((prev) => ({
+      localPopoverCount: Math.max(0, prev.localPopoverCount + delta),
+    }));
   },
 
   closeCodex(): void {
@@ -262,6 +279,7 @@ export function useTheaterOverlayWindowState() {
       toolkitMenuOpen: s.toolkitMenuOpen,
       metricsPopoverOpen: s.metricsPopoverOpen,
       closeLocalPopoversNonce: s.closeLocalPopoversNonce,
+      localPopoverCount: s.localPopoverCount,
       searchOpen: s.searchOpen,
       searchQuery: s.searchQuery,
       searchMatchIdx: s.searchMatchIdx,

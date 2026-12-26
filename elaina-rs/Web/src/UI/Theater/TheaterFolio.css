@@ -1586,24 +1586,25 @@
   color: #efe8dc !important;
 }
 
-/* Dark-mode Portal Worldbook hover tooltip mounted directly on document.body */
+/* Dark-mode Portal Worldbook hover tooltip fallback (primary styling handled via isDarkSurface in TheaterStyledRun) */
 body[data-theater-stage-dark="1"] > span[role="tooltip"] {
   background-color: rgba(27, 29, 34, 0.98) !important;
-  border-color: rgba(148, 163, 184, 0.32) !important;
-  color: #f3f4f6 !important;
+  border-color: rgba(148, 163, 184, 0.34) !important;
+  color: #e4e2dc !important;
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.52) !important;
 }
 
 body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:first-child {
-  border-bottom-color: rgba(148, 163, 184, 0.22) !important;
+  border-bottom-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:nth-child(2) {
+  color: #e4e2dc !important;
 }
 
 body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
-  color: #d1d5db !important;
-}
-
-body[data-theater-stage-dark="1"] > span[role="tooltip"] [class*="text-[#8E7757]"] {
-  color: #9ca3af !important;
+  border-top-color: rgba(255, 255, 255, 0.12) !important;
+  color: #b8b5ad !important;
 }
 
 .theater-stage-root[data-stage-theme="nocturne"] .theater-bookmark-node-dot {
