@@ -313,4 +313,4 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
     - Startup sync result: Deployed verified Release artifact to `Startup/elaina-tauri.exe` (`39,605,760 B`, SHA-256 `310B5A263EAF9851E4DAE0731B7323EC20AAD0457CD6645B16BE4155204CE674`, exact `SRC == DST`); previous release backed up to `Startup/.backup/elaina-tauri.previous.exe`.
     - Problems encountered: None.
     - Remaining risks/follow-up: Ready for Phase 3 (combined 6-way UI/Immersion audit findings + Narrative Continuity 3A/3B/3C) upon user selection.
-    - Commit: `feat(theater): implement Phase 2A/2B streaming flush, honest cache metrics, 3-view inspector & Node 40 tag repair` + `test(theater): add Phase 2C offline long-RP & loopback SSE regression suite`.
+    - Commit: `feat(theater): implement Phase 2A/2B streaming flush, honest cache metrics, 3-view inspector & Node 40 tag repair` (`dda740cb`) + `test(theater): add Phase 2C offline long-RP & loopback SSE regression suite`.
