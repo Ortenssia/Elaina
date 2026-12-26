@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   TheaterCharacterCard,
   TheaterPreset,
@@ -7,7 +7,11 @@ import type {
   TheaterTavernHelperScript,
   TheaterWorldbook,
 } from "../../Service/theaterApi";
-import type { SandboxDiagnosticsSnapshot, SandboxSeedContext } from "../../Sandbox/types";
+import type {
+  SandboxDiagnosticsSnapshot,
+  SandboxSeedContext,
+  SandboxSessionHydrationCapability,
+} from "../../Sandbox/types";
 import {
   broadcastTheaterHostEvent,
   subscribeTheaterHostEvents,
@@ -20,6 +24,11 @@ export interface TheaterScriptShortcutItem {
   buttonName: string;
 }
 
+export type TheaterFragmentHydrator = (
+  fragments: Record<string, string>,
+  messageId?: number,
+) => Promise<Record<string, string>>;
+
 interface TheaterSessionScriptHostProps {
   sessionId: string | null;
   scripts: TheaterTavernHelperScript[];
@@ -31,6 +40,9 @@ interface TheaterSessionScriptHostProps {
     buttons: TheaterScriptShortcutItem[];
     hasHostWidget: boolean;
   }) => void;
+  onInjectedStylesChange?: (styles: string[]) => void;
+  onHydrationCapabilityChange?: (cap: SandboxSessionHydrationCapability) => void;
+  onFragmentHydratorReady?: (hydrator: TheaterFragmentHydrator | null) => void;
   onUpdateStatData?: (statData: Record<string, unknown>, merge: boolean) => void;
   onSetMessage?: (messageId: number, message: string, swipeId?: number) => void;
   onCreateMessages?: (
@@ -467,7 +479,7 @@ export function transformSessionScriptForScopedAsync(rawContent: string): string
  * `vue`, MVU (`mvu_zod` / `MagVarUpdate`), `zod` / `zod/v4` / `zod/v4/core` (`toDotPath`), and `klona`.
  * Preserves the richer host-installed resolver when already injected by `Sandbox/host.ts`.
  */
-function buildSafeDynamicImportBootstrapScript(): string {
+export function buildSafeDynamicImportBootstrapScript(): string {
   return `<script data-elaina-session-bootstrap="1">
 if (typeof window.__elainaSafeDynamicImport !== "function") {
   window.__elainaSafeDynamicImport = (function () {
@@ -1097,6 +1109,9 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
     panelExpanded: controlledExpanded,
     onSetPanelExpanded,
     onScriptShortcutsChange,
+    onInjectedStylesChange,
+    onHydrationCapabilityChange,
+    onFragmentHydratorReady,
     onUpdateStatData,
     onSetMessage,
     onCreateMessages,
@@ -1224,12 +1239,59 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
       };
     }, [deferredMountReady, enabledScripts, enabledScriptsKey, sessionId]);
 
+    const onInjectedStylesChangeRef = useRef(onInjectedStylesChange);
+    onInjectedStylesChangeRef.current = onInjectedStylesChange;
+    const onHydrationCapabilityChangeRef = useRef(onHydrationCapabilityChange);
+    onHydrationCapabilityChangeRef.current = onHydrationCapabilityChange;
+    const onFragmentHydratorReadyRef = useRef(onFragmentHydratorReady);
+    onFragmentHydratorReadyRef.current = onFragmentHydratorReady;
+
+    const handleSessionInjectedStylesChange = useCallback((styles: string[]) => {
+      onInjectedStylesChangeRef.current?.(styles);
+    }, []);
+
+    const handleSessionHydrationCapabilityChange = useCallback(
+      (cap: SandboxSessionHydrationCapability) => {
+        onHydrationCapabilityChangeRef.current?.(cap);
+      },
+      [],
+    );
+
+    const handleSessionFragmentHydratorReady = useCallback(
+      (hydrator: TheaterFragmentHydrator | null) => {
+        onFragmentHydratorReadyRef.current?.(hydrator);
+      },
+      [],
+    );
+
     useEffect(() => {
       onScriptShortcutsChange?.({
         buttons: visibleButtons,
         hasHostWidget: Boolean(hostWidget),
       });
     }, [visibleButtons, hostWidget, onScriptShortcutsChange]);
+
+    const hostWidgetId = hostWidget?.id ?? null;
+    useEffect(() => {
+      if (!hostWidgetId) {
+        onInjectedStylesChangeRef.current?.([]);
+        onHydrationCapabilityChangeRef.current?.({
+          hasDomObserver: false,
+          hasRenderListener: false,
+          injectedStyleCount: 0,
+        });
+        onFragmentHydratorReadyRef.current?.(null);
+      }
+      return () => {
+        onInjectedStylesChangeRef.current?.([]);
+        onHydrationCapabilityChangeRef.current?.({
+          hasDomObserver: false,
+          hasRenderListener: false,
+          injectedStyleCount: 0,
+        });
+        onFragmentHydratorReadyRef.current?.(null);
+      };
+    }, [hostWidgetId]);
 
     const hostScriptErrors = hostDiagnostics?.scriptErrors ?? [];
     const showDiagPill = !diagDismissed && hostScriptErrors.length > 0;
@@ -1318,6 +1380,9 @@ export const TheaterSessionScriptHost: React.FC<TheaterSessionScriptHostProps> =
               seed={seed}
               enablePromptReadyHook
               isSessionScriptHost
+              onSessionInjectedStylesChange={handleSessionInjectedStylesChange}
+              onSessionHydrationCapabilityChange={handleSessionHydrationCapabilityChange}
+              onSessionFragmentHydratorReady={handleSessionFragmentHydratorReady}
               onDiagnosticsChange={setHostDiagnostics}
               minHeight={panelExpanded ? 120 : 1}
               maxHeight={panelExpanded ? 1200 : 1}

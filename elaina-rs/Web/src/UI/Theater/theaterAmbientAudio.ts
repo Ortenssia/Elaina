@@ -65,6 +65,16 @@ export interface TheaterAmbientSnapshot {
   customTrackError: string | null;
 }
 
+export interface SlashBgmDirectiveLike {
+  command?: string;
+  action: string;
+  url?: string | null;
+  mood?: string | null;
+  volume?: string | number | null;
+  loopEnabled?: boolean | null;
+  loop?: boolean | null;
+}
+
 const AMBIENT_PREFS_STORAGE_KEY = "elaina_theater_ambient_prefs_v1";
 const CROSSFADE_SECONDS = 1.2;
 const DUCK_TARGET_GAIN = 0.25; // ~ -12 dB
@@ -240,6 +250,7 @@ class TheaterAmbientAudioEngine {
   private customTrackStatus: TheaterAmbientCustomTrackStatus = "none";
   private customTrackError: string | null = null;
   private trackLoadSeq = 0;
+  private activeSfxPlayers = new Set<HTMLAudioElement>();
 
   private gestureListenersInstalled = false;
   private visibilityListenerInstalled = false;
@@ -502,6 +513,101 @@ class TheaterAmbientAudioEngine {
     }
   }
 
+  /**
+   * Plays an overlapping one-shot SFX audio clip without interrupting the ambient bed
+   * or touching `AudioSurfaceLease`.
+   */
+  async playSfx(url: string, volume?: number): Promise<boolean> {
+    const cleaned = (url ?? "").trim();
+    if (!cleaned || typeof Audio === "undefined") return false;
+    try {
+      const resolved = resolveTrackUrl(cleaned);
+      const el = new Audio(resolved);
+      const effVol =
+        typeof volume === "number" && Number.isFinite(volume)
+          ? clamp01(volume, this.prefs.volume)
+          : clamp01(this.prefs.volume, 0.6);
+      el.volume = effVol;
+      el.loop = false;
+      this.activeSfxPlayers.add(el);
+      const cleanup = () => {
+        this.activeSfxPlayers.delete(el);
+        try {
+          el.src = "";
+        } catch {
+          // ignore
+        }
+      };
+      el.addEventListener("ended", cleanup, { once: true });
+      el.addEventListener("error", cleanup, { once: true });
+      await el.play();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Applies a structured `/bgm` or `/music` slash directive emitted by `SlashEngine`.
+   */
+  async applySlashBgmDirective(directive: SlashBgmDirectiveLike | null | undefined): Promise<boolean> {
+    if (!directive || typeof directive !== "object") return false;
+    const action = String(directive.action ?? "").trim().toLowerCase();
+    const rawVol = directive.volume;
+    let parsedVol: number | undefined;
+    if (typeof rawVol === "number" && Number.isFinite(rawVol)) {
+      parsedVol = rawVol > 1 ? clamp01(rawVol / 100) : clamp01(rawVol);
+    } else if (typeof rawVol === "string" && rawVol.trim()) {
+      const trimmedVol = rawVol.trim();
+      const isPercent = trimmedVol.endsWith("%");
+      const num = Number.parseFloat(isPercent ? trimmedVol.slice(0, -1) : trimmedVol);
+      if (Number.isFinite(num)) {
+        parsedVol = isPercent || num > 1 ? clamp01(num / 100) : clamp01(num);
+      }
+    }
+    if (parsedVol !== undefined) {
+      this.setVolume(parsedVol);
+    }
+
+    const url = typeof directive.url === "string" ? directive.url.trim() : "";
+    const mood = typeof directive.mood === "string" ? directive.mood.trim() : "";
+
+    if (action === "sfx") {
+      return url ? this.playSfx(url, parsedVol) : false;
+    }
+    if (action === "stop" || action === "off" || action === "clear" || action === "none" || action === "mute") {
+      await this.setCustomTrackUrl(null);
+      this.setEnabled(false);
+      return true;
+    }
+    if (action === "pause") {
+      this.setEnabled(false);
+      return true;
+    }
+    if (action === "resume" || action === "unpause") {
+      this.setMutedForCardBgm(false);
+      this.setEnabled(true);
+      return true;
+    }
+    if (action === "play" || url || mood) {
+      this.setMutedForCardBgm(false);
+      this.setEnabled(true);
+      if (url) {
+        if (mood) {
+          this.setMood(mood);
+        }
+        return this.setCustomTrackUrl(url);
+      }
+      if (mood) {
+        await this.setCustomTrackUrl(null);
+        this.setMood(mood);
+        return true;
+      }
+      return true;
+    }
+    return false;
+  }
+
   /** Called automatically on first user gesture (or explicitly from click handlers). */
   unlockFromUserGesture() {
     if (!this.prefs.enabled) return;
@@ -510,6 +616,15 @@ class TheaterAmbientAudioEngine {
 
   dispose() {
     this.trackLoadSeq += 1;
+    for (const sfx of Array.from(this.activeSfxPlayers)) {
+      try {
+        sfx.pause();
+        sfx.src = "";
+      } catch {
+        // ignore
+      }
+    }
+    this.activeSfxPlayers.clear();
     this.removeGestureUnlockListeners();
     this.removeVisibilityListener();
     this.disposeAllBedsImmediately();

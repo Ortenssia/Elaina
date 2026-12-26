@@ -3,6 +3,7 @@ import type {
   TheaterRegexScript,
   TheaterTavernHelperScript,
 } from "../../Service/theaterApi";
+import { findMatchingInteractiveMountScripts } from "./renderers/hostMountRouter";
 import { scriptProducesHtmlSkinWidget } from "./renderers/tavernCompatPipeline";
 import {
   sanitizeTheaterProtocolOutput,
@@ -159,6 +160,85 @@ function findMatchedHtmlWidget(
   return fallbackStatus ? { script: fallbackStatus, isStatusOnly: true } : null;
 }
 
+export interface MatchedInteractiveOpening {
+  marker?: string;
+  slotHtml?: string;
+  scripts: TheaterTavernHelperScript[];
+  primaryScript: TheaterTavernHelperScript;
+}
+
+/**
+ * Detects SillyTavern cards whose opening greeting is a host-DOM script marker (e.g. `[[GF_OPENING]]`)
+ * OR static HTML mount slot (directly in `raw` or emitted by a non-status display regex, e.g.
+ * `永夜小区` `[入住登记]` -> `<span data-yy-open-mount="1"></span>`) handled by enabled
+ * `tavernHelperScripts` entries that mount an interactive UI.
+ */
+export function findMatchingInteractiveOpeningScripts(
+  raw: string,
+  regexScripts?: TheaterRegexScript[] | null,
+  helperScripts?: TheaterTavernHelperScript[] | null,
+): MatchedInteractiveOpening | null {
+  if (!raw || !Array.isArray(helperScripts) || helperScripts.length === 0) return null;
+
+  // 1. Legacy bracket marker (e.g. `[[GF_OPENING]]`)
+  const markerMatch = raw.match(/\[\[[A-Za-z0-9_:-]{3,64}\]\]/);
+  if (markerMatch) {
+    const marker = markerMatch[0];
+    for (const sc of helperScripts) {
+      if (!sc?.enabled || !sc.content) continue;
+      if (!sc.content.includes(marker)) continue;
+      const mountsUi =
+        /(?:createElement|innerHTML|appendChild|insertAdjacentHTML)\b/.test(sc.content) &&
+        /(?:querySelectorAll|querySelector)\s*\([^)]*(?:\.mes|mesid|#chat)/i.test(sc.content);
+      if (mountsUi) {
+        return {
+          marker,
+          scripts: [sc],
+          primaryScript: sc,
+        };
+      }
+    }
+  }
+
+  // 2. Non-status display regexes that emit static HTML mount slots (e.g. `[入住登记]` -> `<span data-yy-open-mount="1"></span>`)
+  if (Array.isArray(regexScripts) && regexScripts.length > 0) {
+    for (const rx of regexScripts) {
+      if (!rx?.enabled || !rx.findRegex?.trim() || !rx.replaceString?.includes("<")) continue;
+      if (rx.promptOnly && !rx.markdownOnly) continue;
+      if (typeof rx.minDepth === "number" && rx.minDepth > 0) continue;
+      if (looksLikeStatusWidgetRegex(rx)) continue;
+      const re = compileRegex(rx.findRegex);
+      if (!re || !re.test(raw)) continue;
+      const matched = findMatchingInteractiveMountScripts(rx.replaceString, helperScripts);
+      if (matched.length > 0) {
+        return {
+          slotHtml: rx.replaceString,
+          scripts: matched,
+          primaryScript: matched[0],
+        };
+      }
+    }
+  }
+
+  // 3. Direct static HTML mount tokens inside `raw` itself (excluding `<StatusPlaceHolderImpl/>`)
+  const rawWithoutStatusPlaceholder = raw.replace(/<StatusPlaceHolderImpl\s*\/?>/gi, "");
+  if (rawWithoutStatusPlaceholder.includes("<")) {
+    const directMatched = findMatchingInteractiveMountScripts(
+      rawWithoutStatusPlaceholder,
+      helperScripts,
+    );
+    if (directMatched.length > 0) {
+      return {
+        slotHtml: rawWithoutStatusPlaceholder,
+        scripts: directMatched,
+        primaryScript: directMatched[0],
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
  * Detects SillyTavern cards whose opening greeting is a host-DOM script marker (e.g. `[[GF_OPENING]]`)
  * handled by an enabled `tavernHelperScripts` entry that scans `#chat .mes` and mounts an interactive UI.
@@ -166,21 +246,19 @@ function findMatchedHtmlWidget(
 export function findMatchingHostOpeningScript(
   raw: string,
   helperScripts?: TheaterTavernHelperScript[] | null,
-): { marker: string; script: TheaterTavernHelperScript } | null {
-  if (!raw || !Array.isArray(helperScripts) || helperScripts.length === 0) return null;
-  const markerMatch = raw.match(/\[\[[A-Za-z0-9_:-]{3,64}\]\]/);
-  if (!markerMatch) return null;
-  const marker = markerMatch[0];
-  for (const sc of helperScripts) {
-    if (!sc?.enabled || !sc.content) continue;
-    if (!sc.content.includes(marker)) continue;
-    // Must actually mount UI DOM rather than merely skipping the marker during message counting.
-    const mountsUi =
-      /(?:createElement|innerHTML|appendChild|insertAdjacentHTML)\b/.test(sc.content) &&
-      /(?:querySelectorAll|querySelector)\s*\([^)]*(?:\.mes|mesid|#chat)/i.test(sc.content);
-    if (mountsUi) {
-      return { marker, script: sc };
-    }
+  regexScripts?: TheaterRegexScript[] | null,
+): { marker: string; script: TheaterTavernHelperScript; slotHtml?: string } | null {
+  const matched = findMatchingInteractiveOpeningScripts(raw, regexScripts, helperScripts);
+  if (!matched) return null;
+  if (matched.marker) {
+    return { marker: matched.marker, script: matched.primaryScript };
+  }
+  if (regexScripts && matched.slotHtml) {
+    return {
+      marker: "",
+      slotHtml: matched.slotHtml,
+      script: matched.primaryScript,
+    };
   }
   return null;
 }
@@ -345,17 +423,45 @@ export function classifyCardOpenings(
     const rawTrimmed = raw.trim();
     const rawSnippet = rawTrimmed.replace(/\s+/g, " ").slice(0, 120);
     const matchedWidget = findMatchedHtmlWidget(raw, allRegexScripts);
-    const matchedHostOpening =
+    const matchedInteractiveOpening =
       !matchedWidget || matchedWidget.isStatusOnly
-        ? findMatchingHostOpeningScript(raw, card.tavernHelperScripts)
+        ? findMatchingInteractiveOpeningScripts(
+            raw,
+            allRegexScripts,
+            card.tavernHelperScripts,
+          )
         : null;
     const hasInlineHtml = rawContainsInlineHtmlUi(raw);
     const isShortPlaceholder =
       compactReadable.length < 28 || looksLikePlaceholderTokenOnly(compactReadable);
+
+    // Wrapper-tag openings like `<dy_open>...</dy_open>` matched by an interactive opening regex
+    // leave no standalone narrative prose outside the matched tag -> classify as interactive_launcher.
+    let isFullWrapperWidgetOpening = false;
+    if (matchedWidget && !matchedWidget.isStatusOnly) {
+      const matchedRe = compileRegex(matchedWidget.script.findRegex);
+      if (matchedRe) {
+        const flags = matchedRe.flags.includes("g") ? matchedRe.flags : `${matchedRe.flags}g`;
+        const globalRe = new RegExp(matchedRe.source, flags);
+        const outsideText = extractReadableOpeningProse(rawTrimmed.replace(globalRe, ""))
+          .replace(/\s+/g, " ")
+          .trim();
+        if (outsideText.length < 28) {
+          isFullWrapperWidgetOpening = true;
+        }
+      }
+    }
+
     const isExplicitInteractiveLauncher =
-      (Boolean(matchedWidget && !matchedWidget.isStatusOnly) || Boolean(matchedHostOpening)) &&
-      (isShortPlaceholder ||
-        /^【(?:跳转页|主页|开局|选角|菜单|选择|首页)】/.test(rawTrimmed));
+      isFullWrapperWidgetOpening ||
+      (Boolean(matchedWidget && !matchedWidget.isStatusOnly) &&
+        (isShortPlaceholder ||
+          /^【(?:跳转页|主页|开局|选角|菜单|选择|首页)】/.test(rawTrimmed))) ||
+      (Boolean(matchedInteractiveOpening) &&
+        (isShortPlaceholder ||
+          Boolean(matchedInteractiveOpening?.marker) ||
+          hasInlineHtml ||
+          /^【(?:跳转页|主页|开局|选角|菜单|选择|首页)】/.test(rawTrimmed)));
 
     const isTechnicalPlaceholder = looksLikePlaceholderTokenOnly(compactReadable);
 
@@ -364,7 +470,7 @@ export function classifyCardOpenings(
       kind = "interactive_launcher";
     } else if (!isShortPlaceholder) {
       kind = "narrative";
-    } else if (matchedWidget || matchedHostOpening || hasInlineHtml) {
+    } else if (matchedWidget || matchedInteractiveOpening || hasInlineHtml) {
       kind = "interactive_launcher";
     } else if (!isTechnicalPlaceholder && compactReadable.length >= 2) {
       kind = "prompt_seed";
@@ -382,15 +488,15 @@ export function classifyCardOpenings(
             : "仅占位符·无正文";
 
     const effectiveWidgetName =
-      matchedHostOpening?.script.name || matchedWidget?.script.name;
+      matchedInteractiveOpening?.primaryScript.name || matchedWidget?.script.name;
     const title = inferOpeningTitle(readable, ordinal, kind, effectiveWidgetName);
 
     let previewSnippet: string;
     if (kind === "narrative") {
       previewSnippet = compactReadable.slice(0, 140);
     } else if (kind === "interactive_launcher") {
-      const widgetHint = matchedWidget?.script.name
-        ? `卡内交互界面「${matchedWidget.script.name}」`
+      const widgetHint = effectiveWidgetName
+        ? `卡内交互界面「${effectiveWidgetName}」`
         : "卡内自带 HTML 交互界面";
       previewSnippet = compactReadable
         ? `${widgetHint} · ${compactReadable.slice(0, 90)}`

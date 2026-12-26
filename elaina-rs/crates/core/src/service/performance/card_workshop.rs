@@ -102,7 +102,12 @@ fn lorebook_position_to_st_str(pos: LorebookPosition) -> &'static str {
     match pos {
         LorebookPosition::BeforeChar => "before_char",
         LorebookPosition::AfterChar => "after_char",
+        LorebookPosition::ANTop => "an_top",
+        LorebookPosition::ANBottom => "an_bottom",
         LorebookPosition::AtDepth => "at_depth",
+        LorebookPosition::EMTop => "em_top",
+        LorebookPosition::EMBottom => "em_bottom",
+        LorebookPosition::Outlet => "outlet",
     }
 }
 
@@ -110,7 +115,12 @@ fn lorebook_position_to_st_ext_num(pos: LorebookPosition) -> u8 {
     match pos {
         LorebookPosition::BeforeChar => 0,
         LorebookPosition::AfterChar => 1,
+        LorebookPosition::ANTop => 2,
+        LorebookPosition::ANBottom => 3,
         LorebookPosition::AtDepth => 4,
+        LorebookPosition::EMTop => 5,
+        LorebookPosition::EMBottom => 6,
+        LorebookPosition::Outlet => 7,
     }
 }
 
@@ -131,6 +141,7 @@ fn regex_placement_to_st_nums(placements: &[RegexPlacement]) -> Vec<u8> {
         .map(|p| match p {
             RegexPlacement::UserInput => 1,
             RegexPlacement::AiOutput => 2,
+            RegexPlacement::SlashCommand => 3,
             RegexPlacement::WorldInfo => 5,
             RegexPlacement::Reasoning => 6,
             RegexPlacement::PromptOnly => 6,
@@ -175,6 +186,14 @@ pub fn build_chara_card_spec_value(card: &CharacterCard, spec_v3: bool) -> Value
             }
             if let Some(sd) = e.scan_depth {
                 ext["scan_depth"] = json!(sd);
+            }
+            if let Some(ref outlet) = e.outlet_name {
+                if !outlet.trim().is_empty() {
+                    ext["outlet_name"] = json!(outlet);
+                }
+            }
+            if let Some(dur) = e.delay_until_recursion {
+                ext["delay_until_recursion"] = json!(dur);
             }
             json!({
                 "id": idx,
@@ -1206,6 +1225,8 @@ pub fn import_card_workspace_dir(
             probability: 100,
             group: String::new(),
             group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
             extensions: None,
         });
     }
@@ -1358,6 +1379,8 @@ mod tests {
                     probability: 100,
                     group: String::new(),
                     group_weight: 100,
+                    outlet_name: None,
+                    delay_until_recursion: None,
                     extensions: None,
                 },
                 LorebookEntry {
@@ -1389,6 +1412,8 @@ mod tests {
                     probability: 100,
                     group: String::new(),
                     group_weight: 100,
+                    outlet_name: None,
+                    delay_until_recursion: None,
                     extensions: None,
                 },
             ],

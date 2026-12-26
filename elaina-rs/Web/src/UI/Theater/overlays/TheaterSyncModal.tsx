@@ -596,23 +596,23 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
       aria-label="PC 与 Android 跨端故事树同步"
       data-testid="theater-sync-modal"
       onClick={onClose}
-      className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-[#18151B]/52 p-0 sm:p-4 backdrop-blur-[2px]"
+      className="absolute inset-0 z-50 flex items-end sm:items-center justify-center bg-[#18151B]/52 p-0 sm:p-4 backdrop-blur-[2px]"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
           paddingBottom: "env(safe-area-inset-bottom, 0px)",
         }}
-        className="grimoire-sheet theater-subpanel flex max-h-[92dvh] w-full max-w-full sm:max-w-[548px] flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[#C5A265]/70 bg-[#FAF4E8] text-[#2F2418] shadow-[0_22px_54px_rgba(32,20,10,0.34)]"
+        className="grimoire-sheet theater-subpanel flex max-h-[92dvh] w-full max-w-full sm:max-w-[576px] flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[#C5A265]/70 bg-[#FAF4E8] text-[#2F2418] shadow-[0_22px_54px_rgba(32,20,10,0.34)]"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/70 px-4 py-3">
+        <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/70 px-4 sm:px-5 py-3.5">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-[14px] font-semibold">
+            <div className="flex items-center gap-2 text-[15.5px] font-semibold">
               <SyncArrowsIcon className="h-4 w-4 shrink-0" spinning={syncing} />
               <span className="truncate">跨端故事树同步</span>
             </div>
-            <div className="mt-0.5 text-[10.5px] opacity-75 truncate">
+            <div className="mt-0.5 text-[12px] opacity-75 truncate">
               CRDT 分支树无损合并 · 本地 {status?.localCounts.cards ?? 0} 卡 /{" "}
               {status?.localCounts.sessions ?? 0} 篇 / {status?.localCounts.presets ?? 0} 预设
             </div>
@@ -624,14 +624,14 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
               onClose();
             }}
             aria-label="关闭同步窗口"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg opacity-75 hover:opacity-100 hover:bg-black/5 cursor-pointer"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg opacity-75 hover:opacity-100 hover:bg-black/5 cursor-pointer"
           >
             <CloseLinearIcon />
           </button>
         </div>
 
         {/* Mode Tabs */}
-        <div className="grimoire-subtab-bar px-4 pt-1.5 bg-[#F8F1E2]/75">
+        <div className="grimoire-subtab-bar px-4 sm:px-5 pt-2 bg-[#F8F1E2]/75">
           <button
             type="button"
             data-testid="sync-tab-lan"
@@ -653,22 +653,22 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5 text-[12px]">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4 text-[12.5px]">
           {loading && !status && (
-            <div className="py-6 text-center text-[11.5px] opacity-75">正在读取同步状态…</div>
+            <div className="py-6 text-center text-[12.5px] opacity-75">正在读取同步状态…</div>
           )}
 
           {errorText && (
-            <div className="rounded-lg border border-[#9E3B49]/45 bg-[#9E3B49]/10 px-3 py-2 text-[11.5px] text-[#7A2A34]">
+            <div className="rounded-lg border border-[#9E3B49]/45 bg-[#9E3B49]/10 px-3.5 py-2.5 text-[12.5px] text-[#7A2A34]">
               {errorText}
             </div>
           )}
 
           {tab === "lan" ? (
-            <div className="space-y-3.5">
+            <div className="space-y-4">
               {/* PC Host Server & Offline SVG QR Pairing */}
               {!isMobileRuntime && (
-                <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/85 p-3 space-y-2.5">
+                <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/85 p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="inline-flex items-center gap-2 cursor-pointer">
                       <GrimoireCheckbox
@@ -677,9 +677,9 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                         ariaLabel="开启 PC 同步服务"
                         onChange={(next) => void handleToggleLanServer(next)}
                       />
-                      <span className="font-semibold text-[12.5px]">开启 PC 同步服务</span>
+                      <span className="font-semibold text-[13px]">开启 PC 同步服务</span>
                     </label>
-                    <div className="flex items-center gap-1.5 text-[11px]">
+                    <div className="flex items-center gap-2 text-[12px]">
                       <span className="opacity-75">端口</span>
                       <input
                         type="number"
@@ -687,13 +687,13 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                         max={65535}
                         value={lanPortDraft}
                         onChange={(e) => setLanPortDraft(Number(e.target.value) || 17865)}
-                        className="grimoire-ledger-input !w-[76px] !py-0.5 text-[11px] tabular-nums"
+                        className="grimoire-ledger-input !w-[84px] !py-1 !text-[12px] tabular-nums"
                       />
                     </div>
                   </div>
 
                   {effectivePairingUri && qrSvg ? (
-                    <div className="flex flex-col sm:flex-row items-center gap-3.5 pt-1">
+                    <div className="flex flex-col sm:flex-row items-center gap-4 pt-1">
                       <div className="shrink-0 rounded-xl border border-slate-200 bg-white p-2 shadow-xs">
                         <svg
                           data-testid="sync-qr-svg"
@@ -711,23 +711,23 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                           <path d={qrSvg.pathData} fill="#111827" />
                         </svg>
                       </div>
-                      <div className="min-w-0 flex-1 space-y-2 w-full">
-                        <div className="text-[11px] opacity-80">
+                      <div className="min-w-0 flex-1 space-y-2.5 w-full">
+                        <div className="text-[12px] leading-relaxed opacity-80">
                           手机端打开《妮可冒险谭》点击「同步」粘贴配对码或扫码即可局域网/Tailscale 极速双向同步：
                         </div>
                         {status?.lanServer?.urls && status.lanServer.urls.length > 0 && (
-                          <div className="space-y-1">
+                          <div className="space-y-1.5">
                             {status.lanServer.urls.map((u) => (
                               <div
                                 key={u}
-                                className="truncate rounded border border-[#DECBA8]/75 bg-[#FFFDF8]/80 px-2 py-0.5 font-mono text-[10.5px]"
+                                className="truncate rounded border border-[#DECBA8]/75 bg-[#FFFDF8]/80 px-2.5 py-1 font-mono text-[12px]"
                               >
                                 {u}
                               </div>
                             ))}
                           </div>
                         )}
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
                           <GrimoireButton
                             variant="parchment"
                             size="xs"
@@ -752,7 +752,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="text-[11px] opacity-75">
+                    <div className="text-[12px] opacity-75">
                       勾选「开启 PC 同步服务」后将自动生成本机局域网 / Tailscale 地址与离线配对二维码。
                     </div>
                   )}
@@ -760,12 +760,12 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
               )}
 
               {/* Connect to Peer & Bidirectional Sync */}
-              <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/75 p-3 space-y-2.5">
+              <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/75 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-semibold text-[12px]">
+                  <div className="font-semibold text-[13px]">
                     {isMobileRuntime ? "连接 PC 同步服务" : "连接另一台设备双向同步"}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     <input
                       ref={qrImageInputRef}
                       type="file"
@@ -786,7 +786,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                       }}
                     >
                       <span className="inline-flex items-center gap-1">
-                        <QrScanIcon className="h-3 w-3" />
+                        <QrScanIcon className="h-3.5 w-3.5" />
                         <span>{scannerOpen ? "停止扫码" : "扫码配对"}</span>
                       </span>
                     </GrimoireButton>
@@ -799,7 +799,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                       }}
                     >
                       <span className="inline-flex items-center gap-1">
-                        <ImageScanIcon className="h-3 w-3" />
+                        <ImageScanIcon className="h-3.5 w-3.5" />
                         <span>选图识别</span>
                       </span>
                     </GrimoireButton>
@@ -824,12 +824,12 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                     >
                       <div className="h-36 w-36 rounded-xl border-2 border-[#E7C686]/90 shadow-[0_0_0_9999px_rgba(12,10,16,0.38)]" />
                     </div>
-                    <div className="flex items-center justify-between gap-2 bg-[#18151B]/90 px-3 py-1.5 text-[11px] text-[#E9DFC9]">
+                    <div className="flex items-center justify-between gap-2 bg-[#18151B]/90 px-3.5 py-2 text-[12px] text-[#E9DFC9]">
                       <span className="truncate">{scannerStatus || "对准电脑同步二维码…"}</span>
                       <button
                         type="button"
                         onClick={stopQrCameraScan}
-                        className="shrink-0 rounded border border-white/25 px-2 py-0.5 text-[10.5px] hover:bg-white/10 cursor-pointer"
+                        className="shrink-0 rounded border border-white/25 px-2.5 py-0.5 text-[12px] hover:bg-white/10 cursor-pointer"
                       >
                         取消
                       </button>
@@ -837,45 +837,45 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                   </div>
                 )}
 
-                <label className="block space-y-1">
-                  <span className="text-[11px] opacity-80">快捷粘贴配对码</span>
+                <label className="block space-y-1.5">
+                  <span className="text-[12px] font-medium opacity-85">快捷粘贴配对码</span>
                   <input
                     type="text"
                     value={pairingPasteDraft}
                     onChange={(e) => handlePairingPaste(e.target.value)}
                     placeholder="粘贴 elaina-sync://pair?url=...&token=... 自动填入"
                     aria-label="粘贴配对码"
-                    className="grimoire-ledger-input w-full !py-1.5 font-mono text-[11px]"
+                    className="grimoire-ledger-input w-full !py-1.5 font-mono !text-[12.5px]"
                   />
                 </label>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <label className="block space-y-1">
-                    <span className="text-[11px] opacity-80">对端地址 (LAN / Tailscale)</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1.5">
+                    <span className="text-[12px] font-medium opacity-85">对端地址 (LAN / Tailscale)</span>
                     <input
                       type="text"
                       value={lanUrlDraft}
                       onChange={(e) => setLanUrlDraft(e.target.value)}
                       placeholder="http://192.168.1.100:17865"
                       aria-label="同步服务地址"
-                      className="grimoire-ledger-input w-full !py-1.5 font-mono text-[11px]"
+                      className="grimoire-ledger-input w-full !py-1.5 font-mono !text-[12.5px]"
                     />
                   </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] opacity-80">配对密钥 (Token)</span>
+                  <label className="block space-y-1.5">
+                    <span className="text-[12px] font-medium opacity-85">配对密钥 (Token)</span>
                     <input
                       type="text"
                       value={lanTokenDraft}
                       onChange={(e) => setLanTokenDraft(e.target.value)}
                       placeholder="32 位安全密钥"
                       aria-label="配对密钥"
-                      className="grimoire-ledger-input w-full !py-1.5 font-mono text-[11px]"
+                      className="grimoire-ledger-input w-full !py-1.5 font-mono !text-[12.5px]"
                     />
                   </label>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-4 pt-0.5">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11.5px]">
+                <div className="flex flex-wrap items-center gap-4 pt-1">
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-[12.5px]">
                     <GrimoireCheckbox
                       checked={includeAvatars}
                       ariaLabel="同步卡片头像"
@@ -883,7 +883,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                     />
                     <span>同步卡片头像</span>
                   </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11.5px]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-[12.5px]">
                     <GrimoireCheckbox
                       checked={includeApiKeys}
                       ariaLabel="同步 API 密钥"
@@ -909,38 +909,38 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
               </div>
             </div>
           ) : (
-            <div data-testid="sync-webdav-panel" className="space-y-3">
-              <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/75 p-3 space-y-2.5">
-                <div className="text-[11px] opacity-80 leading-relaxed">
+            <div data-testid="sync-webdav-panel" className="space-y-4">
+              <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/75 p-4 space-y-3">
+                <div className="text-[12px] opacity-80 leading-relaxed">
                   支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV 网盘，PC 关机时也能跨端接续剧情与分支树。
                 </div>
 
-                <label className="block space-y-1">
-                  <span className="text-[11px] opacity-80">WebDAV 地址</span>
+                <label className="block space-y-1.5">
+                  <span className="text-[12px] font-medium opacity-85">WebDAV 地址</span>
                   <input
                     type="text"
                     value={webdavUrlDraft}
                     onChange={(e) => setWebdavUrlDraft(e.target.value)}
                     placeholder="https://dav.jianguoyun.com/dav/"
                     aria-label="WebDAV 地址"
-                    className="grimoire-ledger-input w-full !py-1.5 font-mono text-[11px]"
+                    className="grimoire-ledger-input w-full !py-1.5 font-mono !text-[12.5px]"
                   />
                 </label>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <label className="block space-y-1">
-                    <span className="text-[11px] opacity-80">用户名</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1.5">
+                    <span className="text-[12px] font-medium opacity-85">用户名</span>
                     <input
                       type="text"
                       value={webdavUserDraft}
                       onChange={(e) => setWebdavUserDraft(e.target.value)}
                       placeholder="账号 / 邮箱"
                       aria-label="WebDAV 用户名"
-                      className="grimoire-ledger-input w-full !py-1.5 text-[11px]"
+                      className="grimoire-ledger-input w-full !py-1.5 !text-[12.5px]"
                     />
                   </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] opacity-80">应用密码</span>
+                  <label className="block space-y-1.5">
+                    <span className="text-[12px] font-medium opacity-85">应用密码</span>
                     <input
                       type="password"
                       value={webdavPassDraft}
@@ -951,13 +951,13 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                           : "输入应用专用密码"
                       }
                       aria-label="WebDAV 密码"
-                      className="grimoire-ledger-input w-full !py-1.5 text-[11px]"
+                      className="grimoire-ledger-input w-full !py-1.5 !text-[12.5px]"
                     />
                   </label>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-4 pt-0.5">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11.5px]">
+                <div className="flex flex-wrap items-center gap-4 pt-1">
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-[12.5px]">
                     <GrimoireCheckbox
                       checked={autoSyncDraft}
                       ariaLabel="自动同步"
@@ -965,7 +965,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                     />
                     <span>回合后自动同步</span>
                   </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11.5px]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-[12.5px]">
                     <GrimoireCheckbox
                       checked={includeAvatars}
                       ariaLabel="WebDAV 同步卡片头像"
@@ -973,7 +973,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                     />
                     <span>同步卡片头像</span>
                   </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11.5px]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-[12.5px]">
                     <GrimoireCheckbox
                       checked={includeApiKeys}
                       ariaLabel="WebDAV 同步 API 密钥"
@@ -1012,12 +1012,12 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
           {lastReport && (
             <div
               data-testid="sync-merge-report"
-              className="rounded-xl border border-[#38487E]/35 bg-[#38487E]/8 p-3 space-y-1.5 text-[11.5px]"
+              className="rounded-xl border border-[#38487E]/35 bg-[#38487E]/8 p-3.5 space-y-2 text-[12.5px]"
             >
               <div className="font-semibold">
                 最近一次同步结果（{lastReport.target.toUpperCase()}）
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px] tabular-nums">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[12px] tabular-nums">
                 <span>拉取卡片：{lastReport.pulledCards}</span>
                 <span>推送卡片：{lastReport.pushedCards}</span>
                 <span>同步头像：{lastReport.pulledAvatars}</span>
@@ -1025,12 +1025,12 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                 <span>保留双端分支：{lastReport.preservedBranches}</span>
                 <span>预设/世界书：{lastReport.syncedConfigBundle ? "已同步" : "未变更"}</span>
               </div>
-              {lastReport.message && <div className="text-[11px] opacity-85">{lastReport.message}</div>}
+              {lastReport.message && <div className="text-[12px] opacity-85">{lastReport.message}</div>}
             </div>
           )}
 
           {status?.config.lastSyncAt && !lastReport && (
-            <div className="text-[10.5px] opacity-70 text-right">
+            <div className="text-[12px] opacity-70 text-right">
               上次同步：{status.config.lastSyncAt}
               {status.config.lastSyncSummary ? ` · ${status.config.lastSyncSummary}` : ""}
             </div>

@@ -9,6 +9,7 @@ import {
   prepareTavernCompatPageContent,
   splitTavernProseAndHtmlSegments,
 } from "./tavernCompatPipeline";
+import { isStaticCssOnlyHtmlMarkup } from "./theaterDisplayRegex";
 import { TheaterLightShadowWidget } from "./TheaterLightShadowWidget";
 import { TheaterStaticRichText } from "./theaterRenderPrimitives";
 import type {
@@ -206,7 +207,11 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
                 </React.Fragment>
               );
             }
-            if (blk.widget.isStaticLightHtml) {
+            if (
+              blk.widget.isStaticLightHtml ||
+              blk.widget.isStaticCssOnlyHtml ||
+              isStaticCssOnlyHtmlMarkup(blk.widget.html)
+            ) {
               return (
                 <div key={`hist-s-${blk.widget.id}`} className="font-sans tracking-normal">
                   <TheaterLightShadowWidget

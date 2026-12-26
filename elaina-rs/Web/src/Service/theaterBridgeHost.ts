@@ -13,6 +13,32 @@ import {
   type SandboxToHostMessage,
   type TavernHostEventName,
 } from "../Sandbox/types";
+import { theaterAmbientAudio } from "../UI/Theater/theaterAmbientAudio";
+
+export type ExtendedSandboxRpcMethod = SandboxRpcMethod | "preset.load";
+
+export interface HostPromptInjectionEntry {
+  id: string;
+  content: string;
+  position?: string;
+  depth?: number;
+  role?: string;
+  should_scan?: boolean;
+  ephemeral?: boolean;
+  once?: boolean;
+}
+
+export type ExtendedSandboxToHostMessage =
+  | SandboxToHostMessage
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_prompt_injections_updated";
+      sessionId?: string | null;
+      widgetId?: string;
+      injections?: HostPromptInjectionEntry[];
+      prompts?: HostPromptInjectionEntry[];
+    };
 
 export interface SandboxOriginResolution {
   origin: string;
@@ -23,7 +49,7 @@ export interface SandboxOriginResolution {
   status: "supported" | "degraded";
 }
 
-const ALLOWED_SANDBOX_HOST_ACTIONS: Record<SandboxToHostMessage["type"], true> = {
+const ALLOWED_SANDBOX_HOST_ACTIONS: Record<ExtendedSandboxToHostMessage["type"], true> = {
   elaina_sandbox_ready: true,
   elaina_sandbox_scripts_ready: true,
   elaina_iframe_height: true,
@@ -40,31 +66,36 @@ const ALLOWED_SANDBOX_HOST_ACTIONS: Record<SandboxToHostMessage["type"], true> =
   elaina_sandbox_contextmenu: true,
   elaina_sandbox_rpc_request: true,
   elaina_sandbox_prompt_ready_response: true,
+  elaina_prompt_injections_updated: true,
+  elaina_session_injected_styles: true,
+  elaina_session_hydrate_response: true,
+  elaina_session_hydration_capability: true,
 };
 
-const ALLOWED_SANDBOX_RPC_METHODS: Record<SandboxRpcMethod, true> = {
+const ALLOWED_SANDBOX_RPC_METHODS: Record<ExtendedSandboxRpcMethod, true> = {
   "variables.batch": true,
   "messages.batch": true,
   "lorebook.batch": true,
   "slash.exec": true,
   "generate.raw": true,
   "preset.update": true,
+  "preset.load": true,
   "regex.update": true,
 };
 
 export function isAllowedSandboxMessageType(
   type: unknown,
-): type is SandboxToHostMessage["type"] {
+): type is ExtendedSandboxToHostMessage["type"] {
   return (
     typeof type === "string" &&
-    Boolean(ALLOWED_SANDBOX_HOST_ACTIONS[type as SandboxToHostMessage["type"]])
+    Boolean(ALLOWED_SANDBOX_HOST_ACTIONS[type as ExtendedSandboxToHostMessage["type"]])
   );
 }
 
-export function isAllowedSandboxRpcMethod(method: unknown): method is SandboxRpcMethod {
+export function isAllowedSandboxRpcMethod(method: unknown): method is ExtendedSandboxRpcMethod {
   return (
     typeof method === "string" &&
-    Boolean(ALLOWED_SANDBOX_RPC_METHODS[method as SandboxRpcMethod])
+    Boolean(ALLOWED_SANDBOX_RPC_METHODS[method as ExtendedSandboxRpcMethod])
   );
 }
 
@@ -181,7 +212,7 @@ export function validateSandboxMessageEvent(
   event: Pick<MessageEvent, "origin" | "data">,
   expectedInstanceId: string,
   env: SandboxOriginResolution,
-): SandboxToHostMessage | null {
+): ExtendedSandboxToHostMessage | null {
   if (env.isIsolatedOrigin && env.origin && event.origin !== env.origin) {
     return null;
   }
@@ -194,7 +225,7 @@ export function validateSandboxMessageEvent(
   ) {
     return null;
   }
-  const data = event.data as Partial<SandboxToHostMessage> | null;
+  const data = event.data as Partial<ExtendedSandboxToHostMessage> | null;
   if (!data || typeof data !== "object") return null;
   if (data.channel !== SANDBOX_CHANNEL) return null;
   if (data.instanceId !== expectedInstanceId) return null;
@@ -202,14 +233,16 @@ export function validateSandboxMessageEvent(
   if (data.type === "elaina_sandbox_rpc_request" && !isAllowedSandboxRpcMethod(data.method)) {
     return null;
   }
-  return data as SandboxToHostMessage;
+  return data as ExtendedSandboxToHostMessage;
 }
 
 export interface SandboxHostRpcSideEffects {
   session?: TheaterSession;
   worldbooks?: TheaterWorldbook[];
   globalVars?: Record<string, string>;
+  charVars?: Record<string, string>;
   preset?: TheaterPreset | null;
+  activePresetId?: string | null;
   card?: TheaterCharacterCard | null;
   globalRegexScripts?: TheaterRegexScript[];
   echoes?: string[];
@@ -225,7 +258,7 @@ export interface SandboxHostRpcSideEffects {
  */
 export async function dispatchSandboxHostRpc(
   sessionId: string,
-  method: SandboxRpcMethod,
+  method: ExtendedSandboxRpcMethod,
   params: Record<string, unknown>,
 ): Promise<{ result: unknown; effects: SandboxHostRpcSideEffects }> {
   if (!sessionId) {
@@ -240,6 +273,7 @@ export async function dispatchSandboxHostRpc(
         effects: {
           session: res.session,
           globalVars: res.globalVars,
+          charVars: res.charVars,
           variablesMutated: res.mutated,
         },
       };
@@ -269,6 +303,11 @@ export async function dispatchSandboxHostRpc(
     case "slash.exec": {
       const command = typeof params.command === "string" ? params.command : "";
       const res = await theaterApi.executeSlash(sessionId, command, false);
+      if (Array.isArray(res.bgmDirectives) && res.bgmDirectives.length > 0) {
+        for (const directive of res.bgmDirectives) {
+          void theaterAmbientAudio.applySlashBgmDirective(directive);
+        }
+      }
       return {
         result: res,
         effects: {
@@ -300,6 +339,40 @@ export async function dispatchSandboxHostRpc(
         result: res,
         effects: {
           preset: res.preset,
+        },
+      };
+    }
+    case "preset.load": {
+      const targetName = String(params.name ?? params.presetName ?? "").trim();
+      if (!targetName) {
+        return {
+          result: { ok: false, error: "Preset name is required" },
+          effects: {},
+        };
+      }
+      const snapshot = await theaterApi.getState({ slim: true });
+      const presets = snapshot.presets ?? [];
+      const lower = targetName.toLowerCase();
+      const matched =
+        presets.find((p) => p.id.trim().toLowerCase() === lower) ??
+        presets.find((p) => p.name.trim().toLowerCase() === lower) ??
+        presets.find((p) => p.name.trim().toLowerCase().includes(lower));
+      if (!matched) {
+        return {
+          result: { ok: false, error: `Preset not found: ${targetName}` },
+          effects: {},
+        };
+      }
+      const updatedSession = await theaterApi.updateSettings(sessionId, {
+        presetId: matched.id,
+      });
+      await theaterApi.setActivePreset(matched.id).catch(() => {});
+      return {
+        result: { ok: true, loadedName: matched.name, presetId: matched.id },
+        effects: {
+          session: updatedSession,
+          preset: matched,
+          activePresetId: matched.id,
         },
       };
     }
@@ -588,17 +661,177 @@ type PromptReadyInterceptor = (payload: {
 interface ScopedPromptReadyInterceptor {
   interceptor: PromptReadyInterceptor;
   sessionId: string | null;
+  widgetId?: string;
 }
 
 const promptReadyInterceptors = new Set<ScopedPromptReadyInterceptor>();
 
+// Per-session map of widget-originated `injectPrompts` / `setExtensionPrompt` entries
+// so prompt injections from ANY sandbox iframe reach `sendTurn` even without session scripts.
+const MAX_WIDGET_INJECTION_SESSIONS = 16;
+const MAX_INJECTIONS_PER_WIDGET = 32;
+const widgetPromptInjectionsBySession = new Map<
+  string,
+  Map<string, HostPromptInjectionEntry[]>
+>();
+
+function normalizeHostPromptInjections(raw: unknown): HostPromptInjectionEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HostPromptInjectionEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const content = typeof rec.content === "string" ? rec.content : "";
+    if (!content.trim()) continue;
+    const id =
+      typeof rec.id === "string" && rec.id.trim()
+        ? rec.id.trim()
+        : `widget_inj_${out.length + 1}`;
+    const depthNum = Number(rec.depth ?? 0);
+    out.push({
+      id,
+      content,
+      position: typeof rec.position === "string" ? rec.position.trim().toLowerCase() : "in_chat",
+      depth: Number.isFinite(depthNum) ? Math.max(0, Math.floor(depthNum)) : 0,
+      role: typeof rec.role === "string" ? rec.role.trim().toLowerCase() : "system",
+      ...(typeof rec.should_scan === "boolean" ? { should_scan: rec.should_scan } : {}),
+      ephemeral: Boolean(rec.ephemeral ?? rec.once ?? false),
+      once: Boolean(rec.once ?? rec.ephemeral ?? false),
+    });
+    if (out.length >= MAX_INJECTIONS_PER_WIDGET) break;
+  }
+  return out;
+}
+
+export function setWidgetPromptInjections(
+  sessionId: string | null | undefined,
+  widgetId: string,
+  injections: unknown,
+): void {
+  const sKey = normalizeSessionKey(sessionId);
+  const wKey = String(widgetId || "").trim();
+  if (!sKey || !wKey) return;
+  const normalized = normalizeHostPromptInjections(injections);
+  let sessionMap = widgetPromptInjectionsBySession.get(sKey);
+  if (normalized.length === 0) {
+    if (sessionMap) {
+      sessionMap.delete(wKey);
+      if (sessionMap.size === 0) {
+        widgetPromptInjectionsBySession.delete(sKey);
+      }
+    }
+    return;
+  }
+  if (!sessionMap) {
+    if (widgetPromptInjectionsBySession.size >= MAX_WIDGET_INJECTION_SESSIONS) {
+      const oldest = widgetPromptInjectionsBySession.keys().next().value;
+      if (oldest !== undefined) widgetPromptInjectionsBySession.delete(oldest);
+    }
+    sessionMap = new Map();
+    widgetPromptInjectionsBySession.set(sKey, sessionMap);
+  }
+  sessionMap.set(wKey, normalized);
+}
+
+export function clearWidgetPromptInjections(
+  sessionId: string | null | undefined,
+  widgetId?: string,
+): void {
+  const sKey = normalizeSessionKey(sessionId);
+  if (!sKey) return;
+  if (!widgetId) {
+    widgetPromptInjectionsBySession.delete(sKey);
+    return;
+  }
+  const sessionMap = widgetPromptInjectionsBySession.get(sKey);
+  if (!sessionMap) return;
+  sessionMap.delete(widgetId.trim());
+  if (sessionMap.size === 0) {
+    widgetPromptInjectionsBySession.delete(sKey);
+  }
+}
+
+export function hasHostPromptInjections(sessionId?: string | null): boolean {
+  const sKey = normalizeSessionKey(sessionId);
+  if (!sKey) return false;
+  const sessionMap = widgetPromptInjectionsBySession.get(sKey);
+  if (sessionMap && sessionMap.size > 0) {
+    for (const list of sessionMap.values()) {
+      if (list.length > 0) return true;
+    }
+  }
+  for (const entry of promptReadyInterceptors) {
+    if (entry.sessionId === sKey) return true;
+  }
+  return false;
+}
+
+export function applyHostPromptInjections(
+  messages: Array<Record<string, unknown>>,
+  sessionId?: string | null,
+  options?: { dryRun?: boolean; excludeWidgetIds?: Set<string> },
+): Array<Record<string, unknown>> {
+  const sKey = normalizeSessionKey(sessionId);
+  if (!sKey) return messages;
+  const sessionMap = widgetPromptInjectionsBySession.get(sKey);
+  if (!sessionMap || sessionMap.size === 0) return messages;
+
+  const nextMessages = messages.map((m) => ({ ...m }));
+  const dryRun = Boolean(options?.dryRun);
+  const excludeWidgetIds = options?.excludeWidgetIds;
+
+  for (const [wId, list] of Array.from(sessionMap.entries())) {
+    if (excludeWidgetIds?.has(wId)) continue;
+    const retained: HostPromptInjectionEntry[] = [];
+    for (const inj of list) {
+      if (!inj.content.trim()) continue;
+      const role =
+        inj.role === "user" || inj.role === "assistant" || inj.role === "system"
+          ? inj.role
+          : "system";
+      const entry = { role, content: inj.content };
+      const pos = (inj.position ?? "in_chat").toLowerCase();
+      if (pos === "before_prompt" || pos === "before" || pos === "top" || pos === "before_char") {
+        nextMessages.unshift(entry);
+      } else if (
+        pos === "after_prompt" ||
+        pos === "after" ||
+        pos === "bottom" ||
+        pos === "after_char"
+      ) {
+        nextMessages.push(entry);
+      } else if (pos !== "none") {
+        const depth = typeof inj.depth === "number" && Number.isFinite(inj.depth) ? inj.depth : 0;
+        const insertIdx = Math.max(0, nextMessages.length - Math.max(0, Math.floor(depth)));
+        nextMessages.splice(insertIdx, 0, entry);
+      }
+      if (dryRun || !(inj.ephemeral || inj.once)) {
+        retained.push(inj);
+      }
+    }
+    if (!dryRun) {
+      if (retained.length === 0) {
+        sessionMap.delete(wId);
+      } else {
+        sessionMap.set(wId, retained);
+      }
+    }
+  }
+  if (!dryRun && sessionMap.size === 0) {
+    widgetPromptInjectionsBySession.delete(sKey);
+  }
+  return nextMessages;
+}
+
 export function registerSessionPromptReadyInterceptor(
   interceptor: PromptReadyInterceptor,
   sessionId?: string | null,
+  widgetId?: string,
 ): () => void {
   const entry: ScopedPromptReadyInterceptor = {
     interceptor,
     sessionId: normalizeSessionKey(sessionId),
+    ...(widgetId ? { widgetId } : {}),
   };
   promptReadyInterceptors.add(entry);
   return () => {
@@ -607,17 +840,16 @@ export function registerSessionPromptReadyInterceptor(
 }
 
 /**
- * Sequentially dispatches `CHAT_COMPLETION_PROMPT_READY` / `CHAT_COMPLETION_SETTINGS_READY`
- * to active isolated session script hosts before `sendTurn`, allowing `tavern_helper.scripts`
- * (e.g. TRANS-AM kernel, 命定之诗/命定·织梦 post-processor) to inspect or mutate outgoing
- * `messages[]` within a bounded timeout.
+ * Sequentially applies host-relayed widget `injectPrompts`/`setExtensionPrompt` entries and
+ * dispatches `CHAT_COMPLETION_PROMPT_READY` / `CHAT_COMPLETION_SETTINGS_READY` to active
+ * isolated session script hosts before `sendTurn`, allowing both inline card widgets and
+ * `tavern_helper.scripts` to inspect or mutate outgoing `messages[]` within a bounded timeout.
  */
 export async function dispatchSessionPromptReady(
   messages: Array<Record<string, unknown>>,
   timeoutMs = 2500,
   sessionId?: string | null,
 ): Promise<Array<Record<string, unknown>>> {
-  if (promptReadyInterceptors.size === 0) return messages;
   const targetSessionId = normalizeSessionKey(sessionId);
   const matched = Array.from(promptReadyInterceptors).filter((entry) => {
     if (targetSessionId) {
@@ -625,8 +857,20 @@ export async function dispatchSessionPromptReady(
     }
     return entry.sessionId === null;
   });
-  if (matched.length === 0) return messages;
-  let current = messages;
+
+  // Widgets registered as full `promptReadyInterceptors` splice their own `injectedPromptsMap`
+  // inside `runPromptReadyHook`; exclude their widgetIds here to avoid double-injection.
+  const handledWidgetIds = new Set<string>();
+  for (const m of matched) {
+    if (m.widgetId) handledWidgetIds.add(m.widgetId);
+  }
+
+  let current = applyHostPromptInjections(messages, targetSessionId, {
+    dryRun: false,
+    excludeWidgetIds: handledWidgetIds,
+  });
+
+  if (matched.length === 0) return current;
   for (const { interceptor: fn } of matched) {
     let timerId: number | null = null;
     try {

@@ -17,6 +17,9 @@ export interface EjsRuntimeBindings {
   getCharName: () => string;
   getUserName: () => string;
   getHistoryMessages?: () => string[];
+  getMessageCount?: () => number;
+  isFirstTurn?: () => boolean;
+  getRunType?: () => string;
   getLastUserMessage?: () => string;
   getLastCharMessage?: () => string;
   getLorebookEntries?: () => EjsLoreEntry[];
@@ -365,7 +368,7 @@ function compileEjsBody(template: string): string {
 
     const rawCode = template.slice(tagStart, codeEnd).trim();
     const code = rawCode.replace(
-      /\bawait\s+(getvar|setvar|getGlobalVar|setGlobalVar|incvar|decvar|getwi|getpreset|getPresetPrompt|getmessage|getChatMessage|getChatMessages|getLastMessageId|substituteParams|matchKeys)\b/g,
+      /\bawait\s+(getvar|setvar|getGlobalVar|setGlobalVar|incvar|decvar|get_message_variable|define|getChatLength|getwi|getpreset|getPresetPrompt|getmessage|getChatMessage|getChatMessages|getLastMessageId|substituteParams|matchKeys)\b/g,
       "$1",
     );
 
@@ -390,7 +393,15 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
     const statData = bindings.getStatData() ?? {};
     const chatVars = bindings.getVariables("chat") ?? {};
     const globalVars = bindings.getVariables("global") ?? {};
+    const messageVars = bindings.getVariables("message") ?? {};
+    const definedVars: Record<string, unknown> = Object.create(null);
     const history = bindings.getHistoryMessages ? bindings.getHistoryMessages() : [];
+    const chatLength =
+      typeof bindings.getMessageCount === "function" ? bindings.getMessageCount() : history.length;
+    const is_first_turn =
+      typeof bindings.isFirstTurn === "function" ? Boolean(bindings.isFirstTurn()) : chatLength <= 1;
+    const runType =
+      typeof bindings.getRunType === "function" ? String(bindings.getRunType() || "normal") : "normal";
     const char = bindings.getCharName();
     const user = bindings.getUserName();
     const winLodash = (globalThis as unknown as { _?: Record<string, unknown> })._;
@@ -412,6 +423,7 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
           : undefined;
       const key = String(path || "").trim();
       if (!key) return def;
+      if (key in definedVars) return definedVars[key];
       if (key === "stat_data") return statData;
       if (key.startsWith("stat_data.") || key.startsWith("stat_data/")) {
         const v = getPath(statData, key.slice("stat_data.".length), undefined);
@@ -423,6 +435,50 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
       return fromStat !== undefined ? fromStat : def;
     };
 
+    const get_message_variable = (path: string, defaults?: unknown) => {
+      const def =
+        defaults &&
+        typeof defaults === "object" &&
+        !Array.isArray(defaults) &&
+        ("defaults" in (defaults as Record<string, unknown>) ||
+          "default" in (defaults as Record<string, unknown>))
+          ? "defaults" in (defaults as Record<string, unknown>)
+            ? (defaults as { defaults?: unknown }).defaults
+            : (defaults as { default?: unknown }).default
+          : defaults;
+      const key = String(path || "").trim();
+      const msgStat =
+        messageVars &&
+        typeof messageVars === "object" &&
+        messageVars.stat_data &&
+        typeof messageVars.stat_data === "object"
+          ? (messageVars.stat_data as Record<string, unknown>)
+          : statData;
+      if (!key) return def;
+      if (key === "stat_data") return msgStat;
+      if (key.startsWith("stat_data.") || key.startsWith("stat_data/")) {
+        const v = getPath(msgStat, key.slice("stat_data.".length), undefined);
+        return v !== undefined ? v : def;
+      }
+      const fromMsgStat = getPath(msgStat, key, undefined);
+      if (fromMsgStat !== undefined) return fromMsgStat;
+      if (key in messageVars) return coerceVar(messageVars[key]);
+      const fromStat = getPath(statData, key, undefined);
+      if (fromStat !== undefined) return fromStat;
+      if (key in chatVars) return coerceVar(chatVars[key]);
+      return def;
+    };
+
+    const define = (key: string, val: unknown) => {
+      const k = String(key || "").trim();
+      if (!k) return val;
+      definedVars[k] = val;
+      variablesView[k] = val;
+      return val;
+    };
+
+    const getChatLength = () => chatLength;
+
     const setvar = (path: string, val: unknown) => {
       const key = String(path || "").trim();
       if (!key) return "";
@@ -432,6 +488,7 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
       } else {
         chatVars[key] = typeof val === "string" ? val : JSON.stringify(val);
         variablesView[key] = val;
+        if (key in definedVars) definedVars[key] = val;
       }
       bindings.setVariable?.(key, val, "chat");
       return "";
@@ -455,6 +512,85 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
       bindings.setVariable?.(key, val, "global");
       return "";
     };
+
+    const localScopeProxy = new Proxy<Record<string, unknown>>(variablesView, {
+      get(target, prop) {
+        if (typeof prop !== "string") return Reflect.get(target, prop);
+        if (prop in definedVars) return definedVars[prop];
+        if (prop === "stat_data") return statData;
+        if (prop in chatVars) return coerceVar(chatVars[prop]);
+        if (prop in target) return target[prop];
+        return undefined;
+      },
+      set(_target, prop, value) {
+        if (typeof prop === "string") {
+          setvar(prop, value);
+          return true;
+        }
+        return false;
+      },
+      has(target, prop) {
+        return (
+          (typeof prop === "string" && (prop in definedVars || prop in chatVars || prop === "stat_data")) ||
+          prop in target
+        );
+      },
+      ownKeys() {
+        return Array.from(
+          new Set(["stat_data", ...Object.keys(chatVars), ...Object.keys(definedVars)]),
+        );
+      },
+      getOwnPropertyDescriptor(_target, prop) {
+        if (
+          typeof prop === "string" &&
+          (prop === "stat_data" || prop in chatVars || prop in definedVars)
+        ) {
+          return {
+            configurable: true,
+            enumerable: true,
+            writable: true,
+            value:
+              prop in definedVars
+                ? definedVars[prop]
+                : prop === "stat_data"
+                  ? statData
+                  : coerceVar(chatVars[prop]),
+          };
+        }
+        return undefined;
+      },
+    });
+
+    const globalScopeProxy = new Proxy<Record<string, unknown>>(globalVars, {
+      get(target, prop) {
+        if (typeof prop !== "string") return Reflect.get(target, prop);
+        return prop in target ? coerceVar(target[prop]) : undefined;
+      },
+      set(_target, prop, value) {
+        if (typeof prop === "string") {
+          setGlobalVar(prop, value);
+          return true;
+        }
+        return false;
+      },
+      has(target, prop) {
+        return prop in target;
+      },
+      ownKeys(target) {
+        return Object.keys(target);
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        if (typeof prop === "string" && prop in target) {
+          return {
+            configurable: true,
+            enumerable: true,
+            writable: true,
+            value: coerceVar(target[prop]),
+          };
+        }
+        return undefined;
+      },
+    });
     const incvar = (path: string, delta?: unknown) => {
       const step = delta === undefined ? 1 : Number(delta);
       const cur = Number(getvar(path, { defaults: 0 })) || 0;
@@ -650,6 +786,13 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
       setGlobalVar,
       incvar,
       decvar,
+      get_message_variable,
+      define,
+      getChatLength,
+      is_first_turn,
+      runType,
+      local: localScopeProxy,
+      global: globalScopeProxy,
       getwi,
       getpreset,
       getPresetPrompt: getpreset,

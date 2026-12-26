@@ -4,6 +4,7 @@ pub mod embedding;
 pub mod environment_sensor;
 pub mod life_persistence;
 pub mod loader;
+pub mod media_disk_cache;
 pub mod providers;
 pub mod public_page;
 pub mod scheduler;

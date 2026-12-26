@@ -136,7 +136,14 @@ export function detectRequiredVendors(htmlSource: string, scriptSources: string[
   if (/\bmarked\b/.test(combinedScripts)) {
     push("marked");
   }
-  if (/\bclass\s*=\s*["'][^"']*\bfa(?:s|r|b|-solid|-regular|-brands)?\s+fa-/i.test(combinedHtml)) {
+  if (
+    /\b(?:fa(?:s|r|b|l|d|t|-solid|-regular|-brands|-light|-duotone|-thin)?)\b[^"'`<>\n]{0,60}\bfa-[a-z0-9-]+/i.test(
+      combinedAll,
+    ) ||
+    /\bfa-[a-z0-9-]+\b[^"'`<>\n]{0,60}\b(?:fa(?:s|r|b|l|d|t|-solid|-regular|-brands|-light|-duotone|-thin)?)\b/i.test(
+      combinedAll,
+    )
+  ) {
     push("icons");
   }
 
@@ -153,7 +160,13 @@ function loadStylesheetOnce(href: string, vendorKey: SandboxVendorKey): Promise<
     link.dataset.elainaVendor = vendorKey;
     link.onload = () => resolve(true);
     link.onerror = () => resolve(false);
-    document.head.appendChild(link);
+    // Insert local `icons.min.css` at the start of `<head>` so an online FontAwesome stylesheet
+    // appended later cleanly overrides the compact offline glyph fallbacks via normal CSS cascade.
+    if (vendorKey === "icons" && document.head.firstChild) {
+      document.head.insertBefore(link, document.head.firstChild);
+    } else {
+      document.head.appendChild(link);
+    }
   });
 }
 

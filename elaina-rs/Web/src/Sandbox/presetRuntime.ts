@@ -120,6 +120,16 @@ export interface SPresetChatSquashPayload {
   stopString: string;
   enableSquashedSeparator: boolean;
   squashedSeparatorString: string;
+  separateChatHistory?: boolean;
+  userRoleSystem?: boolean;
+  prefixSystem?: string;
+  suffixSystem?: string;
+  conditionalEnabled?: boolean;
+  conditionalTag?: string;
+  squashedPostScriptEnable?: boolean;
+  squashedPostScriptEnabled?: boolean;
+  squashedPostScript?: string;
+  squashedPostScriptRole?: string;
 }
 
 export interface SPresetConfigPayload {
@@ -361,6 +371,11 @@ function createSandboxEnvironment(
       (Array.isArray(contextRef.current.chat) ? contextRef.current.chat : []).map((m) =>
         String((m as { mes?: unknown; message?: unknown }).mes ?? (m as { message?: unknown }).message ?? ""),
       ),
+    getMessageCount: () =>
+      Array.isArray(contextRef.current.chat) ? contextRef.current.chat.length : 0,
+    isFirstTurn: () =>
+      (Array.isArray(contextRef.current.chat) ? contextRef.current.chat.length : 0) <= 1,
+    getRunType: () => "normal",
     getLastUserMessage: () => {
       const list = Array.isArray(contextRef.current.chat) ? contextRef.current.chat : [];
       for (let i = list.length - 1; i >= 0; i -= 1) {
@@ -514,37 +529,209 @@ export function applyForcedPostProcessing(
   request.messages = normalized;
 }
 
-function applyChatSquash(
+function extractMessageTextAndMedia(content: unknown): {
+  text: string;
+  mediaParts: Array<Record<string, unknown>>;
+} {
+  if (typeof content === "string") {
+    return { text: content, mediaParts: [] };
+  }
+  if (Array.isArray(content)) {
+    const textChunks: string[] = [];
+    const mediaParts: Array<Record<string, unknown>> = [];
+    for (const part of content) {
+      if (typeof part === "string") {
+        textChunks.push(part);
+      } else if (part && typeof part === "object") {
+        const obj = part as Record<string, unknown>;
+        if (obj.type === "text" && typeof obj.text === "string") {
+          textChunks.push(obj.text);
+        } else {
+          mediaParts.push(obj);
+        }
+      }
+    }
+    return { text: textChunks.join("\n"), mediaParts };
+  }
+  return { text: "", mediaParts: [] };
+}
+
+function buildMessageContentWithMedia(
+  text: string,
+  mediaParts: Array<Record<string, unknown>>,
+): string | Array<Record<string, unknown>> {
+  if (mediaParts.length === 0) return text;
+  const parts: Array<Record<string, unknown>> = [];
+  if (text.length > 0) {
+    parts.push({ type: "text", text });
+  }
+  for (const media of mediaParts) {
+    parts.push(media);
+  }
+  return parts;
+}
+
+function stripTagFromContent(content: unknown, tag: string): unknown {
+  if (!tag) return content;
+  if (typeof content === "string") {
+    return content.split(tag).join("");
+  }
+  if (Array.isArray(content)) {
+    return content.map((part) => {
+      if (
+        part &&
+        typeof part === "object" &&
+        (part as Record<string, unknown>).type === "text" &&
+        typeof (part as Record<string, unknown>).text === "string"
+      ) {
+        return {
+          ...(part as Record<string, unknown>),
+          text: ((part as { text: string }).text).split(tag).join(""),
+        };
+      }
+      return part;
+    });
+  }
+  return content;
+}
+
+export function applyChatSquash(
   request: Record<string, unknown>,
   cs: SPresetChatSquashPayload,
 ): void {
   if (!cs?.enabled || !Array.isArray(request.messages)) return;
-  const msgs = request.messages as Array<{ role?: string; content?: unknown }>;
-  const sep = cs.enableSquashedSeparator && cs.squashedSeparatorString
-    ? `\n${cs.squashedSeparatorString}\n`
-    : "\n\n";
-  const parts: string[] = [];
-  for (const m of msgs) {
-    const text = typeof m.content === "string" ? m.content : "";
-    if (!text.trim()) continue;
-    if (m.role === "user") {
-      parts.push(`${cs.userPrefix || ""}${text}${cs.userSuffix || ""}`);
-    } else if (m.role === "assistant") {
-      parts.push(`${cs.charPrefix || ""}${text}${cs.charSuffix || ""}`);
-    } else {
-      parts.push(text);
+  let msgs = request.messages as Array<Record<string, unknown>>;
+  if (msgs.length === 0) return;
+
+  // 1. Conditional gating (`conditionalEnabled` + `conditionalTag`)
+  if (cs.conditionalEnabled) {
+    const tag = String(cs.conditionalTag ?? "").trim();
+    if (tag) {
+      const hasTag = msgs.some((m) => extractMessageTextAndMedia(m?.content).text.includes(tag));
+      if (!hasTag) {
+        return;
+      }
+      msgs = msgs.map((m) => ({
+        ...m,
+        content: stripTagFromContent(m?.content, tag),
+      }));
     }
   }
-  const squashedRole =
-    cs.role === "user" || cs.role === "assistant" || cs.role === "system"
-      ? cs.role
-      : "system";
-  request.messages = [
-    {
-      role: squashedRole,
-      content: parts.join(sep),
-    },
-  ];
+
+  const sep =
+    cs.enableSquashedSeparator && cs.squashedSeparatorString
+      ? `\n${cs.squashedSeparatorString}\n`
+      : "\n\n";
+  const prefixSystem = cs.prefixSystem ?? "";
+  const suffixSystem = cs.suffixSystem ?? "";
+  const userRoleSystem = Boolean(cs.userRoleSystem);
+
+  const normalizeRole = (rawRole: unknown, fallback: "system" | "user" | "assistant"): "system" | "user" | "assistant" => {
+    const r = String(rawRole ?? "").trim().toLowerCase();
+    const resolved = r === "user" || r === "assistant" || r === "system" ? r : fallback;
+    if (userRoleSystem && resolved === "system") return "user";
+    return resolved;
+  };
+
+  const formatForSquash = (
+    m: Record<string, unknown>,
+  ): { text: string; mediaParts: Array<Record<string, unknown>> } => {
+    const { text, mediaParts } = extractMessageTextAndMedia(m?.content);
+    if (!text.trim() && mediaParts.length === 0) {
+      return { text: "", mediaParts: [] };
+    }
+    const role = String(m?.role ?? "").toLowerCase();
+    let formatted = text;
+    if (text.trim()) {
+      if (role === "user") {
+        formatted = `${cs.userPrefix || ""}${text}${cs.userSuffix || ""}`;
+      } else if (role === "assistant") {
+        formatted = `${cs.charPrefix || ""}${text}${cs.charSuffix || ""}`;
+      } else if (role === "system") {
+        formatted = `${prefixSystem}${text}${suffixSystem}`;
+      }
+    }
+    return { text: formatted, mediaParts };
+  };
+
+  const squashSlice = (
+    slice: Array<Record<string, unknown>>,
+    targetRole: "system" | "user" | "assistant",
+  ): Record<string, unknown> | null => {
+    const parts: string[] = [];
+    const mediaParts: Array<Record<string, unknown>> = [];
+    for (const m of slice) {
+      const { text, mediaParts: mp } = formatForSquash(m);
+      if (text.trim()) parts.push(text);
+      if (mp.length > 0) mediaParts.push(...mp);
+    }
+    if (parts.length === 0 && mediaParts.length === 0) return null;
+    return {
+      role: targetRole,
+      content: buildMessageContentWithMedia(parts.join(sep), mediaParts),
+    };
+  };
+
+  const formatStandaloneSystem = (m: Record<string, unknown>): Record<string, unknown> => {
+    const { text, mediaParts } = extractMessageTextAndMedia(m?.content);
+    const wrapped =
+      text.trim() && (prefixSystem || suffixSystem)
+        ? `${prefixSystem}${text}${suffixSystem}`
+        : text;
+    return {
+      ...m,
+      role: userRoleSystem ? "user" : "system",
+      content: buildMessageContentWithMedia(wrapped, mediaParts),
+    };
+  };
+
+  const squashedRole = normalizeRole(cs.role, "system");
+  const outMessages: Array<Record<string, unknown>> = [];
+
+  if (cs.separateChatHistory) {
+    // Preserve leading and trailing system prompts outside the chat history span while squashing
+    // the conversation history (from first non-system message through last non-system message).
+    const firstChatIdx = msgs.findIndex((m) => String(m?.role ?? "").toLowerCase() !== "system");
+    let lastChatIdx = -1;
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      if (String(msgs[i]?.role ?? "").toLowerCase() !== "system") {
+        lastChatIdx = i;
+        break;
+      }
+    }
+    if (firstChatIdx === -1 || lastChatIdx === -1) {
+      const squashed = squashSlice(msgs, squashedRole);
+      if (squashed) outMessages.push(squashed);
+    } else {
+      for (let i = 0; i < firstChatIdx; i += 1) {
+        outMessages.push(formatStandaloneSystem(msgs[i]));
+      }
+      const squashedChat = squashSlice(msgs.slice(firstChatIdx, lastChatIdx + 1), squashedRole);
+      if (squashedChat) outMessages.push(squashedChat);
+      for (let i = lastChatIdx + 1; i < msgs.length; i += 1) {
+        outMessages.push(formatStandaloneSystem(msgs[i]));
+      }
+    }
+  } else {
+    const squashed = squashSlice(msgs, squashedRole);
+    if (squashed) outMessages.push(squashed);
+  }
+
+  // Optional squashed post-script message
+  const postScriptEnabled = Boolean(cs.squashedPostScriptEnable ?? cs.squashedPostScriptEnabled);
+  const postScriptBody = String(cs.squashedPostScript ?? "");
+  if (postScriptEnabled && postScriptBody.trim()) {
+    const postRole = normalizeRole(cs.squashedPostScriptRole, "user");
+    outMessages.push({
+      role: postRole,
+      content: postScriptBody,
+    });
+  }
+
+  if (outMessages.length > 0) {
+    request.messages = outMessages;
+  }
+
   if (cs.enableStopString && cs.stopString.trim()) {
     let extraStops: string[] = [];
     try {

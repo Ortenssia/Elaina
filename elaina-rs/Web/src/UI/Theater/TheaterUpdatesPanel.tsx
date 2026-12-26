@@ -13,6 +13,7 @@ import {
   type TheaterWorldbook,
 } from "../../Service/theaterApi";
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
+import { Select } from "../ui/select";
 
 export interface TheaterUpdatesPanelProps {
   cards: TheaterCharacterCard[];
@@ -630,21 +631,21 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5">
       {/* Header action strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#DFCEAE] bg-[#FAF3E6] px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[8px] border border-[#DFCEAE] bg-[#FAF3E6] p-3.5">
         <div className="space-y-0.5">
-          <div className="text-[13px] font-medium text-[#2E2317]">
+          <div className="text-[13.5px] font-semibold text-[#2E2317]">
             藏书阁原生更新中心（原位升级 · 保留存档 · 自动备份回滚）
           </div>
-          <div className="text-[11px] text-[#78654C]">
+          <div className="text-[12px] text-[#78654C]">
             支持组合卡包 Manifest JSON、GitHub Release、单文件直链与本地同步目录；绝不破坏已有会话、语音绑定或个人开关。
           </div>
         </div>
         <div className="flex items-center gap-2">
           <GrimoireButton
             variant="parchment"
-            size="xs"
+            size="sm"
             disabled={checkingAll || subscriptions.length === 0}
             onClick={() => void handleCheck()}
           >
@@ -652,7 +653,7 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
           </GrimoireButton>
           <GrimoireButton
             variant="seal"
-            size="xs"
+            size="sm"
             onClick={() => setCreating((v) => !v)}
           >
             {creating ? "收起表单" : "+ 新建更新订阅"}
@@ -661,22 +662,22 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
       </div>
 
       {/* Section 1: Direct auto-updatable sources + local folder sync hint */}
-      <div className="rounded-[8px] border border-[#D4B98C] bg-[#FDF7E8] px-3.5 py-2.5 space-y-2">
+      <div className="rounded-[8px] border border-[#D4B98C] bg-[#FDF7E8] p-3.5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12px] font-medium text-[#5E3F1C]">
+            <span className="text-[13px] font-semibold text-[#5E3F1C]">
               ✦ 发现可挂载自动更新
             </span>
             {directUnsubscribedSources.length > 0 ? (
-              <span className="rounded bg-[#EFE0C2] px-1.5 py-0.5 text-[10.5px] font-medium text-[#6B4A23]">
+              <span className="rounded bg-[#EFE0C2] px-2 py-0.5 text-[12px] font-medium text-[#6B4A23]">
                 {directUnsubscribedSources.length} 项待挂载
               </span>
             ) : directSubscribedCount > 0 ? (
-              <span className="rounded bg-[#E6EFE2] px-1.5 py-0.5 text-[10.5px] text-[#3B6435]">
+              <span className="rounded bg-[#E6EFE2] px-2 py-0.5 text-[12px] text-[#3B6435]">
                 已全部挂载（{directSubscribedCount} 项）
               </span>
             ) : (
-              <span className="text-[11px] text-[#836C4E]">
+              <span className="text-[12px] text-[#836C4E]">
                 {discovering ? "正在扫描本地卡片与预设…" : "当前卡片/预设中暂无未挂载的远端直连更新源"}
               </span>
             )}
@@ -706,38 +707,38 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
         </div>
 
         {directUnsubscribedSources.length > 0 && (
-          <div className="space-y-1.5 pt-0.5">
+          <div className="space-y-2 pt-0.5">
             {directUnsubscribedSources.map((item) => {
               const rowKey = `${item.assetKind}:${item.targetId}:${item.sourceUrl}`;
               const busyKey = `${item.assetKind}:${item.targetId}`;
               return (
                 <div
                   key={rowKey}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E6D3B1] bg-[#FFFBF2] px-2.5 py-1.5 text-[11.5px]"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] border border-[#E6D3B1] bg-[#FFFBF2] px-3 py-2 text-[12.5px]"
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded bg-[#EFE3CC] px-1.5 py-0.2 text-[10px] text-[#5F4B34]">
+                      <span className="rounded bg-[#EFE3CC] px-2 py-0.5 text-[12px] text-[#5F4B34]">
                         {ASSET_KIND_LABELS[item.assetKind]}
                       </span>
-                      <span className="font-medium text-[#2E2317]">
+                      <span className="text-[13px] font-medium text-[#2E2317]">
                         {item.targetName}
                       </span>
                       {item.currentVersion && (
-                        <span className="font-mono text-[10px] text-[#7D6A50]">
+                        <span className="font-mono text-[12px] text-[#7D6A50]">
                           v{item.currentVersion}
                         </span>
                       )}
-                      <span className="rounded border border-[#D9C6A4] px-1.5 py-0.2 text-[10px] text-[#6E5A42]">
+                      <span className="rounded border border-[#D9C6A4] px-2 py-0.5 text-[12px] text-[#6E5A42]">
                         {SOURCE_KIND_LABELS[item.sourceType]}
                       </span>
                       {item.label && (
-                        <span className="text-[10.5px] text-[#7C664A]">
+                        <span className="text-[12px] text-[#7C664A]">
                           · {item.label}
                         </span>
                       )}
                     </div>
-                    <div className="truncate font-mono text-[10.5px] text-[#836C4E]">
+                    <div className="truncate font-mono text-[12px] text-[#836C4E]">
                       {item.sourceUrl}
                     </div>
                   </div>
@@ -755,7 +756,7 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E6D5B6] pt-2 text-[11px] text-[#776246]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E6D5B6] pt-2.5 text-[12px] text-[#776246]">
           <div className="min-w-0 flex-1">
             <span className="font-medium text-[#5A4326]">本地目录同步：</span>
             社区卡包、网盘/云盘同步目录里的 PNG/JSON 更新可通过「本地路径/目录」绑定，按文件名关键字自动匹配并保留存档与备份。
@@ -772,31 +773,31 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
 
       {/* Section 2: Collapsible read-only reference pages / remote component repos */}
       {referenceSources.length > 0 && (
-        <div className="rounded-[8px] border border-[#DDD0B8] bg-[#F8F3E8] px-3.5 py-2 text-[11.5px]">
+        <div className="rounded-[8px] border border-[#DDD0B8] bg-[#F8F3E8] p-3.5 text-[12.5px]">
           <button
             type="button"
             onClick={() => setReferenceOpen((v) => !v)}
             className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 text-left"
           >
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] text-[#7A664C]">
+              <span className="text-[12px] text-[#7A664C]">
                 {referenceOpen ? "▾" : "▸"}
               </span>
-              <span className="font-medium text-[#463623]">
+              <span className="text-[13px] font-medium text-[#463623]">
                 参考主页 / 远端组件源（{referenceSources.length} 项）
               </span>
-              <span className="rounded border border-[#D4C3A3] bg-[#F1E8D6] px-1.5 py-0.2 text-[10px] text-[#6E5A42]">
+              <span className="rounded border border-[#D4C3A3] bg-[#F1E8D6] px-2 py-0.5 text-[12px] text-[#6E5A42]">
                 仅作参考 · 不会覆盖原卡
               </span>
             </div>
-            <span className="text-[10.5px] text-[#846F53]">
+            <span className="text-[12px] text-[#846F53]">
               {referenceOpen ? "收起列表" : "展开查看"}
             </span>
           </button>
 
           {referenceOpen && (
-            <div className="mt-2 space-y-1.5 border-t border-[#E6DAC4] pt-2">
-              <div className="text-[10.5px] text-[#7E6B52]">
+            <div className="mt-2.5 space-y-2 border-t border-[#E6DAC4] pt-2.5">
+              <div className="text-[12px] text-[#7E6B52]">
                 以下条目为作者发布页或脚本伴生组件仓库（不含整卡/整预设可覆盖包），仅提供只读溯源查看，不会创建覆盖订阅。
               </div>
               {referenceSources.map((item) => {
@@ -804,47 +805,47 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
                 return (
                   <div
                     key={`ref:${item.assetKind}:${item.targetId}:${item.sourceUrl}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E5D8C1] bg-[#FCF9F2] px-2.5 py-1.5"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] border border-[#E5D8C1] bg-[#FCF9F2] px-3 py-2"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded bg-[#ECE1CD] px-1.5 py-0.2 text-[10px] text-[#5F4B34]">
+                        <span className="rounded bg-[#ECE1CD] px-2 py-0.5 text-[12px] text-[#5F4B34]">
                           {ASSET_KIND_LABELS[item.assetKind]}
                         </span>
-                        <span className="font-medium text-[#372A1C]">
+                        <span className="text-[13px] font-medium text-[#372A1C]">
                           {item.targetName}
                         </span>
                         {item.currentVersion && (
-                          <span className="font-mono text-[10px] text-[#7D6A50]">
+                          <span className="font-mono text-[12px] text-[#7D6A50]">
                             v{item.currentVersion}
                           </span>
                         )}
                         {item.label && (
-                          <span className="text-[10.5px] text-[#7B664B]">
+                          <span className="text-[12px] text-[#7B664B]">
                             · {item.label}
                           </span>
                         )}
                       </div>
-                      <div className="truncate font-mono text-[10.5px] text-[#846F53]">
+                      <div className="truncate font-mono text-[12px] text-[#846F53]">
                         {item.sourceUrl}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
+                      <GrimoireButton
+                        variant="parchment"
+                        size="xs"
                         onClick={() => void handleCopyUrl(item.sourceUrl)}
-                        className="cursor-pointer rounded border border-[#D8C6A5] bg-white px-2 py-0.5 text-[10.5px] text-[#5E4B33] hover:bg-[#F5ECDA]"
                       >
                         复制链接
-                      </button>
+                      </GrimoireButton>
                       {isHttp && (
                         <a
                           href={item.sourceUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="rounded border border-[#D8C6A5] bg-white px-2 py-0.5 text-[10.5px] text-[#5E4B33] hover:bg-[#F5ECDA]"
+                          className="grimoire-lace-btn grimoire-lace-btn--parchment grimoire-lace-btn--xs inline-flex items-center no-underline"
                         >
-                          查看主页
+                          <span className="grimoire-lace-label">查看主页</span>
                         </a>
                       )}
                     </div>
@@ -858,59 +859,60 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
 
       {/* Create subscription form */}
       {creating && (
-        <div className="rounded-[8px] border border-[#D7C19A] bg-[#FCF7ED] p-3.5 space-y-3 text-[12px]">
+        <div className="rounded-[8px] border border-[#D7C19A] bg-[#FCF7ED] p-3.5 space-y-3 text-[12.5px]">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <label className="space-y-1">
-              <div className="text-[11px] text-[#6B583F]">资产类型</div>
-              <select
+            <div className="space-y-1">
+              <div className="text-[12.5px] font-medium text-[#6B583F]">资产类型</div>
+              <Select
+                tone="auto"
+                size="sm"
+                aria-label="资产类型"
                 value={assetKind}
-                onChange={(e) => setAssetKind(e.target.value as TheaterAssetKind)}
-                className="w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 text-[12px] text-[#2E2317]"
-              >
-                <option value="card">角色卡（单卡原位更新）</option>
-                <option value="worldbook">世界书（单本原位更新）</option>
-                <option value="preset">叙事预设（保留/覆盖开关）</option>
-                <option value="bundle">组合卡包（卡 + 世界书 + 预设）</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <div className="text-[11px] text-[#6B583F]">关联本地目标</div>
-              <select
+                onChange={(val) => setAssetKind(val as TheaterAssetKind)}
+                options={[
+                  { value: "card", label: "角色卡（单卡原位更新）" },
+                  { value: "worldbook", label: "世界书（单本原位更新）" },
+                  { value: "preset", label: "叙事预设（保留/覆盖开关）" },
+                  { value: "bundle", label: "组合卡包（卡 + 世界书 + 预设）" },
+                ]}
+              />
+            </div>
+            <div className="space-y-1">
+              <div className="text-[12.5px] font-medium text-[#6B583F]">关联本地目标</div>
+              <Select
+                tone="auto"
+                size="sm"
+                aria-label="关联本地目标"
                 value={effectiveTargetId}
-                onChange={(e) => setTargetId(e.target.value)}
-                className="w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 text-[12px] text-[#2E2317]"
-              >
-                {targetOptions.length === 0 ? (
-                  <option value="">（当前无可绑定目标，请先导入）</option>
-                ) : (
-                  targetOptions.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.label}
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <div className="text-[11px] text-[#6B583F]">更新源类型</div>
-              <select
-                value={sourceKind}
-                onChange={(e) =>
-                  setSourceKind(e.target.value as TheaterUpdateSourceKind)
+                onChange={(val) => setTargetId(val)}
+                options={
+                  targetOptions.length === 0
+                    ? [{ value: "", label: "（当前无可绑定目标，请先导入）" }]
+                    : targetOptions.map((o) => ({ value: o.id, label: o.label }))
                 }
-                className="w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 text-[12px] text-[#2E2317]"
-              >
-                <option value="manifest_json">Manifest JSON（推荐全家桶）</option>
-                <option value="github_release">GitHub Release（owner/repo）</option>
-                <option value="direct_url">单文件直链 URL（ETag / SHA256）</option>
-                <option value="local_path">本地文件或同步目录（离线热更新）</option>
-              </select>
-            </label>
+              />
+            </div>
+            <div className="space-y-1">
+              <div className="text-[12.5px] font-medium text-[#6B583F]">更新源类型</div>
+              <Select
+                tone="auto"
+                size="sm"
+                aria-label="更新源类型"
+                value={sourceKind}
+                onChange={(val) => setSourceKind(val as TheaterUpdateSourceKind)}
+                options={[
+                  { value: "manifest_json", label: "Manifest JSON（推荐全家桶）" },
+                  { value: "github_release", label: "GitHub Release（owner/repo）" },
+                  { value: "direct_url", label: "单文件直链 URL（ETag / SHA256）" },
+                  { value: "local_path", label: "本地文件或同步目录（离线热更新）" },
+                ]}
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <label className="space-y-1">
-              <div className="text-[11px] text-[#6B583F]">
+              <div className="text-[12.5px] font-medium text-[#6B583F]">
                 {sourceKind === "github_release"
                   ? "GitHub 仓库（owner/repo 或完整链接）"
                   : sourceKind === "local_path"
@@ -928,68 +930,71 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
                       ? "例如：D:\\Sync\\Cards\\heroine.png 或目录路径"
                       : "https://raw.githubusercontent.com/.../update.json"
                 }
-                className="w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#2E2317]"
+                className="grimoire-ledger-input w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 font-mono text-[12.5px] text-[#2E2317]"
               />
             </label>
             <label className="space-y-1">
-              <div className="text-[11px] text-[#6B583F]">订阅备注名（可选，留空沿用资产名）</div>
+              <div className="text-[12.5px] font-medium text-[#6B583F]">订阅备注名（可选，留空沿用资产名）</div>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="例如：蛊真人全家桶更新源"
-                className="w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 text-[12px] text-[#2E2317]"
+                className="grimoire-ledger-input w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 text-[12.5px] text-[#2E2317]"
               />
             </label>
           </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <label className="space-y-1">
-              <div className="text-[11px] text-[#6B583F]">加速镜像前缀（可选）</div>
+              <div className="text-[12.5px] font-medium text-[#6B583F]">加速镜像前缀（可选）</div>
               <input
                 type="text"
                 value={mirrorPrefix}
                 onChange={(e) => setMirrorPrefix(e.target.value)}
                 placeholder="例如：https://ghfast.top/"
-                className="w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#2E2317]"
+                className="grimoire-ledger-input w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 font-mono text-[12.5px] text-[#2E2317]"
               />
             </label>
             <label className="space-y-1">
-              <div className="text-[11px] text-[#6B583F]">文件名关键字过滤（可选）</div>
+              <div className="text-[12.5px] font-medium text-[#6B583F]">文件名关键字过滤（可选）</div>
               <input
                 type="text"
                 value={assetPattern}
                 onChange={(e) => setAssetPattern(e.target.value)}
                 placeholder="多文件 Release/目录时过滤"
-                className="w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 text-[12px] text-[#2E2317]"
+                className="grimoire-ledger-input w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 text-[12.5px] text-[#2E2317]"
               />
             </label>
-            <label className="space-y-1">
-              <div className="text-[11px] text-[#6B583F]">预设更新合并策略</div>
-              <select
+            <div className="space-y-1">
+              <div className="text-[12.5px] font-medium text-[#6B583F]">预设更新合并策略</div>
+              <Select
+                tone="auto"
+                size="sm"
+                aria-label="预设更新合并策略"
                 value={presetMergePolicy}
-                onChange={(e) =>
-                  setPresetMergePolicy(e.target.value as TheaterPresetMergePolicy)
+                onChange={(val) =>
+                  setPresetMergePolicy(val as TheaterPresetMergePolicy)
                 }
-                className="w-full rounded border border-[#D5C19D] bg-white px-2.5 py-1.5 text-[12px] text-[#2E2317]"
-              >
-                <option value="preserve_user_toggles">保留我的开关与采样参数（推荐）</option>
-                <option value="replace_all">按新版全量重置开关与采样</option>
-              </select>
-            </label>
+                options={[
+                  { value: "preserve_user_toggles", label: "保留我的开关与采样参数（推荐）" },
+                  { value: "replace_all", label: "按新版全量重置开关与采样" },
+                ]}
+              />
+            </div>
           </div>
 
           <div className="flex justify-end gap-2">
             <GrimoireButton
               variant="subtle"
-              size="xs"
+              size="sm"
               onClick={() => setCreating(false)}
             >
               取消
             </GrimoireButton>
             <GrimoireButton
               variant="seal"
-              size="xs"
+              size="sm"
               disabled={busyId === "__new__" || !effectiveTargetId}
               onClick={() => void handleSaveNew()}
             >
@@ -1002,10 +1007,10 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
       {/* Subscription cards */}
       {subscriptions.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center rounded-[8px] border border-dashed border-[#D8C5A2] bg-[#FAF4E8]/60 p-10 text-center text-[#7A6850] space-y-2">
-          <div className="text-[13px] font-medium text-[#3E2E1E]">
+          <div className="text-[13.5px] font-semibold text-[#3E2E1E]">
             尚未绑定任何自动更新订阅
           </div>
-          <p className="max-w-[440px] text-[11.5px] leading-relaxed">
+          <p className="max-w-[480px] text-[12.5px] leading-relaxed">
             点击右上角「+ 新建更新订阅」，可把常用角色卡、世界书或预设绑定到作者的 Manifest JSON、GitHub Release、直链或本地网盘同步目录；更新时始终保留原 ID、历史存档与个人设置，并自动生成可一键回滚的快照。
           </p>
         </div>
@@ -1032,39 +1037,39 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
             return (
               <div
                 key={sub.id}
-                className="rounded-[8px] border border-[#DFCEAE] bg-[#FAF4E8] p-3.5 space-y-2.5 text-[12px]"
+                className="rounded-[8px] border border-[#DFCEAE] bg-[#FAF4E8] p-3.5 space-y-2.5 text-[12.5px]"
               >
-                <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2.5">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-[#2C2117]">{sub.name}</span>
-                      <span className="rounded bg-[#EFE3CC] px-1.5 py-0.5 text-[10.5px] text-[#5F4B34]">
+                      <span className="text-[13.5px] font-semibold text-[#2C2117]">{sub.name}</span>
+                      <span className="rounded bg-[#EFE3CC] px-2 py-0.5 text-[12px] text-[#5F4B34]">
                         {ASSET_KIND_LABELS[sub.assetKind]}
                       </span>
-                      <span className="rounded border border-[#D9C6A4] px-1.5 py-0.5 text-[10.5px] text-[#6E5A42]">
+                      <span className="rounded border border-[#D9C6A4] px-2 py-0.5 text-[12px] text-[#6E5A42]">
                         {SOURCE_KIND_LABELS[sub.sourceKind]}
                       </span>
                       {sub.autoCheck && (
-                        <span className="rounded bg-[#EAE3D2] px-1.5 py-0.5 text-[10px] text-[#665640]">
+                        <span className="rounded bg-[#EAE3D2] px-2 py-0.5 text-[12px] text-[#665640]">
                           每 6h 自动检查
                         </span>
                       )}
                       {sub.hasUpdate ? (
-                        <span className="rounded bg-[#8E3535] px-1.5 py-0.5 text-[10.5px] font-medium text-[#FCF6EA]">
+                        <span className="rounded bg-[#8E3535] px-2 py-0.5 text-[12px] font-medium text-[#FCF6EA]">
                           有新版本 {sub.latestVersion ?? ""}
                         </span>
                       ) : (
-                        <span className="text-[10.5px] text-[#7D6B54]">
+                        <span className="text-[12px] text-[#7D6B54]">
                           当前 {sub.installedVersion || "未记录版本"}
                         </span>
                       )}
                     </div>
-                    <div className="truncate font-mono text-[11px] text-[#7D6950]">
+                    <div className="truncate font-mono text-[12px] text-[#7D6950]">
                       {sub.source}
                       {sub.mirrorPrefix ? `（镜像：${sub.mirrorPrefix}）` : ""}
                     </div>
                     {sub.lastError && (
-                      <div className="text-[11px] text-[#9A3535]">
+                      <div className="text-[12px] text-[#9A3535]">
                         上次检查失败：{sub.lastError}
                       </div>
                     )}
@@ -1095,14 +1100,14 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
                     >
                       {showBackups ? "收起回滚" : "回滚历史"}
                     </GrimoireButton>
-                    <button
-                      type="button"
+                    <GrimoireButton
+                      variant="danger"
+                      size="xs"
                       disabled={isBusy}
                       onClick={() => void handleDelete(sub)}
-                      className="cursor-pointer px-1.5 py-1 text-[11px] text-[#8E5B52] hover:text-[#8E3535]"
                     >
                       删除
-                    </button>
+                    </GrimoireButton>
                   </div>
                 </div>
 
@@ -1111,27 +1116,28 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
                   (check.summaryLines.length > 0 ||
                     check.changelog ||
                     (check.bundleItems && check.bundleItems.length > 0)) && (
-                    <div className="rounded border border-[#E4D4B5] bg-[#FDF9F0] px-3 py-2 space-y-1.5 text-[11.5px]">
+                    <div className="rounded-[7px] border border-[#E4D4B5] bg-[#FDF9F0] p-3.5 space-y-2 text-[12.5px]">
                       {check.summaryLines.map((line, i) => (
                         <div key={i} className="text-[#453524]">
                           • {line}
                         </div>
                       ))}
                       {sub.assetKind === "bundle" && check.bundleItems?.length > 0 && (
-                        <div className="mt-1 space-y-1 border-t border-[#ECE0C8] pt-1.5">
-                          <div className="text-[11px] font-medium text-[#54412D]">
+                        <div className="mt-1 space-y-1.5 border-t border-[#ECE0C8] pt-2">
+                          <div className="text-[12.5px] font-medium text-[#54412D]">
                             选择本次要更新的组合子资产：
                           </div>
-                          <div className="flex flex-wrap gap-2.5">
+                          <div className="flex flex-wrap gap-3">
                             {check.bundleItems.map((item, idx) => {
                               const checked = selectedBundleKinds.includes(item.kind);
                               return (
                                 <label
                                   key={`${item.kind}-${item.name}-${idx}`}
-                                  className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#3E2F20]"
+                                  className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] text-[#3E2F20]"
                                 >
                                   <input
                                     type="checkbox"
+                                    className="h-3.5 w-3.5 cursor-pointer accent-[#8E3535]"
                                     checked={checked}
                                     onChange={(e) => {
                                       const nextChecked = e.target.checked;
@@ -1145,7 +1151,7 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
                                       });
                                     }}
                                   />
-                                  <span className="rounded bg-[#EFE3CC] px-1 py-0.2 text-[10px] text-[#5F4B34]">
+                                  <span className="rounded bg-[#EFE3CC] px-1.5 py-0.5 text-[12px] text-[#5F4B34]">
                                     {ASSET_KIND_LABELS[item.kind]}
                                   </span>
                                   <span>{item.name}</span>
@@ -1156,7 +1162,7 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
                         </div>
                       )}
                       {check.changelog && (
-                        <div className="mt-1 whitespace-pre-wrap border-t border-[#ECE0C8] pt-1.5 text-[11px] text-[#6B5942]">
+                        <div className="mt-1 whitespace-pre-wrap border-t border-[#ECE0C8] pt-2 text-[12px] leading-relaxed text-[#6B5942]">
                           {check.changelog}
                         </div>
                       )}
@@ -1165,30 +1171,30 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
 
                 {/* Rollback backup history */}
                 {showBackups && (
-                  <div className="rounded border border-[#DECBA8] bg-[#FBF6EB] px-3 py-2 space-y-2 text-[11.5px]">
+                  <div className="rounded-[7px] border border-[#DECBA8] bg-[#FBF6EB] p-3.5 space-y-2 text-[12.5px]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium text-[#54412D]">
                         自动快照备份（每项资产最多保留 10 份）
                       </span>
                       {sub.assetKind === "bundle" && (
-                        <span className="text-[10.5px] text-[#7D6A50]">
+                        <span className="text-[12px] text-[#7D6A50]">
                           覆盖 {backupGroups.length} 项关联资产 · 共 {totalBackupsCount} 份快照
                         </span>
                       )}
                     </div>
                     {totalBackupsCount === 0 ? (
-                      <div className="text-[11px] text-[#867259]">
+                      <div className="text-[12px] text-[#867259]">
                         暂无历史备份（首次应用更新时会自动创建）。
                       </div>
                     ) : (
                       backupGroups.map((group) => (
                         <div
                           key={`${group.kind}:${group.targetId}`}
-                          className="space-y-1 border-t border-[#E6D6B8] pt-1.5 first:border-t-0 first:pt-0"
+                          className="space-y-1.5 border-t border-[#E6D6B8] pt-2 first:border-t-0 first:pt-0"
                         >
                           {sub.assetKind === "bundle" && (
-                            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#4D3B26]">
-                              <span className="rounded bg-[#EFE3CC] px-1.5 py-0.2 text-[10px] text-[#5F4B34]">
+                            <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[#4D3B26]">
+                              <span className="rounded bg-[#EFE3CC] px-2 py-0.5 text-[12px] text-[#5F4B34]">
                                 {ASSET_KIND_LABELS[group.kind]}
                               </span>
                               <span>{group.targetName}</span>
@@ -1198,23 +1204,23 @@ export const TheaterUpdatesPanel: React.FC<TheaterUpdatesPanelProps> = ({
                             </div>
                           )}
                           {group.entries.length === 0 ? (
-                            <div className="pl-1 text-[10.5px] text-[#8C785E]">
+                            <div className="pl-1 text-[12px] text-[#8C785E]">
                               该子资产暂无快照备份
                             </div>
                           ) : (
                             group.entries.map((bak) => (
                               <div
                                 key={`${group.kind}:${group.targetId}:${bak.backupId}`}
-                                className="flex flex-wrap items-center justify-between gap-2 border-t border-[#ECE0C8]/75 pt-1"
+                                className="flex flex-wrap items-center justify-between gap-2 border-t border-[#ECE0C8]/75 pt-1.5"
                               >
                                 <div className="text-[#3E2F20]">
                                   <span>{bak.label}</span>
                                   {bak.version && (
-                                    <span className="ml-1.5 font-mono text-[10.5px] text-[#7D6A50]">
+                                    <span className="ml-1.5 font-mono text-[12px] text-[#7D6A50]">
                                       ({bak.version})
                                     </span>
                                   )}
-                                  <span className="ml-2 font-mono text-[10.5px] text-[#8C785E]">
+                                  <span className="ml-2 font-mono text-[12px] text-[#8C785E]">
                                     {bak.createdAt.replace("T", " ").slice(0, 19)}
                                   </span>
                                 </div>

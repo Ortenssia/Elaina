@@ -1691,6 +1691,16 @@ export const commandBus = {
       render_mode: renderMode,
     }),
 
+  setTheaterCardPresetPref: <T = unknown>(
+    cardId: string,
+    presetId: string | null,
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_set_card_preset_pref",
+      card_id: cardId,
+      preset_id: presetId,
+    }),
+
   listTheaterCardGalleryFiles: <T = unknown>(cardId: string) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
       scope: "theater_card_gallery_files",
@@ -1865,6 +1875,17 @@ export const commandBus = {
       content_json: contentJson,
       ...(name ? { name } : {}),
     }),
+
+  exportTheaterPresetJson: (presetId: string) =>
+    dispatchProtocolPayload<{ ok: boolean; filename: string; json: string }>(
+      "runtime.elaina",
+      "settings_write",
+      {
+        action: "theater_export_preset_json",
+        presetId,
+        preset_id: presetId,
+      },
+    ),
 
   saveTheaterWorldbook: <T = unknown>(worldbook: unknown) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
@@ -2102,6 +2123,7 @@ export const commandBus = {
     enabled?: boolean;
     config?: unknown;
     initDefault?: boolean;
+    templateId?: string;
     importRubyJson?: string;
   }) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
@@ -2111,6 +2133,9 @@ export const commandBus = {
       ...(payload.enabled !== undefined ? { enabled: payload.enabled } : {}),
       ...(payload.config !== undefined ? { config: payload.config } : {}),
       ...(payload.initDefault ? { initDefault: true, init_default: true } : {}),
+      ...(payload.templateId !== undefined
+        ? { templateId: payload.templateId, template_id: payload.templateId }
+        : {}),
       ...(payload.importRubyJson !== undefined
         ? { importRubyJson: payload.importRubyJson, import_ruby_json: payload.importRubyJson }
         : {}),
@@ -2153,6 +2178,74 @@ export const commandBus = {
         ? { extraKeys: payload.extraKeys, extra_keys: payload.extraKeys }
         : {}),
       ...(payload.delete ? { delete: true } : {}),
+    }),
+
+  updateTheaterUniversalStatus: <T = unknown>(payload: {
+    sessionId: string;
+    enabled?: boolean;
+    theme?: "auto" | "modern" | "xianxia" | "fantasy";
+    updateMode?: "sidecar" | "manual";
+    providerOverride?: string | null;
+    modelOverride?: string | null;
+    injectD2Projection?: boolean;
+    customMapImagePath?: string | null;
+    stateOverride?: unknown;
+    nodeId?: string | null;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_update_universal_status",
+      sessionId: payload.sessionId,
+      session_id: payload.sessionId,
+      ...(payload.enabled !== undefined ? { enabled: payload.enabled } : {}),
+      ...(payload.theme !== undefined ? { theme: payload.theme } : {}),
+      ...(payload.updateMode !== undefined
+        ? { updateMode: payload.updateMode, update_mode: payload.updateMode }
+        : {}),
+      ...(payload.providerOverride !== undefined
+        ? {
+            providerOverride: payload.providerOverride,
+            provider_override: payload.providerOverride,
+          }
+        : {}),
+      ...(payload.modelOverride !== undefined
+        ? { modelOverride: payload.modelOverride, model_override: payload.modelOverride }
+        : {}),
+      ...(payload.injectD2Projection !== undefined
+        ? {
+            injectD2Projection: payload.injectD2Projection,
+            inject_d2_projection: payload.injectD2Projection,
+          }
+        : {}),
+      ...(payload.customMapImagePath !== undefined
+        ? {
+            customMapImagePath: payload.customMapImagePath,
+            custom_map_image_path: payload.customMapImagePath,
+          }
+        : {}),
+      ...(payload.stateOverride !== undefined
+        ? { stateOverride: payload.stateOverride, state_override: payload.stateOverride }
+        : {}),
+      ...(payload.nodeId !== undefined
+        ? { nodeId: payload.nodeId, node_id: payload.nodeId }
+        : {}),
+    }),
+
+  runTheaterUniversalStatus: <T = unknown>(payload: {
+    sessionId: string;
+    nodeId?: string | null;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_run_universal_status",
+      sessionId: payload.sessionId,
+      session_id: payload.sessionId,
+      ...(payload.nodeId
+        ? {
+            nodeId: payload.nodeId,
+            node_id: payload.nodeId,
+            targetNodeId: payload.nodeId,
+            target_node_id: payload.nodeId,
+          }
+        : {}),
     }),
 
   saveTheaterCard: <T = unknown>(card: unknown, avatarBase64?: string | null) =>

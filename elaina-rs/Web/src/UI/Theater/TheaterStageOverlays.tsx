@@ -69,6 +69,11 @@ const TheaterCatalogDrawer = React.lazy(() =>
 const TheaterNotesDrawer = React.lazy(() =>
   import("./overlays/TheaterNotesDrawer").then((m) => ({ default: m.TheaterNotesDrawer })),
 );
+const TheaterConsciousnessDrawer = React.lazy(() =>
+  import("./overlays/TheaterConsciousnessDrawer").then((m) => ({
+    default: m.TheaterConsciousnessDrawer,
+  })),
+);
 const TheaterCgStudioModal = React.lazy(() =>
   import("./overlays/TheaterCgStudioModal").then((m) => ({ default: m.TheaterCgStudioModal })),
 );
@@ -183,13 +188,13 @@ export interface TheaterStageOverlaysProps {
   onBranchTreeSelect: (nodeId: string, previewOnly: boolean) => void;
   onBranchTreeDelete: (nodeId: string) => void;
   onForkNode?: (nodeId: string) => void | Promise<void>;
-  // Notes drawer
+  // Consciousness & Notes drawers
+  consciousnessOpen: boolean;
+  setConsciousnessOpen: React.Dispatch<React.SetStateAction<boolean>>;
   notesOpen: boolean;
   setNotesOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  notesTab: "persona" | "chronicles" | "tables" | "analyzer";
-  setNotesTab: React.Dispatch<
-    React.SetStateAction<"persona" | "chronicles" | "tables" | "analyzer">
-  >;
+  notesTab: "persona" | "chronicles" | "tables";
+  setNotesTab: React.Dispatch<React.SetStateAction<"persona" | "chronicles" | "tables">>;
   branchChronicleStats: NotesDrawerProps["branchChronicleStats"];
   compactionDraft: TheaterCompactionSettings;
   setCompactionDraft: React.Dispatch<React.SetStateAction<TheaterCompactionSettings>>;
@@ -240,6 +245,7 @@ export interface TheaterStageOverlaysProps {
     enabled?: boolean;
     config?: TheaterPersonaAnalyzerConfig;
     initDefault?: boolean;
+    templateId?: string;
     importRubyJson?: string;
   }) => Promise<void>;
   onRunPersonaAnalyzer: (taskId?: string) => Promise<void>;
@@ -495,47 +501,75 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
 
       {/* Visual Story Branch Tree Drawer (Sunlit Parchment Grimoire) */}
       {p.backlogOpen && p.activeSession && (
-        <aside className="parchment-page theater-subpanel absolute top-[52px] bottom-0 right-0 z-40 w-[430px] border-l border-t border-[#C5A265]/65 p-5 flex flex-col gap-3 shadow-[-14px_0_40px_rgba(68,50,30,0.22)] text-[#2F231D]">
-          <div className="flex items-center justify-between border-b border-[#C5A265]/35 pb-3">
-            <div className="flex items-baseline gap-2">
-              <h2
-                style={{ fontFamily: "var(--font-display)" }}
-                className="text-base font-semibold text-[#2F231D]"
-              >
-                篇章分支树
-              </h2>
-              <span className="text-[11px] text-[#8E6F42]">共 {p.storyNodes.length} 个节点</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                theaterFoley.playDrawerRustle();
-                p.setBacklogOpen(false);
-              }}
-              className="text-[#6F6256] hover:text-[#2F231D] text-xs font-medium cursor-pointer"
-            >
-              关闭 ✕
-            </button>
-          </div>
-
-          <React.Suspense
-            fallback={
-              <div className="flex h-40 items-center justify-center text-xs text-[#7D6E5F]">
-                正在展开脉络树…
-              </div>
-            }
+        <div
+          onClick={() => {
+            theaterFoley.playDrawerRustle();
+            p.setBacklogOpen(false);
+          }}
+          className="absolute inset-0 z-40 flex justify-end bg-[#1D1714]/28"
+        >
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            className="parchment-page theater-subpanel relative h-full w-[430px] max-w-[94vw] border-l border-[#C5A265]/65 p-5 flex flex-col gap-3 shadow-[-14px_0_40px_rgba(68,50,30,0.22)] text-[#2F231D]"
           >
-            <TheaterBranchTree
-              nodes={p.storyNodes}
-              activeLeafId={p.activeSession.activeLeafId}
-              currentPageNodeId={p.currentStoryNode?.id}
-              busy={p.sending || p.deletingChapter}
-              onSelectNode={p.onBranchTreeSelect}
-              onDeleteNode={p.onBranchTreeDelete}
-              onForkNode={p.onForkNode}
-            />
-          </React.Suspense>
-        </aside>
+            <div className="flex items-center justify-between border-b border-[#C5A265]/35 pb-3">
+              <div className="flex items-baseline gap-2">
+                <h2
+                  style={{ fontFamily: "var(--font-display)" }}
+                  className="text-base font-semibold text-[#2F231D]"
+                >
+                  篇章分支树
+                </h2>
+                <span className="text-[11px] text-[#8E6F42]">共 {p.storyNodes.length} 个节点</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  theaterFoley.playDrawerRustle();
+                  p.setBacklogOpen(false);
+                }}
+                className="text-[#6F6256] hover:text-[#2F231D] text-xs font-medium cursor-pointer"
+              >
+                关闭 ✕
+              </button>
+            </div>
+
+            <React.Suspense
+              fallback={
+                <div className="flex h-40 items-center justify-center text-xs text-[#7D6E5F]">
+                  正在展开脉络树…
+                </div>
+              }
+            >
+              <TheaterBranchTree
+                nodes={p.storyNodes}
+                activeLeafId={p.activeSession.activeLeafId}
+                currentPageNodeId={p.currentStoryNode?.id}
+                busy={p.sending || p.deletingChapter}
+                onSelectNode={p.onBranchTreeSelect}
+                onDeleteNode={p.onBranchTreeDelete}
+                onForkNode={p.onForkNode}
+              />
+            </React.Suspense>
+          </aside>
+        </div>
+      )}
+
+      {/* Standalone Consciousness Engine Drawer (`意识`, Lazy-loaded) */}
+      {p.consciousnessOpen && p.activeSession && (
+        <React.Suspense fallback={null}>
+          <TheaterConsciousnessDrawer
+            activeSession={p.activeSession}
+            availableModelGroups={p.availableModelGroups}
+            running={p.personaAnalyzerRunning}
+            saving={p.personaAnalyzerSaving}
+            onClose={() => p.setConsciousnessOpen(false)}
+            onUpdateAnalyzer={p.onUpdatePersonaAnalyzer}
+            onRunAnalyzer={p.onRunPersonaAnalyzer}
+            onUpdateDossierEntry={p.onUpdatePersonaDossierEntry}
+            onShowNotice={p.showNotice}
+          />
+        </React.Suspense>
       )}
 
       {/* Story Notes & Long-Term Compaction Slide-Over (Lazy-loaded) */}
@@ -593,11 +627,6 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
             onDeleteChronicle={p.onDeleteChronicle}
             onSummarizeCurrentSession={p.onSummarizeCurrentSession}
             onSaveStoryNotes={p.onSaveStoryNotes}
-            personaAnalyzerRunning={p.personaAnalyzerRunning}
-            personaAnalyzerSaving={p.personaAnalyzerSaving}
-            onUpdatePersonaAnalyzer={p.onUpdatePersonaAnalyzer}
-            onRunPersonaAnalyzer={p.onRunPersonaAnalyzer}
-            onUpdatePersonaDossierEntry={p.onUpdatePersonaDossierEntry}
             hasCardStatusBar={p.hasStatusDossierContent}
             onOpenStatusDock={p.onOpenStatusDockFromNotes}
             availableGuestCards={p.availableGuestCards}
@@ -609,9 +638,9 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
         </React.Suspense>
       )}
 
-      {/* Integrated Character Card Authoring Workbench (`写卡工坊`) */}
-      {p.workshopOpen && (
-        <div className="theater-mobile-fullscreen-overlay absolute inset-x-3 bottom-3 top-[52px] z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
+      {/* Integrated Character Card Authoring Workbench (`写卡工坊`, desktop only) */}
+      {p.workshopOpen && !p.isMobileRuntime && (
+        <div className="theater-mobile-fullscreen-overlay absolute inset-0 z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
           <React.Suspense
             fallback={
               <div className="parchment-page theater-subpanel flex h-full w-full items-center justify-center rounded-2xl border border-[#C5A265]/45 text-xs text-[#7D6E5F]">
@@ -647,7 +676,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
 
       {/* Sunlit Parchment Codex Overlay (`藏书阁`: Presets / Worldbooks / Regex / Prompt Inspector) */}
       {p.codexOpen && (
-        <div className="theater-mobile-fullscreen-overlay absolute inset-x-3 bottom-3 top-[52px] z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
+        <div className="theater-mobile-fullscreen-overlay absolute inset-0 z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
           <React.Suspense
             fallback={
               <div className="parchment-page theater-subpanel flex h-full w-full items-center justify-center rounded-2xl border border-[#C5A265]/45 text-xs text-[#7D6E5F]">
@@ -1018,7 +1047,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
             theaterFoley.playClick("soft");
             p.setCgOverlayPath(null);
           }}
-          className="absolute inset-0 z-[92] bg-[#17131C]/92 flex flex-col items-center justify-center p-8 cursor-pointer"
+          className="fixed inset-0 z-[92] bg-[#17131C]/92 flex flex-col items-center justify-center p-8 cursor-pointer"
         >
           <img
             src={convertFileSrc(p.cgOverlayPath)}

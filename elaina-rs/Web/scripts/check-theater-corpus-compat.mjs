@@ -352,6 +352,9 @@ function inspectBridgeExports() {
       mvuMethods.add(m[1]);
     }
   }
+  for (const m of bridgeSrc.matchAll(/\brawMvu\.([A-Za-z_$][\w$]*)\s*=/g)) {
+    mvuMethods.add(m[1]);
+  }
 
   const stDirect = new Set();
   const stBlock = bridgeSrc.match(/const\s+rawSillyTavern\s*:\s*Record<string,\s*unknown>\s*=\s*\{([\s\S]*?)\n  \};/);
@@ -365,6 +368,9 @@ function inspectBridgeExports() {
     for (const m of stDefProps[1].matchAll(/^\s{4}([A-Za-z_$][\w$]*)\s*:/gm)) {
       stDirect.add(m[1]);
     }
+  }
+  for (const m of bridgeSrc.matchAll(/\brawSillyTavern\.([A-Za-z_$][\w$]*)\s*=/g)) {
+    stDirect.add(m[1]);
   }
 
   const stContext = new Set();
@@ -388,6 +394,9 @@ function inspectBridgeExports() {
       thMethods.add(m[1]);
     }
   }
+  for (const m of bridgeSrc.matchAll(/\brawTavernHelper\.([A-Za-z_$][\w$]*)\s*=/g)) {
+    thMethods.add(m[1]);
+  }
 
   const zodTop = new Set();
   const zObjBlock = zodSrc.match(/const\s+zObj\s*:\s*Record<string,\s*unknown>\s*=\s*\{([\s\S]*?)\n  \};/);
@@ -409,6 +418,47 @@ function inspectBridgeExports() {
   }
 
   return { winGlobals, thMethods, tavernEvents, mvuEvents, mvuMethods, stDirect, stContext, zodTop, zodMethods };
+}
+
+function stripJsCommentsAndStrings(rawCode) {
+  if (!rawCode) return "";
+  const sf = ts.createSourceFile("audit_chunk.js", rawCode, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+  const literalSpans = [];
+  const visit = (node) => {
+    switch (node.kind) {
+      case ts.SyntaxKind.StringLiteral:
+      case ts.SyntaxKind.NoSubstitutionTemplateLiteral:
+      case ts.SyntaxKind.TemplateHead:
+      case ts.SyntaxKind.TemplateMiddle:
+      case ts.SyntaxKind.TemplateTail:
+      case ts.SyntaxKind.RegularExpressionLiteral:
+        literalSpans.push([node.getStart(sf), node.getEnd()]);
+        return;
+      default:
+        ts.forEachChild(node, visit);
+    }
+  };
+  visit(sf);
+
+  let noLiterals = rawCode;
+  if (literalSpans.length > 0) {
+    literalSpans.sort((a, b) => a[0] - b[0]);
+    const parts = [];
+    let cursor = 0;
+    for (const [start, end] of literalSpans) {
+      if (start < cursor) continue;
+      parts.push(rawCode.slice(cursor, start));
+      parts.push(" ");
+      cursor = end;
+    }
+    parts.push(rawCode.slice(cursor));
+    noLiterals = parts.join("");
+  }
+
+  // With all string, template static, and regex literals blanked out, remaining `/*...*/` and `//...` are comments.
+  return noLiterals
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/[^\r\n]*/g, " ");
 }
 
 function auditCorpusApis(cards, presets) {
@@ -460,7 +510,9 @@ function auditCorpusApis(cards, presets) {
           for (const c of extractInlineScriptsFromHtml(g)) jsChunks.push(c);
         }
       }
-      const code = jsChunks.join("\n");
+      const rawCode = jsChunks.join("\n");
+      if (!rawCode.trim()) continue;
+      const code = stripJsCommentsAndStrings(rawCode);
       if (!code.trim()) continue;
 
       // TavernHelper.<X>
@@ -536,6 +588,7 @@ function runSyntheticFixtures(mods) {
     host,
     vendorLoader,
     displayRegex,
+    hostMountRouter,
   } = mods;
   const results = [];
 
@@ -923,6 +976,209 @@ function runSyntheticFixtures(mods) {
     assert.equal(untouched, `const html = "<span>a &amp;&amp; b</span>";`);
   });
 
+  // Fixture 10 (Bundle G): Bare-fenced HTML opening (` ```\n<!doctype html>...``` `) -> 0 prose leak
+  // while ordinary non-HTML bare/xml code fences remain untouched prose.
+  check("synthetic:bare_fenced_html_opening_zero_prose_leak", () => {
+    const bareHtmlOpening = [
+      "```",
+      "<!doctype html>",
+      "<html><head><style>.opening-card{padding:12px;color:#f5efe4}</style></head>",
+      "<body><div class=\"opening-card\"><h2>命运之门</h2><button onclick=\"void 0\">进入</button></div></body></html>",
+      "```",
+    ].join("\n");
+    const prepared = pipeline.prepareTavernCompatPageContent({
+      rawSource: bareHtmlOpening,
+      scripts: [],
+      statData: null,
+    });
+    assert.ok(prepared.inlineWidgets.length >= 1, "bare-fenced <!doctype html> opening must extract into inlineWidgets");
+    assert.equal(prepared.prose.trim(), "", `bare-fenced HTML opening must leave 0 prose/fence leak, got: ${JSON.stringify(prepared.prose)}`);
+    assert.ok(!prepared.prose.includes("```"), "bare-fenced HTML opening must not leave orphaned ``` fences");
+
+    const plainCodeFence = "普通叙述段落。\n```\nconst a = 1;\nconsole.log(a);\n```\n结尾。";
+    const plainPrepared = pipeline.prepareTavernCompatPageContent({
+      rawSource: plainCodeFence,
+      scripts: [],
+      statData: null,
+    });
+    assert.equal(plainPrepared.inlineWidgets.length, 0, "ordinary JS bare code fence must not be extracted as HTML widget");
+    assert.ok(plainPrepared.prose.includes("const a = 1;"), "ordinary JS bare code fence must remain in prose");
+  });
+
+  // Fixture 11 (Bundle G): Chained <UpdateVariable> -> downstream HUD slot (為了天下苍生 pattern)
+  check("synthetic:chained_update_variable_downstream_hud_slot", () => {
+    const raw = [
+      "青石阶上微雨初歇。",
+      "<UpdateVariable>",
+      "<JSONPatch>[{\"op\":\"replace\",\"path\":\"/hp\",\"value\":88}]</JSONPatch>",
+      "</UpdateVariable>",
+    ].join("\n");
+    const scripts = [
+      {
+        id: "rx_wt_0",
+        name: "折叠变量更新并挂载玉简",
+        enabled: true,
+        markdownOnly: true,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex: "/<UpdateVariable>([\\s\\S]*?)<\\/UpdateVariable>/gi",
+        replaceString:
+          `<details class="mvu-debug"><summary>变量更新</summary><pre>$1</pre></details><div data-wentian-hud-slot="1"></div>`,
+      },
+      {
+        id: "rx_wt_4",
+        name: "渲染问天玉简状态栏",
+        enabled: true,
+        markdownOnly: true,
+        promptOnly: false,
+        placement: ["ai_output"],
+        minDepth: 0,
+        maxDepth: 1,
+        findRegex: "/<div\\s+data-wentian-hud-slot=\"1\"><\\/div>/gi",
+        replaceString:
+          `<style>.wt-hud{padding:10px;background:#161922;color:#f5efe4}</style><div class="wt-hud">问天玉简·体力88</div>`,
+      },
+    ];
+    const depth0 = pipeline.prepareTavernCompatPageContent({
+      rawSource: raw,
+      scripts,
+      statData: { hp: 88 },
+      floorDepth: 0,
+    });
+    const depth0Widgets = [...depth0.inlineWidgets, ...depth0.statusWidgets];
+    assert.ok(
+      depth0Widgets.some((w) => w.html.includes("问天玉简·体力88")),
+      "depth 0 must preserve downstream HUD trigger slot and render 问天玉简 HUD widget",
+    );
+    assert.ok(!depth0.prose.includes("<UpdateVariable>"), "raw <UpdateVariable> must not leak into prose");
+    assert.ok(!depth0.prose.includes("mvu-debug"), "debug <details> wrapper must not leak into prose");
+    assert.ok(
+      depth0Widgets.every((w) => !w.html.includes("mvu-debug")),
+      "debug <details> wrapper must be stripped before downstream HUD renders",
+    );
+
+    const depth2 = pipeline.prepareTavernCompatPageContent({
+      rawSource: raw,
+      scripts,
+      statData: { hp: 88 },
+      floorDepth: 2,
+    });
+    assert.equal(depth2.inlineWidgets.length, 0, "depth 2 outside downstream maxDepth=1 must strip UpdateVariable cleanly");
+    assert.ok(!depth2.prose.includes("data-wentian-hud-slot"), "depth 2 must not leak unconsumed downstream slot");
+  });
+
+  // Fixture 12 (Bundle G): {{format_message_variable::...}} CBS expansion (健仁市 pattern)
+  check("synthetic:format_message_variable_cbs_expansion", () => {
+    const statData = {
+      主角: {
+        金钱: [1280, "现金（元）"],
+        精力: [0, "当前精力"],
+        清醒: [false, "是否清醒"],
+      },
+      status: {
+        location: "健仁市中心",
+      },
+    };
+    const scripts = [
+      {
+        id: "rx_jrs_bar",
+        name: "[界面]金钱精力状态栏",
+        enabled: true,
+        markdownOnly: true,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex: "/<StatusBar\\/>/gi",
+        replaceString:
+          `<div class="jrs-bar">` +
+          `<span>金:{{format_message_variable::主角.金钱}}</span>` +
+          `<span>精:{{format_message_variable::主角/精力}}</span>` +
+          `<span>醒:{{get_message_variable::主角.清醒}}</span>` +
+          `<span>地:{{getvar::status.location}}</span>` +
+          `<span>缺:{{format_message_variable::主角.不存在::未知}}</span>` +
+          `</div><script>window.__tpl = "{{format_message_variable::主角.金钱}}";</script>`,
+      },
+    ];
+    const rxRes = displayRegex.runTheaterDisplayRegexScripts("<StatusBar/>", scripts, {
+      widgetPolicy: "capture",
+      statData,
+    });
+    const html = [...rxRes.inlineWidgets, ...rxRes.statusWidgets].map((w) => w.html).join("\n");
+    assert.ok(html.includes("<span>金:1280</span>"), `must unwrap MVU tuple number, got: ${html}`);
+    assert.ok(html.includes("<span>精:0</span>"), `must preserve falsy 0 tuple value, got: ${html}`);
+    assert.ok(html.includes("<span>醒:false</span>"), `must preserve falsy false tuple value, got: ${html}`);
+    assert.ok(html.includes("<span>地:健仁市中心</span>"), `must expand getvar against statData, got: ${html}`);
+    assert.ok(html.includes("<span>缺:未知</span>"), `must apply fallback value for missing path, got: ${html}`);
+    assert.ok(
+      html.includes('window.__tpl = "{{format_message_variable::主角.金钱}}";'),
+      "<script> body must NOT have CBS macros expanded",
+    );
+  });
+
+  // Fixture 13 (Bundle G): hostMountRouter interactive slot cross-matching (永夜小区 / 清虚门 pattern)
+  check("synthetic:host_mount_router_slot_cross_matching", () => {
+    const yySlotHtml = `<span class="yy-mount" data-yy-mount="1"></span>`;
+    const qxSlotHtml = `<div data-qx-schedule-loader="v3.3-r12"></div>`;
+    const helperScripts = [
+      {
+        id: "th_schema",
+        name: "MVU变量结构",
+        enabled: true,
+        content: `registerMvuSchema(z.object({ hp: z.number() })); const x = document.querySelector('[data-yy-mount]');`,
+      },
+      {
+        id: "th_yy_status",
+        name: "永夜状态栏",
+        enabled: true,
+        content: `
+          const mount = document.querySelector('[data-yy-mount="1"]');
+          if (mount) {
+            mount.innerHTML = '<button class="yy-btn">展开小区地图</button>';
+            mount.querySelector('.yy-btn').addEventListener('click', () => triggerSlash('/echo ok'));
+          }
+        `,
+      },
+      {
+        id: "th_qx_pet",
+        name: "清虚门悬浮桌宠前端",
+        enabled: true,
+        content: `
+          const host = document.querySelector('[data-qx-schedule-loader]');
+          if (host) {
+            const btn = document.createElement('button');
+            btn.addEventListener('click', () => {});
+            host.appendChild(btn);
+          }
+        `,
+      },
+    ];
+
+    const yyTokens = hostMountRouter.extractHostMountTokens(yySlotHtml);
+    assert.ok(yyTokens.dataAttrs.includes("data-yy-mount"), "must extract data-yy-mount token");
+    assert.ok(yyTokens.classes.includes("yy-mount"), "must extract non-generic yy-mount class");
+
+    const yyMatches = hostMountRouter.findMatchingInteractiveMountScripts(yySlotHtml, helperScripts);
+    assert.deepEqual(
+      yyMatches.map((s) => s.id),
+      ["th_yy_status"],
+      "must match ONLY interactive 永夜状态栏 script and exclude pure registerMvuSchema + unrelated scripts",
+    );
+
+    const qxMatches = hostMountRouter.findMatchingInteractiveMountScripts(qxSlotHtml, helperScripts);
+    assert.deepEqual(
+      qxMatches.map((s) => s.id),
+      ["th_qx_pet"],
+      "must match ONLY 清虚门悬浮桌宠前端 for data-qx-schedule-loader slot",
+    );
+
+    const builtDoc = hostMountRouter.buildHostMountSlotWidgetHtml(yySlotHtml, yyMatches, {
+      messageId: 3,
+      title: "永夜状态栏",
+    });
+    assert.ok(builtDoc.includes('id="chat"') && builtDoc.includes('mesid="3"'), "built slot doc must include #chat + mesid");
+    assert.ok(builtDoc.includes('data-yy-mount="1"'), "built slot doc must embed slotHtml unescaped");
+    assert.ok(builtDoc.includes("展开小区地图"), "built slot doc must include matched helper script");
+  });
+
   return results;
 }
 
@@ -940,6 +1196,7 @@ function runRealCorpusChecks(mods, cards, presets) {
     host,
     vendorLoader,
     displayRegex,
+    hostMountRouter,
   } = mods;
   const baseTypo = typography.createDefaultTypographyConfig();
 
@@ -963,6 +1220,9 @@ function runRealCorpusChecks(mods, cards, presets) {
       runtimeErrors: [],
       sessionScriptSyntaxOrEsm: [],
       inlineScriptSyntaxOrVendor: [],
+    },
+    warnings: {
+      authorSyntaxWarnings: [],
     },
     stats: {
       scriptCgCards: 0,
@@ -1035,11 +1295,31 @@ function runRealCorpusChecks(mods, cards, presets) {
           filename: `${file}::th::${scriptName}`,
         });
       } catch (err) {
-        metrics.failures.sessionScriptSyntaxOrEsm.push({
-          card: cardLabel,
-          script: scriptName,
-          reason: err instanceof Error ? err.message : String(err),
-        });
+        const reason = err instanceof Error ? err.message : String(err);
+        let isRawAuthorSyntaxError = false;
+        if (!host.hasTopLevelEsmSyntax(script.content)) {
+          try {
+            new vm.Script(`(async function () {\n${script.content}\n})();`, {
+              filename: `${file}::th-raw::${scriptName}`,
+            });
+          } catch (rawErr) {
+            if (rawErr instanceof SyntaxError) {
+              isRawAuthorSyntaxError = true;
+              metrics.warnings.authorSyntaxWarnings.push({
+                card: cardLabel,
+                script: scriptName,
+                reason: rawErr.message,
+              });
+            }
+          }
+        }
+        if (!isRawAuthorSyntaxError) {
+          metrics.failures.sessionScriptSyntaxOrEsm.push({
+            card: cardLabel,
+            script: scriptName,
+            reason,
+          });
+        }
       }
     }
 
@@ -1439,6 +1719,14 @@ function printScorecard(synthetic, corpusResult, corpusPresent) {
     console.log(`  [${status}] ${label}: ${count}${detail}`);
   }
 
+  const authorSyntaxWarnings = m.warnings?.authorSyntaxWarnings || [];
+  if (authorSyntaxWarnings.length > 0) {
+    console.log(`\n--- Author-Side Script Syntax Warnings (non-Elaina raw source SyntaxErrors: ${authorSyntaxWarnings.length}) ---`);
+    for (const w of authorSyntaxWarnings) {
+      console.log(`  [WARN] ${w.card} :: ${w.script} -> ${w.reason}`);
+    }
+  }
+
   console.log(
     `\n--- Static Script API Audit vs tavernBridge.ts + zodShim.ts (covered=${apiAudit.coveredCount}, missing/warn=${apiAudit.missingCount}) ---`,
   );
@@ -1465,6 +1753,7 @@ try {
     host,
     vendorLoader,
     displayRegex,
+    hostMountRouter,
   ] = await Promise.all([
     loader.load("UI/Theater/renderers/tavernCompatPipeline.ts"),
     loader.load("UI/Theater/theaterRichText.ts"),
@@ -1476,6 +1765,7 @@ try {
     loader.load("Sandbox/host.ts"),
     loader.load("Sandbox/vendorLoader.ts"),
     loader.load("UI/Theater/renderers/theaterDisplayRegex.ts"),
+    loader.load("UI/Theater/renderers/hostMountRouter.ts"),
   ]);
   const mods = {
     pipeline,
@@ -1488,6 +1778,7 @@ try {
     host,
     vendorLoader,
     displayRegex,
+    hostMountRouter,
   };
 
   const synthetic = runSyntheticFixtures(mods);

@@ -8,10 +8,18 @@ import {
 import {
   dispatchAutoCacheGalleryImage,
   dispatchOpenTheaterLightbox,
+  getActiveLocalGalleryCardId,
   getLocalGalleryVersion,
   resolveLocalGalleryOverride,
   subscribeLocalGalleryChanges,
 } from "../cardGallery";
+import {
+  isTheaterProxyUrl,
+  isTheaterSandboxAssetUrl,
+  resolveTheaterImageUrl,
+  rewriteCssUrlsForTheaterMedia,
+  stripInternalRetryParams,
+} from "../../../Service/theaterMediaProxy";
 import { normalizeStaticLightHtmlFragment } from "./tavernCompatPipeline";
 
 export interface TheaterLightShadowWidgetProps {
@@ -63,10 +71,12 @@ const URL_ATTRIBUTES = new Set([
 function isSafeStaticShadowUrl(rawValue: string): boolean {
   const normalized = rawValue.replace(/[\u0000-\u0020\u007f]+/g, "");
   if (!normalized) return false;
+  if (isTheaterProxyUrl(normalized) || isTheaterSandboxAssetUrl(normalized)) return true;
   const lower = normalized.toLowerCase();
   if (lower.startsWith("#")) return true;
   if (lower.startsWith("/")) return !lower.startsWith("//");
   if (/^https?:\/\//i.test(lower)) return true;
+  if (lower.startsWith("asset:")) return true;
   if (lower.startsWith("data:image/")) {
     return !/^data:image\/svg\+xml\b/i.test(lower);
   }
@@ -79,7 +89,304 @@ function isSafeStaticShadowUrl(rawValue: string): boolean {
   return false;
 }
 
-function sanitizeStyleCss(rawCss: string): string {
+function rewriteShadowVhInDeclarations(decls: string): string {
+  if (!decls || !/(?:d|s|l)?vh\b/i.test(decls)) return decls;
+  const rewriteVal = (val: string) =>
+    val.replace(
+      /(?<![.\w-])(\d+(?:\.\d+)?|\.\d+)(?:d|s|l)?vh\b/gi,
+      (match, rawNum: string) => {
+        const num = Number.parseFloat(rawNum);
+        if (!Number.isFinite(num) || num <= 0) return match;
+        if (Math.abs(num - 100) < 1e-6) {
+          return "var(--elaina-stage-vh, 680px)";
+        }
+        const factor = Number((num / 100).toFixed(4));
+        return `calc(var(--elaina-stage-vh, 680px) * ${factor})`;
+      },
+    );
+  return decls.replace(
+    /(?<![-\w])((?:(?:min-|max-)?height|flex-basis|grid-template-rows|--[\w-]+)\s*:\s*)([^;{}]+)(?=[;}]|$)/gi,
+    (full, propPrefix: string, rawVal: string) => {
+      if (!/(?:d|s|l)?vh\b/i.test(rawVal)) return full;
+      const nextVal = rewriteVal(rawVal);
+      return nextVal === rawVal ? full : `${propPrefix}${nextVal}`;
+    },
+  );
+}
+
+function rewriteShadowSelectorList(prelude: string): string {
+  if (!prelude || !/(?::root|\b(?:html|body)\b)/i.test(prelude)) return prelude;
+  // Mask [...] attribute selector blocks so attribute names/values like `[data-body="html"]` are never altered.
+  const attrBlocks: string[] = [];
+  let attrPrefix = "__ELAINA_SHATTR_";
+  while (prelude.includes(attrPrefix)) attrPrefix += "_";
+  let masked = "";
+  let i = 0;
+  while (i < prelude.length) {
+    if (prelude[i] === "[") {
+      let depth = 1;
+      let j = i + 1;
+      while (j < prelude.length && depth > 0) {
+        if (prelude[j] === "[") depth += 1;
+        else if (prelude[j] === "]") depth -= 1;
+        j += 1;
+      }
+      const id = attrBlocks.length;
+      attrBlocks.push(prelude.slice(i, j));
+      masked += `${attrPrefix}${id}__`;
+      i = j;
+    } else {
+      masked += prelude[i];
+      i += 1;
+    }
+  }
+
+  const escapedAttrPrefix = attrPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const attrPhRe = new RegExp(`^(?:${escapedAttrPrefix}\\d+__)`);
+  const isQualifiedFollow = (after: string) =>
+    /^[.#:\[]/.test(after) || attrPhRe.test(after);
+
+  // Rewrite `:root` -> `:host` (or `.elaina-shadow-light-root` when qualified with `.foo`/`[data-theme]`/`:is`
+  // since `:host.foo` / `:host[attr]` is invalid CSS Scoping syntax).
+  const rootRe = new RegExp(`(?<![-\\w]):root(?=$|[^-\\w]|${escapedAttrPrefix})`, "gi");
+  masked = masked.replace(
+    rootRe,
+    (_m, offset: number, whole: string) => {
+      const after = whole.slice(offset + 5);
+      return isQualifiedFollow(after) ? ".elaina-shadow-light-root" : ":host";
+    },
+  );
+
+  // Rewrite standalone `html` and `body` type selectors only at selector boundaries
+  // (never matching `.body-wrap`, `#html-box`, `tbody`, `--body`, or attribute values).
+  const htmlBodyRe = new RegExp(
+    `(^|[\\s,>+~(])(html|body)(?=$|[\\s,>+~).#:\\[]|${escapedAttrPrefix})`,
+    "gi",
+  );
+  masked = masked.replace(
+    htmlBodyRe,
+    (_m, lead: string, tag: string, offset: number, whole: string) => {
+      const after = whole.slice(offset + lead.length + tag.length);
+      if (tag.toLowerCase() === "body" || lead === "(") {
+        return `${lead}.elaina-shadow-light-root`;
+      }
+      return isQualifiedFollow(after)
+        ? `${lead}.elaina-shadow-light-root`
+        : `${lead}:host`;
+    },
+  );
+
+  if (attrBlocks.length === 0) return masked;
+  const restoreAttrRe = new RegExp(`${escapedAttrPrefix}(\\d+)__`, "g");
+  return masked.replace(restoreAttrRe, (_m, idx: string) => attrBlocks[Number(idx)] ?? "");
+}
+
+function rewriteShadowCssSelectorsAndVh(css: string): string {
+  if (!css) return css;
+  // Mask CSS comments and string literals verbatim so braces, selectors, or `vh` inside them are never modified.
+  const tokens: string[] = [];
+  let tokPrefix = "__ELAINA_SHCSS_";
+  while (css.includes(tokPrefix)) tokPrefix += "_";
+  const maskedParts: string[] = [];
+  let i = 0;
+  const len = css.length;
+  while (i < len) {
+    const ch = css[i];
+    if (ch === "/" && css[i + 1] === "*") {
+      let j = i + 2;
+      while (j + 1 < len && !(css[j] === "*" && css[j + 1] === "/")) j += 1;
+      j = j + 1 < len ? j + 2 : len;
+      const id = tokens.length;
+      tokens.push(css.slice(i, j));
+      maskedParts.push(`/*${tokPrefix}${id}__*/`);
+      i = j;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < len) {
+        if (css[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (css[j] === quote) {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      const id = tokens.length;
+      tokens.push(css.slice(i, j));
+      maskedParts.push(`${tokPrefix}${id}__`);
+      i = j;
+      continue;
+    }
+    maskedParts.push(ch);
+    i += 1;
+  }
+
+  const maskedCss = maskedParts.join("");
+  const findMatchingBrace = (src: string, openIdx: number): number => {
+    let depth = 1;
+    for (let k = openIdx + 1; k < src.length; k += 1) {
+      if (src[k] === "{") depth += 1;
+      else if (src[k] === "}") {
+        depth -= 1;
+        if (depth === 0) return k;
+      }
+    }
+    return -1;
+  };
+
+  const processRuleList = (chunk: string): string => {
+    let out = "";
+    let pos = 0;
+    const clen = chunk.length;
+    while (pos < clen) {
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      let braceIdx = -1;
+      let semiIdx = -1;
+      for (let k = pos; k < clen; k += 1) {
+        const c = chunk[k];
+        if (c === "(") parenDepth += 1;
+        else if (c === ")" && parenDepth > 0) parenDepth -= 1;
+        else if (c === "[") bracketDepth += 1;
+        else if (c === "]" && bracketDepth > 0) bracketDepth -= 1;
+        else if (parenDepth === 0 && bracketDepth === 0) {
+          if (c === "{") {
+            braceIdx = k;
+            break;
+          }
+          if (c === ";") {
+            semiIdx = k;
+            break;
+          }
+        }
+      }
+      if (semiIdx !== -1) {
+        out += chunk.slice(pos, semiIdx + 1);
+        pos = semiIdx + 1;
+        continue;
+      }
+      if (braceIdx === -1) {
+        out += chunk.slice(pos);
+        break;
+      }
+      const closeIdx = findMatchingBrace(chunk, braceIdx);
+      if (closeIdx === -1) {
+        out += chunk.slice(pos);
+        break;
+      }
+      const prelude = chunk.slice(pos, braceIdx);
+      const body = chunk.slice(braceIdx + 1, closeIdx);
+      const trimmedPrelude = prelude.replace(/\/\*[\s\S]*?\*\//g, "").trimStart();
+      if (trimmedPrelude.startsWith("@")) {
+        if (/^@(?:-webkit-)?keyframes\b/i.test(trimmedPrelude)) {
+          out += `${prelude}{${body}}`;
+        } else if (
+          /^@(?:media|supports|container|layer|scope|document|starting-style)\b/i.test(
+            trimmedPrelude,
+          )
+        ) {
+          out += `${prelude}{${processRuleList(body)}}`;
+        } else {
+          out += `${prelude}{${body}}`;
+        }
+      } else {
+        const nextPrelude = rewriteShadowSelectorList(prelude);
+        const nextBody = body.includes("{")
+          ? processDeclarationOrNestedBlock(body)
+          : rewriteShadowVhInDeclarations(body);
+        out += `${nextPrelude}{${nextBody}}`;
+      }
+      pos = closeIdx + 1;
+    }
+    return out;
+  };
+
+  const processDeclarationOrNestedBlock = (block: string): string => {
+    let out = "";
+    let pos = 0;
+    const blen = block.length;
+    while (pos < blen) {
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      let braceIdx = -1;
+      let semiIdx = -1;
+      for (let k = pos; k < blen; k += 1) {
+        const c = block[k];
+        if (c === "(") parenDepth += 1;
+        else if (c === ")" && parenDepth > 0) parenDepth -= 1;
+        else if (c === "[") bracketDepth += 1;
+        else if (c === "]" && bracketDepth > 0) bracketDepth -= 1;
+        else if (parenDepth === 0 && bracketDepth === 0) {
+          if (c === "{") {
+            braceIdx = k;
+            break;
+          }
+          if (c === ";") {
+            semiIdx = k;
+            break;
+          }
+        }
+      }
+      if (semiIdx !== -1) {
+        out += rewriteShadowVhInDeclarations(block.slice(pos, semiIdx + 1));
+        pos = semiIdx + 1;
+        continue;
+      }
+      if (braceIdx === -1) {
+        out += rewriteShadowVhInDeclarations(block.slice(pos));
+        break;
+      }
+      const closeIdx = findMatchingBrace(block, braceIdx);
+      if (closeIdx === -1) {
+        out += rewriteShadowVhInDeclarations(block.slice(pos));
+        break;
+      }
+      const prelude = block.slice(pos, braceIdx);
+      const inner = block.slice(braceIdx + 1, closeIdx);
+      const trimmedPrelude = prelude.replace(/\/\*[\s\S]*?\*\//g, "").trimStart();
+      if (trimmedPrelude.startsWith("@")) {
+        if (/^@(?:-webkit-)?keyframes\b/i.test(trimmedPrelude)) {
+          out += `${prelude}{${inner}}`;
+        } else if (
+          /^@(?:media|supports|container|layer|scope|document|starting-style)\b/i.test(
+            trimmedPrelude,
+          )
+        ) {
+          out += `${prelude}{${processDeclarationOrNestedBlock(inner)}}`;
+        } else {
+          out += `${prelude}{${inner}}`;
+        }
+      } else {
+        out += `${rewriteShadowSelectorList(prelude)}{${
+          inner.includes("{")
+            ? processDeclarationOrNestedBlock(inner)
+            : rewriteShadowVhInDeclarations(inner)
+        }}`;
+      }
+      pos = closeIdx + 1;
+    }
+    return out;
+  };
+
+  const processed = processRuleList(maskedCss);
+  if (tokens.length === 0) return processed;
+  const escapedTokPrefix = tokPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const restoreRe = new RegExp(
+    `/\\*${escapedTokPrefix}(\\d+)__\\*/|${escapedTokPrefix}(\\d+)__`,
+    "g",
+  );
+  return processed.replace(restoreRe, (_m, cIdx?: string, sIdx?: string) => {
+    const idx = Number(cIdx ?? sIdx);
+    return tokens[idx] ?? "";
+  });
+}
+
+function sanitizeStyleCss(rawCss: string, isInlineDeclaration = false): string {
   // Strip `@import` in main-origin Shadow DOM to keep network font/CSS fetches inside isolated sandboxes.
   let css = rawCss.replace(/@import\b[^;]+;?/gi, "");
   // Multi-pass scrub against obfuscated `javasjavascript:cript:` or breakout tokens.
@@ -92,7 +399,9 @@ function sanitizeStyleCss(rawCss: string): string {
     if (next === css) break;
     css = next;
   }
-  return css;
+  return isInlineDeclaration
+    ? rewriteShadowVhInDeclarations(css)
+    : rewriteShadowCssSelectorsAndVh(css);
 }
 
 /**
@@ -135,7 +444,7 @@ function sanitizeStaticLightHtml(rawHtml: string): { styles: string[]; bodyHtml:
         continue;
       }
       if (lname === "style") {
-        const cleanedStyle = sanitizeStyleCss(attr.value);
+        const cleanedStyle = sanitizeStyleCss(attr.value, true);
         if (cleanedStyle !== attr.value) {
           el.setAttribute(attr.name, cleanedStyle);
         }
@@ -207,10 +516,16 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
           font-size: inherit;
           color: ${tokens.vars["--SmartThemeBodyColor"]};
           line-height: inherit;
-          overflow-x: auto;
+          overflow: visible;
           ${preserveWhitespace ? "white-space: pre-wrap; word-break: break-word;" : ""}
         }
+        .elaina-shadow-light-root {
+          width: 100%;
+          max-width: 100%;
+          overflow: visible;
+        }
         *, *::before, *::after { box-sizing: border-box; }
+        table, pre { max-width: 100%; }
         img { max-width: 100%; height: auto; border-radius: 6px; cursor: zoom-in; }
         [role="img"] { cursor: zoom-in; }
         details > summary { cursor: pointer; }
@@ -246,6 +561,23 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
           background: transparent;
           padding: 0;
         }
+        blockquote.elaina-md-blockquote {
+          margin: 8px 0;
+          padding: 6px 12px;
+          border-left: 3px solid color-mix(in srgb, var(--SmartThemeQuoteColor, #9E3B49) 55%, transparent);
+          border-radius: 0 7px 7px 0;
+          background: ${isDarkHost ? "rgba(148, 163, 184, 0.08)" : "rgba(197, 162, 101, 0.10)"};
+          color: inherit;
+        }
+        code.elaina-md-inline-code {
+          padding: 0.1em 0.38em;
+          border-radius: 4px;
+          font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+          font-size: 0.9em;
+          background: ${isDarkHost ? "rgba(148, 163, 184, 0.14)" : "rgba(197, 162, 101, 0.16)"};
+          border: 1px solid ${isDarkHost ? "rgba(148, 163, 184, 0.28)" : "rgba(197, 162, 101, 0.35)"};
+          color: inherit;
+        }
         hr {
           border: 0;
           height: 1px;
@@ -268,8 +600,14 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
         }
       `;
 
+      const activeCardId = getActiveLocalGalleryCardId() ?? undefined;
       const frag = document.createDocumentFragment();
-      for (const css of [baseReset, ...hoistedStyles, ...styles]) {
+      const mediaRewriteOpts = { cardId: activeCardId };
+      for (const css of [
+        baseReset,
+        ...hoistedStyles.map((s) => rewriteCssUrlsForTheaterMedia(s, mediaRewriteOpts)),
+        ...styles.map((s) => rewriteCssUrlsForTheaterMedia(s, mediaRewriteOpts)),
+      ]) {
         const styleEl = document.createElement("style");
         styleEl.textContent = css;
         frag.appendChild(styleEl);
@@ -283,13 +621,16 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
       frag.appendChild(wrapper);
       shadow.replaceChildren(frag);
 
-      // Apply local gallery overrides, auto-cache, click-to-lightbox, and repeatable retry placeholders.
+      // Route `<img src>` through unified persistent proxy/local gallery router with
+      // automatic 1-time direct fallback, click-to-lightbox, and bypass_cache manual retry.
       for (const img of Array.from(shadow.querySelectorAll("img"))) {
-        const rawSrc = img.getAttribute("src") || "";
+        const rawSrc = stripInternalRetryParams(img.getAttribute("src") || "");
         const localOverride = resolveLocalGalleryOverride(rawSrc);
-        if (localOverride) {
-          img.setAttribute("src", localOverride);
-        } else if (/^https?:\/\//i.test(rawSrc)) {
+        const resolvedSrc = resolveTheaterImageUrl(rawSrc, mediaRewriteOpts);
+        if (resolvedSrc && resolvedSrc !== rawSrc) {
+          img.setAttribute("src", resolvedSrc);
+        }
+        if (!localOverride && /^https?:\/\//i.test(rawSrc)) {
           img.addEventListener(
             "load",
             () => {
@@ -303,7 +644,7 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
         img.referrerPolicy = "no-referrer";
         img.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          const currentSrc = img.getAttribute("src") || rawSrc;
+          const currentSrc = localOverride || rawSrc || img.getAttribute("src") || "";
           if (currentSrc) {
             dispatchOpenTheaterLightbox({
               src: currentSrc,
@@ -313,7 +654,19 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
           }
         });
         let retryAttempt = 0;
+        let triedDirectFallback = false;
         img.addEventListener("error", () => {
+          const currentAttr = img.getAttribute("src") || "";
+          if (
+            !triedDirectFallback &&
+            isTheaterProxyUrl(currentAttr) &&
+            /^https?:\/\//i.test(rawSrc)
+          ) {
+            triedDirectFallback = true;
+            img.referrerPolicy = "no-referrer";
+            img.setAttribute("src", rawSrc);
+            return;
+          }
           const rect = img.getBoundingClientRect();
           const pRect = img.parentElement?.getBoundingClientRect();
           const attrW = Number(img.getAttribute("width"));
@@ -343,32 +696,37 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
           fallback.addEventListener("click", (ev) => {
             ev.stopPropagation();
             retryAttempt += 1;
-            const retrySrc = resolveLocalGalleryOverride(rawSrc) || rawSrc;
+            triedDirectFallback = false;
+            const retrySrc = resolveTheaterImageUrl(rawSrc, {
+              bypassCache: true,
+              retryNonce: `${Date.now()}_${retryAttempt}`,
+              cardId: activeCardId,
+            });
             if (retrySrc) {
               img.style.display = "";
               fallback.remove();
-              img.setAttribute(
-                "src",
-                /^https?:\/\//i.test(retrySrc)
-                  ? `${retrySrc}${retrySrc.includes("?") ? "&" : "?"}_r=${Date.now()}_${retryAttempt}`
-                  : retrySrc,
-              );
+              img.setAttribute("src", retrySrc);
             }
           });
           img.parentNode?.insertBefore(fallback, img.nextSibling);
         });
       }
 
-      // Support CSS background-image `role="img"` gallery tiles (e.g. Arika dual plates) clicking into lightbox.
+      // Support CSS background-image `role="img"` gallery tiles (e.g. Arika dual plates) clicking
+      // into lightbox while routing their inline CSS `url(...)` through the persistent proxy cache.
+      const handledRoleImg = new Set<Element>();
       for (const tile of Array.from(shadow.querySelectorAll('[role="img"]'))) {
         const styleAttr = tile.getAttribute("style") || "";
         const urlMatch = styleAttr.match(/url\(\s*['"]?([^'")]+)['"]?\s*\)/i);
         if (!urlMatch?.[1]) continue;
-        const rawUrl = urlMatch[1].trim();
+        const rawUrl = stripInternalRetryParams(urlMatch[1].trim());
+        const rewrittenStyle = rewriteCssUrlsForTheaterMedia(styleAttr, mediaRewriteOpts);
+        if (rewrittenStyle !== styleAttr) {
+          tile.setAttribute("style", rewrittenStyle);
+        }
+        handledRoleImg.add(tile);
         const localOverride = resolveLocalGalleryOverride(rawUrl);
-        if (localOverride) {
-          tile.setAttribute("style", styleAttr.replace(rawUrl, localOverride));
-        } else if (/^https?:\/\//i.test(rawUrl)) {
+        if (!localOverride && /^https?:\/\//i.test(rawUrl)) {
           dispatchAutoCacheGalleryImage(rawUrl);
         }
         tile.addEventListener("click", (ev) => {
@@ -379,6 +737,17 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
             title: tile.getAttribute("aria-label") || title || "插图",
           });
         });
+      }
+
+      // Rewrite CSS `url(...)` in all other inline `[style]` attributes through `resolveTheaterImageUrl`.
+      for (const styledEl of Array.from(shadow.querySelectorAll("[style]"))) {
+        if (handledRoleImg.has(styledEl)) continue;
+        const styleAttr = styledEl.getAttribute("style") || "";
+        if (!/url\s*\(/i.test(styleAttr)) continue;
+        const rewrittenStyle = rewriteCssUrlsForTheaterMedia(styleAttr, mediaRewriteOpts);
+        if (rewrittenStyle !== styleAttr) {
+          styledEl.setAttribute("style", rewrittenStyle);
+        }
       }
       // Native safe interaction shims inside Shadow DOM:
       // 1. TRANS-AM masked inline inner thoughts (`[data-ta-inline-inner="1"]`) click/Enter toggle.
@@ -418,13 +787,34 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
           }
         });
       }
+
+      // Dynamically enable local horizontal scroll ONLY when child content genuinely overflows width,
+      // avoiding CSS Overflow Level 3 coercing `overflow-y: visible` into `auto` on normal cards.
+      const syncHorizontalOverflow = () => {
+        if (!wrapper.isConnected) return;
+        const needsXScroll = wrapper.scrollWidth > wrapper.clientWidth + 2;
+        const nextVal = needsXScroll ? "auto" : "";
+        if (wrapper.style.overflowX !== nextVal) {
+          wrapper.style.overflowX = nextVal;
+        }
+      };
+      const rafId = window.requestAnimationFrame(syncHorizontalOverflow);
+      const ro =
+        typeof ResizeObserver !== "undefined"
+          ? new ResizeObserver(syncHorizontalOverflow)
+          : null;
+      ro?.observe(wrapper);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        ro?.disconnect();
+      };
     }, [html, title, stageTheme, cardAccent, preserveWhitespace, galleryRev, sharedStylesKey]);
 
     return (
       <div
         ref={hostRef}
         aria-label={title || "轻前端排版组件"}
-        className={`w-full max-w-full overflow-x-auto select-text ${className}`}
+        className={`w-full max-w-full overflow-visible select-text ${className}`}
       />
     );
   },

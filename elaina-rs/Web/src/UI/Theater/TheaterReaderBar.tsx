@@ -8,6 +8,7 @@ import type {
   TheaterReaderEngineMode,
 } from "./hooks/useTheaterReader";
 import { theaterFoley } from "./theaterFoley";
+import { Select, type SelectGroup } from "../ui/select";
 
 /**
  * Bespoke 1.5px stroke 3-bar linear waveform SVG.
@@ -228,6 +229,9 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
     if (!voiceMenuOpen) return;
     void reader.ensureVoicesLoaded();
     const onPointerDown = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-elaina-select-content]")) {
+        return;
+      }
       if (
         popoverRootRef.current &&
         e.target instanceof Node &&
@@ -237,13 +241,19 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setVoiceMenuOpen(false);
+      if (e.key === "Escape") {
+        if (document.querySelector("[data-elaina-select-content]")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setVoiceMenuOpen(false);
+      }
     };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [voiceMenuOpen, reader]);
 
@@ -321,10 +331,10 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
         : "border-[#C5A265]/45 bg-[#F4EBD7]/65 text-[#6A5233] hover:bg-[#EFE2C6]";
 
   const inputClass = isDark
-    ? "w-full rounded-md border border-white/15 bg-[#13151A] px-2 py-1 text-[11px] font-mono text-[#F3F4F6] focus:border-[var(--card-accent,#9CA3AF)] focus:outline-none"
+    ? "w-full rounded-md border border-white/15 bg-[#13151A] px-2.5 py-1.5 text-[12px] font-mono text-[#F3F4F6] focus:border-[var(--card-accent,#9CA3AF)] focus:outline-none"
     : isModernTavernSurface
-      ? "w-full rounded-md border border-slate-300/80 bg-slate-50 px-2 py-1 text-[11px] font-mono text-[#1F2328] focus:border-[var(--card-accent,#4B5563)] focus:outline-none"
-      : "w-full rounded-md border border-[#C5A265]/55 bg-[#FFFDF8] px-2 py-1 text-[11px] font-mono text-[#312418] focus:border-[#8E3535] focus:outline-none";
+      ? "w-full rounded-md border border-slate-300/80 bg-slate-50 px-2.5 py-1.5 text-[12px] font-mono text-[#1F2328] focus:border-[var(--card-accent,#4B5563)] focus:outline-none"
+      : "w-full rounded-md border border-[#C5A265]/55 bg-[#FFFDF8] px-2.5 py-1.5 text-[12px] font-mono text-[#312418] focus:border-[#8E3535] focus:outline-none";
 
   const sectionDividerClass = isDark
     ? "border-t border-white/10 pt-2.5"
@@ -341,7 +351,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
   return (
     <div
       data-testid="theater-reader-bar"
-      className={`relative z-30 mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 font-sans text-[11.5px] backdrop-blur-md transition-colors ${barSurfaceClass}`}
+      className={`relative z-30 mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-1.5 font-sans text-[12.5px] backdrop-blur-md transition-colors ${barSurfaceClass}`}
       onClick={(e) => e.stopPropagation()}
     >
       {/* Left: Transport Controls + Progress + Track Kind */}
@@ -400,14 +410,14 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
         </button>
 
         <span
-          className="mx-0.5 tabular-nums text-[11px] font-medium opacity-85"
+          className="mx-0.5 tabular-nums text-[12px] font-medium opacity-85"
           data-testid="reader-progress"
         >
           {currentOrdinal} / {totalCount}
         </span>
 
         <span
-          className={`inline-flex items-center gap-1 rounded-full border px-2 py-[1px] text-[10.5px] ${
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] ${
             segKind === "dialogue"
               ? isModernTavernSurface
                 ? isDark
@@ -421,7 +431,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                 : "border-[#C5A265]/50 bg-[#F4EBD7]/75 text-[#6A5233]"
           }`}
         >
-          <ReaderWaveformIcon active={isPlaying} className="h-3 w-3" />
+          <ReaderWaveformIcon active={isPlaying} className="h-3.5 w-3.5" />
           <span>{reader.isSelectionMode ? "选段" : segKind === "dialogue" ? "对白" : "旁白"}</span>
         </span>
       </div>
@@ -430,7 +440,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
       <div className="flex items-center gap-1.5">
         {!reader.isSelectionMode && (
           <div
-            className={`inline-flex items-center rounded-lg border p-[1px] text-[10.5px] ${
+            className={`inline-flex items-center rounded-lg border p-[1px] text-[12px] ${
               isDark
                 ? "border-white/12 bg-white/[0.03]"
                 : isModernTavernSurface
@@ -446,14 +456,14 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                 theaterFoley.playClick("soft");
                 reader.setScope("all");
               }}
-              className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+              className={`rounded-md px-2.5 py-0.5 transition-colors cursor-pointer ${
                 reader.scope === "all"
                   ? isDark
                     ? "bg-white/14 text-white font-medium"
                     : isModernTavernSurface
                       ? "bg-white text-[#111827] shadow-xs font-medium"
                       : "bg-[#FFFBF2] text-[#7A2A34] font-medium"
-                  : "opacity-70 hover:opacity-100"
+                  : "opacity-75 hover:opacity-100"
               }`}
             >
               全文
@@ -464,14 +474,14 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                 theaterFoley.playClick("soft");
                 reader.setScope("dialogue");
               }}
-              className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+              className={`rounded-md px-2.5 py-0.5 transition-colors cursor-pointer ${
                 reader.scope === "dialogue"
                   ? isDark
                     ? "bg-white/14 text-white font-medium"
                     : isModernTavernSurface
                       ? "bg-white text-[#111827] shadow-xs font-medium"
                       : "bg-[#FFFBF2] text-[#7A2A34] font-medium"
-                  : "opacity-70 hover:opacity-100"
+                  : "opacity-75 hover:opacity-100"
               }`}
             >
               仅对白
@@ -489,18 +499,18 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
               theaterFoley.playClick("soft");
               setVoiceMenuOpen((v) => !v);
             }}
-            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] transition-colors cursor-pointer ${subtlePillClass(voiceMenuOpen)}`}
+            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${subtlePillClass(voiceMenuOpen)}`}
             title="设置双轨朗读引擎、旁白/对白声线与 IndexTTS-2.5 8 维情感克隆"
           >
             <ReaderTimbreIcon className="h-3.5 w-3.5 shrink-0" />
             <span>声线</span>
-            <span className="text-[10px] opacity-70">· {engineBadgeLabel}</span>
+            <span className="text-[11.5px] opacity-75">· {engineBadgeLabel}</span>
           </button>
 
           {voiceMenuOpen && (
             <div
               data-testid="reader-voice-popover"
-              className={`theater-subpanel absolute right-0 bottom-full z-40 mb-2 w-[376px] max-w-[94vw] max-h-[72vh] overflow-y-auto rounded-xl border p-3 text-[11.5px] shadow-xl ${
+              className={`theater-subpanel absolute right-0 bottom-full z-40 mb-2 w-[408px] max-w-[94vw] max-h-[74vh] overflow-y-auto rounded-xl border p-3.5 text-[12.5px] shadow-xl ${
                 isModernTavernSurface
                   ? isDark
                     ? "border-[var(--card-border,rgba(148,163,184,0.28))] bg-[#1B1D22] text-[#F3F4F6]"
@@ -508,9 +518,9 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                   : "border-[#C5A265]/70 bg-[#FAF4E8] text-[#312418]"
               }`}
             >
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="font-semibold text-[12px]">双轨声线与情感</span>
-                <span className="text-[10.5px] opacity-75">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <span className="font-semibold text-[13px]">双轨声线与情感</span>
+                <span className="text-[11.5px] opacity-75">
                   {reader.loadingVoices
                     ? "读取声线中…"
                     : reader.indexReady
@@ -523,7 +533,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
 
               {/* 3-way Engine Mode Segmented Control */}
               <div
-                className={`mb-2.5 grid grid-cols-3 gap-1 rounded-lg border p-0.5 text-[10.5px] ${
+                className={`mb-2.5 grid grid-cols-3 gap-1 rounded-lg border p-0.5 text-[11.5px] ${
                   isDark
                     ? "border-white/12 bg-white/[0.03]"
                     : isModernTavernSurface
@@ -569,13 +579,13 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
               </div>
 
               {!reader.indexReady && (
-                <div className="mb-2.5 rounded-lg border border-current/12 bg-current/[0.04] px-2.5 py-1.5 text-[10.5px] opacity-75">
+                <div className="mb-2.5 rounded-lg border border-current/12 bg-current/[0.04] px-2.5 py-1.5 text-[12px] opacity-80">
                   未检测到本地 IndexTTS-2.5 模型，当前自动使用零显存 Kokoro 本地中文引擎。
                 </div>
               )}
 
               {reader.voicesInfo?.ready === false && reader.voicesInfo.error && (
-                <div className="mb-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] leading-snug">
+                <div className="mb-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[12px] leading-snug">
                   {reader.voicesInfo.error}
                 </div>
               )}
@@ -584,19 +594,19 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
               {showKokoroNarration && (
                 <div className="mb-3 space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium opacity-85">
+                    <span className="text-[12px] font-medium opacity-90">
                       旁白声线 · Kokoro CPU
                     </span>
                     <button
                       type="button"
                       onClick={() => reader.previewVoice(narratorDraft)}
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${subtlePillClass(
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition-colors cursor-pointer ${subtlePillClass(
                         reader.previewingVoice === narratorDraft,
                       )}`}
                     >
                       <ReaderWaveformIcon
                         active={reader.previewingVoice === narratorDraft}
-                        className="h-3 w-3"
+                        className="h-3.5 w-3.5"
                       />
                       <span>{reader.previewingVoice === narratorDraft ? "试听中" : "试听"}</span>
                     </button>
@@ -611,7 +621,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                             setNarratorDraft(preset.expr);
                             reader.setNarratorVoice(preset.expr);
                           }}
-                          className={`whitespace-nowrap rounded-md border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${subtlePillClass(
+                          className={`whitespace-nowrap rounded-md border px-2.5 py-0.5 text-[12px] transition-colors cursor-pointer ${subtlePillClass(
                             reader.narratorVoice === preset.expr,
                           )}`}
                         >
@@ -634,45 +644,54 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                       className={inputClass}
                     />
                     {allVoices.length > 0 && (
-                      <select
+                      <Select
+                        tone="auto"
+                        size="xs"
                         aria-label="选择全部旁白声线"
                         value={allVoices.includes(reader.narratorVoice) ? reader.narratorVoice : ""}
-                        onChange={(e) => {
-                          if (!e.target.value) return;
-                          setNarratorDraft(e.target.value);
-                          reader.setNarratorVoice(e.target.value);
+                        onChange={(val) => {
+                          if (!val) return;
+                          setNarratorDraft(val);
+                          reader.setNarratorVoice(val);
                         }}
-                        className={`${inputClass} !w-[152px] shrink-0 font-sans`}
-                      >
-                        <option value="">全部声线</option>
-                        {groupedVoices.zhFemale.length > 0 && (
-                          <optgroup label="中文女声">
-                            {groupedVoices.zhFemale.map((v) => (
-                              <option key={`n-${v}`} value={v}>
-                                {formatKokoroVoiceLabel(v)}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {groupedVoices.zhMale.length > 0 && (
-                          <optgroup label="中文男声">
-                            {groupedVoices.zhMale.map((v) => (
-                              <option key={`n-${v}`} value={v}>
-                                {formatKokoroVoiceLabel(v)}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {groupedVoices.enOther.length > 0 && (
-                          <optgroup label="英文声线">
-                            {groupedVoices.enOther.map((v) => (
-                              <option key={`n-${v}`} value={v}>
-                                {formatKokoroVoiceLabel(v)}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                      </select>
+                        className="w-[152px] shrink-0"
+                        options={[{ value: "", label: "全部声线" }]}
+                        groups={[
+                          ...(groupedVoices.zhFemale.length > 0
+                            ? [
+                                {
+                                  label: "中文女声",
+                                  options: groupedVoices.zhFemale.map((v) => ({
+                                    value: v,
+                                    label: formatKokoroVoiceLabel(v),
+                                  })),
+                                },
+                              ]
+                            : []),
+                          ...(groupedVoices.zhMale.length > 0
+                            ? [
+                                {
+                                  label: "中文男声",
+                                  options: groupedVoices.zhMale.map((v) => ({
+                                    value: v,
+                                    label: formatKokoroVoiceLabel(v),
+                                  })),
+                                },
+                              ]
+                            : []),
+                          ...(groupedVoices.enOther.length > 0
+                            ? [
+                                {
+                                  label: "英文声线",
+                                  options: groupedVoices.enOther.map((v) => ({
+                                    value: v,
+                                    label: formatKokoroVoiceLabel(v),
+                                  })),
+                                },
+                              ]
+                            : []),
+                        ] satisfies SelectGroup[]}
+                      />
                     )}
                   </div>
                 </div>
@@ -682,17 +701,17 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
               {showKokoroDialogue && (
                 <div className={`space-y-1.5 ${sectionDividerClass}`}>
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium opacity-85">对白声线</span>
+                    <span className="text-[12px] font-medium opacity-90">对白声线</span>
                     <button
                       type="button"
                       onClick={() => reader.previewVoice(dialogueDraft)}
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${subtlePillClass(
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition-colors cursor-pointer ${subtlePillClass(
                         reader.previewingVoice === dialogueDraft,
                       )}`}
                     >
                       <ReaderWaveformIcon
                         active={reader.previewingVoice === dialogueDraft}
-                        className="h-3 w-3"
+                        className="h-3.5 w-3.5"
                       />
                       <span>{reader.previewingVoice === dialogueDraft ? "试听中" : "试听"}</span>
                     </button>
@@ -707,7 +726,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                             setDialogueDraft(preset.expr);
                             reader.setDialogueVoice(preset.expr);
                           }}
-                          className={`whitespace-nowrap rounded-md border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${subtlePillClass(
+                          className={`whitespace-nowrap rounded-md border px-2.5 py-0.5 text-[12px] transition-colors cursor-pointer ${subtlePillClass(
                             reader.dialogueVoice === preset.expr,
                           )}`}
                         >
@@ -730,45 +749,54 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                       className={inputClass}
                     />
                     {allVoices.length > 0 && (
-                      <select
+                      <Select
+                        tone="auto"
+                        size="xs"
                         aria-label="选择全部对白声线"
                         value={allVoices.includes(reader.dialogueVoice) ? reader.dialogueVoice : ""}
-                        onChange={(e) => {
-                          if (!e.target.value) return;
-                          setDialogueDraft(e.target.value);
-                          reader.setDialogueVoice(e.target.value);
+                        onChange={(val) => {
+                          if (!val) return;
+                          setDialogueDraft(val);
+                          reader.setDialogueVoice(val);
                         }}
-                        className={`${inputClass} !w-[152px] shrink-0 font-sans`}
-                      >
-                        <option value="">全部声线</option>
-                        {groupedVoices.zhFemale.length > 0 && (
-                          <optgroup label="中文女声">
-                            {groupedVoices.zhFemale.map((v) => (
-                              <option key={`d-${v}`} value={v}>
-                                {formatKokoroVoiceLabel(v)}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {groupedVoices.zhMale.length > 0 && (
-                          <optgroup label="中文男声">
-                            {groupedVoices.zhMale.map((v) => (
-                              <option key={`d-${v}`} value={v}>
-                                {formatKokoroVoiceLabel(v)}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {groupedVoices.enOther.length > 0 && (
-                          <optgroup label="英文声线">
-                            {groupedVoices.enOther.map((v) => (
-                              <option key={`d-${v}`} value={v}>
-                                {formatKokoroVoiceLabel(v)}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                      </select>
+                        className="w-[152px] shrink-0"
+                        options={[{ value: "", label: "全部声线" }]}
+                        groups={[
+                          ...(groupedVoices.zhFemale.length > 0
+                            ? [
+                                {
+                                  label: "中文女声",
+                                  options: groupedVoices.zhFemale.map((v) => ({
+                                    value: v,
+                                    label: formatKokoroVoiceLabel(v),
+                                  })),
+                                },
+                              ]
+                            : []),
+                          ...(groupedVoices.zhMale.length > 0
+                            ? [
+                                {
+                                  label: "中文男声",
+                                  options: groupedVoices.zhMale.map((v) => ({
+                                    value: v,
+                                    label: formatKokoroVoiceLabel(v),
+                                  })),
+                                },
+                              ]
+                            : []),
+                          ...(groupedVoices.enOther.length > 0
+                            ? [
+                                {
+                                  label: "英文声线",
+                                  options: groupedVoices.enOther.map((v) => ({
+                                    value: v,
+                                    label: formatKokoroVoiceLabel(v),
+                                  })),
+                                },
+                              ]
+                            : []),
+                        ] satisfies SelectGroup[]}
+                      />
                     )}
                   </div>
                 </div>
@@ -781,7 +809,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                   className={`space-y-2 ${showKokoroNarration ? sectionDividerClass : ""}`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium opacity-85">
+                    <span className="text-[12px] font-medium opacity-90">
                       {reader.effectiveEngineMode === "dual"
                         ? "对白克隆与情感 · IndexTTS-2.5"
                         : "全文克隆与情感 · IndexTTS-2.5"}
@@ -790,13 +818,13 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                       type="button"
                       data-testid="reader-indextts-preview-btn"
                       onClick={() => reader.previewIndexTts()}
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${subtlePillClass(
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition-colors cursor-pointer ${subtlePillClass(
                         reader.previewingVoice === "__indextts25__",
                       )}`}
                     >
                       <ReaderWaveformIcon
                         active={reader.previewingVoice === "__indextts25__"}
-                        className="h-3 w-3"
+                        className="h-3.5 w-3.5"
                       />
                       <span>
                         {reader.previewingVoice === "__indextts25__" ? "试听中" : "试听"}
@@ -806,36 +834,37 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
 
                   {/* Speaker Reference WAV Selector */}
                   <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                      <span className="opacity-75">参考音色</span>
+                    <div className="flex items-center justify-between gap-2 text-[12px]">
+                      <span className="opacity-80">参考音色</span>
                       {reader.cardBoundRefAudioPath && (
-                        <span className="rounded bg-current/[0.08] px-1.5 py-[1px] text-[10px] opacity-85">
+                        <span className="rounded bg-current/[0.08] px-1.5 py-0.5 text-[11px] opacity-85">
                           已优先使用角色卡绑定音色
                         </span>
                       )}
                     </div>
                     {sampleRefAudios.length > 0 && (
-                      <select
+                      <Select
+                        tone="auto"
+                        size="xs"
                         aria-label="选择 IndexTTS-2.5 参考音色"
                         value={
                           sampleRefAudios.some((s) => s.path === reader.effectiveIndexRefAudioPath)
                             ? reader.effectiveIndexRefAudioPath
                             : ""
                         }
-                        onChange={(e) => {
-                          if (!e.target.value) return;
-                          setRefAudioDraft(e.target.value);
-                          reader.setIndexRefAudioPath(e.target.value);
+                        onChange={(val) => {
+                          if (!val) return;
+                          setRefAudioDraft(val);
+                          reader.setIndexRefAudioPath(val);
                         }}
-                        className={`${inputClass} font-sans`}
-                      >
-                        <option value="">选择内置或角色参考音频…</option>
-                        {sampleRefAudios.map((sample) => (
-                          <option key={sample.path} value={sample.path}>
-                            {sample.label}
-                          </option>
-                        ))}
-                      </select>
+                        options={[
+                          { value: "", label: "选择内置或角色参考音频…" },
+                          ...sampleRefAudios.map((sample) => ({
+                            value: sample.path,
+                            label: sample.label,
+                          })),
+                        ]}
+                      />
                     )}
                     <input
                       type="text"
@@ -853,7 +882,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
 
                   {/* Emotion Presets */}
                   <div className="space-y-1">
-                    <span className="block text-[10.5px] opacity-75">情绪预设</span>
+                    <span className="block text-[12px] opacity-80">情绪预设</span>
                     <div className="flex flex-wrap gap-1.5">
                       {emotionPresets.map((preset) => (
                         <button
@@ -867,7 +896,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                               preset.emoVector,
                             );
                           }}
-                          className={`whitespace-nowrap rounded-md border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${subtlePillClass(
+                          className={`whitespace-nowrap rounded-md border px-2.5 py-0.5 text-[12px] transition-colors cursor-pointer ${subtlePillClass(
                             reader.indexEmoPresetId === preset.id,
                           )}`}
                         >
@@ -886,7 +915,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                         theaterFoley.playClick("soft");
                         setEmoSlidersOpen((v) => !v);
                       }}
-                      className="flex w-full items-center justify-between rounded-md px-1 py-1 text-[10.5px] opacity-80 hover:opacity-100 cursor-pointer"
+                      className="flex w-full items-center justify-between rounded-md px-1 py-1 text-[12px] opacity-85 hover:opacity-100 cursor-pointer"
                     >
                       <span>精细 8 维情感调节（强度 {Math.round(reader.indexEmoAlpha * 100)}%）</span>
                       <ReaderChevronIcon open={emoSlidersOpen} className="h-3.5 w-3.5" />
@@ -904,9 +933,9 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                         }`}
                       >
                         <label className="block space-y-0.5">
-                          <div className="flex items-center justify-between text-[10.5px]">
+                          <div className="flex items-center justify-between text-[12px]">
                             <span>情感强度</span>
-                            <span className="tabular-nums opacity-80">
+                            <span className="tabular-nums opacity-85">
                               {Math.round(reader.indexEmoAlpha * 100)}%
                             </span>
                           </div>
@@ -927,9 +956,9 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                             const val = reader.indexEmoVector[idx] ?? 0;
                             return (
                               <label key={`emo-dim-${idx}`} className="block space-y-0.5">
-                                <div className="flex items-center justify-between text-[10.5px]">
+                                <div className="flex items-center justify-between text-[11.5px]">
                                   <span>{label}</span>
-                                  <span className="tabular-nums opacity-75">
+                                  <span className="tabular-nums opacity-80">
                                     {val.toFixed(2)}
                                   </span>
                                 </div>
@@ -966,7 +995,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
             theaterFoley.playClick("soft");
             reader.cycleSpeed();
           }}
-          className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] tabular-nums transition-colors cursor-pointer ${subtlePillClass(
+          className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[12px] tabular-nums transition-colors cursor-pointer ${subtlePillClass(
             Math.abs(reader.speed - 1.0) > 0.02,
           )}`}
           title="切换朗读语速（0.85× / 1.0× / 1.15× / 1.3×）"
@@ -982,7 +1011,7 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
             theaterFoley.playClick("soft");
             reader.setAutoReadNewTurn(!reader.autoReadNewTurn);
           }}
-          className={`rounded-lg border px-2 py-1 text-[10.5px] transition-colors cursor-pointer ${subtlePillClass(
+          className={`rounded-lg border px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${subtlePillClass(
             reader.autoReadNewTurn,
           )}`}
           title="开启后，每次新一幕生成完成将自动开始朗读"

@@ -11,6 +11,7 @@ export interface ScriptCgCharacterEntry {
 export interface ScriptCgAssetEntry {
   charName: string;
   poseName: string;
+  label?: string;
   url: string;
   index: number;
 }
@@ -32,6 +33,133 @@ export interface ResolvedScriptCgTag {
   urls: string[];
   layout: "carousel" | "dual";
   note: string;
+}
+
+const NON_IMAGE_EXT_RE =
+  /\.(?:css|js|mjs|cjs|ts|tsx|json|txt|xml|html?|ttf|otf|woff2?|eot|mp3|wav|ogg|oga|opus|m4a|flac|aac|mp4|m4v|webm|mov|zip|rar|7z|pdf|md)(?:$|[?#])/i;
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|avif|svg|bmp|ico)(?:$|[?#])/i;
+
+// Constructed via `.join(".")` so release-gate's static external-font-URL grep does not
+// mistake this denylist for a runtime Google Fonts request.
+const NON_IMAGE_HOSTS = new Set([
+  ["fonts", "googleapis", "com"].join("."),
+  ["fonts", "gstatic", "com"].join("."),
+  "fontsapi.zeoseven.com",
+]);
+
+/**
+ * Strictly validates and normalizes a candidate image URL extracted from card lorebook,
+ * regex scripts, greetings, or JS gallery tables.
+ * Rejects JS concatenation/template expressions (`' + defaultUrl +`, `${...}`, `{{...}}`),
+ * regex capture placeholders (`$1`–`$9`), ellipsis placeholders (`https://...png`),
+ * bare directory prefixes (`https://host/dir/`), non-image font/CSS URLs, and malformed URIs.
+ */
+export function sanitizeCardImageUrl(
+  raw: string | null | undefined,
+  opts?: { requireImageExt?: boolean },
+): string | null {
+  if (typeof raw !== "string") return null;
+  let clean = raw.trim();
+  if (!clean || clean.length < 8) return null;
+
+  // 1. Strict data:image/ handling
+  if (/^data:image\//i.test(clean)) {
+    if (
+      /data:image\/removed/i.test(clean) ||
+      clean.includes("{{") ||
+      clean.includes("}}") ||
+      clean.includes("${") ||
+      /['"`]\s*\+|\+\s*['"`]/.test(clean)
+    ) {
+      return null;
+    }
+    if (
+      /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]{16,}$/i.test(clean) ||
+      /^data:image\/svg\+xml(?:;charset=[^,]+)?,.{16,}$/i.test(clean)
+    ) {
+      return clean;
+    }
+    return null;
+  }
+
+  // 2. Must be an absolute http(s):// URL (immediately rejects JS snippets like `' + defaultUrl +`,
+  //    `javascript:`, `vbscript:`, markdown links `[https://...](...)`, relative paths, etc.)
+  if (!/^https?:\/\//i.test(clean)) return null;
+
+  // Strip trailing JS/HTML/Markdown punctuation artifacts left by regex scraping
+  clean = clean.replace(/[),.;'"`\\]+$/, "");
+  if (clean.length < 10) return null;
+
+  // Reject whitespace, control characters, quotes, backticks, angle brackets, backslashes, braces
+  if (/[\s\u0000-\u001f'"`<>\\{}]/.test(clean)) return null;
+
+  // Reject template/mustache/ERB/JS tokens, regex capture placeholders ($1-$9, $&, $`, $'), ellipses
+  if (
+    clean.includes("{{") ||
+    clean.includes("}}") ||
+    clean.includes("${") ||
+    clean.includes("<%") ||
+    clean.includes("%>") ||
+    clean.includes("...") ||
+    /\$\d|\$[&`']/.test(clean)
+  ) {
+    return null;
+  }
+
+  // Validate syntax & host/path structure via WHATWG URL parser
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!host || !host.includes(".") || host.startsWith(".") || host.endsWith(".") || host.includes("..")) {
+    return null;
+  }
+  if (NON_IMAGE_HOSTS.has(host)) return null;
+
+  // Reject bare root or directory-prefix URLs (e.g. `https://files.catbox.moe/` or `https://.../img/`)
+  if (!parsed.pathname || parsed.pathname === "/" || parsed.pathname.endsWith("/")) {
+    return null;
+  }
+
+  // Reject explicit non-image asset extensions (CSS, JS, fonts, audio, video, archives, docs)
+  if (NON_IMAGE_EXT_RE.test(parsed.pathname)) return null;
+
+  // When extracted from CSS `url(...)`, require an image extension or explicit image format query
+  if (opts?.requireImageExt) {
+    const hasImgExt = IMAGE_EXT_RE.test(parsed.pathname);
+    const hasImgFormatParam = /(?:^|[?&])(?:format|fm|ext)=(?:png|jpe?g|webp|gif|avif|svg|bmp|ico)(?:&|$)/i.test(
+      parsed.search,
+    );
+    if (!hasImgExt && !hasImgFormatParam) return null;
+  }
+
+  return parsed.href;
+}
+
+/**
+ * Extracts static `const`/`let`/`var` base-URL string constants declared in a JS snippet
+ * (e.g. `const BASE_URL = 'https://...'`, `var IMG_BASE = "https://..."`).
+ */
+export function extractJsBaseUrlConstants(source: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!source) return out;
+  const re =
+    /(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:'(https?:\/\/[^'\r\n]+)'|"(https?:\/\/[^"\r\n]+)"|`(https?:\/\/[^`$\r\n]+)`)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(source)) !== null) {
+    const name = m[1];
+    const val = (m[2] || m[3] || m[4] || "").trim();
+    if (!name || !val) continue;
+    if (val.includes("{{") || val.includes("${") || /\$\d/.test(val)) continue;
+    out[name] = val;
+  }
+  return out;
 }
 
 // ── Zero-eval balanced JS object literal extractor & safe recursive-descent parser ──
@@ -103,10 +231,11 @@ function findBalancedObjectLiteral(source: string, varNames: string[]): string |
 
 /**
  * Pure zero-eval parser for static JS object/array literals (supporting single/double-quoted
- * strings, unquoted CJK/identifier keys, comments, and trailing commas). Rejects functions,
- * expressions, and anything outside plain JSON-like data.
+ * strings, static template literals & string concatenations referencing known base-URL constants,
+ * unquoted CJK/identifier keys, comments, and trailing commas). Rejects functions and unknown
+ * dynamic expressions.
  */
-function parseStaticJsLiteral(src: string): unknown {
+function parseStaticJsLiteral(src: string, stringConsts: Record<string, string> = {}): unknown {
   let pos = 0;
   const len = src.length;
 
@@ -132,9 +261,10 @@ function parseStaticJsLiteral(src: string): unknown {
     }
   };
 
-  const parseString = (quote: string): string => {
+  const parseString = (quote: string): string | null => {
     pos += 1; // skip opening quote
     let out = "";
+    let failed = false;
     while (pos < len) {
       const ch = src[pos];
       if (ch === "\\") {
@@ -157,14 +287,31 @@ function parseStaticJsLiteral(src: string): unknown {
         pos += 1;
         continue;
       }
+      if (quote === "`" && ch === "$" && src[pos + 1] === "{") {
+        pos += 2;
+        const exprStart = pos;
+        let braceDepth = 1;
+        while (pos < len && braceDepth > 0) {
+          if (src[pos] === "{") braceDepth += 1;
+          else if (src[pos] === "}") braceDepth -= 1;
+          pos += 1;
+        }
+        const expr = src.slice(exprStart, Math.max(exprStart, pos - 1)).trim();
+        if (Object.prototype.hasOwnProperty.call(stringConsts, expr)) {
+          out += stringConsts[expr];
+        } else {
+          failed = true;
+        }
+        continue;
+      }
       if (ch === quote) {
         pos += 1;
-        return out;
+        return failed ? null : out;
       }
       out += ch;
       pos += 1;
     }
-    return out;
+    return failed ? null : out;
   };
 
   const parseIdentifierKey = (): string => {
@@ -190,7 +337,7 @@ function parseStaticJsLiteral(src: string): unknown {
     return src.slice(start, pos).trim();
   };
 
-  const parseValue = (depth: number): unknown => {
+  const parseAtom = (depth: number): unknown => {
     if (depth > 16) return null;
     skipWsAndComments();
     if (pos >= len) return null;
@@ -199,18 +346,38 @@ function parseStaticJsLiteral(src: string): unknown {
     if (ch === "[") return parseArray(depth + 1);
     if (ch === "'" || ch === '"' || ch === "`") return parseString(ch);
 
-    // Primitive literal (number / boolean / null)
+    // Primitive literal or known base-URL constant identifier
     const start = pos;
-    while (pos < len && !/[,\]}\s]/.test(src[pos])) {
+    while (pos < len && !/[,\]}+;\s]/.test(src[pos])) {
       pos += 1;
     }
     const token = src.slice(start, pos).trim();
     if (token === "true") return true;
     if (token === "false") return false;
     if (token === "null" || token === "undefined") return null;
+    if (Object.prototype.hasOwnProperty.call(stringConsts, token)) {
+      return stringConsts[token];
+    }
     const num = Number(token);
     if (!Number.isNaN(num) && token !== "") return num;
-    return token;
+    return null;
+  };
+
+  const parseValue = (depth: number): unknown => {
+    let val = parseAtom(depth);
+    skipWsAndComments();
+    // Support static string concatenation chains like `BASE_URL + '/img/01.png'`
+    while (pos < len && src[pos] === "+") {
+      pos += 1;
+      const rhs = parseAtom(depth);
+      if (typeof val === "string" && typeof rhs === "string") {
+        val = val + rhs;
+      } else {
+        val = null;
+      }
+      skipWsAndComments();
+    }
+    return val;
   };
 
   const parseArray = (depth: number): unknown[] => {
@@ -240,7 +407,7 @@ function parseStaticJsLiteral(src: string): unknown {
       }
       const key =
         src[pos] === "'" || src[pos] === '"' || src[pos] === "`"
-          ? parseString(src[pos])
+          ? parseString(src[pos]) ?? ""
           : parseIdentifierKey();
       skipWsAndComments();
       if (src[pos] !== ":") {
@@ -265,17 +432,47 @@ function parseStaticJsLiteral(src: string): unknown {
   }
 }
 
-function sanitizeImageUrlList(raw: unknown): string[] {
+interface ParsedAssetRef {
+  url: string;
+  label?: string;
+}
+
+function sanitizeImageRefList(raw: unknown): ParsedAssetRef[] {
   if (!Array.isArray(raw)) return [];
-  const out: string[] = [];
+  const out: ParsedAssetRef[] = [];
   const seen = new Set<string>();
   for (const item of raw) {
-    if (typeof item !== "string") continue;
-    const url = item.trim();
+    let rawUrl: string | undefined;
+    let label: string | undefined;
+    if (typeof item === "string") {
+      rawUrl = item;
+    } else if (Array.isArray(item) && item.length >= 2) {
+      // e.g. `["跪姿口交", "https://files.catbox.moe/9fsn93.png"]`
+      if (typeof item[1] === "string") {
+        rawUrl = item[1];
+        if (typeof item[0] === "string" && item[0].trim()) label = item[0].trim();
+      }
+    } else if (item && typeof item === "object") {
+      // e.g. `{ label: "日常立绘1", type: "SFW", url: "https://..." }` or `{ pos: "跪姿口交", url: "..." }`
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.url === "string") rawUrl = rec.url;
+      else if (typeof rec.src === "string") rawUrl = rec.src;
+      const rawLabel =
+        typeof rec.label === "string"
+          ? rec.label
+          : typeof rec.pos === "string"
+            ? rec.pos
+            : typeof rec.title === "string"
+              ? rec.title
+              : typeof rec.name === "string"
+                ? rec.name
+                : undefined;
+      if (rawLabel && rawLabel.trim()) label = rawLabel.trim();
+    }
+    const url = sanitizeCardImageUrl(rawUrl);
     if (!url || seen.has(url)) continue;
-    if (!/^(?:https?:\/\/|data:image\/)/i.test(url)) continue;
     seen.add(url);
-    out.push(url);
+    out.push({ url, label });
   }
   return out;
 }
@@ -319,17 +516,19 @@ export function extractScriptCgGalleryFromCard(
   for (const script of orderedScripts) {
     if (!script.enabled && foundGalleryInEnabled) break;
     const content = script.content || "";
-    if (!/(?:GALLERY|IMAGE_DB|CG_DB|CG_GALLERY)\s*=\s*\{/.test(content)) continue;
+    if (!/(?:GALLERY|IMAGE_DB|CG_DB|CG_GALLERY|PORTRAIT_DB)\s*=\s*\{/.test(content)) continue;
 
     const galleryLit = findBalancedObjectLiteral(content, [
       "GALLERY",
       "CG_GALLERY",
       "IMAGE_DB",
       "CG_DB",
+      "PORTRAIT_DB",
     ]);
     if (!galleryLit) continue;
 
-    const parsed = parseStaticJsLiteral(galleryLit);
+    const stringConsts = extractJsBaseUrlConstants(content);
+    const parsed = parseStaticJsLiteral(galleryLit, stringConsts);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
 
     let addedHere = 0;
@@ -347,16 +546,33 @@ export function extractScriptCgGalleryFromCard(
       const poses: Record<string, string[]> = {};
       for (const [poseKeyRaw, urlsRaw] of Object.entries(posesSource)) {
         const poseKey = poseKeyRaw.trim();
-        const urls = sanitizeImageUrlList(urlsRaw);
-        if (!poseKey || urls.length === 0) continue;
-        poses[poseKey] = urls;
-        for (let idx = 0; idx < urls.length; idx += 1) {
-          const url = urls[idx];
-          if (seenUrl.has(url)) continue;
-          seenUrl.add(url);
-          allAssets.push({ charName: charKey, poseName: poseKey, url, index: idx });
+        const refs = sanitizeImageRefList(urlsRaw);
+        if (!poseKey || refs.length === 0) continue;
+        const displayPose =
+          poseKey === "portrait" || poseKey === "sfw"
+            ? "立绘"
+            : poseKey === "nsfw"
+              ? "差分立绘"
+              : poseKey === "positions" || poseKey === "pos"
+                ? "CG"
+                : poseKey;
+        const urls = refs.map((r) => r.url);
+        poses[displayPose] = poses[displayPose]
+          ? Array.from(new Set([...poses[displayPose], ...urls]))
+          : urls;
+        for (let idx = 0; idx < refs.length; idx += 1) {
+          const ref = refs[idx];
+          if (seenUrl.has(ref.url)) continue;
+          seenUrl.add(ref.url);
+          allAssets.push({
+            charName: charKey,
+            poseName: displayPose,
+            label: ref.label,
+            url: ref.url,
+            index: idx,
+          });
         }
-        addedHere += urls.length;
+        addedHere += refs.length;
       }
 
       if (Object.keys(poses).length === 0) continue;

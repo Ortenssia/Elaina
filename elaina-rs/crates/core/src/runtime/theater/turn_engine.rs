@@ -2,6 +2,73 @@
 
 use super::*;
 
+pub(super) fn resolve_session_route_for_fingerprint<'a>(
+    session: &'a TheaterSession,
+    config: &'a RuntimeConfig,
+) -> (&'a str, &'a str) {
+    let provider = session
+        .provider_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .unwrap_or(config.reason_primary.provider.as_str());
+    let model = session
+        .model_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(config.reason_primary.model.as_str());
+    (provider, model)
+}
+
+pub(super) fn compute_prepared_turn_context_fingerprint(
+    card: &CharacterCard,
+    preset: &TheaterPreset,
+    worldbooks: &[Worldbook],
+    provider: &str,
+    model: &str,
+    user_text: &str,
+) -> String {
+    let mut wb_entries: Vec<(&str, &str)> = worldbooks
+        .iter()
+        .map(|wb| (wb.id.as_str(), wb.updated_at.as_str()))
+        .collect();
+    wb_entries.sort_unstable();
+    let card_hash = hash_json_streaming(card);
+    let preset_hash = hash_json_streaming(preset);
+    let payload = (
+        card.id.as_str(),
+        card_hash,
+        preset.id.as_str(),
+        preset.updated_at.as_str(),
+        preset_hash,
+        wb_entries,
+        provider.trim(),
+        model.trim(),
+        user_text.trim(),
+    );
+    format!("{:016x}", hash_json_streaming(&payload))
+}
+
+/// Apply ONLY the delta between `baseline` and `mutated` onto `target` so concurrent mutations
+/// written to `target` between Prepare and Send (e.g. Bridge `global_vars` updates) are preserved.
+pub(super) fn merge_var_delta(
+    target: &mut BTreeMap<String, String>,
+    baseline: &BTreeMap<String, String>,
+    mutated: &BTreeMap<String, String>,
+) {
+    for (k, v) in mutated {
+        if baseline.get(k) != Some(v) {
+            target.insert(k.clone(), v.clone());
+        }
+    }
+    for k in baseline.keys() {
+        if !mutated.contains_key(k) {
+            target.remove(k);
+        }
+    }
+}
+
 impl TheaterManager {
     pub async fn preview_prompt(
         self: &Arc<Self>,
@@ -332,6 +399,7 @@ impl TheaterManager {
         };
         let mut local_vars = session.resolve_branch_variables(state_seed_node_id);
         let initial_local_vars = local_vars.clone();
+        let initial_global_vars = global_vars.clone();
         let branch_memory_tables = session.resolve_branch_memory_tables(state_seed_node_id);
         let mut lorebook_state = session.resolve_branch_lorebook_state(state_seed_node_id);
         let gen_type = match mode {
@@ -443,7 +511,11 @@ impl TheaterManager {
         // keeps intact multimodal `image_url` blocks and never causes `continue_node_with_override`
         // to double-append `existing_prose`.
         let mut outgoing_messages = if use_continue_prefill {
-            build_assistant_prefill_continue_messages(&assembled, &existing_prose)
+            build_assistant_prefill_continue_messages(
+                &assembled,
+                &existing_prose,
+                &preset.continue_postfix,
+            )
         } else {
             assembled.messages.clone()
         };
@@ -716,12 +788,24 @@ impl TheaterManager {
             }
         }
 
+        let (fp_provider, fp_model) = resolve_session_route_for_fingerprint(&session, config);
+        let context_fingerprint = compute_prepared_turn_context_fingerprint(
+            &card,
+            &preset,
+            &worldbooks,
+            fp_provider,
+            fp_model,
+            &effective_user_text,
+        );
         let prepare_token = self.store_prepared_turn(CachedPreparedTurn {
             session_id: session.id.clone(),
             mode: gen_type.to_string(),
+            parent_id: state_seed_node_id.map(ToOwned::to_owned),
+            context_fingerprint,
             assembled: assembled.clone(),
             initial_local_vars,
             local_vars: local_vars.clone(),
+            initial_global_vars,
             global_vars: global_vars.clone(),
             lorebook_state,
             created_at: std::time::Instant::now(),
@@ -819,6 +903,9 @@ impl TheaterManager {
                 .branch_persona_dossiers
                 .retain(|k, _| !to_remove.contains(k));
             session
+                .branch_universal_states
+                .retain(|k, _| !to_remove.contains(k));
+            session
                 .branch_history_window_anchors
                 .retain(|k, v| !to_remove.contains(k) && !to_remove.contains(v));
             if session
@@ -884,17 +971,26 @@ impl TheaterManager {
         greeting_index: Option<usize>,
     ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
-        let card_name_and_alts = catalog
+        let (card_name_and_alts, edit_regex_scripts) = catalog
             .sessions
             .iter()
             .find(|s| s.id == session_id)
-            .and_then(|s| catalog.cards.iter().find(|c| c.id == s.card_id))
-            .map(|c| {
-                (
-                    c.name.clone(),
-                    c.alternate_greetings.iter().any(|g| !g.trim().is_empty()),
-                )
-            });
+            .and_then(|s| {
+                let card = catalog.cards.iter().find(|c| c.id == s.card_id)?;
+                let preset = resolve_effective_preset(&catalog, s, card);
+                let mut scripts = Vec::new();
+                scripts.extend(catalog.regex_scripts.iter().filter(|r| r.enabled && r.run_on_edit).cloned());
+                scripts.extend(preset.regex_scripts.iter().filter(|r| r.enabled && r.run_on_edit).cloned());
+                scripts.extend(card.regex_scripts.iter().filter(|r| r.enabled && r.run_on_edit).cloned());
+                Some((
+                    Some((
+                        card.name.clone(),
+                        card.alternate_greetings.iter().any(|g| !g.trim().is_empty()),
+                    )),
+                    scripts,
+                ))
+            })
+            .unwrap_or((None, Vec::new()));
         let session = catalog
             .sessions
             .iter_mut()
@@ -914,16 +1010,42 @@ impl TheaterManager {
 
         if let Some(next_user) = user_input {
             let trimmed = next_user.trim().to_string();
-            node.user_input = if trimmed.is_empty() { None } else { Some(trimmed) };
+            let processed = if !trimmed.is_empty() && !edit_regex_scripts.is_empty() {
+                crate::service::performance::apply_regex_scripts(
+                    &trimmed,
+                    &edit_regex_scripts,
+                    crate::domain::stage::RegexPlacement::UserInput,
+                    false,
+                )
+                .output
+            } else {
+                trimmed
+            };
+            node.user_input = if processed.trim().is_empty() {
+                None
+            } else {
+                Some(processed)
+            };
         }
 
         if let Some(next_display) = display_text {
             let trimmed = next_display.trim().to_string();
-            if !trimmed.is_empty() {
-                let raw_snapshot = trimmed.clone();
-                let cleaned_display = strip_mvu_tags_for_display_and_history(&trimmed);
+            let processed = if !trimmed.is_empty() && !edit_regex_scripts.is_empty() {
+                crate::service::performance::apply_regex_scripts(
+                    &trimmed,
+                    &edit_regex_scripts,
+                    crate::domain::stage::RegexPlacement::AiOutput,
+                    false,
+                )
+                .output
+            } else {
+                trimmed
+            };
+            if !processed.trim().is_empty() {
+                let raw_snapshot = processed.clone();
+                let cleaned_display = strip_mvu_tags_for_display_and_history(&processed);
                 let final_display = if cleaned_display.is_empty() {
-                    trimmed
+                    processed
                 } else {
                     cleaned_display
                 };
@@ -1146,6 +1268,9 @@ impl TheaterManager {
             .retain(|k, _| !to_remove.contains(k));
         session
             .branch_persona_dossiers
+            .retain(|k, _| !to_remove.contains(k));
+        session
+            .branch_universal_states
             .retain(|k, _| !to_remove.contains(k));
         session
             .branch_history_window_anchors
@@ -1768,14 +1893,35 @@ impl TheaterManager {
 
         // 1-3. Reuse cached `prepare_turn_request` assembly when valid `prepare_token` is supplied
         // (eliminating double E5 retrieval, Boa EJS VM execution, and duplicate `incvar` side effects).
+        let (fp_provider, fp_model) = resolve_session_route_for_fingerprint(&session, config);
+        let expected_context_fingerprint = compute_prepared_turn_context_fingerprint(
+            &card,
+            &preset,
+            &worldbooks,
+            fp_provider,
+            fp_model,
+            user_text,
+        );
         let cached_prepared = request_override
             .as_ref()
             .and_then(|ov| ov.prepare_token.as_deref())
-            .and_then(|tok| self.take_prepared_turn(tok, &session.id, generation_type));
+            .and_then(|tok| {
+                self.take_prepared_turn(
+                    tok,
+                    &session.id,
+                    generation_type,
+                    effective_parent_id.as_deref(),
+                    &expected_context_fingerprint,
+                )
+            });
         let branch_memory_tables =
             session.resolve_branch_memory_tables(effective_parent_id.as_deref());
         let (assembled, initial_local_vars, local_vars, lorebook_state) = if let Some(cached) = cached_prepared {
-            global_vars = cached.global_vars;
+            merge_var_delta(
+                &mut global_vars,
+                &cached.initial_global_vars,
+                &cached.global_vars,
+            );
             (
                 cached.assembled,
                 cached.initial_local_vars,
@@ -2447,9 +2593,11 @@ impl TheaterManager {
                 .applied_regex_names
                 .push(format!("MVU 变量更新 ({mvu_applied_ops} 项)"));
         }
+        let mvu_cleaned_lower = mvu_cleaned_raw.to_ascii_lowercase();
         let (post_table_raw, next_memory_tables, table_applied_ops) =
             if state.session.memory_table_enabled
-                || mvu_cleaned_raw.to_ascii_lowercase().contains("<memorytableupdate")
+                || mvu_cleaned_lower.contains("<memorytableupdate")
+                || mvu_cleaned_lower.contains("<tableedit")
             {
                 let base_tables = if state.branch_memory_tables.is_empty() {
                     default_theater_memory_tables()
@@ -2457,14 +2605,24 @@ impl TheaterManager {
                     state.branch_memory_tables.clone()
                 };
                 let tbl_res = extract_and_apply_memory_table_updates(&mvu_cleaned_raw, &base_tables);
+                let mut total_ops = tbl_res.applied_ops;
+                let mut latest_tables = tbl_res.updated_tables;
+                if mvu_cleaned_lower.contains("<tableedit") {
+                    let st_res = crate::service::performance::extract_and_apply_st_table_edit_updates(
+                        &mvu_cleaned_raw,
+                        &latest_tables,
+                    );
+                    total_ops += st_res.applied_ops;
+                    latest_tables = st_res.updated_tables;
+                }
                 (
                     tbl_res.cleaned_prose,
-                    if tbl_res.applied_ops > 0 {
-                        Some(tbl_res.updated_tables)
+                    if total_ops > 0 {
+                        Some(latest_tables)
                     } else {
                         None
                     },
-                    tbl_res.applied_ops,
+                    total_ops,
                 )
             } else {
                 (strip_memory_table_tags(&mvu_cleaned_raw), None, 0)
@@ -2730,6 +2888,9 @@ impl TheaterManager {
             if let Some(updated_tables) = next_memory_tables {
                 target.memory_tables = updated_tables;
             }
+            if !state.user_cancelled {
+                target.prompt_injections.retain(|inj| !inj.ephemeral);
+            }
             target.last_prompt_trace = Some(state.final_trace.clone());
             target.story_nodes.push(story_node);
             target.active_leaf_id = Some(state.turn_id.clone());
@@ -2760,6 +2921,7 @@ impl TheaterManager {
         if !state.user_cancelled {
             self.spawn_post_turn_memory_maintenance(&updated_session, &state.turn_id, config, event_bus);
             self.spawn_post_turn_persona_analyzer(&updated_session, &state.turn_id, config, event_bus);
+            self.spawn_post_turn_universal_status_refresh(&updated_session, &state.turn_id, config, event_bus);
             self.spawn_post_turn_auto_cg(&updated_session, &state.turn_id, config, event_bus);
         }
 
@@ -2970,15 +3132,36 @@ impl TheaterManager {
         let full_continue_turns = session.turns_for_node_path(Some(target_node.id.as_str()));
         let continue_nudge = build_continue_fallback_user_instruction(&preset, &existing_prose);
 
+        let (fp_provider, fp_model) = resolve_session_route_for_fingerprint(&session, config);
+        let expected_context_fingerprint = compute_prepared_turn_context_fingerprint(
+            &card,
+            &preset,
+            &worldbooks,
+            fp_provider,
+            fp_model,
+            anchor_user_text,
+        );
         let cached_prepared = request_override
             .as_ref()
             .and_then(|ov| ov.prepare_token.as_deref())
-            .and_then(|tok| self.take_prepared_turn(tok, &session.id, "continue"));
+            .and_then(|tok| {
+                self.take_prepared_turn(
+                    tok,
+                    &session.id,
+                    "continue",
+                    Some(target_node.id.as_str()),
+                    &expected_context_fingerprint,
+                )
+            });
         let branch_memory_tables =
             session.resolve_branch_memory_tables(Some(target_node.id.as_str()));
         let (assembled, initial_local_vars_continue, local_vars, lorebook_state) =
             if let Some(cached) = cached_prepared {
-                global_vars = cached.global_vars;
+                merge_var_delta(
+                    &mut global_vars,
+                    &cached.initial_global_vars,
+                    &cached.global_vars,
+                );
                 (
                     cached.assembled,
                     cached.initial_local_vars,
@@ -3041,7 +3224,11 @@ impl TheaterManager {
             };
 
         let primary_messages_owned: Vec<Value> = if use_assistant_prefill {
-            build_assistant_prefill_continue_messages(&assembled, &existing_prose)
+            build_assistant_prefill_continue_messages(
+                &assembled,
+                &existing_prose,
+                &preset.continue_postfix,
+            )
         } else {
             assembled.messages.clone()
         };
@@ -3676,9 +3863,11 @@ impl TheaterManager {
             .or_else(|| resolve_branch_stat_data(&state.context_turns, &state.card));
         let (cleaned_new_mvu, next_stat_data, mvu_applied_ops) =
             apply_mvu_update_if_present(&cleaned_new_raw, base_stat_data.as_ref());
+        let cleaned_new_mvu_lower = cleaned_new_mvu.to_ascii_lowercase();
         let (cleaned_new_tbl, next_memory_tables, table_applied_ops) =
             if state.session.memory_table_enabled
-                || cleaned_new_mvu.to_ascii_lowercase().contains("<memorytableupdate")
+                || cleaned_new_mvu_lower.contains("<memorytableupdate")
+                || cleaned_new_mvu_lower.contains("<tableedit")
             {
                 let base_tables = if state.branch_memory_tables.is_empty() {
                     default_theater_memory_tables()
@@ -3686,14 +3875,24 @@ impl TheaterManager {
                     state.branch_memory_tables.clone()
                 };
                 let tbl_res = extract_and_apply_memory_table_updates(&cleaned_new_mvu, &base_tables);
+                let mut total_ops = tbl_res.applied_ops;
+                let mut latest_tables = tbl_res.updated_tables;
+                if cleaned_new_mvu_lower.contains("<tableedit") {
+                    let st_res = crate::service::performance::extract_and_apply_st_table_edit_updates(
+                        &cleaned_new_mvu,
+                        &latest_tables,
+                    );
+                    total_ops += st_res.applied_ops;
+                    latest_tables = st_res.updated_tables;
+                }
                 (
                     tbl_res.cleaned_prose,
-                    if tbl_res.applied_ops > 0 {
-                        Some(tbl_res.updated_tables)
+                    if total_ops > 0 {
+                        Some(latest_tables)
                     } else {
                         None
                     },
-                    tbl_res.applied_ops,
+                    total_ops,
                 )
             } else {
                 (strip_memory_table_tags(&cleaned_new_mvu), None, 0)
@@ -3895,6 +4094,7 @@ impl TheaterManager {
         if !state.user_cancelled {
             self.spawn_post_turn_memory_maintenance(&updated_session, &state.turn_id, config, event_bus);
             self.spawn_post_turn_persona_analyzer(&updated_session, &state.turn_id, config, event_bus);
+            self.spawn_post_turn_universal_status_refresh(&updated_session, &state.turn_id, config, event_bus);
             self.spawn_post_turn_auto_cg(&updated_session, &state.turn_id, config, event_bus);
         }
 
@@ -4991,8 +5191,17 @@ mod turn_engine_wave_tests {
 
         // 2. CachedPreparedTurn MUST retain the intact multimodal image_url block for re-attach!
         let token = prepared["prepareToken"].as_str().unwrap();
+        let expected_fp = {
+            let cat = mgr.lock_catalog();
+            let s = cat.sessions.iter().find(|s| s.id == sess.id).unwrap();
+            let card = cat.cards.iter().find(|c| c.id == s.card_id).unwrap();
+            let preset = resolve_effective_preset(&cat, s, card);
+            let wbs = collect_active_worldbooks(&cat, s, Some(card));
+            let (prov, model) = resolve_session_route_for_fingerprint(s, &config);
+            compute_prepared_turn_context_fingerprint(card, &preset, &wbs, prov, model, "看看这张地图")
+        };
         let cached = mgr
-            .take_prepared_turn(token, &sess.id, "normal")
+            .take_prepared_turn(token, &sess.id, "normal", sess.active_leaf_id.as_deref(), &expected_fp)
             .expect("cached prepared turn present");
         let mut simulated_spreset_out = req_msgs.clone();
         let reattached =

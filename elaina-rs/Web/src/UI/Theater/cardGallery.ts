@@ -4,7 +4,12 @@ import type {
   TheaterCharacterCard,
   TheaterSession,
 } from "../../Service/theaterApi";
-import { extractScriptCgGalleryFromCard, resolveScriptCgTag } from "./scriptCgGallery";
+import {
+  extractJsBaseUrlConstants,
+  extractScriptCgGalleryFromCard,
+  resolveScriptCgTag,
+  sanitizeCardImageUrl,
+} from "./scriptCgGallery";
 
 export type CardGalleryItemSource =
   | "local_pack"
@@ -185,12 +190,9 @@ export function extractImageUrlsFromText(text: string): Array<{ url: string; alt
   if (!text) return [];
   const results: Array<{ url: string; alt: string }> = [];
   const seen = new Set<string>();
-  const push = (rawUrl: string, alt: string) => {
-    const clean = (rawUrl || "").trim().replace(/[),.;'"`]+$/, "");
-    if (!clean || clean.length < 6) return;
-    if (/^(?:javascript|vbscript):/i.test(clean)) return;
-    if (clean.includes("{{") || clean.includes("${") || clean.includes("data:image/removed")) return;
-    if (seen.has(clean)) return;
+  const push = (rawUrl: string, alt: string, opts?: { requireImageExt?: boolean }) => {
+    const clean = sanitizeCardImageUrl(rawUrl, opts);
+    if (!clean || seen.has(clean)) return;
     seen.add(clean);
     results.push({ url: clean, alt: (alt || "").trim() });
   };
@@ -210,16 +212,51 @@ export function extractImageUrlsFromText(text: string): Array<{ url: string; alt
     push(url, altMatch?.[1] || altMatch?.[2] || "");
   }
 
-  // 3. CSS background-image: url(...)
+  // 3. CSS background-image / mask url(...) — strip @import/@font-face stylesheet/font imports first
+  const cssWithoutImports = text.replace(/@import\s+url\([^)]*\)\s*;?/gi, "");
   const cssUrlRe = /url\(\s*['"]?((?:https?:\/\/|data:image\/)[^'")\s]+)['"]?\s*\)/gi;
-  while ((m = cssUrlRe.exec(text)) !== null) {
-    push(m[1], "");
+  while ((m = cssUrlRe.exec(cssWithoutImports)) !== null) {
+    push(m[1], "", { requireImageExt: true });
   }
 
   // 4. Bare HTTPS image URLs in lorebook / JSON / JS galleries
   const bareUrlRe = /https?:\/\/[^\s"'<>\\`)]+\.(?:png|jpg|jpeg|webp|gif|avif)(?:\?[^\s"'<>\\`)]*)?/gi;
   while ((m = bareUrlRe.exec(text)) !== null) {
     push(m[0], "");
+  }
+
+  // 5. Static JS base-URL constant concatenations: `BASE_URL + '/path/img.png'` or `` `${BASE_URL}/path/img.png` ``
+  const baseConsts = extractJsBaseUrlConstants(text);
+  const baseConstNames = Object.keys(baseConsts);
+  if (baseConstNames.length > 0) {
+    const staticConcatRe =
+      /\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\+\s*(['"`])([^'"`\r\n+$]{1,180}\.(?:png|jpe?g|webp|gif|avif|svg)(?:\?[^'"`\r\n+$]*)?)\2/gi;
+    while ((m = staticConcatRe.exec(text)) !== null) {
+      const base = baseConsts[m[1]];
+      if (!base) continue;
+      const suffix = m[3];
+      const joined =
+        base.endsWith("/") && suffix.startsWith("/")
+          ? `${base}${suffix.slice(1)}`
+          : !base.endsWith("/") && !suffix.startsWith("/")
+            ? `${base}/${suffix}`
+            : `${base}${suffix}`;
+      push(joined, "");
+    }
+    const staticTemplateRe =
+      /`\$\{([A-Za-z_$][A-Za-z0-9_$]*)\}([^`$\r\n+]{1,180}\.(?:png|jpe?g|webp|gif|avif|svg)(?:\?[^`$\r\n+]*)?)`/gi;
+    while ((m = staticTemplateRe.exec(text)) !== null) {
+      const base = baseConsts[m[1]];
+      if (!base) continue;
+      const suffix = m[2];
+      const joined =
+        base.endsWith("/") && suffix.startsWith("/")
+          ? `${base}${suffix.slice(1)}`
+          : !base.endsWith("/") && !suffix.startsWith("/")
+            ? `${base}/${suffix}`
+            : `${base}${suffix}`;
+      push(joined, "");
+    }
   }
 
   return results;
@@ -382,10 +419,12 @@ export function collectCardGalleryItems(params: {
       });
     }
 
-    // 4. Card embedded gallery assets (lorebook, regexScripts, greetings)
+    // 4. Card embedded gallery assets (structured script CG tables first for clean titles,
+    //    then lorebook, regexScripts, greetings)
     const seenCardUrls = new Set<string>();
-    const addCardAsset = (url: string, alt: string, groupName: string) => {
-      if (seenCardUrls.has(url)) return;
+    const addCardAsset = (rawUrl: string, alt: string, groupName: string) => {
+      const url = sanitizeCardImageUrl(rawUrl);
+      if (!url || seenCardUrls.has(url)) return;
       seenCardUrls.add(url);
       const localOverride = resolveLocalGalleryOverride(url);
       pushItem({
@@ -400,6 +439,14 @@ export function collectCardGalleryItems(params: {
       });
     };
 
+    if (scriptGallery) {
+      for (const asset of scriptGallery.allAssets) {
+        const title = asset.label
+          ? `${asset.charName} · ${asset.label}`
+          : `${asset.charName} · ${asset.poseName} #${asset.index + 1}`;
+        addCardAsset(asset.url, title, `${asset.charName} · ${asset.poseName}`);
+      }
+    }
     for (const entry of card.lorebook ?? []) {
       if (!entry.content) continue;
       const gName = entry.name?.trim() || "世界书图源";
@@ -418,15 +465,6 @@ export function collectCardGalleryItems(params: {
       if (!greet) continue;
       for (const hit of extractImageUrlsFromText(greet)) {
         addCardAsset(hit.url, hit.alt, `开场白 #${idx + 1}`);
-      }
-    }
-    if (scriptGallery) {
-      for (const asset of scriptGallery.allAssets) {
-        addCardAsset(
-          asset.url,
-          `${asset.charName} · ${asset.poseName} #${asset.index + 1}`,
-          `${asset.charName} · ${asset.poseName}`,
-        );
       }
     }
   }

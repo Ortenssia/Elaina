@@ -2504,6 +2504,8 @@ mod tests {
             probability: 100,
             group: String::new(),
             group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
             extensions: None,
         });
         let (merged_wb, wb_diff) = merge_worldbook_in_place(&wb_old, wb_new);
@@ -3089,6 +3091,8 @@ mod tests {
                 probability: 100,
                 group: String::new(),
                 group_weight: 100,
+                outlet_name: None,
+                delay_until_recursion: None,
                 extensions: None,
             }],
             updated_at: String::new(),

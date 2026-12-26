@@ -29,6 +29,8 @@ export interface CapturedTheaterHtmlWidget {
   placement?: "before_prose" | "after_prose";
   /** True when the widget is pure HTML+CSS with no executable scripts or inline event handlers. */
   isStaticLightHtml?: boolean;
+  /** True when pure HTML+CSS has no scripts/handlers/Vue directives, even with external `@import`/`<link rel="stylesheet">` fonts (safe for local-font Shadow DOM fallback). */
+  isStaticCssOnlyHtml?: boolean;
   /** True when synthesized from MVU `statData` without an explicit `<StatusPlaceHolderImpl/>` in floor text. */
   isSyntheticStatus?: boolean;
 }
@@ -241,6 +243,201 @@ export function parseDisplayJsRegex(
 }
 
 const ELAINA_MATCH_MACRO_SENTINEL = "\u0000ELAINA_MATCH\u0000";
+const MVU_CBS_MACRO_PROBE_RE =
+  /\{\{\s*(?:format_message_variable|get_message_variable|getvar)\s*::/i;
+
+function isMvuCbsValueTuple(val: unknown): val is [unknown, string] {
+  return (
+    Array.isArray(val) &&
+    val.length === 2 &&
+    typeof val[1] === "string" &&
+    (val[0] === null || typeof val[0] !== "object")
+  );
+}
+
+function splitMvuCbsPathSegments(rawPath: string): string[] {
+  const normalized = String(rawPath || "")
+    .trim()
+    .replace(/^stat_data(?=[./\[]|$)/i, "")
+    .replace(/^[./]+/, "");
+  if (!normalized) return [];
+  const segments: string[] = [];
+  let cur = "";
+  let i = 0;
+  while (i < normalized.length) {
+    const ch = normalized[i];
+    if (ch === "/" || ch === ".") {
+      if (cur) {
+        segments.push(cur.replace(/~1/g, "/").replace(/~0/g, "~"));
+        cur = "";
+      }
+      i += 1;
+    } else if (ch === "[") {
+      if (cur) {
+        segments.push(cur.replace(/~1/g, "/").replace(/~0/g, "~"));
+        cur = "";
+      }
+      const close = normalized.indexOf("]", i + 1);
+      if (close < 0) {
+        cur += normalized.slice(i);
+        break;
+      }
+      let inner = normalized.slice(i + 1, close).trim();
+      if (
+        (inner.startsWith("'") && inner.endsWith("'")) ||
+        (inner.startsWith('"') && inner.endsWith('"'))
+      ) {
+        inner = inner.slice(1, -1);
+      }
+      if (inner) segments.push(inner);
+      i = close + 1;
+    } else {
+      cur += ch;
+      i += 1;
+    }
+  }
+  if (cur) {
+    segments.push(cur.replace(/~1/g, "/").replace(/~0/g, "~"));
+  }
+  return segments;
+}
+
+function walkMvuStatSegments(root: unknown, segs: string[]): unknown {
+  let cur: unknown = root;
+  for (const seg of segs) {
+    if (seg === "__proto__" || seg === "constructor" || seg === "prototype") {
+      return undefined;
+    }
+    if (cur === null || cur === undefined) return undefined;
+    if (
+      Array.isArray(cur) &&
+      cur.length === 2 &&
+      typeof cur[1] === "string" &&
+      cur[0] !== null &&
+      typeof cur[0] === "object" &&
+      !Array.isArray(cur[0]) &&
+      seg !== "0" &&
+      seg !== "1"
+    ) {
+      cur = cur[0];
+    }
+    if (Array.isArray(cur)) {
+      const idx = Number(seg);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
+      cur = cur[idx];
+    } else if (typeof cur === "object") {
+      if (!Object.prototype.hasOwnProperty.call(cur, seg)) return undefined;
+      cur = (cur as Record<string, unknown>)[seg];
+    } else {
+      return undefined;
+    }
+  }
+  return cur;
+}
+
+function resolveMvuStatPath(
+  statData: Record<string, unknown> | null | undefined,
+  rawPath: string,
+): unknown {
+  if (!statData || typeof statData !== "object") return undefined;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return undefined;
+  if (/^stat_data$/i.test(trimmed)) return statData;
+  const segs = splitMvuCbsPathSegments(trimmed);
+  if (segs.length === 0) return undefined;
+  const direct = walkMvuStatSegments(statData, segs);
+  if (direct !== undefined) return direct;
+  const nestedStat = statData.stat_data;
+  if (nestedStat && typeof nestedStat === "object" && !Array.isArray(nestedStat)) {
+    const nestedHit = walkMvuStatSegments(nestedStat, segs);
+    if (nestedHit !== undefined) return nestedHit;
+  }
+  const flatKey = trimmed.replace(/^stat_data[./]/i, "");
+  if (
+    flatKey &&
+    flatKey !== "__proto__" &&
+    flatKey !== "constructor" &&
+    flatKey !== "prototype" &&
+    Object.prototype.hasOwnProperty.call(statData, flatKey)
+  ) {
+    return statData[flatKey];
+  }
+  return undefined;
+}
+
+function formatMvuCbsMacroValue(rawVal: unknown): string | undefined {
+  const val = isMvuCbsValueTuple(rawVal) ? rawVal[0] : rawVal;
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === "string") return val;
+  if (typeof val === "number") return Number.isFinite(val) ? String(val) : undefined;
+  if (typeof val === "boolean") return String(val);
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return String(val);
+  }
+}
+
+/**
+ * Expands MVU CBS variable macros (`{{format_message_variable::path}}`,
+ * `{{get_message_variable::path}}`, and `{{getvar::path}}` when resolving against `statData` /
+ * `stat_data.*`) in display regex output outside `<script>...</script>` spans.
+ *
+ * Unwraps MVU `[value, description]` tuple arrays by taking element `[0]` and gracefully
+ * returns an optional `::fallback` or `""` when absent, while leaving `<script>` bodies untouched.
+ */
+export function expandMvuCbsMacros(
+  text: string,
+  statData?: Record<string, unknown> | null,
+): string {
+  if (!text || !text.includes("{{") || !MVU_CBS_MACRO_PROBE_RE.test(text)) {
+    return text;
+  }
+
+  const expandSpan = (span: string): string =>
+    span.replace(
+      /\{\{\s*(format_message_variable|get_message_variable|getvar)\s*::([\s\S]*?)\}\}/gi,
+      (whole, rawKind: string, rawArgs: string) => {
+        const kind = rawKind.toLowerCase();
+        const parts = rawArgs.split("::");
+        const path = (parts[0] ?? "").trim();
+        const hasFallback = parts.length > 1;
+        const fallback = hasFallback ? parts.slice(1).join("::") : "";
+        const resolved = resolveMvuStatPath(statData, path);
+        const formatted = formatMvuCbsMacroValue(resolved);
+        if (formatted !== undefined) {
+          return formatted;
+        }
+        if (kind === "getvar") {
+          if (/^stat_data(?:$|[./\[])/i.test(path)) {
+            return hasFallback ? fallback : "";
+          }
+          return hasFallback ? fallback : whole;
+        }
+        return hasFallback ? fallback : "";
+      },
+    );
+
+  if (!/<script\b/i.test(text)) {
+    return expandSpan(text);
+  }
+
+  const scriptSpanRe = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
+  let out = "";
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = scriptSpanRe.exec(text)) !== null) {
+    if (m.index > cursor) {
+      out += expandSpan(text.slice(cursor, m.index));
+    }
+    out += m[0];
+    cursor = m.index + m[0].length;
+  }
+  if (cursor < text.length) {
+    out += expandSpan(text.slice(cursor));
+  }
+  return out;
+}
 
 /**
  * Expands `{{match}}`, `{{char}}`/`<char>`, and `{{user}}`/`<user>` inside a display regex
@@ -296,6 +493,7 @@ export function formatDisplayRegexCallbackArgs(
   trimStrings?: string[] | null,
   charName?: string,
   userName?: string,
+  statData?: Record<string, unknown> | null,
 ): string {
   const normalizedReplace = expandDisplayReplaceMacros(replaceString, charName, userName);
   const activeTrims = (trimStrings ?? []).filter((t) => Boolean(t));
@@ -366,7 +564,7 @@ export function formatDisplayRegexCallbackArgs(
   };
 
   if (!/<script\b/i.test(normalizedReplace)) {
-    return expandSpan(normalizedReplace, false);
+    return expandMvuCbsMacros(expandSpan(normalizedReplace, false), statData);
   }
 
   const scriptSpanRe = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
@@ -383,7 +581,7 @@ export function formatDisplayRegexCallbackArgs(
   if (cursor < normalizedReplace.length) {
     out += expandSpan(normalizedReplace.slice(cursor), false);
   }
-  return out;
+  return expandMvuCbsMacros(out, statData);
 }
 
 /**
@@ -396,9 +594,17 @@ export function applyDisplayRegexReplacement(
   trimStrings?: string[] | null,
   charName?: string,
   userName?: string,
+  statData?: Record<string, unknown> | null,
 ): string {
   return fullMatch.replace(singleRe, (...args: unknown[]) =>
-    formatDisplayRegexCallbackArgs(args, replaceString, trimStrings, charName, userName),
+    formatDisplayRegexCallbackArgs(
+      args,
+      replaceString,
+      trimStrings,
+      charName,
+      userName,
+      statData,
+    ),
   );
 }
 
@@ -684,7 +890,13 @@ export function isMvuVariableUpdateDebugScript(script: TheaterDisplayRegexScript
   );
 }
 
-export function isStaticLightHtmlMarkup(html: string): boolean {
+/**
+ * Returns true when an HTML fragment is pure HTML+CSS with zero executable scripts, inline
+ * event handlers, dangerous SVG/embed elements, or Vue template directives — even if it declares
+ * external `@import` / `<link rel="stylesheet">` web fonts (safe to render in Shadow DOM with
+ * local font fallback, e.g. in Canvas Stream history or iframe-budget-exhausted status slots).
+ */
+export function isStaticCssOnlyHtmlMarkup(html: string): boolean {
   const lower = (html ?? "").toLowerCase();
   if (!lower.trim()) return false;
   if (
@@ -702,7 +914,13 @@ export function isStaticLightHtmlMarkup(html: string): boolean {
     return false;
   }
   if (/\b(?:v-if|v-for|v-model|@click|:class|:style)=/i.test(lower)) return false;
-  // Route cards declaring external WebFont/CSS `@import` or `<link rel="stylesheet">`
+  return true;
+}
+
+export function isStaticLightHtmlMarkup(html: string): boolean {
+  if (!isStaticCssOnlyHtmlMarkup(html)) return false;
+  const lower = (html ?? "").toLowerCase();
+  // Route active-turn cards declaring external WebFont/CSS `@import` or `<link rel="stylesheet">`
   // into the isolated `elaina-sandbox` iframe so `/proxy` handles external assets cleanly.
   if (/@import\s+(?:url\s*\(|["'])/i.test(lower)) return false;
   if (/<link\b[^>]*rel\s*=\s*["']?stylesheet/i.test(lower)) return false;
@@ -740,6 +958,88 @@ function escapeHtmlText(raw: string): string {
     .replace(/"/g, "&quot;");
 }
 
+const LIGHT_HTML_BLOCK_TAG_RE =
+  /^<\/?(?:div|p|section|article|aside|header|footer|details|summary|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|blockquote|pre|h[1-6]|hr|br)\b/i;
+
+function hasLightHtmlMarkdownTokens(raw: string): boolean {
+  return (
+    raw.includes("```") ||
+    raw.includes("**") ||
+    raw.includes("~~") ||
+    raw.includes("`") ||
+    raw.includes("*") ||
+    /^[ \t]*>/m.test(raw)
+  );
+}
+
+function convertBlockquoteLinesInLightHtml(source: string): string {
+  if (!/^[ \t]*>/m.test(source)) return source;
+  const lines = source.split(/\r?\n/);
+  const outLines: string[] = [];
+  let quoteBuf: string[] = [];
+  let inTag = false;
+  let attrQuote: string | null = null;
+
+  const advanceTagState = (text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inTag) {
+        if (attrQuote) {
+          if (ch === attrQuote) attrQuote = null;
+        } else if (ch === '"' || ch === "'") {
+          attrQuote = ch;
+        } else if (ch === ">") {
+          inTag = false;
+        }
+      } else if (ch === "<" && i + 1 < text.length && /[a-zA-Z/!]/.test(text[i + 1])) {
+        inTag = true;
+      }
+    }
+  };
+
+  const flushQuotes = () => {
+    if (quoteBuf.length === 0) return;
+    // Trim leading/trailing empty quote lines; skip emitting an empty blockquote shell.
+    let start = 0;
+    let end = quoteBuf.length;
+    while (start < end && !quoteBuf[start].trim()) start += 1;
+    while (end > start && !quoteBuf[end - 1].trim()) end -= 1;
+    if (start < end) {
+      outLines.push(
+        `<blockquote class="elaina-md-blockquote">${quoteBuf.slice(start, end).join("<br>")}</blockquote>`,
+      );
+    }
+    quoteBuf = [];
+  };
+
+  for (const line of lines) {
+    const bqMatch = !inTag ? line.match(/^[ \t]*>[ \t]?(.*)$/) : null;
+    if (bqMatch) {
+      const innerLine = bqMatch[1] ?? "";
+      quoteBuf.push(innerLine);
+      advanceTagState(innerLine);
+    } else {
+      flushQuotes();
+      outLines.push(line);
+      advanceTagState(line);
+    }
+  }
+  flushQuotes();
+
+  return outLines.join("\n");
+}
+
+function convertInlineMarkdownInLightHtmlSegment(text: string): string {
+  return text
+    .replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<strong><em>$1</em></strong>")
+    .replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/~~([^~\n]+?)~~/g, "<del>$1</del>")
+    .replace(
+      /(^|[\s\u4E00-\u9FFF，。！？、；：“”「」『』【】（）()])\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?=$|[\s\u4E00-\u9FFF，。！？、；：“”「」『』【】（）()])/g,
+      "$1<em>$2</em>",
+    );
+}
+
 function convertMarkdownInsideLightHtmlBody(body: string): string {
   if (!body) return body;
   const preserved: string[] = [];
@@ -747,6 +1047,12 @@ function convertMarkdownInsideLightHtmlBody(body: string): string {
     const idx = preserved.length;
     preserved.push(fragment);
     return `@@ELAINA_LHTML_KEEP_${idx}@@`;
+  };
+  const inlineCodes: string[] = [];
+  const stashInlineCode = (fragment: string) => {
+    const idx = inlineCodes.length;
+    inlineCodes.push(fragment);
+    return `@@ELAINA_LHTML_ICODE_${idx}@@`;
   };
 
   // Protect existing `<style>`, `<script>`, `<pre>`, `<code>` blocks from Markdown transforms.
@@ -768,22 +1074,94 @@ function convertMarkdownInsideLightHtmlBody(body: string): string {
     );
   }
 
-  // Convert basic inline Markdown (`**bold**`, `*italic*`) in non-tag text spans inside `<details>`.
-  if (working.includes("**") || working.includes("*")) {
+  // Convert consecutive Markdown blockquote lines (`> ...`) outside HTML tags into styled `<blockquote>`.
+  if (/^[ \t]*>/m.test(working)) {
+    working = convertBlockquoteLinesInLightHtml(working);
+  }
+
+  // Convert inline backtick code first and stash with a non-tag placeholder so `**`/`*`/`~~`
+  // inside backticks are untouched while outer `**...`code`...**` spans cleanly across it.
+  if (working.includes("`")) {
     working = working
       .split(/(<[^>]+>|@@ELAINA_LHTML_KEEP_\d+@@)/g)
       .map((part) => {
         if (!part || part.startsWith("<") || part.startsWith("@@ELAINA_LHTML_KEEP_")) {
           return part;
         }
-        return part
-          .replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>")
-          .replace(
-            /(^|[\s\u4E00-\u9FFF，。！？、；：“”「」『』（）()])\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?=$|[\s\u4E00-\u9FFF，。！？、；：“”「」『』（）()])/g,
-            "$1<em>$2</em>",
-          );
+        return part.replace(/`([^`\n]+?)`/g, (_m, codeText: string) =>
+          stashInlineCode(`<code class="elaina-md-inline-code">${escapeHtmlText(codeText)}</code>`),
+        );
       })
       .join("");
+  }
+
+  // Convert inline Markdown (`***...***`, `**...**`, `~~...~~`, CJK/space-bounded `*...*`),
+  // including `**` pairs spanning across inline HTML tags (e.g. `**<span style="...">“调剂”</span>**`).
+  if (working.includes("**") || working.includes("~~") || working.includes("*")) {
+    const parts = working.split(/(<[^>]+>|@@ELAINA_LHTML_KEEP_\d+@@)/g);
+    let crossBoldOpen = false;
+
+    const hasClosingCrossBoldAhead = (startIdx: number): boolean => {
+      for (let j = startIdx; j < parts.length; j++) {
+        const p = parts[j];
+        if (!p) continue;
+        if (p.startsWith("@@ELAINA_LHTML_KEEP_")) return false;
+        if (p.startsWith("<")) {
+          if (LIGHT_HTML_BLOCK_TAG_RE.test(p)) return false;
+          continue;
+        }
+        const nlIdx = p.indexOf("\n");
+        const sameLine = nlIdx === -1 ? p : p.slice(0, nlIdx);
+        if (sameLine.includes("**")) return true;
+        if (nlIdx !== -1) return false;
+      }
+      return false;
+    };
+
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part) continue;
+      if (part.startsWith("<") || part.startsWith("@@ELAINA_LHTML_KEEP_")) {
+        continue;
+      }
+
+      let prefix = "";
+      let rest = part;
+
+      if (crossBoldOpen) {
+        const closeIdx = rest.indexOf("**");
+        if (closeIdx !== -1) {
+          const beforeClose = rest.slice(0, closeIdx);
+          prefix = `${convertInlineMarkdownInLightHtmlSegment(beforeClose)}</strong>`;
+          rest = rest.slice(closeIdx + 2);
+          crossBoldOpen = false;
+        } else {
+          parts[i] = convertInlineMarkdownInLightHtmlSegment(rest);
+          continue;
+        }
+      }
+
+      let converted = convertInlineMarkdownInLightHtmlSegment(rest);
+      const lastNl = converted.lastIndexOf("\n");
+      const tailLine = lastNl === -1 ? converted : converted.slice(lastNl + 1);
+      const strayBoldIdx = tailLine.lastIndexOf("**");
+      if (strayBoldIdx !== -1 && hasClosingCrossBoldAhead(i + 1)) {
+        const absIdx = lastNl === -1 ? strayBoldIdx : lastNl + 1 + strayBoldIdx;
+        converted = `${converted.slice(0, absIdx)}<strong>${converted.slice(absIdx + 2)}`;
+        crossBoldOpen = true;
+      }
+
+      parts[i] = prefix + converted;
+    }
+
+    working = parts.join("");
+  }
+
+  if (inlineCodes.length > 0) {
+    working = working.replace(
+      /@@ELAINA_LHTML_ICODE_(\d+)@@/g,
+      (_m, idx: string) => inlineCodes[Number(idx)] ?? "",
+    );
   }
 
   return working.replace(
@@ -824,25 +1202,30 @@ export function findBalancedBlockEnd(
 }
 
 /**
- * Normalizes static light-HTML fragments (`<details>` foldouts, light status cards):
+ * Normalizes static light-HTML fragments (`<details>` foldouts, inline-styled prose paragraphs,
+ * light status cards):
  * 1. When a `<details>` element has no `<summary>` child, synthesizes a readable `<summary>`
  *    (`状态详情` for status/KV bodies, otherwise `展开附注`) to prevent Chromium's raw `► 详细信息`.
- * 2. Converts raw fenced Markdown blocks (```` ```...``` ````) and inline emphasis inside `<details>`
- *    into styled `<pre><code>` / `<strong>` / `<em>` so raw triple backticks never print verbatim.
+ * 2. Converts raw fenced Markdown blocks (```` ```...``` ````), blockquotes (`> ...`), inline code,
+ *    and inline emphasis (`***`, `**`, `~~`, `*`) inside any static light-HTML fragment so raw
+ *    Markdown syntax never leaks verbatim alongside inline `<span style="...">` regex highlights.
  */
 export function normalizeStaticLightHtmlFragment(
   rawHtml: string,
   options?: { isStatusContext?: boolean },
 ): string {
-  if (
-    !rawHtml ||
-    (!rawHtml.includes("<details") && !rawHtml.includes("<DETAILS") && !rawHtml.includes("```"))
-  ) {
+  if (!rawHtml) {
+    return rawHtml;
+  }
+  const hasDetails = /<details\b/i.test(rawHtml);
+  const hasMdTokens = hasLightHtmlMarkdownTokens(rawHtml);
+  if (!hasDetails && !hasMdTokens) {
     return rawHtml;
   }
 
   let out = rawHtml;
-  if (/<details\b/i.test(out)) {
+  const allowOuterMd = hasMdTokens && isStaticLightHtmlMarkup(out);
+  if (hasDetails) {
     const openRe = /<details\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
     let cursor = 0;
     let rebuilt = "";
@@ -868,14 +1251,30 @@ export function normalizeStaticLightHtmlFragment(
         const label = looksLikeStatus ? "状态详情" : "展开附注";
         finalInner = `<summary class="elaina-auto-summary">${label}</summary>\n${normalizedInner.trimStart()}`;
       }
-      rebuilt += out.slice(cursor, openEnd) + finalInner + out.slice(closeTagStart, closeEnd);
+      const beforeChunk = out.slice(cursor, openStart);
+      const normalizedBefore =
+        allowOuterMd && hasLightHtmlMarkdownTokens(beforeChunk)
+          ? convertMarkdownInsideLightHtmlBody(beforeChunk)
+          : beforeChunk;
+      rebuilt +=
+        normalizedBefore +
+        out.slice(openStart, openEnd) +
+        finalInner +
+        out.slice(closeTagStart, closeEnd);
       cursor = closeEnd;
       openRe.lastIndex = closeEnd;
     }
     if (cursor > 0) {
-      out = rebuilt + out.slice(cursor);
+      const tailChunk = out.slice(cursor);
+      const normalizedTail =
+        allowOuterMd && hasLightHtmlMarkdownTokens(tailChunk)
+          ? convertMarkdownInsideLightHtmlBody(tailChunk)
+          : tailChunk;
+      out = rebuilt + normalizedTail;
+    } else if (allowOuterMd) {
+      out = convertMarkdownInsideLightHtmlBody(out);
     }
-  } else if (out.includes("```") && isStaticLightHtmlMarkup(out)) {
+  } else if (allowOuterMd) {
     out = convertMarkdownInsideLightHtmlBody(out);
   }
 
@@ -1044,6 +1443,124 @@ export function expandNestedWidgetSentinels(
   );
 }
 
+// ── Chained MVU Debug Wrapper Stripping ─────────────────────────────────────────────────────
+
+/**
+ * Strips raw MVU debug `<details>...</details>` (plus any `<div>` whose sole content was the
+ * stripped `<details>`), sibling `<style>` sheets, `<pre>`/`<code>` debug capture containers,
+ * and raw capture backreferences from an `isMvuVariableUpdateDebugScript()` replacement while
+ * preserving any standalone downstream mount/trigger elements (e.g. `<div data-wentian-hud-slot="1"></div>`).
+ */
+function stripMvuDebugWrapperFromReplacement(replaceString: string): string {
+  if (!replaceString) return "";
+  const DETAILS_SENTINEL = "\u0000ELAINA_STRIPPED_DEBUG_DETAILS\u0000";
+
+  let working = replaceString;
+  const openRe = /<details\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+  let rebuilt = "";
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = openRe.exec(working)) !== null) {
+    const openStart = match.index;
+    const openEnd = openStart + match[0].length;
+    const closeEnd = findBalancedBlockEnd(working, "details", openEnd);
+    if (closeEnd === -1) break;
+    rebuilt += working.slice(cursor, openStart) + DETAILS_SENTINEL;
+    cursor = closeEnd;
+    openRe.lastIndex = closeEnd;
+  }
+  if (cursor > 0) {
+    working = rebuilt + working.slice(cursor);
+  }
+
+  // Remove only `<div>` containers that wrapped stripped `<details>` blocks and have no other content.
+  // Sibling empty mount slots like `<div data-wentian-hud-slot="1"></div>` contain no sentinel and survive.
+  const emptyDebugDivRe = new RegExp(
+    `<div\\b(?:(?:"[^"]*"|'[^']*'|[^>"'])*)>(?:\\s|${DETAILS_SENTINEL})*${DETAILS_SENTINEL}(?:\\s|${DETAILS_SENTINEL})*<\\/div\\s*>`,
+    "gi",
+  );
+  let prev = "";
+  while (prev !== working) {
+    prev = working;
+    working = working.replace(emptyDebugDivRe, DETAILS_SENTINEL);
+  }
+  working = working.split(DETAILS_SENTINEL).join("");
+
+  // Remove `<style>...</style>` sheets belonging to the stripped debug box.
+  working = working.replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "");
+
+  // Remove `<pre>`/`<code>` debug wrappers that dump raw capture backreferences.
+  working = working.replace(
+    /<(pre|code)\b[^>]*>[\s\S]*?(?:\$(?:\d{1,2}|&|<[^>]+>)|\{\{match\}\})[\s\S]*?<\/\1\s*>/gi,
+    "",
+  );
+
+  // Strip raw capture backreferences so raw `<UpdateVariable>`/`<JSONPatch>` payloads never leak.
+  working = working.replace(/\$(?:\d{1,2}|&|<[^>]+>)|\{\{match\}\}/gi, "");
+
+  return working.trim();
+}
+
+/**
+ * Checks whether any subsequent eligible display regex (`currentIdx + 1 .. scripts.length - 1`)
+ * matches the non-debug trigger remainder of an `isMvuVariableUpdateDebugScript()` replacement.
+ * Returns the cleaned trigger template to preserve when matched, or `null` to keep stripping to `""`.
+ */
+function resolveMvuDebugDownstreamTrigger(
+  replaceString: string,
+  scripts: TheaterDisplayRegexScriptLike[],
+  currentIdx: number,
+  floorDepth: number,
+  charName?: string,
+  userName?: string,
+): string | null {
+  const rawReplace = (replaceString ?? "").trim();
+  if (!rawReplace) return null;
+  const cleaned = stripMvuDebugWrapperFromReplacement(rawReplace);
+  if (!cleaned) return null;
+
+  for (let j = currentIdx + 1; j < scripts.length; j++) {
+    const next = scripts[j];
+    if (!next?.enabled || !next.findRegex?.trim()) continue;
+    if (next.promptOnly && !next.markdownOnly) continue;
+    if (
+      typeof next.minDepth === "number" &&
+      Number.isFinite(next.minDepth) &&
+      floorDepth < next.minDepth
+    ) {
+      continue;
+    }
+    if (
+      typeof next.maxDepth === "number" &&
+      Number.isFinite(next.maxDepth) &&
+      floorDepth > next.maxDepth
+    ) {
+      continue;
+    }
+    if (
+      next.placement &&
+      next.placement.length > 0 &&
+      !next.placement.includes("ai_output")
+    ) {
+      continue;
+    }
+    const nextRe = parseDisplayJsRegex(
+      next.findRegex,
+      next.substituteRegex,
+      charName,
+      userName,
+    );
+    if (!nextRe) continue;
+    const probeRe = new RegExp(nextRe.source, nextRe.flags.replace("g", ""));
+    // Ignore universal/catch-all matchers that match empty strings or arbitrary plain prose.
+    if (probeRe.test("") || probeRe.test("elaina_plain_probe_text")) continue;
+    if (probeRe.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return null;
+}
+
 // ── Unified Display Regex Runner ────────────────────────────────────────────────────────────
 
 /**
@@ -1058,7 +1575,8 @@ export function expandNestedWidgetSentinels(
  * - `widgetPolicy: "capture"` (TavernCompat): hoists HTML widgets into `@@ELAINA_TAVERN_WIDGET_N@@`
  *   sentinels with verbatim chained-sentinel lookahead, hoists pure `<style>` fragments into
  *   `sharedStyles`, synthesizes `<StatusPlaceHolderImpl/>` when `statData` is present, and
- *   strips MVU variable-update debug scripts without mounting debug cards.
+ *   strips MVU variable-update debug scripts without mounting debug cards (preserving
+ *   downstream mount/trigger elements matched by subsequent display regexes).
  */
 export function runTheaterDisplayRegexScripts(
   text: string,
@@ -1072,7 +1590,7 @@ export function runTheaterDisplayRegexScripts(
 
   if (!scripts || scripts.length === 0) {
     return {
-      text: text ?? "",
+      text: expandMvuCbsMacros(text ?? "", options?.statData),
       inlineWidgets,
       consumedInlineSlots,
       statusWidgets,
@@ -1158,6 +1676,7 @@ export function runTheaterDisplayRegexScripts(
                 script.trimStrings,
                 charName,
                 userName,
+                options?.statData,
               ),
             );
           } else {
@@ -1171,6 +1690,7 @@ export function runTheaterDisplayRegexScripts(
               script.trimStrings,
               charName,
               userName,
+              options?.statData,
             ),
           );
         }
@@ -1182,7 +1702,10 @@ export function runTheaterDisplayRegexScripts(
 
     // ── Capture Policy (TavernCompat) ───────────────────────────────────────────────────────
     if (isMvuVariableUpdateDebugScript(script)) {
-      // Strip raw matched MVU debug tags without mounting a debug box widget.
+      // Strip raw matched MVU debug tags without mounting a debug box widget, EXCEPT when a
+      // subsequent eligible display regex matches a downstream mount/trigger element emitted
+      // alongside the debug wrapper (e.g. `<div data-wentian-hud-slot="1"></div>`): in that
+      // case strip only the debug wrapper and preserve the trigger so downstream HUDs fire.
       const debugRe = parseDisplayJsRegex(
         script.findRegex,
         script.substituteRegex,
@@ -1191,8 +1714,29 @@ export function runTheaterDisplayRegexScripts(
       );
       if (debugRe) {
         debugRe.lastIndex = 0;
+        const downstreamTrigger = resolveMvuDebugDownstreamTrigger(
+          script.replaceString,
+          scripts,
+          idx,
+          floorDepth,
+          charName,
+          userName,
+        );
         try {
-          working = working.replace(debugRe, "");
+          if (downstreamTrigger) {
+            working = working.replace(debugRe, (...args: unknown[]) =>
+              formatDisplayRegexCallbackArgs(
+                args,
+                downstreamTrigger,
+                script.trimStrings,
+                charName,
+                userName,
+                options?.statData,
+              ),
+            );
+          } else {
+            working = working.replace(debugRe, "");
+          }
         } catch {
           // ignore malformed regex
         }
@@ -1334,6 +1878,12 @@ export function runTheaterDisplayRegexScripts(
         const prosePreservingStatus = isStatus
           ? splitProsePreservingStatusTemplate(script.replaceString)
           : null;
+        const statusTemplateForBackrefCheck = prosePreservingStatus
+          ? prosePreservingStatus.htmlTemplate
+          : script.replaceString;
+        const statusHasCaptureBackref =
+          isStatus && /\$(?:\d+|&|`|'|<[^>]+>)|\{\{match\}\}/i.test(statusTemplateForBackrefCheck);
+        let emittedStatusForScript = false;
 
         working = working.replace(globalRe, (...args: unknown[]) => {
           const fullMatch = String(args[0] ?? "");
@@ -1347,14 +1897,22 @@ export function runTheaterDisplayRegexScripts(
                 script.trimStrings,
                 charName,
                 userName,
+                options?.statData,
               )
             : "";
+          // For status regexes whose replacement has no capture backrefs (`$1`/`$&`/`{{match}}`),
+          // emit at most 1 status widget per script while stripping all duplicate placeholder matches.
+          if (isStatus && !statusHasCaptureBackref && emittedStatusForScript) {
+            matchedCount += 1;
+            return prosePreservingStatus ? preservedProse : "";
+          }
           const replacedFragment = formatDisplayRegexCallbackArgs(
             args,
             prosePreservingStatus ? prosePreservingStatus.htmlTemplate : script.replaceString,
             script.trimStrings,
             charName,
             userName,
+            options?.statData,
           );
           const rawCleanedHtml = unwrapHtmlCodeFence(replacedFragment);
           matchedCount += 1;
@@ -1374,6 +1932,7 @@ export function runTheaterDisplayRegexScripts(
             inlineWidgets,
             consumedInlineSlots,
           );
+          const isStaticCssOnly = isStaticCssOnlyHtmlMarkup(expandedHtml);
           const isStatic = !isStatus && isStaticLightHtmlMarkup(expandedHtml);
           const cleanedHtml = isStatic ? normalizeStatic(expandedHtml) : expandedHtml;
           // For static light-HTML widgets carrying `<style>` alongside markup (e.g. `女神堕落系统`
@@ -1393,8 +1952,10 @@ export function runTheaterDisplayRegexScripts(
             html: cleanedHtml,
             isStatusWidget: isStatus,
             isStaticLightHtml: isStatic,
+            isStaticCssOnlyHtml: isStaticCssOnly,
           };
           if (isStatus) {
+            emittedStatusForScript = true;
             statusWidgets.push(widget);
             return prosePreservingStatus ? preservedProse : "";
           }
@@ -1417,6 +1978,7 @@ export function runTheaterDisplayRegexScripts(
             script.trimStrings,
             charName,
             userName,
+            options?.statData,
           );
           const cleanedHtml = unwrapHtmlCodeFence(synthetic);
           if (cleanedHtml) {
@@ -1426,6 +1988,7 @@ export function runTheaterDisplayRegexScripts(
               html: cleanedHtml,
               isStatusWidget: true,
               isStaticLightHtml: false,
+              isStaticCssOnlyHtml: isStaticCssOnlyHtmlMarkup(cleanedHtml),
               isSyntheticStatus: true,
             });
           }
@@ -1446,6 +2009,7 @@ export function runTheaterDisplayRegexScripts(
           script.trimStrings,
           charName,
           userName,
+          options?.statData,
         ),
       );
     } catch {
@@ -1454,12 +2018,61 @@ export function runTheaterDisplayRegexScripts(
   }
 
   return {
-    text: working,
+    text: expandMvuCbsMacros(working, options?.statData),
     inlineWidgets,
     consumedInlineSlots,
-    statusWidgets,
+    statusWidgets: dedupeStatusWidgets(statusWidgets),
     sharedStyles,
   };
+}
+
+function hashNormalizedHtml(normalized: string): string {
+  // Fast dual 32-bit FNV-1a / DJB2 fingerprint paired with exact length to deduplicate
+  // identical status widgets per floor cleanly (even 500KB+ HTML templates).
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2, 33) ^ code;
+  }
+  return `${normalized.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+}
+
+/**
+ * Deduplicates identical `statusWidgets` per floor by normalized HTML hash (and exact
+ * normalized-string verification on hash hit), preferring the first non-synthetic entry.
+ */
+export function dedupeStatusWidgets(
+  widgets: CapturedTheaterHtmlWidget[],
+): CapturedTheaterHtmlWidget[] {
+  if (widgets.length <= 1) return widgets;
+  const out: CapturedTheaterHtmlWidget[] = [];
+  const buckets = new Map<string, Array<{ index: number; normalized: string }>>();
+
+  for (const widget of widgets) {
+    const normalized = widget.html
+      .replace(/>\s+</g, "><")
+      .replace(/\s+/g, " ")
+      .trim();
+    const key = hashNormalizedHtml(normalized);
+    const bucket = buckets.get(key);
+    if (bucket) {
+      const match = bucket.find((entry) => entry.normalized === normalized);
+      if (match) {
+        if (out[match.index].isSyntheticStatus && !widget.isSyntheticStatus) {
+          out[match.index] = widget;
+        }
+        continue;
+      }
+      bucket.push({ index: out.length, normalized });
+    } else {
+      buckets.set(key, [{ index: out.length, normalized }]);
+    }
+    out.push(widget);
+  }
+  return out;
 }
 
 /**
@@ -1472,6 +2085,7 @@ export function applyTheaterDisplayRegexScripts(
     floorDepth?: number;
     charName?: string;
     userName?: string;
+    statData?: Record<string, unknown> | null;
   },
 ): string {
   return runTheaterDisplayRegexScripts(rawText, scripts, {
@@ -1479,5 +2093,6 @@ export function applyTheaterDisplayRegexScripts(
     floorDepth: options?.floorDepth,
     charName: options?.charName,
     userName: options?.userName,
+    statData: options?.statData,
   }).text;
 }

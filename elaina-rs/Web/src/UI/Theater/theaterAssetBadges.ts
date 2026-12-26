@@ -1,8 +1,10 @@
 import {
   isSPresetOutputActive,
   isSPresetRequestActive,
+  type TheaterCharacterCard,
   type TheaterPreset,
   type TheaterRegexScript,
+  type TheaterSessionSummary,
   type TheaterWorldbook,
 } from "../../Service/theaterApi";
 import { scriptProducesHtmlSkinWidget } from "./renderers/theaterDisplayRegex";
@@ -15,9 +17,49 @@ export interface TheaterAssetBadge {
   title?: string;
 }
 
+export interface WorldbookCardBindingEntry {
+  id: string;
+  name: string;
+  source: "declared" | "pref" | "session";
+}
+
+export interface WorldbookCardBindingInfo {
+  boundCards: WorldbookCardBindingEntry[];
+  declaredCards: Array<{ id: string; name: string }>;
+  prefCards: Array<{ id: string; name: string }>;
+  sessionCount: number;
+  isCardBound: boolean;
+  isDynamicCardGenerated: boolean;
+  summaryLabel: string;
+  tooltip: string;
+}
+
+export interface PresetCardBindingInfo {
+  boundCards: Array<{ id: string; name: string }>;
+  pinnedSessionCount: number;
+  isGlobalDefault: boolean;
+  isCardBound: boolean;
+  summaryLabel: string;
+  tooltip: string;
+}
+
+export interface WorldbookBindingContext {
+  cards?: TheaterCharacterCard[];
+  cardWorldbookPrefs?: Record<string, string[]>;
+  sessions?: TheaterSessionSummary[];
+}
+
+export interface PresetBindingContext {
+  cards?: TheaterCharacterCard[];
+  cardPresetPrefs?: Record<string, string>;
+  sessions?: TheaterSessionSummary[];
+  activePresetId?: string | null;
+}
+
 export type PresetAssetCategory =
   | "general"
   | "dedicated"
+  | "card_bound"
   | "spreset"
   | "scripted"
   | "anti_truncation";
@@ -27,6 +69,7 @@ export interface PresetAssetClassification {
   effectiveScopeTag: string;
   isExplicitScopeTag: boolean;
   isDedicated: boolean;
+  isCardBound: boolean;
   category: PresetAssetCategory;
   hasSpreset: boolean;
   spresetActive: boolean;
@@ -35,6 +78,7 @@ export interface PresetAssetClassification {
   enabledHelperScriptCount: number;
   htmlSkinRegexCount: number;
   promptSofteningRegexCount: number;
+  cardBinding: PresetCardBindingInfo;
   badges: TheaterAssetBadge[];
 }
 
@@ -44,10 +88,12 @@ export interface WorldbookAssetClassification {
   effectiveScopeTag: string;
   isExplicitScopeTag: boolean;
   isDedicated: boolean;
+  isCardBound: boolean;
   category: WorldbookAssetCategory;
   gvuNamespace: string | null;
   linkedGlobalRegexIds: string[];
   linkedGlobalRegexEnabledCount: number;
+  cardBinding: WorldbookCardBindingInfo;
   badges: TheaterAssetBadge[];
 }
 
@@ -79,6 +125,195 @@ export const WORLDBOOK_SCOPE_QUICK_OPTIONS: string[] = [
   "自定义词条",
 ];
 
+export function normalizeWorldbookLinkName(raw?: string | null): string {
+  return (raw ?? "")
+    .trim()
+    .replace(/\.json$/i, "")
+    .trim()
+    .toLowerCase();
+}
+
+export function worldbookMatchesCardLinks(
+  wb: Pick<TheaterWorldbook, "name">,
+  card?: Pick<TheaterCharacterCard, "linkedWorldbooks"> | null,
+): boolean {
+  if (!card?.linkedWorldbooks?.length) return false;
+  const wbNorm = normalizeWorldbookLinkName(wb.name);
+  if (!wbNorm) return false;
+  return card.linkedWorldbooks.some((link) => normalizeWorldbookLinkName(link) === wbNorm);
+}
+
+function formatBoundCardSummary(names: string[], prefix = "🔗 绑卡"): string {
+  if (names.length === 0) return "";
+  const first = names[0].length > 10 ? `${names[0].slice(0, 9)}…` : names[0];
+  return names.length === 1 ? `${prefix} · ${first}` : `${prefix} · ${first} +${names.length - 1}`;
+}
+
+export function resolveWorldbookCardBindings(
+  wb: Pick<TheaterWorldbook, "id" | "name" | "scopeTag">,
+  cards: TheaterCharacterCard[] = [],
+  cardWorldbookPrefs: Record<string, string[]> = {},
+  sessions: TheaterSessionSummary[] = [],
+): WorldbookCardBindingInfo {
+  const cardById = new Map<string, TheaterCharacterCard>();
+  for (const c of cards) cardById.set(c.id, c);
+
+  const boundMap = new Map<string, WorldbookCardBindingEntry>();
+  const declaredCards: Array<{ id: string; name: string }> = [];
+  const prefCards: Array<{ id: string; name: string }> = [];
+
+  for (const card of cards) {
+    if (worldbookMatchesCardLinks(wb, card)) {
+      declaredCards.push({ id: card.id, name: card.name });
+      boundMap.set(card.id, { id: card.id, name: card.name, source: "declared" });
+    }
+  }
+
+  for (const [cardId, wbIds] of Object.entries(cardWorldbookPrefs ?? {})) {
+    if (!Array.isArray(wbIds) || !wbIds.includes(wb.id)) continue;
+    const card = cardById.get(cardId);
+    const name = card?.name ?? cardId;
+    prefCards.push({ id: cardId, name });
+    if (!boundMap.has(cardId)) {
+      boundMap.set(cardId, { id: cardId, name, source: "pref" });
+    }
+  }
+
+  let sessionCount = 0;
+  for (const sess of sessions) {
+    if ((sess.worldbookIds ?? []).includes(wb.id)) {
+      sessionCount += 1;
+      if (!boundMap.has(sess.cardId)) {
+        const card = cardById.get(sess.cardId);
+        if (card) {
+          boundMap.set(card.id, { id: card.id, name: card.name, source: "session" });
+        }
+      }
+    }
+  }
+
+  const boundCards = Array.from(boundMap.values());
+  const isDynamicCardGenerated = /卡内动态生成/.test(wb.scopeTag ?? "");
+  const isCardBound = boundCards.length > 0 || isDynamicCardGenerated;
+
+  const summaryLabel =
+    boundCards.length > 0
+      ? formatBoundCardSummary(boundCards.map((c) => c.name))
+      : isDynamicCardGenerated
+        ? "🔗 卡内动态生成"
+        : "";
+
+  const tipLines: string[] = [];
+  if (declaredCards.length > 0) {
+    tipLines.push(`卡内声明外挂：${declaredCards.map((c) => c.name).join("、")}`);
+  }
+  if (prefCards.length > 0) {
+    tipLines.push(`记住绑定角色：${prefCards.map((c) => c.name).join("、")}`);
+  }
+  if (sessionCount > 0) {
+    tipLines.push(`已在 ${sessionCount} 场篇章中挂载`);
+  }
+  if (isDynamicCardGenerated && tipLines.length === 0) {
+    tipLines.push("由角色卡内脚本动态创建/绑定");
+  }
+
+  return {
+    boundCards,
+    declaredCards,
+    prefCards,
+    sessionCount,
+    isCardBound,
+    isDynamicCardGenerated,
+    summaryLabel,
+    tooltip: tipLines.join(" · "),
+  };
+}
+
+export function resolvePresetCardBindings(
+  preset: Pick<TheaterPreset, "id" | "name">,
+  cards: TheaterCharacterCard[] = [],
+  cardPresetPrefs: Record<string, string> = {},
+  sessions: TheaterSessionSummary[] = [],
+  activePresetId?: string | null,
+): PresetCardBindingInfo {
+  const cardById = new Map<string, TheaterCharacterCard>();
+  for (const c of cards) cardById.set(c.id, c);
+
+  const boundCards: Array<{ id: string; name: string }> = [];
+  for (const [cardId, boundPid] of Object.entries(cardPresetPrefs ?? {})) {
+    if (boundPid !== preset.id) continue;
+    const card = cardById.get(cardId);
+    boundCards.push({ id: cardId, name: card?.name ?? cardId });
+  }
+
+  let pinnedSessionCount = 0;
+  for (const sess of sessions) {
+    if (sess.presetId === preset.id) pinnedSessionCount += 1;
+  }
+
+  const isGlobalDefault = Boolean(activePresetId && preset.id === activePresetId);
+  const isCardBound = boundCards.length > 0;
+  const summaryLabel = isCardBound
+    ? formatBoundCardSummary(boundCards.map((c) => c.name))
+    : "";
+
+  const tipParts: string[] = [];
+  if (isCardBound) {
+    tipParts.push(`专属绑定角色：${boundCards.map((c) => c.name).join("、")}`);
+  }
+  if (isGlobalDefault) tipParts.push("当前全局默认预设");
+  if (pinnedSessionCount > 0) tipParts.push(`已锁定于 ${pinnedSessionCount} 场篇章`);
+
+  return {
+    boundCards,
+    pinnedSessionCount,
+    isGlobalDefault,
+    isCardBound,
+    summaryLabel,
+    tooltip: tipParts.join(" · "),
+  };
+}
+
+export function buildScopePillDescriptor(
+  kind: "embedded" | "card_bound" | "global" | "session" | "standalone",
+  detail?: string,
+  title?: string,
+): TheaterAssetBadge {
+  switch (kind) {
+    case "embedded":
+      return {
+        label: detail ? `◈ 随卡内置 · ${detail}` : "◈ 随卡内置",
+        tone: "indigo",
+        title: title ?? "内嵌于角色卡文件，随角色卡自动生效",
+      };
+    case "card_bound":
+      return {
+        label: detail ? `🔗 绑卡 · ${detail}` : "🔗 绑卡",
+        tone: "crimson",
+        title: title ?? "已绑定至指定角色卡，新开篇章时自动继承",
+      };
+    case "global":
+      return {
+        label: detail ?? "★ 全局常驻",
+        tone: "emerald",
+        title: title ?? "全局默认启用，所有角色与篇章生效",
+      };
+    case "session":
+      return {
+        label: detail ?? "📌 本场锁定",
+        tone: "amber",
+        title: title ?? "仅对当前篇章单独生效",
+      };
+    case "standalone":
+    default:
+      return {
+        label: detail ?? "◇ 独立通用",
+        tone: "slate",
+        title: title ?? "未绑定特定角色卡的通用库资源",
+      };
+  }
+}
+
 function extractGvuNamespaceFromText(text: string): string | null {
   const m = text.match(
     /(?:\[G(?:Schema|InitVar)_|Global(?:UpdateVariable|StatusPlaceHolderImpl)_)([A-Za-z0-9_-]+)/i,
@@ -90,10 +325,11 @@ function inferPresetScopeTag(preset: TheaterPreset): string {
   const name = preset.name || "";
   if (preset.outputMode === "director_ndjson") return "原生伊蕾娜专用";
   if (preset.builtin) return "通用内置";
+  if (/命定之诗|命定·织梦/i.test(name)) return "专卡配套";
   if (/meowssiah|小猫之神/i.test(name)) return "Gemini/反代专用";
   if (/starlight/i.test(name)) return "反代防截断套件";
   if (/trans-am/i.test(name)) return "双语/好感套件";
-  if (/ny-gemini|hemini|命定之诗|命定·织梦/i.test(name)) return "Gemini专用";
+  if (/ny-gemini|hemini/i.test(name)) return "Gemini专用";
   const promptSample = (preset.prompts ?? [])
     .slice(0, 12)
     .map((p) => `${p.name} ${p.content.slice(0, 80)}`)
@@ -102,9 +338,19 @@ function inferPresetScopeTag(preset: TheaterPreset): string {
   return "";
 }
 
-export function classifyTheaterPreset(preset: TheaterPreset): PresetAssetClassification {
+export function classifyTheaterPreset(
+  preset: TheaterPreset,
+  bindingCtx: PresetBindingContext = {},
+): PresetAssetClassification {
   const explicitScope = (preset.scopeTag ?? "").trim();
   const effectiveScopeTag = explicitScope || inferPresetScopeTag(preset);
+  const cardBinding = resolvePresetCardBindings(
+    preset,
+    bindingCtx.cards,
+    bindingCtx.cardPresetPrefs,
+    bindingCtx.sessions,
+    bindingCtx.activePresetId,
+  );
   const hasSpreset = Boolean(preset.spreset);
   const spresetActive = isSPresetRequestActive(preset) || isSPresetOutputActive(preset);
   const enabledToolCount = Object.values(preset.spreset?.toolBindings ?? {}).filter(
@@ -123,13 +369,19 @@ export function classifyTheaterPreset(preset: TheaterPreset): PresetAssetClassif
   ).length;
 
   const isNdjson = preset.outputMode === "director_ndjson";
+  const isCardBound =
+    cardBinding.isCardBound ||
+    /专卡|绑卡/i.test(effectiveScopeTag);
   const isDedicated =
     isNdjson ||
+    isCardBound ||
     /专用|配套|防截断|套件|专卡/i.test(effectiveScopeTag) ||
-    /gemini|hemini|meowssiah|命定/i.test(preset.name || "");
+    /gemini|hemini|meowssiah/i.test(preset.name || "");
 
   let category: PresetAssetCategory = "general";
-  if (isNdjson || /专卡|伊蕾娜专用/i.test(effectiveScopeTag)) {
+  if (isCardBound) {
+    category = "card_bound";
+  } else if (isNdjson || /伊蕾娜专用/i.test(effectiveScopeTag)) {
     category = "dedicated";
   } else if (promptSofteningRegexCount >= 5 || /防截断/i.test(effectiveScopeTag)) {
     category = "anti_truncation";
@@ -142,7 +394,14 @@ export function classifyTheaterPreset(preset: TheaterPreset): PresetAssetClassif
   }
 
   const badges: TheaterAssetBadge[] = [];
-  if (effectiveScopeTag) {
+  if (cardBinding.isCardBound && cardBinding.summaryLabel) {
+    badges.push({
+      label: cardBinding.summaryLabel,
+      tone: "crimson",
+      title: cardBinding.tooltip,
+    });
+  }
+  if (effectiveScopeTag && !(cardBinding.isCardBound && effectiveScopeTag === "专卡配套")) {
     badges.push({
       label: effectiveScopeTag,
       tone: isDedicated ? "amber" : "emerald",
@@ -198,6 +457,7 @@ export function classifyTheaterPreset(preset: TheaterPreset): PresetAssetClassif
     effectiveScopeTag,
     isExplicitScopeTag: Boolean(explicitScope),
     isDedicated,
+    isCardBound,
     category,
     hasSpreset,
     spresetActive,
@@ -206,6 +466,7 @@ export function classifyTheaterPreset(preset: TheaterPreset): PresetAssetClassif
     enabledHelperScriptCount,
     htmlSkinRegexCount,
     promptSofteningRegexCount,
+    cardBinding,
     badges,
   };
 }
@@ -213,6 +474,7 @@ export function classifyTheaterPreset(preset: TheaterPreset): PresetAssetClassif
 export function classifyTheaterWorldbook(
   wb: TheaterWorldbook,
   globalRegexScripts: TheaterRegexScript[] = [],
+  bindingCtx: WorldbookBindingContext = {},
 ): WorldbookAssetClassification {
   const explicitScope = (wb.scopeTag ?? "").trim();
   const entries = wb.entries ?? [];
@@ -220,6 +482,13 @@ export function classifyTheaterWorldbook(
     .slice(0, 12)
     .map((e) => `${e.name}\n${(e.content || "").slice(0, 160)}`)
     .join("\n");
+
+  const cardBinding = resolveWorldbookCardBindings(
+    wb,
+    bindingCtx.cards,
+    bindingCtx.cardWorldbookPrefs,
+    bindingCtx.sessions,
+  );
 
   const gvuNamespace = extractGvuNamespaceFromText(`${wb.name}\n${entryHeadText}`);
   const isGvu = Boolean(gvuNamespace) || /\bGVU\b|GSchema_|GInitVar_/i.test(entryHeadText);
@@ -238,13 +507,15 @@ export function classifyTheaterWorldbook(
   const isModelPatch =
     !isGvu &&
     (/针对\s*4a|针对\s*gemini|禁止问句|模型补丁|补丁/i.test(`${wb.name} ${explicitScope}`) ||
-      (entries.length <= 2 && /针对|补丁|禁用|防抢话/i.test(wb.name || "")));
+      (!cardBinding.isCardBound &&
+        entries.length <= 2 &&
+        /针对|补丁|禁用|防抢话/i.test(wb.name || "")));
 
-  const isCardBound =
-    !isGvu &&
-    !isModelPatch &&
-    (/专卡|配套/i.test(explicitScope) ||
-      /pajk|碧云高级中学|睾阴体液学/i.test(`${wb.name} ${entryHeadText}`));
+  const isExplicitOrHeuristicCardBound =
+    /专卡|配套|绑卡|卡内动态生成/i.test(explicitScope) ||
+    /pajk|碧云高级中学|睾阴体液学/i.test(`${wb.name} ${entryHeadText}`);
+
+  const isCardBound = cardBinding.isCardBound || isExplicitOrHeuristicCardBound;
 
   let inferredScope = "";
   let category: WorldbookAssetCategory = "general";
@@ -273,10 +544,24 @@ export function classifyTheaterWorldbook(
     category === "gvu_plugin" ||
     category === "model_patch" ||
     category === "card_bound" ||
-    /专用|专卡|配套|补丁|GVU/i.test(effectiveScopeTag);
+    isCardBound ||
+    /专用|专卡|配套|补丁|GVU|卡内动态/i.test(effectiveScopeTag);
 
   const badges: TheaterAssetBadge[] = [];
-  if (effectiveScopeTag) {
+  if (cardBinding.isCardBound && cardBinding.summaryLabel) {
+    badges.push({
+      label: cardBinding.summaryLabel,
+      tone: "crimson",
+      title: cardBinding.tooltip || "已与角色卡建立绑定",
+    });
+  }
+  if (
+    effectiveScopeTag &&
+    !(
+      cardBinding.isCardBound &&
+      (effectiveScopeTag === "专卡配套" || effectiveScopeTag === "卡内动态生成")
+    )
+  ) {
     const tone: AssetBadgeTone =
       category === "gvu_plugin"
         ? "crimson"
@@ -304,10 +589,12 @@ export function classifyTheaterWorldbook(
     effectiveScopeTag,
     isExplicitScopeTag: Boolean(explicitScope),
     isDedicated,
+    isCardBound,
     category,
     gvuNamespace,
     linkedGlobalRegexIds: linkedRegexes.map((r) => r.id),
     linkedGlobalRegexEnabledCount: linkedRegexes.filter((r) => r.enabled).length,
+    cardBinding,
     badges,
   };
 }
@@ -383,7 +670,7 @@ export function assetBadgeToneClass(tone: AssetBadgeTone): string {
     case "indigo":
       return "border-[#38487E]/30 bg-[#EEF1FA] text-[#334A78]";
     case "amber":
-      return "border-[#C58C38]/45 bg-[#FBF1DC] text-[#845318]";
+      return "border-[#C58C38]/45 bg-[#FBF1DC] text-[#7A4D18]";
     case "emerald":
       return "border-[#2E6B4E]/32 bg-[#EAF5EE] text-[#245940]";
     default:

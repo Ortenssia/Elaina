@@ -45,6 +45,40 @@ pub struct LorebookTemporalState {
     pub entries: BTreeMap<String, LorebookEntryTemporal>,
 }
 
+impl LorebookTemporalState {
+    /// Migrate legacy un-namespaced (bare `orig_id`) temporal entries to `card::{orig_id}`
+    /// ONLY when the embedded card lorebook is the sole active owner of `orig_id` and no
+    /// namespaced `card::{orig_id}` key already exists. Standalone worldbooks are intentionally
+    /// never migrated from bare keys so toggling one book off cannot bleed its legacy timer
+    /// onto another book that shares the same `orig_id`.
+    pub fn migrate_legacy_bare_card_keys(
+        &mut self,
+        card_entry_ids: &[&str],
+        standalone_entry_ids: &HashSet<&str>,
+    ) {
+        if self.entries.is_empty() || card_entry_ids.is_empty() {
+            return;
+        }
+        let mut seen_card_ids: HashSet<&str> = HashSet::new();
+        for &orig_id in card_entry_ids {
+            if orig_id.is_empty()
+                || orig_id.contains("::")
+                || !seen_card_ids.insert(orig_id)
+                || standalone_entry_ids.contains(orig_id)
+            {
+                continue;
+            }
+            let namespaced = format!("card::{orig_id}");
+            if self.entries.contains_key(&namespaced) {
+                continue;
+            }
+            if let Some(legacy) = self.entries.remove(orig_id) {
+                self.entries.insert(namespaced, legacy);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LorebookMatchOptions {
     /// 1-based branch turn index for `delay`, `sticky`, and `cooldown` checks (`0` = stateless).
@@ -72,6 +106,7 @@ pub struct LorebookMatch {
     pub position: LorebookPosition,
     pub depth: usize,
     pub role: PromptRole,
+    pub outlet_name: Option<String>,
     pub score: f32,
     pub matched_by_keyword: bool,
     pub matched_by_semantic: bool,
@@ -174,7 +209,10 @@ pub fn match_lorebook_entries_with_options(
         }
         let sticky_hit = is_sticky_active(&entry.id, &temporal_state);
         if !entry.constant && !sticky_hit {
-            if is_delayed(entry) || is_on_cooldown(&entry.id, &temporal_state) {
+            if is_delayed(entry)
+                || is_on_cooldown(&entry.id, &temporal_state)
+                || entry.delay_until_recursion.is_some_and(|lvl| lvl > 0)
+            {
                 continue;
             }
         }
@@ -222,6 +260,7 @@ pub fn match_lorebook_entries_with_options(
             position: entry.position,
             depth: entry.depth,
             role: entry.role,
+            outlet_name: entry.outlet_name.clone(),
             score,
             matched_by_keyword: keyword_hit,
             matched_by_semantic: semantic_hit,
@@ -244,10 +283,11 @@ pub fn match_lorebook_entries_with_options(
         })
         .collect();
 
-    for _step in 0..budget.recursive_depth.min(4) {
+    for step in 0..budget.recursive_depth.min(4) {
         if recursion_frontier.is_empty() {
             break;
         }
+        let recursion_level = (step as u32) + 1;
         let rec_raw = recursion_frontier.join("\n");
         let rec_lower = rec_raw.to_lowercase();
         let mut next_frontier = Vec::new();
@@ -256,6 +296,9 @@ pub fn match_lorebook_entries_with_options(
                 || entry.content.trim().is_empty()
                 || matched_ids.contains(&entry.id)
                 || entry.exclude_recursion
+                || entry
+                    .delay_until_recursion
+                    .is_some_and(|req_lvl| req_lvl > recursion_level)
                 || is_delayed(entry)
                 || is_on_cooldown(&entry.id, &temporal_state)
             {
@@ -280,6 +323,7 @@ pub fn match_lorebook_entries_with_options(
                     position: entry.position,
                     depth: entry.depth,
                     role: entry.role,
+                    outlet_name: entry.outlet_name.clone(),
                     score: 0.85,
                     matched_by_keyword: false,
                     matched_by_semantic: false,
@@ -714,6 +758,8 @@ mod tests {
             probability: 100,
             group: String::new(),
             group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
             extensions: None,
         }
     }
@@ -1104,5 +1150,127 @@ mod tests {
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].id, "user_room");
         assert!(matched[0].matched_by_keyword);
+    }
+
+    #[test]
+    fn delay_until_recursion_gates_initial_and_stepped_recursion() {
+        let root = entry("root_trigger", &["lantern"], "mentions spire_key", 30);
+        let mut rec1 = entry("rec_lvl1", &["spire_key"], "mentions vault_key", 20);
+        rec1.delay_until_recursion = Some(1);
+        let mut rec2 = entry("rec_lvl2", &["vault_key"], "Deepest vault secret.", 10);
+        rec2.delay_until_recursion = Some(2);
+        let mut direct_delayed = entry("direct_delayed", &["lantern"], "Should not fire on pass 0", 25);
+        direct_delayed.delay_until_recursion = Some(1);
+
+        // Even though `direct_delayed` matches "lantern" directly, delay_until_recursion=1 blocks pass 0.
+        // `root_trigger` fires on pass 0 -> triggers `rec_lvl1` on recursion level 1 -> triggers `rec_lvl2` on level 2.
+        let matched = match_lorebook_entries(
+            &[root, rec1, rec2, direct_delayed],
+            "She lit the lantern.",
+            &HashMap::new(),
+            LorebookBudget {
+                max_entries: 8,
+                max_chars: 4000,
+                semantic_threshold: 0.8,
+                recursive_depth: 2,
+            },
+        );
+        let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&"root_trigger"));
+        assert!(ids.contains(&"rec_lvl1"));
+        assert!(ids.contains(&"rec_lvl2"));
+        assert!(!ids.contains(&"direct_delayed"));
+
+        // Verify serde compat: bool `true` -> Some(1), `false` -> None, integer `2` -> Some(2).
+        let e_true: LorebookEntry = serde_json::from_value(serde_json::json!({
+            "id": "d_true",
+            "content": "x",
+            "delayUntilRecursion": true
+        }))
+        .unwrap();
+        assert_eq!(e_true.delay_until_recursion, Some(1));
+        let e_false: LorebookEntry = serde_json::from_value(serde_json::json!({
+            "id": "d_false",
+            "content": "x",
+            "delayUntilRecursion": false
+        }))
+        .unwrap();
+        assert_eq!(e_false.delay_until_recursion, None);
+        let e_num: LorebookEntry = serde_json::from_value(serde_json::json!({
+            "id": "d_num",
+            "content": "x",
+            "delayUntilRecursion": 2
+        }))
+        .unwrap();
+        assert_eq!(e_num.delay_until_recursion, Some(2));
+    }
+
+    #[test]
+    fn migrate_legacy_bare_card_keys_preserves_unique_card_state_without_cross_book_bleed() {
+        let mut state = LorebookTemporalState::default();
+        state.entries.insert(
+            "card_unique".into(),
+            LorebookEntryTemporal {
+                sticky_until_turn: 4,
+                cooldown_until_turn: 6,
+            },
+        );
+        state.entries.insert(
+            "shared_id".into(),
+            LorebookEntryTemporal {
+                sticky_until_turn: 5,
+                cooldown_until_turn: 8,
+            },
+        );
+        state.entries.insert(
+            "already_migrated".into(),
+            LorebookEntryTemporal {
+                sticky_until_turn: 2,
+                cooldown_until_turn: 2,
+            },
+        );
+        state.entries.insert(
+            "card::already_migrated".into(),
+            LorebookEntryTemporal {
+                sticky_until_turn: 9,
+                cooldown_until_turn: 11,
+            },
+        );
+        state.entries.insert(
+            "wb_only_bare".into(),
+            LorebookEntryTemporal {
+                sticky_until_turn: 3,
+                cooldown_until_turn: 5,
+            },
+        );
+
+        let card_ids = ["card_unique", "shared_id", "already_migrated"];
+        let standalone_ids: HashSet<&str> = ["shared_id", "wb_only_bare"].into_iter().collect();
+
+        state.migrate_legacy_bare_card_keys(&card_ids, &standalone_ids);
+
+        // Unique card entry migrated cleanly and bare key removed.
+        assert!(!state.entries.contains_key("card_unique"));
+        assert_eq!(
+            state.entries.get("card::card_unique"),
+            Some(&LorebookEntryTemporal {
+                sticky_until_turn: 4,
+                cooldown_until_turn: 6,
+            })
+        );
+        // Existing namespaced key is never overwritten by a stale bare key.
+        assert_eq!(
+            state.entries.get("card::already_migrated"),
+            Some(&LorebookEntryTemporal {
+                sticky_until_turn: 9,
+                cooldown_until_turn: 11,
+            })
+        );
+        // Shared ID across card + standalone is NOT blindly migrated.
+        assert!(!state.entries.contains_key("card::shared_id"));
+        assert!(state.entries.contains_key("shared_id"));
+        // Standalone-only bare key is never migrated to a book namespace.
+        assert!(!state.entries.contains_key("card::wb_only_bare"));
+        assert!(state.entries.contains_key("wb_only_bare"));
     }
 }

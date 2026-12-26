@@ -9,13 +9,19 @@ use super::*;
 
 pub use crate::domain::stage::{
     apply_format_protection, default_universal_persona_analyzer_config,
-    extract_ruby_analyzer_from_card_data, parse_ruby_analyzer_json, parse_ruby_analyzer_json_str,
-    sanitize_persona_cliches, TheaterBranchPersonaState, TheaterPersonaAnalyzerConfig,
-    TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry, TheaterPersonaFormatProtection,
+    extract_ruby_analyzer_from_card_data, living_mind_deep_persona_analyzer_config,
+    living_mind_lite_persona_analyzer_config, parse_ruby_analyzer_json,
+    parse_ruby_analyzer_json_str, persona_analyzer_config_by_template,
+    resolve_effective_discipline_note, sanitize_persona_cliches, TheaterBranchPersonaState,
+    TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry,
+    TheaterPersonaFormatProtection,
 };
 
 const MAX_INCREMENTAL_FLOORS: usize = 20;
 const MAX_INCREMENTAL_CHARS: usize = 14_000;
+const CONSCIOUSNESS_STREAM_TIMEOUT_SECS: u64 = 75;
+const NEUTRAL_LITERARY_ANALYSIS_FRAMING: &str = "以下为虚构交互小说的后台角色状态客观归档任务，仅输出简洁客观的结构化角色认知与动机笔记，严禁输出露骨内容或客套寒暄。";
+const DEEP_COMBINED_TASK_IDS: &[&str] = &["mind_epistemic", "mind_subtext", "mind_agency"];
 
 fn unix_now_secs() -> u64 {
     Utc::now().timestamp().max(0) as u64
@@ -346,7 +352,7 @@ fn build_persona_analyzer_messages(
         prompt = prompt.replace(&format!("{{{{{var}}}}}"), val);
     }
 
-    let mut sys_parts = vec![prompt];
+    let mut sys_parts = vec![NEUTRAL_LITERARY_ANALYSIS_FRAMING.to_string(), prompt];
     if config.sanitize_cliches {
         sys_parts.push(
             "【输出风格约束】请严格记录客观心理动向、态度变化、未明说动机与关系状态事实；直接输出结构化档案正文，不要输出思维链或客套寒暄，严禁堆砌感官修辞、抒情比喻或套话。".into(),
@@ -494,6 +500,7 @@ pub(crate) fn build_persona_dossier_lorebook_hits(
                 position,
                 depth,
                 role: PromptRole::System,
+                outlet_name: None,
                 score: 1.0,
                 matched_by_keyword: keyword_matched,
                 matched_by_semantic: false,
@@ -503,7 +510,259 @@ pub(crate) fn build_persona_dossier_lorebook_hits(
             },
         });
     }
+    if !hits.is_empty() {
+        if let Some(discipline) = resolve_effective_discipline_note(&cfg) {
+            hits[0].hit.content = format!("[意识演出纪律]\n{discipline}\n\n{}", hits[0].hit.content);
+        }
+    }
     hits
+}
+
+/// Parse single-call 3-card structured output delimited by `===CARD:<task_id>===` markers
+/// into a map of `task.id -> trimmed section content`.
+pub(crate) fn parse_combined_consciousness_cards(
+    raw: &str,
+    tasks: &[TheaterPersonaAnalyzerTask],
+) -> BTreeMap<String, String> {
+    let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut current_task_id: Option<String> = None;
+
+    for raw_line in raw.replace("\r\n", "\n").lines() {
+        let trimmed = raw_line
+            .trim()
+            .trim_start_matches('#')
+            .trim()
+            .trim_matches('*')
+            .trim_matches('`')
+            .trim();
+
+        if let Some(inner) = trimmed
+            .strip_prefix("===")
+            .and_then(|s| s.strip_suffix("==="))
+            .map(str::trim)
+        {
+            let rest = inner
+                .strip_prefix("CARD:")
+                .or_else(|| inner.strip_prefix("card:"))
+                .or_else(|| inner.strip_prefix("Card:"))
+                .or_else(|| {
+                    let lower = inner.to_ascii_lowercase();
+                    lower
+                        .strip_prefix("card")
+                        .and_then(|after| after.trim_start().strip_prefix(':'))
+                        .map(|_| inner.split_once(':').map(|(_, rhs)| rhs).unwrap_or(""))
+                });
+            if let Some(key_raw) = rest {
+                let key = key_raw.trim();
+                let matched_id = tasks
+                    .iter()
+                    .find(|t| {
+                        t.id.eq_ignore_ascii_case(key)
+                            || (!t.output_key.trim().is_empty()
+                                && t.output_key.trim().eq_ignore_ascii_case(key))
+                            || (!t.display_name.trim().is_empty()
+                                && t.display_name.trim().eq_ignore_ascii_case(key))
+                    })
+                    .map(|t| t.id.clone());
+                current_task_id = matched_id;
+                continue;
+            }
+        }
+
+        if let Some(ref tid) = current_task_id {
+            sections.entry(tid.clone()).or_default().push(raw_line.to_string());
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    for (tid, lines) in sections {
+        let joined = lines.join("\n").trim().to_string();
+        if !joined.is_empty() {
+            out.insert(tid, joined);
+        }
+    }
+    out
+}
+
+fn build_combined_deep_analyzer_messages(
+    config: &TheaterPersonaAnalyzerConfig,
+    deep_tasks: &[TheaterPersonaAnalyzerTask],
+    card: &CharacterCard,
+    persona: &UserPersona,
+    worldbooks: &[Worldbook],
+    branch_state: &TheaterBranchPersonaState,
+    latest_stat_data: Option<&Value>,
+    incremental_turns: &[String],
+) -> Vec<Value> {
+    let mut sys_parts = vec![
+        NEUTRAL_LITERARY_ANALYSIS_FRAMING.to_string(),
+        "请一次完成以下全部意识卡片的滚动覆盖更新（仅追踪当前在场或强关联的 1~3 位核心角色，每张卡约 150 字，合计约 450 字）。".to_string(),
+    ];
+
+    let mut format_lines = vec![
+        "【输出格式硬约束】严格按以下分隔标记依次输出每张卡片正文，禁止省略标记、禁止改写标记名、禁止在标记外添加开场白或总结：".to_string(),
+    ];
+    for task in deep_tasks {
+        let mut task_prompt = resolve_task_prompt_template(task, card, worldbooks);
+        task_prompt = task_prompt
+            .replace("{{char}}", &card.name)
+            .replace("{{user}}", &persona.name);
+        format_lines.push(format!(
+            "===CARD:{}===\n（{} · {}）\n{}",
+            task.id,
+            task.display_name,
+            task.output_key,
+            task_prompt.trim()
+        ));
+    }
+    sys_parts.push(format_lines.join("\n\n"));
+
+    if config.sanitize_cliches {
+        sys_parts.push(
+            "【输出风格约束】直陈客观信息差、内在摩擦与独立动机；不要输出思维链或客套寒暄，严禁堆砌感官修辞、抒情比喻或套话。".into(),
+        );
+    }
+
+    let mut user_sections = Vec::new();
+    let card_desc: String = card.description.chars().take(2400).collect();
+    if !card_desc.trim().is_empty() {
+        user_sections.push(format!("### 角色核心设定（{}）\n{}", card.name, card_desc.trim()));
+    }
+    if !card.personality.trim().is_empty() {
+        let pers: String = card.personality.chars().take(800).collect();
+        user_sections.push(format!("### 性格基线\n{}", pers.trim()));
+    }
+    if deep_tasks.iter().any(|t| t.read_chat_vars) {
+        if let Some(stat) = latest_stat_data {
+            if let Ok(pretty) = serde_json::to_string(stat) {
+                let capped: String = pretty.chars().take(1800).collect();
+                if !capped.trim().is_empty() && capped != "{}" {
+                    user_sections.push(format!(
+                        "### 当前分支状态变量 (statData)\n```json\n{capped}\n```"
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut prev_blocks = Vec::new();
+    for task in deep_tasks {
+        if let Some(prev) = branch_state.entries.iter().find(|e| {
+            e.task_id == task.id
+                || (!task.output_key.is_empty() && e.output_key == task.output_key)
+        }) {
+            if !prev.content.trim().is_empty() {
+                prev_blocks.push(format!(
+                    "===CARD:{}===\n{}",
+                    task.id,
+                    prev.content.trim()
+                ));
+            }
+        }
+    }
+    if !prev_blocks.is_empty() {
+        user_sections.push(format!(
+            "### 上一版意识卡片（请在此基础上滚动覆盖演进，保留仍有效的边界与底线）\n{}",
+            prev_blocks.join("\n\n")
+        ));
+    }
+    user_sections.push(format!(
+        "### 最新增量剧情（共 {} 幕）\n{}",
+        incremental_turns.len(),
+        incremental_turns.join("\n\n")
+    ));
+
+    vec![
+        json!({ "role": "system", "content": sys_parts.join("\n\n") }),
+        json!({ "role": "user", "content": user_sections.join("\n\n") }),
+    ]
+}
+
+fn ensure_neutral_analysis_framing(messages: &[Value]) -> Vec<Value> {
+    let mut out = messages.to_vec();
+    if let Some(first) = out.first_mut() {
+        if first.get("role").and_then(Value::as_str) == Some("system") {
+            let existing = first.get("content").and_then(Value::as_str).unwrap_or("");
+            if !existing.contains(NEUTRAL_LITERARY_ANALYSIS_FRAMING) {
+                let merged = if existing.trim().is_empty() {
+                    NEUTRAL_LITERARY_ANALYSIS_FRAMING.to_string()
+                } else {
+                    format!("{NEUTRAL_LITERARY_ANALYSIS_FRAMING}\n\n{existing}")
+                };
+                first["content"] = json!(merged);
+            }
+            return out;
+        }
+    }
+    out.insert(
+        0,
+        json!({ "role": "system", "content": NEUTRAL_LITERARY_ANALYSIS_FRAMING }),
+    );
+    out
+}
+
+fn is_unsupported_stream_error(err: &AppError) -> bool {
+    if matches!(err, AppError::Unsupported(_)) {
+        return true;
+    }
+    let lower = err.to_string().to_ascii_lowercase();
+    lower.contains("stream")
+        && (lower.contains("unsupported")
+            || lower.contains("not support")
+            || lower.contains("invalid_request")
+            || lower.contains("disabled"))
+}
+
+async fn call_llm_streaming_with_timeout(
+    client: &crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+    model_name: &str,
+    messages: &[Value],
+    sampling: &crate::domain::stage::SamplingParams,
+) -> Result<String> {
+    let fut = async {
+        match client
+            .chat_raw_messages_stream(model_name, messages, Some(sampling), None)
+            .await
+        {
+            Ok(mut stream) => {
+                let mut acc = String::new();
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(delta) => acc.push_str(&delta),
+                        Err(err) => return Err(err),
+                    }
+                }
+                Ok(acc)
+            }
+            Err(err) if is_unsupported_stream_error(&err) => client
+                .chat_raw_messages_once(model_name, messages, Some(sampling), None)
+                .await
+                .map(|r| r.content),
+            Err(err) => Err(err),
+        }
+    };
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(CONSCIOUSNESS_STREAM_TIMEOUT_SECS),
+        fut,
+    )
+    .await
+    .map_err(|_| {
+        AppError::Other(format!(
+            "意识推演请求超时（{CONSCIOUSNESS_STREAM_TIMEOUT_SECS}s）。"
+        ))
+    })?
+}
+
+fn validate_sidecar_output(raw: &str) -> Result<String> {
+    let sanitized = sanitize_output(raw, SanitizeProfile::SidecarPlainText);
+    if let Some(err_kind) = sanitized.proxy_error {
+        return Err(AppError::Other(err_kind.sidecar_message().to_string()));
+    }
+    if sanitized.clean_text.trim().is_empty() {
+        return Err(AppError::Other("旁路模型返回空内容。".into()));
+    }
+    Ok(sanitized.clean_text)
 }
 
 /// Detect third-party API proxy empty-response / HTML error banners (e.g. `<!-- 响应内容为空... --><div><style>...`)
@@ -548,6 +807,7 @@ impl TheaterManager {
         enabled: Option<bool>,
         config: Option<TheaterPersonaAnalyzerConfig>,
         init_default: bool,
+        template_id: Option<&str>,
         import_ruby_json: Option<&str>,
     ) -> Result<TheaterSession> {
         let imported_cfg = if let Some(raw) = import_ruby_json.map(str::trim).filter(|s| !s.is_empty())
@@ -560,21 +820,62 @@ impl TheaterManager {
             None
         };
 
+        let normalized_template_id = template_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
         let mut catalog = self.lock_catalog();
-        let target = catalog
+        let session_idx = catalog
             .sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
+            .iter()
+            .position(|s| s.id == session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
+        let card_id = catalog.sessions[session_idx].card_id.clone();
+        let card_ruby_cfg = catalog
+            .cards
+            .iter()
+            .find(|c| c.id == card_id)
+            .and_then(|c| c.ruby_analyzer_config.clone());
+
+        let target = &mut catalog.sessions[session_idx];
         target.ensure_story_tree();
 
-        if let Some(ruby_cfg) = imported_cfg {
+        let preserve_sidecar_prefs = |next: &mut TheaterPersonaAnalyzerConfig,
+                                      prev: Option<&TheaterPersonaAnalyzerConfig>| {
+            if let Some(p) = prev {
+                next.provider_override = p.provider_override.clone();
+                next.model_override = p.model_override.clone();
+                next.use_kv_safe_depth = p.use_kv_safe_depth;
+                next.kv_safe_depth = p.kv_safe_depth;
+                next.sanitize_cliches = p.sanitize_cliches;
+            }
+        };
+
+        if let Some(mut ruby_cfg) = imported_cfg {
+            preserve_sidecar_prefs(&mut ruby_cfg, target.persona_analyzer_config.as_ref());
             target.persona_analyzer_config = Some(ruby_cfg);
             if enabled.is_none() {
                 target.persona_analyzer_enabled = true;
             }
+        } else if let Some(tid) = normalized_template_id {
+            let mut tpl_cfg = if tid.eq_ignore_ascii_case("ruby") {
+                card_ruby_cfg
+                    .clone()
+                    .unwrap_or_else(default_universal_persona_analyzer_config)
+            } else {
+                persona_analyzer_config_by_template(tid).ok_or_else(|| {
+                    AppError::Parse(format!("未知的意识模板 ID: '{tid}'"))
+                })?
+            };
+            preserve_sidecar_prefs(&mut tpl_cfg, target.persona_analyzer_config.as_ref());
+            target.persona_analyzer_config = Some(tpl_cfg);
+            if enabled.is_none() {
+                target.persona_analyzer_enabled = true;
+            }
         } else if init_default {
-            target.persona_analyzer_config = Some(default_universal_persona_analyzer_config());
+            let mut default_cfg = default_universal_persona_analyzer_config();
+            preserve_sidecar_prefs(&mut default_cfg, target.persona_analyzer_config.as_ref());
+            target.persona_analyzer_config = Some(default_cfg);
             if enabled.is_none() {
                 target.persona_analyzer_enabled = true;
             }
@@ -585,13 +886,18 @@ impl TheaterManager {
         if let Some(flag) = enabled {
             target.persona_analyzer_enabled = flag;
             if flag && target.persona_analyzer_config.is_none() {
-                target.persona_analyzer_config = Some(default_universal_persona_analyzer_config());
+                target.persona_analyzer_config = Some(living_mind_lite_persona_analyzer_config());
             }
         }
 
         target.updated_at = Utc::now().to_rfc3339();
+        let pref = TheaterCardConsciousnessPref {
+            enabled: target.persona_analyzer_enabled,
+            config: target.persona_analyzer_config.clone(),
+        };
         let cloned = target.clone();
-        self.save_single_session(&catalog, session_id)?;
+        catalog.card_consciousness_prefs.insert(card_id, pref);
+        self.save_session_and_meta(&catalog, session_id)?;
         Ok(cloned)
     }
 
@@ -681,7 +987,11 @@ impl TheaterManager {
         session: &TheaterSession,
         analyzer_cfg: &TheaterPersonaAnalyzerConfig,
         config: &RuntimeConfig,
-    ) -> Result<(crate::infra::providers::openai_compat_client::OpenAiCompatClient, String)> {
+    ) -> Result<(
+        crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+        String,
+        String,
+    )> {
         let clients = build_clients(config);
         if let Some(prov) = analyzer_cfg
             .provider_override
@@ -697,10 +1007,254 @@ impl TheaterManager {
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned)
                     .unwrap_or_else(|| config.reason_primary.model.clone());
-                return Ok((client.clone(), model));
+                return Ok((client.clone(), prov.to_string(), model));
             }
         }
-        Self::resolve_summary_client_and_model(session, config)
+        let dedicated_provider = session
+            .compaction
+            .summary_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && clients.contains_key(*p));
+        let dedicated_model = session
+            .compaction
+            .summary_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        if let (Some(p), Some(m)) = (dedicated_provider, dedicated_model) {
+            if let Some(client) = clients.get(p).cloned() {
+                return Ok((client, p.to_string(), m.to_string()));
+            }
+        }
+        let (client, model) = Self::resolve_summary_client_and_model(session, config)?;
+        let provider = session
+            .provider_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && clients.contains_key(*p))
+            .unwrap_or(config.reason_primary.provider.as_str())
+            .to_string();
+        Ok((client, provider, model))
+    }
+
+    pub(super) fn resolve_fallback_analyzer_client_and_model(
+        session: &TheaterSession,
+        config: &RuntimeConfig,
+        failed_provider: &str,
+        failed_model: &str,
+    ) -> Option<(
+        crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+        String,
+        String,
+    )> {
+        let clients = build_clients(config);
+        let mut candidates: Vec<(String, String)> = Vec::new();
+        let mut push_candidate = |prov: &str, model: &str| {
+            let p = prov.trim();
+            let m = model.trim();
+            if p.is_empty() || m.is_empty() {
+                return;
+            }
+            if p == failed_provider && m == failed_model {
+                return;
+            }
+            if !clients.contains_key(p) {
+                return;
+            }
+            if !candidates.iter().any(|(ep, em)| ep == p && em == m) {
+                candidates.push((p.to_string(), m.to_string()));
+            }
+        };
+
+        if config.reason_backup.is_enabled() {
+            push_candidate(&config.reason_backup.provider, &config.reason_backup.model);
+        }
+        if config.memory_primary.is_enabled() {
+            push_candidate(&config.memory_primary.provider, &config.memory_primary.model);
+        }
+        if config.reason_primary.is_enabled() {
+            push_candidate(&config.reason_primary.provider, &config.reason_primary.model);
+        }
+        if let (Some(p), Some(m)) = (
+            session.provider_override.as_deref(),
+            session.model_override.as_deref(),
+        ) {
+            push_candidate(p, m);
+        }
+        if let (Some(p), Some(m)) = (
+            session.compaction.summary_provider.as_deref(),
+            session.compaction.summary_model.as_deref(),
+        ) {
+            push_candidate(p, m);
+        }
+
+        let mut provider_names: Vec<&String> = config.providers.keys().collect();
+        provider_names.sort();
+        for prov_name in provider_names {
+            if let Some(pcfg) = config.providers.get(prov_name) {
+                if pcfg.primary_api_key().is_empty() {
+                    continue;
+                }
+                for m in &pcfg.enabled_models {
+                    push_candidate(prov_name, m);
+                }
+            }
+        }
+
+        for (prov, model) in candidates {
+            if let Some(client) = clients.get(&prov).cloned() {
+                return Some((client, prov, model));
+            }
+        }
+        None
+    }
+
+    async fn invoke_persona_analyzer_llm(
+        session: &TheaterSession,
+        config: &RuntimeConfig,
+        primary_client: &crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+        primary_provider: &str,
+        primary_model: &str,
+        messages: &[Value],
+        sampling: &crate::domain::stage::SamplingParams,
+    ) -> Result<String> {
+        let framed_messages = ensure_neutral_analysis_framing(messages);
+
+        let mut last_err: Option<AppError> = None;
+        for attempt in 1..=2 {
+            match call_llm_streaming_with_timeout(
+                primary_client,
+                primary_model,
+                &framed_messages,
+                sampling,
+            )
+            .await
+            .and_then(|raw| validate_sidecar_output(&raw))
+            {
+                Ok(clean) => return Ok(clean),
+                Err(err) => {
+                    tracing::warn!(
+                        provider = %primary_provider,
+                        model = %primary_model,
+                        attempt,
+                        "Consciousness analyzer primary attempt failed: {err}"
+                    );
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        if let Some((fb_client, fb_provider, fb_model)) =
+            Self::resolve_fallback_analyzer_client_and_model(
+                session,
+                config,
+                primary_provider,
+                primary_model,
+            )
+        {
+            tracing::warn!(
+                primary_provider = %primary_provider,
+                primary_model = %primary_model,
+                fallback_provider = %fb_provider,
+                fallback_model = %fb_model,
+                "Consciousness analyzer switching to fallback provider/model"
+            );
+            match call_llm_streaming_with_timeout(
+                &fb_client,
+                &fb_model,
+                &framed_messages,
+                sampling,
+            )
+            .await
+            .and_then(|raw| validate_sidecar_output(&raw))
+            {
+                Ok(clean) => return Ok(clean),
+                Err(err) => {
+                    tracing::warn!(
+                        fallback_provider = %fb_provider,
+                        fallback_model = %fb_model,
+                        "Consciousness analyzer fallback attempt failed: {err}"
+                    );
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| AppError::Other("意识推演请求失败。".into())))
+    }
+
+    pub(super) fn persist_persona_deltas(
+        &self,
+        session_id: &str,
+        resolved_leaf_id: &str,
+        updated_entries: &[TheaterPersonaDossierEntry],
+        completed_bookmarks: &[(String, String)],
+        latest_run_ts: Option<u64>,
+        last_error: Option<String>,
+    ) -> Result<TheaterSession> {
+        let mut catalog = self.lock_catalog();
+        let target = catalog
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
+        target.ensure_story_tree();
+        let replay_deltas = |state: &mut TheaterBranchPersonaState| {
+            for delta_entry in updated_entries {
+                if let Some(existing) = state
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.task_id == delta_entry.task_id)
+                {
+                    existing.content = delta_entry.content.clone();
+                    existing.updated_at = delta_entry.updated_at;
+                    existing.source_node_id = delta_entry.source_node_id.clone();
+                    existing.sanitized_hits = delta_entry.sanitized_hits;
+                } else {
+                    state.entries.push(delta_entry.clone());
+                }
+            }
+            for (tid, bmark) in completed_bookmarks {
+                state.task_bookmarks.insert(tid.clone(), bmark.clone());
+            }
+            if let Some(ts) = latest_run_ts {
+                state.last_run_at = Some(ts);
+            }
+            state.last_error = last_error.clone();
+        };
+
+        let mut latest_state = target.resolve_branch_persona_state(Some(resolved_leaf_id));
+        replay_deltas(&mut latest_state);
+        target.set_branch_persona_state(resolved_leaf_id, latest_state);
+
+        // Forward-propagate deltas onto any descendant node that already has its own
+        // `branch_persona_dossiers` snapshot (e.g. concurrent manual edit on a newer turn).
+        let mut descendant_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        queue.push_back(resolved_leaf_id.to_string());
+        while let Some(pid) = queue.pop_front() {
+            let children: Vec<String> = target
+                .story_nodes
+                .iter()
+                .filter(|n| n.parent_id.as_deref() == Some(pid.as_str()))
+                .map(|n| n.id.clone())
+                .collect();
+            for cid in children {
+                if descendant_ids.insert(cid.clone()) {
+                    if let Some(desc_state) = target.branch_persona_dossiers.get_mut(&cid) {
+                        replay_deltas(desc_state);
+                    }
+                    queue.push_back(cid);
+                }
+            }
+        }
+
+        target.updated_at = Utc::now().to_rfc3339();
+        let cloned = target.clone();
+        self.save_single_session(&catalog, session_id)?;
+        Ok(cloned)
     }
 
     /// Manually run all enabled tasks (or a single `task_id`, even if `manualOnly`) on the
@@ -978,9 +1532,9 @@ impl TheaterManager {
             }));
         }
 
-        let (client, model_name) =
+        let (client, primary_provider, model_name) =
             match Self::resolve_persona_analyzer_client_and_model(&session, &analyzer_cfg, config) {
-                Ok(pair) => pair,
+                Ok(triple) => triple,
                 Err(err) => {
                     emit_persona_analyzer_event(
                         event_bus,
@@ -1002,110 +1556,25 @@ impl TheaterManager {
         let mut completed_bookmarks: Vec<(String, String)> = Vec::new();
         let mut latest_run_ts: Option<u64> = None;
         let mut ran_count = 0usize;
+        let mut remaining_tasks = tasks_to_run.clone();
 
-        for task in &tasks_to_run {
-            emit_persona_analyzer_event(
-                event_bus,
-                session_id,
-                "running",
-                Some(&task.display_name),
-                None,
-            );
-
-            // For manual single-task re-runs when bookmark already equals active leaf, fall back
-            // to the recent window so manual "重跑" always has fresh context.
-            let raw_bookmark = branch_state.task_bookmarks.get(&task.id).map(String::as_str);
-            let effective_bookmark = if !due_only && raw_bookmark == Some(resolved_leaf_id.as_str())
-            {
-                None
-            } else {
-                raw_bookmark
-            };
-
-            let incremental_turns = collect_incremental_branch_turns(
-                &branch_nodes,
-                effective_bookmark,
-                task,
-                &analyzer_cfg.format_protection,
-                &card.name,
-                &persona.name,
-            );
-            if incremental_turns.is_empty() {
-                continue;
-            }
-
-            let messages = build_persona_analyzer_messages(
-                &analyzer_cfg,
-                task,
-                &card,
-                &persona,
-                &worldbooks,
-                &branch_state,
-                latest_stat_data,
-                &incremental_turns,
-            );
-            let thinking = None;
-            let mut sampling = crate::domain::stage::SamplingParams::default();
-            sampling.temperature = Some(0.35);
-            sampling.max_tokens = Some(4096);
-
-            let reply = match client
-                .chat_raw_messages_once(&model_name, &messages, Some(&sampling), thinking)
-                .await
-            {
-                Ok(r) => r,
-                Err(err) => {
-                    let msg = err.to_string();
-                    let mut catalog = self.lock_catalog();
-                    if let Some(target) = catalog.sessions.iter_mut().find(|s| s.id == session_id) {
-                        let mut latest_state =
-                            target.resolve_branch_persona_state(Some(resolved_leaf_id.as_str()));
-                        latest_state.last_error = Some(msg.clone());
-                        target.set_branch_persona_state(&resolved_leaf_id, latest_state);
-                        let _ = self.save_single_session(&catalog, session_id);
-                    }
-                    emit_persona_analyzer_event(
-                        event_bus,
-                        session_id,
-                        "error",
-                        Some(&task.display_name),
-                        Some(&msg),
-                    );
-                    return Err(err);
-                }
-            };
-
-            let sanitized = sanitize_output(&reply.content, SanitizeProfile::SidecarPlainText);
-            if let Some(err_kind) = sanitized.proxy_error {
-                let msg = err_kind.sidecar_message().to_string();
-                let mut catalog = self.lock_catalog();
-                if let Some(target) = catalog.sessions.iter_mut().find(|s| s.id == session_id) {
-                    let mut latest_state =
-                        target.resolve_branch_persona_state(Some(resolved_leaf_id.as_str()));
-                    latest_state.last_error = Some(msg.clone());
-                    target.set_branch_persona_state(&resolved_leaf_id, latest_state);
-                    let _ = self.save_single_session(&catalog, session_id);
-                }
-                emit_persona_analyzer_event(
-                    event_bus,
-                    session_id,
-                    "error",
-                    Some(&task.display_name),
-                    Some(&msg),
-                );
-                return Err(AppError::Other(msg));
-            }
+        let upsert_task_output = |task: &TheaterPersonaAnalyzerTask,
+                                  clean_text: &str,
+                                  branch_state: &mut TheaterBranchPersonaState,
+                                  updated_entries: &mut Vec<TheaterPersonaDossierEntry>,
+                                  completed_bookmarks: &mut Vec<(String, String)>,
+                                  latest_run_ts: &mut Option<u64>,
+                                  ran_count: &mut usize| {
             let (final_content, sanitized_hits) = if analyzer_cfg.sanitize_cliches {
-                sanitize_persona_cliches(&sanitized.clean_text)
+                sanitize_persona_cliches(clean_text)
             } else {
-                (sanitized.clean_text.trim().to_string(), 0)
+                (clean_text.trim().to_string(), 0)
             };
             if final_content.trim().is_empty() {
-                continue;
+                return false;
             }
-
             let now_ts = unix_now_secs();
-            latest_run_ts = Some(now_ts);
+            *latest_run_ts = Some(now_ts);
             if let Some(existing) = branch_state.entries.iter_mut().find(|e| e.task_id == task.id) {
                 existing.content = final_content;
                 existing.updated_at = now_ts;
@@ -1146,79 +1615,249 @@ impl TheaterManager {
             completed_bookmarks.push((task.id.clone(), resolved_leaf_id.clone()));
             branch_state.last_run_at = Some(now_ts);
             branch_state.last_error = None;
-            ran_count += 1;
+            *ran_count += 1;
+            true
+        };
+
+        // Single-Call 3-Card Structured Split for `living_mind_deep` when >=2 of the 3 built-in
+        // deep tasks are due/enabled and this is not a single-task manual invocation.
+        if single_task_id.is_none()
+            && analyzer_cfg.template_id.as_deref() == Some("living_mind_deep")
+        {
+            let deep_tasks: Vec<TheaterPersonaAnalyzerTask> = remaining_tasks
+                .iter()
+                .filter(|t| DEEP_COMBINED_TASK_IDS.contains(&t.id.as_str()))
+                .cloned()
+                .collect();
+            if deep_tasks.len() >= 2 {
+                // Pick the earliest bookmark among due deep tasks so none miss incremental turns.
+                let earliest_bookmark: Option<&str> = {
+                    let mut min_pos: Option<(usize, &str)> = None;
+                    let mut any_unbookmarked = false;
+                    for dt in &deep_tasks {
+                        let raw_bm = branch_state.task_bookmarks.get(&dt.id).map(String::as_str);
+                        let eff_bm = if !due_only && raw_bm == Some(resolved_leaf_id.as_str()) {
+                            None
+                        } else {
+                            raw_bm
+                        };
+                        match eff_bm.and_then(|bm| {
+                            branch_nodes
+                                .iter()
+                                .position(|n| n.id == bm)
+                                .map(|idx| (idx, bm))
+                        }) {
+                            Some((idx, bm)) => {
+                                if min_pos.is_none_or(|(best_idx, _)| idx < best_idx) {
+                                    min_pos = Some((idx, bm));
+                                }
+                            }
+                            None => {
+                                any_unbookmarked = true;
+                            }
+                        }
+                    }
+                    if any_unbookmarked {
+                        None
+                    } else {
+                        min_pos.map(|(_, bm)| bm)
+                    }
+                };
+
+                let incremental_turns = collect_incremental_branch_turns(
+                    &branch_nodes,
+                    earliest_bookmark,
+                    &deep_tasks[0],
+                    &analyzer_cfg.format_protection,
+                    &card.name,
+                    &persona.name,
+                );
+                if !incremental_turns.is_empty() {
+                    emit_persona_analyzer_event(
+                        event_bus,
+                        session_id,
+                        "running",
+                        Some("深度博弈 · 三卡联合推演"),
+                        None,
+                    );
+                    let combined_messages = build_combined_deep_analyzer_messages(
+                        &analyzer_cfg,
+                        &deep_tasks,
+                        &card,
+                        &persona,
+                        &worldbooks,
+                        &branch_state,
+                        latest_stat_data,
+                        &incremental_turns,
+                    );
+                    let mut sampling = crate::domain::stage::SamplingParams::default();
+                    sampling.temperature = Some(0.35);
+                    sampling.max_tokens = Some(4096);
+
+                    match Self::invoke_persona_analyzer_llm(
+                        &session,
+                        config,
+                        &client,
+                        &primary_provider,
+                        &model_name,
+                        &combined_messages,
+                        &sampling,
+                    )
+                    .await
+                    {
+                        Ok(clean_text) => {
+                            let parsed =
+                                parse_combined_consciousness_cards(&clean_text, &deep_tasks);
+                            if !parsed.is_empty() {
+                                let mut satisfied_ids = std::collections::HashSet::new();
+                                for dt in &deep_tasks {
+                                    if let Some(section_body) = parsed.get(&dt.id) {
+                                        if upsert_task_output(
+                                            dt,
+                                            section_body,
+                                            &mut branch_state,
+                                            &mut updated_entries,
+                                            &mut completed_bookmarks,
+                                            &mut latest_run_ts,
+                                            &mut ran_count,
+                                        ) {
+                                            satisfied_ids.insert(dt.id.clone());
+                                        }
+                                    }
+                                }
+                                remaining_tasks.retain(|t| !satisfied_ids.contains(&t.id));
+                            } else {
+                                tracing::warn!(
+                                    session_id = %session_id,
+                                    "Combined living_mind_deep output omitted ===CARD:...=== markers; falling back to per-task execution"
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            let _ = self.persist_persona_deltas(
+                                session_id,
+                                &resolved_leaf_id,
+                                &updated_entries,
+                                &completed_bookmarks,
+                                latest_run_ts,
+                                Some(msg.clone()),
+                            );
+                            emit_persona_analyzer_event(
+                                event_bus,
+                                session_id,
+                                "error",
+                                Some("深度博弈 · 三卡联合推演"),
+                                Some(&msg),
+                            );
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+        }
+
+        for task in &remaining_tasks {
+            emit_persona_analyzer_event(
+                event_bus,
+                session_id,
+                "running",
+                Some(&task.display_name),
+                None,
+            );
+
+            // For manual single-task re-runs when bookmark already equals active leaf, fall back
+            // to the recent window so manual "重跑" always has fresh context.
+            let raw_bookmark = branch_state.task_bookmarks.get(&task.id).map(String::as_str);
+            let effective_bookmark = if !due_only && raw_bookmark == Some(resolved_leaf_id.as_str())
+            {
+                None
+            } else {
+                raw_bookmark
+            };
+
+            let incremental_turns = collect_incremental_branch_turns(
+                &branch_nodes,
+                effective_bookmark,
+                task,
+                &analyzer_cfg.format_protection,
+                &card.name,
+                &persona.name,
+            );
+            if incremental_turns.is_empty() {
+                continue;
+            }
+
+            let messages = build_persona_analyzer_messages(
+                &analyzer_cfg,
+                task,
+                &card,
+                &persona,
+                &worldbooks,
+                &branch_state,
+                latest_stat_data,
+                &incremental_turns,
+            );
+            let mut sampling = crate::domain::stage::SamplingParams::default();
+            sampling.temperature = Some(0.35);
+            sampling.max_tokens = Some(4096);
+
+            let clean_text = match Self::invoke_persona_analyzer_llm(
+                &session,
+                config,
+                &client,
+                &primary_provider,
+                &model_name,
+                &messages,
+                &sampling,
+            )
+            .await
+            {
+                Ok(text) => text,
+                Err(err) => {
+                    let msg = err.to_string();
+                    // Preserve any already-completed entries & bookmarks while recording `last_error`.
+                    let _ = self.persist_persona_deltas(
+                        session_id,
+                        &resolved_leaf_id,
+                        &updated_entries,
+                        &completed_bookmarks,
+                        latest_run_ts,
+                        Some(msg.clone()),
+                    );
+                    emit_persona_analyzer_event(
+                        event_bus,
+                        session_id,
+                        "error",
+                        Some(&task.display_name),
+                        Some(&msg),
+                    );
+                    return Err(err);
+                }
+            };
+
+            upsert_task_output(
+                task,
+                &clean_text,
+                &mut branch_state,
+                &mut updated_entries,
+                &mut completed_bookmarks,
+                &mut latest_run_ts,
+                &mut ran_count,
+            );
         }
 
         // Replay per-task deltas under the catalog lock against the LATEST branch persona state
         // (and forward-propagate to concurrently created descendant dossier snapshots) so manual
         // `update_persona_dossier_entry` edits made while the LLM ran are never clobbered.
-        let updated_session = {
-            let mut catalog = self.lock_catalog();
-            let target = catalog
-                .sessions
-                .iter_mut()
-                .find(|s| s.id == session_id)
-                .ok_or_else(|| {
-                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
-                })?;
-            target.ensure_story_tree();
-            let replay_deltas = |state: &mut TheaterBranchPersonaState| {
-                for delta_entry in &updated_entries {
-                    if let Some(existing) = state
-                        .entries
-                        .iter_mut()
-                        .find(|e| e.task_id == delta_entry.task_id)
-                    {
-                        existing.content = delta_entry.content.clone();
-                        existing.updated_at = delta_entry.updated_at;
-                        existing.source_node_id = delta_entry.source_node_id.clone();
-                        existing.sanitized_hits = delta_entry.sanitized_hits;
-                    } else {
-                        state.entries.push(delta_entry.clone());
-                    }
-                }
-                for (tid, bmark) in &completed_bookmarks {
-                    state.task_bookmarks.insert(tid.clone(), bmark.clone());
-                }
-                if let Some(ts) = latest_run_ts {
-                    state.last_run_at = Some(ts);
-                }
-                state.last_error = None;
-            };
-
-            let mut latest_state =
-                target.resolve_branch_persona_state(Some(resolved_leaf_id.as_str()));
-            replay_deltas(&mut latest_state);
-            target.set_branch_persona_state(&resolved_leaf_id, latest_state);
-
-            // Forward-propagate deltas onto any descendant node that already has its own
-            // `branch_persona_dossiers` snapshot (e.g. concurrent manual edit on a newer turn).
-            let mut descendant_ids: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
-            let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-            queue.push_back(resolved_leaf_id.clone());
-            while let Some(pid) = queue.pop_front() {
-                let children: Vec<String> = target
-                    .story_nodes
-                    .iter()
-                    .filter(|n| n.parent_id.as_deref() == Some(pid.as_str()))
-                    .map(|n| n.id.clone())
-                    .collect();
-                for cid in children {
-                    if descendant_ids.insert(cid.clone()) {
-                        if let Some(desc_state) = target.branch_persona_dossiers.get_mut(&cid) {
-                            replay_deltas(desc_state);
-                        }
-                        queue.push_back(cid);
-                    }
-                }
-            }
-
-            target.updated_at = Utc::now().to_rfc3339();
-            let cloned = target.clone();
-            self.save_single_session(&catalog, session_id)?;
-            cloned
-        };
+        let updated_session = self.persist_persona_deltas(
+            session_id,
+            &resolved_leaf_id,
+            &updated_entries,
+            &completed_bookmarks,
+            latest_run_ts,
+            None,
+        )?;
 
         emit_persona_analyzer_event(
             event_bus,

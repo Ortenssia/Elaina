@@ -200,6 +200,34 @@ impl crate::runtime::AppRuntime {
                     Err(e) => Some(Err(e)),
                 }
             }
+            "theater_set_card_preset_pref" => {
+                let card_id = command
+                    .payload
+                    .get("cardId")
+                    .or_else(|| command.payload.get("card_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let preset_id = command
+                    .payload
+                    .get("presetId")
+                    .or_else(|| command.payload.get("preset_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                Some(
+                    self.theater
+                        .set_card_preset_pref(card_id, preset_id)
+                        .map(|prefs| {
+                            json!({
+                                "ok": true,
+                                "cardId": card_id,
+                                "presetId": preset_id,
+                                "cardPresetPrefs": prefs,
+                            })
+                        }),
+                )
+            }
             "theater_set_card_render_mode" => {
                 let card_id = command
                     .payload
@@ -528,6 +556,11 @@ impl crate::runtime::AppRuntime {
                     .or_else(|| command.payload.get("init_default"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let template_id = command
+                    .payload
+                    .get("templateId")
+                    .or_else(|| command.payload.get("template_id"))
+                    .and_then(Value::as_str);
                 let import_ruby_json = command
                     .payload
                     .get("importRubyJson")
@@ -550,6 +583,7 @@ impl crate::runtime::AppRuntime {
                                 enabled,
                                 cfg,
                                 init_default,
+                                template_id,
                                 import_ruby_json,
                             )
                             .map(|session| json!({ "ok": true, "session": session })),
@@ -573,6 +607,124 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .run_persona_analyzer(session_id, task_id, &config, &self.event_bus)
+                        .await,
+                )
+            }
+            "theater_update_universal_status" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let cfg_obj = command.payload.get("config").and_then(Value::as_object);
+                let enabled = command
+                    .payload
+                    .get("enabled")
+                    .or_else(|| cfg_obj.and_then(|c| c.get("enabled")))
+                    .and_then(Value::as_bool);
+                let parsed_theme = command
+                    .payload
+                    .get("theme")
+                    .or_else(|| cfg_obj.and_then(|c| c.get("theme")))
+                    .filter(|v| !v.is_null())
+                    .map(|v| {
+                        serde_json::from_value::<TheaterUniversalTheme>(v.clone())
+                            .map_err(|e| AppError::Parse(format!("Invalid universal status theme: {e}")))
+                    })
+                    .transpose();
+                let parsed_mode = command
+                    .payload
+                    .get("updateMode")
+                    .or_else(|| command.payload.get("update_mode"))
+                    .or_else(|| cfg_obj.and_then(|c| c.get("updateMode").or_else(|| c.get("update_mode"))))
+                    .filter(|v| !v.is_null())
+                    .map(|v| {
+                        serde_json::from_value::<TheaterUniversalStatusUpdateMode>(v.clone())
+                            .map_err(|e| AppError::Parse(format!("Invalid universal status updateMode: {e}")))
+                    })
+                    .transpose();
+                let provider_override = command
+                    .payload
+                    .get("providerOverride")
+                    .or_else(|| command.payload.get("provider_override"))
+                    .or_else(|| cfg_obj.and_then(|c| c.get("providerOverride").or_else(|| c.get("provider_override"))))
+                    .map(|v| v.as_str().map(ToOwned::to_owned));
+                let model_override = command
+                    .payload
+                    .get("modelOverride")
+                    .or_else(|| command.payload.get("model_override"))
+                    .or_else(|| cfg_obj.and_then(|c| c.get("modelOverride").or_else(|| c.get("model_override"))))
+                    .map(|v| v.as_str().map(ToOwned::to_owned));
+                let inject_d2_projection = command
+                    .payload
+                    .get("injectD2Projection")
+                    .or_else(|| command.payload.get("inject_d2_projection"))
+                    .or_else(|| cfg_obj.and_then(|c| c.get("injectD2Projection").or_else(|| c.get("inject_d2_projection"))))
+                    .and_then(Value::as_bool);
+                let custom_map_image_path = command
+                    .payload
+                    .get("customMapImagePath")
+                    .or_else(|| command.payload.get("custom_map_image_path"))
+                    .or_else(|| cfg_obj.and_then(|c| c.get("customMapImagePath").or_else(|| c.get("custom_map_image_path"))))
+                    .map(|v| v.as_str().map(ToOwned::to_owned));
+                let parsed_state = command
+                    .payload
+                    .get("stateOverride")
+                    .or_else(|| command.payload.get("state_override"))
+                    .or_else(|| command.payload.get("worldState"))
+                    .or_else(|| command.payload.get("world_state"))
+                    .filter(|v| !v.is_null())
+                    .map(|v| {
+                        serde_json::from_value::<TheaterUniversalWorldState>(v.clone())
+                            .map_err(|e| AppError::Parse(format!("Invalid universal worldState payload: {e}")))
+                    })
+                    .transpose();
+                let target_node_id = command
+                    .payload
+                    .get("nodeId")
+                    .or_else(|| command.payload.get("node_id"))
+                    .or_else(|| command.payload.get("targetNodeId"))
+                    .or_else(|| command.payload.get("target_node_id"))
+                    .and_then(Value::as_str);
+                match (parsed_theme, parsed_mode, parsed_state) {
+                    (Ok(theme), Ok(update_mode), Ok(state_override)) => Some(
+                        self.theater
+                            .update_universal_status_with_map_image(
+                                session_id,
+                                enabled,
+                                theme,
+                                update_mode,
+                                provider_override,
+                                model_override,
+                                inject_d2_projection,
+                                custom_map_image_path,
+                                state_override,
+                                target_node_id,
+                            )
+                            .map(|session| json!({ "ok": true, "session": session })),
+                    ),
+                    (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Some(Err(e)),
+                }
+            }
+            "theater_run_universal_status" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let node_id = command
+                    .payload
+                    .get("nodeId")
+                    .or_else(|| command.payload.get("node_id"))
+                    .or_else(|| command.payload.get("targetNodeId"))
+                    .or_else(|| command.payload.get("target_node_id"))
+                    .and_then(Value::as_str);
+                let config = self.current_runtime_config();
+                Some(
+                    self.theater
+                        .run_universal_status_for_node(session_id, node_id, &config, &self.event_bus)
                         .await,
                 )
             }
@@ -883,6 +1035,25 @@ impl crate::runtime::AppRuntime {
                     self.theater
                         .export_worldbook_json(wb_id)
                         .map(|content_json| json!({ "contentJson": content_json })),
+                )
+            }
+            "theater_export_preset_json" => {
+                let preset_id = command
+                    .payload
+                    .get("presetId")
+                    .or_else(|| command.payload.get("preset_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some(
+                    self.theater
+                        .export_preset_st_json(preset_id)
+                        .map(|(filename, content_json)| {
+                            json!({
+                                "ok": true,
+                                "filename": filename,
+                                "json": content_json,
+                            })
+                        }),
                 )
             }
             "theater_test_worldbook" => {

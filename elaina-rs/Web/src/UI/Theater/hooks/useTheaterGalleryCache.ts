@@ -13,7 +13,7 @@ import {
   setActiveLocalGalleryFiles,
   type CardGalleryItem,
 } from "../cardGallery";
-import { setActiveScriptCgGalleryForCard } from "../scriptCgGallery";
+import { sanitizeCardImageUrl, setActiveScriptCgGalleryForCard } from "../scriptCgGallery";
 import type { TheaterGalleryDownloadProgress } from "../overlays/TheaterGalleryModal";
 
 export interface UseTheaterGalleryCacheParams {
@@ -138,7 +138,11 @@ export function useTheaterGalleryCache({
       const cardId = activeCardIdRef.current;
       if (!cardId || urls.length === 0) return;
       const unique = Array.from(
-        new Set(urls.map((u) => u.trim()).filter((u) => /^https?:\/\//i.test(u))),
+        new Set(
+          urls
+            .map((u) => sanitizeCardImageUrl(u))
+            .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u))),
+        ),
       );
       if (unique.length === 0) return;
 
@@ -224,7 +228,8 @@ export function useTheaterGalleryCache({
       const cardId = activeCardIdRef.current;
       if (!cardId || !isGalleryAutoCacheEnabled()) return;
       if (autoCacheInFlightRef.current >= 3) return;
-      const url = (ev as CustomEvent<{ url?: string }>).detail?.url?.trim();
+      const rawUrl = (ev as CustomEvent<{ url?: string }>).detail?.url;
+      const url = sanitizeCardImageUrl(rawUrl);
       if (!url || !/^https?:\/\//i.test(url)) return;
       if (autoCachedUrlsRef.current.has(url)) return;
       autoCachedUrlsRef.current.add(url);
@@ -349,9 +354,13 @@ export function useTheaterGalleryCache({
               session: activeSession,
               localScan: effectiveLocalGalleryScan,
             });
+      const normDetailRaw = sanitizeCardImageUrl(detail.rawUrl) || detail.rawUrl;
+      const normDetailSrc = sanitizeCardImageUrl(detail.src) || detail.src;
       const idx = itemsToSearch.findIndex(
         (item) =>
-          item.src === detail.src || (detail.rawUrl && item.rawUrl === detail.rawUrl),
+          item.src === detail.src ||
+          item.src === normDetailSrc ||
+          (normDetailRaw && item.rawUrl === normDetailRaw),
       );
       if (idx >= 0) {
         setLightboxState({ items: itemsToSearch, index: idx });

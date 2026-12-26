@@ -856,6 +856,53 @@ fn remove_spans(text: &str, spans: &[(usize, usize, usize, usize)]) -> String {
     stripped
 }
 
+/// Compute a structured MVU `delta_data` JSON diff between `prev` and `next` `stat_data`.
+/// Returns an empty JSON object `{}` when there are no differences, recurses into nested objects
+/// emitting only modified/added paths (and `null` for removed keys), and emits changed leaves directly.
+pub fn compute_mvu_delta(prev: &Value, next: &Value) -> Value {
+    compute_mvu_delta_inner(prev, next).unwrap_or_else(|| Value::Object(Map::new()))
+}
+
+fn compute_mvu_delta_inner(prev: &Value, next: &Value) -> Option<Value> {
+    if prev == next {
+        return None;
+    }
+    match (prev, next) {
+        (Value::Object(prev_map), Value::Object(next_map)) => {
+            let mut diff = Map::new();
+            for (k, next_v) in next_map {
+                if k == "$meta" || k == "$schema" || k == "__meta" || k.starts_with("$__") {
+                    continue;
+                }
+                match prev_map.get(k) {
+                    Some(prev_v) => {
+                        if let Some(sub) = compute_mvu_delta_inner(prev_v, next_v) {
+                            diff.insert(k.clone(), sub);
+                        }
+                    }
+                    None => {
+                        diff.insert(k.clone(), next_v.clone());
+                    }
+                }
+            }
+            for k in prev_map.keys() {
+                if k == "$meta" || k == "$schema" || k == "__meta" || k.starts_with("$__") {
+                    continue;
+                }
+                if !next_map.contains_key(k) {
+                    diff.insert(k.clone(), Value::Null);
+                }
+            }
+            if diff.is_empty() {
+                None
+            } else {
+                Some(Value::Object(diff))
+            }
+        }
+        _ => Some(next.clone()),
+    }
+}
+
 /// Strip MVU mutation tags (`<UpdateVariable>`, `<GlobalUpdateVariable_*>`, `<*UpdateVariable*>`,
 /// `<JSONPatch>`, `<GVUJSONPatch>`) and frontend placeholder tags from narrative prose & old history.
 pub fn strip_mvu_tags_for_display_and_history(text: &str) -> String {
@@ -922,6 +969,8 @@ mod tests {
             probability: 100,
             group: String::new(),
             group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
             extensions: None,
         }
     }
@@ -1070,5 +1119,29 @@ _.set('旅伴.心情', '欣喜');
             get_stat_data_path(&res.updated_stat_data, "顾清澜.新物品.0"),
             Some(&Value::String("丝巾".into()))
         );
+    }
+
+    #[test]
+    fn computes_structured_mvu_delta_data_diff() {
+        let prev = serde_json::json!({
+            "$meta": { "extensible": true },
+            "世界": { "时间": "清晨", "天气": "晴" },
+            "角色": { "好感度": [20, "0-100"], "旧标记": "remove_me" }
+        });
+        let next = serde_json::json!({
+            "$meta": { "extensible": true, "rev": 2 },
+            "世界": { "时间": "黄昏", "天气": "晴" },
+            "角色": { "好感度": [35, "0-100"], "心情": "愉悦" }
+        });
+
+        let delta = compute_mvu_delta(&prev, &next);
+        assert_eq!(delta["世界"]["时间"], serde_json::json!("黄昏"));
+        assert!(delta["世界"].get("天气").is_none());
+        assert_eq!(delta["角色"]["好感度"], serde_json::json!([35, "0-100"]));
+        assert_eq!(delta["角色"]["心情"], serde_json::json!("愉悦"));
+        assert_eq!(delta["角色"]["旧标记"], Value::Null);
+        assert!(delta.get("$meta").is_none());
+
+        assert_eq!(compute_mvu_delta(&next, &next), serde_json::json!({}));
     }
 }

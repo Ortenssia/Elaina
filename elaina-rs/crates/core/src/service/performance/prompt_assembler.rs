@@ -4,6 +4,8 @@
 //! ordered `PromptBlock` slots, `@D` in-chat depth injections, multi-position Worldbook hits,
 //! CBS variable expansion, role-merging strategies, and optional Assistant Prefill.
 
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 use crate::domain::stage::{
@@ -13,9 +15,11 @@ use crate::domain::stage::{
     SceneDirective, StageBeat, StageSurface, TheaterPreset, STAGE_BEAT_SCHEMA_ID,
 };
 use crate::service::performance::cbs_macros::{
-    expand_cbs_macros_stateful_with_seq, CbsContext, CbsRuntimeState,
+    expand_cbs_macros_stateful_with_extras, CbsContext, CbsMacroExtras, CbsRuntimeState,
 };
-use crate::service::performance::ejs_template::EjsEvalSession;
+use crate::service::performance::ejs_template::{
+    EjsChatMessage, EjsEvalSession, EjsWorldInfoOverride,
+};
 use crate::service::performance::history_rag::RecalledHistoryExcerpt;
 use crate::service::performance::memory_table::{
     build_memory_table_update_protocol, build_memory_table_update_protocol_with_mvu,
@@ -25,6 +29,7 @@ use crate::service::performance::memory_table::{
 use crate::service::performance::mvu_engine::strip_mvu_tags_for_display_and_history;
 use crate::service::performance::regex_engine::apply_regex_scripts_with_context;
 use crate::service::performance::scene_compiler::clean_opening_speech_text;
+use crate::service::performance::slash_engine::SlashPromptInjection;
 /// Estimate real BPE token count using cached `tiktoken_rs` (`o200k_base` via `gpt-4o`),
 /// falling back to a conservative UTF-8 char estimate only for oversized >128 KiB single blobs.
 pub fn estimate_prompt_tokens(text: &str) -> usize {
@@ -458,8 +463,25 @@ pub fn strip_status_blocks_for_prompt(prose: &str) -> String {
     multi_blank.replace_all(&cleaned, "\n\n").trim().to_string()
 }
 
+/// Supplemental turn-level prompt context (persisted `/inject` entries, persona avatar, idle duration).
+#[derive(Debug, Clone, Default)]
+pub struct PromptAssemblyExtras<'a> {
+    pub slash_injections: &'a [SlashPromptInjection],
+    pub user_avatar_path: &'a str,
+    pub idle_duration: &'a str,
+}
+
 pub fn assemble_theater_prompt(
     input: PromptAssemblyInput<'_>,
+    cbs_ctx: &CbsContext<'_>,
+    cbs_state: &mut CbsRuntimeState<'_>,
+) -> AssembledPrompt {
+    assemble_theater_prompt_with_extras(input, &PromptAssemblyExtras::default(), cbs_ctx, cbs_state)
+}
+
+pub fn assemble_theater_prompt_with_extras(
+    input: PromptAssemblyInput<'_>,
+    extras: &PromptAssemblyExtras<'_>,
     cbs_ctx: &CbsContext<'_>,
     cbs_state: &mut CbsRuntimeState<'_>,
 ) -> AssembledPrompt {
@@ -470,17 +492,34 @@ pub fn assemble_theater_prompt(
     let mut ejs_eval_count: usize = 0;
 
     let mut ejs_history_messages: Vec<String> = Vec::with_capacity(input.history.len() * 2 + 1);
+    let mut ejs_chat_messages: Vec<EjsChatMessage> = Vec::with_capacity(input.history.len() * 2 + 1);
     for pair in input.history {
         if let Some(u) = pair.user_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             ejs_history_messages.push(u.to_string());
+            ejs_chat_messages.push(EjsChatMessage {
+                message: u.to_string(),
+                is_user: true,
+                name: cbs_ctx.user_name.to_string(),
+            });
         }
         let a = pair.assistant_text.trim();
         if !a.is_empty() {
             ejs_history_messages.push(a.to_string());
+            ejs_chat_messages.push(EjsChatMessage {
+                message: a.to_string(),
+                is_user: false,
+                name: cbs_ctx.char_name.to_string(),
+            });
         }
     }
     if !input.current_user_text.trim().is_empty() {
-        ejs_history_messages.push(input.current_user_text.trim().to_string());
+        let cur_u = input.current_user_text.trim().to_string();
+        ejs_history_messages.push(cur_u.clone());
+        ejs_chat_messages.push(EjsChatMessage {
+            message: cur_u,
+            is_user: true,
+            name: cbs_ctx.user_name.to_string(),
+        });
     }
 
     let ejs_last_user = cbs_state.last_user_message;
@@ -498,45 +537,24 @@ pub fn assemble_theater_prompt(
         &preset.prompts,
         &ejs_history_messages,
     )
-    .with_lorebook_book_names(input.all_lorebook_book_names);
+    .with_lorebook_book_names(input.all_lorebook_book_names)
+    .with_chat_messages(&ejs_chat_messages)
+    .with_run_type(cbs_state.generation_type);
+    let activewi_overrides: std::cell::RefCell<Vec<EjsWorldInfoOverride>> =
+        std::cell::RefCell::new(Vec::new());
     let mut cbs_roll_seq: usize = 0;
-
-    let mut expand_field = |raw: &str,
-                            cbs_state: &mut CbsRuntimeState<'_>,
-                            warnings: &mut Vec<String>,
-                            ejs_count: &mut usize,
-                            roll_seq: &mut usize|
-     -> String {
-        // Expand CBS macros BEFORE EJS within the same block so `{{setvar}}` mutations are
-        // visible to subsequent `<% getvar(...) %>` calls and untaken `{{#if false}}<% ... %>{{/if}}`
-        // branches are pruned before EJS evaluates them.
-        let after_cbs = expand_cbs_macros_stateful_with_seq(raw, cbs_ctx, cbs_state, roll_seq);
-        if after_cbs.contains("<%") {
-            let res = ejs_session.evaluate_with_globals(
-                &after_cbs,
-                cbs_state.local_vars,
-                cbs_state.global_vars,
-            );
-            if res.evaluated {
-                *ejs_count += 1;
-            }
-            warnings.extend(res.warnings);
-            // If EJS (e.g. `getwi(...)`) dynamically emitted new CBS/angle macros, expand them too.
-            if res.output.contains("{{") || res.output.contains('<') {
-                expand_cbs_macros_stateful_with_seq(&res.output, cbs_ctx, cbs_state, roll_seq)
-            } else {
-                res.output
-            }
-        } else {
-            after_cbs
-        }
-    };
+    let last_msg_id = Some(ejs_history_messages.len().saturating_sub(1));
 
     // Pre-partition lorebook hits by effective placement and sort deterministically by
     // `(order, id)` (and `Reverse(depth), order, id` for `@D`) BEFORE expanding EJS/CBS so
     // init entries (e.g. `order = -2` / `0`) always evaluate before entries reading their vars.
     let mut before_lore_items: Vec<&AttributedLoreHit> = Vec::new();
     let mut after_lore_items: Vec<&AttributedLoreHit> = Vec::new();
+    let mut an_top_lore_items: Vec<&AttributedLoreHit> = Vec::new();
+    let mut an_bottom_lore_items: Vec<&AttributedLoreHit> = Vec::new();
+    let mut em_top_lore_items: Vec<&AttributedLoreHit> = Vec::new();
+    let mut em_bottom_lore_items: Vec<&AttributedLoreHit> = Vec::new();
+    let mut outlet_lore_items: Vec<&AttributedLoreHit> = Vec::new();
     let mut depth_lore_items: Vec<(&AttributedLoreHit, usize, bool)> = Vec::new();
     for item in input.lore_hits {
         let (effective_position, effective_depth) =
@@ -545,23 +563,26 @@ pub fn assemble_theater_prompt(
         match effective_position {
             LorebookPosition::BeforeChar => before_lore_items.push(item),
             LorebookPosition::AfterChar => after_lore_items.push(item),
+            LorebookPosition::ANTop => an_top_lore_items.push(item),
+            LorebookPosition::ANBottom => an_bottom_lore_items.push(item),
+            LorebookPosition::EMTop => em_top_lore_items.push(item),
+            LorebookPosition::EMBottom => em_bottom_lore_items.push(item),
+            LorebookPosition::Outlet => outlet_lore_items.push(item),
             LorebookPosition::AtDepth => depth_lore_items.push((item, effective_depth, sunk_to_tail)),
         }
     }
     before_lore_items.sort_by(|a, b| a.hit.order.cmp(&b.hit.order).then_with(|| a.hit.id.cmp(&b.hit.id)));
     after_lore_items.sort_by(|a, b| a.hit.order.cmp(&b.hit.order).then_with(|| a.hit.id.cmp(&b.hit.id)));
+    an_top_lore_items.sort_by(|a, b| a.hit.order.cmp(&b.hit.order).then_with(|| a.hit.id.cmp(&b.hit.id)));
+    an_bottom_lore_items.sort_by(|a, b| a.hit.order.cmp(&b.hit.order).then_with(|| a.hit.id.cmp(&b.hit.id)));
+    em_top_lore_items.sort_by(|a, b| a.hit.order.cmp(&b.hit.order).then_with(|| a.hit.id.cmp(&b.hit.id)));
+    em_bottom_lore_items.sort_by(|a, b| a.hit.order.cmp(&b.hit.order).then_with(|| a.hit.id.cmp(&b.hit.id)));
+    outlet_lore_items.sort_by(|a, b| a.hit.order.cmp(&b.hit.order).then_with(|| a.hit.id.cmp(&b.hit.id)));
     depth_lore_items.sort_by(|a, b| {
         b.1.cmp(&a.1)
             .then_with(|| a.0.hit.order.cmp(&b.0.hit.order))
             .then_with(|| a.0.hit.id.cmp(&b.0.hit.id))
     });
-
-    let mut depth_injections: Vec<DepthInjection> = Vec::new();
-    let mut lore_traces: Vec<LorebookHitTrace> = Vec::new();
-    let mut cached_lore_before: Option<String> = None;
-    let mut cached_lore_after: Option<String> = None;
-    let mut cached_persona_desc: Option<String> = None;
-    let mut cached_char_post_history: Option<String> = None;
 
     let lore_reason = |hit: &LorebookMatch| -> String {
         if hit.constant {
@@ -578,6 +599,205 @@ pub fn assemble_theater_prompt(
             "命中".to_string()
         }
     };
+
+    let mut lore_traces: Vec<LorebookHitTrace> = Vec::new();
+
+    // Expand `Outlet` worldbook entries first into `outlets_map` so any preset block, worldbook,
+    // card field, or Author's Note can embed them via `{{outlet::name}}`.
+    let mut outlets_map: HashMap<String, String> = HashMap::new();
+    for item in &outlet_lore_items {
+        let base_cbs_extras = CbsMacroExtras {
+            last_message_id: last_msg_id,
+            user_avatar_path: extras.user_avatar_path,
+            outlets: None,
+            idle_duration: extras.idle_duration,
+            char_description: &card.description,
+            char_personality: &card.personality,
+            char_scenario: &card.scenario,
+            mes_examples: &card.mes_example,
+            user_persona: input.user_persona_description,
+            original: "",
+        };
+        let after_cbs = expand_cbs_macros_stateful_with_extras(
+            &item.hit.content,
+            cbs_ctx,
+            cbs_state,
+            &base_cbs_extras,
+            &mut cbs_roll_seq,
+        );
+        let expanded = if after_cbs.contains("<%") {
+            let res = ejs_session.evaluate_with_globals(
+                &after_cbs,
+                cbs_state.local_vars,
+                cbs_state.global_vars,
+            );
+            if res.evaluated {
+                ejs_eval_count += 1;
+            }
+            if !res.world_info_overrides.is_empty() {
+                activewi_overrides
+                    .borrow_mut()
+                    .extend(res.world_info_overrides);
+            }
+            warnings.extend(res.warnings);
+            if res.output.contains("{{") || res.output.contains('<') {
+                expand_cbs_macros_stateful_with_extras(
+                    &res.output,
+                    cbs_ctx,
+                    cbs_state,
+                    &base_cbs_extras,
+                    &mut cbs_roll_seq,
+                )
+            } else {
+                res.output
+            }
+        } else {
+            after_cbs
+        };
+        let wi_rx = apply_regex_scripts_with_context(
+            &expanded,
+            input.regex_scripts,
+            RegexPlacement::WorldInfo,
+            false,
+            None,
+            Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
+        );
+        applied_regex_names.extend(wi_rx.applied_names);
+        warnings.extend(wi_rx.warnings);
+        if wi_rx.output.trim().is_empty() {
+            continue;
+        }
+        let outlet_key = item
+            .hit
+            .outlet_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| item.hit.name.trim())
+            .to_string();
+        if !outlet_key.is_empty() {
+            outlets_map
+                .entry(outlet_key)
+                .and_modify(|existing| {
+                    existing.push_str("\n\n");
+                    existing.push_str(&wi_rx.output);
+                })
+                .or_insert_with(|| wi_rx.output.clone());
+        }
+        lore_traces.push(LorebookHitTrace {
+            worldbook_name: item.worldbook_name.clone(),
+            entry_id: item.hit.id.clone(),
+            entry_name: item.hit.name.clone(),
+            position: LorebookPosition::Outlet,
+            depth: item.hit.depth,
+            reason: lore_reason(&item.hit),
+            score: item.hit.score,
+            chars: wi_rx.output.chars().count(),
+        });
+    }
+
+    let cbs_extras = CbsMacroExtras {
+        last_message_id: last_msg_id,
+        user_avatar_path: extras.user_avatar_path,
+        outlets: (!outlets_map.is_empty()).then_some(&outlets_map),
+        idle_duration: extras.idle_duration,
+        char_description: &card.description,
+        char_personality: &card.personality,
+        char_scenario: &card.scenario,
+        mes_examples: &card.mes_example,
+        user_persona: input.user_persona_description,
+        original: "",
+    };
+
+    let original_override = std::cell::RefCell::new(String::new());
+    let mut expand_field = |raw: &str,
+                            cbs_state: &mut CbsRuntimeState<'_>,
+                            warnings: &mut Vec<String>,
+                            ejs_count: &mut usize,
+                            roll_seq: &mut usize|
+     -> String {
+        let orig_ref = original_override.borrow();
+        let local_extras = if orig_ref.is_empty() {
+            cbs_extras.clone()
+        } else {
+            CbsMacroExtras {
+                original: orig_ref.as_str(),
+                ..cbs_extras.clone()
+            }
+        };
+        // Expand CBS macros BEFORE EJS within the same block so `{{setvar}}` mutations are
+        // visible to subsequent `<% getvar(...) %>` calls and untaken `{{#if false}}<% ... %>{{/if}}`
+        // branches are pruned before EJS evaluates them.
+        let after_cbs = expand_cbs_macros_stateful_with_extras(
+            raw,
+            cbs_ctx,
+            cbs_state,
+            &local_extras,
+            roll_seq,
+        );
+        if after_cbs.contains("<%") {
+            let res = ejs_session.evaluate_with_globals(
+                &after_cbs,
+                cbs_state.local_vars,
+                cbs_state.global_vars,
+            );
+            if res.evaluated {
+                *ejs_count += 1;
+            }
+            if !res.world_info_overrides.is_empty() {
+                activewi_overrides
+                    .borrow_mut()
+                    .extend(res.world_info_overrides);
+            }
+            warnings.extend(res.warnings);
+            // If EJS (e.g. `getwi(...)`) dynamically emitted new CBS/angle macros, expand them too.
+            if res.output.contains("{{") || res.output.contains('<') {
+                expand_cbs_macros_stateful_with_extras(
+                    &res.output,
+                    cbs_ctx,
+                    cbs_state,
+                    &local_extras,
+                    roll_seq,
+                )
+            } else {
+                res.output
+            }
+        } else {
+            after_cbs
+        }
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum PresetSlotState {
+        Absent,
+        Disabled,
+        Enabled,
+    }
+    impl PresetSlotState {
+        fn observe(&mut self, enabled: bool) {
+            match (*self, enabled) {
+                (_, true) => *self = Self::Enabled,
+                (Self::Absent, false) => *self = Self::Disabled,
+                (Self::Disabled | Self::Enabled, false) => {}
+            }
+        }
+        fn is_absent(self) -> bool {
+            self == Self::Absent
+        }
+    }
+
+    let mut depth_injections: Vec<DepthInjection> = Vec::new();
+    let mut cached_lore_before: Option<String> = None;
+    let mut cached_lore_after: Option<String> = None;
+    let mut cached_persona_desc: Option<String> = None;
+    let mut cached_char_post_history: Option<String> = None;
+    let mut dialogue_examples_slot = PresetSlotState::Absent;
+    let main_preset_original = preset
+        .prompts
+        .iter()
+        .find(|p| p.identifier == "main")
+        .map(|p| p.content.as_str())
+        .unwrap_or("");
 
     // Prepare protocol framing block governed by `caps.inject_stage_protocol`
     // (or `DirectorNdjson` wire mode) so external SillyTavern presets preserve Token 0
@@ -597,10 +817,10 @@ pub fn assemble_theater_prompt(
     let mut pre_history: Vec<DraftMessage> = Vec::new();
     let mut post_history_rel: Vec<DraftMessage> = Vec::new();
     let mut saw_history_marker = false;
-    let mut saw_wi_before = false;
-    let mut saw_wi_after = false;
-    let mut saw_persona = false;
-    let mut saw_post_history = false;
+    let mut wi_before_slot = PresetSlotState::Absent;
+    let mut wi_after_slot = PresetSlotState::Absent;
+    let mut persona_slot = PresetSlotState::Absent;
+    let mut post_history_slot = PresetSlotState::Absent;
 
     if !protocol_block.is_empty() {
         pre_history.push(DraftMessage::new(
@@ -614,10 +834,18 @@ pub fn assemble_theater_prompt(
     }
 
     for block in &preset.prompts {
+        let ident = block.identifier.as_str();
+        match ident {
+            "worldInfoBefore" => wi_before_slot.observe(block.enabled),
+            "worldInfoAfter" => wi_after_slot.observe(block.enabled),
+            "personaDescription" | "userPersona" => persona_slot.observe(block.enabled),
+            "dialogueExamples" => dialogue_examples_slot.observe(block.enabled),
+            "postHistory" => post_history_slot.observe(block.enabled),
+            _ => {}
+        }
         if !block.enabled {
             continue;
         }
-        let ident = block.identifier.as_str();
         if ident == "chatHistory" {
             saw_history_marker = true;
             continue;
@@ -636,7 +864,6 @@ pub fn assemble_theater_prompt(
         let use_builtin_headers = caps.wrap_marker_headers;
         let resolved_content = match ident {
             "worldInfoBefore" => {
-                saw_wi_before = true;
                 let lore_before_text = cached_lore_before.get_or_insert_with(|| {
                     let mut parts = Vec::new();
                     for item in &before_lore_items {
@@ -683,7 +910,6 @@ pub fn assemble_theater_prompt(
                 }
             }
             "worldInfoAfter" => {
-                saw_wi_after = true;
                 let lore_after_text = cached_lore_after.get_or_insert_with(|| {
                     let mut parts = Vec::new();
                     for item in &after_lore_items {
@@ -730,7 +956,6 @@ pub fn assemble_theater_prompt(
                 }
             }
             "personaDescription" | "userPersona" => {
-                saw_persona = true;
                 let expanded_persona = cached_persona_desc.get_or_insert_with(|| {
                     expand_field(
                         input.user_persona_description,
@@ -758,6 +983,7 @@ pub fn assemble_theater_prompt(
                     &mut ejs_eval_count,
                     &mut cbs_roll_seq,
                 );
+                *original_override.borrow_mut() = main_preset_original.to_string();
                 let char_sys = expand_field(
                     &card.system_prompt,
                     cbs_state,
@@ -765,6 +991,7 @@ pub fn assemble_theater_prompt(
                     &mut ejs_eval_count,
                     &mut cbs_roll_seq,
                 );
+                original_override.borrow_mut().clear();
                 let mut parts = Vec::new();
                 if !char_desc.trim().is_empty() {
                     if use_builtin_headers {
@@ -815,6 +1042,39 @@ pub fn assemble_theater_prompt(
                 }
             }
             "dialogueExamples" => {
+                let mut sections = Vec::new();
+                for item in &em_top_lore_items {
+                    let expanded = expand_field(
+                        &item.hit.content,
+                        cbs_state,
+                        &mut warnings,
+                        &mut ejs_eval_count,
+                        &mut cbs_roll_seq,
+                    );
+                    let wi_rx = apply_regex_scripts_with_context(
+                        &expanded,
+                        input.regex_scripts,
+                        RegexPlacement::WorldInfo,
+                        false,
+                        None,
+                        Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
+                    );
+                    applied_regex_names.extend(wi_rx.applied_names);
+                    warnings.extend(wi_rx.warnings);
+                    if !wi_rx.output.trim().is_empty() {
+                        lore_traces.push(LorebookHitTrace {
+                            worldbook_name: item.worldbook_name.clone(),
+                            entry_id: item.hit.id.clone(),
+                            entry_name: item.hit.name.clone(),
+                            position: LorebookPosition::EMTop,
+                            depth: item.hit.depth,
+                            reason: lore_reason(&item.hit),
+                            score: item.hit.score,
+                            chars: wi_rx.output.chars().count(),
+                        });
+                        sections.push(wi_rx.output);
+                    }
+                }
                 let char_examples = expand_field(
                     &card.mes_example,
                     cbs_state,
@@ -822,16 +1082,48 @@ pub fn assemble_theater_prompt(
                     &mut ejs_eval_count,
                     &mut cbs_roll_seq,
                 );
-                if char_examples.trim().is_empty() {
-                    String::new()
-                } else if use_builtin_headers {
-                    format!("# 对话文风范例\n{}", char_examples.trim())
-                } else {
-                    char_examples.trim().to_string()
+                if !char_examples.trim().is_empty() {
+                    if use_builtin_headers {
+                        sections.push(format!("# 对话文风范例\n{}", char_examples.trim()));
+                    } else {
+                        sections.push(char_examples.trim().to_string());
+                    }
                 }
+                for item in &em_bottom_lore_items {
+                    let expanded = expand_field(
+                        &item.hit.content,
+                        cbs_state,
+                        &mut warnings,
+                        &mut ejs_eval_count,
+                        &mut cbs_roll_seq,
+                    );
+                    let wi_rx = apply_regex_scripts_with_context(
+                        &expanded,
+                        input.regex_scripts,
+                        RegexPlacement::WorldInfo,
+                        false,
+                        None,
+                        Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
+                    );
+                    applied_regex_names.extend(wi_rx.applied_names);
+                    warnings.extend(wi_rx.warnings);
+                    if !wi_rx.output.trim().is_empty() {
+                        lore_traces.push(LorebookHitTrace {
+                            worldbook_name: item.worldbook_name.clone(),
+                            entry_id: item.hit.id.clone(),
+                            entry_name: item.hit.name.clone(),
+                            position: LorebookPosition::EMBottom,
+                            depth: item.hit.depth,
+                            reason: lore_reason(&item.hit),
+                            score: item.hit.score,
+                            chars: wi_rx.output.chars().count(),
+                        });
+                        sections.push(wi_rx.output);
+                    }
+                }
+                sections.join("\n\n")
             }
             "postHistory" => {
-                saw_post_history = true;
                 let custom = expand_field(
                     &block.content,
                     cbs_state,
@@ -841,6 +1133,7 @@ pub fn assemble_theater_prompt(
                 );
                 let mut parts = Vec::new();
                 if !block.forbid_overrides {
+                    *original_override.borrow_mut() = custom.clone();
                     let char_post_history = cached_char_post_history.get_or_insert_with(|| {
                         expand_field(
                             &card.post_history_instructions,
@@ -850,6 +1143,7 @@ pub fn assemble_theater_prompt(
                             &mut cbs_roll_seq,
                         )
                     });
+                    original_override.borrow_mut().clear();
                     if !char_post_history.trim().is_empty() {
                         parts.push(char_post_history.trim().to_string());
                     }
@@ -918,8 +1212,9 @@ pub fn assemble_theater_prompt(
         }
     }
 
-    // Ensure unmatched worldbook sections, player persona, story summary & stage notes are never silently dropped.
-    if !saw_persona {
+    // Compatibility fallbacks ONLY fire when a slot identifier is completely absent from
+    // `preset.prompts`; explicitly disabled slots are respected and never re-injected.
+    if persona_slot.is_absent() {
         let expanded_persona = cached_persona_desc.get_or_insert_with(|| {
             expand_field(
                 input.user_persona_description,
@@ -946,7 +1241,7 @@ pub fn assemble_theater_prompt(
             );
         }
     }
-    if !saw_wi_before {
+    if wi_before_slot.is_absent() {
         let lore_before_text = cached_lore_before.get_or_insert_with(|| {
             let mut parts = Vec::new();
             for item in &before_lore_items {
@@ -999,7 +1294,7 @@ pub fn assemble_theater_prompt(
             );
         }
     }
-    if !saw_wi_after {
+    if wi_after_slot.is_absent() {
         let lore_after_text = cached_lore_after.get_or_insert_with(|| {
             let mut parts = Vec::new();
             for item in &after_lore_items {
@@ -1209,6 +1504,58 @@ pub fn assemble_theater_prompt(
             input.recalled_memories.len()
         ));
     }
+    if dialogue_examples_slot.is_absent()
+        && (!em_top_lore_items.is_empty() || !em_bottom_lore_items.is_empty())
+    {
+        let mut em_parts = Vec::new();
+        for (pos, list) in [
+            (LorebookPosition::EMTop, &em_top_lore_items),
+            (LorebookPosition::EMBottom, &em_bottom_lore_items),
+        ] {
+            for item in list {
+                let expanded = expand_field(
+                    &item.hit.content,
+                    cbs_state,
+                    &mut warnings,
+                    &mut ejs_eval_count,
+                    &mut cbs_roll_seq,
+                );
+                let wi_rx = apply_regex_scripts_with_context(
+                    &expanded,
+                    input.regex_scripts,
+                    RegexPlacement::WorldInfo,
+                    false,
+                    None,
+                    Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
+                );
+                applied_regex_names.extend(wi_rx.applied_names);
+                warnings.extend(wi_rx.warnings);
+                if !wi_rx.output.trim().is_empty() {
+                    lore_traces.push(LorebookHitTrace {
+                        worldbook_name: item.worldbook_name.clone(),
+                        entry_id: item.hit.id.clone(),
+                        entry_name: item.hit.name.clone(),
+                        position: pos,
+                        depth: item.hit.depth,
+                        reason: lore_reason(&item.hit),
+                        score: item.hit.score,
+                        chars: wi_rx.output.chars().count(),
+                    });
+                    em_parts.push(wi_rx.output);
+                }
+            }
+        }
+        if !em_parts.is_empty() {
+            insert_into_pre_history_before_history_boundary(
+                &mut pre_history,
+                DraftMessage::new(
+                    PromptRole::System,
+                    "世界书（对话范例位）".into(),
+                    em_parts.join("\n\n"),
+                ),
+            );
+        }
+    }
     let expanded_author_note = expand_field(
         input.author_note,
         cbs_state,
@@ -1216,16 +1563,144 @@ pub fn assemble_theater_prompt(
         &mut ejs_eval_count,
         &mut cbs_roll_seq,
     );
+    let mut an_sections: Vec<String> = Vec::new();
+    for item in &an_top_lore_items {
+        let expanded = expand_field(
+            &item.hit.content,
+            cbs_state,
+            &mut warnings,
+            &mut ejs_eval_count,
+            &mut cbs_roll_seq,
+        );
+        let wi_rx = apply_regex_scripts_with_context(
+            &expanded,
+            input.regex_scripts,
+            RegexPlacement::WorldInfo,
+            false,
+            None,
+            Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
+        );
+        applied_regex_names.extend(wi_rx.applied_names);
+        warnings.extend(wi_rx.warnings);
+        if !wi_rx.output.trim().is_empty() {
+            lore_traces.push(LorebookHitTrace {
+                worldbook_name: item.worldbook_name.clone(),
+                entry_id: item.hit.id.clone(),
+                entry_name: item.hit.name.clone(),
+                position: LorebookPosition::ANTop,
+                depth: input.author_note_depth,
+                reason: lore_reason(&item.hit),
+                score: item.hit.score,
+                chars: wi_rx.output.chars().count(),
+            });
+            an_sections.push(wi_rx.output);
+        }
+    }
     if !expanded_author_note.trim().is_empty() {
+        an_sections.push(format!("[Author's Note]\n{}", expanded_author_note.trim()));
+    }
+    for item in &an_bottom_lore_items {
+        let expanded = expand_field(
+            &item.hit.content,
+            cbs_state,
+            &mut warnings,
+            &mut ejs_eval_count,
+            &mut cbs_roll_seq,
+        );
+        let wi_rx = apply_regex_scripts_with_context(
+            &expanded,
+            input.regex_scripts,
+            RegexPlacement::WorldInfo,
+            false,
+            None,
+            Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
+        );
+        applied_regex_names.extend(wi_rx.applied_names);
+        warnings.extend(wi_rx.warnings);
+        if !wi_rx.output.trim().is_empty() {
+            lore_traces.push(LorebookHitTrace {
+                worldbook_name: item.worldbook_name.clone(),
+                entry_id: item.hit.id.clone(),
+                entry_name: item.hit.name.clone(),
+                position: LorebookPosition::ANBottom,
+                depth: input.author_note_depth,
+                reason: lore_reason(&item.hit),
+                score: item.hit.score,
+                chars: wi_rx.output.chars().count(),
+            });
+            an_sections.push(wi_rx.output);
+        }
+    }
+    if !an_sections.is_empty() {
         depth_injections.push(DepthInjection::new(
             input.author_note_depth,
             85,
             input.author_note_role,
             format!("作者注释 (@D{})", input.author_note_depth),
-            format!("[Author's Note]\n{}", expanded_author_note.trim()),
+            an_sections.join("\n\n"),
         ));
     }
-    if !saw_post_history {
+    for inj in extras.slash_injections {
+        if inj.position.eq_ignore_ascii_case("none") || inj.content.trim().is_empty() {
+            continue;
+        }
+        let expanded = expand_field(
+            inj.content.trim(),
+            cbs_state,
+            &mut warnings,
+            &mut ejs_eval_count,
+            &mut cbs_roll_seq,
+        );
+        let trimmed = expanded.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let role = match inj.role.trim().to_ascii_lowercase().as_str() {
+            "user" => PromptRole::User,
+            "assistant" => PromptRole::Assistant,
+            _ => PromptRole::System,
+        };
+        let pos = inj.position.trim().to_ascii_lowercase();
+        match pos.as_str() {
+            "before_char" | "before" | "before_prompt" | "top" => {
+                pre_history.insert(
+                    0,
+                    DraftMessage::new(
+                        role,
+                        format!("斜杠注入「{}」({})", inj.id, pos),
+                        trimmed.to_string(),
+                    ),
+                );
+            }
+            "after_char" | "after" => {
+                insert_into_pre_history_before_history_boundary(
+                    &mut pre_history,
+                    DraftMessage::new(
+                        role,
+                        format!("斜杠注入「{}」({})", inj.id, pos),
+                        trimmed.to_string(),
+                    ),
+                );
+            }
+            "after_prompt" | "bottom" => {
+                post_history_rel.push(DraftMessage::new(
+                    role,
+                    format!("斜杠注入「{}」({})", inj.id, pos),
+                    trimmed.to_string(),
+                ));
+            }
+            _ => {
+                depth_injections.push(DepthInjection::new(
+                    inj.depth as usize,
+                    96,
+                    role,
+                    format!("斜杠注入「{}」@D{}", inj.id, inj.depth),
+                    trimmed.to_string(),
+                ));
+            }
+        }
+    }
+    if post_history_slot.is_absent() {
         let char_post_history = cached_char_post_history.get_or_insert_with(|| {
             expand_field(
                 &card.post_history_instructions,
@@ -1330,6 +1805,162 @@ pub fn assemble_theater_prompt(
         }
     }
 
+    // Materialize worldbook entries dynamically activated via EJS `activewi(book, entry, true)`
+    // that were not already injected by keyword/constant hits (bounded to 2 waves to avoid cycles).
+    if !activewi_overrides.borrow().is_empty() && !input.all_lorebook_entries.is_empty() {
+        let mut emitted_indices: std::collections::HashSet<usize> =
+            std::collections::HashSet::new();
+        for (idx, entry) in input.all_lorebook_entries.iter().enumerate() {
+            let book = input
+                .all_lorebook_book_names
+                .get(idx)
+                .map(String::as_str)
+                .unwrap_or("");
+            if lore_traces.iter().any(|t| {
+                (!entry.id.is_empty() && t.entry_id == entry.id)
+                    || (t.entry_name == entry.name && (book.is_empty() || t.worldbook_name == book))
+            }) {
+                emitted_indices.insert(idx);
+            }
+        }
+        let mut cursor = 0usize;
+        for _wave in 0..2 {
+            let snapshot: Vec<EjsWorldInfoOverride> = {
+                let list = activewi_overrides.borrow();
+                if cursor >= list.len() {
+                    break;
+                }
+                let slice = list[cursor..].to_vec();
+                cursor = list.len();
+                slice
+            };
+            // Resolve final active state per entry index in this wave (preserving first-seen order).
+            let mut order_seen: Vec<usize> = Vec::new();
+            let mut desired_state: HashMap<usize, bool> = HashMap::new();
+            for ov in &snapshot {
+                let resolved_idx = input.all_lorebook_entries.iter().enumerate().find_map(|(i, e)| {
+                    if let Some(ref b) = ov.book_name {
+                        let book = input
+                            .all_lorebook_book_names
+                            .get(i)
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        if !book.eq_ignore_ascii_case(b)
+                            && !book.to_lowercase().contains(&b.to_lowercase())
+                        {
+                            return None;
+                        }
+                    }
+                    let id_match = ov
+                        .entry_id
+                        .as_deref()
+                        .is_some_and(|id| !id.is_empty() && e.id == id);
+                    let name_match = e.name == ov.entry_name
+                        || e.name.trim().eq_ignore_ascii_case(ov.entry_name.trim());
+                    (id_match || name_match).then_some(i)
+                });
+                if let Some(idx) = resolved_idx {
+                    if !desired_state.contains_key(&idx) {
+                        order_seen.push(idx);
+                    }
+                    desired_state.insert(idx, ov.active);
+                }
+            }
+            for idx in order_seen {
+                if desired_state.get(&idx) != Some(&true) || !emitted_indices.insert(idx) {
+                    continue;
+                }
+                let entry = &input.all_lorebook_entries[idx];
+                let book_name = input
+                    .all_lorebook_book_names
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_default();
+                let expanded = expand_field(
+                    &entry.content,
+                    cbs_state,
+                    &mut warnings,
+                    &mut ejs_eval_count,
+                    &mut cbs_roll_seq,
+                );
+                let wi_rx = apply_regex_scripts_with_context(
+                    &expanded,
+                    input.regex_scripts,
+                    RegexPlacement::WorldInfo,
+                    false,
+                    None,
+                    Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
+                );
+                applied_regex_names.extend(wi_rx.applied_names);
+                warnings.extend(wi_rx.warnings);
+                if wi_rx.output.trim().is_empty() {
+                    continue;
+                }
+                let eff_pos = if input.sink_green_light_to_tail
+                    && !entry.constant
+                    && matches!(
+                        entry.position,
+                        LorebookPosition::BeforeChar | LorebookPosition::AfterChar
+                    ) {
+                    LorebookPosition::AtDepth
+                } else {
+                    entry.position
+                };
+                let eff_depth = if eff_pos == LorebookPosition::AtDepth
+                    && entry.position != LorebookPosition::AtDepth
+                {
+                    1
+                } else {
+                    entry.depth
+                };
+                lore_traces.push(LorebookHitTrace {
+                    worldbook_name: book_name,
+                    entry_id: entry.id.clone(),
+                    entry_name: entry.name.clone(),
+                    position: eff_pos,
+                    depth: eff_depth,
+                    reason: "EJS 动态激活 (activewi)".to_string(),
+                    score: 1.0,
+                    chars: wi_rx.output.chars().count(),
+                });
+                match eff_pos {
+                    LorebookPosition::BeforeChar
+                    | LorebookPosition::AfterChar
+                    | LorebookPosition::EMTop
+                    | LorebookPosition::EMBottom => {
+                        insert_into_pre_history_before_history_boundary(
+                            &mut pre_history,
+                            DraftMessage::new(
+                                entry.role,
+                                format!("世界书「{}」(activewi)", entry.name),
+                                wi_rx.output,
+                            ),
+                        );
+                    }
+                    LorebookPosition::ANTop | LorebookPosition::ANBottom => {
+                        depth_injections.push(DepthInjection::new(
+                            input.author_note_depth,
+                            entry.order,
+                            entry.role,
+                            format!("世界书「{}」(activewi @AN)", entry.name),
+                            wi_rx.output,
+                        ));
+                    }
+                    LorebookPosition::AtDepth => {
+                        depth_injections.push(DepthInjection::new(
+                            eff_depth,
+                            entry.order,
+                            entry.role,
+                            format!("世界书「{}」(activewi @D{})", entry.name, eff_depth),
+                            wi_rx.output,
+                        ));
+                    }
+                    LorebookPosition::Outlet => {}
+                }
+            }
+        }
+    }
+
     // Apply UserInput regex scripts (at exact ST depth = 0) & CBS macros to current user text.
     let user_rx = apply_regex_scripts_with_context(
         input.current_user_text,
@@ -1341,10 +1972,11 @@ pub fn assemble_theater_prompt(
     );
     applied_regex_names.extend(user_rx.applied_names);
     warnings.extend(user_rx.warnings);
-    let effective_user_text = expand_cbs_macros_stateful_with_seq(
+    let effective_user_text = expand_cbs_macros_stateful_with_extras(
         &user_rx.output,
         cbs_ctx,
         cbs_state,
+        &cbs_extras,
         &mut cbs_roll_seq,
     );
 
@@ -2310,16 +2942,174 @@ fn unescape_basic_html_entities(input: &str) -> String {
         .replace("&amp;", "&")
 }
 
+fn is_inside_inline_backticks(text: &str, start: usize, end: usize) -> bool {
+    let before = &text[..start];
+    if before.ends_with('`') {
+        return true;
+    }
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line_end = text[end..]
+        .find('\n')
+        .map_or(text.len(), |i| end + i);
+    let backticks_before = text[line_start..start]
+        .bytes()
+        .filter(|&b| b == b'`')
+        .count();
+    backticks_before % 2 == 1 && text[end..line_end].contains('`')
+}
+
+fn strip_leading_think_comment_slice(input: &str) -> &str {
+    use std::sync::LazyLock;
+    static LEADING_THINK_COMMENT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?is)^(?:\s*(?:&lt;|<)!--\s*(?:&lt;|<)/(?:think|cot)(?:&gt;|>)\s*--(?:&gt;|>))+",
+        )
+        .expect("valid leading think comment re")
+    });
+    if let Some(m) = LEADING_THINK_COMMENT_RE.find(input) {
+        &input[m.end()..]
+    } else {
+        input
+    }
+}
+
+fn trailing_think_comment_len(input: &str) -> usize {
+    use std::sync::LazyLock;
+    static TRAILING_RAW_THINK_COMMENT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?is)^(?:\s*<!--\s*</(?:think|cot)>\s*-->)+")
+            .expect("valid trailing raw think comment re")
+    });
+    TRAILING_RAW_THINK_COMMENT_RE
+        .find(input)
+        .map_or(0, |m| m.end())
+}
+
+fn find_matching_thinking_close_tag(
+    text: &str,
+    search_from: usize,
+    open_tag: &str,
+) -> Option<(usize, usize)> {
+    let base_open = open_tag.trim_end_matches('~');
+    let allow_tilde = base_open.eq_ignore_ascii_case("think_nya")
+        || base_open.eq_ignore_ascii_case("report_nya");
+    let bytes = text.as_bytes();
+    let tag_bytes = base_open.as_bytes();
+    let mut pos = search_from;
+    while pos + 2 + tag_bytes.len() < bytes.len() {
+        let rel = text[pos..].find("</")?;
+        let open_close = pos + rel;
+        let name_start = open_close + 2;
+        let name_end = name_start + tag_bytes.len();
+        if name_end <= bytes.len() && bytes[name_start..name_end].eq_ignore_ascii_case(tag_bytes) {
+            let mut cursor = name_end;
+            if allow_tilde && cursor < bytes.len() && bytes[cursor] == b'~' {
+                cursor += 1;
+            }
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if cursor < bytes.len() && bytes[cursor] == b'>' {
+                let mut block_end = cursor + 1;
+                block_end += trailing_think_comment_len(&text[block_end..]);
+                return Some((open_close, block_end));
+            }
+        }
+        pos = open_close + 2;
+    }
+    None
+}
+
+fn extract_outer_thinking_wrappers(raw: &str) -> (Vec<String>, String) {
+    use std::sync::LazyLock;
+    static WRAPPER_TAG_OPEN_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)<(think_nya~?|report_nya~?|recorder_thinking|antml:thinking|seed:think|thinking|thought|think|reasoning|scratchpad|cot)(?:\s[^>]*)?>",
+        )
+        .expect("valid wrapper tag open re")
+    });
+
+    let mut blocks = Vec::new();
+    let mut remainder = String::with_capacity(raw.len());
+    let mut cursor = 0usize;
+    while cursor < raw.len() {
+        let Some(caps) = WRAPPER_TAG_OPEN_RE.captures(&raw[cursor..]) else {
+            remainder.push_str(&raw[cursor..]);
+            break;
+        };
+        let whole = caps.get(0).unwrap();
+        let tag_name = caps.get(1).unwrap().as_str();
+        let block_start = cursor + whole.start();
+        let body_start = cursor + whole.end();
+        remainder.push_str(&raw[cursor..block_start]);
+
+        if let Some((body_end, block_end)) =
+            find_matching_thinking_close_tag(raw, body_start, tag_name)
+        {
+            blocks.push(raw[body_start..body_end].to_string());
+            cursor = block_end;
+        } else {
+            // Trailing unclosed thinking wrapper (streaming / truncated).
+            blocks.push(raw[body_start..].to_string());
+            break;
+        }
+    }
+    (blocks, remainder)
+}
+
+fn find_escaped_or_raw_close_tag(
+    text: &str,
+    search_from: usize,
+    tag_name: &str,
+    is_escaped: bool,
+) -> Option<usize> {
+    let needle = if is_escaped {
+        format!("&lt;/{tag_name}&gt;")
+    } else {
+        format!("</{tag_name}>")
+    };
+    let lower_slice = text[search_from..].to_ascii_lowercase();
+    let lower_needle = needle.to_ascii_lowercase();
+    lower_slice.find(&lower_needle).map(|rel| search_from + rel)
+}
+
+fn tail_chars_slice(text: &str, max_chars: usize) -> &str {
+    let mut start = text.len();
+    for (count, (idx, _)) in text.char_indices().rev().enumerate() {
+        start = idx;
+        if count + 1 >= max_chars {
+            break;
+        }
+    }
+    &text[start..]
+}
+
+fn looks_like_html_ui(before: &str) -> bool {
+    use std::sync::LazyLock;
+    static HTML_UI_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)<(?:!doctype|html|style|script|div|table)\b")
+            .expect("valid html ui re")
+    });
+    HTML_UI_RE.is_match(before)
+}
+
 /// Detect and recover story prose that a model accidentally stuffed inside a
-/// `<think_nya>` / `<report_nya>` / `<think>` tool argument (which SPreset
-/// `toolCallFormatter` HTML-escapes into `&lt;/think_nya&gt;\n&lt;game_content&gt;...`).
+/// `<think_nya>` / `<report_nya>` / `<think>` wrapper — BOTH HTML-escaped
+/// (`&lt;...&gt;` from SPreset `toolCallFormatter`) AND unescaped stuffed wrappers.
 ///
-/// Only triggers when there is no real prose outside the thinking wrapper and
-/// an unambiguous escaped closing tag or line-start escaped story container tag
-/// is found inside. Returns `Some(normalized_raw)` with thinking kept inside
-/// `<think_nya>...</think_nya>` and the recovered body unescaped outside.
+/// Only triggers when there is no real prose outside the thinking wrapper.
+/// Priority 1 splits on the LAST non-backticked explicit reasoning end delimiter with
+/// non-empty tail; Priority 2 scans ALL line-start `<game>`/`<game_content>`/`<story_body>`
+/// openings, skipping placeholder templates and draft blocks when a later valid block exists,
+/// and picks the LAST valid candidate.
 pub fn recover_escaped_body_from_thinking_wrapper(raw: &str) -> Option<String> {
-    if !raw.contains("&lt;") || !raw.contains('<') {
+    recover_escaped_body_from_thinking_wrapper_with_mode(raw, false)
+}
+
+pub(crate) fn recover_escaped_body_from_thinking_wrapper_with_mode(
+    raw: &str,
+    streaming: bool,
+) -> Option<String> {
+    if !raw.contains('<') {
         return None;
     }
 
@@ -2327,27 +3117,32 @@ pub fn recover_escaped_body_from_thinking_wrapper(raw: &str) -> Option<String> {
     static HTML_COMMENT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?is)<!--[\s\S]*?-->").expect("valid html comment re")
     });
-    static WRAPPER_CLOSED_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    static THINK_COMMENT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<!--\s*</(?:think|cot)>\s*-->").expect("valid think comment re")
+    });
+    static INNER_END_DELIM_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?is)<(?:think_nya~?|report_nya~?|think|thinking|thought)\b[^>]*>([\s\S]*?)</(?:think_nya~?|report_nya~?|think|thinking|thought)>(?:\s*<!--\s*</think>\s*-->)?",
+            r"(?i)(?:&lt;(?:/(?:think_nya~?|report_nya~?|recorder_thinking|antml:thinking|seed:think|thinking|thought|think|reasoning|scratchpad|cot)|[｜|]end[▁_]of[▁_](?:thinking|thought)[｜|])&gt;|<(?:/(?:think_nya~?|report_nya~?|recorder_thinking|antml:thinking|seed:think|thinking|thought|think|reasoning|scratchpad|cot)|[｜|]end[▁_]of[▁_](?:thinking|thought)[｜|])>)",
         )
-        .expect("valid wrapper closed re")
+        .expect("valid inner end delim re")
     });
-    static WRAPPER_OPEN_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?is)<(?:think_nya~?|report_nya~?|think|thinking|thought)\b[^>]*>([\s\S]*)$")
-            .expect("valid wrapper open re")
+    static BODY_OPEN_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?im)(?:^|\n)[ \t]*(?:&lt;(game_content|game|story_body)\b[^&\n]*&gt;|<(game_content|game|story_body)\b[^>\n]*>)",
+        )
+        .expect("valid body open re")
     });
-    static ESCAPED_CLOSE_THINK_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)&lt;/(?:think_nya~?|report_nya~?|think|thinking|thought)&gt;")
-            .expect("valid escaped close think re")
+    static PLACEHOLDER_BODY_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^[.…·\-_\s]+$").expect("valid placeholder body re")
     });
-    static ESCAPED_BODY_OPEN_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?im)(?:^|\n)[ \t]*&lt;(?:game_content|game|story_body)\b[^&\n]*&gt;")
-            .expect("valid escaped body open re")
+    static DRAFT_PREFIX_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:草稿|初稿|试写|\bdraft)\s*[:：]?").expect("valid draft prefix re")
     });
-    static ESCAPED_BODY_CLOSE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)&lt;/(?:game_content|game|story_body)&gt;")
-            .expect("valid escaped body close re")
+    static ESCAPED_TAG_HINT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)&lt;/?(?:game_content|game|story_body|options|option|summary|comment|UpdateVariable|StatusPlaceHolderImpl)\b",
+        )
+        .expect("valid escaped tag hint re")
     });
     static GAME_CONTENT_OPEN_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?i)<(?:game_content|story_body)\b[^>]*>")
@@ -2359,27 +3154,8 @@ pub fn recover_escaped_body_from_thinking_wrapper(raw: &str) -> Option<String> {
     });
 
     // Strip ALL closed and trailing open thinking blocks first to verify whether real
-    // visible prose already exists outside thinking wrappers. Collecting every block also
-    // ensures a leading raw `<think>...</think>` never masks an escaped body inside a
-    // subsequent `<think_nya>...</think_nya>`.
-    let mut blocks: Vec<String> = Vec::new();
-    let mut remainder = raw.to_string();
-    for caps in WRAPPER_CLOSED_RE.captures_iter(raw) {
-        if let Some(inner) = caps.get(1) {
-            blocks.push(inner.as_str().to_string());
-        }
-    }
-    if WRAPPER_CLOSED_RE.is_match(&remainder) {
-        remainder = WRAPPER_CLOSED_RE.replace_all(&remainder, "").into_owned();
-    }
-    if let Some(caps) = WRAPPER_OPEN_RE.captures(&remainder) {
-        if let Some(inner) = caps.get(1) {
-            blocks.push(inner.as_str().to_string());
-        }
-        if let Some(whole) = caps.get(0) {
-            remainder.truncate(whole.start());
-        }
-    }
+    // visible prose already exists outside thinking wrappers.
+    let (blocks, remainder) = extract_outer_thinking_wrappers(raw);
     if blocks.is_empty() {
         return None;
     }
@@ -2390,10 +3166,10 @@ pub fn recover_escaped_body_from_thinking_wrapper(raw: &str) -> Option<String> {
     }
 
     let mut preserved_thinking: Vec<String> = Vec::new();
-    let mut recovered_body_escaped: Option<String> = None;
+    let mut recovered_body: Option<(String, bool)> = None;
 
     for inner in &blocks {
-        if recovered_body_escaped.is_some() {
+        if recovered_body.is_some() {
             let trimmed = inner.trim();
             if !trimmed.is_empty() {
                 preserved_thinking.push(trimmed.to_string());
@@ -2401,43 +3177,111 @@ pub fn recover_escaped_body_from_thinking_wrapper(raw: &str) -> Option<String> {
             continue;
         }
 
-        // Trigger 1: Unbackticked escaped closing think tag inside the thinking body.
-        let split_pair: Option<(&str, &str)> = ESCAPED_CLOSE_THINK_RE
+        // Priority 1: Split on the LAST non-backticked explicit reasoning end delimiter
+        // with non-empty tail (after stripping any immediately following `<!--</think>-->`).
+        let mut split_result: Option<(&str, &str, bool)> = INNER_END_DELIM_RE
             .find_iter(inner)
-            .find(|m| {
-                let before = &inner[..m.start()];
-                !before.ends_with('`')
-            })
-            .and_then(|m| {
-                let tail = inner[m.end()..].trim();
-                if tail.is_empty() {
+            .filter(|m| !is_inside_inline_backticks(inner, m.start(), m.end()))
+            .filter_map(|m| {
+                let tail_raw = strip_leading_think_comment_slice(&inner[m.end()..]);
+                if tail_raw.trim().is_empty() {
                     None
                 } else {
-                    Some((&inner[..m.start()], &inner[m.end()..]))
+                    let is_escaped = m.as_str().to_ascii_lowercase().starts_with("&lt;");
+                    Some((&inner[..m.start()], tail_raw, is_escaped))
                 }
             })
-            // Trigger 2: Line-start escaped `<game_content>` / `<game>` / `<story_body>` tag.
-            .or_else(|| {
-                ESCAPED_BODY_OPEN_RE.find_iter(inner).find_map(|m| {
-                    let tag_offset = inner[m.start()..m.end()].find("&lt;")?;
-                    let cut = m.start() + tag_offset;
-                    let tail = &inner[cut..];
-                    let after_open = inner[m.end()..].trim();
-                    let has_close = ESCAPED_BODY_CLOSE_RE.is_match(tail);
-                    if has_close || after_open.chars().count() >= 40 {
-                        Some((&inner[..cut], tail))
-                    } else {
-                        None
-                    }
-                })
-            });
+            .last();
 
-        if let Some((thinking_part, body_escaped)) = split_pair {
+        // Priority 2 (only if Priority 1 has no match): Scan ALL line-start
+        // `<game>`/`<game_content>`/`<story_body>` openings, skip placeholder templates and
+        // draft blocks when a later valid block exists, and pick the LAST valid candidate.
+        if split_result.is_none() {
+            struct BodyCandidate {
+                cut: usize,
+                is_escaped: bool,
+                is_draft: bool,
+                preceded_by_draft: bool,
+            }
+            let mut candidates: Vec<BodyCandidate> = Vec::new();
+            for caps in BODY_OPEN_RE.captures_iter(inner) {
+                let whole = caps.get(0).unwrap();
+                let (tag_name, is_escaped, tag_marker) = if let Some(m) = caps.get(1) {
+                    (m.as_str(), true, "&lt;")
+                } else if let Some(m) = caps.get(2) {
+                    (m.as_str(), false, "<")
+                } else {
+                    continue;
+                };
+                let whole_str = whole.as_str();
+                let Some(tag_offset) = whole_str
+                    .to_ascii_lowercase()
+                    .find(tag_marker)
+                else {
+                    continue;
+                };
+                let cut = whole.start() + tag_offset;
+                if is_inside_inline_backticks(inner, cut, whole.end()) {
+                    continue;
+                }
+                let after_open = &inner[whole.end()..];
+                let close_pos =
+                    find_escaped_or_raw_close_tag(inner, whole.end(), tag_name, is_escaped);
+                let has_close = close_pos.is_some();
+                if !has_close && after_open.trim().chars().count() < 40 {
+                    continue;
+                }
+                let inner_body = match close_pos {
+                    Some(c) => &inner[whole.end()..c],
+                    None => after_open,
+                };
+                let trimmed_body = inner_body.trim();
+                let non_ws_chars = trimmed_body
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .count();
+                if non_ws_chars <= 8 || PLACEHOLDER_BODY_RE.is_match(trimmed_body) {
+                    continue;
+                }
+                let prefix_40 = tail_chars_slice(&inner[..cut], 40);
+                let preceded_by_draft = DRAFT_PREFIX_RE.is_match(prefix_40);
+                let has_draft_notes = inner_body.contains("（场景：")
+                    || inner_body.contains("(场景:")
+                    || inner_body.contains("（描写")
+                    || inner_body.contains("（结尾停在这里）")
+                    || inner_body.contains("(结尾停在这里)");
+                candidates.push(BodyCandidate {
+                    cut,
+                    is_escaped,
+                    is_draft: preceded_by_draft || has_draft_notes,
+                    preceded_by_draft,
+                });
+            }
+
+            let chosen = candidates
+                .iter()
+                .rev()
+                .find(|c| !c.is_draft)
+                .or_else(|| {
+                    let last = candidates.last()?;
+                    if streaming && last.preceded_by_draft {
+                        None
+                    } else {
+                        Some(last)
+                    }
+                });
+
+            if let Some(c) = chosen {
+                split_result = Some((&inner[..c.cut], &inner[c.cut..], c.is_escaped));
+            }
+        }
+
+        if let Some((thinking_part, body_part, is_escaped)) = split_result {
             let t = thinking_part.trim();
             if !t.is_empty() {
                 preserved_thinking.push(t.to_string());
             }
-            recovered_body_escaped = Some(body_escaped.to_string());
+            recovered_body = Some((body_part.to_string(), is_escaped));
         } else {
             let t = inner.trim();
             if !t.is_empty() {
@@ -2446,10 +3290,19 @@ pub fn recover_escaped_body_from_thinking_wrapper(raw: &str) -> Option<String> {
         }
     }
 
-    let body_escaped = recovered_body_escaped?;
-    let mut body = unescape_basic_html_entities(&body_escaped);
-    // Strip stray escaped HTML comment closers like `<!--</think>-->` left immediately after `&lt;/think_nya&gt;`.
-    body = HTML_COMMENT_RE.replace_all(&body, "").into_owned();
+    let (body_raw, was_escaped) = recovered_body?;
+    let should_unescape =
+        was_escaped || (!body_raw.contains("<game") && ESCAPED_TAG_HINT_RE.is_match(&body_raw));
+    let mut body = if should_unescape {
+        unescape_basic_html_entities(&body_raw)
+    } else {
+        body_raw
+    };
+    // Strip stray `<!--</think>-->` / `<!--</cot>-->` left after closing delimiters.
+    body = THINK_COMMENT_RE.replace_all(&body, "").into_owned();
+    if should_unescape {
+        body = HTML_COMMENT_RE.replace_all(&body, "").into_owned();
+    }
     body = GAME_CONTENT_OPEN_RE.replace_all(&body, "<game>").into_owned();
     body = GAME_CONTENT_CLOSE_RE.replace_all(&body, "</game>").into_owned();
     let body_trimmed = body.trim();
@@ -2493,7 +3346,9 @@ fn find_matching_close_tag_ci(
                 cursor += 1;
             }
             if cursor < bytes.len() && bytes[cursor] == b'>' {
-                return Some((open_close, cursor + 1));
+                let mut block_end = cursor + 1;
+                block_end += trailing_think_comment_len(&text[block_end..]);
+                return Some((open_close, block_end));
             }
         }
         pos = open_close + 2;
@@ -2548,36 +3403,157 @@ fn strip_paired_cot_tags(text: &str, chunks: &mut Vec<String>) -> String {
     out
 }
 
-/// Extract `<think>...</think>`, `<thinking>...</thinking>`, `<thought>...</thought>`,
-/// `<think_nya>...</think_nya>`, `<report_nya>...</report_nya>`, `<cot>...</cot>`,
-/// and generic `<[a-zA-Z0-9_-]*_cot>...</..._cot>` blocks (including trailing unclosed
-/// streaming blocks) from raw model output.
+fn has_visible_content_after_orphan_delim(after: &str) -> bool {
+    use std::sync::LazyLock;
+    static TRAILING_CONTROL_NOISE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?is)<!--[\s\S]*?-->|<\|(?:im_end|im_start|eot_id|end_of_text|begin_of_text|endoftext|end|begin_of_thought|end_of_thought|begin_of_thinking|end_of_thinking)\|>|<｜(?:begin|end)▁of▁(?:thinking|sentence)｜>|<｜(?:User|Assistant)｜>|<(?:start|end)_of_turn>|</s>|\[/?INST\]",
+        )
+        .expect("valid trailing control noise re")
+    });
+    !TRAILING_CONTROL_NOISE_RE
+        .replace_all(after, "")
+        .trim()
+        .is_empty()
+}
+
+fn has_matching_open_tag_in_before(before: &str, xml_close_tag: Option<&str>) -> bool {
+    let lower = before.to_ascii_lowercase();
+    if let Some(tag) = xml_close_tag {
+        let base = tag.trim_end_matches('~').to_ascii_lowercase();
+        let prefix = format!("<{base}");
+        let bytes = lower.as_bytes();
+        let mut pos = 0usize;
+        while let Some(rel) = lower[pos..].find(&prefix) {
+            let abs = pos + rel;
+            let after_idx = abs + prefix.len();
+            if after_idx < bytes.len() {
+                let next = bytes[after_idx];
+                if next == b'>' || next == b'~' || next.is_ascii_whitespace() {
+                    return true;
+                }
+            }
+            pos = after_idx;
+        }
+        false
+    } else {
+        lower.contains("<｜begin▁of▁thinking｜>")
+            || lower.contains("<|begin_of_thinking|>")
+            || lower.contains("<|begin_of_thought|>")
+    }
+}
+
+/// Extract thinking blocks (`<think>`, `<thinking>`, `<thought>`, `<reasoning>`,
+/// `<scratchpad>`, `<recorder_thinking>`, `<antml:thinking>`, `<seed:think>`,
+/// `<think_nya~?>`, `<report_nya~?>`, `<cot>`, `<*_cot>`), paired native reasoning
+/// delimiters (`<｜begin▁of▁thinking｜>...<｜end▁of▁thinking｜>`,
+/// `<|begin_of_thought|>...<|end_of_thought|>`, `<|begin_of_thinking|>...<|end_of_thinking|>`),
+/// guarded orphan-leading end delimiters, and trailing unclosed streaming blocks.
 /// Returns `(cleaned_prose, extracted_thinking)` so CoT never pollutes visible prose,
 /// TTS speech extraction, or subsequent prompt history.
 pub fn extract_thinking_blocks(raw: &str) -> (String, Option<String>) {
+    let (cleaned, combined, _) = extract_thinking_blocks_with_meta(raw, false);
+    (cleaned, combined)
+}
+
+pub(crate) fn extract_thinking_blocks_with_meta(
+    raw: &str,
+    streaming: bool,
+) -> (String, Option<String>, bool) {
     use std::sync::LazyLock;
 
-    static CLOSED_THINK_RES: LazyLock<[regex::Regex; 5]> = LazyLock::new(|| {
+    static PAIRED_NATIVE_REASONING_RES: LazyLock<[regex::Regex; 3]> = LazyLock::new(|| {
         [
-            regex::Regex::new(r"(?is)<think\b[^>]*>([\s\S]*?)</think>").expect("valid think re"),
-            regex::Regex::new(r"(?is)<thinking\b[^>]*>([\s\S]*?)</thinking>")
-                .expect("valid thinking re"),
-            regex::Regex::new(r"(?is)<thought\b[^>]*>([\s\S]*?)</thought>")
-                .expect("valid thought re"),
-            regex::Regex::new(r"(?is)<think_nya~?>([\s\S]*?)</think_nya~?>(?:\s*<!--\s*</think>\s*-->)?")
-                .expect("valid think_nya re"),
-            regex::Regex::new(r"(?is)<report_nya~?>([\s\S]*?)</report_nya~?>(?:\s*<!--\s*</think>\s*-->)?")
-                .expect("valid report_nya re"),
+            regex::Regex::new(
+                r"(?is)<｜begin▁of▁thinking｜>([\s\S]*?)<｜end▁of▁thinking｜>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid deepseek thinking pair re"),
+            regex::Regex::new(
+                r"(?is)<\|begin_of_thought\|>([\s\S]*?)<\|end_of_thought\|>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid thought pair re"),
+            regex::Regex::new(
+                r"(?is)<\|begin_of_thinking\|>([\s\S]*?)<\|end_of_thinking\|>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid ascii thinking pair re"),
         ]
     });
-    static OPEN_THINK_RES: LazyLock<[regex::Regex; 6]> = LazyLock::new(|| {
+    static CLOSED_THINK_RES: LazyLock<[regex::Regex; 10]> = LazyLock::new(|| {
         [
+            regex::Regex::new(
+                r"(?is)<think\b[^>]*>([\s\S]*?)</think\s*>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid think re"),
+            regex::Regex::new(
+                r"(?is)<thinking\b[^>]*>([\s\S]*?)</thinking\s*>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid thinking re"),
+            regex::Regex::new(
+                r"(?is)<thought\b[^>]*>([\s\S]*?)</thought\s*>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid thought re"),
+            regex::Regex::new(
+                r"(?is)<think_nya~?(?:\s[^>]*)?>([\s\S]*?)</think_nya~?\s*>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid think_nya re"),
+            regex::Regex::new(
+                r"(?is)<report_nya~?(?:\s[^>]*)?>([\s\S]*?)</report_nya~?\s*>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid report_nya re"),
+            regex::Regex::new(
+                r"(?is)<recorder_thinking\b[^>]*>([\s\S]*?)</recorder_thinking\s*>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid recorder_thinking re"),
+            regex::Regex::new(
+                r"(?is)<antml:thinking(?:\s[^>]*)?>([\s\S]*?)</antml:thinking\s*>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid antml:thinking re"),
+            regex::Regex::new(
+                r"(?is)<seed:think(?:\s[^>]*)?>([\s\S]*?)</seed:think\s*>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid seed:think re"),
+            regex::Regex::new(
+                r"(?is)<reasoning\b[^>]*>([\s\S]*?)</reasoning\s*>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid reasoning re"),
+            regex::Regex::new(
+                r"(?is)<scratchpad\b[^>]*>([\s\S]*?)</scratchpad\s*>(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+            )
+            .expect("valid scratchpad re"),
+        ]
+    });
+    static ORPHAN_END_DELIM_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(?:</(think_nya~?|report_nya~?|recorder_thinking|antml:thinking|seed:think|thinking|thought|think|reasoning|scratchpad|cot)\s*>|<[｜|]end[▁_]of[▁_](?:thinking|thought)[｜|]>)(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+        )
+        .expect("valid orphan end delim re")
+    });
+    static OPEN_THINK_RES: LazyLock<[regex::Regex; 14]> = LazyLock::new(|| {
+        [
+            regex::Regex::new(r"(?is)<｜begin▁of▁thinking｜>([\s\S]*)$")
+                .expect("valid open deepseek thinking re"),
+            regex::Regex::new(r"(?is)<\|begin_of_thought\|>([\s\S]*)$")
+                .expect("valid open thought delim re"),
+            regex::Regex::new(r"(?is)<\|begin_of_thinking\|>([\s\S]*)$")
+                .expect("valid open ascii thinking delim re"),
             regex::Regex::new(r"(?is)<think\b[^>]*>([\s\S]*)$").expect("valid open think re"),
             regex::Regex::new(r"(?is)<thinking\b[^>]*>([\s\S]*)$")
                 .expect("valid open thinking re"),
             regex::Regex::new(r"(?is)<thought\b[^>]*>([\s\S]*)$").expect("valid open thought re"),
-            regex::Regex::new(r"(?is)<think_nya~?>([\s\S]*)$").expect("valid open think_nya re"),
-            regex::Regex::new(r"(?is)<report_nya~?>([\s\S]*)$").expect("valid open report_nya re"),
+            regex::Regex::new(r"(?is)<think_nya~?(?:\s[^>]*)?>([\s\S]*)$")
+                .expect("valid open think_nya re"),
+            regex::Regex::new(r"(?is)<report_nya~?(?:\s[^>]*)?>([\s\S]*)$")
+                .expect("valid open report_nya re"),
+            regex::Regex::new(r"(?is)<recorder_thinking\b[^>]*>([\s\S]*)$")
+                .expect("valid open recorder_thinking re"),
+            regex::Regex::new(r"(?is)<antml:thinking(?:\s[^>]*)?>([\s\S]*)$")
+                .expect("valid open antml:thinking re"),
+            regex::Regex::new(r"(?is)<seed:think(?:\s[^>]*)?>([\s\S]*)$")
+                .expect("valid open seed:think re"),
+            regex::Regex::new(r"(?is)<reasoning\b[^>]*>([\s\S]*)$")
+                .expect("valid open reasoning re"),
+            regex::Regex::new(r"(?is)<scratchpad\b[^>]*>([\s\S]*)$")
+                .expect("valid open scratchpad re"),
             regex::Regex::new(r"(?is)<(?:cot|[a-z0-9_-]*_cot)(?:\s[^>]*)?>([\s\S]*)$")
                 .expect("valid open cot re"),
         ]
@@ -2588,14 +3564,30 @@ pub fn extract_thinking_blocks(raw: &str) -> (String, Option<String>) {
     });
 
     if !raw.contains('<') {
-        return (raw.trim_start().to_string(), None);
+        return (raw.trim_start().to_string(), None, false);
     }
 
-    let mut text = recover_escaped_body_from_thinking_wrapper(raw)
+    let mut text = recover_escaped_body_from_thinking_wrapper_with_mode(raw, streaming)
         .unwrap_or_else(|| raw.to_string());
     let mut chunks: Vec<String> = Vec::new();
+    let mut had_orphan = false;
 
-    // 1. Extract complete closed thinking & custom CoT blocks (case-insensitive).
+    // 1a. Extract paired native reasoning delimiters (`<｜begin▁of▁thinking｜>...<｜end▁of▁thinking｜>`, etc.).
+    for re in PAIRED_NATIVE_REASONING_RES.iter() {
+        if re.is_match(&text) {
+            for caps in re.captures_iter(&text) {
+                if let Some(m) = caps.get(1) {
+                    let body = m.as_str().trim();
+                    if !body.is_empty() {
+                        chunks.push(body.to_string());
+                    }
+                }
+            }
+            text = re.replace_all(&text, "").into_owned();
+        }
+    }
+
+    // 1b. Extract complete closed thinking & custom CoT blocks (case-insensitive).
     for re in CLOSED_THINK_RES.iter() {
         if re.is_match(&text) {
             for caps in re.captures_iter(&text) {
@@ -2611,7 +3603,38 @@ pub fn extract_thinking_blocks(raw: &str) -> (String, Option<String>) {
     }
     text = strip_paired_cot_tags(&text, &mut chunks);
 
-    // 2. Extract trailing unclosed thinking / <cot> / <*_cot> block (streaming or truncated).
+    // 2. Guarded orphan-leading end delimiter split on the LAST valid reasoning end delimiter
+    //    (requires non-empty tail after delimiter, `!looks_like_html_ui(before)`, not backticked,
+    //    and no matching opening tag before it).
+    let orphan_split = ORPHAN_END_DELIM_RE
+        .captures_iter(&text)
+        .filter_map(|caps| {
+            let whole = caps.get(0)?;
+            if is_inside_inline_backticks(&text, whole.start(), whole.end()) {
+                return None;
+            }
+            let before = &text[..whole.start()];
+            let after = &text[whole.end()..];
+            if !has_visible_content_after_orphan_delim(after) || looks_like_html_ui(before) {
+                return None;
+            }
+            let xml_tag = caps.get(1).map(|m| m.as_str());
+            if has_matching_open_tag_in_before(before, xml_tag) {
+                return None;
+            }
+            Some((whole.start(), whole.end()))
+        })
+        .last();
+    if let Some((split_start, split_end)) = orphan_split {
+        let lead_thinking = text[..split_start].trim();
+        if !lead_thinking.is_empty() {
+            chunks.push(lead_thinking.to_string());
+        }
+        text = text[split_end..].to_string();
+        had_orphan = true;
+    }
+
+    // 3. Extract trailing unclosed thinking / native reasoning / <cot> / <*_cot> block (streaming or truncated).
     for re in OPEN_THINK_RES.iter() {
         if let Some(caps) = re.captures(&text) {
             if let Some(m) = caps.get(1) {
@@ -2626,7 +3649,7 @@ pub fn extract_thinking_blocks(raw: &str) -> (String, Option<String>) {
         }
     }
 
-    // 3. Trim partial unclosed opening/closing tag prefix at the end of stream buffer (tail-only scan).
+    // 4. Trim partial unclosed opening/closing tag prefix at the end of stream buffer (tail-only scan).
     let tail_start = tail_char_start(&text, 64);
     let tail_lower = text[tail_start..].to_ascii_lowercase();
     let mut cut_at: Option<usize> = None;
@@ -2641,6 +3664,20 @@ pub fn extract_thinking_blocks(raw: &str) -> (String, Option<String>) {
         "</think_nya",
         "<report_nya",
         "</report_nya",
+        "<recorder_thinking",
+        "</recorder_thinking",
+        "<antml:thinking",
+        "</antml:thinking",
+        "<seed:think",
+        "</seed:think",
+        "<reasoning",
+        "</reasoning",
+        "<scratchpad",
+        "</scratchpad",
+        "<｜begin",
+        "<｜end",
+        "<|begin_of_",
+        "<|end_of_",
         "<cot",
         "</cot",
     ] {
@@ -2668,7 +3705,7 @@ pub fn extract_thinking_blocks(raw: &str) -> (String, Option<String>) {
     } else {
         Some(chunks.join("\n\n"))
     };
-    (cleaned, combined)
+    (cleaned, combined, had_orphan)
 }
 
 /// Merge SSE reasoning deltas (`reasoning_content` / `reasoning`) with inline `<think>`
@@ -3077,6 +4114,7 @@ mod tests {
                 position: LorebookPosition::AtDepth,
                 depth: 1,
                 role: PromptRole::System,
+                outlet_name: None,
                 score: 1.0,
                 matched_by_keyword: true,
                 matched_by_semantic: false,
@@ -4075,6 +5113,7 @@ mod tests {
                     position: LorebookPosition::BeforeChar,
                     depth: 4,
                     role: PromptRole::System,
+                    outlet_name: None,
                     score: 2.0,
                     matched_by_keyword: false,
                     matched_by_semantic: false,
@@ -4094,6 +5133,7 @@ mod tests {
                     position: LorebookPosition::AfterChar,
                     depth: 4,
                     role: PromptRole::System,
+                    outlet_name: None,
                     score: 1.0,
                     matched_by_keyword: true,
                     matched_by_semantic: false,
@@ -4524,6 +5564,7 @@ mod tests {
                     position: LorebookPosition::BeforeChar,
                     depth: 4,
                     role: PromptRole::System,
+                    outlet_name: None,
                     score: 1.0,
                     matched_by_keyword: true,
                     matched_by_semantic: false,
@@ -4543,6 +5584,7 @@ mod tests {
                     position: LorebookPosition::BeforeChar,
                     depth: 4,
                     role: PromptRole::System,
+                    outlet_name: None,
                     score: 1.0,
                     matched_by_keyword: true,
                     matched_by_semantic: false,
@@ -6816,5 +7858,926 @@ mod tests {
             .find(|m| m.source.contains("记忆表册自动更新协议 @D0"))
             .expect("inline @D0 memory table protocol must exist without MVU");
         assert!(!proto_plain.content.contains("MVU"));
+    }
+
+    #[test]
+    fn places_an_em_outlets_and_persisted_slash_injections_with_real_depth_and_role() {
+        let mut preset = crate::domain::stage::default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::Native;
+        if let Some(main_blk) = preset.prompts.iter_mut().find(|p| p.identifier == "main") {
+            main_blk.content = "MAIN_SLOT [OUTLET={{outlet::MagicBox}}]".into();
+        }
+        let mut card = CharacterCard {
+            id: "c_pos".into(),
+            name: "艾莉".into(),
+            character_version: String::new(),
+            source_update_url: None,
+            description: "描述".into(),
+            personality: "性格".into(),
+            scenario: "场景".into(),
+            first_mes: "开场".into(),
+            mes_example: "EXAMPLE_CORE".into(),
+            system_prompt: String::new(),
+            creator_notes: String::new(),
+            post_history_instructions: String::new(),
+            alternate_greetings: Vec::new(),
+            tags: Vec::new(),
+            visual_kind: crate::domain::stage::CharacterVisualKind::CardAvatar,
+            avatar_path: None,
+            expression_sprites: std::collections::BTreeMap::new(),
+            voice_binding: None,
+            memory_scope: crate::domain::stage::MemoryScope::Isolated,
+            lorebook: Vec::new(),
+            linked_worldbooks: Vec::new(),
+            regex_scripts: Vec::new(),
+            tavern_helper_scripts: Vec::new(),
+            ruby_analyzer_config: None,
+        };
+        card.system_prompt = "OVERRIDE_WITH_{{original}}".into();
+
+        let mk_hit = |id: &str, pos: LorebookPosition, content: &str, outlet: Option<&str>| {
+            AttributedLoreHit {
+                worldbook_name: "TestWB".into(),
+                hit: LorebookMatch {
+                    id: id.into(),
+                    name: id.into(),
+                    content: content.into(),
+                    priority: 10,
+                    order: 10,
+                    position: pos,
+                    depth: 0,
+                    role: PromptRole::System,
+                    outlet_name: outlet.map(ToOwned::to_owned),
+                    score: 1.0,
+                    matched_by_keyword: true,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: false,
+                },
+            }
+        };
+        let lore_hits = vec![
+            mk_hit("em_top", LorebookPosition::EMTop, "EM_TOP_BANNER", None),
+            mk_hit("em_bot", LorebookPosition::EMBottom, "EM_BOTTOM_BANNER", None),
+            mk_hit("an_top", LorebookPosition::ANTop, "AN_TOP_NOTE", None),
+            mk_hit("an_bot", LorebookPosition::ANBottom, "AN_BOTTOM_NOTE", None),
+            mk_hit("out_1", LorebookPosition::Outlet, "STARLIGHT_RELIC", Some("MagicBox")),
+        ];
+        let history = vec![
+            HistoryTurnPair {
+                node_id: Some("n1".into()),
+                user_text: Some("第一句".into()),
+                assistant_text: "第一回复".into(),
+                attachments: Vec::new(),
+            },
+            HistoryTurnPair {
+                node_id: Some("n2".into()),
+                user_text: Some("第二句".into()),
+                assistant_text: "第二回复".into(),
+                attachments: Vec::new(),
+            },
+        ];
+        let slash_injections = vec![
+            SlashPromptInjection {
+                id: "inj_before".into(),
+                content: "INJ_BEFORE_CHAR".into(),
+                position: "before_char".into(),
+                depth: 0,
+                role: "system".into(),
+                ephemeral: false,
+            },
+            SlashPromptInjection {
+                id: "inj_d2".into(),
+                content: "INJ_DEPTH_2_USER".into(),
+                position: "in_chat".into(),
+                depth: 2,
+                role: "user".into(),
+                ephemeral: true,
+            },
+        ];
+        let mut local = std::collections::BTreeMap::new();
+        let mut global = std::collections::BTreeMap::new();
+        let ctx = CbsContext {
+            char_name: "艾莉",
+            user_name: "旅人",
+            session_id: "s_pos",
+            turn_index: 2,
+        };
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "当前输入",
+            last_char_message: "第二回复",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "gpt-4o",
+        };
+        let extras = PromptAssemblyExtras {
+            slash_injections: &slash_injections,
+            user_avatar_path: "/u.png",
+            idle_duration: "3 minutes",
+        };
+
+        let out = assemble_theater_prompt_with_extras(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "当前输入",
+                lore_hits: &lore_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "AUTHOR_CORE",
+                author_note_depth: 1,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &extras,
+            &ctx,
+            &mut state,
+        );
+
+        let msgs = &out.trace.messages;
+        // 1. Outlet expanded inside Main Prompt, and {{original}} expanded inside card system_prompt.
+        assert!(msgs.iter().any(|m| m.content.contains("MAIN_SLOT [OUTLET=STARLIGHT_RELIC]")));
+        assert!(msgs.iter().any(|m| m.content.contains("OVERRIDE_WITH_MAIN_SLOT")));
+        // 2. EMTop -> EXAMPLE_CORE -> EMBottom order inside dialogueExamples.
+        let em_msg = msgs
+            .iter()
+            .find(|m| m.content.contains("EXAMPLE_CORE"))
+            .expect("dialogueExamples present");
+        let em_top_pos = em_msg.content.find("EM_TOP_BANNER").expect("EMTop present");
+        let em_mid_pos = em_msg.content.find("EXAMPLE_CORE").expect("EM core present");
+        let em_bot_pos = em_msg.content.find("EM_BOTTOM_BANNER").expect("EMBottom present");
+        assert!(em_top_pos < em_mid_pos && em_mid_pos < em_bot_pos);
+        // 3. ANTop -> Author's Note -> ANBottom order at @D1.
+        let an_msg = msgs
+            .iter()
+            .find(|m| m.content.contains("AUTHOR_CORE"))
+            .expect("Author's Note present");
+        let an_top_pos = an_msg.content.find("AN_TOP_NOTE").expect("ANTop present");
+        let an_mid_pos = an_msg.content.find("AUTHOR_CORE").expect("AN core present");
+        let an_bot_pos = an_msg.content.find("AN_BOTTOM_NOTE").expect("ANBottom present");
+        assert!(an_top_pos < an_mid_pos && an_mid_pos < an_bot_pos);
+        // 4. Slash injections: before_char at index 0, in_chat @D2 with role "user" before the last 2 messages.
+        assert_eq!(msgs[0].content, "INJ_BEFORE_CHAR");
+        let inj_d2_idx = msgs
+            .iter()
+            .position(|m| m.content == "INJ_DEPTH_2_USER")
+            .expect("in_chat @D2 injection present");
+        assert_eq!(msgs[inj_d2_idx].role, "user");
+        let last_user_idx = msgs
+            .iter()
+            .position(|m| m.content == "当前输入")
+            .expect("current user message present");
+        assert!(inj_d2_idx < last_user_idx, "@D2 injection must precede current user turn");
+    }
+
+    #[test]
+    fn replays_178_json_node1_stuffed_think_nya_with_draft_template_and_deepseek_delim() {
+        let raw = concat!(
+            "<think_nya>\n",
+            "喵~！本喵先把历史和世界设定过一遍。\n",
+            "草稿：\n\n",
+            "&lt;game&gt;\n",
+            "（场景：由远及近）这是草稿段落，不应该泄露到正文里。（结尾停在这里）\n",
+            "&lt;/game&gt;\n",
+            "嗯，需要更多细节和字数。本喵补充。\n",
+            "顺序：\n",
+            "&lt;game&gt;...&lt;/game&gt;\n",
+            "&lt;options&gt;...&lt;/options&gt;\n",
+            "&lt;summary&gt;...&lt;/summary&gt;\n",
+            "&lt;comment&gt;...&lt;/comment&gt;\n",
+            "&lt;StatusPlaceHolderImpl/&gt;\n",
+            "&lt;UpdateVariable&gt;...&lt;/UpdateVariable&gt;\n",
+            "最后检查字数。好，写。&lt;｜end▁of▁thinking｜&gt;&lt;!--&lt;/think&gt;--&gt;&lt;game&gt;\n",
+            "灰雾阁楼二楼的窗玻璃上蒙着一层薄薄的水汽，十月的雾都入夜以后凉得很快。\n",
+            "&lt;/game&gt;\n",
+            "&lt;options&gt;\n&lt;option&gt;拉紧窗帘&lt;/option&gt;\n&lt;option&gt;检查账本&lt;/option&gt;\n&lt;/options&gt;\n",
+            "&lt;summary&gt;\n深夜阁楼内，两人盘点十月账目。\n&lt;/summary&gt;\n",
+            "&lt;comment&gt;\n这一幕的节奏很稳喵。\n&lt;/comment&gt;\n",
+            "&lt;StatusPlaceHolderImpl/&gt;\n",
+            "&lt;UpdateVariable&gt;&lt;JSONPatch&gt;[{\"op\":\"replace\",\"path\":\"/hp\",\"value\":90}]&lt;/JSONPatch&gt;&lt;/UpdateVariable&gt;\n",
+            "</think_nya><!--</think>-->"
+        );
+
+        let (cleaned, thinking) = extract_thinking_blocks(raw);
+        let think = thinking.expect("full thinking must be preserved");
+        assert!(think.contains("喵~！本喵先把历史和世界设定过一遍"));
+        assert!(think.contains("草稿："));
+        assert!(think.contains("最后检查字数。好，写。"));
+        assert!(!think.contains("灰雾阁楼二楼的窗玻璃上蒙着一层薄薄的水汽"));
+
+        assert!(cleaned.contains("灰雾阁楼二楼的窗玻璃上蒙着一层薄薄的水汽"));
+        assert!(!cleaned.contains("草稿段落"));
+        assert!(!cleaned.contains("由远及近"));
+        assert!(!cleaned.contains("结尾停在这里"));
+        assert!(!cleaned.contains("end▁of▁thinking"));
+        assert!(!cleaned.contains("<!--</think>-->"));
+        assert_eq!(cleaned.matches("<game>").count(), 1);
+        assert_eq!(cleaned.matches("<summary>").count(), 1);
+        assert_eq!(cleaned.matches("<comment>").count(), 1);
+        assert_eq!(cleaned.matches("<StatusPlaceHolderImpl/>").count(), 1);
+    }
+
+    #[test]
+    fn priority2_skips_placeholder_templates_and_draft_blocks_picking_last_valid_game() {
+        let raw = concat!(
+            "<think_nya>\n",
+            "先拟个草稿：\n",
+            "&lt;game&gt;\n",
+            "（场景：由远及近）草稿正文，用来试写氛围和节奏。（结尾停在这里）\n",
+            "&lt;/game&gt;\n",
+            "格式模板：\n",
+            "&lt;game&gt;...&lt;/game&gt;\n",
+            "&lt;game&gt;正文&lt;/game&gt;\n",
+            "现在正式输出最终正文：\n",
+            "&lt;game&gt;\n",
+            "钟楼的指针滑过午夜十二点，雨滴顺着石檐滚落到青砖台阶上，空气里浮着淡淡的煤烟味。\n",
+            "&lt;/game&gt;\n",
+            "</think_nya>"
+        );
+        let (cleaned, thinking) = extract_thinking_blocks(raw);
+        let think = thinking.expect("thinking preserved");
+        assert!(think.contains("草稿正文"));
+        assert!(cleaned.contains("钟楼的指针滑过午夜十二点"));
+        assert!(!cleaned.contains("草稿正文"));
+        assert!(!cleaned.contains("..."));
+        assert_eq!(cleaned.matches("<game>").count(), 1);
+    }
+
+    #[test]
+    fn recovers_unescaped_stuffed_think_nya_wrapper_via_delimiter_and_fallback() {
+        let with_delim = concat!(
+            "<think_nya>\n",
+            "先检查人设与场景。\n",
+            "<｜end▁of▁thinking｜>\n",
+            "<game>\n她合上怀表，推开书房厚重的胡桃木门，冷风顺着门缝涌了进来。\n</game>\n",
+            "</think_nya>"
+        );
+        let (cleaned, thinking) = extract_thinking_blocks(with_delim);
+        assert!(cleaned.contains("她合上怀表，推开书房厚重的胡桃木门"));
+        assert!(!cleaned.contains("先检查人设与场景"));
+        assert_eq!(thinking.as_deref(), Some("先检查人设与场景。"));
+
+        let without_delim = concat!(
+            "<think_nya>\n",
+            "草稿：\n<game>\n（场景：走廊）试写一段开头。（结尾停在这里）\n</game>\n",
+            "最终版本：\n<game>\n蒸汽灯在雾气里亮起昏黄的光晕，她沿着湿漉漉的石阶走下露台。\n</game>\n",
+            "</think_nya>"
+        );
+        let (cleaned2, thinking2) = extract_thinking_blocks(without_delim);
+        assert!(cleaned2.contains("蒸汽灯在雾气里亮起昏黄的光晕"));
+        assert!(!cleaned2.contains("试写一段开头"));
+        assert!(thinking2.unwrap_or_default().contains("试写一段开头"));
+    }
+
+    #[test]
+    fn extract_thinking_blocks_aligns_tags_native_delimiters_and_guarded_orphan_close() {
+        // 1. Aligned tag set + attrs + trailing `<!--</think>-->`
+        let aligned = concat!(
+            "<recorder_thinking>记录器思路</recorder_thinking><!--</think>-->\n",
+            "<seed:think>种子思路</seed:think><!--</think>-->\n",
+            "<reasoning>推理思路</reasoning><!--</think>-->\n",
+            "<scratchpad>草稿本</scratchpad>\n",
+            "<antml:thinking>克劳德思路</antml:thinking>\n",
+            "<think_nya~ mode=\"auto\">喵思路</think_nya~><!--</think>-->\n",
+            "正式正文在这里。"
+        );
+        let (cleaned, thinking) = extract_thinking_blocks(aligned);
+        assert_eq!(cleaned, "正式正文在这里。");
+        let t = thinking.expect("all aligned thinking tags extracted");
+        for expected in ["记录器思路", "种子思路", "推理思路", "草稿本", "克劳德思路", "喵思路"] {
+            assert!(t.contains(expected), "missing {expected} in {t}");
+        }
+
+        // 2. Paired native delimiters
+        let paired = "<｜begin▁of▁thinking｜>深度思考A<｜end▁of▁thinking｜>\n<|begin_of_thought|>思考B<|end_of_thought|>\n<|begin_of_thinking|>思考C<|end_of_thinking|>\n正文一。";
+        let (c_paired, t_paired) = extract_thinking_blocks(paired);
+        assert_eq!(c_paired, "正文一。");
+        let tp = t_paired.expect("paired native delimiters extracted");
+        assert!(tp.contains("深度思考A") && tp.contains("思考B") && tp.contains("思考C"));
+
+        // 3. Orphan leading native delimiter (picking LAST valid delimiter)
+        let orphan = "先写一段推演，引用 `</think>` 不应切这里，再写一个 </think> 中间反思。<｜end▁of▁thinking｜><!--</think>-->\n真正的正文开头。";
+        let (c_orphan, t_orphan) = extract_thinking_blocks(orphan);
+        assert_eq!(c_orphan, "真正的正文开头。");
+        assert!(t_orphan.unwrap_or_default().contains("中间反思"));
+
+        // 4. Stray trailing `</think>` with empty tail MUST NOT wipe prose!
+        let stray_tail = "她微微颔首，把信笺折好放回风衣口袋。\n</think>";
+        let (c_stray, t_stray) = extract_thinking_blocks(stray_tail);
+        assert!(c_stray.contains("她微微颔首，把信笺折好放回风衣口袋。"));
+        assert!(t_stray.is_none());
+
+        // 5. HTML UI before orphan `</think>` MUST NOT be wiped!
+        let html_ui = "<div class=\"card\">状态卡正文</div></think>\n后续补充。";
+        let (c_html, _) = extract_thinking_blocks(html_ui);
+        assert!(c_html.contains("<div class=\"card\">状态卡正文</div>"));
+    }
+
+    #[test]
+    fn ejs_activewi_and_chat_array_integrate_with_prompt_assembler() {
+        use crate::domain::stage::PromptBlock;
+
+        let mut preset = default_direct_narrative_preset();
+        preset.prompts = vec![
+            PromptBlock {
+                id: "main".into(),
+                name: "Main".into(),
+                identifier: "main".into(),
+                role: PromptRole::System,
+                content: "<%_ await activewi(null, '设定/隐藏规则', true); _%>ChatCount=<%= chat.length %>;U=<%= chat[1].is_user %>/<%= chat[1].name %>".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 4,
+                injection_order: 100,
+                forbid_overrides: false,
+            },
+            PromptBlock {
+                id: "chatHistory".into(),
+                name: "Chat History".into(),
+                identifier: "chatHistory".into(),
+                role: PromptRole::System,
+                content: String::new(),
+                enabled: true,
+                marker: true,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 4,
+                injection_order: 100,
+                forbid_overrides: false,
+            },
+        ];
+        let mut card = sample_card();
+        card.name = "艾莉".into();
+        let hidden_entry = LorebookEntry {
+            id: "wi_hidden_1".into(),
+            name: "设定/隐藏规则".into(),
+            keys: vec![],
+            secondary_keys: vec![],
+            content: "已通过activewi动态激活的秘密设定。".into(),
+            priority: 10,
+            order: 50,
+            position: LorebookPosition::AtDepth,
+            depth: 1,
+            role: PromptRole::System,
+            enabled: false,
+            constant: false,
+            selective: false,
+            use_regex: false,
+            recursive: false,
+            prevent_recursion: false,
+            case_sensitive: false,
+            match_whole_words: false,
+            scan_depth: None,
+            selective_logic: crate::domain::stage::LorebookSelectiveLogic::AndAny,
+            exclude_recursion: false,
+            sticky: None,
+            cooldown: None,
+            delay: None,
+            use_probability: false,
+            probability: 100,
+            group: String::new(),
+            group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
+            extensions: None,
+        };
+        let all_entries = vec![hidden_entry];
+        let all_books = vec!["主世界书".to_string()];
+        let history = vec![HistoryTurnPair {
+            node_id: Some("n1".into()),
+            user_text: None,
+            assistant_text: "欢迎来到星港。".into(),
+            attachments: vec![],
+        }];
+        let cbs_ctx = CbsContext {
+            char_name: "艾莉",
+            user_name: "旅人",
+            session_id: "sess_activewi",
+            turn_index: 1,
+        };
+        let mut local_vars = std::collections::BTreeMap::new();
+        let mut global_vars = std::collections::BTreeMap::new();
+        let mut cbs_state = CbsRuntimeState {
+            local_vars: &mut local_vars,
+            card_vars: None,
+            global_vars: &mut global_vars,
+            stat_data: None,
+            last_user_message: "查看规则",
+            last_char_message: "欢迎来到星港。",
+            generation_type: "normal",
+            model_name: "",
+        };
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "查看规则",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &all_entries,
+                all_lorebook_book_names: &all_books,
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &cbs_ctx,
+            &mut cbs_state,
+        );
+        assert!(
+            assembled.trace.warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            assembled.trace.warnings
+        );
+        let full_prompt: String = assembled
+            .messages
+            .iter()
+            .filter_map(|m| m.get("content").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            full_prompt.contains("ChatCount=2;U=true/旅人"),
+            "missing chat metadata in prompt: {full_prompt}"
+        );
+        assert!(
+            full_prompt.contains("已通过activewi动态激活的秘密设定。"),
+            "missing activewi entry in prompt: {full_prompt}"
+        );
+        assert!(
+            assembled
+                .trace
+                .lorebook_hits
+                .iter()
+                .any(|h| h.entry_name == "设定/隐藏规则" && h.reason.contains("activewi")),
+            "missing activewi lore trace: {:?}",
+            assembled.trace.lorebook_hits
+        );
+    }
+
+    #[test]
+    fn disabled_preset_slots_suppress_fallback_re_injection() {
+        use crate::domain::stage::PromptBlock;
+
+        let mk_block = |id: &str, enabled: bool, marker: bool, content: &str| PromptBlock {
+            id: format!("blk_{id}_{enabled}"),
+            name: id.into(),
+            identifier: id.into(),
+            role: PromptRole::System,
+            content: content.into(),
+            enabled,
+            marker,
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        };
+
+        let mut preset = default_direct_narrative_preset();
+        preset.prompts = vec![
+            mk_block("main", true, false, "MAIN_SYSTEM_PROMPT"),
+            mk_block("worldInfoBefore", false, true, ""),
+            mk_block("personaDescription", false, true, ""),
+            mk_block("worldInfoAfter", false, true, ""),
+            mk_block("dialogueExamples", false, true, ""),
+            mk_block("chatHistory", true, true, ""),
+            mk_block("postHistory", false, false, "PRESET_POST_HISTORY_CUSTOM"),
+        ];
+
+        let mut card = sample_card();
+        card.mes_example = "CARD_DIALOGUE_EXAMPLE_SENTINEL".into();
+        card.post_history_instructions = "CARD_POST_HISTORY_SENTINEL".into();
+
+        let lore_hits = vec![
+            AttributedLoreHit {
+                worldbook_name: "TestWB".into(),
+                hit: LorebookMatch {
+                    id: "before_1".into(),
+                    name: "BeforeEntry".into(),
+                    content: "WI_BEFORE_SENTINEL".into(),
+                    priority: 10,
+                    order: 10,
+                    position: LorebookPosition::BeforeChar,
+                    depth: 0,
+                    role: PromptRole::System,
+                    outlet_name: None,
+                    score: 1.0,
+                    matched_by_keyword: true,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: false,
+                },
+            },
+            AttributedLoreHit {
+                worldbook_name: "TestWB".into(),
+                hit: LorebookMatch {
+                    id: "after_1".into(),
+                    name: "AfterEntry".into(),
+                    content: "WI_AFTER_SENTINEL".into(),
+                    priority: 10,
+                    order: 20,
+                    position: LorebookPosition::AfterChar,
+                    depth: 0,
+                    role: PromptRole::System,
+                    outlet_name: None,
+                    score: 1.0,
+                    matched_by_keyword: true,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: false,
+                },
+            },
+            AttributedLoreHit {
+                worldbook_name: "TestWB".into(),
+                hit: LorebookMatch {
+                    id: "em_top_1".into(),
+                    name: "EmTopEntry".into(),
+                    content: "EM_TOP_SENTINEL".into(),
+                    priority: 10,
+                    order: 30,
+                    position: LorebookPosition::EMTop,
+                    depth: 0,
+                    role: PromptRole::System,
+                    outlet_name: None,
+                    score: 1.0,
+                    matched_by_keyword: true,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: false,
+                },
+            },
+        ];
+
+        let cbs_ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "sess_disabled_slots",
+            turn_index: 1,
+        };
+        let mut local_vars = std::collections::BTreeMap::new();
+        let mut global_vars = std::collections::BTreeMap::new();
+        let mut cbs_state = CbsRuntimeState {
+            local_vars: &mut local_vars,
+            card_vars: None,
+            global_vars: &mut global_vars,
+            stat_data: None,
+            last_user_message: "你好",
+            last_char_message: "",
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "你好",
+                lore_hits: &lore_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "USER_PERSONA_SENTINEL",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &cbs_ctx,
+            &mut cbs_state,
+        );
+
+        let full_prompt: String = assembled
+            .messages
+            .iter()
+            .filter_map(|m| m.get("content").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(full_prompt.contains("MAIN_SYSTEM_PROMPT"));
+        assert!(
+            !full_prompt.contains("WI_BEFORE_SENTINEL"),
+            "disabled worldInfoBefore must NOT be re-injected by fallback:\n{full_prompt}"
+        );
+        assert!(
+            !full_prompt.contains("WI_AFTER_SENTINEL"),
+            "disabled worldInfoAfter must NOT be re-injected by fallback:\n{full_prompt}"
+        );
+        assert!(
+            !full_prompt.contains("USER_PERSONA_SENTINEL"),
+            "disabled personaDescription must NOT be re-injected by fallback:\n{full_prompt}"
+        );
+        assert!(
+            !full_prompt.contains("EM_TOP_SENTINEL")
+                && !full_prompt.contains("CARD_DIALOGUE_EXAMPLE_SENTINEL"),
+            "disabled dialogueExamples must NOT be re-injected by fallback:\n{full_prompt}"
+        );
+        assert!(
+            !full_prompt.contains("CARD_POST_HISTORY_SENTINEL")
+                && !full_prompt.contains("PRESET_POST_HISTORY_CUSTOM"),
+            "disabled postHistory must NOT be re-injected by fallback:\n{full_prompt}"
+        );
+        assert!(
+            assembled.trace.lorebook_hits.is_empty(),
+            "disabled lore slots must not record lore traces: {:?}",
+            assembled.trace.lorebook_hits
+        );
+
+        // Duplicate identifiers where one is disabled and one is enabled: enabled runs inline
+        // once and fallback must NOT fire a second time.
+        preset.prompts = vec![
+            mk_block("main", true, false, "MAIN_SYSTEM_PROMPT"),
+            mk_block("worldInfoBefore", false, true, ""),
+            mk_block("worldInfoBefore", true, true, ""),
+            mk_block("worldInfoAfter", true, true, ""),
+            mk_block("worldInfoAfter", false, true, ""),
+            mk_block("chatHistory", true, true, ""),
+        ];
+        let dup_assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "你好",
+                lore_hits: &lore_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &cbs_ctx,
+            &mut cbs_state,
+        );
+        let dup_prompt: String = dup_assembled
+            .messages
+            .iter()
+            .filter_map(|m| m.get("content").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(dup_prompt.matches("WI_BEFORE_SENTINEL").count(), 1);
+        assert_eq!(dup_prompt.matches("WI_AFTER_SENTINEL").count(), 1);
+    }
+
+    #[test]
+    fn absent_preset_slots_still_trigger_compat_fallback_injection() {
+        use crate::domain::stage::PromptBlock;
+
+        let mut preset = default_direct_narrative_preset();
+        preset.prompts = vec![
+            PromptBlock {
+                id: "main".into(),
+                name: "Main".into(),
+                identifier: "main".into(),
+                role: PromptRole::System,
+                content: "MAIN_ONLY_PROMPT".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 4,
+                injection_order: 100,
+                forbid_overrides: false,
+            },
+            PromptBlock {
+                id: "chatHistory".into(),
+                name: "Chat History".into(),
+                identifier: "chatHistory".into(),
+                role: PromptRole::System,
+                content: String::new(),
+                enabled: true,
+                marker: true,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 4,
+                injection_order: 100,
+                forbid_overrides: false,
+            },
+        ];
+
+        let mut card = sample_card();
+        card.post_history_instructions = "ABSENT_SLOT_POST_HISTORY".into();
+
+        let lore_hits = vec![
+            AttributedLoreHit {
+                worldbook_name: "TestWB".into(),
+                hit: LorebookMatch {
+                    id: "before_abs".into(),
+                    name: "BeforeAbs".into(),
+                    content: "ABSENT_SLOT_WI_BEFORE".into(),
+                    priority: 10,
+                    order: 10,
+                    position: LorebookPosition::BeforeChar,
+                    depth: 0,
+                    role: PromptRole::System,
+                    outlet_name: None,
+                    score: 1.0,
+                    matched_by_keyword: true,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: false,
+                },
+            },
+            AttributedLoreHit {
+                worldbook_name: "TestWB".into(),
+                hit: LorebookMatch {
+                    id: "after_abs".into(),
+                    name: "AfterAbs".into(),
+                    content: "ABSENT_SLOT_WI_AFTER".into(),
+                    priority: 10,
+                    order: 20,
+                    position: LorebookPosition::AfterChar,
+                    depth: 0,
+                    role: PromptRole::System,
+                    outlet_name: None,
+                    score: 1.0,
+                    matched_by_keyword: true,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: false,
+                },
+            },
+            AttributedLoreHit {
+                worldbook_name: "TestWB".into(),
+                hit: LorebookMatch {
+                    id: "em_abs".into(),
+                    name: "EmAbs".into(),
+                    content: "ABSENT_SLOT_EM_TOP".into(),
+                    priority: 10,
+                    order: 30,
+                    position: LorebookPosition::EMTop,
+                    depth: 0,
+                    role: PromptRole::System,
+                    outlet_name: None,
+                    score: 1.0,
+                    matched_by_keyword: true,
+                    matched_by_semantic: false,
+                    matched_by_recursion: false,
+                    matched_by_sticky: false,
+                    constant: false,
+                },
+            },
+        ];
+
+        let cbs_ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "sess_absent_slots",
+            turn_index: 1,
+        };
+        let mut local_vars = std::collections::BTreeMap::new();
+        let mut global_vars = std::collections::BTreeMap::new();
+        let mut cbs_state = CbsRuntimeState {
+            local_vars: &mut local_vars,
+            card_vars: None,
+            global_vars: &mut global_vars,
+            stat_data: None,
+            last_user_message: "你好",
+            last_char_message: "",
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "你好",
+                lore_hits: &lore_hits,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "ABSENT_SLOT_USER_PERSONA",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &cbs_ctx,
+            &mut cbs_state,
+        );
+
+        let full_prompt: String = assembled
+            .messages
+            .iter()
+            .filter_map(|m| m.get("content").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(full_prompt.contains("ABSENT_SLOT_WI_BEFORE"));
+        assert!(full_prompt.contains("ABSENT_SLOT_WI_AFTER"));
+        assert!(full_prompt.contains("ABSENT_SLOT_USER_PERSONA"));
+        assert!(full_prompt.contains("ABSENT_SLOT_EM_TOP"));
+        assert!(full_prompt.contains("ABSENT_SLOT_POST_HISTORY"));
     }
 }

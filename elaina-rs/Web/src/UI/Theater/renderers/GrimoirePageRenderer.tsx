@@ -11,10 +11,15 @@ import {
   TheaterStatusDossierFooter,
   type TheaterEmptyOpeningGuardConfig,
 } from "./theaterTurnBlocks";
+import {
+  TheaterUniversalStatusBar,
+  type TheaterUniversalStatusBarHostProps,
+} from "./TheaterUniversalStatusBar";
 import { theaterFoley } from "../theaterFoley";
 import { ReaderWaveformIcon } from "../TheaterReaderBar";
 import type {
   ExtractedTheaterContent,
+  TheaterPresetMetaNote,
   TheaterStatusBlock,
   TheaterWorldbookGlossTerm,
 } from "../theaterRichText";
@@ -68,11 +73,73 @@ export interface GrimoirePageRendererProps {
   stageTheme?: TheaterStageSurfaceTheme;
   /** Optional precomputed 1-to-1 readable paragraphs from `CanonicalTheaterTurn` to avoid re-splitting beats. */
   precomputedReadableParagraphs?: string[];
+  /** Optional preset auxiliary meta notes (moved to TheaterChapterBar popover; kept for prop compatibility). */
+  presetMetaNotes?: TheaterPresetMetaNote[];
   /** Optional empty-prose or prompt-seed guard on CAPUT 1 in Grimoire mode */
   emptyPlaceholderGuard?: TheaterEmptyOpeningGuardConfig | null;
+  universalStatusBar?: TheaterUniversalStatusBarHostProps | null;
+  showUniversalStatusBar?: boolean;
 }
 
-const ELAINA_SPOILER_SPAN_RE = /<span data-elaina-spoiler="1">([\s\S]*?)<\/span>/gi;
+const ELAINA_INLINE_SPECIAL_RE =
+  /<span data-elaina-spoiler="1">([\s\S]*?)<\/span>|<ruby\b[^>]*>([\s\S]*?)<\/ruby\s*>/gi;
+
+interface ParsedRubySegment {
+  base: string;
+  rt: string;
+}
+
+function parseRubyInnerSegments(rawInner: string): ParsedRubySegment[] {
+  const withoutRp = rawInner.replace(/<rp\b[^>]*>[\s\S]*?<\/rp\s*>/gi, "");
+  const stripInlineTags = (s: string) => s.replace(/<\/?[a-zA-Z][^>]*>/g, "");
+  const rtRe = /<rt\b[^>]*>([\s\S]*?)<\/rt\s*>/gi;
+  const pairs: ParsedRubySegment[] = [];
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = rtRe.exec(withoutRp)) !== null) {
+    const base = stripInlineTags(withoutRp.slice(cursor, m.index));
+    const rt = stripInlineTags(m[1] ?? "").trim();
+    if (base || rt) {
+      pairs.push({ base, rt });
+    }
+    cursor = m.index + m[0].length;
+  }
+  const tail = stripInlineTags(withoutRp.slice(cursor));
+  if (tail) {
+    pairs.push({ base: tail, rt: "" });
+  }
+  return pairs;
+}
+
+const GrimoireInlineRuby: React.FC<{
+  rawInner: string;
+  isDarkSurface: boolean;
+}> = ({ rawInner, isDarkSurface }) => {
+  const segments = useMemo(() => parseRubyInnerSegments(rawInner), [rawInner]);
+  if (segments.length === 0) return null;
+  return (
+    <ruby className="mx-[0.5px]">
+      {segments.map((seg, idx) => (
+        <React.Fragment key={idx}>
+          {seg.base}
+          {seg.rt ? (
+            <>
+              <rp>(</rp>
+              <rt
+                className={`text-[0.64em] leading-none font-normal select-none ${
+                  isDarkSurface ? "text-[#C7BEB0]" : "text-[#7A664F]"
+                }`}
+              >
+                {seg.rt}
+              </rt>
+              <rp>)</rp>
+            </>
+          ) : null}
+        </React.Fragment>
+      ))}
+    </ruby>
+  );
+};
 
 const GrimoireInlineSpoiler: React.FC<{
   text: string;
@@ -142,7 +209,9 @@ const GrimoireParagraphContent: React.FC<{
   worldbookTerms,
   isDarkSurface,
 }) => {
-  if (!text.includes('data-elaina-spoiler="1"')) {
+  const hasSpecialInline =
+    text.includes('data-elaina-spoiler="1"') || /<ruby\b/i.test(text);
+  if (!hasSpecialInline) {
     return useInkBleed ? (
       <TheaterInkBleedText
         text={text}
@@ -164,17 +233,23 @@ const GrimoireParagraphContent: React.FC<{
     );
   }
 
-  const parts: Array<{ kind: "text" | "spoiler"; value: string }> = [];
-  ELAINA_SPOILER_SPAN_RE.lastIndex = 0;
+  const parts: Array<{ kind: "text" | "spoiler" | "ruby"; value: string }> = [];
+  ELAINA_INLINE_SPECIAL_RE.lastIndex = 0;
   let lastIdx = 0;
   let m: RegExpExecArray | null;
-  while ((m = ELAINA_SPOILER_SPAN_RE.exec(text)) !== null) {
+  while ((m = ELAINA_INLINE_SPECIAL_RE.exec(text)) !== null) {
     if (m.index > lastIdx) {
       parts.push({ kind: "text", value: text.slice(lastIdx, m.index) });
     }
-    const inner = (m[1] ?? "").trim();
-    if (inner) {
-      parts.push({ kind: "spoiler", value: inner });
+    if (m[1] !== undefined) {
+      const inner = m[1].trim();
+      if (inner) {
+        parts.push({ kind: "spoiler", value: inner });
+      }
+    } else if (m[2] !== undefined) {
+      if (m[2].trim()) {
+        parts.push({ kind: "ruby", value: m[2] });
+      }
     }
     lastIdx = m.index + m[0].length;
   }
@@ -203,6 +278,15 @@ const GrimoireParagraphContent: React.FC<{
             <GrimoireInlineSpoiler
               key={`${beatKey}-sp-${pIdx}`}
               text={part.value}
+              isDarkSurface={isDarkSurface}
+            />
+          );
+        }
+        if (part.kind === "ruby") {
+          return (
+            <GrimoireInlineRuby
+              key={`${beatKey}-rb-${pIdx}`}
+              rawInner={part.value}
               isDarkSurface={isDarkSurface}
             />
           );
@@ -272,7 +356,10 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
   fallbackNativeOptions,
   stageTheme,
   precomputedReadableParagraphs,
+  presetMetaNotes: _presetMetaNotes,
   emptyPlaceholderGuard,
+  universalStatusBar = null,
+  showUniversalStatusBar = false,
 }) => {
   const [bodyDarkTheme, setBodyDarkTheme] = useState<boolean>(() => {
     if (typeof document === "undefined") return false;
@@ -527,7 +614,7 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
                     </summary>
                     {foldBlock.body && (
                       <div
-                        className={`max-h-[260px] overflow-y-auto border-t px-3 py-2 font-serif text-[12px] leading-[1.72] whitespace-pre-wrap break-words select-text ${
+                        className={`max-h-[70vh] overflow-y-auto border-t px-3 py-2 font-serif text-[12px] leading-[1.72] whitespace-pre-wrap break-words select-text ${
                           isNocturneDark
                             ? "border-white/12 text-[#D1D5DB]"
                             : "border-[#DFCFAF]/75 text-[#665442]"
@@ -579,7 +666,7 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
               const isActiveReaderPara = activeReaderParagraphIndex === globalParaIdx;
               const attachedIllustrations = inlineIllustrationMatch.byParagraph.get(globalParaIdx);
               const plainLead = seg.text.replace(
-                /^(?:\*\*|__|\*|~~|<(?:b|strong|i|em|u|s|del|strike|span|font)(?:\s[^>]*)?>)+/i,
+                /^(?:\*\*|__|\*|~~|<(?:b|strong|i|em|u|s|del|strike|span|font|ruby)(?:\s[^>]*)?>)+/i,
                 "",
               );
               const useDropCap = idx === 0 && isFirstChunk && canUseDropCap(plainLead);
@@ -785,6 +872,16 @@ export const GrimoirePageRenderer: React.FC<GrimoirePageRendererProps> = ({
             ))}
           </div>
         </div>
+      )}
+
+      {/* Universal Fallback Status Bar directly below prose */}
+      {!isLiveStreamingTurn && showUniversalStatusBar && universalStatusBar && (
+        <TheaterUniversalStatusBar
+          {...universalStatusBar}
+          isDarkSurface={isNocturneDark}
+          isModernSurface={false}
+          className="mt-3 mb-2"
+        />
       )}
 
       {/* Full-Width Collapsible Parchment Status Dossier Strip (Zero-iframe MVU/Extracted Cards) */}

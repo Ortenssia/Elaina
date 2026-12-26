@@ -55,19 +55,31 @@ export interface ZodLikeSchema<T = unknown> {
   describe(text: string): ZodLikeSchema<T>;
   meta(info: Record<string, unknown>): ZodLikeSchema<T>;
   readonly(): ZodLikeSchema<T>;
+  brand<_B extends string | number | symbol = string>(): ZodLikeSchema<T>;
   unwrap(): ZodLikeSchema;
-  transform<U = unknown>(fn: (val: T, ctx: { addIssue: (issue: Partial<ZodIssue>) => void }) => U): ZodLikeSchema<U>;
-  refine(fn: (val: T) => boolean, msg?: unknown): ZodLikeSchema<T>;
-  superRefine(fn: (val: T, ctx: { addIssue: (issue: Partial<ZodIssue>) => void }) => void): ZodLikeSchema<T>;
+  transform<U = unknown>(
+    fn: (val: T, ctx: { addIssue: (issue: Partial<ZodIssue>) => void }) => U | Promise<U>,
+  ): ZodLikeSchema<U>;
+  refine(fn: (val: T) => boolean | Promise<boolean>, msg?: unknown): ZodLikeSchema<T>;
+  superRefine(
+    fn: (val: T, ctx: { addIssue: (issue: Partial<ZodIssue>) => void }) => void | Promise<void>,
+  ): ZodLikeSchema<T>;
   pipe(next: ZodLikeSchema): ZodLikeSchema;
-  min(n: number, msg?: unknown): ZodLikeSchema<T>;
-  max(n: number, msg?: unknown): ZodLikeSchema<T>;
-  gte(n: number, msg?: unknown): ZodLikeSchema<T>;
-  lte(n: number, msg?: unknown): ZodLikeSchema<T>;
-  gt(n: number, msg?: unknown): ZodLikeSchema<T>;
-  lt(n: number, msg?: unknown): ZodLikeSchema<T>;
+  min(n: number | bigint, msg?: unknown): ZodLikeSchema<T>;
+  max(n: number | bigint, msg?: unknown): ZodLikeSchema<T>;
+  gte(n: number | bigint, msg?: unknown): ZodLikeSchema<T>;
+  lte(n: number | bigint, msg?: unknown): ZodLikeSchema<T>;
+  gt(n: number | bigint, msg?: unknown): ZodLikeSchema<T>;
+  lt(n: number | bigint, msg?: unknown): ZodLikeSchema<T>;
   length(n: number, msg?: unknown): ZodLikeSchema<T>;
   regex(re: RegExp, msg?: unknown): ZodLikeSchema<T>;
+  email(msg?: unknown): ZodLikeSchema<T>;
+  url(msg?: unknown): ZodLikeSchema<T>;
+  uuid(msg?: unknown): ZodLikeSchema<T>;
+  datetime(optsOrMsg?: unknown): ZodLikeSchema<T>;
+  startsWith(prefix: string, msg?: unknown): ZodLikeSchema<T>;
+  endsWith(suffix: string, msg?: unknown): ZodLikeSchema<T>;
+  includes(sub: string, optsOrMsg?: unknown): ZodLikeSchema<T>;
   int(msg?: unknown): ZodLikeSchema<T>;
   finite(msg?: unknown): ZodLikeSchema<T>;
   positive(msg?: unknown): ZodLikeSchema<T>;
@@ -77,8 +89,10 @@ export interface ZodLikeSchema<T = unknown> {
   toLowerCase(): ZodLikeSchema<T>;
   toUpperCase(): ZodLikeSchema<T>;
   passthrough(): ZodLikeSchema<T>;
+  loose(): ZodLikeSchema<T>;
   strict(): ZodLikeSchema<T>;
   strip(): ZodLikeSchema<T>;
+  catchall(schema: ZodLikeSchema): ZodLikeSchema<T>;
   partial(): ZodLikeSchema<T>;
   deepPartial(): ZodLikeSchema<T>;
   extend(extra: Record<string, ZodLikeSchema>): ZodLikeSchema<T>;
@@ -162,13 +176,226 @@ function propagateBounds<T>(
   };
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isValidIsoDatetime(raw: string, optsOrMsg?: unknown): boolean {
+  const opts =
+    optsOrMsg && typeof optsOrMsg === "object"
+      ? (optsOrMsg as { offset?: boolean; local?: boolean; precision?: number })
+      : null;
+  const fracPart =
+    typeof opts?.precision === "number" && opts.precision > 0
+      ? `\\.\\d{${opts.precision}}`
+      : opts?.precision === 0
+        ? ""
+        : "(?:\\.\\d+)?";
+  const tzPart = opts?.local
+    ? "(?:Z|[+-]\\d{2}:\\d{2})?"
+    : opts?.offset
+      ? "(?:Z|[+-]\\d{2}:\\d{2})"
+      : "Z";
+  const re = new RegExp(`^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}${fracPart}${tzPart}$`);
+  if (!re.test(raw)) return false;
+  return !Number.isNaN(Date.parse(raw));
+}
+
 function makeSchema<T = unknown>(
   kind: string,
   parser: (input: unknown, schema: ZodLikeSchema<T>) => unknown,
   extra?: Partial<ZodLikeSchema<T>>,
   proto?: object,
+  asyncParser?: (input: unknown, schema: ZodLikeSchema<T>) => Promise<unknown>,
 ): ZodLikeSchema<T> {
   const schema: ZodLikeSchema<T> = Object.create(proto ?? ZodType.prototype);
+  const checkMin = (parsed: T, n: number | bigint, msg?: unknown): T => {
+    if (typeof parsed === "number" && parsed < Number(n)) {
+      throw new ZodError([
+        { code: "too_small", path: [], message: extractMessage(msg, `Number must be >= ${n}`) },
+      ]);
+    }
+    if (typeof parsed === "bigint" && parsed < BigInt(n)) {
+      throw new ZodError([
+        { code: "too_small", path: [], message: extractMessage(msg, `BigInt must be >= ${n}`) },
+      ]);
+    }
+    if ((typeof parsed === "string" || Array.isArray(parsed)) && parsed.length < Number(n)) {
+      throw new ZodError([
+        { code: "too_small", path: [], message: extractMessage(msg, `Length must be >= ${n}`) },
+      ]);
+    }
+    if ((parsed instanceof Set || parsed instanceof Map) && parsed.size < Number(n)) {
+      throw new ZodError([
+        { code: "too_small", path: [], message: extractMessage(msg, `Size must be >= ${n}`) },
+      ]);
+    }
+    return parsed;
+  };
+  const checkMax = (parsed: T, n: number | bigint, msg?: unknown): T => {
+    if (typeof parsed === "number" && parsed > Number(n)) {
+      throw new ZodError([
+        { code: "too_big", path: [], message: extractMessage(msg, `Number must be <= ${n}`) },
+      ]);
+    }
+    if (typeof parsed === "bigint" && parsed > BigInt(n)) {
+      throw new ZodError([
+        { code: "too_big", path: [], message: extractMessage(msg, `BigInt must be <= ${n}`) },
+      ]);
+    }
+    if ((typeof parsed === "string" || Array.isArray(parsed)) && parsed.length > Number(n)) {
+      throw new ZodError([
+        { code: "too_big", path: [], message: extractMessage(msg, `Length must be <= ${n}`) },
+      ]);
+    }
+    if ((parsed instanceof Set || parsed instanceof Map) && parsed.size > Number(n)) {
+      throw new ZodError([
+        { code: "too_big", path: [], message: extractMessage(msg, `Size must be <= ${n}`) },
+      ]);
+    }
+    return parsed;
+  };
+  const checkGt = (parsed: T, n: number | bigint, msg?: unknown): T => {
+    if (typeof parsed === "number" && !(parsed > Number(n))) {
+      throw new ZodError([
+        { code: "too_small", path: [], message: extractMessage(msg, `Number must be > ${n}`) },
+      ]);
+    }
+    if (typeof parsed === "bigint" && !(parsed > BigInt(n))) {
+      throw new ZodError([
+        { code: "too_small", path: [], message: extractMessage(msg, `BigInt must be > ${n}`) },
+      ]);
+    }
+    return parsed;
+  };
+  const checkLt = (parsed: T, n: number | bigint, msg?: unknown): T => {
+    if (typeof parsed === "number" && !(parsed < Number(n))) {
+      throw new ZodError([
+        { code: "too_big", path: [], message: extractMessage(msg, `Number must be < ${n}`) },
+      ]);
+    }
+    if (typeof parsed === "bigint" && !(parsed < BigInt(n))) {
+      throw new ZodError([
+        { code: "too_big", path: [], message: extractMessage(msg, `BigInt must be < ${n}`) },
+      ]);
+    }
+    return parsed;
+  };
+  const checkLength = (parsed: T, n: number, msg?: unknown): T => {
+    if ((typeof parsed === "string" || Array.isArray(parsed)) && parsed.length !== n) {
+      throw new ZodError([
+        { code: "custom", path: [], message: extractMessage(msg, `Length must be ${n}`) },
+      ]);
+    }
+    if ((parsed instanceof Set || parsed instanceof Map) && parsed.size !== n) {
+      throw new ZodError([
+        { code: "custom", path: [], message: extractMessage(msg, `Size must be ${n}`) },
+      ]);
+    }
+    return parsed;
+  };
+  const checkRegex = (parsed: T, re: RegExp, msg?: unknown): T => {
+    if (typeof parsed === "string" && !re.test(parsed)) {
+      throw new ZodError([
+        { code: "invalid_string", path: [], message: extractMessage(msg, `String does not match ${re}`) },
+      ]);
+    }
+    return parsed;
+  };
+  const checkEmail = (parsed: T, msg?: unknown): T => {
+    if (typeof parsed === "string" && !EMAIL_RE.test(parsed)) {
+      throw new ZodError([
+        { code: "invalid_string", path: [], message: extractMessage(msg, "Invalid email") },
+      ]);
+    }
+    return parsed;
+  };
+  const checkUrl = (parsed: T, msg?: unknown): T => {
+    if (typeof parsed === "string") {
+      try {
+        new URL(parsed);
+      } catch {
+        throw new ZodError([
+          { code: "invalid_string", path: [], message: extractMessage(msg, "Invalid URL") },
+        ]);
+      }
+    }
+    return parsed;
+  };
+  const checkUuid = (parsed: T, msg?: unknown): T => {
+    if (typeof parsed === "string" && !UUID_RE.test(parsed)) {
+      throw new ZodError([
+        { code: "invalid_string", path: [], message: extractMessage(msg, "Invalid UUID") },
+      ]);
+    }
+    return parsed;
+  };
+  const checkDatetime = (parsed: T, optsOrMsg?: unknown): T => {
+    if (typeof parsed === "string" && !isValidIsoDatetime(parsed, optsOrMsg)) {
+      throw new ZodError([
+        { code: "invalid_string", path: [], message: extractMessage(optsOrMsg, "Invalid datetime") },
+      ]);
+    }
+    return parsed;
+  };
+  const checkStartsWith = (parsed: T, prefix: string, msg?: unknown): T => {
+    if (typeof parsed === "string" && !parsed.startsWith(prefix)) {
+      throw new ZodError([
+        {
+          code: "invalid_string",
+          path: [],
+          message: extractMessage(msg, `String must start with "${prefix}"`),
+        },
+      ]);
+    }
+    return parsed;
+  };
+  const checkEndsWith = (parsed: T, suffix: string, msg?: unknown): T => {
+    if (typeof parsed === "string" && !parsed.endsWith(suffix)) {
+      throw new ZodError([
+        {
+          code: "invalid_string",
+          path: [],
+          message: extractMessage(msg, `String must end with "${suffix}"`),
+        },
+      ]);
+    }
+    return parsed;
+  };
+  const checkIncludes = (parsed: T, sub: string, optsOrMsg?: unknown): T => {
+    if (typeof parsed === "string") {
+      const position =
+        optsOrMsg && typeof optsOrMsg === "object" && typeof (optsOrMsg as { position?: unknown }).position === "number"
+          ? (optsOrMsg as { position: number }).position
+          : undefined;
+      if (!parsed.includes(sub, position)) {
+        throw new ZodError([
+          {
+            code: "invalid_string",
+            path: [],
+            message: extractMessage(optsOrMsg, `String must include "${sub}"`),
+          },
+        ]);
+      }
+    }
+    return parsed;
+  };
+  const checkInt = (parsed: T, msg?: unknown): T => {
+    if (typeof parsed === "number" && !Number.isInteger(parsed)) {
+      throw new ZodError([
+        { code: "invalid_type", path: [], message: extractMessage(msg, "Expected integer") },
+      ]);
+    }
+    return parsed;
+  };
+  const checkFinite = (parsed: T, msg?: unknown): T => {
+    if (typeof parsed === "number" && !Number.isFinite(parsed)) {
+      throw new ZodError([
+        { code: "invalid_type", path: [], message: extractMessage(msg, "Expected finite number") },
+      ]);
+    }
+    return parsed;
+  };
+
   Object.assign(schema, {
     _kind: kind,
     ...extra,
@@ -187,16 +414,26 @@ function makeSchema<T = unknown>(
       }
     },
     async parseAsync(input: unknown): Promise<T> {
-      return schema.parse(input);
+      const result = asyncParser ? await asyncParser(input, schema) : parser(input, schema);
+      if (result === ZOD_NEVER) {
+        throw new ZodError([{ code: "custom", path: [], message: "Invalid value (z.NEVER)" }]);
+      }
+      return result as T;
     },
     async safeParseAsync(input: unknown): Promise<ParseResult<T>> {
-      return schema.safeParse(input);
+      try {
+        return { success: true, data: await schema.parseAsync(input) };
+      } catch (err) {
+        return { success: false, error: toZodError(err) };
+      }
     },
     default(val: unknown) {
       return makeSchema<T>(
         "default",
         (v) => (v === undefined ? cloneDefault(val) : schema.parse(v)),
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => (v === undefined ? cloneDefault(val) : await schema.parseAsync(v)),
       );
     },
     prefault(val: unknown) {
@@ -204,6 +441,8 @@ function makeSchema<T = unknown>(
         "prefault",
         (v) => schema.parse(v === undefined ? cloneDefault(val) : v),
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => await schema.parseAsync(v === undefined ? cloneDefault(val) : v),
       );
     },
     optional() {
@@ -211,6 +450,8 @@ function makeSchema<T = unknown>(
         "optional",
         (v) => (v === undefined ? undefined : schema.parse(v)),
         propagateBounds<T | undefined>(schema),
+        undefined,
+        async (v) => (v === undefined ? undefined : await schema.parseAsync(v)),
       );
     },
     nullable() {
@@ -218,6 +459,8 @@ function makeSchema<T = unknown>(
         "nullable",
         (v) => (v === null ? null : schema.parse(v)),
         propagateBounds<T | null>(schema),
+        undefined,
+        async (v) => (v === null ? null : await schema.parseAsync(v)),
       );
     },
     nullish() {
@@ -225,25 +468,38 @@ function makeSchema<T = unknown>(
         "nullish",
         (v) => (v == null ? v : schema.parse(v)),
         propagateBounds<T | null | undefined>(schema),
+        undefined,
+        async (v) => (v == null ? v : await schema.parseAsync(v)),
       );
     },
     catch(val: unknown) {
+      const handleCatch = (v: unknown, err: unknown) => {
+        const zErr = toZodError(err);
+        return typeof val === "function"
+          ? (val as (ctx: { input: unknown; error: ZodError }) => unknown)({
+              input: v,
+              error: zErr,
+            })
+          : cloneDefault(val);
+      };
       return makeSchema<T>(
         "catch",
         (v) => {
           try {
             return schema.parse(v);
           } catch (err) {
-            const zErr = toZodError(err);
-            return typeof val === "function"
-              ? (val as (ctx: { input: unknown; error: ZodError }) => unknown)({
-                  input: v,
-                  error: zErr,
-                })
-              : cloneDefault(val);
+            return handleCatch(v, err);
           }
         },
         propagateBounds<T>(schema, { _hasCatch: true }),
+        undefined,
+        async (v) => {
+          try {
+            return await schema.parseAsync(v);
+          } catch (err) {
+            return handleCatch(v, err);
+          }
+        },
       );
     },
     describe(text: string) {
@@ -252,6 +508,7 @@ function makeSchema<T = unknown>(
         (v) => schema.parse(v),
         propagateBounds<T>(schema, { _description: text }),
         Object.getPrototypeOf(schema),
+        async (v) => await schema.parseAsync(v),
       );
     },
     meta(info: Record<string, unknown>) {
@@ -260,6 +517,7 @@ function makeSchema<T = unknown>(
         (v) => schema.parse(v),
         propagateBounds<T>(schema, { _meta: { ...(schema._meta ?? {}), ...(info ?? {}) } }),
         Object.getPrototypeOf(schema),
+        async (v) => await schema.parseAsync(v),
       );
     },
     readonly() {
@@ -267,13 +525,24 @@ function makeSchema<T = unknown>(
         "readonly",
         (v) => schema.parse(v),
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => await schema.parseAsync(v),
+      );
+    },
+    brand() {
+      return makeSchema<T>(
+        "branded",
+        (v) => schema.parse(v),
+        propagateBounds<T>(schema),
+        Object.getPrototypeOf(schema),
+        async (v) => await schema.parseAsync(v),
       );
     },
     unwrap() {
       return schema._inner ?? schema;
     },
     transform<U = unknown>(
-      fn: (val: T, ctx: { addIssue: (issue: Partial<ZodIssue>) => void }) => U,
+      fn: (val: T, ctx: { addIssue: (issue: Partial<ZodIssue>) => void }) => U | Promise<U>,
     ) {
       return makeSchema<U>(
         "transform",
@@ -290,15 +559,34 @@ function makeSchema<T = unknown>(
             },
           });
           if (issues.length > 0) throw new ZodError(issues);
-          if (out === ZOD_NEVER) {
+          if (out === (ZOD_NEVER as unknown)) {
             throw new ZodError([{ code: "custom", path: [], message: "Transform aborted with z.NEVER" }]);
           }
           return out;
         },
         { _inner: schema },
+        undefined,
+        async (v) => {
+          const parsed = await schema.parseAsync(v);
+          const issues: ZodIssue[] = [];
+          const out = await fn(parsed, {
+            addIssue(issue) {
+              issues.push({
+                code: issue.code ?? "custom",
+                path: issue.path ?? [],
+                message: issue.message ?? "Transform validation failed",
+              });
+            },
+          });
+          if (issues.length > 0) throw new ZodError(issues);
+          if (out === (ZOD_NEVER as unknown)) {
+            throw new ZodError([{ code: "custom", path: [], message: "Transform aborted with z.NEVER" }]);
+          }
+          return out;
+        },
       );
     },
-    refine(fn: (val: T) => boolean, msg?: unknown) {
+    refine(fn: (val: T) => boolean | Promise<boolean>, msg?: unknown) {
       return makeSchema<T>(
         "refine",
         (v) => {
@@ -311,9 +599,22 @@ function makeSchema<T = unknown>(
           return parsed;
         },
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => {
+          const parsed = await schema.parseAsync(v);
+          const ok = await fn(parsed);
+          if (!ok) {
+            throw new ZodError([
+              { code: "custom", path: [], message: extractMessage(msg, "Invalid value") },
+            ]);
+          }
+          return parsed;
+        },
       );
     },
-    superRefine(fn: (val: T, ctx: { addIssue: (issue: Partial<ZodIssue>) => void }) => void) {
+    superRefine(
+      fn: (val: T, ctx: { addIssue: (issue: Partial<ZodIssue>) => void }) => void | Promise<void>,
+    ) {
       return makeSchema<T>(
         "superRefine",
         (v) => {
@@ -332,154 +633,193 @@ function makeSchema<T = unknown>(
           return parsed;
         },
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => {
+          const parsed = await schema.parseAsync(v);
+          const issues: ZodIssue[] = [];
+          await fn(parsed, {
+            addIssue(issue) {
+              issues.push({
+                code: issue.code ?? "custom",
+                path: issue.path ?? [],
+                message: issue.message ?? "Invalid value",
+              });
+            },
+          });
+          if (issues.length > 0) throw new ZodError(issues);
+          return parsed;
+        },
       );
     },
     pipe(next: ZodLikeSchema) {
-      return makeSchema("pipe", (v) => next.parse(schema.parse(v)), {
-        _inner: next,
-        _minNum: next._minNum ?? schema._minNum,
-        _maxNum: next._maxNum ?? schema._maxNum,
-        _shape: next._shape,
-      });
-    },
-    min(n: number, msg?: unknown) {
-      return makeSchema<T>(
-        schema._kind,
-        (v) => {
-          const parsed = schema.parse(v);
-          if (typeof parsed === "number" && parsed < n) {
-            throw new ZodError([
-              { code: "too_small", path: [], message: extractMessage(msg, `Number must be >= ${n}`) },
-            ]);
-          }
-          if ((typeof parsed === "string" || Array.isArray(parsed)) && parsed.length < n) {
-            throw new ZodError([
-              { code: "too_small", path: [], message: extractMessage(msg, `Length must be >= ${n}`) },
-            ]);
-          }
-          return parsed;
+      return makeSchema(
+        "pipe",
+        (v) => next.parse(schema.parse(v)),
+        {
+          _inner: next,
+          _minNum: next._minNum ?? schema._minNum,
+          _maxNum: next._maxNum ?? schema._maxNum,
+          _shape: next._shape,
         },
-        propagateBounds<T>(schema, {
-          _minNum: schema._minNum !== undefined ? Math.max(schema._minNum, n) : n,
-        }),
+        undefined,
+        async (v) => await next.parseAsync(await schema.parseAsync(v)),
       );
     },
-    max(n: number, msg?: unknown) {
+    min(n: number | bigint, msg?: unknown) {
+      const numericBound = typeof n === "number" ? n : undefined;
       return makeSchema<T>(
         schema._kind,
-        (v) => {
-          const parsed = schema.parse(v);
-          if (typeof parsed === "number" && parsed > n) {
-            throw new ZodError([
-              { code: "too_big", path: [], message: extractMessage(msg, `Number must be <= ${n}`) },
-            ]);
-          }
-          if ((typeof parsed === "string" || Array.isArray(parsed)) && parsed.length > n) {
-            throw new ZodError([
-              { code: "too_big", path: [], message: extractMessage(msg, `Length must be <= ${n}`) },
-            ]);
-          }
-          return parsed;
-        },
+        (v) => checkMin(schema.parse(v), n, msg),
         propagateBounds<T>(schema, {
-          _maxNum: schema._maxNum !== undefined ? Math.min(schema._maxNum, n) : n,
+          _minNum:
+            numericBound !== undefined
+              ? schema._minNum !== undefined
+                ? Math.max(schema._minNum, numericBound)
+                : numericBound
+              : schema._minNum,
         }),
+        undefined,
+        async (v) => checkMin(await schema.parseAsync(v), n, msg),
       );
     },
-    gte(n: number, msg?: unknown) {
+    max(n: number | bigint, msg?: unknown) {
+      const numericBound = typeof n === "number" ? n : undefined;
+      return makeSchema<T>(
+        schema._kind,
+        (v) => checkMax(schema.parse(v), n, msg),
+        propagateBounds<T>(schema, {
+          _maxNum:
+            numericBound !== undefined
+              ? schema._maxNum !== undefined
+                ? Math.min(schema._maxNum, numericBound)
+                : numericBound
+              : schema._maxNum,
+        }),
+        undefined,
+        async (v) => checkMax(await schema.parseAsync(v), n, msg),
+      );
+    },
+    gte(n: number | bigint, msg?: unknown) {
       return schema.min(n, msg);
     },
-    lte(n: number, msg?: unknown) {
+    lte(n: number | bigint, msg?: unknown) {
       return schema.max(n, msg);
     },
-    gt(n: number, msg?: unknown) {
+    gt(n: number | bigint, msg?: unknown) {
       return makeSchema<T>(
         schema._kind,
-        (v) => {
-          const parsed = schema.parse(v);
-          if (typeof parsed === "number" && !(parsed > n)) {
-            throw new ZodError([
-              { code: "too_small", path: [], message: extractMessage(msg, `Number must be > ${n}`) },
-            ]);
-          }
-          return parsed;
-        },
+        (v) => checkGt(schema.parse(v), n, msg),
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkGt(await schema.parseAsync(v), n, msg),
       );
     },
-    lt(n: number, msg?: unknown) {
+    lt(n: number | bigint, msg?: unknown) {
       return makeSchema<T>(
         schema._kind,
-        (v) => {
-          const parsed = schema.parse(v);
-          if (typeof parsed === "number" && !(parsed < n)) {
-            throw new ZodError([
-              { code: "too_big", path: [], message: extractMessage(msg, `Number must be < ${n}`) },
-            ]);
-          }
-          return parsed;
-        },
+        (v) => checkLt(schema.parse(v), n, msg),
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkLt(await schema.parseAsync(v), n, msg),
       );
     },
     length(n: number, msg?: unknown) {
       return makeSchema<T>(
         schema._kind,
-        (v) => {
-          const parsed = schema.parse(v);
-          if ((typeof parsed === "string" || Array.isArray(parsed)) && parsed.length !== n) {
-            throw new ZodError([
-              { code: "custom", path: [], message: extractMessage(msg, `Length must be ${n}`) },
-            ]);
-          }
-          return parsed;
-        },
+        (v) => checkLength(schema.parse(v), n, msg),
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkLength(await schema.parseAsync(v), n, msg),
       );
     },
     regex(re: RegExp, msg?: unknown) {
       return makeSchema<T>(
         schema._kind,
-        (v) => {
-          const parsed = schema.parse(v);
-          if (typeof parsed === "string" && !re.test(parsed)) {
-            throw new ZodError([
-              { code: "invalid_string", path: [], message: extractMessage(msg, `String does not match ${re}`) },
-            ]);
-          }
-          return parsed;
-        },
+        (v) => checkRegex(schema.parse(v), re, msg),
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkRegex(await schema.parseAsync(v), re, msg),
+      );
+    },
+    email(msg?: unknown) {
+      return makeSchema<T>(
+        schema._kind,
+        (v) => checkEmail(schema.parse(v), msg),
+        propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkEmail(await schema.parseAsync(v), msg),
+      );
+    },
+    url(msg?: unknown) {
+      return makeSchema<T>(
+        schema._kind,
+        (v) => checkUrl(schema.parse(v), msg),
+        propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkUrl(await schema.parseAsync(v), msg),
+      );
+    },
+    uuid(msg?: unknown) {
+      return makeSchema<T>(
+        schema._kind,
+        (v) => checkUuid(schema.parse(v), msg),
+        propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkUuid(await schema.parseAsync(v), msg),
+      );
+    },
+    datetime(optsOrMsg?: unknown) {
+      return makeSchema<T>(
+        schema._kind,
+        (v) => checkDatetime(schema.parse(v), optsOrMsg),
+        propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkDatetime(await schema.parseAsync(v), optsOrMsg),
+      );
+    },
+    startsWith(prefix: string, msg?: unknown) {
+      return makeSchema<T>(
+        schema._kind,
+        (v) => checkStartsWith(schema.parse(v), prefix, msg),
+        propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkStartsWith(await schema.parseAsync(v), prefix, msg),
+      );
+    },
+    endsWith(suffix: string, msg?: unknown) {
+      return makeSchema<T>(
+        schema._kind,
+        (v) => checkEndsWith(schema.parse(v), suffix, msg),
+        propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkEndsWith(await schema.parseAsync(v), suffix, msg),
+      );
+    },
+    includes(sub: string, optsOrMsg?: unknown) {
+      return makeSchema<T>(
+        schema._kind,
+        (v) => checkIncludes(schema.parse(v), sub, optsOrMsg),
+        propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkIncludes(await schema.parseAsync(v), sub, optsOrMsg),
       );
     },
     int(msg?: unknown) {
       return makeSchema<T>(
         schema._kind,
-        (v) => {
-          const parsed = schema.parse(v);
-          if (typeof parsed === "number" && !Number.isInteger(parsed)) {
-            throw new ZodError([
-              { code: "invalid_type", path: [], message: extractMessage(msg, "Expected integer") },
-            ]);
-          }
-          return parsed;
-        },
+        (v) => checkInt(schema.parse(v), msg),
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkInt(await schema.parseAsync(v), msg),
       );
     },
     finite(msg?: unknown) {
       return makeSchema<T>(
         schema._kind,
-        (v) => {
-          const parsed = schema.parse(v);
-          if (typeof parsed === "number" && !Number.isFinite(parsed)) {
-            throw new ZodError([
-              { code: "invalid_type", path: [], message: extractMessage(msg, "Expected finite number") },
-            ]);
-          }
-          return parsed;
-        },
+        (v) => checkFinite(schema.parse(v), msg),
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => checkFinite(await schema.parseAsync(v), msg),
       );
     },
     positive(msg?: unknown) {
@@ -499,6 +839,11 @@ function makeSchema<T = unknown>(
           return typeof parsed === "string" ? parsed.trim() : parsed;
         },
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => {
+          const parsed = await schema.parseAsync(v);
+          return typeof parsed === "string" ? parsed.trim() : parsed;
+        },
       );
     },
     toLowerCase() {
@@ -509,6 +854,11 @@ function makeSchema<T = unknown>(
           return typeof parsed === "string" ? parsed.toLowerCase() : parsed;
         },
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => {
+          const parsed = await schema.parseAsync(v);
+          return typeof parsed === "string" ? parsed.toLowerCase() : parsed;
+        },
       );
     },
     toUpperCase() {
@@ -519,9 +869,18 @@ function makeSchema<T = unknown>(
           return typeof parsed === "string" ? parsed.toUpperCase() : parsed;
         },
         propagateBounds<T>(schema),
+        undefined,
+        async (v) => {
+          const parsed = await schema.parseAsync(v);
+          return typeof parsed === "string" ? parsed.toUpperCase() : parsed;
+        },
       );
     },
     passthrough() {
+      if (!schema._shape) return schema;
+      return buildObjectSchema(schema._shape, "passthrough") as ZodLikeSchema<T>;
+    },
+    loose() {
       if (!schema._shape) return schema;
       return buildObjectSchema(schema._shape, "passthrough") as ZodLikeSchema<T>;
     },
@@ -532,6 +891,10 @@ function makeSchema<T = unknown>(
     strip() {
       if (!schema._shape) return schema;
       return buildObjectSchema(schema._shape, "strip") as ZodLikeSchema<T>;
+    },
+    catchall(catchallSchema: ZodLikeSchema) {
+      if (!schema._shape) return schema;
+      return buildObjectSchema(schema._shape, "passthrough", catchallSchema) as ZodLikeSchema<T>;
     },
     partial() {
       if (!schema._shape) return schema;
@@ -601,6 +964,7 @@ function makeSchema<T = unknown>(
 function buildObjectSchema(
   shape: Record<string, ZodLikeSchema>,
   unknownKeys: "passthrough" | "strip" | "strict" = "passthrough",
+  catchallSchema?: ZodLikeSchema,
 ): ZodLikeSchema<Record<string, unknown>> {
   return makeSchema<Record<string, unknown>>(
     "object",
@@ -609,10 +973,22 @@ function buildObjectSchema(
         throw new ZodError([{ code: "invalid_type", path: [], message: "Expected object" }]);
       }
       const src = input as Record<string, unknown>;
-      const out: Record<string, unknown> = unknownKeys === "strip" ? {} : { ...src };
+      const out: Record<string, unknown> = unknownKeys === "strip" && !catchallSchema ? {} : { ...src };
       const issues: ZodIssue[] = [];
 
-      if (unknownKeys === "strict") {
+      if (catchallSchema && typeof catchallSchema.safeParse === "function") {
+        for (const k of Object.keys(src)) {
+          if (k in shape) continue;
+          const res = catchallSchema.safeParse(src[k]);
+          if (res.success) {
+            out[k] = res.data;
+          } else {
+            for (const issue of res.error.issues) {
+              issues.push({ ...issue, path: [k, ...issue.path] });
+            }
+          }
+        }
+      } else if (unknownKeys === "strict") {
         for (const k of Object.keys(src)) {
           if (!(k in shape)) {
             issues.push({
@@ -645,6 +1021,57 @@ function buildObjectSchema(
     },
     { _shape: shape },
     ZodObject.prototype,
+    async (input) => {
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        throw new ZodError([{ code: "invalid_type", path: [], message: "Expected object" }]);
+      }
+      const src = input as Record<string, unknown>;
+      const out: Record<string, unknown> = unknownKeys === "strip" && !catchallSchema ? {} : { ...src };
+      const issues: ZodIssue[] = [];
+
+      if (catchallSchema && typeof catchallSchema.safeParseAsync === "function") {
+        for (const k of Object.keys(src)) {
+          if (k in shape) continue;
+          const res = await catchallSchema.safeParseAsync(src[k]);
+          if (res.success) {
+            out[k] = res.data;
+          } else {
+            for (const issue of res.error.issues) {
+              issues.push({ ...issue, path: [k, ...issue.path] });
+            }
+          }
+        }
+      } else if (unknownKeys === "strict") {
+        for (const k of Object.keys(src)) {
+          if (!(k in shape)) {
+            issues.push({
+              code: "unrecognized_keys",
+              path: [k],
+              message: `Unrecognized key: ${k}`,
+            });
+          }
+        }
+      }
+
+      for (const [key, fieldSchema] of Object.entries(shape)) {
+        if (fieldSchema && typeof fieldSchema.safeParseAsync === "function") {
+          const parsed = await fieldSchema.safeParseAsync(src[key]);
+          if (parsed.success) {
+            if (parsed.data !== undefined || key in src) {
+              out[key] = parsed.data;
+            }
+          } else {
+            for (const issue of parsed.error.issues) {
+              issues.push({ ...issue, path: [key, ...issue.path] });
+            }
+          }
+        }
+      }
+      if (issues.length > 0) {
+        throw new ZodError(issues);
+      }
+      return out;
+    },
   );
 }
 
@@ -701,27 +1128,273 @@ export function createZodShim(): Record<string, unknown> {
       throw new ZodError([{ code: "invalid_type", path: [], message: "Expected boolean" }]);
     });
 
-  const arraySchema = (itemSchema?: ZodLikeSchema) =>
-    makeSchema<unknown[]>("array", (v) => {
-      if (!Array.isArray(v)) {
-        throw new ZodError([{ code: "invalid_type", path: [], message: "Expected array" }]);
-      }
-      if (!itemSchema) return [...v];
-      const out: unknown[] = [];
-      const issues: ZodIssue[] = [];
-      for (let i = 0; i < v.length; i++) {
-        const res = itemSchema.safeParse(v[i]);
-        if (res.success) {
-          out.push(res.data);
-        } else {
-          for (const issue of res.error.issues) {
-            issues.push({ ...issue, path: [i, ...issue.path] });
+  const bigintSchema = (coerce = false) =>
+    makeSchema<bigint>("bigint", (v) => {
+      if (typeof v === "bigint") return v;
+      if (coerce) {
+        try {
+          if (typeof v === "number" || typeof v === "string" || typeof v === "boolean") {
+            return BigInt(v);
           }
+        } catch {
+          // fall through to ZodError
         }
       }
-      if (issues.length > 0) throw new ZodError(issues);
-      return out;
+      throw new ZodError([{ code: "invalid_type", path: [], message: "Expected bigint" }]);
     });
+
+  const symbolSchema = () =>
+    makeSchema<symbol>("symbol", (v) => {
+      if (typeof v === "symbol") return v;
+      throw new ZodError([{ code: "invalid_type", path: [], message: "Expected symbol" }]);
+    });
+
+  const instanceofSchema = (ctor: unknown, msg?: unknown) =>
+    makeSchema("instanceof", (v) => {
+      if (typeof ctor === "function" && v instanceof (ctor as new (...a: unknown[]) => unknown)) {
+        return v;
+      }
+      const name = typeof ctor === "function" && ctor.name ? ctor.name : "class";
+      throw new ZodError([
+        {
+          code: "custom",
+          path: [],
+          message: extractMessage(msg, `Input not instance of ${name}`),
+        },
+      ]);
+    });
+
+  const arraySchema = (itemSchema?: ZodLikeSchema) =>
+    makeSchema<unknown[]>(
+      "array",
+      (v) => {
+        if (!Array.isArray(v)) {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected array" }]);
+        }
+        if (!itemSchema) return [...v];
+        const out: unknown[] = [];
+        const issues: ZodIssue[] = [];
+        for (let i = 0; i < v.length; i++) {
+          const res = itemSchema.safeParse(v[i]);
+          if (res.success) {
+            out.push(res.data);
+          } else {
+            for (const issue of res.error.issues) {
+              issues.push({ ...issue, path: [i, ...issue.path] });
+            }
+          }
+        }
+        if (issues.length > 0) throw new ZodError(issues);
+        return out;
+      },
+      undefined,
+      undefined,
+      async (v) => {
+        if (!Array.isArray(v)) {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected array" }]);
+        }
+        if (!itemSchema) return [...v];
+        const out: unknown[] = [];
+        const issues: ZodIssue[] = [];
+        for (let i = 0; i < v.length; i++) {
+          const res = await itemSchema.safeParseAsync(v[i]);
+          if (res.success) {
+            out.push(res.data);
+          } else {
+            for (const issue of res.error.issues) {
+              issues.push({ ...issue, path: [i, ...issue.path] });
+            }
+          }
+        }
+        if (issues.length > 0) throw new ZodError(issues);
+        return out;
+      },
+    );
+
+  const mapSchema = (keySchema?: ZodLikeSchema, valSchema?: ZodLikeSchema) =>
+    makeSchema<Map<unknown, unknown>>(
+      "map",
+      (v) => {
+        if (!(v instanceof Map)) {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected Map" }]);
+        }
+        const out = new Map<unknown, unknown>();
+        const issues: ZodIssue[] = [];
+        let idx = 0;
+        for (const [k, item] of v.entries()) {
+          let parsedK = k;
+          let parsedV = item;
+          let ok = true;
+          if (keySchema && typeof keySchema.safeParse === "function") {
+            const kr = keySchema.safeParse(k);
+            if (kr.success) parsedK = kr.data;
+            else {
+              ok = false;
+              for (const issue of kr.error.issues) {
+                issues.push({ ...issue, path: [idx, "key", ...issue.path] });
+              }
+            }
+          }
+          if (valSchema && typeof valSchema.safeParse === "function") {
+            const vr = valSchema.safeParse(item);
+            if (vr.success) parsedV = vr.data;
+            else {
+              ok = false;
+              for (const issue of vr.error.issues) {
+                issues.push({ ...issue, path: [idx, "value", ...issue.path] });
+              }
+            }
+          }
+          if (ok) out.set(parsedK, parsedV);
+          idx += 1;
+        }
+        if (issues.length > 0) throw new ZodError(issues);
+        return out;
+      },
+      undefined,
+      undefined,
+      async (v) => {
+        if (!(v instanceof Map)) {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected Map" }]);
+        }
+        const out = new Map<unknown, unknown>();
+        const issues: ZodIssue[] = [];
+        let idx = 0;
+        for (const [k, item] of v.entries()) {
+          let parsedK = k;
+          let parsedV = item;
+          let ok = true;
+          if (keySchema && typeof keySchema.safeParseAsync === "function") {
+            const kr = await keySchema.safeParseAsync(k);
+            if (kr.success) parsedK = kr.data;
+            else {
+              ok = false;
+              for (const issue of kr.error.issues) {
+                issues.push({ ...issue, path: [idx, "key", ...issue.path] });
+              }
+            }
+          }
+          if (valSchema && typeof valSchema.safeParseAsync === "function") {
+            const vr = await valSchema.safeParseAsync(item);
+            if (vr.success) parsedV = vr.data;
+            else {
+              ok = false;
+              for (const issue of vr.error.issues) {
+                issues.push({ ...issue, path: [idx, "value", ...issue.path] });
+              }
+            }
+          }
+          if (ok) out.set(parsedK, parsedV);
+          idx += 1;
+        }
+        if (issues.length > 0) throw new ZodError(issues);
+        return out;
+      },
+    );
+
+  const setSchema = (valSchema?: ZodLikeSchema) =>
+    makeSchema<Set<unknown>>(
+      "set",
+      (v) => {
+        if (!(v instanceof Set)) {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected Set" }]);
+        }
+        const out = new Set<unknown>();
+        const issues: ZodIssue[] = [];
+        let idx = 0;
+        for (const item of v.values()) {
+          if (valSchema && typeof valSchema.safeParse === "function") {
+            const vr = valSchema.safeParse(item);
+            if (vr.success) out.add(vr.data);
+            else {
+              for (const issue of vr.error.issues) {
+                issues.push({ ...issue, path: [idx, ...issue.path] });
+              }
+            }
+          } else {
+            out.add(item);
+          }
+          idx += 1;
+        }
+        if (issues.length > 0) throw new ZodError(issues);
+        return out;
+      },
+      undefined,
+      undefined,
+      async (v) => {
+        if (!(v instanceof Set)) {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected Set" }]);
+        }
+        const out = new Set<unknown>();
+        const issues: ZodIssue[] = [];
+        let idx = 0;
+        for (const item of v.values()) {
+          if (valSchema && typeof valSchema.safeParseAsync === "function") {
+            const vr = await valSchema.safeParseAsync(item);
+            if (vr.success) out.add(vr.data);
+            else {
+              for (const issue of vr.error.issues) {
+                issues.push({ ...issue, path: [idx, ...issue.path] });
+              }
+            }
+          } else {
+            out.add(item);
+          }
+          idx += 1;
+        }
+        if (issues.length > 0) throw new ZodError(issues);
+        return out;
+      },
+    );
+
+  const promiseSchema = (inner?: ZodLikeSchema) =>
+    makeSchema<Promise<unknown>>(
+      "promise",
+      (v) => {
+        if (!v || (typeof v !== "object" && typeof v !== "function") || typeof (v as PromiseLike<unknown>).then !== "function") {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected Promise" }]);
+        }
+        return Promise.resolve(v).then((resolved) =>
+          inner ? inner.parseAsync(resolved) : resolved,
+        );
+      },
+      { _inner: inner },
+      undefined,
+      async (v) => {
+        if (!v || (typeof v !== "object" && typeof v !== "function") || typeof (v as PromiseLike<unknown>).then !== "function") {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected Promise" }]);
+        }
+        const resolved = await v;
+        return inner ? await inner.parseAsync(resolved) : resolved;
+      },
+    );
+
+  const functionSchema = (
+    argsSchema?: ZodLikeSchema,
+    returnsSchema?: ZodLikeSchema,
+  ): ZodLikeSchema<(...args: unknown[]) => unknown> => {
+    const schema = makeSchema<(...args: unknown[]) => unknown>("function", (v) => {
+      if (typeof v !== "function") {
+        throw new ZodError([{ code: "invalid_type", path: [], message: "Expected function" }]);
+      }
+      const fn = v as (...a: unknown[]) => unknown;
+      if (!argsSchema && !returnsSchema) return fn;
+      return function (this: unknown, ...callArgs: unknown[]) {
+        const parsedArgs = argsSchema ? (argsSchema.parse(callArgs) as unknown[]) : callArgs;
+        const ret = fn.apply(this, parsedArgs);
+        return returnsSchema ? returnsSchema.parse(ret) : ret;
+      };
+    }) as ZodLikeSchema<(...args: unknown[]) => unknown> & {
+      args: (...items: ZodLikeSchema[]) => ZodLikeSchema<(...args: unknown[]) => unknown>;
+      returns: (ret: ZodLikeSchema) => ZodLikeSchema<(...args: unknown[]) => unknown>;
+      implement: <F extends (...args: unknown[]) => unknown>(fn: F) => F;
+    };
+    schema.args = (...items: ZodLikeSchema[]) => functionSchema(tupleSchema(items), returnsSchema);
+    schema.returns = (ret: ZodLikeSchema) => functionSchema(argsSchema, ret);
+    schema.implement = <F extends (...args: unknown[]) => unknown>(fn: F): F =>
+      schema.parse(fn) as F;
+    return schema;
+  };
 
   const recordSchema = (
     arg1?: ZodLikeSchema,
@@ -773,6 +1446,47 @@ export function createZodShim(): Record<string, unknown> {
         return out;
       },
       { _valueSchema: valSchema },
+      undefined,
+      async (v) => {
+        if (!v || typeof v !== "object" || Array.isArray(v)) {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected record object" }]);
+        }
+        const out: Record<string, unknown> = {};
+        const issues: ZodIssue[] = [];
+        for (const [k, item] of Object.entries(v as Record<string, unknown>)) {
+          if (k.startsWith("$")) {
+            out[k] = item;
+            continue;
+          }
+          if (keySchema && typeof keySchema.safeParseAsync === "function") {
+            const kr = await keySchema.safeParseAsync(k);
+            if (!kr.success) {
+              if (partialValues) continue;
+              for (const issue of kr.error.issues) {
+                issues.push({ ...issue, path: [k, ...issue.path] });
+              }
+              continue;
+            }
+          }
+          if (partialValues && item === undefined) {
+            continue;
+          }
+          if (valSchema && typeof valSchema.safeParseAsync === "function") {
+            const res = await valSchema.safeParseAsync(item);
+            if (res.success) {
+              out[k] = res.data;
+            } else {
+              for (const issue of res.error.issues) {
+                issues.push({ ...issue, path: [k, ...issue.path] });
+              }
+            }
+          } else {
+            out[k] = item;
+          }
+        }
+        if (issues.length > 0) throw new ZodError(issues);
+        return out;
+      },
     );
   };
 
@@ -793,21 +1507,41 @@ export function createZodShim(): Record<string, unknown> {
   };
 
   const unionSchema = (options: ZodLikeSchema[]) =>
-    makeSchema("union", (v) => {
-      const issues: ZodIssue[] = [];
-      for (const opt of options ?? []) {
-        const res = opt?.safeParse?.(v);
-        if (res?.success) return res.data;
-        if (res && !res.success) {
-          issues.push(...res.error.issues);
+    makeSchema(
+      "union",
+      (v) => {
+        const issues: ZodIssue[] = [];
+        for (const opt of options ?? []) {
+          const res = opt?.safeParse?.(v);
+          if (res?.success) return res.data;
+          if (res && !res.success) {
+            issues.push(...res.error.issues);
+          }
         }
-      }
-      throw new ZodError(
-        issues.length > 0
-          ? issues.slice(0, 4)
-          : [{ code: "invalid_union", path: [], message: "Input did not match any union option" }],
-      );
-    });
+        throw new ZodError(
+          issues.length > 0
+            ? issues.slice(0, 4)
+            : [{ code: "invalid_union", path: [], message: "Input did not match any union option" }],
+        );
+      },
+      undefined,
+      undefined,
+      async (v) => {
+        const issues: ZodIssue[] = [];
+        for (const opt of options ?? []) {
+          const res = await opt?.safeParseAsync?.(v);
+          if (res?.success) return res.data;
+          if (res && !res.success) {
+            issues.push(...res.error.issues);
+          }
+        }
+        throw new ZodError(
+          issues.length > 0
+            ? issues.slice(0, 4)
+            : [{ code: "invalid_union", path: [], message: "Input did not match any union option" }],
+        );
+      },
+    );
 
   const literalSchema = (lit: unknown) => {
     const allowed = Array.isArray(lit) ? lit : [lit];
@@ -842,25 +1576,49 @@ export function createZodShim(): Record<string, unknown> {
 
   const anySchema = () => makeSchema("any", (v) => v);
   const tupleSchema = (items: ZodLikeSchema[]) =>
-    makeSchema<unknown[]>("tuple", (v) => {
-      if (!Array.isArray(v)) {
-        throw new ZodError([{ code: "invalid_type", path: [], message: "Expected tuple array" }]);
-      }
-      const out: unknown[] = [];
-      const issues: ZodIssue[] = [];
-      for (let i = 0; i < (items ?? []).length; i++) {
-        const res = items[i]?.safeParse?.(v[i]);
-        if (!res || res.success) {
-          out.push(res ? res.data : v[i]);
-        } else {
-          for (const issue of res.error.issues) {
-            issues.push({ ...issue, path: [i, ...issue.path] });
+    makeSchema<unknown[]>(
+      "tuple",
+      (v) => {
+        if (!Array.isArray(v)) {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected tuple array" }]);
+        }
+        const out: unknown[] = [];
+        const issues: ZodIssue[] = [];
+        for (let i = 0; i < (items ?? []).length; i++) {
+          const res = items[i]?.safeParse?.(v[i]);
+          if (!res || res.success) {
+            out.push(res ? res.data : v[i]);
+          } else {
+            for (const issue of res.error.issues) {
+              issues.push({ ...issue, path: [i, ...issue.path] });
+            }
           }
         }
-      }
-      if (issues.length > 0) throw new ZodError(issues);
-      return out;
-    });
+        if (issues.length > 0) throw new ZodError(issues);
+        return out;
+      },
+      undefined,
+      undefined,
+      async (v) => {
+        if (!Array.isArray(v)) {
+          throw new ZodError([{ code: "invalid_type", path: [], message: "Expected tuple array" }]);
+        }
+        const out: unknown[] = [];
+        const issues: ZodIssue[] = [];
+        for (let i = 0; i < (items ?? []).length; i++) {
+          const res = await items[i]?.safeParseAsync?.(v[i]);
+          if (!res || res.success) {
+            out.push(res ? res.data : v[i]);
+          } else {
+            for (const issue of res.error.issues) {
+              issues.push({ ...issue, path: [i, ...issue.path] });
+            }
+          }
+        }
+        if (issues.length > 0) throw new ZodError(issues);
+        return out;
+      },
+    );
 
   const zObj: Record<string, unknown> = {
     ZodError,
@@ -876,9 +1634,16 @@ export function createZodShim(): Record<string, unknown> {
     int: () => numberSchema(false).int(),
     float32: () => numberSchema(false),
     float64: () => numberSchema(false),
+    bigint: () => bigintSchema(false),
+    symbol: () => symbolSchema(),
     boolean: () => booleanSchema(false),
     stringbool: () => booleanSchema(true),
     array: (item?: ZodLikeSchema) => arraySchema(item),
+    map: (keySchema?: ZodLikeSchema, valSchema?: ZodLikeSchema) => mapSchema(keySchema, valSchema),
+    set: (valSchema?: ZodLikeSchema) => setSchema(valSchema),
+    promise: (inner?: ZodLikeSchema) => promiseSchema(inner),
+    function: (args?: ZodLikeSchema, returns?: ZodLikeSchema) => functionSchema(args, returns),
+    instanceof: (ctor: unknown, msg?: unknown) => instanceofSchema(ctor, msg),
     record: (a?: ZodLikeSchema, b?: ZodLikeSchema) => recordSchema(a, b, false),
     partialRecord: (a?: ZodLikeSchema, b?: ZodLikeSchema) => recordSchema(a, b, true),
     enum: (vals: readonly string[] | Record<string, string>) => enumSchema(vals),
@@ -886,18 +1651,38 @@ export function createZodShim(): Record<string, unknown> {
     union: (opts: ZodLikeSchema[]) => unionSchema(opts),
     discriminatedUnion: (_key: string, opts: ZodLikeSchema[]) => unionSchema(opts),
     intersection: (a: ZodLikeSchema, b: ZodLikeSchema) =>
-      makeSchema("intersection", (v) => {
-        const ra = a.parse(v);
-        const rb = b.parse(v);
-        if (ra && typeof ra === "object" && rb && typeof rb === "object" && !Array.isArray(ra) && !Array.isArray(rb)) {
-          return { ...(ra as Record<string, unknown>), ...(rb as Record<string, unknown>) };
-        }
-        return rb;
-      }),
+      makeSchema(
+        "intersection",
+        (v) => {
+          const ra = a.parse(v);
+          const rb = b.parse(v);
+          if (ra && typeof ra === "object" && rb && typeof rb === "object" && !Array.isArray(ra) && !Array.isArray(rb)) {
+            return { ...(ra as Record<string, unknown>), ...(rb as Record<string, unknown>) };
+          }
+          return rb;
+        },
+        undefined,
+        undefined,
+        async (v) => {
+          const ra = await a.parseAsync(v);
+          const rb = await b.parseAsync(v);
+          if (ra && typeof ra === "object" && rb && typeof rb === "object" && !Array.isArray(ra) && !Array.isArray(rb)) {
+            return { ...(ra as Record<string, unknown>), ...(rb as Record<string, unknown>) };
+          }
+          return rb;
+        },
+      ),
     literal: (val: unknown) => literalSchema(val),
     templateLiteral: (parts: unknown[]) => templateLiteralSchema(parts),
     tuple: (items: ZodLikeSchema[]) => tupleSchema(items),
-    lazy: (getter: () => ZodLikeSchema) => makeSchema("lazy", (v) => getter().parse(v)),
+    lazy: (getter: () => ZodLikeSchema) =>
+      makeSchema(
+        "lazy",
+        (v) => getter().parse(v),
+        undefined,
+        undefined,
+        async (v) => await getter().parseAsync(v),
+      ),
     any: () => anySchema(),
     unknown: () => anySchema(),
     never: () =>
@@ -925,17 +1710,35 @@ export function createZodShim(): Record<string, unknown> {
         throw new ZodError([{ code: "invalid_type", path: [], message: "Expected Date" }]);
       }),
     preprocess: (fn: (v: unknown) => unknown, next: ZodLikeSchema) =>
-      makeSchema("preprocess", (v) => next.parse(fn(v))),
-    custom: (check?: (v: unknown) => boolean) =>
-      makeSchema("custom", (v) => {
-        if (typeof check === "function" && !check(v)) {
-          throw new ZodError([{ code: "custom", path: [], message: "Custom validation failed" }]);
-        }
-        return v;
-      }),
+      makeSchema(
+        "preprocess",
+        (v) => next.parse(fn(v)),
+        undefined,
+        undefined,
+        async (v) => await next.parseAsync(await fn(v)),
+      ),
+    custom: (check?: (v: unknown) => boolean | Promise<boolean>) =>
+      makeSchema(
+        "custom",
+        (v) => {
+          if (typeof check === "function" && !check(v)) {
+            throw new ZodError([{ code: "custom", path: [], message: "Custom validation failed" }]);
+          }
+          return v;
+        },
+        undefined,
+        undefined,
+        async (v) => {
+          if (typeof check === "function" && !(await check(v))) {
+            throw new ZodError([{ code: "custom", path: [], message: "Custom validation failed" }]);
+          }
+          return v;
+        },
+      ),
     coerce: {
       string: () => stringSchema(true),
       number: () => numberSchema(true),
+      bigint: () => bigintSchema(true),
       boolean: () => booleanSchema(true),
       date: () =>
         makeSchema("date", (v) => {

@@ -8,6 +8,7 @@ import {
   type ColabComfyStatusSnapshot,
 } from "../../../Service/theaterApi";
 import { GrimoireButton, GrimoireCheckbox } from "../../Grimoire/GrimoireControls";
+import { Select } from "../../ui/select";
 
 const ALL_GPU_TIERS = ["L4", "G4", "A100", "H100", "T4"] as const;
 
@@ -787,20 +788,19 @@ export const TheaterColabGpuPanel: React.FC<TheaterColabGpuPanelProps> = ({
             </div>
 
             <div className="grid grid-cols-[1fr_115px] gap-2">
-              <select
+              <Select
+                tone="auto"
+                size="sm"
                 aria-label="Colab 自动拉取的 Anima 模型版本"
                 value={config.animaVariant}
-                onChange={(e) =>
-                  updateConfig((prev) => ({ ...prev, animaVariant: e.target.value }))
+                onChange={(val) =>
+                  updateConfig((prev) => ({ ...prev, animaVariant: val }))
                 }
-                className="grimoire-ledger-input w-full !py-1 !text-[11.5px]"
-              >
-                {ANIMA_VARIANTS.map((v) => (
-                  <option key={v.file} value={v.file}>
-                    {v.label}
-                  </option>
-                ))}
-              </select>
+                options={ANIMA_VARIANTS.map((v) => ({
+                  value: v.file,
+                  label: v.label,
+                }))}
+              />
               <label className="flex items-center gap-1 text-[10.5px] text-[#7A6447]">
                 <span className="shrink-0">闲置停机</span>
                 <input

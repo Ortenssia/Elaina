@@ -23,6 +23,7 @@ export interface TheaterStatusDockWingProps {
   hasMemoryLedgerContent: boolean;
   frontispieceStatusBlocks: TheaterStatusBlock[];
   statusWidgets: ExtractedCardHtmlWidget[];
+  sharedStyles?: string[];
   dockedStatusIframeActive: boolean;
   hasStatusDossierContent: boolean;
   dockReloadCount: number;
@@ -70,6 +71,7 @@ export const TheaterStatusDockWing = React.memo(function TheaterStatusDockWing({
   hasMemoryLedgerContent,
   frontispieceStatusBlocks,
   statusWidgets,
+  sharedStyles,
   dockedStatusIframeActive,
   hasStatusDossierContent,
   dockReloadCount,
@@ -99,6 +101,14 @@ export const TheaterStatusDockWing = React.memo(function TheaterStatusDockWing({
   onGlobalVarsUpdated,
   onTriggerContinue,
 }: TheaterStatusDockWingProps) {
+  const [activeWidgetIdx, setActiveWidgetIdx] = React.useState(0);
+  React.useEffect(() => {
+    setActiveWidgetIdx(0);
+  }, [displayedStageTurn?.id, activeSession?.id]);
+  const safeWidgetIdx =
+    statusWidgets.length > 0 ? Math.min(activeWidgetIdx, statusWidgets.length - 1) : 0;
+  const activeStatusWidget = statusWidgets[safeWidgetIdx] ?? statusWidgets[0] ?? null;
+
   const handleResizePointerDown = React.useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!onResizeDockWidth || e.button !== 0) return;
@@ -159,7 +169,7 @@ export const TheaterStatusDockWing = React.memo(function TheaterStatusDockWing({
               {resolvedDockTab === "ledger"
                 ? "剧场账簿"
                 : resolvedDockTab === "card_html"
-                  ? statusWidgets[0]?.name || "卡内状态栏"
+                  ? activeStatusWidget?.name || "卡内状态栏"
                   : "卡内数值档案"}
             </span>
             <span className="shrink-0 rounded px-1.5 py-[0.5px] text-[10px] font-normal opacity-75 border border-current/20">
@@ -313,27 +323,61 @@ export const TheaterStatusDockWing = React.memo(function TheaterStatusDockWing({
               onOpenFullEditor={onOpenFullLedgerEditor}
             />
           </div>
-        ) : dockedStatusIframeActive ? (
-          <TheaterHtmlWidget
-            sessionId={activeSession?.id ?? null}
-            key={`dock-status-${statusWidgets[0].id}-${displayedStageTurn?.id ?? "none"}`}
-            widget={statusWidgets[0]}
-            seed={widgetSeedContext}
-            minHeight={260}
-            maxHeight={16000}
-            reloadVersion={dockReloadCount}
-            onUpdateStatData={onUpdateStatData}
-            onSetMessage={onSetMessage}
-            onCreateMessages={onCreateMessages}
-            onSendText={onSendText}
-            onSetInput={onSetInput}
-            onNotice={onNotice}
-            onFallbackToGrimoire={onFallbackToGrimoire}
-            onSessionUpdated={onSessionUpdated}
-            onWorldbooksUpdated={onWorldbooksUpdated}
-            onGlobalVarsUpdated={onGlobalVarsUpdated}
-            onTriggerContinue={onTriggerContinue}
-          />
+        ) : dockedStatusIframeActive && activeStatusWidget ? (
+          <div className="space-y-2">
+            {statusWidgets.length > 1 && (
+              <div
+                role="tablist"
+                aria-label="卡内状态面板切换"
+                className="flex flex-wrap items-center gap-1 border-b border-[#C5A265]/28 pb-1.5 text-[11px]"
+              >
+                {statusWidgets.map((w, idx) => {
+                  const selected = idx === safeWidgetIdx;
+                  return (
+                    <button
+                      key={`dock-tab-${w.id}-${idx}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        setActiveWidgetIdx(idx);
+                      }}
+                      className={`max-w-[160px] truncate rounded border px-2 py-0.5 transition-colors cursor-pointer ${
+                        selected
+                          ? "border-[#38487E]/65 bg-[#38487E] text-[#FDF8EE] font-medium"
+                          : "border-[#C5A265]/40 opacity-80 hover:opacity-100 hover:border-[#A88652]"
+                      }`}
+                      title={w.name || `状态面板 #${idx + 1}`}
+                    >
+                      {w.name || `状态面板 #${idx + 1}`}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <TheaterHtmlWidget
+              sessionId={activeSession?.id ?? null}
+              key={`dock-status-${activeStatusWidget.id}-${displayedStageTurn?.id ?? "none"}`}
+              widget={activeStatusWidget}
+              seed={widgetSeedContext}
+              sharedStyles={sharedStyles}
+              minHeight={260}
+              maxHeight={16000}
+              reloadVersion={dockReloadCount}
+              onUpdateStatData={onUpdateStatData}
+              onSetMessage={onSetMessage}
+              onCreateMessages={onCreateMessages}
+              onSendText={onSendText}
+              onSetInput={onSetInput}
+              onNotice={onNotice}
+              onFallbackToGrimoire={onFallbackToGrimoire}
+              onSessionUpdated={onSessionUpdated}
+              onWorldbooksUpdated={onWorldbooksUpdated}
+              onGlobalVarsUpdated={onGlobalVarsUpdated}
+              onTriggerContinue={onTriggerContinue}
+            />
+          </div>
         ) : frontispieceStatusBlocks.length > 0 ? (
           <div className="space-y-2.5">
             {frontispieceStatusBlocks.map((block, bIdx) => (

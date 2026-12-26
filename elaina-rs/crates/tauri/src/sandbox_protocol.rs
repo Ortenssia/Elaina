@@ -1,11 +1,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
+use elaina_core::infra::media_disk_cache::{
+    self, MediaDiskCache, MediaDiskCacheStats, MediaKind, PutOutcome, DEFAULT_DESKTOP_MAX_BYTES,
+};
 use reqwest::Url;
+use serde::Serialize;
 use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, State};
 
@@ -113,23 +116,8 @@ pub const PROXY_TIMEOUT_SECS: u64 = 25;
 pub const PROXY_MAX_PAYLOAD_BYTES: usize = 25 * 1024 * 1024; // 25 MiB
 const FONT_MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024; // 32 MiB local CJK font cap
 pub const PROXY_CACHE_MAX_BYTES: usize = 96 * 1024 * 1024; // 96 MiB in-memory LRU
-const PROXY_DISK_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024; // 256 MiB persistent disk cache
-const PROXY_DISK_CACHE_TTL_SECS: u64 = 7 * 24 * 3600; // 7 days
 const PROXY_MAX_REDIRECTS: usize = 5;
 const PROXY_CACHE_TTL_SECS: u64 = 3600;
-
-fn proxy_disk_cache_key(url: &str) -> String {
-    // 128-bit dual-seed FNV-1a + length hex key (deterministic, collision-resistant, zero extra deps).
-    let mut h1: u64 = 0xcbf29ce484222325;
-    let mut h2: u64 = 0x84222325cbf29ce4;
-    for &b in url.as_bytes() {
-        h1 ^= b as u64;
-        h1 = h1.wrapping_mul(0x100000001b3);
-        h2 ^= (b ^ 0x5a) as u64;
-        h2 = h2.wrapping_mul(0x100000001b3);
-    }
-    format!("{:016x}{:016x}_{}", h1, h2, url.len())
-}
 
 /// Maps the custom `elaina-sandbox` URI scheme to the exact browser origin for every target OS.
 /// Aligning `use_https` with the Tauri app origin prevents mixed-content blocking on Android WebView.
@@ -148,11 +136,35 @@ pub fn current_sandbox_origin(use_https: bool) -> String {
     sandbox_origin_for_platform(std::env::consts::OS, use_https)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheHitTier {
+    Ram,
+    Disk,
+}
+
+impl CacheHitTier {
+    pub fn header_value(self) -> &'static str {
+        match self {
+            Self::Ram => "HIT-RAM",
+            Self::Disk => "HIT-DISK",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CachedProxyEntry {
     pub bytes: Arc<[u8]>,
     pub content_type: String,
+    pub media_kind: MediaKind,
     pub inserted_at: Instant,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyCacheStats {
+    pub ram_bytes: usize,
+    pub ram_entries: usize,
+    pub disk: Option<MediaDiskCacheStats>,
 }
 
 #[derive(Debug)]
@@ -165,18 +177,13 @@ struct ProxyLruInner {
 }
 
 #[derive(Debug, Clone)]
-enum ProxyDiskDir {
-    Disabled,
-    Explicit(PathBuf),
-    /// Resolved lazily on first disk access from `get_project_root()` so
-    /// `SandboxProxyCache::default()` is safe before `.setup()` runs `configure_runtime_paths`.
-    LazyProjectRoot,
-}
-
-#[derive(Debug, Clone)]
 enum SingleflightState {
     Pending,
     Cached,
+    DirectOk {
+        content_type: String,
+        body: Arc<[u8]>,
+    },
     Error {
         status: StatusCode,
         content_type: String,
@@ -188,11 +195,7 @@ enum SingleflightState {
 #[derive(Debug, Clone)]
 pub struct SandboxProxyCache {
     inner: Arc<Mutex<ProxyLruInner>>,
-    disk_dir: ProxyDiskDir,
-    disk_total_bytes: Arc<AtomicU64>,
-    disk_initialized: Arc<AtomicBool>,
-    write_nonce: Arc<AtomicU64>,
-    disk_evict_lock: Arc<Mutex<()>>,
+    disk: Option<MediaDiskCache>,
     in_flight:
         Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<SingleflightState>>>>>,
 }
@@ -202,14 +205,14 @@ impl Default for SandboxProxyCache {
         Self::new_inner(
             PROXY_CACHE_MAX_BYTES,
             Duration::from_secs(PROXY_CACHE_TTL_SECS),
-            ProxyDiskDir::LazyProjectRoot,
+            Some(MediaDiskCache::desktop_default()),
         )
     }
 }
 
 impl SandboxProxyCache {
     pub fn with_capacity(max_bytes: usize, ttl: Duration) -> Self {
-        Self::new_inner(max_bytes, ttl, ProxyDiskDir::Disabled)
+        Self::new_inner(max_bytes, ttl, None)
     }
 
     pub fn with_capacity_and_disk(
@@ -217,14 +220,11 @@ impl SandboxProxyCache {
         ttl: Duration,
         disk_dir: Option<PathBuf>,
     ) -> Self {
-        let mode = match disk_dir {
-            Some(dir) => ProxyDiskDir::Explicit(dir),
-            None => ProxyDiskDir::Disabled,
-        };
-        Self::new_inner(max_bytes, ttl, mode)
+        let disk = disk_dir.map(|dir| MediaDiskCache::new_at(dir, DEFAULT_DESKTOP_MAX_BYTES));
+        Self::new_inner(max_bytes, ttl, disk)
     }
 
-    fn new_inner(max_bytes: usize, ttl: Duration, disk_dir: ProxyDiskDir) -> Self {
+    fn new_inner(max_bytes: usize, ttl: Duration, disk: Option<MediaDiskCache>) -> Self {
         Self {
             inner: Arc::new(Mutex::new(ProxyLruInner {
                 entries: HashMap::new(),
@@ -233,147 +233,18 @@ impl SandboxProxyCache {
                 max_bytes,
                 ttl,
             })),
-            disk_dir,
-            disk_total_bytes: Arc::new(AtomicU64::new(0)),
-            disk_initialized: Arc::new(AtomicBool::new(false)),
-            write_nonce: Arc::new(AtomicU64::new(1)),
-            disk_evict_lock: Arc::new(Mutex::new(())),
+            disk,
             in_flight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         }
     }
 
+    fn normalize_key(key: &str) -> String {
+        media_disk_cache::canonicalize_url(key).unwrap_or_else(|_| key.to_string())
+    }
+
+    #[cfg(test)]
     fn resolve_disk_dir(&self) -> Option<PathBuf> {
-        match &self.disk_dir {
-            ProxyDiskDir::Disabled => None,
-            ProxyDiskDir::Explicit(dir) => Some(dir.clone()),
-            ProxyDiskDir::LazyProjectRoot => Some(
-                elaina_core::infra::loader::paths::get_project_root()
-                    .join("Data")
-                    .join("Theater")
-                    .join("proxy_cache"),
-            ),
-        }
-    }
-
-    fn ensure_disk_size_initialized(&self, disk_dir: &Path) {
-        if self.disk_initialized.load(Ordering::Acquire) {
-            return;
-        }
-        let _guard = self.disk_evict_lock.lock().ok();
-        if self.disk_initialized.load(Ordering::Acquire) {
-            return;
-        }
-        let mut total: u64 = 0;
-        if let Ok(rd) = std::fs::read_dir(disk_dir) {
-            for entry in rd.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|e| e.to_str()) == Some("bin") {
-                    if let Ok(m) = entry.metadata() {
-                        total = total.saturating_add(m.len());
-                    }
-                }
-            }
-        }
-        self.disk_total_bytes.store(total, Ordering::Release);
-        self.disk_initialized.store(true, Ordering::Release);
-    }
-
-    fn read_disk_entry(disk_dir: &Path, key: &str) -> Option<(Vec<u8>, String)> {
-        let hash = proxy_disk_cache_key(key);
-        let bin_path = disk_dir.join(format!("{hash}.bin"));
-        let mime_path = disk_dir.join(format!("{hash}.mime"));
-        let meta = std::fs::metadata(&bin_path).ok()?;
-        if meta.len() as usize > PROXY_MAX_PAYLOAD_BYTES {
-            return None;
-        }
-        if let Ok(modified) = meta.modified() {
-            if let Ok(age) = SystemTime::now().duration_since(modified) {
-                if age > Duration::from_secs(PROXY_DISK_CACHE_TTL_SECS) {
-                    let _ = std::fs::remove_file(&bin_path);
-                    let _ = std::fs::remove_file(&mime_path);
-                    return None;
-                }
-            }
-        }
-        let bytes = std::fs::read(&bin_path).ok()?;
-        let mime = std::fs::read_to_string(&mime_path)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "application/octet-stream".to_string());
-        Some((bytes, mime))
-    }
-
-    fn write_disk_entry_tracked(
-        &self,
-        disk_dir: &Path,
-        key: &str,
-        bytes: &[u8],
-        content_type: &str,
-    ) {
-        if bytes.is_empty() || bytes.len() > PROXY_MAX_PAYLOAD_BYTES {
-            return;
-        }
-        if std::fs::create_dir_all(disk_dir).is_err() {
-            return;
-        }
-        self.ensure_disk_size_initialized(disk_dir);
-        let entry_len = bytes.len() as u64;
-
-        // Only scan & evict when our atomic disk total actually approaches the 256 MiB cap.
-        if self.disk_total_bytes.load(Ordering::Acquire).saturating_add(entry_len)
-            > PROXY_DISK_CACHE_MAX_BYTES
-        {
-            let _guard = self.disk_evict_lock.lock().ok();
-            if let Ok(rd) = std::fs::read_dir(disk_dir) {
-                let mut items: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
-                let mut total: u64 = 0;
-                for entry in rd.flatten() {
-                    let p = entry.path();
-                    if p.extension().and_then(|e| e.to_str()) != Some("bin") {
-                        continue;
-                    }
-                    if let Ok(m) = entry.metadata() {
-                        let len = m.len();
-                        total = total.saturating_add(len);
-                        items.push((p, len, m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
-                    }
-                }
-                items.sort_by_key(|(_, _, t)| *t);
-                for (p, len, _) in items {
-                    if total.saturating_add(entry_len) <= PROXY_DISK_CACHE_MAX_BYTES {
-                        break;
-                    }
-                    let _ = std::fs::remove_file(&p);
-                    let _ = std::fs::remove_file(p.with_extension("mime"));
-                    total = total.saturating_sub(len);
-                }
-                self.disk_total_bytes.store(total, Ordering::Release);
-            }
-        }
-
-        let hash = proxy_disk_cache_key(key);
-        let nonce = self.write_nonce.fetch_add(1, Ordering::Relaxed);
-        let bin_path = disk_dir.join(format!("{hash}.bin"));
-        let mime_path = disk_dir.join(format!("{hash}.mime"));
-        let prev_len = std::fs::metadata(&bin_path).map(|m| m.len()).unwrap_or(0);
-        // Unique per-write temp filename avoids Windows ERROR_SHARING_VIOLATION on concurrent writes.
-        let tmp_bin = disk_dir.join(format!("{hash}.{nonce}.bin.tmp"));
-        let tmp_mime = disk_dir.join(format!("{hash}.{nonce}.mime.tmp"));
-        if std::fs::write(&tmp_bin, bytes).is_ok() {
-            if std::fs::rename(&tmp_bin, &bin_path).is_ok() {
-                if std::fs::write(&tmp_mime, content_type).is_ok() {
-                    if std::fs::rename(&tmp_mime, &mime_path).is_err() {
-                        let _ = std::fs::remove_file(&tmp_mime);
-                    }
-                }
-                let prev_total = self.disk_total_bytes.load(Ordering::Acquire);
-                let next_total = prev_total.saturating_sub(prev_len).saturating_add(entry_len);
-                self.disk_total_bytes.store(next_total, Ordering::Release);
-            } else {
-                let _ = std::fs::remove_file(&tmp_bin);
-            }
-        }
+        self.disk.as_ref().map(MediaDiskCache::resolve_root)
     }
 
     fn get_memory_only(&self, key: &str) -> Option<CachedProxyEntry> {
@@ -397,41 +268,64 @@ impl SandboxProxyCache {
     }
 
     pub fn get(&self, key: &str) -> Option<CachedProxyEntry> {
-        if let Some(hit) = self.get_memory_only(key) {
+        let canon = Self::normalize_key(key);
+        if let Some(hit) = self.get_memory_only(&canon) {
             return Some(hit);
         }
-        let disk_dir = self.resolve_disk_dir()?;
-        let (bytes, content_type) = Self::read_disk_entry(&disk_dir, key)?;
-        let shared: Arc<[u8]> = Arc::from(bytes);
-        self.insert_memory_only(key.to_string(), Arc::clone(&shared), content_type.clone());
+        let disk = self.disk.as_ref()?;
+        let disk_entry = disk.get(&canon)?;
+        let shared: Arc<[u8]> = Arc::from(disk_entry.bytes);
+        self.insert_memory_only(
+            canon,
+            Arc::clone(&shared),
+            disk_entry.content_type.clone(),
+            disk_entry.media_kind,
+        );
         Some(CachedProxyEntry {
             bytes: shared,
-            content_type,
+            content_type: disk_entry.content_type,
+            media_kind: disk_entry.media_kind,
             inserted_at: Instant::now(),
         })
     }
 
     /// Non-blocking cache lookup: checks RAM LRU immediately, offloading disk hits to `spawn_blocking`.
-    pub async fn get_async(&self, key: &str) -> Option<CachedProxyEntry> {
-        if let Some(hit) = self.get_memory_only(key) {
-            return Some(hit);
+    pub async fn get_async(&self, key: &str) -> Option<(CachedProxyEntry, CacheHitTier)> {
+        let canon = Self::normalize_key(key);
+        if let Some(hit) = self.get_memory_only(&canon) {
+            return Some((hit, CacheHitTier::Ram));
         }
-        let disk_dir = self.resolve_disk_dir()?;
-        let key_owned = key.to_string();
-        let disk_res = tokio::task::spawn_blocking(move || Self::read_disk_entry(&disk_dir, &key_owned))
+        let disk = self.disk.clone()?;
+        let key_owned = canon.clone();
+        let disk_entry = tokio::task::spawn_blocking(move || disk.get(&key_owned))
             .await
             .ok()
             .flatten()?;
-        let shared: Arc<[u8]> = Arc::from(disk_res.0);
-        self.insert_memory_only(key.to_string(), Arc::clone(&shared), disk_res.1.clone());
-        Some(CachedProxyEntry {
-            bytes: shared,
-            content_type: disk_res.1,
-            inserted_at: Instant::now(),
-        })
+        let shared: Arc<[u8]> = Arc::from(disk_entry.bytes);
+        self.insert_memory_only(
+            canon,
+            Arc::clone(&shared),
+            disk_entry.content_type.clone(),
+            disk_entry.media_kind,
+        );
+        Some((
+            CachedProxyEntry {
+                bytes: shared,
+                content_type: disk_entry.content_type,
+                media_kind: disk_entry.media_kind,
+                inserted_at: Instant::now(),
+            },
+            CacheHitTier::Disk,
+        ))
     }
 
-    fn insert_memory_only(&self, key: String, bytes: Arc<[u8]>, content_type: String) {
+    fn insert_memory_only(
+        &self,
+        key: String,
+        bytes: Arc<[u8]>,
+        content_type: String,
+        media_kind: MediaKind,
+    ) {
         let entry_len = bytes.len();
         let Ok(mut guard) = self.inner.lock() else {
             return;
@@ -457,6 +351,7 @@ impl SandboxProxyCache {
             CachedProxyEntry {
                 bytes,
                 content_type,
+                media_kind,
                 inserted_at: Instant::now(),
             },
         );
@@ -464,27 +359,44 @@ impl SandboxProxyCache {
     }
 
     pub fn insert(&self, key: String, bytes: impl Into<Arc<[u8]>>, content_type: String) {
+        let canon = Self::normalize_key(&key);
         let bytes: Arc<[u8]> = bytes.into();
-        if let Some(disk_dir) = self.resolve_disk_dir() {
-            self.write_disk_entry_tracked(&disk_dir, &key, &bytes, &content_type);
+        let (final_ct, media_kind) = match media_disk_cache::sniff_media_magic(&bytes) {
+            Some((ct, kind)) => (ct.to_string(), kind),
+            None => (content_type.clone(), MediaKind::Other),
+        };
+        if let Some(disk) = &self.disk {
+            let _ = disk.put(&canon, &bytes, Some(&final_ct), None);
         }
-        self.insert_memory_only(key, bytes, content_type);
+        self.insert_memory_only(canon, bytes, final_ct, media_kind);
     }
 
     /// Inserts into RAM LRU immediately and persists to disk asynchronously on a blocking worker.
-    pub fn insert_async(&self, key: String, bytes: impl Into<Arc<[u8]>>, content_type: String) {
+    pub fn insert_async(
+        &self,
+        key: String,
+        bytes: impl Into<Arc<[u8]>>,
+        content_type: String,
+        media_kind: MediaKind,
+        card_id: Option<String>,
+    ) {
+        let canon = Self::normalize_key(&key);
         let bytes: Arc<[u8]> = bytes.into();
-        self.insert_memory_only(key.clone(), Arc::clone(&bytes), content_type.clone());
-        if let Some(disk_dir) = self.resolve_disk_dir() {
-            let cache_clone = self.clone();
+        self.insert_memory_only(
+            canon.clone(),
+            Arc::clone(&bytes),
+            content_type.clone(),
+            media_kind,
+        );
+        if let Some(disk) = self.disk.clone() {
             tokio::task::spawn_blocking(move || {
-                cache_clone.write_disk_entry_tracked(&disk_dir, &key, &bytes, &content_type);
+                let _ = disk.put(&canon, &bytes, Some(&content_type), card_id.as_deref());
             });
         }
     }
 
     /// Clear only in-RAM LRU entries while preserving the persistent `proxy_cache/` disk
-    /// files so reopening Theater serves external card fonts/images locally without cold fetches.
+    /// files so reopening Theater or waking from low-memory sleep serves cached media locally.
     pub fn purge_memory(&self) -> usize {
         if let Ok(mut guard) = self.inner.lock() {
             let f = guard.total_bytes;
@@ -497,19 +409,27 @@ impl SandboxProxyCache {
         }
     }
 
+    /// Clears both RAM LRU and persistent disk cache (explicit user wipe only).
     pub fn purge(&self) -> usize {
         let freed = self.purge_memory();
-        if let Some(disk_dir) = self.resolve_disk_dir() {
-            let _guard = self.disk_evict_lock.lock().ok();
-            if let Ok(rd) = std::fs::read_dir(&disk_dir) {
-                for entry in rd.flatten() {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-            self.disk_total_bytes.store(0, Ordering::Release);
-            self.disk_initialized.store(true, Ordering::Release);
+        if let Some(disk) = &self.disk {
+            let _ = disk.purge_disk();
         }
         freed
+    }
+
+    pub fn stats(&self) -> ProxyCacheStats {
+        let (ram_bytes, ram_entries) = self
+            .inner
+            .lock()
+            .map(|g| (g.total_bytes, g.entries.len()))
+            .unwrap_or((0, 0));
+        let disk = self.disk.as_ref().map(MediaDiskCache::stats);
+        ProxyCacheStats {
+            ram_bytes,
+            ram_entries,
+            disk,
+        }
     }
 
     pub fn total_bytes(&self) -> usize {
@@ -518,10 +438,27 @@ impl SandboxProxyCache {
 }
 
 #[tauri::command]
-pub fn sandbox_purge_proxy_cache(cache: State<'_, SandboxProxyCache>) -> usize {
-    let freed = cache.purge();
-    if freed > 0 {
-        tracing::info!(freed_bytes = freed, "Purged elaina-sandbox proxy LRU cache");
+pub fn sandbox_proxy_cache_stats(cache: State<'_, SandboxProxyCache>) -> ProxyCacheStats {
+    cache.stats()
+}
+
+#[tauri::command]
+pub fn sandbox_purge_proxy_cache(
+    cache: State<'_, SandboxProxyCache>,
+    include_disk: Option<bool>,
+) -> usize {
+    let wipe_disk = include_disk.unwrap_or(false);
+    let freed = if wipe_disk {
+        cache.purge()
+    } else {
+        cache.purge_memory()
+    };
+    if freed > 0 || wipe_disk {
+        tracing::info!(
+            freed_bytes = freed,
+            include_disk = wipe_disk,
+            "Purged elaina-sandbox proxy cache"
+        );
     }
     freed
 }
@@ -631,6 +568,64 @@ fn proxy_cache_control_for_status(status: StatusCode) -> &'static str {
     }
 }
 
+pub fn proxy_cache_control_for_media(media_kind: MediaKind) -> &'static str {
+    if media_kind.is_permanent() {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=300"
+    }
+}
+
+fn with_cache_header(mut resp: Response<Vec<u8>>, cache_status: &'static str) -> Response<Vec<u8>> {
+    if let Ok(val) = header::HeaderValue::from_str(cache_status) {
+        resp.headers_mut().insert("X-Elaina-Cache", val);
+    }
+    resp
+}
+
+fn build_proxy_error_response(
+    status: StatusCode,
+    content_type: &str,
+    body: Vec<u8>,
+) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cross-Origin-Resource-Policy", "cross-origin")
+        .header("X-Elaina-Cache", "BYPASS")
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+fn request_accept_expects_media(accept: Option<&str>) -> bool {
+    let Some(raw) = accept else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("text/html") {
+        return false;
+    }
+    lower.contains("image/")
+        || lower.contains("audio/")
+        || lower.contains("video/")
+        || lower.contains("font/")
+}
+
+fn host_specific_referer(host: &str) -> Option<&'static str> {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h == "i.pximg.net" || h.ends_with(".pximg.net") {
+        Some("https://www.pixiv.net/")
+    } else if h.ends_with(".sinaimg.cn") || h == "sinaimg.cn" {
+        Some("https://weibo.com/")
+    } else if h.ends_with(".nga.178.com") {
+        Some("https://bbs.nga.cn/")
+    } else {
+        None
+    }
+}
+
 pub fn build_media_or_ranged_response(
     bytes: &[u8],
     content_type: &str,
@@ -656,7 +651,7 @@ pub fn build_media_or_ranged_response(
                     .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
                     .header(header::CONTENT_LENGTH, slice_len.to_string())
                     .header("X-Content-Type-Options", "nosniff")
-                    .header("Cross-Origin-Resource-Policy", "same-origin")
+                    .header("Cross-Origin-Resource-Policy", "cross-origin")
                     .body(body)
                     .unwrap_or_else(|_| Response::new(Vec::new()));
             }
@@ -669,7 +664,7 @@ pub fn build_media_or_ranged_response(
                     .header(header::CONTENT_RANGE, format!("bytes */{total}"))
                     .header(header::CONTENT_LENGTH, "0")
                     .header("X-Content-Type-Options", "nosniff")
-                    .header("Cross-Origin-Resource-Policy", "same-origin")
+                    .header("Cross-Origin-Resource-Policy", "cross-origin")
                     .body(Vec::new())
                     .unwrap_or_else(|_| Response::new(Vec::new()));
             }
@@ -684,7 +679,7 @@ pub fn build_media_or_ranged_response(
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, total.to_string())
         .header("X-Content-Type-Options", "nosniff")
-        .header("Cross-Origin-Resource-Policy", "same-origin")
+        .header("Cross-Origin-Resource-Policy", "cross-origin")
         .body(body)
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
@@ -937,22 +932,35 @@ async fn fetch_proxy_url(
     cache: &SandboxProxyCache,
     range_header: Option<&str>,
     is_head: bool,
+    bypass_cache: bool,
+    card_id: Option<&str>,
+    request_accept: Option<&str>,
 ) -> Response<Vec<u8>> {
-    let mut current_url = match validate_proxy_url_static(raw_url) {
+    let canonical_raw = media_disk_cache::canonicalize_url(raw_url).unwrap_or_else(|_| raw_url.trim().to_string());
+    let mut current_url = match validate_proxy_url_static(&canonical_raw) {
         Ok(u) => u,
-        Err(err) => return text_error_response(StatusCode::FORBIDDEN, err.to_string()),
+        Err(err) => {
+            return build_proxy_error_response(
+                StatusCode::FORBIDDEN,
+                "text/plain; charset=utf-8",
+                err.to_string().into_bytes(),
+            );
+        }
     };
 
     let cache_key = current_url.as_str().to_string();
-    if let Some(hit) = cache.get_async(&cache_key).await {
-        let ct = normalize_proxy_content_type(Some(&hit.content_type), current_url.path());
-        return build_media_or_ranged_response(
-            &hit.bytes,
-            &ct,
-            "public, max-age=300",
-            range_header,
-            is_head,
-        );
+    if !bypass_cache {
+        if let Some((hit, tier)) = cache.get_async(&cache_key).await {
+            let ct = normalize_proxy_content_type(Some(&hit.content_type), current_url.path());
+            let resp = build_media_or_ranged_response(
+                &hit.bytes,
+                &ct,
+                proxy_cache_control_for_media(hit.media_kind),
+                range_header,
+                is_head,
+            );
+            return with_cache_header(resp, tier.header_value());
+        }
     }
 
     // Fast SSRF-guarded HEAD probe on uncached resources without downloading the full payload.
@@ -966,11 +974,16 @@ async fn fetch_proxy_url(
             if !use_env_proxy {
                 if let Err(err) = resolve_and_validate_proxy_target(&head_url).await {
                     return match err {
-                        ProxyValidationError::DnsFailure(e) => text_error_response(
+                        ProxyValidationError::DnsFailure(e) => build_proxy_error_response(
                             StatusCode::BAD_GATEWAY,
-                            format!("Proxy DNS error: {e}"),
+                            "text/plain; charset=utf-8",
+                            format!("Proxy DNS error: {e}").into_bytes(),
                         ),
-                        other => text_error_response(StatusCode::FORBIDDEN, other.to_string()),
+                        other => build_proxy_error_response(
+                            StatusCode::FORBIDDEN,
+                            "text/plain; charset=utf-8",
+                            other.to_string().into_bytes(),
+                        ),
                     };
                 }
             }
@@ -983,31 +996,38 @@ async fn fetch_proxy_url(
             {
                 Ok(r) => r,
                 Err(e) if e.is_timeout() => {
-                    return text_error_response(
+                    return build_proxy_error_response(
                         StatusCode::GATEWAY_TIMEOUT,
-                        "Proxy upstream timed out",
+                        "text/plain; charset=utf-8",
+                        b"Proxy upstream timed out".to_vec(),
                     );
                 }
                 Err(e) => {
-                    return text_error_response(
+                    return build_proxy_error_response(
                         StatusCode::BAD_GATEWAY,
-                        format!("Proxy upstream error: {e}"),
+                        "text/plain; charset=utf-8",
+                        format!("Proxy upstream error: {e}").into_bytes(),
                     );
                 }
             };
             let st = resp.status();
             if st.is_redirection() {
                 if hop >= PROXY_MAX_REDIRECTS {
-                    return text_error_response(StatusCode::BAD_GATEWAY, "Too many redirects");
+                    return build_proxy_error_response(
+                        StatusCode::BAD_GATEWAY,
+                        "text/plain; charset=utf-8",
+                        b"Too many redirects".to_vec(),
+                    );
                 }
                 let Some(loc) = resp
                     .headers()
                     .get(reqwest::header::LOCATION)
                     .and_then(|v| v.to_str().ok())
                 else {
-                    return text_error_response(
+                    return build_proxy_error_response(
                         StatusCode::BAD_GATEWAY,
-                        "Redirect missing Location",
+                        "text/plain; charset=utf-8",
+                        b"Redirect missing Location".to_vec(),
                     );
                 };
                 match resolve_redirect_url(&head_url, loc) {
@@ -1016,7 +1036,11 @@ async fn fetch_proxy_url(
                         continue;
                     }
                     Err(err) => {
-                        return text_error_response(StatusCode::FORBIDDEN, err.to_string());
+                        return build_proxy_error_response(
+                            StatusCode::FORBIDDEN,
+                            "text/plain; charset=utf-8",
+                            err.to_string().into_bytes(),
+                        );
                     }
                 }
             }
@@ -1043,7 +1067,8 @@ async fn fetch_proxy_url(
                 )
                 .header(header::ACCEPT_RANGES, "bytes")
                 .header("X-Content-Type-Options", "nosniff")
-                .header("Cross-Origin-Resource-Policy", "same-origin");
+                .header("Cross-Origin-Resource-Policy", "cross-origin")
+                .header("X-Elaina-Cache", "MISS");
             if let Some(len) = resp.content_length() {
                 builder = builder.header(header::CONTENT_LENGTH, len.to_string());
             }
@@ -1052,7 +1077,11 @@ async fn fetch_proxy_url(
                 .unwrap_or_else(|_| Response::new(Vec::new()));
         }
         if !head_fallback_to_get {
-            return text_error_response(StatusCode::BAD_GATEWAY, "Proxy redirect resolution failed");
+            return build_proxy_error_response(
+                StatusCode::BAD_GATEWAY,
+                "text/plain; charset=utf-8",
+                b"Proxy redirect resolution failed".to_vec(),
+            );
         }
     }
 
@@ -1060,6 +1089,12 @@ async fn fetch_proxy_url(
     // simultaneously, only one task hits upstream while peers wait on a stateful watch channel
     // carrying the leader's terminal outcome (cache hit or error status), preventing both
     // lost wakeups and O(N * timeout) retry storms on upstream errors.
+    let sf_key = if bypass_cache {
+        format!("bypass:{cache_key}")
+    } else {
+        cache_key.clone()
+    };
+
     struct InFlightGuard {
         map: Arc<
             tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<SingleflightState>>>>,
@@ -1072,6 +1107,31 @@ async fn fetch_proxy_url(
         fn finish_cached(&mut self) {
             self.completed = true;
             let _ = self.tx.send(SingleflightState::Cached);
+        }
+
+        fn finish_direct_ok(
+            &mut self,
+            content_type: &str,
+            body: Vec<u8>,
+            range_header: Option<&str>,
+            is_head: bool,
+        ) -> Response<Vec<u8>> {
+            self.completed = true;
+            let shared_body: Arc<[u8]> = Arc::from(body.as_slice());
+            let _ = self.tx.send(SingleflightState::DirectOk {
+                content_type: content_type.to_string(),
+                body: shared_body,
+            });
+            with_cache_header(
+                build_media_or_ranged_response(
+                    &body,
+                    content_type,
+                    "no-store",
+                    range_header,
+                    is_head,
+                ),
+                "BYPASS",
+            )
         }
 
         fn finish_error_response(
@@ -1088,10 +1148,9 @@ async fn fetch_proxy_url(
                 content_type: content_type.to_string(),
                 body: shared_body,
             });
-            build_response(
+            build_proxy_error_response(
                 status,
                 content_type,
-                proxy_cache_control_for_status(status),
                 if is_head { Vec::new() } else { body },
             )
         }
@@ -1147,14 +1206,14 @@ async fn fetch_proxy_url(
         let state = {
             let mut map = cache.in_flight.lock().await;
             if let Some(tx) = map
-                .get(&cache_key)
+                .get(&sf_key)
                 .filter(|tx| matches!(*tx.borrow(), SingleflightState::Pending))
             {
                 Ok(tx.subscribe())
             } else {
                 let (tx, _rx) = tokio::sync::watch::channel(SingleflightState::Pending);
                 let tx = Arc::new(tx);
-                map.insert(cache_key.clone(), Arc::clone(&tx));
+                map.insert(sf_key.clone(), Arc::clone(&tx));
                 Err(tx)
             }
         };
@@ -1171,30 +1230,42 @@ async fn fetch_proxy_url(
                 };
                 match outcome {
                     SingleflightState::Cached => {
-                        if let Some(hit) = cache.get_async(&cache_key).await {
+                        if let Some((hit, tier)) = cache.get_async(&cache_key).await {
                             let ct = normalize_proxy_content_type(
                                 Some(&hit.content_type),
                                 current_url.path(),
                             );
-                            return build_media_or_ranged_response(
+                            let resp = build_media_or_ranged_response(
                                 &hit.bytes,
                                 &ct,
-                                "public, max-age=300",
+                                proxy_cache_control_for_media(hit.media_kind),
                                 range_header,
                                 is_head,
                             );
+                            return with_cache_header(resp, tier.header_value());
                         }
                         continue;
+                    }
+                    SingleflightState::DirectOk { content_type, body } => {
+                        return with_cache_header(
+                            build_media_or_ranged_response(
+                                &body,
+                                &content_type,
+                                "no-store",
+                                range_header,
+                                is_head,
+                            ),
+                            "BYPASS",
+                        );
                     }
                     SingleflightState::Error {
                         status,
                         content_type,
                         body,
                     } => {
-                        return build_response(
+                        return build_proxy_error_response(
                             status,
                             &content_type,
-                            proxy_cache_control_for_status(status),
                             if is_head { Vec::new() } else { body.to_vec() },
                         );
                     }
@@ -1206,7 +1277,7 @@ async fn fetch_proxy_url(
             Err(tx) => {
                 break InFlightGuard {
                     map: Arc::clone(&cache.in_flight),
-                    key: cache_key.clone(),
+                    key: sf_key.clone(),
                     tx,
                     completed: false,
                 };
@@ -1215,6 +1286,7 @@ async fn fetch_proxy_url(
     };
 
     let client = shared_proxy_http_client(use_env_proxy);
+    let mut retried_with_referer = false;
 
     for hop in 0..=PROXY_MAX_REDIRECTS {
         // Pre-validate DNS/IP before issuing request when connecting directly; when an explicit
@@ -1237,13 +1309,17 @@ async fn fetch_proxy_url(
             }
         }
 
-        let mut resp = match client
+        let mut req_builder = client
             .get(current_url.clone())
             .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
-            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
-            .send()
-            .await
-        {
+            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8");
+        if retried_with_referer {
+            if let Some(referer) = current_url.host_str().and_then(host_specific_referer) {
+                req_builder = req_builder.header(reqwest::header::REFERER, referer);
+            }
+        }
+
+        let mut resp = match req_builder.send().await {
             Ok(r) => r,
             Err(e) if e.is_timeout() => {
                 return in_flight_guard.finish_text_error(
@@ -1260,6 +1336,37 @@ async fn fetch_proxy_url(
                 );
             }
         };
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::FORBIDDEN && !retried_with_referer {
+            if let Some(referer) = current_url.host_str().and_then(host_specific_referer) {
+                retried_with_referer = true;
+                resp = match client
+                    .get(current_url.clone())
+                    .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
+                    .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+                    .header(reqwest::header::REFERER, referer)
+                    .send()
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(e) if e.is_timeout() => {
+                        return in_flight_guard.finish_text_error(
+                            StatusCode::GATEWAY_TIMEOUT,
+                            "Proxy upstream timed out",
+                            is_head,
+                        );
+                    }
+                    Err(e) => {
+                        return in_flight_guard.finish_text_error(
+                            StatusCode::BAD_GATEWAY,
+                            format!("Proxy upstream error: {e}"),
+                            is_head,
+                        );
+                    }
+                };
+            }
+        }
 
         let status = resp.status();
         if status.is_redirection() {
@@ -1309,12 +1416,13 @@ async fn fetch_proxy_url(
             }
         }
 
-        let content_type = normalize_proxy_content_type(
-            resp.headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok()),
-            current_url.path(),
-        );
+        let raw_upstream_ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let fallback_content_type =
+            normalize_proxy_content_type(raw_upstream_ct.as_deref(), current_url.path());
 
         let mut body = Vec::new();
         while let Some(chunk) = match resp.chunk().await {
@@ -1350,18 +1458,73 @@ async fn fetch_proxy_url(
         let status_code =
             StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         if status_code == StatusCode::OK {
-            let shared: Arc<[u8]> = Arc::from(body.as_slice());
-            cache.insert_async(cache_key, shared, content_type.clone());
-            in_flight_guard.finish_cached();
-            return build_media_or_ranged_response(
+            match media_disk_cache::classify_payload_for_cache(
                 &body,
-                &content_type,
-                "public, max-age=300",
-                range_header,
-                is_head,
-            );
+                raw_upstream_ct.as_deref(),
+                current_url.path(),
+            ) {
+                Ok((normalized_ct, media_kind)) => {
+                    let shared: Arc<[u8]> = Arc::from(body.as_slice());
+                    cache.insert_async(
+                        cache_key,
+                        shared,
+                        normalized_ct.clone(),
+                        media_kind,
+                        card_id.map(str::to_string),
+                    );
+                    in_flight_guard.finish_cached();
+                    let resp = build_media_or_ranged_response(
+                        &body,
+                        &normalized_ct,
+                        proxy_cache_control_for_media(media_kind),
+                        range_header,
+                        is_head,
+                    );
+                    return with_cache_header(resp, "MISS");
+                }
+                Err(PutOutcome::RejectedHtml) => {
+                    let expects_media = request_accept_expects_media(request_accept)
+                        || media_disk_cache::url_or_mime_expects_media(current_url.path(), None)
+                        || media_disk_cache::looks_like_error_or_challenge_html(&body);
+                    if expects_media {
+                        return in_flight_guard.finish_text_error(
+                            StatusCode::BAD_GATEWAY,
+                            "Upstream returned HTML/challenge error page instead of media",
+                            is_head,
+                        );
+                    }
+                    // Legitimate remote HTML fragment fetched via sandbox `$.load()` / `fetch()`:
+                    // serve without persisting to disk cache.
+                    return in_flight_guard.finish_direct_ok(
+                        &fallback_content_type,
+                        body,
+                        range_header,
+                        is_head,
+                    );
+                }
+                Err(PutOutcome::RejectedInvalidMedia) => {
+                    return in_flight_guard.finish_text_error(
+                        StatusCode::BAD_GATEWAY,
+                        "Upstream returned invalid or corrupted media payload",
+                        is_head,
+                    );
+                }
+                Err(PutOutcome::RejectedEmptyOrOversized) => {
+                    return in_flight_guard.finish_text_error(
+                        StatusCode::BAD_GATEWAY,
+                        "Upstream returned empty or oversized payload",
+                        is_head,
+                    );
+                }
+                Err(PutOutcome::Stored { .. }) => unreachable!(),
+            }
         }
-        return in_flight_guard.finish_error_response(status_code, &content_type, body, is_head);
+        return in_flight_guard.finish_error_response(
+            status_code,
+            &fallback_content_type,
+            body,
+            is_head,
+        );
     }
 
     in_flight_guard.finish_text_error(
@@ -1665,17 +1828,42 @@ pub async fn handle_sandbox_request(
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
         .map(ToOwned::to_owned);
+    let accept_header = request
+        .headers()
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
 
     let uri = request.uri();
     let path = uri.path();
     if path == "/proxy" {
         let Some(query) = uri.query() else {
-            return text_error_response(StatusCode::BAD_REQUEST, "Missing ?url= query parameter");
+            return build_proxy_error_response(
+                StatusCode::BAD_REQUEST,
+                "text/plain; charset=utf-8",
+                b"Missing ?url= query parameter".to_vec(),
+            );
         };
         let Some(target) = extract_query_param(query, "url") else {
-            return text_error_response(StatusCode::BAD_REQUEST, "Invalid or missing url parameter");
+            return build_proxy_error_response(
+                StatusCode::BAD_REQUEST,
+                "text/plain; charset=utf-8",
+                b"Invalid or missing url parameter".to_vec(),
+            );
         };
-        return fetch_proxy_url(&target, cache, range_header.as_deref(), is_head).await;
+        let bypass_cache = extract_query_param(query, "bypass_cache")
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let card_id = extract_query_param(query, "card").filter(|s| !s.trim().is_empty());
+        return fetch_proxy_url(
+            &target,
+            cache,
+            range_header.as_deref(),
+            is_head,
+            bypass_cache,
+            card_id.as_deref(),
+            accept_header.as_deref(),
+        )
+        .await;
     }
 
     if path == "/gallery" {
@@ -1828,11 +2016,12 @@ mod tests {
     fn proxy_disk_cache_persists_across_restarts_and_purges_cleanly() {
         let dir = std::env::temp_dir().join(format!(
             "elaina_proxy_disk_cache_{}",
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
+        let webp_payload = b"RIFF\x24\x00\x00\x00WEBPVP8 demo".to_vec();
         let c1 = SandboxProxyCache::with_capacity_and_disk(
             1024,
             Duration::from_secs(60),
@@ -1840,7 +2029,7 @@ mod tests {
         );
         c1.insert(
             "https://files.catbox.moe/demo.webp".into(),
-            vec![1, 2, 3, 4],
+            webp_payload.clone(),
             "image/webp".into(),
         );
 
@@ -1851,8 +2040,13 @@ mod tests {
             Some(dir.clone()),
         );
         let hit = c2.get("https://files.catbox.moe/demo.webp").expect("disk cache hit");
-        assert_eq!(&*hit.bytes, &[1, 2, 3, 4]);
+        assert_eq!(&*hit.bytes, webp_payload.as_slice());
         assert_eq!(hit.content_type, "image/webp");
+        assert_eq!(hit.media_kind, MediaKind::Image);
+        assert_eq!(
+            proxy_cache_control_for_media(hit.media_kind),
+            "public, max-age=31536000, immutable"
+        );
 
         c2.purge();
         assert!(c2.get("https://files.catbox.moe/demo.webp").is_none());
@@ -1958,7 +2152,7 @@ mod tests {
     #[test]
     fn sandbox_proxy_cache_default_resolves_disk_dir_lazily() {
         let cache = SandboxProxyCache::default();
-        assert!(matches!(cache.disk_dir, ProxyDiskDir::LazyProjectRoot));
+        assert!(cache.disk.is_some());
         let resolved = cache.resolve_disk_dir().expect("lazy disk_dir");
         assert!(resolved.ends_with(Path::new("Data").join("Theater").join("proxy_cache")));
     }
@@ -1967,8 +2161,8 @@ mod tests {
     async fn local_font_head_sets_content_length_without_body_and_preserves_plus_in_path() {
         let root = std::env::temp_dir().join(format!(
             "elaina_sandbox_fonts_plus_head_{}",
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
@@ -2021,8 +2215,8 @@ mod tests {
     fn local_font_resolver_allows_valid_fonts_and_blocks_traversal_or_bad_extensions() {
         let root = std::env::temp_dir().join(format!(
             "elaina_sandbox_fonts_test_{}",
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
@@ -2146,23 +2340,26 @@ mod tests {
             Some(dir.clone()),
         );
         let url = "https://cdn.example.com/font/lxgw.woff2";
-        cache.insert(url.to_string(), vec![1u8, 2, 3, 4, 5], "font/woff2".into());
-        assert_eq!(cache.total_bytes(), 5);
+        let woff2_bytes = b"wOF2\x00\x01\x00\x00font".to_vec();
+        cache.insert(url.to_string(), woff2_bytes.clone(), "font/woff2".into());
+        assert_eq!(cache.total_bytes(), woff2_bytes.len());
 
         let freed = cache.purge_memory();
-        assert_eq!(freed, 5);
+        assert_eq!(freed, woff2_bytes.len());
         assert_eq!(cache.total_bytes(), 0);
-        let disk_files = std::fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("bin"))
-            .count();
-        assert_eq!(disk_files, 1, "purge_memory must keep disk cache files intact");
+        let stats = cache.stats();
+        assert_eq!(stats.ram_bytes, 0);
+        assert_eq!(
+            stats.disk.as_ref().map(|d| d.entry_count),
+            Some(1),
+            "purge_memory must keep disk cache entries intact"
+        );
 
         // Subsequent lookup reloads from persistent disk cache cleanly.
         let reloaded = cache.get(url).expect("disk cache hit after purge_memory");
-        assert_eq!(&*reloaded.bytes, &[1u8, 2, 3, 4, 5]);
+        assert_eq!(&*reloaded.bytes, woff2_bytes.as_slice());
         assert_eq!(reloaded.content_type, "font/woff2");
+        assert_eq!(reloaded.media_kind, MediaKind::Font);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2269,6 +2466,56 @@ mod tests {
         assert_eq!(
             normalize_proxy_content_type(Some("audio/mpeg"), "/cdn/download?id=123"),
             "audio/mpeg"
+        );
+    }
+
+    #[test]
+    fn proxy_responses_allow_cross_origin_while_sandbox_assets_stay_same_origin() {
+        let proxy_ok = build_media_or_ranged_response(
+            b"\x89PNG\r\n\x1a\n",
+            "image/png",
+            "public, max-age=300",
+            None,
+            false,
+        );
+        assert_eq!(
+            proxy_ok.headers().get("Cross-Origin-Resource-Policy").unwrap(),
+            "cross-origin"
+        );
+
+        let proxy_partial = build_media_or_ranged_response(
+            b"0123456789",
+            "image/png",
+            "public, max-age=300",
+            Some("bytes=0-3"),
+            false,
+        );
+        assert_eq!(
+            proxy_partial.headers().get("Cross-Origin-Resource-Policy").unwrap(),
+            "cross-origin"
+        );
+
+        let sandbox_asset = build_response(
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            "no-cache",
+            b"<!doctype html>".to_vec(),
+        );
+        assert_eq!(
+            sandbox_asset.headers().get("Cross-Origin-Resource-Policy").unwrap(),
+            "same-origin"
+        );
+
+        let local_file = build_file_response(
+            StatusCode::OK,
+            "font/woff2",
+            "public, max-age=86400",
+            4,
+            b"font".to_vec(),
+        );
+        assert_eq!(
+            local_file.headers().get("Cross-Origin-Resource-Policy").unwrap(),
+            "same-origin"
         );
     }
 }

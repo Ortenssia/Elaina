@@ -7,19 +7,40 @@
 //! Supported bindings:
 //! - `getvar(path, opts?)`, `setvar(path, val)`
 //! - `getwi(bookOrNull, entryName)` (including disabled lorebook entries & nested EJS)
+//! - `activewi(bookOrNull, entryName, active)` (dynamic worldbook activation overrides)
+//! - `YAML.stringify(val, opts?)`, `YAML.parse(str)` (backed by Rust `serde_yaml`)
 //! - `print(...)` / `echo(...)`
-//! - `variables`, `stat_data`, `char`, `user`, `lastUserMessage`, `lastCharMessage`
-//! - Lightweight Lodash `_` helpers (`get`, `set`, `has`, `isEmpty`, `cloneDeep`, `clamp`, etc.)
+//! - `variables`, `stat_data`, `chat`, `char`, `user`, `name1`, `name2`, `lastUserMessage`, `lastCharMessage`
+//! - `getMessageVar`, `getVariables`, `format_message_variable`, `getWorldInfoData`
+//! - Read-only `SillyTavern`, `TavernHelper`, `Mvu` shims
+//! - Lightweight Lodash `_` helpers (`get`, `set`, `has`, `isEmpty`, `cloneDeep`, `clamp`, `chain`, etc.)
 
 use std::collections::BTreeMap;
 
-use boa_engine::{Context, Source};
+use boa_engine::{
+    js_string, Context, JsArgs, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source,
+};
 use serde_json::{json, Value};
 
 use crate::domain::stage::{LorebookEntry, PromptBlock};
 
 const MAX_LOOP_ITERATIONS: u64 = 25_000;
 const MAX_RECURSION_DEPTH: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EjsChatMessage {
+    pub message: String,
+    pub is_user: bool,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EjsWorldInfoOverride {
+    pub book_name: Option<String>,
+    pub entry_id: Option<String>,
+    pub entry_name: String,
+    pub active: bool,
+}
 
 pub struct EjsEvalContext<'a> {
     pub char_name: &'a str,
@@ -39,6 +60,7 @@ pub struct EjsEvalResult {
     pub output: String,
     pub evaluated: bool,
     pub warnings: Vec<String>,
+    pub world_info_overrides: Vec<EjsWorldInfoOverride>,
 }
 
 /// Reusable per-turn Boa JS session for evaluating multiple `<% %>` EJS blocks
@@ -54,6 +76,8 @@ pub struct EjsEvalSession<'a> {
     lorebook_book_names: &'a [String],
     preset_prompts: &'a [PromptBlock],
     history_messages: &'a [String],
+    chat_messages: Option<&'a [EjsChatMessage]>,
+    run_type: &'a str,
     js_ctx: Option<Context>,
     init_error: Option<String>,
 }
@@ -82,6 +106,8 @@ impl<'a> EjsEvalSession<'a> {
             lorebook_book_names: &[],
             preset_prompts,
             history_messages,
+            chat_messages: None,
+            run_type: "normal",
             js_ctx: None,
             init_error: None,
         }
@@ -89,6 +115,18 @@ impl<'a> EjsEvalSession<'a> {
 
     pub fn with_lorebook_book_names(mut self, names: &'a [String]) -> Self {
         self.lorebook_book_names = names;
+        self
+    }
+
+    pub fn with_chat_messages(mut self, messages: &'a [EjsChatMessage]) -> Self {
+        self.chat_messages = Some(messages);
+        self
+    }
+
+    pub fn with_run_type(mut self, run_type: &'a str) -> Self {
+        if !run_type.trim().is_empty() {
+            self.run_type = run_type.trim();
+        }
         self
     }
 
@@ -112,10 +150,33 @@ impl<'a> EjsEvalSession<'a> {
                         .get(idx)
                         .map(String::as_str)
                         .unwrap_or("");
+                    let uid = entry
+                        .id
+                        .parse::<i64>()
+                        .map(Value::from)
+                        .unwrap_or_else(|_| {
+                            if entry.id.is_empty() {
+                                Value::from(idx as u64)
+                            } else {
+                                Value::String(entry.id.clone())
+                            }
+                        });
                     json!({
+                        "uid": uid,
+                        "id": entry.id,
                         "book": book,
                         "name": entry.name,
+                        "comment": entry.name,
                         "content": entry.content,
+                        "key": entry.keys,
+                        "keys": entry.keys,
+                        "keysecondary": entry.secondary_keys,
+                        "enabled": entry.enabled,
+                        "disable": !entry.enabled,
+                        "constant": entry.constant,
+                        "order": entry.order,
+                        "priority": entry.priority,
+                        "depth": entry.depth,
                         "compiled": compiled,
                     })
                 })
@@ -139,6 +200,54 @@ impl<'a> EjsEvalSession<'a> {
                     })
                 })
                 .collect();
+            let chat_payload: Vec<Value> = if let Some(msgs) = self.chat_messages {
+                msgs.iter()
+                    .enumerate()
+                    .map(|(idx, msg)| {
+                        json!({
+                            "mes": msg.message,
+                            "message": msg.message,
+                            "is_user": msg.is_user,
+                            "name": msg.name,
+                            "message_id": idx,
+                        })
+                    })
+                    .collect()
+            } else {
+                self.history_messages
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, text)| {
+                        let is_user = if !self.last_user_message.is_empty()
+                            && text == self.last_user_message
+                            && text != self.last_char_message
+                        {
+                            true
+                        } else if !self.last_char_message.is_empty()
+                            && text == self.last_char_message
+                            && text != self.last_user_message
+                        {
+                            false
+                        } else if self.history_messages.len() == 1 {
+                            !self.last_user_message.is_empty() && self.last_char_message.is_empty()
+                        } else {
+                            idx % 2 == 1
+                        };
+                        let name = if is_user {
+                            self.user_name
+                        } else {
+                            self.char_name
+                        };
+                        json!({
+                            "mes": text,
+                            "message": text,
+                            "is_user": is_user,
+                            "name": name,
+                            "message_id": idx,
+                        })
+                    })
+                    .collect()
+            };
 
             let stat_json = serde_json::to_string(
                 self.stat_data
@@ -153,6 +262,8 @@ impl<'a> EjsEvalSession<'a> {
                 serde_json::to_string(&preset_payload).unwrap_or_else(|_| "[]".to_string());
             let history_json =
                 serde_json::to_string(self.history_messages).unwrap_or_else(|_| "[]".to_string());
+            let chat_json =
+                serde_json::to_string(&chat_payload).unwrap_or_else(|_| "[]".to_string());
             let char_json =
                 serde_json::to_string(self.char_name).unwrap_or_else(|_| "\"\"".to_string());
             let user_json =
@@ -161,6 +272,8 @@ impl<'a> EjsEvalSession<'a> {
                 .unwrap_or_else(|_| "\"\"".to_string());
             let last_char_json = serde_json::to_string(self.last_char_message)
                 .unwrap_or_else(|_| "\"\"".to_string());
+            let run_type_json = serde_json::to_string(self.run_type)
+                .unwrap_or_else(|_| "\"normal\"".to_string());
 
             let init_script = build_ejs_session_bootstrap(
                 &stat_json,
@@ -168,10 +281,12 @@ impl<'a> EjsEvalSession<'a> {
                 &lore_json,
                 &preset_json,
                 &history_json,
+                &chat_json,
                 &char_json,
                 &user_json,
                 &last_user_json,
                 &last_char_json,
+                &run_type_json,
             );
 
             let mut js_ctx = Context::default();
@@ -181,6 +296,24 @@ impl<'a> EjsEvalSession<'a> {
             js_ctx
                 .runtime_limits_mut()
                 .set_recursion_limit(MAX_RECURSION_DEPTH);
+            if let Err(err) = js_ctx.register_global_builtin_callable(
+                js_string!("__elainaYamlStringify"),
+                2,
+                NativeFunction::from_fn_ptr(native_yaml_stringify),
+            ) {
+                let msg = format!("EJS 模板沙箱 YAML.stringify 注册失败: {err}");
+                self.init_error = Some(msg.clone());
+                return Err(msg);
+            }
+            if let Err(err) = js_ctx.register_global_builtin_callable(
+                js_string!("__elainaYamlParse"),
+                1,
+                NativeFunction::from_fn_ptr(native_yaml_parse),
+            ) {
+                let msg = format!("EJS 模板沙箱 YAML.parse 注册失败: {err}");
+                self.init_error = Some(msg.clone());
+                return Err(msg);
+            }
             if let Err(err) = js_ctx.eval(Source::from_bytes(init_script.as_bytes())) {
                 let msg = format!("EJS 模板沙箱初始化失败: {err}");
                 self.init_error = Some(msg.clone());
@@ -213,6 +346,7 @@ impl<'a> EjsEvalSession<'a> {
                 output: template.to_string(),
                 evaluated: false,
                 warnings: Vec::new(),
+                world_info_overrides: Vec::new(),
             };
         }
 
@@ -229,6 +363,7 @@ impl<'a> EjsEvalSession<'a> {
                     output: template.to_string(),
                     evaluated: false,
                     warnings: vec![err],
+                    world_info_overrides: Vec::new(),
                 };
             }
         };
@@ -244,6 +379,7 @@ impl<'a> EjsEvalSession<'a> {
                         output: template.to_string(),
                         evaluated: false,
                         warnings: vec![format!("EJS 模板结果转换失败: {err}")],
+                        world_info_overrides: Vec::new(),
                     };
                 }
             },
@@ -252,6 +388,7 @@ impl<'a> EjsEvalSession<'a> {
                     output: template.to_string(),
                     evaluated: false,
                     warnings: vec![format!("EJS 模板沙箱执行中止: {err}")],
+                    world_info_overrides: Vec::new(),
                 };
             }
         };
@@ -263,6 +400,7 @@ impl<'a> EjsEvalSession<'a> {
                     output: template.to_string(),
                     evaluated: false,
                     warnings: vec![format!("EJS 模板输出解析失败: {err}")],
+                    world_info_overrides: Vec::new(),
                 };
             }
         };
@@ -286,6 +424,39 @@ impl<'a> EjsEvalSession<'a> {
             }
         }
 
+        let mut world_info_overrides = Vec::new();
+        if let Some(arr) = parsed.get("worldInfoOverrides").and_then(Value::as_array) {
+            for item in arr {
+                let Some(entry_name) = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let active = item.get("active").and_then(Value::as_bool).unwrap_or(true);
+                let book_name = item
+                    .get("book")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let entry_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                world_info_overrides.push(EjsWorldInfoOverride {
+                    book_name,
+                    entry_id,
+                    entry_name: entry_name.to_string(),
+                    active,
+                });
+            }
+        }
+
         let mut warnings = Vec::new();
         if let Some(err_msg) = parsed.get("err").and_then(Value::as_str) {
             if !err_msg.trim().is_empty() {
@@ -303,6 +474,7 @@ impl<'a> EjsEvalSession<'a> {
             output,
             evaluated: true,
             warnings,
+            world_info_overrides,
         }
     }
 }
@@ -315,6 +487,7 @@ pub fn evaluate_ejs_template(template: &str, ctx: &mut EjsEvalContext<'_>) -> Ej
             output: template.to_string(),
             evaluated: false,
             warnings: Vec::new(),
+            world_info_overrides: Vec::new(),
         };
     }
     let mut session = EjsEvalSession::new(
@@ -331,6 +504,80 @@ pub fn evaluate_ejs_template(template: &str, ctx: &mut EjsEvalContext<'_>) -> Ej
     session.evaluate(template, ctx.local_vars)
 }
 
+fn yaml_value_to_json(val: serde_yaml::Value) -> Value {
+    match val {
+        serde_yaml::Value::Null => Value::Null,
+        serde_yaml::Value::Bool(b) => Value::Bool(b),
+        serde_yaml::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Value::Number(i.into())
+            } else if let Some(u) = n.as_u64() {
+                Value::Number(u.into())
+            } else if let Some(f) = n.as_f64() {
+                serde_json::Number::from_f64(f)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            }
+        }
+        serde_yaml::Value::String(s) => Value::String(s),
+        serde_yaml::Value::Sequence(seq) => {
+            Value::Array(seq.into_iter().map(yaml_value_to_json).collect())
+        }
+        serde_yaml::Value::Mapping(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let key = match k {
+                    serde_yaml::Value::String(s) => s,
+                    serde_yaml::Value::Number(n) => n.to_string(),
+                    serde_yaml::Value::Bool(b) => b.to_string(),
+                    serde_yaml::Value::Null => "null".to_string(),
+                    other => serde_yaml::to_string(&other)
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default(),
+                };
+                out.insert(key, yaml_value_to_json(v));
+            }
+            Value::Object(out)
+        }
+        serde_yaml::Value::Tagged(tagged) => yaml_value_to_json(tagged.value),
+    }
+}
+
+fn native_yaml_stringify(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let json_arg = args.get_or_undefined(0);
+    if json_arg.is_undefined() {
+        return Ok(JsValue::from(js_string!("")));
+    }
+    let json_str = json_arg.to_string(ctx)?.to_std_string_escaped();
+    let parsed: Value = serde_json::from_str(&json_str).map_err(|err| {
+        JsNativeError::typ().with_message(format!("YAML.stringify input error: {err}"))
+    })?;
+    let yaml_str = serde_yaml::to_string(&parsed).map_err(|err| {
+        JsNativeError::error().with_message(format!("YAML.stringify error: {err}"))
+    })?;
+    Ok(JsValue::from(JsString::from(yaml_str)))
+}
+
+fn native_yaml_parse(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let yaml_arg = args.get_or_undefined(0);
+    if yaml_arg.is_null_or_undefined() {
+        return Ok(JsValue::from(js_string!("null")));
+    }
+    let yaml_str = yaml_arg.to_string(ctx)?.to_std_string_escaped();
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml_str).map_err(|err| {
+        JsNativeError::syntax().with_message(format!("YAML.parse error: {err}"))
+    })?;
+    let json_val = yaml_value_to_json(parsed);
+    let json_str = serde_json::to_string(&json_val).unwrap_or_else(|_| "null".to_string());
+    Ok(JsValue::from(JsString::from(json_str)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_ejs_session_bootstrap(
     stat_json: &str,
@@ -338,10 +585,12 @@ fn build_ejs_session_bootstrap(
     lore_json: &str,
     preset_json: &str,
     history_json: &str,
+    chat_json: &str,
     char_json: &str,
     user_json: &str,
     last_user_json: &str,
     last_char_json: &str,
+    run_type_json: &str,
 ) -> String {
     format!(
         r#"(function() {{
@@ -351,16 +600,73 @@ const __globalVars = {global_json};
 const __lorebook = {lore_json};
 const __presets = {preset_json};
 const __history = {history_json};
+const chat = {chat_json};
+const __activeWiOverrides = [];
 const char = {char_json};
 const user = {user_json};
 const charName = char;
 const userName = user;
+const name1 = user;
+const name2 = char;
 const lastUserMessage = {last_user_json};
 const lastCharMessage = {last_char_json};
 const lastMessage = (__history.length > 0 ? String(__history[__history.length - 1] || "") : (lastUserMessage || lastCharMessage));
 const lastMessageId = __history.length > 0 ? __history.length - 1 : -1;
+const runType = {run_type_json};
+const is_first_turn = __history.length <= 1;
+function __isFirstTurnFn() {{ return is_first_turn; }}
+function getChatLength() {{ return __history.length; }}
 const stat_data = __statData;
 const variables = {{ stat_data: __statData }};
+
+function __sanitizeForJson(val, seen) {{
+  if (val === undefined || typeof val === "function" || typeof val === "symbol") return undefined;
+  if (val === null) return null;
+  if (typeof val === "bigint") return Number(val);
+  if (typeof val === "number") return Number.isFinite(val) ? val : null;
+  if (typeof val !== "object") return val;
+  if (seen.has(val)) return "[Circular]";
+  seen.add(val);
+  try {{
+    if (Array.isArray(val)) {{
+      const out = [];
+      for (let i = 0; i < val.length; i++) {{
+        const item = __sanitizeForJson(val[i], seen);
+        out.push(item === undefined ? null : item);
+      }}
+      return out;
+    }}
+    const out = {{}};
+    for (const [k, v] of Object.entries(val)) {{
+      const cleaned = __sanitizeForJson(v, seen);
+      if (cleaned !== undefined) out[k] = cleaned;
+    }}
+    return out;
+  }} finally {{
+    seen.delete(val);
+  }}
+}}
+
+const YAML = {{
+  stringify: function(val, opts) {{
+    if (val === undefined) return "";
+    const cleaned = __sanitizeForJson(val, new Set());
+    if (cleaned === undefined) return "";
+    const jsonStr = JSON.stringify(cleaned);
+    const optsStr = opts && typeof opts === "object"
+      ? JSON.stringify(__sanitizeForJson(opts, new Set()) || {{}})
+      : "";
+    return globalThis.__elainaYamlStringify(jsonStr, optsStr);
+  }},
+  parse: function(str) {{
+    if (str === null || str === undefined) return null;
+    const raw = String(str);
+    if (!raw.trim()) return null;
+    const jsonStr = globalThis.__elainaYamlParse(raw);
+    return JSON.parse(jsonStr);
+  }},
+}};
+globalThis.YAML = YAML;
 
 function __splitPath(p) {{
   if (Array.isArray(p)) return p.map(String);
@@ -513,6 +819,7 @@ const _ = {{
   isBoolean: (v) => typeof v === "boolean",
   isFunction: (v) => typeof v === "function",
   isObject: (v) => v !== null && (typeof v === "object" || typeof v === "function"),
+  isObjectLike: (v) => v !== null && typeof v === "object",
   isPlainObject: (v) => v !== null && typeof v === "object" && !Array.isArray(v),
   isArray: Array.isArray,
   isNumber: (v) => typeof v === "number" && !Number.isNaN(v),
@@ -644,8 +951,15 @@ const _ = {{
     }}
     return col;
   }},
+  forOwn: (obj, iter) => {{
+    if (!obj || typeof obj !== "object" || typeof iter !== "function") return obj;
+    for (const [k, v] of Object.entries(obj)) {{
+      if (iter(v, k, obj) === false) break;
+    }}
+    return obj;
+  }},
   each: (col, iter) => _.forEach(col, iter),
-  reduce: (col, iter, acc) => {{
+  reduce: function(col, iter, acc) {{
     const entries = __toEntries(col);
     let i = 0;
     let res = acc;
@@ -657,6 +971,24 @@ const _ = {{
     for (; i < entries.length; i++) res = iter(res, entries[i][1], entries[i][0], col);
     return res;
   }},
+  mapKeys: (obj, iter) => {{
+    const out = {{}};
+    if (!obj || typeof obj !== "object") return out;
+    const fn = __iteratee(iter);
+    for (const [k, v] of Object.entries(obj)) {{
+      out[String(fn(v, k, obj))] = v;
+    }}
+    return out;
+  }},
+  mapValues: (obj, iter) => {{
+    const out = {{}};
+    if (!obj || typeof obj !== "object") return out;
+    const fn = __iteratee(iter);
+    for (const [k, v] of Object.entries(obj)) {{
+      out[k] = fn(v, k, obj);
+    }}
+    return out;
+  }},
   pick: (obj, ...paths) => {{
     const out = {{}};
     if (!obj || typeof obj !== "object") return out;
@@ -666,12 +998,30 @@ const _ = {{
     }}
     return out;
   }},
+  pickBy: (obj, pred) => {{
+    const out = {{}};
+    if (!obj || typeof obj !== "object") return out;
+    const fn = pred === undefined ? ((v) => Boolean(v)) : __iteratee(pred);
+    for (const [k, v] of Object.entries(obj)) {{
+      if (fn(v, k, obj)) out[k] = v;
+    }}
+    return out;
+  }},
   omit: (obj, ...paths) => {{
     const out = {{}};
     if (!obj || typeof obj !== "object") return out;
     const drop = new Set(paths.reduce((a, p) => a.concat(Array.isArray(p) ? p : [p]), []).map(String));
     for (const k of Object.keys(obj)) {{
       if (!drop.has(k)) out[k] = obj[k];
+    }}
+    return out;
+  }},
+  omitBy: (obj, pred) => {{
+    const out = {{}};
+    if (!obj || typeof obj !== "object") return out;
+    const fn = pred === undefined ? ((v) => Boolean(v)) : __iteratee(pred);
+    for (const [k, v] of Object.entries(obj)) {{
+      if (!fn(v, k, obj)) out[k] = v;
     }}
     return out;
   }},
@@ -867,10 +1217,49 @@ const _ = {{
   repeat: (s, n) => String(s || "").repeat(Math.max(0, Number(n) || 0)),
   escape: (s) => String(s || "").replace(/[&<>"']/g, (c) => ({{ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }}[c])),
   unescape: (s) => String(s || "").replace(/&(amp|lt|gt|quot);|&#39;/g, (m, k) => k ? ({{ amp: "&", lt: "<", gt: ">", quot: '"' }}[k]) : "'"),
+  escapeRegExp: (s) => String(s === null || s === undefined ? "" : s).replace(/[\\^$.*+?()[\]{{}}|]/g, "\\$&"),
+  slice: (arr, start, end) => (Array.isArray(arr) || typeof arr === "string") ? arr.slice(start, end) : __toValues(arr).slice(start, end),
+  join: (arr, sep) => Array.isArray(arr) ? arr.join(sep === undefined ? "," : sep) : __toValues(arr).join(sep === undefined ? "," : sep),
   noop: () => undefined,
   identity: (v) => v,
   constant: (v) => () => v,
+  chain: (val) => __makeChain(val),
 }};
+
+function __makeChain(val) {{
+  const wrap = (next) => __makeChain(next);
+  const chainObj = {{
+    value: () => val,
+    valueOf: () => val,
+    toJSON: () => val,
+    tap: (fn) => {{ if (typeof fn === "function") fn(val); return wrap(val); }},
+    thru: (fn) => wrap(typeof fn === "function" ? fn(val) : val),
+    reverse: () => wrap(Array.isArray(val) ? val.slice().reverse() : __toValues(val).slice().reverse()),
+    concat: (...args) => wrap((Array.isArray(val) ? val : [val]).concat(...args)),
+  }};
+  const methods = [
+    "filter", "reject", "map", "flatMap", "uniq", "uniqBy",
+    "sortBy", "orderBy", "slice", "take", "takeRight", "drop", "dropRight",
+    "compact", "flatten", "flattenDeep", "chunk",
+    "values", "keys", "entries", "toPairs", "fromPairs",
+    "pick", "omit", "pickBy", "omitBy", "mapValues", "mapKeys",
+    "groupBy", "keyBy", "countBy", "partition",
+    "reduce", "join", "size", "first", "last", "head", "tail", "initial",
+    "find", "findLast", "findIndex", "some", "every", "includes",
+    "forEach", "each", "forOwn",
+    "sum", "sumBy", "mean", "meanBy", "min", "minBy", "max", "maxBy",
+    "defaults", "defaultsDeep", "merge", "assign", "clone", "cloneDeep",
+  ];
+  for (let i = 0; i < methods.length; i++) {{
+    const m = methods[i];
+    chainObj[m] = function() {{
+      const args = [val];
+      for (let j = 0; j < arguments.length; j++) args.push(arguments[j]);
+      return wrap(_[m].apply(_, args));
+    }};
+  }}
+  return chainObj;
+}}
 
 function __coerceVar(val) {{
   if (typeof val !== "string") return val;
@@ -930,6 +1319,122 @@ function setGlobalVar(path, val) {{
   return "";
 }}
 
+function get_message_variable(path, defaults) {{
+  const def = (defaults && typeof defaults === "object" && !Array.isArray(defaults))
+    ? ("defaults" in defaults ? defaults.defaults : ("default" in defaults ? defaults.default : defaults))
+    : defaults;
+  const key = String(path || "").trim();
+  if (!key || key === "stat_data") return __statData;
+  const sub = key.startsWith("stat_data.") || key.startsWith("stat_data/")
+    ? key.slice("stat_data.".length)
+    : key;
+  const v = __getPath(__statData, sub, undefined);
+  return v !== undefined ? v : def;
+}}
+const getMessageVar = get_message_variable;
+
+function __unwrapMvuValue(v) {{
+  if (v === null || v === undefined) return v;
+  if (Array.isArray(v)) {{
+    if (v.length === 2 && typeof v[1] === "string") {{
+      const inner = v[0];
+      if (inner && typeof inner === "object" && !Array.isArray(inner)) {{
+        return __unwrapMvuValue(inner);
+      }}
+      return inner;
+    }}
+    return v.map(__unwrapMvuValue);
+  }}
+  if (typeof v === "object") {{
+    const out = {{}};
+    for (const [k, val] of Object.entries(v)) {{
+      if (k === "$meta" || k === "$schema" || k === "__meta" || k.startsWith("$__")) continue;
+      out[k] = __unwrapMvuValue(val);
+    }}
+    return out;
+  }}
+  return v;
+}}
+
+function format_message_variable(path, defaults) {{
+  const raw = get_message_variable(path, defaults);
+  if (raw === undefined || raw === null) return "";
+  const unwrapped = __unwrapMvuValue(raw);
+  if (unwrapped === undefined || unwrapped === null) return "";
+  if (typeof unwrapped === "string" || typeof unwrapped === "number" || typeof unwrapped === "boolean") {{
+    return String(unwrapped);
+  }}
+  if (typeof unwrapped === "object" && !Array.isArray(unwrapped) && Object.keys(unwrapped).length === 0) {{
+    return "";
+  }}
+  return YAML.stringify(unwrapped).trim();
+}}
+
+function getVariables(opts) {{
+  const scope = typeof opts === "string"
+    ? opts.trim().toLowerCase()
+    : (opts && typeof opts === "object" && typeof opts.type === "string"
+        ? opts.type.trim().toLowerCase()
+        : "chat");
+  if (scope === "global") {{
+    const out = {{}};
+    for (const [k, v] of Object.entries(__globalVars)) out[k] = __coerceVar(v);
+    return out;
+  }}
+  if (scope === "message") {{
+    return {{ stat_data: __statData }};
+  }}
+  const out = {{}};
+  if (scope === "all") {{
+    for (const [k, v] of Object.entries(__globalVars)) out[k] = __coerceVar(v);
+  }}
+  for (const [k, v] of Object.entries(__localVars)) out[k] = __coerceVar(v);
+  out.stat_data = __statData;
+  return out;
+}}
+
+function define(key, val) {{
+  const k = String(key || "").trim();
+  if (!k) return "";
+  setvar(k, val);
+  return "";
+}}
+
+const local = new Proxy(__localVars, {{
+  get(target, prop) {{
+    if (typeof prop !== "string") return target[prop];
+    if (prop in target) return __coerceVar(target[prop]);
+    return undefined;
+  }},
+  set(_target, prop, value) {{
+    if (typeof prop === "string") setvar(prop, value);
+    return true;
+  }},
+  deleteProperty(target, prop) {{
+    if (typeof prop === "string") {{
+      delete target[prop];
+      if (prop !== "stat_data") delete variables[prop];
+    }}
+    return true;
+  }},
+}});
+
+const global = new Proxy(__globalVars, {{
+  get(target, prop) {{
+    if (typeof prop !== "string") return target[prop];
+    if (prop in target) return __coerceVar(target[prop]);
+    return undefined;
+  }},
+  set(_target, prop, value) {{
+    if (typeof prop === "string") setGlobalVar(prop, value);
+    return true;
+  }},
+  deleteProperty(target, prop) {{
+    if (typeof prop === "string") delete target[prop];
+    return true;
+  }},
+}});
+
 function incvar(path, delta) {{
   const step = delta === undefined ? 1 : Number(delta);
   const cur = Number(getvar(path, {{ defaults: 0 }})) || 0;
@@ -983,15 +1488,20 @@ function substituteParams(raw) {{
 }}
 
 function getChatMessages(range) {{
-  const len = __history.length;
+  const len = chat.length;
   if (len === 0) return [];
-  const makeMsg = (idx) => ({{
-    message_id: idx,
-    message: String(__history[idx] || ""),
-    mes: String(__history[idx] || ""),
-  }});
+  const makeMsg = (idx) => {{
+    const c = chat[idx];
+    return {{
+      message_id: idx,
+      message: String((c && c.message) || __history[idx] || ""),
+      mes: String((c && c.mes) || __history[idx] || ""),
+      is_user: Boolean(c && c.is_user),
+      name: String((c && c.name) || ""),
+    }};
+  }};
   if (range === undefined || range === null || range === "") {{
-    return __history.map((_, idx) => makeMsg(idx));
+    return chat.map((_, idx) => makeMsg(idx));
   }}
   let start = 0;
   let end = len - 1;
@@ -1068,10 +1578,15 @@ function __evalNestedCompiled(found) {{
   try {{
     const __nestedFn = new Function(
       "__print", "print", "echo", "getvar", "setvar", "setLocalVar", "getGlobalVar", "setGlobalVar",
-      "incvar", "decvar", "getwi", "getpreset", "getPresetPrompt", "getmessage", "getChatMessage",
+      "get_message_variable", "getMessageVar", "getVariables", "format_message_variable",
+      "define", "local", "global", "is_first_turn", "__isFirstTurnFn",
+      "runType", "getChatLength",
+      "incvar", "decvar", "getwi", "activewi", "getWorldInfoData",
+      "getpreset", "getPresetPrompt", "getmessage", "getChatMessage",
       "getChatMessages", "getLastMessageId", "substituteParams", "matchKeys",
-      "variables", "stat_data", "char", "user", "charName", "userName",
-      "lastUserMessage", "lastCharMessage", "lastMessage", "lastMessageId", "_",
+      "variables", "stat_data", "chat", "char", "user", "charName", "userName", "name1", "name2",
+      "lastUserMessage", "lastCharMessage", "lastMessage", "lastMessageId",
+      "YAML", "SillyTavern", "TavernHelper", "Mvu", "_",
       found.compiled
     );
     let __nestedOut = "";
@@ -1083,10 +1598,15 @@ function __evalNestedCompiled(found) {{
     }};
     __nestedFn(
       __np, __np, __np, getvar, setvar, setLocalVar, getGlobalVar, setGlobalVar,
-      incvar, decvar, getwi, getpreset, getPresetPrompt, getmessage, getChatMessage,
+      get_message_variable, getMessageVar, getVariables, format_message_variable,
+      define, local, global, is_first_turn, __isFirstTurnFn,
+      runType, getChatLength,
+      incvar, decvar, getwi, activewi, getWorldInfoData,
+      getpreset, getPresetPrompt, getmessage, getChatMessage,
       getChatMessages, getLastMessageId, substituteParams, matchKeys,
-      variables, stat_data, char, user, charName, userName,
-      lastUserMessage, lastCharMessage, lastMessage, lastMessageId, _
+      variables, stat_data, chat, char, user, charName, userName, name1, name2,
+      lastUserMessage, lastCharMessage, lastMessage, lastMessageId,
+      YAML, SillyTavern, TavernHelper, Mvu, _
     );
     return __nestedOut;
   }} catch (_e) {{
@@ -1096,6 +1616,25 @@ function __evalNestedCompiled(found) {{
   }}
 }}
 
+function __filterLoreByBook(rawBook) {{
+  if (!rawBook || rawBook === "null" || rawBook === "undefined") {{
+    return __lorebook;
+  }}
+  const lowerBook = rawBook.toLowerCase();
+  let scoped = __lorebook.filter((e) => String(e.book || "").trim() === rawBook);
+  if (scoped.length === 0) {{
+    scoped = __lorebook.filter(
+      (e) => String(e.book || "").trim().toLowerCase() === lowerBook
+    );
+  }}
+  if (scoped.length === 0) {{
+    scoped = __lorebook.filter(
+      (e) => String(e.book || "").toLowerCase().includes(lowerBook)
+    );
+  }}
+  return scoped;
+}}
+
 function __findLoreEntry(pool, target) {{
   let found = pool.find((e) => e.name === target);
   if (!found) {{
@@ -1103,10 +1642,28 @@ function __findLoreEntry(pool, target) {{
     found = pool.find((e) => String(e.name || "").trim().toLowerCase() === lower);
   }}
   if (!found) {{
+    found = pool.find((e) => String(e.id || "") === target || String(e.uid) === target);
+  }}
+  if (!found) {{
     const lower = target.toLowerCase();
     found = pool.find((e) => String(e.name || "").toLowerCase().includes(lower));
   }}
   return found || null;
+}}
+
+function __resolveLoreEntry(rawBook, target) {{
+  if (!target) return null;
+  let found = null;
+  if (rawBook && rawBook !== "null" && rawBook !== "undefined") {{
+    const scoped = __filterLoreByBook(rawBook);
+    if (scoped.length > 0) {{
+      found = __findLoreEntry(scoped, target);
+    }}
+  }}
+  if (!found) {{
+    found = __findLoreEntry(__lorebook, target);
+  }}
+  return found;
 }}
 
 function getwi(bookName, entryName) {{
@@ -1118,31 +1675,90 @@ function getwi(bookName, entryName) {{
     rawBook = bookName === null || bookName === undefined ? "" : String(bookName).trim();
     target = String(entryName || "").trim();
   }}
-  if (!target) return "";
-  let found = null;
-  if (rawBook && rawBook !== "null" && rawBook !== "undefined") {{
-    const lowerBook = rawBook.toLowerCase();
-    let scoped = __lorebook.filter((e) => String(e.book || "").trim() === rawBook);
-    if (scoped.length === 0) {{
-      scoped = __lorebook.filter(
-        (e) => String(e.book || "").trim().toLowerCase() === lowerBook
-      );
-    }}
-    if (scoped.length === 0) {{
-      scoped = __lorebook.filter(
-        (e) => String(e.book || "").toLowerCase().includes(lowerBook)
-      );
-    }}
-    if (scoped.length > 0) {{
-      found = __findLoreEntry(scoped, target);
-    }}
-  }}
-  if (!found) {{
-    found = __findLoreEntry(__lorebook, target);
-  }}
+  const found = __resolveLoreEntry(rawBook, target);
   if (!found) return "";
   return __evalNestedCompiled(found);
 }}
+
+function activewi(bookName, entryName, active) {{
+  let rawBook = "";
+  let target = "";
+  let isActive = true;
+  if (arguments.length === 1) {{
+    target = String(bookName || "").trim();
+    isActive = true;
+  }} else if (arguments.length === 2 && typeof entryName === "boolean") {{
+    target = String(bookName || "").trim();
+    isActive = entryName;
+  }} else {{
+    rawBook = bookName === null || bookName === undefined ? "" : String(bookName).trim();
+    target = String(entryName || "").trim();
+    isActive = active === undefined ? true : Boolean(active);
+  }}
+  if (!target) return false;
+  const found = __resolveLoreEntry(rawBook, target);
+  if (found) {{
+    found.enabled = isActive;
+    found.disable = !isActive;
+  }}
+  __activeWiOverrides.push({{
+    book: (found && found.book) ? String(found.book) : (rawBook && rawBook !== "null" && rawBook !== "undefined" ? rawBook : null),
+    id: (found && found.id) ? String(found.id) : null,
+    name: found ? String(found.name) : target,
+    active: isActive,
+  }});
+  return Boolean(found);
+}}
+
+function getWorldInfoData(bookName) {{
+  const rawBook = bookName === null || bookName === undefined ? "" : String(bookName).trim();
+  const pool = __filterLoreByBook(rawBook);
+  return pool.map((e) => ({{
+    uid: e.uid,
+    id: e.id,
+    comment: e.comment,
+    name: e.name,
+    content: e.content,
+    key: Array.isArray(e.key) ? e.key.slice() : [],
+    enabled: Boolean(e.enabled),
+    constant: Boolean(e.constant),
+    order: e.order,
+    book: e.book,
+  }}));
+}}
+
+const SillyTavern = {{
+  getContext: () => ({{
+    chat,
+    name1,
+    name2,
+    variables,
+    chatMetadata: {{ variables }},
+    substituteParams,
+  }}),
+}};
+
+const TavernHelper = {{
+  getVariables,
+  getAllVariables: () => getVariables({{ type: "all" }}),
+  getChatMessages,
+  getLastMessageId,
+  substitudeMacros: substituteParams,
+  substituteParams,
+  getWorldbook: getWorldInfoData,
+  getLorebookEntries: getWorldInfoData,
+  getWorldInfoData,
+}};
+
+const Mvu = {{
+  getMvuData: (_opts) => ({{ stat_data: __statData, initialized_lorebooks: {{}} }}),
+  getVariables: () => ({{ stat_data: __statData }}),
+  getRecordFromMvuData: (data, path) => __getPath((data && data.stat_data) || __statData, path),
+}};
+
+globalThis.SillyTavern = SillyTavern;
+globalThis.TavernHelper = TavernHelper;
+globalThis.Mvu = Mvu;
 
 function getpreset(nameOrId) {{
   const target = String(nameOrId || "").trim();
@@ -1162,6 +1778,7 @@ function getpreset(nameOrId) {{
 const getPresetPrompt = getpreset;
 
 globalThis.__elainaEjsRun = function(__compiledBody, __incomingLocalVars, __incomingGlobalVars) {{
+  __activeWiOverrides.length = 0;
   for (const k of Object.keys(__localVars)) delete __localVars[k];
   for (const k of Object.keys(variables)) {{
     if (k !== "stat_data") delete variables[k];
@@ -1191,23 +1808,39 @@ globalThis.__elainaEjsRun = function(__compiledBody, __incomingLocalVars, __inco
   try {{
     const __fn = new Function(
       "__print", "print", "echo", "getvar", "setvar", "setLocalVar", "getGlobalVar", "setGlobalVar",
-      "incvar", "decvar", "getwi", "getpreset", "getPresetPrompt", "getmessage", "getChatMessage",
+      "get_message_variable", "getMessageVar", "getVariables", "format_message_variable",
+      "define", "local", "global", "is_first_turn", "__isFirstTurnFn",
+      "runType", "getChatLength",
+      "incvar", "decvar", "getwi", "activewi", "getWorldInfoData",
+      "getpreset", "getPresetPrompt", "getmessage", "getChatMessage",
       "getChatMessages", "getLastMessageId", "substituteParams", "matchKeys",
-      "variables", "stat_data", "char", "user", "charName", "userName",
-      "lastUserMessage", "lastCharMessage", "lastMessage", "lastMessageId", "_",
+      "variables", "stat_data", "chat", "char", "user", "charName", "userName", "name1", "name2",
+      "lastUserMessage", "lastCharMessage", "lastMessage", "lastMessageId",
+      "YAML", "SillyTavern", "TavernHelper", "Mvu", "_",
       __compiledBody
     );
     __fn(
       __print, __print, __print, getvar, setvar, setLocalVar, getGlobalVar, setGlobalVar,
-      incvar, decvar, getwi, getpreset, getPresetPrompt, getmessage, getChatMessage,
+      get_message_variable, getMessageVar, getVariables, format_message_variable,
+      define, local, global, is_first_turn, __isFirstTurnFn,
+      runType, getChatLength,
+      incvar, decvar, getwi, activewi, getWorldInfoData,
+      getpreset, getPresetPrompt, getmessage, getChatMessage,
       getChatMessages, getLastMessageId, substituteParams, matchKeys,
-      variables, stat_data, char, user, charName, userName,
-      lastUserMessage, lastCharMessage, lastMessage, lastMessageId, _
+      variables, stat_data, chat, char, user, charName, userName, name1, name2,
+      lastUserMessage, lastCharMessage, lastMessage, lastMessageId,
+      YAML, SillyTavern, TavernHelper, Mvu, _
     );
   }} catch (e) {{
     __err = (e && e.message) ? String(e.message) : String(e);
   }}
-  return JSON.stringify({{ out: __out, err: __err, localVars: __localVars, globalVars: __globalVars }});
+  return JSON.stringify({{
+    out: __out,
+    err: __err,
+    localVars: __localVars,
+    globalVars: __globalVars,
+    worldInfoOverrides: __activeWiOverrides,
+  }});
 }};
 }})();"#
     )
@@ -1448,18 +2081,31 @@ fn find_ejs_close(src: &str, start: usize) -> Option<(usize, bool, usize)> {
 }
 
 /// Rewrite SillyTavern async `await getwi(...)` / `await getvar(...)` / `await getpreset(...)`
-/// etc. into synchronous calls supported inside our bounded single-shot Boa evaluation.
+/// etc. into synchronous calls supported inside our bounded single-shot Boa evaluation, and
+/// support both boolean `is_first_turn` and callable `is_first_turn()`.
 fn rewrite_sync_awaits(code: &str) -> String {
-    if !code.contains("await") {
-        return code.to_string();
+    let mut out = if code.contains("await") {
+        static AWAIT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"\bawait\s+(getwi|activewi|getWorldInfoData|getvar|setvar|setLocalVar|getGlobalVar|setGlobalVar|get_message_variable|getMessageVar|getVariables|format_message_variable|define|incvar|decvar|getpreset|getPresetPrompt|getmessage|getChatMessage|getChatMessages|getLastMessageId|getChatLength|substituteParams|matchKeys|TavernHelper\.(?:getVariables|getAllVariables|getChatMessages|getLastMessageId|getWorldbook|getLorebookEntries|getWorldInfoData)|Mvu\.(?:getMvuData|getVariables))\b",
+            )
+            .expect("valid await rewrite regex")
+        });
+        AWAIT_RE.replace_all(code, "$1").into_owned()
+    } else {
+        code.to_string()
+    };
+    if out.contains("is_first_turn") {
+        static FIRST_TURN_CALL_RE: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| {
+                regex::Regex::new(r"\bis_first_turn\s*\(\s*\)")
+                    .expect("valid is_first_turn call regex")
+            });
+        out = FIRST_TURN_CALL_RE
+            .replace_all(&out, "__isFirstTurnFn()")
+            .into_owned();
     }
-    static AWAIT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"\bawait\s+(getwi|getvar|setvar|setLocalVar|getGlobalVar|setGlobalVar|incvar|decvar|getpreset|getPresetPrompt|getmessage|getChatMessage|getChatMessages|getLastMessageId|substituteParams|matchKeys)\b",
-        )
-        .expect("valid await rewrite regex")
-    });
-    AWAIT_RE.replace_all(code, "$1").into_owned()
+    out
 }
 
 #[cfg(test)]
@@ -1497,6 +2143,8 @@ mod tests {
             probability: 100,
             group: String::new(),
             group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
             extensions: None,
         }
     }
@@ -1797,5 +2445,319 @@ _%>在场:<%= names %>|首:<%= top.name %>(<%= top.role %>)|总:<%= sum %>|法�
         assert!(res.evaluated);
         assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
         assert_eq!(res.output, "AokB");
+    }
+
+    #[test]
+    fn supports_get_message_variable_is_first_turn_define_local_global_run_type_and_chat_length() {
+        let stat = json!({
+            "hero": { "hp": 85, "title": "星旅人" }
+        });
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        global.insert("world_flag".into(), "dawn".into());
+
+        let global_snapshot = global.clone();
+
+        // Turn 0 (history len == 1): is_first_turn is true both as boolean and callable.
+        let history_first = vec!["你好".to_string()];
+        let mut sess_first = EjsEvalSession::new(
+            "艾莉",
+            "旅人",
+            "你好",
+            "",
+            Some(&stat),
+            &global_snapshot,
+            &[],
+            &[],
+            &history_first,
+        )
+        .with_run_type("continue");
+
+        let tpl = concat!(
+            "<% define('defined_tag', 'alpha'); local.temp_num = 42; global.g_counter = 'ok'; %>",
+            "mv=<%= get_message_variable('hero.hp') %>;",
+            "mv_def=<%= get_message_variable('hero.missing', 99) %>;",
+            "ft=<%= is_first_turn %>;",
+            "ft_fn=<%= is_first_turn() %>;",
+            "def=<%= getvar('defined_tag') %>;",
+            "loc=<%= local.temp_num %>;",
+            "glb=<%= global.world_flag %>/<%= global.g_counter %>;",
+            "rt=<%= runType %>;",
+            "len=<%= getChatLength() %>"
+        );
+        let r1 = sess_first.evaluate_with_globals(tpl, &mut local, &mut global);
+        assert!(r1.warnings.is_empty(), "warnings: {:?}", r1.warnings);
+        assert_eq!(
+            r1.output,
+            "mv=85;mv_def=99;ft=true;ft_fn=true;def=alpha;loc=42;glb=dawn/ok;rt=continue;len=1"
+        );
+        assert_eq!(local.get("defined_tag").map(String::as_str), Some("alpha"));
+        assert_eq!(local.get("temp_num").map(String::as_str), Some("42"));
+        assert_eq!(global.get("g_counter").map(String::as_str), Some("ok"));
+
+        // Later turn (history len == 3): is_first_turn is false both as boolean and callable.
+        let global_snapshot2 = global.clone();
+        let history_later = vec!["m1".into(), "m2".into(), "m3".into()];
+        let mut sess_later = EjsEvalSession::new(
+            "艾莉",
+            "旅人",
+            "m3",
+            "m2",
+            Some(&stat),
+            &global_snapshot2,
+            &[],
+            &[],
+            &history_later,
+        );
+        let r2 = sess_later.evaluate_with_globals(
+            "<%= is_first_turn ? 'Y' : 'N' %>|<%= is_first_turn() ? 'Y' : 'N' %>|<%= getChatLength() %>",
+            &mut local,
+            &mut global,
+        );
+        assert!(r2.warnings.is_empty(), "warnings: {:?}", r2.warnings);
+        assert_eq!(r2.output, "N|N|3");
+    }
+
+    #[test]
+    fn supports_await_activewi_and_records_world_info_overrides() {
+        let mut entry_a = sample_entry("设定/A", "隐藏设定A内容", false);
+        entry_a.keys = vec!["密钥A".into()];
+        let entry_b = sample_entry("设定/B", "常驻设定B内容", true);
+        let entries = vec![entry_a, entry_b];
+        let book_names = vec!["主卷".to_string(), "主卷".to_string()];
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let global_snapshot = global.clone();
+
+        let mut session = EjsEvalSession::new(
+            "艾莉",
+            "旅人",
+            "",
+            "",
+            None,
+            &global_snapshot,
+            &entries,
+            &[],
+            &[],
+        )
+        .with_lorebook_book_names(&book_names);
+
+        let tpl = r#"<%_
+const okA = await activewi(null, '设定/A', true);
+const okB = await activewi('主卷', '设定/B', false);
+const okMissing = await activewi(null, '设定/不存在', true);
+const wi = await getWorldInfoData('主卷');
+const aEnabled = wi.find(e => e.name === '设定/A').enabled;
+const bEnabled = wi.find(e => e.name === '设定/B').enabled;
+_%>ok=<%= okA %>,<%= okB %>,<%= okMissing %>|state=<%= aEnabled %>,<%= bEnabled %>"#;
+
+        let res = session.evaluate_with_globals(tpl, &mut local, &mut global);
+        assert!(res.evaluated);
+        assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+        assert_eq!(res.output, "ok=true,true,false|state=true,false");
+        assert_eq!(res.world_info_overrides.len(), 3);
+        assert_eq!(res.world_info_overrides[0].entry_name, "设定/A");
+        assert!(res.world_info_overrides[0].active);
+        assert_eq!(res.world_info_overrides[1].entry_name, "设定/B");
+        assert!(!res.world_info_overrides[1].active);
+        assert_eq!(res.world_info_overrides[2].entry_name, "设定/不存在");
+        assert!(res.world_info_overrides[2].active);
+    }
+
+    #[test]
+    fn supports_yaml_stringify_and_parse_with_literal_block_quote_and_undef_stripping() {
+        let stat = json!({
+            "世界": {
+                "天数": 4,
+                "日志": "第一行\n第二行"
+            },
+            "队伍": ["艾莉", "旅人"]
+        });
+        let mut local = BTreeMap::new();
+        let global = BTreeMap::new();
+        let mut ctx = EjsEvalContext {
+            char_name: "艾莉",
+            user_name: "旅人",
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: Some(&stat),
+            local_vars: &mut local,
+            global_vars: &global,
+            lorebook_entries: &[],
+            preset_prompts: &[],
+            history_messages: &[],
+        };
+
+        let tpl = r#"<%_
+const payload = {
+  世界: stat_data.世界,
+  队伍: stat_data.队伍,
+  skipUndef: undefined,
+  skipFn: () => 123,
+};
+const yamlText = YAML.stringify(payload, { blockQuote: 'literal' });
+const roundTrip = YAML.parse(yamlText);
+let parseErr = false;
+try { YAML.parse("a: [1, 2"); } catch (_e) { parseErr = true; }
+_%>round=<%= roundTrip.世界.天数 %>/<%= roundTrip.队伍.join('+') %>/undef=<%= 'skipUndef' in roundTrip %>/fn=<%= 'skipFn' in roundTrip %>/err=<%= parseErr %>
+---
+<%- yamlText %>"#;
+
+        let res = evaluate_ejs_template(tpl, &mut ctx);
+        assert!(res.evaluated);
+        assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+        assert!(
+            res.output.starts_with("round=4/艾莉+旅人/undef=false/fn=false/err=true\n---\n"),
+            "unexpected output: {}",
+            res.output
+        );
+        assert!(res.output.contains("天数: 4"));
+        assert!(res.output.contains("第一行"));
+        assert!(res.output.contains("第二行"));
+        assert!(!res.output.contains("skipUndef"));
+        assert!(!res.output.contains("skipFn"));
+    }
+
+    #[test]
+    fn supports_chat_message_var_variables_format_wi_and_readonly_st_shims() {
+        let stat = json!({
+            "$meta": { "extensible": true },
+            "世界": {
+                "天数": [7, "当前经历的天数"],
+                "天气": ["微雨", "实时天气"],
+                "背包": [["星辰徽章", "红茶罐"], "随身物品"]
+            }
+        });
+        let mut e1 = sample_entry("词条_甲", "正文甲", true);
+        e1.keys = vec!["关键字甲".into()];
+        let e2 = sample_entry("词条_乙", "正文乙", false);
+        let entries = vec![e1, e2];
+        let book_names = vec!["卷一".to_string(), "卷二".to_string()];
+        let history = vec!["开场白".to_string(), "早安艾莉".to_string()];
+        let chat_msgs = vec![
+            EjsChatMessage {
+                message: "开场白".into(),
+                is_user: false,
+                name: "艾莉".into(),
+            },
+            EjsChatMessage {
+                message: "早安艾莉".into(),
+                is_user: true,
+                name: "旅人".into(),
+            },
+        ];
+        let mut local = BTreeMap::new();
+        local.insert("chapter".into(), "3".into());
+        let mut global = BTreeMap::new();
+        global.insert("theme".into(), "dusk".into());
+        let global_snapshot = global.clone();
+
+        let mut session = EjsEvalSession::new(
+            "艾莉",
+            "旅人",
+            "早安艾莉",
+            "开场白",
+            Some(&stat),
+            &global_snapshot,
+            &entries,
+            &[],
+            &history,
+        )
+        .with_lorebook_book_names(&book_names)
+        .with_chat_messages(&chat_msgs);
+
+        let tpl = r#"<%_
+const stCtx = SillyTavern.getContext();
+const allVars = await getVariables();
+const globVars = await getVariables({ type: 'global' });
+const thVars = await TavernHelper.getVariables({ type: 'message' });
+const mvu = await Mvu.getMvuData();
+const wi1 = await getWorldInfoData('卷一');
+const wiAll = await getWorldInfoData();
+const dayFmt = await format_message_variable('stat_data.世界.天数');
+const weatherFmt = await format_message_variable('世界.天气');
+const statFmt = await format_message_variable('stat_data');
+const rawDay = await getMessageVar('stat_data.世界.天数');
+_%>chat=<%= chat.length %>:<%= chat[0].is_user %>/<%= chat[0].name %>:<%= chat[1].is_user %>/<%= chat[1].mes %>|st=<%= stCtx.name1 %>/<%= stCtx.name2 %>/<%= stCtx.chat.length %>|vars=<%= allVars.chapter %>/<%= globVars.theme %>/<%= thVars.stat_data.世界.天数[0] %>/<%= mvu.stat_data.世界.天气[0] %>|mv=<%= rawDay[0] %>|fmt=<%= dayFmt %>/<%= weatherFmt %>|wi=<%= wi1.length %>:<%= wi1[0].comment %>:<%= wi1[0].key[0] %>:<%= wi1[0].enabled %>/<%= wiAll.length %>|meta=<%= statFmt.includes('$meta') %>"#;
+
+        let res = session.evaluate_with_globals(tpl, &mut local, &mut global);
+        assert!(res.evaluated);
+        assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+        assert_eq!(
+            res.output,
+            "chat=2:false/艾莉:true/早安艾莉|st=旅人/艾莉/2|vars=3/dusk/7/微雨|mv=7|fmt=7/微雨|wi=1:词条_甲:关键字甲:true/2|meta=false"
+        );
+    }
+
+    #[test]
+    fn supports_all_eight_new_lodash_helpers_and_chain() {
+        let mut local = BTreeMap::new();
+        let global = BTreeMap::new();
+        let mut ctx = EjsEvalContext {
+            char_name: "艾莉",
+            user_name: "旅人",
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: None,
+            local_vars: &mut local,
+            global_vars: &global,
+            lorebook_entries: &[],
+            preset_prompts: &[],
+            history_messages: &[],
+        };
+
+        let tpl = r#"<%_
+const esc = _.escapeRegExp('a+b*(c)?[1].$');
+const objLike = [_.isObjectLike({}), _.isObjectLike([1]), _.isObjectLike(null), _.isObjectLike(() => {})].join(',');
+const mappedKeys = _.mapKeys({ a: 1, b: 2 }, (_v, k) => 'k_' + k);
+const mappedVals = _.mapValues({ a: 1, b: 2 }, (v) => v * 10);
+const picked = _.pickBy({ a: 1, b: 0, c: 3 }, (v) => v > 0);
+const omitted = _.omitBy({ a: 1, b: 0, c: 3 }, (v) => v === 0);
+const ownVisited = [];
+_.forOwn({ x: 1, y: 2, z: 3 }, (v, k) => { ownVisited.push(k + '=' + v); if (k === 'y') return false; });
+
+const arrChain = _.chain([3, null, 1, 2, 2, 0, 4])
+  .compact()
+  .uniq()
+  .filter((n) => n >= 1)
+  .sortBy((n) => n)
+  .slice(0, 4)
+  .take(3)
+  .map((n) => n * 2)
+  .join('-')
+  .value();
+
+const objChain = _.chain({ a: 1, b: 2, c: 3, d: 0 })
+  .omit('c')
+  .omitBy((v) => v === 0)
+  .pickBy((v) => v >= 1)
+  .pick(['a', 'b'])
+  .mapKeys((_v, k) => k.toUpperCase())
+  .mapValues((v) => v + 10)
+  .toPairs()
+  .fromPairs()
+  .value();
+
+const moreChain = [
+  _.chain([1, 2, 3]).flatMap((n) => [n, n * 10]).size().value(),
+  _.chain([{ k: 'a', v: 2 }, { k: 'b', v: 5 }]).orderBy(['v'], ['desc']).first().value().k,
+  _.chain([10, 20, 30]).head().value(),
+  _.chain([10, 20, 30]).last().value(),
+  _.chain([10, 20, 30]).tail().join(',').value(),
+  _.chain([1, 2, 3]).reduce((acc, v) => acc + v, 10).value(),
+  _.chain({ p: 1, q: 2 }).keys().join(',').value(),
+  _.chain({ p: 1, q: 2 }).values().join(',').value(),
+  _.chain({ p: 1 }).entries().value()[0].join(':'),
+  _.chain([{ t: 'x' }, { t: 'y' }, { t: 'x' }]).groupBy('t').mapValues((g) => g.length).value().x,
+].join('|');
+_%>esc=<%= esc %>|ol=<%= objLike %>|mk=<%= Object.keys(mappedKeys).join(',') %>|mv=<%= mappedVals.a %>,<%= mappedVals.b %>|pb=<%= Object.keys(picked).join(',') %>|ob=<%= Object.keys(omitted).join(',') %>|fo=<%= ownVisited.join(',') %>|ac=<%= arrChain %>|oc=<%= objChain.A %>,<%= objChain.B %>|mc=<%= moreChain %>"#;
+
+        let res = evaluate_ejs_template(tpl, &mut ctx);
+        assert!(res.evaluated);
+        assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+        assert_eq!(
+            res.output,
+            r#"esc=a\+b\*\(c\)\?\[1\]\.\$|ol=true,true,false,false|mk=k_a,k_b|mv=10,20|pb=a,c|ob=a,c|fo=x=1,y=2|ac=2-4-6|oc=11,12|mc=6|b|10|30|20,30|16|p,q|1,2|p:1|2"#
+        );
     }
 }

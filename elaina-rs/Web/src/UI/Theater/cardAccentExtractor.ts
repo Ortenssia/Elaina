@@ -583,7 +583,13 @@ export function extractAccentFromHtmlSync(params: {
   let containerBgTotalWeight = 0;
   let containerLightTextWeight = 0;
   let containerDarkTextWeight = 0;
+  let rootExplicitDarkScheme = false;
+  let rootExplicitLightScheme = false;
+  let rootBgDarkWeight = 0;
+  let rootBgLightWeight = 0;
 
+  const ROOT_SEL_RE =
+    /(?:^|[\s,+>~])(?:body|html|:root)(?=$|[\s,+>~.#:\[])/i;
   const CONTAINER_SEL_RE =
     /(?:^|[\s,+>~])(?:body|html|:root|main|section|article)\b|(?:[.#][a-z0-9_-]*(?:root|wrap|wrapper|card|panel|container|stage|board|sheet|hud|status|shell|frame|box|app|modal|window|page|dossier|archive|theme|bg)\b)/i;
   const DECORATIVE_BG_SEL_RE =
@@ -623,7 +629,8 @@ export function extractAccentFromHtmlSync(params: {
     for (const src of sources) {
       const cleanedCss = stripAtRuleBlocks(src.css.replace(/\/\*[\s\S]*?\*\//g, ""));
 
-      // Parse CSS rule blocks when stylesheet rules exist so container selectors carry higher dark-detection weight.
+      // Parse CSS rule blocks when stylesheet rules exist so root & container selectors carry
+      // proportional dark-detection weight without gradient accent stops outvoting `:root`/`body`.
       if (!src.isContainerInline && cleanedCss.includes("{")) {
         const ruleRe = /([^{}]+)\{([^{}]+)\}/g;
         let rm: RegExpExecArray | null;
@@ -632,17 +639,28 @@ export function extractAccentFromHtmlSync(params: {
           if (selector.startsWith("@")) continue;
           const body = rm[2] || "";
           const isDecorativeSel = DECORATIVE_BG_SEL_RE.test(selector);
-          const isContainerSel = !isDecorativeSel && CONTAINER_SEL_RE.test(selector);
+          const isRootSel = !isDecorativeSel && ROOT_SEL_RE.test(selector);
+          const isContainerSel = isRootSel || (!isDecorativeSel && CONTAINER_SEL_RE.test(selector));
 
           declRe.lastIndex = 0;
           let dm: RegExpExecArray | null;
           while ((dm = declRe.exec(body)) !== null) {
             const prop = dm[1].trim().toLowerCase();
             const rawVal = dm[2].trim();
+            if (prop === "color-scheme" && isRootSel) {
+              const schemeNorm = rawVal.replace(/\s*!important\s*$/i, "").trim().toLowerCase();
+              if (schemeNorm === "dark") {
+                rootExplicitDarkScheme = true;
+              } else if (schemeNorm === "light") {
+                rootExplicitLightScheme = true;
+              }
+              continue;
+            }
             const val = resolveCssVars(rawVal);
             const colors = extractColorsFromValue(val);
             if (colors.length === 0) continue;
 
+            const isConicGradient = /conic-gradient\s*\(/i.test(val);
             const isGradient = /(?:linear|radial|conic)-gradient\s*\(/i.test(val);
             const isBorder = prop.startsWith("border") || prop === "outline" || prop === "outline-color";
             const isBgProp = prop === "background" || prop === "background-color" || prop === "background-image";
@@ -658,28 +676,66 @@ export function extractAccentFromHtmlSync(params: {
               addChromaticSample(buckets, c, weight);
               if (isTextColor && isContainerSel && c.a >= 0.72) {
                 const lum = relativeLuminance(c.r, c.g, c.b);
-                if (lum >= 0.55) containerLightTextWeight += 2;
-                else if (lum <= 0.25) containerDarkTextWeight += 2;
+                const textW = isRootSel ? 6 : 2;
+                if (lum >= 0.55) containerLightTextWeight += textW;
+                else if (lum <= 0.25) containerDarkTextWeight += textW;
               }
-              if (isBgProp && !isDecorativeSel) {
-                const lum = relativeLuminance(c.r, c.g, c.b);
-                if (c.a >= 0.72) {
-                  const bgW = isContainerSel ? 8 : 1;
-                  bgLumSum += lum * bgW;
-                  bgTotalWeight += bgW;
-                  if (lum < 0.24) bgDarkWeight += bgW;
-                  else bgLightWeight += bgW;
-                  if (isContainerSel) {
-                    containerLumSum += lum * bgW;
-                    containerBgTotalWeight += bgW;
-                    if (lum < 0.24) containerDarkWeight += bgW;
-                    else containerLightWeight += bgW;
+            }
+
+            if (isBgProp && !isDecorativeSel && !isConicGradient) {
+              if (isGradient) {
+                // Aggregate multi-stop gradients into a single average-luminance vote so decorative
+                // highlight/bar gradients on `.panel-*` or `.box-*` never outvote `:root`/`body`.
+                const opaqueStops = colors.filter((c) => c.a >= 0.72);
+                if (opaqueStops.length > 0) {
+                  let lumSum = 0;
+                  for (const c of opaqueStops) {
+                    lumSum += relativeLuminance(c.r, c.g, c.b);
                   }
-                } else if (isContainerSel && c.a >= 0.45 && lum < 0.16) {
-                  // Dark translucent card surfaces (e.g. `rgba(10, 8, 14, 0.55)`) reinforce dark theme
-                  containerLumSum += lum * 3;
-                  containerBgTotalWeight += 3;
-                  containerDarkWeight += 3;
+                  const avgStopLum = lumSum / opaqueStops.length;
+                  const gradBgW = isRootSel ? 12 : isContainerSel ? 2 : 1;
+                  bgLumSum += avgStopLum * gradBgW;
+                  bgTotalWeight += gradBgW;
+                  if (avgStopLum < 0.24) bgDarkWeight += gradBgW;
+                  else bgLightWeight += gradBgW;
+                  if (isContainerSel) {
+                    containerLumSum += avgStopLum * gradBgW;
+                    containerBgTotalWeight += gradBgW;
+                    if (avgStopLum < 0.24) containerDarkWeight += gradBgW;
+                    else containerLightWeight += gradBgW;
+                  }
+                  if (isRootSel) {
+                    if (avgStopLum < 0.24) rootBgDarkWeight += gradBgW;
+                    else rootBgLightWeight += gradBgW;
+                  }
+                }
+              } else {
+                const solidBgW = isRootSel ? 24 : isContainerSel ? 6 : 1;
+                for (const c of colors) {
+                  const lum = relativeLuminance(c.r, c.g, c.b);
+                  if (c.a >= 0.72) {
+                    bgLumSum += lum * solidBgW;
+                    bgTotalWeight += solidBgW;
+                    if (lum < 0.24) bgDarkWeight += solidBgW;
+                    else bgLightWeight += solidBgW;
+                    if (isContainerSel) {
+                      containerLumSum += lum * solidBgW;
+                      containerBgTotalWeight += solidBgW;
+                      if (lum < 0.24) containerDarkWeight += solidBgW;
+                      else containerLightWeight += solidBgW;
+                    }
+                    if (isRootSel) {
+                      if (lum < 0.24) rootBgDarkWeight += solidBgW;
+                      else rootBgLightWeight += solidBgW;
+                    }
+                  } else if (isContainerSel && c.a >= 0.45 && lum < 0.16) {
+                    // Dark translucent card surfaces (e.g. `rgba(10, 8, 14, 0.55)`) reinforce dark theme
+                    const transW = isRootSel ? 8 : 3;
+                    containerLumSum += lum * transW;
+                    containerBgTotalWeight += transW;
+                    containerDarkWeight += transW;
+                    if (isRootSel) rootBgDarkWeight += transW;
+                  }
                 }
               }
             }
@@ -695,6 +751,7 @@ export function extractAccentFromHtmlSync(params: {
           const colors = extractColorsFromValue(val);
           if (colors.length === 0) continue;
 
+          const isConicGradient = /conic-gradient\s*\(/i.test(val);
           const isGradient = /(?:linear|radial|conic)-gradient\s*\(/i.test(val);
           const isBorder = prop.startsWith("border") || prop === "outline" || prop === "outline-color";
           const isBgProp = prop === "background" || prop === "background-color" || prop === "background-image";
@@ -708,18 +765,38 @@ export function extractAccentFromHtmlSync(params: {
               if (lum >= 0.55) containerLightTextWeight += 1;
               else if (lum <= 0.25) containerDarkTextWeight += 1;
             }
-            if (isBgProp && c.a >= 0.72) {
-              const lum = relativeLuminance(c.r, c.g, c.b);
-              const bgW = src.isContainerInline ? 4 : 1;
-              bgLumSum += lum * bgW;
+          }
+          if (isBgProp && !isConicGradient) {
+            const opaqueStops = colors.filter((c) => c.a >= 0.72);
+            if (isGradient && opaqueStops.length > 0) {
+              const avgStopLum =
+                opaqueStops.reduce((sum, c) => sum + relativeLuminance(c.r, c.g, c.b), 0) /
+                opaqueStops.length;
+              const bgW = src.isContainerInline ? 2 : 1;
+              bgLumSum += avgStopLum * bgW;
               bgTotalWeight += bgW;
-              if (lum < 0.24) bgDarkWeight += bgW;
+              if (avgStopLum < 0.24) bgDarkWeight += bgW;
               else bgLightWeight += bgW;
               if (src.isContainerInline) {
-                containerLumSum += lum * bgW;
+                containerLumSum += avgStopLum * bgW;
                 containerBgTotalWeight += bgW;
-                if (lum < 0.24) containerDarkWeight += bgW;
+                if (avgStopLum < 0.24) containerDarkWeight += bgW;
                 else containerLightWeight += bgW;
+              }
+            } else {
+              for (const c of opaqueStops) {
+                const lum = relativeLuminance(c.r, c.g, c.b);
+                const bgW = src.isContainerInline ? 4 : 1;
+                bgLumSum += lum * bgW;
+                bgTotalWeight += bgW;
+                if (lum < 0.24) bgDarkWeight += bgW;
+                else bgLightWeight += bgW;
+                if (src.isContainerInline) {
+                  containerLumSum += lum * bgW;
+                  containerBgTotalWeight += bgW;
+                  if (lum < 0.24) containerDarkWeight += bgW;
+                  else containerLightWeight += bgW;
+                }
               }
             }
           }
@@ -731,6 +808,10 @@ export function extractAccentFromHtmlSync(params: {
   const avgContainerBgLum =
     containerBgTotalWeight > 0 ? containerLumSum / containerBgTotalWeight : 1.0;
   const avgBgLum = bgTotalWeight > 0 ? bgLumSum / bgTotalWeight : 1.0;
+  const explicitRootSaysDark =
+    rootExplicitDarkScheme &&
+    !rootExplicitLightScheme &&
+    rootBgDarkWeight >= rootBgLightWeight;
   const containerSaysDark =
     containerBgTotalWeight > 0 &&
     containerDarkWeight > containerLightWeight &&
@@ -741,7 +822,7 @@ export function extractAccentFromHtmlSync(params: {
     bgTotalWeight > 0 &&
     bgDarkWeight > bgLightWeight &&
     avgBgLum < 0.24;
-  const isDarkCard = containerSaysDark || fallbackSaysDark;
+  const isDarkCard = explicitRootSaysDark || containerSaysDark || fallbackSaysDark;
   const dominant = pickDominantHslFromBuckets(buckets);
 
   if (!dominant && !isDarkCard) {

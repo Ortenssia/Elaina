@@ -8,6 +8,7 @@ pub mod lorebook;
 pub mod memory_firewall;
 pub mod persona_analyzer;
 pub mod scene_cache;
+pub mod universal_state;
 
 pub use beat::{
     CameraCue, PresenceLevel, SceneDirective, StageBeat, StageSurface, STAGE_BEAT_SCHEMA_ID,
@@ -38,8 +39,20 @@ pub use memory_firewall::{
 };
 pub use persona_analyzer::{
     apply_format_protection, default_universal_persona_analyzer_config,
-    extract_ruby_analyzer_from_card_data, parse_ruby_analyzer_json, parse_ruby_analyzer_json_str,
-    sanitize_persona_cliches, TheaterBranchPersonaState, TheaterPersonaAnalyzerConfig,
-    TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry, TheaterPersonaFormatProtection,
+    extract_ruby_analyzer_from_card_data, living_mind_deep_persona_analyzer_config,
+    living_mind_lite_persona_analyzer_config, parse_ruby_analyzer_json,
+    parse_ruby_analyzer_json_str, persona_analyzer_config_by_template,
+    resolve_effective_discipline_note, sanitize_persona_cliches, TheaterBranchPersonaState,
+    TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry,
+    TheaterPersonaFormatProtection,
 };
 pub use scene_cache::{SceneCacheEntry, SceneCacheKey, SceneCacheManifest, SceneVisualKind};
+pub use universal_state::{
+    apply_universal_state_patch, format_universal_state_d2_projection, infer_universal_theme,
+    parse_universal_state_patch, TheaterUniversalCharacterPatch, TheaterUniversalCharacterState,
+    TheaterUniversalEventPatch, TheaterUniversalEventRecord, TheaterUniversalLocationNode,
+    TheaterUniversalLocationPatch, TheaterUniversalRelationship, TheaterUniversalRelationshipPatch,
+    TheaterUniversalScenePatch, TheaterUniversalSceneState, TheaterUniversalStatePatch,
+    TheaterUniversalStatusConfig, TheaterUniversalStatusUpdateMode, TheaterUniversalTheme,
+    TheaterUniversalWorldState,
+};

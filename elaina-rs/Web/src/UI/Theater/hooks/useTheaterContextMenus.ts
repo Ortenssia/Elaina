@@ -43,6 +43,7 @@ export interface UseTheaterContextMenusParams {
   setExpandedCardIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
   setEditingVoiceCardId: React.Dispatch<React.SetStateAction<string | null>>;
   setShortcutsHelpOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  closeAllSubPanels?: (except?: "drawer" | "codex" | "shortcutHelp") => boolean;
   copyTextToClipboard: (text: string, noticeMsg: string) => Promise<void>;
   handleQuoteSelectionToComposer: (text: string) => void;
   handleRewriteSelectionWithDirector: (text: string) => void;
@@ -90,6 +91,7 @@ export function useTheaterContextMenus({
   setExpandedCardIds,
   setEditingVoiceCardId,
   setShortcutsHelpOpen,
+  closeAllSubPanels,
   copyTextToClipboard,
   handleQuoteSelectionToComposer,
   handleRewriteSelectionWithDirector,
@@ -311,6 +313,7 @@ export function useTheaterContextMenus({
           label: "拼装透视查看本页上下文",
           disabled: !activeSession,
           onSelect: () => {
+            if (closeAllSubPanels && !closeAllSubPanels("codex")) return;
             setCodexInitialSection("inspector");
             setCodexInitialPresetSubTab(undefined);
             setCodexOpen(true);
@@ -372,6 +375,7 @@ export function useTheaterContextMenus({
       setCodexInitialSection,
       setCodexInitialPresetSubTab,
       setCodexOpen,
+      closeAllSubPanels,
     ],
   );
 
@@ -403,6 +407,7 @@ export function useTheaterContextMenus({
           label: "调整角色声线绑定",
           dividerBefore: true,
           onSelect: () => {
+            if (closeAllSubPanels && !closeAllSubPanels("drawer")) return;
             setDrawerOpen(true);
             setExpandedCardIds((prev) => ({ ...prev, [activeCard.id]: true }));
             setEditingVoiceCardId(activeCard.id);
@@ -412,6 +417,7 @@ export function useTheaterContextMenus({
           id: "card_codex",
           label: "打开藏书阁预设与 SPreset",
           onSelect: () => {
+            if (closeAllSubPanels && !closeAllSubPanels("codex")) return;
             setCodexInitialSection("presets");
             setCodexInitialPresetSubTab(activePreset?.spreset ? "spreset" : "basic");
             setCodexOpen(true);
@@ -422,7 +428,10 @@ export function useTheaterContextMenus({
           label: "快捷键与交互速查",
           shortcut: "?",
           dividerBefore: true,
-          onSelect: () => setShortcutsHelpOpen(true),
+          onSelect: () => {
+            if (closeAllSubPanels && !closeAllSubPanels("shortcutHelp")) return;
+            setShortcutsHelpOpen(true);
+          },
         },
       ];
       setContextMenu({
@@ -446,6 +455,7 @@ export function useTheaterContextMenus({
       setCodexInitialPresetSubTab,
       setCodexOpen,
       setShortcutsHelpOpen,
+      closeAllSubPanels,
       setContextMenu,
     ],
   );

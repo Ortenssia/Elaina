@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   broadcastTheaterHostEvent,
   dispatchSessionPromptReady,
+  hasHostPromptInjections,
 } from "../../../Service/theaterBridgeHost";
+import { theaterAmbientAudio } from "../theaterAmbientAudio";
 import {
   isSPresetOutputActive,
   isSPresetRequestActive,
@@ -166,6 +168,7 @@ export interface UseTheaterTurnRunnerParams {
       mode?: "replace_empty" | "replace" | "append";
     } | null>
   >;
+  editDirtyEscConfirmRef?: React.MutableRefObject<number>;
   stopAudioAndLease: () => void;
   triggerPageFlip: (mode: "chapter" | "chapter-back" | "leaf", withSound?: boolean) => void;
   showNotice: (msg: string) => void;
@@ -205,10 +208,13 @@ export function useTheaterTurnRunner({
   setDirectorPopoverOpen,
   setBacklogOpen,
   setRestoreComposerDraft,
+  editDirtyEscConfirmRef,
   stopAudioAndLease,
   triggerPageFlip,
   showNotice,
 }: UseTheaterTurnRunnerParams) {
+  const localEditDirtyConfirmRef = useRef<number>(0);
+  const dirtyConfirmRef = editDirtyEscConfirmRef ?? localEditDirtyConfirmRef;
   const [pendingUserPrompt, setPendingUserPrompt] = useState<string | null>(null);
   const [pendingNewPage, setPendingNewPage] = useState(false);
   const [guidedNote, setGuidedNote] = useState("");
@@ -384,7 +390,8 @@ export function useTheaterTurnRunner({
         ...(preset?.tavernHelperScripts ?? []),
         ...(activeCard?.tavernHelperScripts ?? []),
       ].some((s) => s.enabled && s.content.trim().length > 0);
-      if (!reqActive && !outActive && !hasSessionScripts) {
+      const hasPromptInjections = hasHostPromptInjections(prepParams.sessionId);
+      if (!reqActive && !outActive && !hasSessionScripts && !hasPromptInjections) {
         if (isTurnCancelled() && activeSession) {
           return makeCancelledRes();
         }
@@ -397,7 +404,7 @@ export function useTheaterTurnRunner({
       let chatMetadata: Record<string, unknown> | undefined;
       let prepareToken: string | undefined;
 
-      if (reqActive || hasSessionScripts) {
+      if (reqActive || hasSessionScripts || hasPromptInjections) {
         turnPhaseRef.current = "preparing";
         setSpresetPhase("preparing");
         const prepared = await raceWithAbort(
@@ -454,7 +461,7 @@ export function useTheaterTurnRunner({
         }
 
         if (
-          hasSessionScripts &&
+          (hasSessionScripts || hasPromptInjections) &&
           preparedRequest &&
           Array.isArray((preparedRequest as { messages?: unknown }).messages)
         ) {
@@ -753,6 +760,11 @@ export function useTheaterTurnRunner({
           if (res.session) {
             setActiveSession(res.session);
           }
+          if (Array.isArray(res.bgmDirectives) && res.bgmDirectives.length > 0) {
+            for (const directive of res.bgmDirectives) {
+              void theaterAmbientAudio.applySlashBgmDirective(directive);
+            }
+          }
           if (res.d0Injections && res.d0Injections.length > 0) {
             const validInjections = res.d0Injections.map((s) => s.trim()).filter(Boolean);
             if (validInjections.length > 0) {
@@ -924,6 +936,32 @@ export function useTheaterTurnRunner({
 
   const handleStartEditCurrentPage = useCallback(() => {
     if (!currentStoryNode || sending) return;
+    if (editingNodeId === currentStoryNode.id) {
+      const originalCombined = currentStoryNode.stageTurn.beats
+        .map((b) => b.displayText)
+        .join("\n\n");
+      const wrapper = editProseWrapperRef.current;
+      const baselineProse =
+        wrapper && wrapper.nodeId === currentStoryNode.id
+          ? (splitGrimoireEditWrapper(originalCombined, currentStoryNode.stageTurn.rawOutput)?.prose ??
+            originalCombined)
+          : originalCombined;
+      const isDirty =
+        editProseDraft.trim() !== baselineProse.trim() ||
+        (currentStoryNode.userInput !== undefined &&
+          editUserDraft !== (currentStoryNode.userInput ?? ""));
+      const now = Date.now();
+      if (isDirty && now - dirtyConfirmRef.current > 2400) {
+        dirtyConfirmRef.current = now;
+        showNotice("当前润色有未保存修改：按 Ctrl+S 保存，或再点一次「润色」/ 按 Esc 放弃");
+        return;
+      }
+      dirtyConfirmRef.current = 0;
+      theaterFoley.playClick("soft");
+      setEditingNodeId(null);
+      return;
+    }
+    dirtyConfirmRef.current = 0;
     theaterFoley.playClick("soft");
     setEditUserDraft(currentStoryNode.userInput ?? "");
     const combinedProse = currentStoryNode.stageTurn.beats
@@ -948,7 +986,16 @@ export function useTheaterTurnRunner({
     editProseWrapperRef.current = null;
     setEditProseDraft(combinedProse);
     setEditingNodeId(currentStoryNode.id);
-  }, [currentStoryNode, effectiveRenderPipeline, sending]);
+  }, [
+    currentStoryNode,
+    dirtyConfirmRef,
+    editProseDraft,
+    editUserDraft,
+    editingNodeId,
+    effectiveRenderPipeline,
+    sending,
+    showNotice,
+  ]);
 
   const handleSaveEditCurrentPage = useCallback(async () => {
     if (!activeSession || !editingNodeId || savingEdit) return;

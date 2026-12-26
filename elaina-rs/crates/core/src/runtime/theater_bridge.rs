@@ -3,8 +3,8 @@
 //! Keeps bridge CRUD logic modular outside `theater.rs` while sharing debounced
 //! `TheaterCatalog` persistence (`400ms` idle coalescing + immediate read-after-write).
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -88,7 +88,7 @@ pub struct VariableBatchOp {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageBatchOp {
-    /// `"get"` | `"set"` | `"create"` | `"delete"` | `"hide"` | `"unhide"`
+    /// `"get"` | `"set"` | `"create"` | `"delete"` | `"hide"` | `"unhide"` | `"rotate"`
     pub op: String,
     #[serde(default)]
     pub range: Option<Value>,
@@ -102,6 +102,8 @@ pub struct MessageBatchOp {
     pub role: Option<String>,
     #[serde(default)]
     pub swipe_id: Option<usize>,
+    #[serde(default)]
+    pub direction: Option<Value>,
     #[serde(default)]
     pub hidden: Option<bool>,
     #[serde(default)]
@@ -504,7 +506,13 @@ fn lorebook_entry_matches_ruby_key(entry: &LorebookEntry, key: &str) -> bool {
 fn parse_lorebook_position(raw: Option<&str>) -> LorebookPosition {
     match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
         "before_char" | "before" | "0" => LorebookPosition::BeforeChar,
+        "after_char" | "after" | "1" => LorebookPosition::AfterChar,
+        "an_top" | "antop" | "before_an" | "2" => LorebookPosition::ANTop,
+        "an_bottom" | "anbottom" | "after_an" | "3" => LorebookPosition::ANBottom,
         "at_depth" | "in_chat" | "4" => LorebookPosition::AtDepth,
+        "em_top" | "emtop" | "before_em" | "5" => LorebookPosition::EMTop,
+        "em_bottom" | "embottom" | "after_em" | "6" => LorebookPosition::EMBottom,
+        "outlet" | "7" => LorebookPosition::Outlet,
         _ => LorebookPosition::AfterChar,
     }
 }
@@ -677,6 +685,13 @@ fn patch_lorebook_entry(entry: &mut LorebookEntry, patch: &Value) {
             entry.role = parse_prompt_role(Some(&n.to_string()));
         }
     }
+    if obj.contains_key("outletName") || obj.contains_key("outlet_name") {
+        entry.outlet_name = crate::service::performance::chara_card::parse_lore_outlet_name(patch);
+    }
+    if obj.contains_key("delayUntilRecursion") || obj.contains_key("delay_until_recursion") {
+        entry.delay_until_recursion =
+            crate::service::performance::chara_card::parse_lore_delay_until_recursion(patch);
+    }
 }
 
 fn new_lorebook_entry_from_json(raw: &Value) -> LorebookEntry {
@@ -715,6 +730,8 @@ fn new_lorebook_entry_from_json(raw: &Value) -> LorebookEntry {
         probability: 100,
         group: String::new(),
         group_weight: 100,
+        outlet_name: None,
+        delay_until_recursion: None,
         extensions: None,
     };
     patch_lorebook_entry(&mut entry, raw);
@@ -781,31 +798,34 @@ fn sync_chat_vars_to_active_leaf(session: &mut TheaterSession) {
 
 const MAX_SESSION_EPHEMERAL_INJECTIONS: usize = 32;
 
-fn session_ephemeral_injections_store(
-) -> &'static Mutex<HashMap<String, Vec<SlashPromptInjection>>> {
-    static STORE: OnceLock<Mutex<HashMap<String, Vec<SlashPromptInjection>>>> = OnceLock::new();
-    STORE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 impl TheaterManager {
     pub fn upsert_session_ephemeral_injection(
         &self,
         session_id: &str,
         entry: SlashPromptInjection,
     ) -> usize {
-        let mut store = session_ephemeral_injections_store()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let list = store.entry(session_id.to_string()).or_default();
-        if let Some(existing) = list.iter_mut().find(|e| e.id == entry.id) {
-            *existing = entry;
-        } else {
-            if list.len() >= MAX_SESSION_EPHEMERAL_INJECTIONS {
-                list.remove(0);
+        let count = {
+            let mut catalog = self.lock_catalog();
+            let Some(session) = catalog.sessions.iter_mut().find(|s| s.id == session_id) else {
+                return 0;
+            };
+            if let Some(existing) = session
+                .prompt_injections
+                .iter_mut()
+                .find(|e| e.id == entry.id)
+            {
+                *existing = entry;
+            } else {
+                if session.prompt_injections.len() >= MAX_SESSION_EPHEMERAL_INJECTIONS {
+                    session.prompt_injections.remove(0);
+                }
+                session.prompt_injections.push(entry);
             }
-            list.push(entry);
-        }
-        list.len()
+            session.updated_at = Utc::now().to_rfc3339();
+            session.prompt_injections.len()
+        };
+        self.mark_session_dirty(session_id);
+        count
     }
 
     pub fn flush_session_ephemeral_injections(
@@ -813,51 +833,39 @@ impl TheaterManager {
         session_id: &str,
         id: Option<&str>,
     ) -> usize {
-        let mut store = session_ephemeral_injections_store()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let Some(list) = store.get_mut(session_id) else {
-            return 0;
-        };
-        let removed = if let Some(target_id) = id.filter(|s| !s.trim().is_empty()) {
-            let before = list.len();
-            list.retain(|e| e.id != target_id);
-            before.saturating_sub(list.len())
-        } else {
-            let count = list.len();
-            list.clear();
+        let removed = {
+            let mut catalog = self.lock_catalog();
+            let Some(session) = catalog.sessions.iter_mut().find(|s| s.id == session_id) else {
+                return 0;
+            };
+            let count = if let Some(target_id) = id.filter(|s| !s.trim().is_empty()) {
+                let before = session.prompt_injections.len();
+                session.prompt_injections.retain(|e| e.id != target_id);
+                before.saturating_sub(session.prompt_injections.len())
+            } else {
+                let len = session.prompt_injections.len();
+                session.prompt_injections.clear();
+                len
+            };
+            if count > 0 {
+                session.updated_at = Utc::now().to_rfc3339();
+            }
             count
         };
-        if list.is_empty() {
-            store.remove(session_id);
+        if removed > 0 {
+            self.mark_session_dirty(session_id);
         }
         removed
     }
 
     pub fn list_session_ephemeral_injections(&self, session_id: &str) -> Vec<SlashPromptInjection> {
-        let store = session_ephemeral_injections_store()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        store.get(session_id).cloned().unwrap_or_default()
-    }
-
-    fn consume_ephemeral_session_injections_for_turn(&self, session_id: &str) -> Vec<String> {
-        let mut store = session_ephemeral_injections_store()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let Some(list) = store.get_mut(session_id) else {
-            return Vec::new();
-        };
-        let active: Vec<String> = list
+        let catalog = self.lock_catalog();
+        catalog
+            .sessions
             .iter()
-            .filter(|e| e.position != "none" && !e.content.trim().is_empty())
-            .map(|e| format!("[注入提示:{}] {}", e.id, e.content.trim()))
-            .collect();
-        list.retain(|e| !e.ephemeral);
-        if list.is_empty() {
-            store.remove(session_id);
-        }
-        active
+            .find(|s| s.id == session_id)
+            .map(|s| s.prompt_injections.clone())
+            .unwrap_or_default()
     }
 
     fn resolve_active_profile_label(
@@ -1625,6 +1633,243 @@ impl TheaterManager {
                         mutated = true;
                     }
                     results.push(json!({ "deleted": deleted }));
+                }
+                "rotate" => {
+                    let target_mid = op.message_id.unwrap_or(-1);
+                    let floor_lookup = {
+                        let session = &catalog.sessions[session_idx];
+                        resolve_floor_index(session.turns.len(), target_mid).map(|floor_idx| {
+                            let turn = session.turns[floor_idx].clone();
+                            let is_user = turn.role == "user";
+                            let node_id = if is_user {
+                                turn.id.strip_prefix("user_").unwrap_or(&turn.id).to_string()
+                            } else {
+                                turn.id.clone()
+                            };
+                            (floor_idx, is_user, node_id)
+                        })
+                    };
+                    let Some((floor_idx, is_user, node_id)) = floor_lookup else {
+                        results.push(json!({
+                            "ok": false,
+                            "swipe_id": 0,
+                            "message": "",
+                            "swipes": [],
+                        }));
+                        continue;
+                    };
+
+                    let resolve_target_swipe = |cur: usize, total: usize| -> usize {
+                        if total == 0 {
+                            return 0;
+                        }
+                        if let Some(explicit) = op.swipe_id {
+                            return explicit.min(total - 1);
+                        }
+                        match op.direction.as_ref() {
+                            Some(Value::Number(n)) => {
+                                if let Some(idx) = n.as_u64() {
+                                    (idx as usize).min(total - 1)
+                                } else if n.as_i64().is_some_and(|v| v < 0) {
+                                    (cur + total - 1) % total
+                                } else {
+                                    (cur + 1) % total
+                                }
+                            }
+                            Some(Value::String(s)) => {
+                                let t = s.trim().to_ascii_lowercase();
+                                if matches!(t.as_str(), "prev" | "previous" | "left" | "-1") {
+                                    (cur + total - 1) % total
+                                } else if matches!(t.as_str(), "next" | "right" | "+1" | "1")
+                                    && t != "1"
+                                {
+                                    (cur + 1) % total
+                                } else if let Ok(parsed) = t.parse::<usize>() {
+                                    parsed.min(total - 1)
+                                } else {
+                                    (cur + 1) % total
+                                }
+                            }
+                            _ => (cur + 1) % total,
+                        }
+                    };
+
+                    if floor_idx == 0 && !is_user {
+                        if let Some(card) = card_opt.as_ref() {
+                            let mut raw_swipes: Vec<&str> = Vec::new();
+                            raw_swipes.push(card.first_mes.as_str());
+                            for alt in &card.alternate_greetings {
+                                if !alt.trim().is_empty() {
+                                    raw_swipes.push(alt.as_str());
+                                }
+                            }
+                            let total = raw_swipes.len().max(1);
+                            let cur = catalog.sessions[session_idx]
+                                .greeting_index
+                                .unwrap_or(0)
+                                .min(total - 1);
+                            let next_swipe = resolve_target_swipe(cur, total);
+                            let sid_str = catalog.sessions[session_idx].id.clone();
+                            let cbs_ctx = crate::service::performance::CbsContext {
+                                char_name: &card.name,
+                                user_name: &persona_name,
+                                session_id: &sid_str,
+                                turn_index: 0,
+                            };
+                            let expanded_swipes: Vec<String> = raw_swipes
+                                .iter()
+                                .map(|raw| {
+                                    crate::service::performance::expand_cbs_macros(raw, &cbs_ctx)
+                                })
+                                .collect();
+
+                            let init_stat =
+                                crate::service::performance::extract_init_stat_data(&card.lorebook);
+                            let mut init_local_vars = BTreeMap::new();
+                            let prev_globals = catalog.global_vars.clone();
+                            let (expanded, cleaned, speech) =
+                                crate::runtime::theater::expand_opening_greeting_stateful(
+                                    raw_swipes[next_swipe],
+                                    card,
+                                    &persona_name,
+                                    &sid_str,
+                                    init_stat.as_ref(),
+                                    &mut init_local_vars,
+                                    &mut catalog.global_vars,
+                                );
+                            if catalog.global_vars != prev_globals {
+                                meta_mutated = true;
+                            }
+
+                            let session = &mut catalog.sessions[session_idx];
+                            if let Some(node) =
+                                session.story_nodes.iter_mut().find(|n| n.id == node_id)
+                            {
+                                node.stage_turn.raw_output = Some(expanded.clone());
+                                if let Some(first) = node.stage_turn.beats.first_mut() {
+                                    first.display_text = cleaned;
+                                    first.speech_text = speech;
+                                    node.stage_turn.beats.truncate(1);
+                                } else {
+                                    node.stage_turn.beats.push(StageBeat {
+                                        schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                                        sequence: 1,
+                                        surface: StageSurface::Theater,
+                                        speaker_id: char_name.clone(),
+                                        display_text: cleaned,
+                                        speech_text: speech,
+                                        speech_language: "zh".into(),
+                                        emotion: "neutral".into(),
+                                        motion: "none".into(),
+                                        posture: None,
+                                        pause_after_ms: 0,
+                                        presence_level:
+                                            crate::domain::stage::PresenceLevel::L3Dialogue,
+                                        camera: None,
+                                        scene_directive: None,
+                                        final_beat: true,
+                                    });
+                                }
+                                node.variables = Some(init_local_vars);
+                                node.stat_data = init_stat.clone();
+                                node.stage_turn.stat_data = init_stat;
+                                session.greeting_index = Some(next_swipe);
+                                let prefix = format!("{} · 开场白 ", card.name);
+                                if session.title.starts_with(&prefix) {
+                                    session.title = format!("{prefix}{}", next_swipe + 1);
+                                }
+                                session.rebuild_active_turns();
+                                mutated = true;
+                            }
+                            let mut swipes_out = expanded_swipes;
+                            if next_swipe < swipes_out.len() {
+                                swipes_out[next_swipe] = expanded.clone();
+                            }
+                            results.push(json!({
+                                "ok": true,
+                                "swipe_id": next_swipe,
+                                "message": expanded,
+                                "swipes": swipes_out,
+                            }));
+                        } else {
+                            results.push(json!({
+                                "ok": false,
+                                "swipe_id": 0,
+                                "message": "",
+                                "swipes": [],
+                            }));
+                        }
+                    } else {
+                        let session = &mut catalog.sessions[session_idx];
+                        let parent_id = session
+                            .story_nodes
+                            .iter()
+                            .find(|n| n.id == node_id)
+                            .map(|n| n.parent_id.clone());
+                        let Some(target_parent) = parent_id else {
+                            results.push(json!({
+                                "ok": false,
+                                "swipe_id": 0,
+                                "message": "",
+                                "swipes": [],
+                            }));
+                            continue;
+                        };
+                        let sibling_ids: Vec<String> = session
+                            .story_nodes
+                            .iter()
+                            .filter(|n| n.parent_id == target_parent)
+                            .map(|n| n.id.clone())
+                            .collect();
+                        if sibling_ids.is_empty() {
+                            results.push(json!({
+                                "ok": false,
+                                "swipe_id": 0,
+                                "message": "",
+                                "swipes": [],
+                            }));
+                            continue;
+                        }
+                        let cur_idx = sibling_ids
+                            .iter()
+                            .position(|id| id == &node_id)
+                            .unwrap_or(0);
+                        let next_idx = resolve_target_swipe(cur_idx, sibling_ids.len());
+                        let swipes: Vec<String> = sibling_ids
+                            .iter()
+                            .map(|sid| {
+                                session
+                                    .story_nodes
+                                    .iter()
+                                    .find(|n| &n.id == sid)
+                                    .map(|n| {
+                                        n.stage_turn.raw_output.clone().unwrap_or_else(|| {
+                                            n.stage_turn
+                                                .beats
+                                                .iter()
+                                                .map(|b| b.display_text.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join("\n\n")
+                                        })
+                                    })
+                                    .unwrap_or_default()
+                            })
+                            .collect();
+                        let next_node_id = sibling_ids[next_idx].clone();
+                        if next_node_id != node_id {
+                            let next_leaf = session.latest_descendant_of(&next_node_id);
+                            session.active_leaf_id = Some(next_leaf);
+                            session.rebuild_active_turns();
+                            mutated = true;
+                        }
+                        let selected_msg = swipes.get(next_idx).cloned().unwrap_or_default();
+                        results.push(json!({
+                            "ok": true,
+                            "swipe_id": next_idx,
+                            "message": selected_msg,
+                            "swipes": swipes,
+                        }));
+                    }
                 }
                 "hide" | "unhide" => {
                     let hide_flag = kind == "hide";
@@ -2648,6 +2893,7 @@ impl TheaterManager {
                         message: None,
                         role: None,
                         swipe_id: None,
+                        direction: None,
                         hidden: None,
                         stat_data: None,
                         messages: None,
@@ -2732,9 +2978,7 @@ impl TheaterManager {
                 .join("\n\n");
 
             if !combined_send.trim().is_empty() {
-                let mut merged_d0 = outcome.d0_injections.clone();
-                merged_d0.extend(self.consume_ephemeral_session_injections_for_turn(session_id));
-                let extra_d0 = (!merged_d0.is_empty()).then_some(merged_d0);
+                let extra_d0 = (!outcome.d0_injections.is_empty()).then_some(outcome.d0_injections.clone());
                 let res = self
                     .send_turn_with_extras(
                         session_id,
@@ -3365,6 +3609,7 @@ mod tests {
                         message: None,
                         role: None,
                         swipe_id: None,
+                        direction: None,
                         hidden: None,
                         stat_data: None,
                         messages: Some(vec![
@@ -3380,6 +3625,7 @@ mod tests {
                         message: None,
                         role: None,
                         swipe_id: None,
+                        direction: None,
                         hidden: None,
                         stat_data: None,
                         messages: None,
@@ -3392,6 +3638,7 @@ mod tests {
                         message: None,
                         role: None,
                         swipe_id: None,
+                        direction: None,
                         hidden: None,
                         stat_data: None,
                         messages: None,
@@ -3419,6 +3666,7 @@ mod tests {
                     message: Some("炉火劈啪作响。".into()),
                     role: None,
                     swipe_id: None,
+                    direction: None,
                     hidden: None,
                     stat_data: None,
                     messages: None,
@@ -3438,6 +3686,7 @@ mod tests {
                     message: None,
                     role: None,
                     swipe_id: None,
+                    direction: None,
                     hidden: None,
                     stat_data: None,
                     messages: None,
@@ -3668,6 +3917,7 @@ mod tests {
                     message: None,
                     role: None,
                     swipe_id: Some(2),
+                    direction: None,
                     hidden: None,
                     stat_data: None,
                     messages: None,
@@ -4003,6 +4253,7 @@ mod tests {
                     message: None,
                     role: None,
                     swipe_id: Some(1),
+                    direction: None,
                     hidden: None,
                     stat_data: None,
                     messages: None,
@@ -4030,6 +4281,7 @@ mod tests {
                 message: None,
                 role: None,
                 swipe_id: None,
+                direction: None,
                 hidden: None,
                 stat_data: None,
                 messages: Some(vec![
@@ -4681,6 +4933,264 @@ mod tests {
         assert_eq!(
             flush["ephemeralInjections"].as_array().map(Vec::len),
             Some(0)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn persisted_slash_inject_applies_depth_and_role_in_preview_and_flushes() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_inject_persist_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mgr = Arc::new(TheaterManager::new(&root));
+        let session = mgr
+            .create_session(crate::runtime::theater::BUILTIN_ELAINA_CARD_ID, None, None)
+            .unwrap();
+        let config = RuntimeConfig::default();
+        let repo: Arc<dyn MemoryRepo> = Arc::new(
+            crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory()
+                .unwrap(),
+        );
+        let embedder = LocalE5Embedder::new();
+        let (bus, _rx) = EventBus::new(16);
+
+        let _ = mgr
+            .execute_slash_command(
+                &session.id,
+                "/inject id=hint1 position=in_chat depth=1 role=user ephemeral=true PERSISTED_INJ_PAYLOAD",
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+
+        let trace = mgr
+            .preview_prompt(&session.id, "你好", &config, embedder.clone(), &repo)
+            .await
+            .unwrap();
+        assert!(
+            trace
+                .messages
+                .iter()
+                .any(|m| m.content.contains("PERSISTED_INJ_PAYLOAD") && m.role == "user"),
+            "persisted /inject must appear in preview_prompt with its configured role"
+        );
+
+        let _ = mgr
+            .execute_slash_command(
+                &session.id,
+                "/flushinject id=hint1",
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        let trace_after = mgr
+            .preview_prompt(&session.id, "你好", &config, embedder, &repo)
+            .await
+            .unwrap();
+        assert!(
+            !trace_after
+                .messages
+                .iter()
+                .any(|m| m.content.contains("PERSISTED_INJ_PAYLOAD")),
+            "/flushinject must remove the persisted injection"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn messages_batch_rotate_handles_floor0_greetings_and_sibling_branches() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_rotate_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mgr = Arc::new(TheaterManager::new(&root));
+        let mut card = crate::domain::stage::CharacterCard {
+            id: "card_rotate_1".into(),
+            name: "艾莉".into(),
+            character_version: String::new(),
+            source_update_url: None,
+            description: String::new(),
+            personality: String::new(),
+            scenario: String::new(),
+            first_mes: "初见，{{user}}！".into(),
+            mes_example: String::new(),
+            system_prompt: String::new(),
+            creator_notes: String::new(),
+            post_history_instructions: String::new(),
+            alternate_greetings: vec![
+                "第二开场，{{user}}。".into(),
+                "第三开场，{{char}}向你致意。".into(),
+            ],
+            tags: Vec::new(),
+            visual_kind: crate::domain::stage::CharacterVisualKind::CardAvatar,
+            avatar_path: None,
+            expression_sprites: BTreeMap::new(),
+            voice_binding: None,
+            memory_scope: crate::domain::stage::MemoryScope::Isolated,
+            lorebook: Vec::new(),
+            linked_worldbooks: Vec::new(),
+            regex_scripts: Vec::new(),
+            tavern_helper_scripts: Vec::new(),
+            ruby_analyzer_config: None,
+        };
+        card = mgr.save_authored_card(card, None).unwrap();
+        let session = mgr.create_session(&card.id, None, Some(0)).unwrap();
+
+        // 1. Floor 0 rotate next -> swipe_id 1
+        let rot_next = mgr
+            .bridge_messages_batch(
+                &session.id,
+                vec![MessageBatchOp {
+                    op: "rotate".into(),
+                    range: None,
+                    message_id: Some(0),
+                    message_ids: None,
+                    message: None,
+                    role: None,
+                    swipe_id: None,
+                    direction: Some(json!("next")),
+                    hidden: None,
+                    stat_data: None,
+                    messages: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(rot_next["results"][0]["ok"], json!(true));
+        assert_eq!(rot_next["results"][0]["swipe_id"], json!(1));
+        assert!(rot_next["results"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("第二开场，旅人"));
+        assert_eq!(
+            rot_next["results"][0]["swipes"].as_array().map(Vec::len),
+            Some(3)
+        );
+
+        // 2. Floor 0 rotate prev -> wraps back to swipe_id 0
+        let rot_prev = mgr
+            .bridge_messages_batch(
+                &session.id,
+                vec![MessageBatchOp {
+                    op: "rotate".into(),
+                    range: None,
+                    message_id: Some(0),
+                    message_ids: None,
+                    message: None,
+                    role: None,
+                    swipe_id: None,
+                    direction: Some(json!("prev")),
+                    hidden: None,
+                    stat_data: None,
+                    messages: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(rot_prev["results"][0]["swipe_id"], json!(0));
+
+        // 3. Non-0 assistant turn with sibling branches -> switches active sibling node cleanly
+        {
+            let mut cat = mgr.lock_catalog();
+            let sess = cat.sessions.iter_mut().find(|s| s.id == session.id).unwrap();
+            let root_id = sess.story_nodes[0].id.clone();
+            let now = Utc::now().to_rfc3339();
+            let mk_sibling = |id: &str, text: &str| TheaterStoryNode {
+                id: id.into(),
+                parent_id: Some(root_id.clone()),
+                user_input: Some("怎么走？".into()),
+                user_attachments: Vec::new(),
+                stage_turn: TheaterTurn {
+                    id: id.into(),
+                    role: "stage".into(),
+                    user_input: None,
+                    user_attachments: Vec::new(),
+                    beats: vec![StageBeat {
+                        schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                        sequence: 1,
+                        surface: StageSurface::Theater,
+                        speaker_id: "艾莉".into(),
+                        display_text: text.into(),
+                        speech_text: String::new(),
+                        speech_language: "zh".into(),
+                        emotion: "calm".into(),
+                        motion: "none".into(),
+                        posture: None,
+                        pause_after_ms: 0,
+                        presence_level: crate::domain::stage::PresenceLevel::L3Dialogue,
+                        camera: None,
+                        scene_directive: None,
+                        final_beat: true,
+                    }],
+                    suggested_actions: Vec::new(),
+                    background_path: None,
+                    cg_path: None,
+                    cg_prompt: None,
+                    inline_illustrations: Vec::new(),
+                    thinking_text: None,
+                    metrics: None,
+                    stat_data: None,
+                    raw_output: Some(text.into()),
+                    extra: serde_json::Map::new(),
+                    created_at: now.clone(),
+                },
+                stat_data: None,
+                memory_tables: None,
+                variables: None,
+                lorebook_state: None,
+                chat_metadata: None,
+                extra: serde_json::Map::new(),
+                created_at: now.clone(),
+            };
+            sess.story_nodes.push(mk_sibling("sib_a", "分支A回复"));
+            sess.story_nodes.push(mk_sibling("sib_b", "分支B回复"));
+            sess.active_leaf_id = Some("sib_a".into());
+            sess.rebuild_active_turns();
+        }
+
+        let rot_branch = mgr
+            .bridge_messages_batch(
+                &session.id,
+                vec![MessageBatchOp {
+                    op: "rotate".into(),
+                    range: None,
+                    message_id: Some(-1),
+                    message_ids: None,
+                    message: None,
+                    role: None,
+                    swipe_id: None,
+                    direction: Some(json!("next")),
+                    hidden: None,
+                    stat_data: None,
+                    messages: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(rot_branch["results"][0]["ok"], json!(true));
+        assert_eq!(rot_branch["results"][0]["swipe_id"], json!(1));
+        assert_eq!(rot_branch["results"][0]["message"], json!("分支B回复"));
+        assert_eq!(
+            rot_branch["results"][0]["swipes"],
+            json!(["分支A回复", "分支B回复"])
+        );
+        assert_eq!(
+            mgr.get_session(&session.id).unwrap().active_leaf_id.as_deref(),
+            Some("sib_b")
         );
 
         let _ = std::fs::remove_dir_all(&root);

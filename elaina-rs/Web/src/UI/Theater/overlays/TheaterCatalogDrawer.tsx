@@ -9,10 +9,38 @@ import {
   type TheaterStateSnapshot,
 } from "../../../Service/theaterApi";
 import { GrimoireButton } from "../../Grimoire/GrimoireControls";
+import { Select } from "../../ui/select";
 import { theaterFoley } from "../theaterFoley";
 import { analyzeCardCompatibility } from "../cardCompatibility";
-import { classifyTheaterPreset, classifyTheaterWorldbook } from "../theaterAssetBadges";
+import {
+  assetBadgeToneClass,
+  classifyTheaterPreset,
+  classifyTheaterWorldbook,
+  worldbookMatchesCardLinks,
+} from "../theaterAssetBadges";
 import { isTheaterMobileRuntime } from "../utils/mobileRuntime";
+import {
+  BookmarkIcon,
+  BookOpenIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  DownloadIcon,
+  FileTextIcon,
+  GridIcon,
+  ImageIcon,
+  ListIcon,
+  MicIcon,
+  MoreHorizontalIcon,
+  PencilIcon,
+  PlusIcon,
+  SearchIcon,
+  SlidersIcon,
+  SparklesIcon,
+  Trash2Icon,
+  UploadIcon,
+  XIcon,
+} from "../TheaterIcons";
 
 export interface TheaterBookcaseEntry {
   card: TheaterCharacterCard;
@@ -91,6 +119,13 @@ type CatalogViewMode = "shelf" | "list";
 const PINNED_STORAGE_KEY = "elaina_theater_pinned_cards_v1";
 const VIEW_MODE_STORAGE_KEY = "elaina_theater_catalog_view_v1";
 
+const PINNED_BTN_STYLE: React.CSSProperties = {
+  borderColor: "rgba(197, 138, 43, 0.72)",
+  backgroundColor: "rgba(197, 138, 43, 0.16)",
+  color: "#D49B38",
+  boxShadow: "0 2px 10px rgba(197, 138, 43, 0.22)",
+};
+
 function loadPinnedCards(): string[] {
   try {
     const raw = localStorage.getItem(PINNED_STORAGE_KEY);
@@ -168,6 +203,8 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
   const [viewMode, setViewMode] = useState<CatalogViewMode>(loadViewMode);
   const [filterKind, setFilterKind] = useState<CatalogFilterKind>("all");
   const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [tagPopoverOpen, setTagPopoverOpen] = useState(false);
+  const [tagSearch, setTagSearch] = useState("");
   const [sortKind, setSortKind] = useState<CatalogSortKind>("recent");
   const [selectedCardId, setSelectedCardId] = useState<string | null>(
     () => activeCard?.id ?? bookcaseData.entries[0]?.card.id ?? null,
@@ -181,12 +218,73 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
   const [updatingCover, setUpdatingCover] = useState(false);
   const [exportingKey, setExportingKey] = useState<string | null>(null);
   const [booksPerShelf, setBooksPerShelf] = useState(4);
+  const [wbPickerOpen, setWbPickerOpen] = useState(false);
+  const [wbSearch, setWbSearch] = useState("");
+  const [cardMenuOpen, setCardMenuOpen] = useState(false);
+  const [openSessionMenu, setOpenSessionMenu] = useState<{
+    sessionId: string;
+    top?: number;
+    bottom?: number;
+    right: number;
+  } | null>(null);
+  const openSessionMenuId = openSessionMenu?.sessionId ?? null;
+
+  const asideRef = useRef<HTMLElement | null>(null);
   const shelfWallRef = useRef<HTMLDivElement | null>(null);
   const hydratedCardIdsRef = useRef<Set<string>>(new Set());
   const jsonlInputRef = useRef<HTMLInputElement | null>(null);
   const jsonlTargetCardIdRef = useRef<string | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const coverTargetCardRef = useRef<TheaterCharacterCard | null>(null);
+  const tagPopoverRef = useRef<HTMLDivElement | null>(null);
+  const cardMenuRef = useRef<HTMLDivElement | null>(null);
+  const sessionMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Close popovers on outside click, Escape (stopping propagation so Escape does not close Catalog), or resize
+  useEffect(() => {
+    if (!tagPopoverOpen && !cardMenuOpen && !openSessionMenuId) return;
+
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (tagPopoverOpen && tagPopoverRef.current && !tagPopoverRef.current.contains(target)) {
+        setTagPopoverOpen(false);
+      }
+      if (cardMenuOpen && cardMenuRef.current && !cardMenuRef.current.contains(target)) {
+        setCardMenuOpen(false);
+      }
+      if (openSessionMenuId) {
+        const insideMenu = Boolean(sessionMenuRef.current?.contains(target));
+        const insideTrigger =
+          target instanceof Element && Boolean(target.closest("[data-session-menu-trigger]"));
+        if (!insideMenu && !insideTrigger) {
+          setOpenSessionMenu(null);
+        }
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setTagPopoverOpen(false);
+      setCardMenuOpen(false);
+      setOpenSessionMenu(null);
+    };
+
+    const handleResize = () => {
+      if (openSessionMenuId) setOpenSessionMenu(null);
+    };
+
+    document.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [tagPopoverOpen, cardMenuOpen, openSessionMenuId]);
 
   const handleCoverFilePicked = async (file: File | null) => {
     const target = coverTargetCardRef.current;
@@ -245,7 +343,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
     const el = shelfWallRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const updateCols = (w: number) => {
-      const next = w >= 740 ? 4 : w >= 500 ? 3 : 2;
+      const next = w >= 740 ? 4 : w >= 480 ? 3 : 2;
       setBooksPerShelf((prev) => (prev === next ? prev : next));
     };
     updateCols(el.clientWidth);
@@ -269,6 +367,10 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
     setBatchMode(false);
     setBatchSelectedIds([]);
     setConfirmBatchDelete(false);
+    setWbPickerOpen(false);
+    setWbSearch("");
+    setCardMenuOpen(false);
+    setOpenSessionMenu(null);
   }, [selectedCardId]);
 
   // Cancel pending batch delete confirmation if the selection changes or empties.
@@ -276,7 +378,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
     setConfirmBatchDelete(false);
   }, [batchSelectedIds]);
 
-  // Collect card tags across the library for the optional shelf tag filter strip.
+  // Collect card tags across the library for the collapsible tag filter popover.
   const libraryTags = useMemo(() => {
     const counts = new Map<string, number>();
     for (const c of cards) {
@@ -287,8 +389,14 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
     }
     return Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
-      .slice(0, 18);
+      .slice(0, 36);
   }, [cards]);
+
+  const filteredLibraryTags = useMemo(() => {
+    const q = tagSearch.trim().toLowerCase();
+    if (!q) return libraryTags;
+    return libraryTags.filter(([tag]) => tag.toLowerCase().includes(q));
+  }, [libraryTags, tagSearch]);
 
   // Pre-compute lightweight compatibility once per entry (safe on slim summary cards, zero hydration).
   const enrichedEntries = useMemo(() => {
@@ -490,7 +598,37 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
   const selectedLorebookCount = selectedCard
     ? (selectedCard.lorebookCount ?? selectedCard.lorebook.length)
     : 0;
+  const cardWorldbookPrefs = theaterSnapshot?.cardWorldbookPrefs ?? {};
+  const cardPresetPrefs = theaterSnapshot?.cardPresetPrefs ?? {};
+  const allWorldbooks = theaterSnapshot?.worldbooks ?? [];
+  const allPresets = theaterSnapshot?.presets ?? [];
+
+  const getCardBindingMeta = (card: TheaterCharacterCard) => {
+    const linkedNames = new Set<string>();
+    for (const raw of card.linkedWorldbooks ?? []) {
+      const trimmed = raw.trim();
+      if (trimmed) linkedNames.add(trimmed);
+    }
+    const prefIds = cardWorldbookPrefs[card.id] ?? [];
+    for (const wb of allWorldbooks) {
+      if (worldbookMatchesCardLinks(wb, card) || prefIds.includes(wb.id)) {
+        linkedNames.add(wb.name);
+      }
+    }
+    const boundPresetId = cardPresetPrefs[card.id] ?? "";
+    const boundPreset = boundPresetId
+      ? (allPresets.find((p) => p.id === boundPresetId) ?? null)
+      : null;
+    return {
+      externalWbNames: Array.from(linkedNames),
+      boundPreset,
+    };
+  };
+
+  const selectedBindingMeta = selectedCard ? getCardBindingMeta(selectedCard) : null;
+  const isSelectedPinned = Boolean(selectedCard && pinnedSet.has(selectedCard.id));
   const isEditingSelectedVoice = Boolean(selectedCard && editingVoiceCardId === selectedCard.id);
+
   const filteredDeskSessions = useMemo(() => {
     const q = sessionFilter.trim().toLowerCase();
     if (!q) return selectedSessions;
@@ -501,10 +639,140 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
     );
   }, [selectedSessions, sessionFilter]);
 
+  const activeSessionWorldbookRows = useMemo(() => {
+    if (!activeSession || allWorldbooks.length === 0) return [];
+    const mountedIds = new Set(activeSession.worldbookIds ?? []);
+    const regexScripts = theaterSnapshot?.regexScripts ?? [];
+    const rows = allWorldbooks.map((wb) => {
+      const isCardLinked = worldbookMatchesCardLinks(wb, activeCard);
+      const isManuallyMounted = mountedIds.has(wb.id);
+      const isActive = wb.enabledGlobally || isCardLinked || isManuallyMounted;
+      const lockedAuto = wb.enabledGlobally || isCardLinked;
+      const wbCls = classifyTheaterWorldbook(wb, regexScripts, {
+        cards,
+        cardWorldbookPrefs,
+        sessions,
+      });
+      const shortTag =
+        wbCls.category === "gvu_plugin"
+          ? "GVU"
+          : wbCls.category === "model_patch"
+            ? "补丁"
+            : wbCls.cardBinding.isCardBound && !isCardLinked
+              ? wbCls.cardBinding.boundCards.length > 0
+                ? `绑${wbCls.cardBinding.boundCards.length}卡`
+                : "专卡"
+              : wbCls.category === "card_bound"
+                ? "专卡"
+                : wbCls.isExplicitScopeTag && wbCls.effectiveScopeTag
+                  ? wbCls.effectiveScopeTag.slice(0, 4)
+                  : "";
+      const tipParts = [
+        `${wb.name}（${wb.entries.length} 条）`,
+        wbCls.effectiveScopeTag ? `分类：${wbCls.effectiveScopeTag}` : "",
+        wbCls.cardBinding.tooltip,
+        wbCls.linkedGlobalRegexIds.length > 0
+          ? `GVU 配套全局正则：${wbCls.linkedGlobalRegexEnabledCount}/${wbCls.linkedGlobalRegexIds.length} 启用`
+          : "",
+        wb.enabledGlobally
+          ? "已全局常驻激活"
+          : isCardLinked
+            ? "角色卡内声明绑定，自动生效"
+            : isManuallyMounted
+              ? "已挂载到当前篇章，点击取消挂载"
+              : "点击挂载到当前篇章",
+      ].filter(Boolean);
+      const sortRank = wb.enabledGlobally
+        ? 0
+        : isCardLinked
+          ? 1
+          : isManuallyMounted
+            ? 2
+            : 3;
+      return {
+        wb,
+        isCardLinked,
+        isManuallyMounted,
+        isActive,
+        lockedAuto,
+        shortTag,
+        tooltip: tipParts.join(" · "),
+        sortRank,
+      };
+    });
+    rows.sort((a, b) => a.sortRank - b.sortRank || a.wb.name.localeCompare(b.wb.name, "zh-CN"));
+    return rows;
+  }, [
+    activeSession,
+    activeCard,
+    allWorldbooks,
+    theaterSnapshot?.regexScripts,
+    cards,
+    cardWorldbookPrefs,
+    sessions,
+  ]);
+
+  const activeWorldbookCount = useMemo(
+    () => activeSessionWorldbookRows.filter((r) => r.isActive).length,
+    [activeSessionWorldbookRows],
+  );
+
+  const filteredWorldbookRows = useMemo(() => {
+    const q = wbSearch.trim().toLowerCase();
+    if (!q) return activeSessionWorldbookRows;
+    return activeSessionWorldbookRows.filter(
+      (r) =>
+        r.wb.name.toLowerCase().includes(q) ||
+        r.shortTag.toLowerCase().includes(q),
+    );
+  }, [activeSessionWorldbookRows, wbSearch]);
+
+  const toggleSessionMenu = (sessionId: string, triggerEl: HTMLElement) => {
+    if (openSessionMenu?.sessionId === sessionId) {
+      setOpenSessionMenu(null);
+      return;
+    }
+    const btnRect = triggerEl.getBoundingClientRect();
+    const asideRect = asideRef.current?.getBoundingClientRect() ?? {
+      top: 0,
+      bottom: window.innerHeight,
+      right: window.innerWidth,
+      height: window.innerHeight,
+    };
+    const menuEstHeight =
+      onExportSessionJsonl || onExportSessionLightNovel ? 210 : 100;
+    const spaceBelow = asideRect.bottom - btnRect.bottom;
+    const spaceAbove = btnRect.top - asideRect.top;
+    const openUpward = spaceBelow < menuEstHeight + 12 && spaceAbove > spaceBelow;
+    const right = Math.max(8, asideRect.right - btnRect.right);
+    if (openUpward && spaceAbove >= menuEstHeight + 12) {
+      setOpenSessionMenu({
+        sessionId,
+        bottom: Math.max(8, asideRect.bottom - btnRect.top + 4),
+        right,
+      });
+    } else {
+      const top = Math.max(
+        8,
+        Math.min(btnRect.bottom - asideRect.top + 4, Math.max(8, asideRect.height - menuEstHeight - 8)),
+      );
+      setOpenSessionMenu({ sessionId, top, right });
+    }
+    setCardMenuOpen(false);
+    setTagPopoverOpen(false);
+  };
+
+  const activeMenuSession = openSessionMenu
+    ? (filteredDeskSessions.find((s) => s.id === openSessionMenu.sessionId) ??
+      selectedSessions.find((s) => s.id === openSessionMenu.sessionId) ??
+      null)
+    : null;
+
   return (
     <aside
+      ref={asideRef}
       aria-label="冒险谭角色藏书架"
-      className="parchment-page theater-subpanel absolute top-[52px] inset-x-0 bottom-0 z-40 border-t border-[#C5A265]/65 flex flex-col text-[#2F231D] shadow-[0_14px_40px_rgba(68,50,30,0.22)] overflow-hidden"
+      className="parchment-page theater-subpanel absolute inset-0 z-40 flex flex-col text-[#2F231D] shadow-[0_14px_40px_rgba(68,50,30,0.22)] overflow-hidden"
     >
       <input
         ref={fileInputRef}
@@ -523,33 +791,109 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
         />
       )}
 
-      {/* Compact Single-Row Top Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#C5A265]/35 px-4 py-2.5">
-        <div className="flex items-baseline gap-2 shrink-0 mr-1">
+      {/* Row 1: Primary Header */}
+      <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[#C5A265]/30 px-5 py-3">
+        <div className="flex items-baseline gap-2.5 shrink-0">
           <h2
             style={{ fontFamily: "var(--font-display)" }}
-            className="text-[15px] font-semibold text-[#2F231D]"
+            className="text-[16px] font-semibold tracking-tight text-[#2F231D]"
           >
             冒险谭 · 藏书架
           </h2>
-          <span className="text-[11px] text-[#8E6F42] tabular-nums">
+          <span className="text-[12px] text-[#7D6C5C] tabular-nums">
             {cards.length} 册 · {sessions.length} 卷
           </span>
         </div>
 
-        <input
-          type="search"
-          value={drawerSearch}
-          onChange={(e) => setDrawerSearch(e.target.value)}
-          placeholder="检索角色名、标签或篇章标题……"
-          className="grimoire-ledger-input !w-auto flex-1 min-w-[160px] max-w-[270px] !py-1 !text-[12px]"
-        />
+        {/* Comfortable Search Input */}
+        <div className="relative flex-1 min-w-[200px] max-w-[340px]">
+          <SearchIcon
+            size={15}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#8E7B68]"
+          />
+          <input
+            type="text"
+            value={drawerSearch}
+            onChange={(e) => setDrawerSearch(e.target.value)}
+            placeholder="检索角色名、标签或篇章标题…"
+            className="grimoire-ledger-input h-8 !w-full !rounded-lg !pl-9 !pr-8 !py-1 !text-[13px]"
+          />
+          {drawerSearch && (
+            <button
+              type="button"
+              onClick={() => setDrawerSearch("")}
+              aria-label="清空检索"
+              title="清空检索"
+              className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded text-[#8E7B68] hover:text-[#2F231D] cursor-pointer"
+            >
+              <XIcon size={14} />
+            </button>
+          )}
+        </div>
 
-        <div className="flex items-center gap-1 flex-wrap text-[11.5px]">
+        <div className="ml-auto flex items-center gap-2 shrink-0">
+          {/* Segmented View Toggle */}
+          <div
+            role="group"
+            aria-label="书架视图切换"
+            className="inline-flex items-center rounded-lg border border-[#C5A265]/40 p-0.5 text-[12.5px]"
+          >
+            <button
+              type="button"
+              onClick={() => handleSetViewMode("shelf")}
+              className={`theater-shelf-pill inline-flex items-center gap-1.5 !border-0 !rounded-md !px-2.5 !py-1 text-[12.5px] cursor-pointer ${
+                viewMode === "shelf" ? "is-active" : "!bg-transparent"
+              }`}
+            >
+              <GridIcon size={14} />
+              <span>书架</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSetViewMode("list")}
+              className={`theater-shelf-pill inline-flex items-center gap-1.5 !border-0 !rounded-md !px-2.5 !py-1 text-[12.5px] cursor-pointer ${
+                viewMode === "list" ? "is-active" : "!bg-transparent"
+              }`}
+            >
+              <ListIcon size={14} />
+              <span>列表</span>
+            </button>
+          </div>
+
+          <GrimoireButton
+            variant="seal"
+            size="sm"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              fileInputRef.current?.click();
+            }}
+            title="导入酒馆角色卡 (PNG / CHARX / JPEG / WebP / JSON)"
+          >
+            <SparklesIcon size={14} />
+            <span>导入角色卡</span>
+          </GrimoireButton>
+
+          <button
+            type="button"
+            onClick={() => {
+              theaterFoley.playDrawerRustle();
+              onClose();
+            }}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-[#6F6256] hover:bg-[#EFE7D6]/60 hover:text-[#2F231D] transition-colors cursor-pointer"
+          >
+            <XIcon size={15} />
+            <span>收起</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Row 2: Unified Filter, Collapsible Tag Popover & Sort Bar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#C5A265]/25 px-5 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
               ["all", "全部"],
-              ["pinned", `★ 置顶${pinnedIds.length > 0 ? ` (${pinnedIds.length})` : ""}`],
+              ["pinned", "置顶"],
               ["has_sessions", "有存档"],
               ["frontend", "前端卡"],
             ] as Array<[CatalogFilterKind, string]>
@@ -561,139 +905,191 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                 theaterFoley.playClick("soft");
                 setFilterKind(kind);
               }}
-              className={`theater-shelf-pill rounded-full px-2.5 py-0.5 cursor-pointer ${
+              className={`theater-shelf-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] cursor-pointer ${
                 filterKind === kind ? "is-active" : ""
               }`}
             >
-              {label}
+              {kind === "pinned" && (
+                <BookmarkIcon size={13} filled={filterKind === "pinned"} />
+              )}
+              <span>{label}</span>
+              {kind === "pinned" && pinnedIds.length > 0 && (
+                <span className="tabular-nums opacity-75">{pinnedIds.length}</span>
+              )}
             </button>
           ))}
-        </div>
 
-        <div className="ml-auto flex items-center gap-1.5 shrink-0">
-          <select
-            value={sortKind}
-            onChange={(e) => setSortKind(e.target.value as CatalogSortKind)}
-            aria-label="排架排序"
-            title="排架顺序"
-            className="grimoire-ledger-input !w-auto !py-1 !text-[11.5px] cursor-pointer"
-          >
-            <option value="recent">最近翻阅</option>
-            <option value="sessions">存档最多</option>
-            <option value="name">角色名称</option>
-            <option value="openings">开场白多</option>
-          </select>
+          {/* Collapsible Tag Popover Button */}
+          {libraryTags.length > 0 && (
+            <div ref={tagPopoverRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={tagPopoverOpen}
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  setTagPopoverOpen((prev) => !prev);
+                  setCardMenuOpen(false);
+                  setOpenSessionMenu(null);
+                }}
+                className={`theater-shelf-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] cursor-pointer ${
+                  tagPopoverOpen || activeTag !== null ? "is-active" : ""
+                }`}
+              >
+                <SlidersIcon size={13} />
+                <span>标签 ({libraryTags.length})</span>
+                <ChevronDownIcon
+                  size={13}
+                  className={`shrink-0 transition-transform duration-150 ${
+                    tagPopoverOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
 
-          <div
-            role="group"
-            aria-label="书架视图切换"
-            className="inline-flex items-center rounded-lg border border-[#C5A265]/40 p-0.5 text-[11px]"
-          >
+              {tagPopoverOpen && (
+                <div className="theater-catalog-menu absolute left-0 top-full z-30 mt-1.5 w-[320px] max-w-[85vw] p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold text-[#2F231D]">
+                      按标签筛选
+                    </span>
+                    {activeTag && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          setActiveTag(null);
+                          setTagPopoverOpen(false);
+                        }}
+                        className="text-[12px] font-medium text-[#862D3A] hover:underline cursor-pointer"
+                      >
+                        清除筛选
+                      </button>
+                    )}
+                  </div>
+
+                  {libraryTags.length > 8 && (
+                    <div className="relative mb-2.5">
+                      <SearchIcon
+                        size={14}
+                        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#8E7B68]"
+                      />
+                      <input
+                        type="text"
+                        value={tagSearch}
+                        onChange={(e) => setTagSearch(e.target.value)}
+                        placeholder="过滤标签…"
+                        className="grimoire-ledger-input h-8 !w-full !rounded-lg !pl-8 !pr-7 !py-1 !text-[12.5px]"
+                      />
+                      {tagSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setTagSearch("")}
+                          aria-label="清空标签过滤"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8E7B68] hover:text-[#2F231D] cursor-pointer"
+                        >
+                          <XIcon size={13} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="theater-scroll flex max-h-[220px] flex-wrap gap-1.5 overflow-y-auto pr-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        setActiveTag(null);
+                        setTagPopoverOpen(false);
+                      }}
+                      className={`theater-shelf-pill rounded-full px-2.5 py-1 text-[12px] cursor-pointer ${
+                        activeTag === null ? "is-active" : ""
+                      }`}
+                    >
+                      全部标签
+                    </button>
+                    {filteredLibraryTags.map(([tag, count]) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          setActiveTag((prev) => (prev === tag ? null : tag));
+                          setTagPopoverOpen(false);
+                        }}
+                        className={`theater-shelf-pill inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] cursor-pointer ${
+                          activeTag === tag ? "is-active" : ""
+                        }`}
+                      >
+                        <span>#{tag}</span>
+                        <span className="tabular-nums opacity-65">{count}</span>
+                      </button>
+                    ))}
+                    {filteredLibraryTags.length === 0 && (
+                      <div className="w-full py-4 text-center text-[12px] text-[#8E7B68]">
+                        没有匹配的标签
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Inline Active Tag Chip */}
+          {activeTag && (
             <button
-              type="button"
-              onClick={() => handleSetViewMode("shelf")}
-              className={`theater-shelf-pill !border-0 rounded-md px-2 py-0.5 cursor-pointer ${
-                viewMode === "shelf" ? "is-active" : "!bg-transparent"
-              }`}
-            >
-              书架
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSetViewMode("list")}
-              className={`theater-shelf-pill !border-0 rounded-md px-2 py-0.5 cursor-pointer ${
-                viewMode === "list" ? "is-active" : "!bg-transparent"
-              }`}
-            >
-              列表
-            </button>
-          </div>
-
-          <GrimoireButton
-            variant="seal"
-            size="xs"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              fileInputRef.current?.click();
-            }}
-            title="导入酒馆角色卡 (PNG / CHARX / JPEG / WebP / JSON)"
-          >
-            <span>✦</span>
-            <span>导入角色卡</span>
-          </GrimoireButton>
-
-          <button
-            type="button"
-            onClick={() => {
-              theaterFoley.playDrawerRustle();
-              onClose();
-            }}
-            className="ml-1 shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-[#6F6256] hover:text-[#2F231D] cursor-pointer"
-          >
-            收起 ✕
-          </button>
-        </div>
-      </div>
-
-      {/* Optional Dynamic Tag Strip (only renders when cards actually carry tags) */}
-      {libraryTags.length > 0 && (
-        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto whitespace-nowrap border-b border-[#C5A265]/25 px-4 py-1.5 text-[11px]">
-          <span className="shrink-0 text-[#8E6F42]">标签：</span>
-          <button
-            type="button"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              setActiveTag(null);
-            }}
-            className={`theater-shelf-pill shrink-0 rounded-full px-2 py-0.5 cursor-pointer ${
-              activeTag === null ? "is-active" : ""
-            }`}
-          >
-            全部标签
-          </button>
-          {libraryTags.map(([tag, count]) => (
-            <button
-              key={tag}
               type="button"
               onClick={() => {
                 theaterFoley.playClick("soft");
-                setActiveTag((prev) => (prev === tag ? null : tag));
+                setActiveTag(null);
               }}
-              className={`theater-shelf-pill shrink-0 rounded-full px-2 py-0.5 cursor-pointer ${
-                activeTag === tag ? "is-active" : ""
-              }`}
+              title={`点击清除标签 #${activeTag}`}
+              className="theater-shelf-pill is-active inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] cursor-pointer"
             >
-              #{tag} <span className="opacity-65">{count}</span>
+              <span>#{activeTag}</span>
+              <XIcon size={12} />
             </button>
-          ))}
+          )}
         </div>
-      )}
+
+        <div className="ml-auto flex items-center gap-2.5 shrink-0">
+          <span className="text-[12px] text-[#7D6C5C] tabular-nums">
+            显示 {displayedEntries.length} / {cards.length} 册
+          </span>
+
+          <Select
+            tone="auto"
+            size="sm"
+            value={sortKind}
+            onChange={(val) => setSortKind(val as CatalogSortKind)}
+            aria-label="排架排序"
+            title="排架顺序"
+            className="w-auto min-w-[108px] rounded-lg"
+            options={[
+              { value: "recent", label: "最近翻阅" },
+              { value: "sessions", label: "存档最多" },
+              { value: "name", label: "角色名称" },
+              { value: "openings", label: "开场白多" },
+            ]}
+          />
+        </div>
+      </div>
 
       {/* Main Split Body: Left Bookshelf Wall + Right Reading Desk */}
       <div className="flex min-h-0 flex-1 flex-col md:flex-row overflow-y-auto md:overflow-hidden">
         {/* LEFT PANE: Physical Bookshelf Wall / Compact Spine List */}
         <section
           ref={shelfWallRef}
-          className="theater-bookshelf-wall flex min-h-0 min-w-0 max-h-[38dvh] md:max-h-none shrink-0 md:shrink md:flex-1 flex-col border-b md:border-b-0 md:border-r border-[#C5A265]/35"
+          className="theater-bookshelf-wall flex min-h-0 min-w-0 max-h-[38dvh] md:max-h-none shrink-0 md:shrink md:flex-1 flex-col border-b md:border-b-0 md:border-r border-[#C5A265]/30"
         >
-          <div className="flex shrink-0 items-center justify-between px-4 py-1.5 text-[11px] text-[#7D6C5C]">
-            <span>
-              显示 {displayedEntries.length} / {cards.length} 册角色卡
-            </span>
-            <span className="hidden sm:inline opacity-80">
-              单击取书到右侧查看存档 · 双击或点「继续」直接进入
-            </span>
-          </div>
-
-          <div className="theater-scroll flex-1 min-h-0 overflow-y-auto px-4 pb-5">
+          <div className="theater-scroll flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6">
             {displayedEntries.length === 0 && bookcaseData.orphanedSessions.length === 0 ? (
-              <div className="py-16 text-center text-[12px] text-[#8E7B68]">
+              <div className="py-16 text-center text-[13px] text-[#8E7B68]">
                 {drawerSearch.trim()
                   ? `没有匹配「${drawerSearch}」的角色或篇章`
                   : "当前筛选条件下暂无角色卡"}
               </div>
             ) : viewMode === "shelf" ? (
-              <div className="space-y-6 pt-3">
+              <div className="space-y-6">
                 {shelfRows.map((row, rowIdx) => (
                   <div key={`shelf-row-${rowIdx}`}>
                     <div
@@ -702,11 +1098,26 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                         gridTemplateColumns: `repeat(${booksPerShelf}, minmax(0, 1fr))`,
                       }}
                     >
-                      {row.map(({ card, sessions: cardSessions, isCurrentCard, compat, greetingCount }) => {
+                      {row.map(({ card, sessions: cardSessions, isCurrentCard, compat }) => {
                         const isSelected = selectedCard?.id === card.id;
                         const isPinned = pinnedSet.has(card.id);
                         const lorebookCount = card.lorebookCount ?? card.lorebook.length;
                         const latestCardSession = cardSessions[0] ?? null;
+                        const bindingMeta = getCardBindingMeta(card);
+                        const hasBoundResources =
+                          Boolean(bindingMeta.boundPreset) ||
+                          bindingMeta.externalWbNames.length > 0;
+                        const boundResourceTooltipParts: string[] = [];
+                        if (bindingMeta.boundPreset) {
+                          boundResourceTooltipParts.push(
+                            `已绑专属预设：${bindingMeta.boundPreset.name}`,
+                          );
+                        }
+                        if (bindingMeta.externalWbNames.length > 0) {
+                          boundResourceTooltipParts.push(
+                            `外挂世界书 (${bindingMeta.externalWbNames.length})：${bindingMeta.externalWbNames.join("、")}`,
+                          );
+                        }
 
                         return (
                           <div
@@ -729,7 +1140,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                             >
                               {renderBookThumb(card)}
 
-                              {/* Silk Bookmark Ribbon (Pin / Favorite) */}
+                              {/* Crafted Frosted/Gold Bookmark Badge (Pin / Favorite) */}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -738,26 +1149,25 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                                 }}
                                 title={isPinned ? "取消书签置顶" : "夹上书签置顶"}
                                 aria-label={isPinned ? "取消书签置顶" : "夹上书签置顶"}
-                                className={`theater-bookmark-ribbon cursor-pointer ${
+                                className={`theater-bookmark-badge cursor-pointer ${
                                   isPinned
                                     ? "is-pinned opacity-100"
-                                    : "opacity-0 group-hover/book:opacity-90 focus-visible:opacity-100"
+                                    : "opacity-0 group-hover/book:opacity-100 focus-visible:opacity-100"
                                 }`}
                               >
-                                {isPinned ? "★" : "☆"}
+                                <BookmarkIcon size={16} filled={isPinned} />
                               </button>
 
-                              {/* Top-Left Status / Compat Badges */}
-                              <div className="absolute left-3 top-2 z-10 flex flex-col items-start gap-1">
-                                {isCurrentCard && (
-                                  <span className="theater-book-cover-btn rounded-full px-2 py-0.5 text-[10px] font-medium shadow">
+                              {/* Top-Left Status Badges (strictly capped to at most 2 clean pills) */}
+                              <div className="absolute left-3 top-2.5 z-10 flex flex-col items-start gap-1.5">
+                                {isCurrentCard ? (
+                                  <span className="theater-book-cover-btn rounded-full px-2.5 py-0.5 text-[11.5px] font-medium shadow">
                                     阅读中
                                   </span>
-                                )}
-                                {!isCurrentCard && compat.tier !== "native" && (
+                                ) : compat.tier !== "native" ? (
                                   <span
                                     title={compat.summary}
-                                    className="rounded px-1.5 py-0.5 text-[9.5px] font-medium shadow-sm"
+                                    className="rounded-md px-2 py-0.5 text-[11.5px] font-medium shadow-sm backdrop-blur-sm"
                                     style={{
                                       background: "rgba(18, 16, 22, 0.72)",
                                       color: "#F3EFEA",
@@ -765,25 +1175,36 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                                   >
                                     {compat.badgeLabel}
                                   </span>
+                                ) : null}
+
+                                {hasBoundResources && (
+                                  <span
+                                    title={boundResourceTooltipParts.join(" · ")}
+                                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium shadow-sm backdrop-blur-sm"
+                                    style={{
+                                      background: "rgba(38, 48, 82, 0.82)",
+                                      color: "#F3F6FD",
+                                    }}
+                                  >
+                                    <span>已绑资源</span>
+                                  </span>
                                 )}
                               </div>
 
                               {/* Bottom Book Cover Title & Direct Action Plate */}
-                              <div className="theater-book-cover-plate absolute inset-x-0 bottom-0 z-10 pl-3.5 pr-2 pt-7 pb-2">
+                              <div className="theater-book-cover-plate absolute inset-x-0 bottom-0 z-10 pl-3.5 pr-2.5 pt-8 pb-2.5">
                                 <div
-                                  style={{ fontFamily: "var(--font-display)" }}
                                   title={card.name}
-                                  className="text-[12.5px] font-semibold leading-snug line-clamp-2 drop-shadow-sm"
+                                  className="font-sans text-[14.5px] font-semibold leading-[1.3] line-clamp-2 drop-shadow-sm"
                                 >
                                   {card.name}
                                 </div>
-                                <div className="mt-1.5 flex items-center justify-between gap-1 text-[10.5px] opacity-90">
+                                <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] opacity-95">
                                   <span className="truncate">
                                     世界书 {lorebookCount} · {cardSessions.length} 卷
-                                    {greetingCount > 1 ? ` · ${greetingCount}开场` : ""}
                                   </span>
                                   {isCurrentCard ? (
-                                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] opacity-85">
+                                    <span className="theater-book-cover-btn is-current shrink-0 rounded-md px-2 py-0.5 text-[12px] font-medium">
                                       当前
                                     </span>
                                   ) : latestCardSession ? (
@@ -794,7 +1215,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                                         void onSelectSession(latestCardSession.id);
                                       }}
                                       title={`继续阅读「${latestCardSession.title}」`}
-                                      className="theater-book-cover-btn shrink-0 rounded px-2 py-0.5 text-[10.5px] font-medium cursor-pointer"
+                                      className="theater-book-cover-btn shrink-0 rounded-md px-2.5 py-1 text-[12px] font-medium leading-none cursor-pointer"
                                     >
                                       继续
                                     </button>
@@ -806,7 +1227,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                                         void onCreateSessionForCard(card.id);
                                       }}
                                       title={`开始阅读「${card.name}」`}
-                                      className="theater-book-cover-btn shrink-0 rounded px-2 py-0.5 text-[10.5px] font-medium cursor-pointer"
+                                      className="theater-book-cover-btn shrink-0 rounded-md px-2.5 py-1 text-[12px] font-medium leading-none cursor-pointer"
                                     >
                                       开始
                                     </button>
@@ -823,8 +1244,8 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                 ))}
               </div>
             ) : (
-              /* High-Density Compact Spine List Mode */
-              <div className="flex flex-col gap-1.5 pt-1">
+              /* Compact Spine List Mode */
+              <div className="flex flex-col gap-2">
                 {displayedEntries.map(({ card, sessions: cardSessions, isCurrentCard, compat, greetingCount }) => {
                   const isSelected = selectedCard?.id === card.id;
                   const isPinned = pinnedSet.has(card.id);
@@ -840,7 +1261,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                         if (latestCardSession) void onSelectSession(latestCardSession.id);
                         else void onCreateSessionForCard(card.id);
                       }}
-                      className={`grimoire-folio-pane flex items-center gap-2.5 px-2.5 py-2 cursor-pointer transition-colors ${
+                      className={`grimoire-folio-pane flex items-center gap-3 rounded-xl px-3 py-2.5 cursor-pointer transition-colors ${
                         isSelected
                           ? "!border-[#9E3B49]/75 shadow-[inset_3px_0_0_#9E3B49]"
                           : "hover:!border-[#B08A4E]/75"
@@ -853,35 +1274,36 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                           togglePinCard(card.id, card.name);
                         }}
                         title={isPinned ? "取消置顶" : "收藏置顶"}
-                        className={`shrink-0 text-[13px] cursor-pointer ${
-                          isPinned ? "text-[#C58A2B]" : "opacity-45 hover:opacity-100"
+                        aria-label={isPinned ? "取消置顶" : "收藏置顶"}
+                        style={isPinned ? PINNED_BTN_STYLE : undefined}
+                        className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                          isPinned
+                            ? ""
+                            : "border-transparent text-[#8E7B68] opacity-60 hover:opacity-100 hover:bg-[#EFE7D6]/60"
                         }`}
                       >
-                        {isPinned ? "★" : "☆"}
+                        <BookmarkIcon size={15} filled={isPinned} />
                       </button>
 
-                      <div className="h-11 w-8 shrink-0 overflow-hidden rounded-[2px] border border-[#C5A265]/55">
+                      <div className="h-12 w-9 shrink-0 overflow-hidden rounded-[4px] border border-[#C5A265]/45">
                         {renderBookThumb(card)}
                       </div>
 
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            style={{ fontFamily: "var(--font-display)" }}
-                            className="truncate text-[13px] font-semibold text-[#2F231D]"
-                          >
+                        <div className="flex items-center gap-2">
+                          <span className="truncate font-sans text-[14px] font-semibold text-[#2F231D]">
                             {card.name}
                           </span>
                           {compat.tier !== "native" && (
                             <span
                               title={compat.summary}
-                              className="grimoire-stamp shrink-0 !text-[9.5px] !py-0"
+                              className="grimoire-stamp shrink-0 !text-[11px]"
                             >
                               {compat.badgeLabel}
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#6E5C4B]">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-[#6E5C4B]">
                           <span>世界书 {lorebookCount}</span>
                           <span>·</span>
                           <span className="font-medium">{cardSessions.length} 卷</span>
@@ -901,7 +1323,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                       </div>
 
                       {isCurrentCard ? (
-                        <span className="grimoire-stamp shrink-0">阅读中</span>
+                        <span className="grimoire-stamp shrink-0 !text-[11.5px]">阅读中</span>
                       ) : latestCardSession ? (
                         <GrimoireButton
                           variant="parchment"
@@ -936,29 +1358,31 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
 
             {/* Orphaned Sessions Foldout */}
             {bookcaseData.orphanedSessions.length > 0 && (
-              <details className="mt-5 rounded-xl border border-[#C5A265]/35 bg-[#F4ECDC]/70 p-2.5 text-[11.5px]">
+              <details className="mt-6 rounded-xl border border-[#C5A265]/35 bg-[#F4ECDC]/70 p-3 text-[12.5px]">
                 <summary className="cursor-pointer select-none font-medium text-[#7A6347]">
                   已移除角色的旧档（{bookcaseData.orphanedSessions.length}）
                 </summary>
-                <div className="mt-2 space-y-1.5">
+                <div className="mt-2.5 space-y-2">
                   {bookcaseData.orphanedSessions.map((s) => {
                     const isConfirmingDel = confirmDeleteSessionId === s.id;
                     return (
                       <div
                         key={s.id}
-                        className="grimoire-folio-pane flex items-center gap-2 px-2.5 py-1.5"
+                        className="grimoire-folio-pane flex items-center gap-2.5 rounded-lg px-3 py-2"
                       >
                         <button
                           type="button"
                           onClick={() => void onSelectSession(s.id)}
                           className="min-w-0 flex-1 text-left cursor-pointer"
                         >
-                          <div className="truncate font-medium text-[#2F231D]">{s.title}</div>
-                          <div className="text-[10.5px] text-[#7D6C5C]">共 {s.turnCount} 幕</div>
+                          <div className="truncate text-[13px] font-medium text-[#2F231D]">
+                            {s.title}
+                          </div>
+                          <div className="text-[12px] text-[#7D6C5C]">共 {s.turnCount} 幕</div>
                         </button>
                         {isConfirmingDel ? (
                           <div
-                            className="flex shrink-0 items-center gap-1"
+                            className="flex shrink-0 items-center gap-1.5"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <button
@@ -967,7 +1391,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                                 e.stopPropagation();
                                 void onDeleteSession(s.id);
                               }}
-                              className="shrink-0 rounded bg-[#8E2D2D] px-1.5 py-0.5 text-[10.5px] text-[#FFF8EC] hover:bg-[#742222] cursor-pointer"
+                              className="shrink-0 rounded-md bg-[#8E2D2D] px-2.5 py-1 text-[12px] font-medium text-[#FFF8EC] hover:bg-[#742222] cursor-pointer"
                             >
                               确认删
                             </button>
@@ -977,7 +1401,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                                 e.stopPropagation();
                                 setConfirmDeleteSessionId(null);
                               }}
-                              className="shrink-0 rounded border border-[#D4C2A2] bg-[#FAF5EA] px-1.5 py-0.5 text-[10.5px] text-[#6B5A48] cursor-pointer"
+                              className="theater-shelf-pill shrink-0 !rounded-md !px-2.5 !py-1 text-[12px] cursor-pointer"
                             >
                               取消
                             </button>
@@ -989,9 +1413,10 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                               e.stopPropagation();
                               setConfirmDeleteSessionId(s.id);
                             }}
-                            className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] text-[#8E6F42] hover:text-[#8E2D2D] cursor-pointer"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[12px] text-[#8E6F42] hover:text-[#8E2D2D] cursor-pointer"
                           >
-                            删除
+                            <Trash2Icon size={13} />
+                            <span>删除</span>
                           </button>
                         )}
                       </div>
@@ -1006,39 +1431,39 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
         {/* RIGHT PANE: Open Book Reading Desk (Selected Card Details & Conversations) */}
         <section
           data-testid="bookshelf-desk"
-          className="theater-bookshelf-desk flex min-h-0 w-full md:w-[370px] lg:w-[420px] shrink-0 flex-col overflow-visible md:overflow-hidden"
+          className="theater-bookshelf-desk flex min-h-0 w-full md:w-[400px] lg:w-[450px] shrink-0 flex-col overflow-visible md:overflow-hidden"
         >
           {selectedCard && selectedEntry ? (
             <>
               {/* Open Book Frontispiece Header */}
-              <div className="shrink-0 space-y-3 border-b border-[#C5A265]/35 p-4">
-                <div className="flex items-start gap-3">
-                  <div className="theater-book-volume is-static aspect-[3/4] w-[66px] shrink-0 overflow-hidden">
+              <div className="shrink-0 space-y-3.5 border-b border-[#C5A265]/30 p-4">
+                <div className="flex items-start gap-3.5">
+                  <div className="theater-book-volume is-static h-[102px] w-[76px] shrink-0 overflow-hidden">
                     {renderBookThumb(selectedCard)}
                   </div>
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
                       <h3
                         style={{ fontFamily: "var(--font-display)" }}
-                        className="text-[14.5px] font-semibold leading-snug text-[#2F231D] break-words"
+                        className="text-[17px] font-semibold leading-snug text-[#2F231D] break-words"
                       >
                         {selectedCard.name}
                       </h3>
                       <button
                         type="button"
                         onClick={() => togglePinCard(selectedCard.id, selectedCard.name)}
-                        title={pinnedSet.has(selectedCard.id) ? "取消书签置顶" : "夹上书签置顶"}
-                        className={`shrink-0 text-[15px] leading-none cursor-pointer ${
-                          pinnedSet.has(selectedCard.id)
-                            ? "text-[#C58A2B]"
-                            : "text-[#8E7B68] hover:text-[#2F231D]"
+                        title={isSelectedPinned ? "取消书签置顶" : "夹上书签置顶"}
+                        aria-label={isSelectedPinned ? "取消书签置顶" : "夹上书签置顶"}
+                        style={isSelectedPinned ? PINNED_BTN_STYLE : undefined}
+                        className={`inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center !rounded-lg !p-0 border transition-all cursor-pointer ${
+                          isSelectedPinned ? "" : "theater-shelf-pill"
                         }`}
                       >
-                        {pinnedSet.has(selectedCard.id) ? "★" : "☆"}
+                        <BookmarkIcon size={16} filled={isSelectedPinned} />
                       </button>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#6E5C4B]">
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-[#6E5C4B]">
                       <span>
                         {selectedCard.memoryScope === "companion_shared" ? "主伴侣" : "酒馆卡"}
                       </span>
@@ -1046,10 +1471,30 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                       <span>世界书 {selectedLorebookCount}</span>
                       <span>·</span>
                       <span>{selectedSessions.length} 卷存档</span>
+                      {selectedBindingMeta && selectedBindingMeta.externalWbNames.length > 0 && (
+                        <span
+                          title={`绑卡外挂世界书：${selectedBindingMeta.externalWbNames.join("、")}`}
+                          className={`rounded-full border px-2 py-0 text-[11.5px] font-medium ${assetBadgeToneClass(
+                            "indigo",
+                          )}`}
+                        >
+                          外挂书 {selectedBindingMeta.externalWbNames.length}
+                        </span>
+                      )}
+                      {selectedBindingMeta?.boundPreset && (
+                        <span
+                          title={`本卡专属绑定预设：${selectedBindingMeta.boundPreset.name}（新开篇章自动应用）`}
+                          className={`max-w-[170px] truncate rounded-full border px-2 py-0 text-[11.5px] font-medium ${assetBadgeToneClass(
+                            "crimson",
+                          )}`}
+                        >
+                          绑预设 · {selectedBindingMeta.boundPreset.name}
+                        </span>
+                      )}
                       {selectedCompat && selectedCompat.tier !== "native" && (
                         <span
                           title={selectedCompat.summary}
-                          className="grimoire-stamp !py-0 !text-[10px]"
+                          className="grimoire-stamp !text-[11px]"
                         >
                           {selectedCompat.badgeLabel}
                         </span>
@@ -1057,7 +1502,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                     </div>
 
                     {(selectedCard.summaryPreview || selectedCard.description) && (
-                      <p className="line-clamp-2 text-[11.5px] leading-relaxed text-[#6F6256]">
+                      <p className="line-clamp-2 text-[12.5px] leading-relaxed text-[#6F6256]">
                         {selectedCard.summaryPreview || selectedCard.description}
                       </p>
                     )}
@@ -1067,7 +1512,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                         {selectedCard.tags.slice(0, 6).map((tag) => (
                           <span
                             key={tag}
-                            className="grimoire-stamp !py-0 !px-1.5 !text-[10px] opacity-85"
+                            className="grimoire-stamp !px-2 !text-[11px] opacity-85"
                           >
                             #{tag}
                           </span>
@@ -1078,51 +1523,42 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                 </div>
 
                 {selectedCompat && selectedCompat.warnings.length > 0 && (
-                  <div className="rounded-[7px] border border-[#C67B5C]/45 bg-[#FBF0EA] px-2.5 py-1.5 text-[11px] leading-snug text-[#7E3422]">
-                    ▲ {selectedCompat.warnings[0]}
+                  <div className="rounded-lg border border-[#C67B5C]/45 bg-[#FBF0EA] px-3 py-2 text-[12px] leading-snug text-[#7E3422]">
+                    {selectedCompat.warnings[0]}
                   </div>
                 )}
 
-                {/* Book Actions Row */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <GrimoireButton
-                    variant="seal"
-                    size="xs"
-                    onClick={() => void onCreateSessionForCard(selectedCard.id)}
-                  >
-                    + 新开一篇
-                  </GrimoireButton>
-
-                  {onImportJsonlForCard && (
+                {/* Action Hierarchy: Primary Row + Secondary Sleek Utility Strip */}
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
                     <GrimoireButton
-                      variant="parchment"
-                      size="xs"
-                      disabled={importingJsonl}
-                      onClick={() => {
-                        theaterFoley.playClick("soft");
-                        jsonlTargetCardIdRef.current = selectedCard.id;
-                        jsonlInputRef.current?.click();
-                      }}
-                      title="导入 SillyTavern / 酒馆 .jsonl 聊天存档为本角色卡的新篇章"
+                      variant="seal"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => void onCreateSessionForCard(selectedCard.id)}
                     >
-                      {importingJsonl ? "导入中…" : "导入 .jsonl 存档"}
+                      <PlusIcon size={15} />
+                      <span>新开一篇</span>
                     </GrimoireButton>
-                  )}
 
-                  {selectedOpening &&
-                    (selectedGreetingCount > 1 || selectedOpening.kind !== "narrative") && (
-                      <GrimoireButton
-                        variant="parchment"
-                        size="xs"
-                        onClick={() => {
-                          theaterFoley.playClick("soft");
-                          onOpenOpeningPicker(selectedCard);
-                        }}
-                        title="打开双栏开场白预览器挑选开场白"
-                      >
-                        开场白 {selectedGreetingIdx + 1}/{selectedGreetingCount} ▾
-                      </GrimoireButton>
-                    )}
+                    {selectedOpening &&
+                      (selectedGreetingCount > 1 || selectedOpening.kind !== "narrative") && (
+                        <GrimoireButton
+                          variant="parchment"
+                          size="sm"
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            onOpenOpeningPicker(selectedCard);
+                          }}
+                          title="打开双栏开场白预览器挑选开场白"
+                        >
+                          <span>
+                            开场白 {selectedGreetingIdx + 1}/{selectedGreetingCount}
+                          </span>
+                          <ChevronDownIcon size={14} />
+                        </GrimoireButton>
+                      )}
+                  </div>
 
                   <input
                     ref={coverInputRef}
@@ -1136,102 +1572,175 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                     }}
                   />
 
-                  {selectedCard.id !== "companion.elaina" && (
-                    <GrimoireButton
-                      variant="parchment"
-                      size="xs"
-                      disabled={updatingCover}
-                      onClick={() => {
-                        theaterFoley.playClick("soft");
-                        coverTargetCardRef.current = selectedCard;
-                        coverInputRef.current?.click();
-                      }}
-                      title="为该角色卡设置或更换 PNG/JPG/WebP 封面立绘"
-                    >
-                      {updatingCover ? "换封面中…" : selectedCard.avatarPath ? "换封面" : "补封面"}
-                    </GrimoireButton>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {onImportJsonlForCard && (
+                      <button
+                        type="button"
+                        disabled={importingJsonl}
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          jsonlTargetCardIdRef.current = selectedCard.id;
+                          jsonlInputRef.current?.click();
+                        }}
+                        title="导入 SillyTavern / 酒馆 .jsonl 聊天存档为本角色卡的新篇章"
+                        className="theater-shelf-pill inline-flex h-8 flex-1 items-center justify-center gap-1.5 !rounded-lg !px-2.5 !py-0 text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        <UploadIcon size={14} />
+                        <span>{importingJsonl ? "导入中…" : "导入存档"}</span>
+                      </button>
+                    )}
 
-                  {!isTheaterMobileRuntime() && (
-                    <GrimoireButton
-                      variant="parchment"
-                      size="xs"
-                      onClick={() => {
-                        theaterFoley.playClick("soft");
-                        if (isEditingSelectedVoice) {
-                          setEditingVoiceCardId(null);
-                        } else {
-                          setEditingVoiceCardId(selectedCard.id);
-                          setVoiceDraftMode(
-                            selectedCard.voiceBinding?.provider === "gpt-sovits-v5turbo"
-                              ? "gpt-sovits-v5turbo"
-                              : "default",
-                          );
-                          setVoiceDraftModel(selectedCard.voiceBinding?.model ?? "");
-                          setVoiceDraftLang(selectedCard.voiceBinding?.language ?? "ja");
-                          setVoiceDraftRefAudio(selectedCard.voiceBinding?.refAudioPath ?? "");
-                        }
-                      }}
-                    >
-                      声线
-                    </GrimoireButton>
-                  )}
+                    {selectedCard.id !== "companion.elaina" && (
+                      <button
+                        type="button"
+                        disabled={updatingCover}
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          coverTargetCardRef.current = selectedCard;
+                          coverInputRef.current?.click();
+                        }}
+                        title="为该角色卡设置或更换 PNG/JPG/WebP 封面立绘"
+                        className="theater-shelf-pill inline-flex h-8 flex-1 items-center justify-center gap-1.5 !rounded-lg !px-2.5 !py-0 text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        <ImageIcon size={14} />
+                        <span>
+                          {updatingCover
+                            ? "更换中…"
+                            : selectedCard.avatarPath
+                              ? "换封面"
+                              : "补封面"}
+                        </span>
+                      </button>
+                    )}
 
-                  {selectedCard.id !== "companion.elaina" &&
-                    (confirmDeleteCardId === selectedCard.id ? (
-                      <div className="ml-auto flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteCard(selectedCard.id)}
-                          className="rounded-md bg-[#8E2D2D] px-2 py-1 text-[11px] font-medium text-[#FFF8EC] cursor-pointer"
-                        >
-                          确认移卡
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteCardId(null)}
-                          className="theater-shelf-pill rounded-md px-2 py-1 text-[11px] cursor-pointer"
-                        >
-                          取消
-                        </button>
-                      </div>
-                    ) : (
+                    {!isTheaterMobileRuntime() && (
                       <button
                         type="button"
                         onClick={() => {
                           theaterFoley.playClick("soft");
-                          setConfirmDeleteCardId(selectedCard.id);
+                          if (isEditingSelectedVoice) {
+                            setEditingVoiceCardId(null);
+                          } else {
+                            setEditingVoiceCardId(selectedCard.id);
+                            setVoiceDraftMode(
+                              selectedCard.voiceBinding?.provider === "gpt-sovits-v5turbo"
+                                ? "gpt-sovits-v5turbo"
+                                : "default",
+                            );
+                            setVoiceDraftModel(selectedCard.voiceBinding?.model ?? "");
+                            setVoiceDraftLang(selectedCard.voiceBinding?.language ?? "ja");
+                            setVoiceDraftRefAudio(selectedCard.voiceBinding?.refAudioPath ?? "");
+                          }
                         }}
-                        className="ml-auto rounded-md px-2 py-1 text-[11px] text-[#8E6F42] hover:bg-[#FBEDE9] hover:text-[#8E2D2D] cursor-pointer"
+                        className={`theater-shelf-pill inline-flex h-8 flex-1 items-center justify-center gap-1.5 !rounded-lg !px-2.5 !py-0 text-[12.5px] font-medium cursor-pointer ${
+                          isEditingSelectedVoice ? "is-active" : ""
+                        }`}
                       >
-                        移卡
+                        <MicIcon size={14} />
+                        <span>声线</span>
                       </button>
-                    ))}
+                    )}
+
+                    {selectedCard.id !== "companion.elaina" && (
+                      <div ref={cardMenuRef} className="relative shrink-0">
+                        <button
+                          type="button"
+                          aria-label="更多角色卡操作"
+                          aria-expanded={cardMenuOpen}
+                          title="更多角色卡操作"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            theaterFoley.playClick("soft");
+                            setCardMenuOpen((prev) => !prev);
+                            setOpenSessionMenu(null);
+                            setTagPopoverOpen(false);
+                          }}
+                          className={`theater-shelf-pill inline-flex h-8 w-8 items-center justify-center !rounded-lg !p-0 cursor-pointer ${
+                            cardMenuOpen ? "is-active" : ""
+                          }`}
+                        >
+                          <MoreHorizontalIcon size={15} />
+                        </button>
+
+                        {cardMenuOpen && (
+                          <div className="theater-catalog-menu absolute right-0 top-full z-30 mt-1 w-[156px] p-1.5 text-[13px]">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                theaterFoley.playClick("soft");
+                                setCardMenuOpen(false);
+                                setConfirmDeleteCardId(selectedCard.id);
+                              }}
+                              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left font-medium text-[#8E2D2D] hover:bg-[#EFE7D6]/80 transition-colors cursor-pointer"
+                            >
+                              <Trash2Icon size={14} />
+                              <span>移卡</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Clean Inline Card Delete Confirmation Bar */}
+                  {selectedCard.id !== "companion.elaina" &&
+                    confirmDeleteCardId === selectedCard.id && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-[#C67B5C]/45 bg-[#FBF0EA] px-3 py-2 text-[12px] text-[#7E3422]">
+                        <span className="truncate font-medium">
+                          确认移除此角色卡？（旧档将保留）
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteCard(selectedCard.id)}
+                            className="rounded-md bg-[#8E2D2D] px-2.5 py-1 text-[12px] font-medium text-[#FFF8EC] hover:bg-[#742222] cursor-pointer"
+                          >
+                            确认移卡
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCardId(null)}
+                            className="theater-shelf-pill !rounded-md !px-2.5 !py-1 text-[12px] cursor-pointer"
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    )}
                 </div>
 
                 {/* Inline Voice Binding Editor */}
                 {!isTheaterMobileRuntime() && isEditingSelectedVoice && (
-                  <div className="grimoire-folio-pane flex flex-col gap-1.5 p-2.5 text-[11.5px]">
-                    <div className="flex items-center gap-1.5">
-                      <select
+                  <div className="grimoire-folio-pane flex flex-col gap-2 rounded-xl p-3 text-[12.5px]">
+                    <div className="flex items-center gap-2">
+                      <Select
+                        tone="auto"
+                        size="sm"
+                        aria-label="角色卡声线模式"
                         value={voiceDraftMode}
-                        onChange={(e) =>
-                          setVoiceDraftMode(e.target.value as "default" | "gpt-sovits-v5turbo")
+                        onChange={(val) =>
+                          setVoiceDraftMode(val as "default" | "gpt-sovits-v5turbo")
                         }
-                        className="grimoire-ledger-input flex-1 !py-1 !text-[11.5px]"
-                      >
-                        <option value="default">跟随当前伴侣主声擎</option>
-                        <option value="gpt-sovits-v5turbo">GPT-SoVITS V5Turbo 专属音色</option>
-                      </select>
-                      <select
+                        className="flex-1"
+                        options={[
+                          { value: "default", label: "跟随当前伴侣主声擎" },
+                          { value: "gpt-sovits-v5turbo", label: "GPT-SoVITS V5Turbo 专属音色" },
+                        ]}
+                      />
+                      <Select
+                        tone="auto"
+                        size="sm"
+                        aria-label="角色卡声线语种"
                         value={voiceDraftLang}
-                        onChange={(e) => setVoiceDraftLang(e.target.value)}
-                        className="grimoire-ledger-input !w-auto !py-1 !text-[11.5px]"
-                      >
-                        <option value="ja">日语</option>
-                        <option value="zh">中文</option>
-                        <option value="en">英文</option>
-                      </select>
+                        onChange={(val) => setVoiceDraftLang(val)}
+                        className="w-auto min-w-[80px]"
+                        options={[
+                          { value: "ja", label: "日语" },
+                          { value: "zh", label: "中文" },
+                          { value: "en", label: "英文" },
+                        ]}
+                      />
                     </div>
                     {voiceDraftMode === "gpt-sovits-v5turbo" && (
                       <input
@@ -1239,7 +1748,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                         value={voiceDraftModel}
                         onChange={(e) => setVoiceDraftModel(e.target.value)}
                         placeholder="模型权重名（如 Fran / Saya）"
-                        className="grimoire-ledger-input !py-1 !text-[11.5px]"
+                        className="grimoire-ledger-input !py-1.5 !text-[12.5px]"
                       />
                     )}
                     <input
@@ -1247,9 +1756,9 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                       value={voiceDraftRefAudio}
                       onChange={(e) => setVoiceDraftRefAudio(e.target.value)}
                       placeholder="参考音频路径（Data/Theater/Voices/xxx.wav）"
-                      className="grimoire-ledger-input !py-1 !text-[11.5px]"
+                      className="grimoire-ledger-input !py-1.5 !text-[12.5px]"
                     />
-                    <div className="mt-0.5 flex justify-end gap-1.5">
+                    <div className="mt-0.5 flex justify-end gap-2">
                       <GrimoireButton
                         variant="parchment"
                         size="xs"
@@ -1271,205 +1780,312 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                   </div>
                 )}
 
-                {/* Active-Session Settings Strip (only when inspecting the currently active book) */}
+                {/* Active-Session Config (`本场配置`) with Collapsible Searchable Worldbook Checklist */}
                 {selectedEntry.isCurrentCard && activeSession && (
-                  <div className="grimoire-folio-pane space-y-2 p-2.5 text-[11px]">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={onToggleMemoryScope}
-                        className={`grimoire-stamp shrink-0 cursor-pointer ${
-                          activeSession.memoryScope === "companion_shared" ? "" : "indigo"
-                        }`}
-                        title="记忆防火墙：外部角色卡独立存档、不污染主桌宠长期记忆"
-                      >
-                        {activeSession.memoryScope === "companion_shared"
-                          ? "共享记忆"
-                          : "记忆隔离"}
-                      </button>
-                      {activeSession.memoryScope === "companion_shared" && (
+                  <div className="grimoire-folio-pane space-y-2.5 rounded-xl p-3 text-[12.5px]">
+                    {/* Calm Summary Row: Memory Scope + Collapsible Worldbook Toggle */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[12px] font-semibold text-[#6E5C4B]">本场配置</span>
                         <button
                           type="button"
-                          onClick={onToggleFlowback}
-                          className={`grimoire-stamp shrink-0 cursor-pointer ${
-                            activeSession.flowbackOptIn ? "" : "brass"
+                          onClick={onToggleMemoryScope}
+                          className={`grimoire-stamp shrink-0 !text-[11.5px] cursor-pointer ${
+                            activeSession.memoryScope === "companion_shared" ? "" : "indigo"
                           }`}
-                          title="是否允许本篇章剧情回流到主伴侣长期记忆"
+                          title="记忆防火墙：外部角色卡独立存档、不污染主桌宠长期记忆"
                         >
-                          {activeSession.flowbackOptIn ? "回流开" : "回流关"}
+                          {activeSession.memoryScope === "companion_shared"
+                            ? "共享记忆"
+                            : "记忆隔离"}
+                        </button>
+                        {activeSession.memoryScope === "companion_shared" && (
+                          <button
+                            type="button"
+                            onClick={onToggleFlowback}
+                            className={`grimoire-stamp shrink-0 !text-[11.5px] cursor-pointer ${
+                              activeSession.flowbackOptIn ? "" : "brass"
+                            }`}
+                            title="是否允许本篇章剧情回流到主伴侣长期记忆"
+                          >
+                            {activeSession.flowbackOptIn ? "回流开" : "回流关"}
+                          </button>
+                        )}
+                      </div>
+
+                      {allWorldbooks.length > 0 && (
+                        <button
+                          type="button"
+                          aria-expanded={wbPickerOpen}
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            setWbPickerOpen((prev) => !prev);
+                          }}
+                          title="展开管理本场挂载的世界书"
+                          className={`theater-shelf-pill inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] cursor-pointer ${
+                            wbPickerOpen ? "is-active" : ""
+                          }`}
+                        >
+                          <span className="tabular-nums">
+                            世界书：已生效 {activeWorldbookCount} / {allWorldbooks.length}
+                          </span>
+                          <ChevronDownIcon
+                            size={13}
+                            className={`shrink-0 transition-transform duration-150 ${
+                              wbPickerOpen ? "rotate-180" : ""
+                            }`}
+                          />
                         </button>
                       )}
+                    </div>
 
-                      {(theaterSnapshot?.presets?.length ?? 0) > 0 &&
-                        (() => {
-                          const pinnedPid = activeSession.presetId ?? "";
-                          const globalPreset = (theaterSnapshot?.presets ?? []).find(
-                            (p) => p.id === theaterSnapshot?.activePresetId,
-                          );
-                          const effectivePid =
-                            pinnedPid || theaterSnapshot?.activePresetId || "";
-                          const isGlobalDefault =
-                            Boolean(effectivePid) &&
-                            effectivePid === theaterSnapshot?.activePresetId;
-                          return (
-                            <div className="flex min-w-0 flex-1 items-center gap-1">
-                              <select
-                                value={pinnedPid}
-                                onChange={async (e) => {
-                                  const pid = e.target.value;
-                                  try {
-                                    const updated = await theaterApi.updateSettings(
-                                      activeSession.id,
-                                      { presetId: pid ? pid : null },
-                                    );
-                                    onSessionUpdated(updated);
-                                    await onRefreshCatalog();
-                                    onShowNotice(
-                                      pid
-                                        ? "已切换本场叙事预设"
-                                        : "本场已恢复跟随全局默认预设",
-                                    );
-                                  } catch (err) {
-                                    onShowNotice(`切换预设失败：${String(err)}`);
-                                  }
-                                }}
-                                className="grimoire-ledger-input min-w-0 flex-1 !py-0.5 !text-[11px]"
-                                title="切换本场使用的叙事预设（选「跟随全局默认」可取消单场锁定）"
-                              >
-                                <option value="">
-                                  {globalPreset
+                    {/* Preset Row */}
+                    {allPresets.length > 0 &&
+                      (() => {
+                        const pinnedPid = activeSession.presetId ?? "";
+                        const globalPreset = allPresets.find(
+                          (p) => p.id === theaterSnapshot?.activePresetId,
+                        );
+                        const effectivePid =
+                          pinnedPid || theaterSnapshot?.activePresetId || "";
+                        const isGlobalDefault =
+                          Boolean(effectivePid) &&
+                          effectivePid === theaterSnapshot?.activePresetId;
+                        const boundCardPresetId = activeCard
+                          ? (cardPresetPrefs[activeCard.id] ?? "")
+                          : "";
+                        const isBoundToActiveCard =
+                          Boolean(effectivePid) && effectivePid === boundCardPresetId;
+                        return (
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <Select
+                              tone="auto"
+                              size="sm"
+                              aria-label="切换本场叙事预设"
+                              value={pinnedPid}
+                              onChange={async (pid) => {
+                                try {
+                                  const updated = await theaterApi.updateSettings(
+                                    activeSession.id,
+                                    { presetId: pid ? pid : null },
+                                  );
+                                  onSessionUpdated(updated);
+                                  await onRefreshCatalog();
+                                  onShowNotice(
+                                    pid
+                                      ? "已切换本场叙事预设"
+                                      : "本场已恢复跟随全局默认预设",
+                                  );
+                                } catch (err) {
+                                  onShowNotice(`切换预设失败：${String(err)}`);
+                                }
+                              }}
+                              className="min-w-0 flex-1"
+                              title="切换本场使用的叙事预设（选「跟随全局默认」可取消单场锁定）"
+                              options={[
+                                {
+                                  value: "",
+                                  label: globalPreset
                                     ? `跟随全局默认（${globalPreset.name}）`
-                                    : "跟随全局默认"}
-                                </option>
-                                {(theaterSnapshot?.presets ?? []).map((p) => {
-                                  const cls = classifyTheaterPreset(p);
+                                    : "跟随全局默认",
+                                },
+                                ...allPresets.map((p) => {
+                                  const cls = classifyTheaterPreset(p, {
+                                    cards,
+                                    cardPresetPrefs,
+                                    sessions,
+                                    activePresetId: theaterSnapshot?.activePresetId,
+                                  });
                                   const tagBits: string[] = [];
+                                  if (p.id === boundCardPresetId) {
+                                    tagBits.push("本卡专属");
+                                  } else if (cls.cardBinding.isCardBound) {
+                                    tagBits.push(cls.cardBinding.summaryLabel);
+                                  }
                                   if (cls.effectiveScopeTag) tagBits.push(cls.effectiveScopeTag);
                                   if (cls.hasSpreset) tagBits.push("SPreset");
                                   if (cls.helperScriptCount > 0) tagBits.push("含脚本");
                                   const suffix =
                                     tagBits.length > 0 ? ` [${tagBits.slice(0, 2).join("·")}]` : "";
-                                  return (
-                                    <option key={p.id} value={p.id}>
-                                      预设：{p.name}
-                                      {suffix}
-                                    </option>
-                                  );
-                                })}
-                              </select>
+                                  return {
+                                    value: p.id,
+                                    label: `预设：${p.name}${suffix}`,
+                                  };
+                                }),
+                              ]}
+                            />
+                            {activeCard && effectivePid && (
                               <button
                                 type="button"
-                                disabled={!effectivePid || isGlobalDefault}
                                 onClick={async () => {
-                                  if (!effectivePid || isGlobalDefault) return;
                                   try {
-                                    await theaterApi.setActivePreset(effectivePid);
+                                    await theaterApi.setCardPresetPref(
+                                      activeCard.id,
+                                      isBoundToActiveCard ? null : effectivePid,
+                                    );
                                     await onRefreshCatalog();
-                                    onShowNotice("已将该预设设为全局默认");
+                                    onShowNotice(
+                                      isBoundToActiveCard
+                                        ? `已取消「${activeCard.name}」的专属预设绑定`
+                                        : `已将当前预设绑定为「${activeCard.name}」专属预设`,
+                                    );
                                   } catch (err) {
-                                    onShowNotice(`设为默认预设失败：${String(err)}`);
+                                    onShowNotice(`绑定角色预设失败：${String(err)}`);
                                   }
                                 }}
-                                className={`theater-shelf-pill shrink-0 rounded px-1.5 py-0.5 text-[10.5px] ${
-                                  isGlobalDefault ? "opacity-60 cursor-default" : "cursor-pointer"
+                                title={
+                                  isBoundToActiveCard
+                                    ? "点击取消本卡专属预设绑定"
+                                    : "将当前预设绑定给本角色卡（以后新开篇章自动使用）"
+                                }
+                                className={`h-8 shrink-0 !rounded-lg border !px-2.5 !py-0 text-[12px] font-medium cursor-pointer transition-colors ${
+                                  isBoundToActiveCard
+                                    ? assetBadgeToneClass("crimson")
+                                    : "theater-shelf-pill"
                                 }`}
                               >
-                                {isGlobalDefault ? "默认" : "设默认"}
+                                {isBoundToActiveCard ? "已绑卡" : "绑卡"}
                               </button>
-                            </div>
-                          );
-                        })()}
-                    </div>
-
-                    {(theaterSnapshot?.worldbooks?.length ?? 0) > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {(theaterSnapshot?.worldbooks ?? []).map((wb) => {
-                          const normWbName = wb.name
-                            .trim()
-                            .replace(/\.json$/i, "")
-                            .trim()
-                            .toLowerCase();
-                          const isCardLinked = Boolean(
-                            normWbName &&
-                              (activeCard?.linkedWorldbooks ?? []).some(
-                                (link) =>
-                                  link
-                                    .trim()
-                                    .replace(/\.json$/i, "")
-                                    .trim()
-                                    .toLowerCase() === normWbName,
-                              ),
-                          );
-                          const isManuallyMounted = (activeSession.worldbookIds ?? []).includes(
-                            wb.id,
-                          );
-                          const lockedAuto = wb.enabledGlobally || isCardLinked;
-                          const mounted = lockedAuto || isManuallyMounted;
-                          const wbCls = classifyTheaterWorldbook(
-                            wb,
-                            theaterSnapshot?.regexScripts ?? [],
-                          );
-                          const shortTag =
-                            wbCls.category === "gvu_plugin"
-                              ? "GVU"
-                              : wbCls.category === "model_patch"
-                                ? "补丁"
-                                : wbCls.category === "card_bound"
-                                  ? "专卡"
-                                  : wbCls.isExplicitScopeTag && wbCls.effectiveScopeTag
-                                    ? wbCls.effectiveScopeTag.slice(0, 4)
-                                    : "";
-                          const wbTipParts = [
-                            `${wb.name}（${wb.entries.length} 条）`,
-                            wbCls.effectiveScopeTag ? `分类：${wbCls.effectiveScopeTag}` : "",
-                            wbCls.linkedGlobalRegexIds.length > 0
-                              ? `GVU 配套全局正则：${wbCls.linkedGlobalRegexEnabledCount}/${wbCls.linkedGlobalRegexIds.length} 启用`
-                              : "",
-                            wb.enabledGlobally
-                              ? "已全局常驻激活"
-                              : isCardLinked
-                                ? "角色卡内声明绑定，自动生效"
-                                : isManuallyMounted
-                                  ? "已挂载到当前篇章，点击取消挂载"
-                                  : "点击挂载到当前篇章",
-                          ].filter(Boolean);
-                          return (
+                            )}
                             <button
-                              key={wb.id}
                               type="button"
-                              disabled={lockedAuto}
-                              title={wbTipParts.join(" · ")}
+                              disabled={!effectivePid || isGlobalDefault}
                               onClick={async () => {
-                                const set = new Set(activeSession.worldbookIds ?? []);
-                                if (set.has(wb.id)) set.delete(wb.id);
-                                else set.add(wb.id);
+                                if (!effectivePid || isGlobalDefault) return;
                                 try {
-                                  const updated = await theaterApi.updateSettings(
-                                    activeSession.id,
-                                    { worldbookIds: Array.from(set) },
-                                  );
-                                  onSessionUpdated(updated);
+                                  await theaterApi.setActivePreset(effectivePid);
                                   await onRefreshCatalog();
+                                  onShowNotice("已将该预设设为全局默认");
                                 } catch (err) {
-                                  onShowNotice(`挂载世界书失败：${String(err)}`);
+                                  onShowNotice(`设为默认预设失败：${String(err)}`);
                                 }
                               }}
-                              className={`grimoire-stamp ${
-                                lockedAuto ? "cursor-default" : "cursor-pointer"
-                              } ${mounted ? "" : "brass opacity-70"}`}
+                              className={`theater-shelf-pill h-8 shrink-0 !rounded-lg !px-2.5 !py-0 text-[12px] font-medium ${
+                                isGlobalDefault ? "opacity-55 cursor-default" : "cursor-pointer"
+                              }`}
                             >
-                              {wb.enabledGlobally
-                                ? "★ "
-                                : isCardLinked
-                                  ? "🔗 "
-                                  : isManuallyMounted
-                                    ? "✓ "
-                                    : "+ "}
-                              {wb.name}
-                              {shortTag ? ` · ${shortTag}` : ""}
+                              {isGlobalDefault ? "默认" : "设默认"}
                             </button>
-                          );
-                        })}
+                          </div>
+                        );
+                      })()}
+
+                    {/* Expandable Searchable Worldbook Checklist */}
+                    {wbPickerOpen && allWorldbooks.length > 0 && (
+                      <div className="space-y-2 border-t border-[#C5A265]/25 pt-2.5">
+                        {allWorldbooks.length >= 5 && (
+                          <div className="relative">
+                            <SearchIcon
+                              size={14}
+                              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#8E7B68]"
+                            />
+                            <input
+                              type="text"
+                              value={wbSearch}
+                              onChange={(e) => setWbSearch(e.target.value)}
+                              placeholder="筛选世界书名称…"
+                              className="grimoire-ledger-input h-8 !w-full !rounded-lg !pl-8 !pr-7 !py-1 !text-[12.5px]"
+                            />
+                            {wbSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setWbSearch("")}
+                                aria-label="清空世界书筛选"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8E7B68] hover:text-[#2F231D] cursor-pointer"
+                              >
+                                <XIcon size={13} />
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="theater-scroll max-h-[220px] space-y-1 overflow-y-auto pr-0.5">
+                          {filteredWorldbookRows.map((row) => {
+                            const {
+                              wb,
+                              isCardLinked,
+                              isManuallyMounted,
+                              lockedAuto,
+                              shortTag,
+                              tooltip,
+                            } = row;
+                            const badgeTone = wb.enabledGlobally
+                              ? assetBadgeToneClass("emerald")
+                              : isCardLinked
+                                ? assetBadgeToneClass("crimson")
+                                : isManuallyMounted
+                                  ? assetBadgeToneClass("indigo")
+                                  : "theater-shelf-pill";
+                            return (
+                              <div
+                                key={wb.id}
+                                title={tooltip}
+                                className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[12.5px] hover:bg-[#EFE7D6]/55 transition-colors"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="truncate font-medium text-[#2F231D]">
+                                      {wb.name}
+                                    </span>
+                                    {shortTag && (
+                                      <span className="grimoire-stamp shrink-0 !px-1.5 !text-[11px]">
+                                        {shortTag}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11.5px] text-[#7D6C5C] tabular-nums">
+                                    {wb.entries.length} 条词条
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={lockedAuto}
+                                  title={tooltip}
+                                  onClick={async () => {
+                                    const set = new Set(activeSession.worldbookIds ?? []);
+                                    if (set.has(wb.id)) set.delete(wb.id);
+                                    else set.add(wb.id);
+                                    try {
+                                      const updated = await theaterApi.updateSettings(
+                                        activeSession.id,
+                                        { worldbookIds: Array.from(set) },
+                                      );
+                                      onSessionUpdated(updated);
+                                      await onRefreshCatalog();
+                                    } catch (err) {
+                                      onShowNotice(`挂载世界书失败：${String(err)}`);
+                                    }
+                                  }}
+                                  className={`inline-flex shrink-0 items-center gap-1 rounded-full border !px-2.5 !py-0.5 text-[12px] font-medium transition-colors ${badgeTone} ${
+                                    lockedAuto ? "cursor-default" : "cursor-pointer"
+                                  }`}
+                                >
+                                  {wb.enabledGlobally ? (
+                                    <span>全局常驻</span>
+                                  ) : isCardLinked ? (
+                                    <span>随卡绑定</span>
+                                  ) : isManuallyMounted ? (
+                                    <>
+                                      <CheckIcon size={12} />
+                                      <span>本场挂载</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <PlusIcon size={12} />
+                                      <span>挂载</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })}
+                          {filteredWorldbookRows.length === 0 && (
+                            <div className="py-4 text-center text-[12px] text-[#8E7B68]">
+                              没有匹配的世界书
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1477,20 +2093,28 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
               </div>
 
               {/* Per-Card Conversations Header */}
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#C5A265]/25 px-4 py-2 text-[12px]">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#C5A265]/25 px-4 py-2.5 text-[13px]">
                 <div className="font-semibold text-[#2F231D]">
                   该角色的篇章存档{" "}
-                  <span className="font-normal text-[#8E6F42]">({selectedSessions.length})</span>
+                  <span className="font-normal text-[#7D6C5C] tabular-nums">
+                    ({selectedSessions.length})
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   {selectedSessions.length >= 4 && !batchMode && (
-                    <input
-                      type="search"
-                      value={sessionFilter}
-                      onChange={(e) => setSessionFilter(e.target.value)}
-                      placeholder="筛本卡存档…"
-                      className="grimoire-ledger-input !w-[120px] !py-0.5 !text-[11px]"
-                    />
+                    <div className="relative">
+                      <SearchIcon
+                        size={13}
+                        className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[#8E7B68]"
+                      />
+                      <input
+                        type="text"
+                        value={sessionFilter}
+                        onChange={(e) => setSessionFilter(e.target.value)}
+                        placeholder="筛本卡存档…"
+                        className="grimoire-ledger-input h-7 !w-[136px] !rounded-lg !pl-7 !pr-2 !py-0.5 !text-[12px]"
+                      />
+                    </div>
                   )}
                   {selectedSessions.length > 1 &&
                     (batchMode ? (
@@ -1500,7 +2124,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                             type="button"
                             disabled={batchSelectedIds.length === 0 || batchDeleting}
                             onClick={() => void handleBatchDeleteSessions()}
-                            className="rounded-md bg-[#8E2D2D] px-2 py-0.5 text-[11px] font-medium text-[#FFF8EC] disabled:opacity-40 cursor-pointer"
+                            className="rounded-md bg-[#8E2D2D] px-2.5 py-1 text-[12px] font-medium text-[#FFF8EC] disabled:opacity-40 cursor-pointer"
                           >
                             {batchDeleting
                               ? "清理中…"
@@ -1510,7 +2134,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                             type="button"
                             disabled={batchDeleting}
                             onClick={() => setConfirmBatchDelete(false)}
-                            className="theater-shelf-pill rounded-md px-2 py-0.5 text-[11px] disabled:opacity-40 cursor-pointer"
+                            className="theater-shelf-pill !rounded-md !px-2.5 !py-1 text-[12px] disabled:opacity-40 cursor-pointer"
                           >
                             取消
                           </button>
@@ -1524,7 +2148,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                               theaterFoley.playClick("soft");
                               setConfirmBatchDelete(true);
                             }}
-                            className="rounded-md bg-[#8E2D2D] px-2 py-0.5 text-[11px] font-medium text-[#FFF8EC] disabled:opacity-40 cursor-pointer"
+                            className="rounded-md bg-[#8E2D2D] px-2.5 py-1 text-[12px] font-medium text-[#FFF8EC] disabled:opacity-40 cursor-pointer"
                           >
                             {`删已选 (${batchSelectedIds.length})`}
                           </button>
@@ -1535,7 +2159,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                               setBatchSelectedIds([]);
                               setConfirmBatchDelete(false);
                             }}
-                            className="theater-shelf-pill rounded-md px-2 py-0.5 text-[11px] cursor-pointer"
+                            className="theater-shelf-pill !rounded-md !px-2.5 !py-1 text-[12px] cursor-pointer"
                           >
                             完成
                           </button>
@@ -1551,8 +2175,9 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                           setConfirmBatchDelete(false);
                           setRenamingSessionId(null);
                           setConfirmDeleteSessionId(null);
+                          setOpenSessionMenu(null);
                         }}
-                        className="theater-shelf-pill rounded-md px-2 py-0.5 text-[11px] cursor-pointer"
+                        className="theater-shelf-pill !rounded-md !px-2.5 !py-1 text-[12px] cursor-pointer"
                       >
                         批量管理
                       </button>
@@ -1561,19 +2186,24 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
               </div>
 
               {batchMode && confirmBatchDelete && batchSelectedIds.length > 0 && (
-                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#C67B5C]/45 bg-[#FBF0EA] px-4 py-1.5 text-[11px] text-[#7E3422]">
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#C67B5C]/45 bg-[#FBF0EA] px-4 py-2 text-[12px] text-[#7E3422]">
                   <span>
-                    ▲ 将永久删除已选 {batchSelectedIds.length} 卷存档，无法撤销
+                    将永久删除已选 {batchSelectedIds.length} 卷存档，无法撤销
                     {batchIncludesActiveSession ? "（含当前正在阅读的篇章！）" : "。"}
                   </span>
                 </div>
               )}
 
               {/* Per-Card Conversations Scroll List */}
-              <div className="theater-scroll flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+              <div
+                onScroll={() => {
+                  if (openSessionMenu) setOpenSessionMenu(null);
+                }}
+                className="theater-scroll flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5"
+              >
                 {filteredDeskSessions.length === 0 ? (
-                  <div className="py-10 text-center space-y-2.5">
-                    <div className="text-[12px] text-[#8B7A68]">
+                  <div className="py-12 text-center space-y-3">
+                    <div className="text-[13px] text-[#8B7A68]">
                       {selectedSessions.length === 0
                         ? "这册角色卡尚无存档，点击下方开启第一篇旅程。"
                         : "没有匹配的篇章存档"}
@@ -1581,10 +2211,11 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                     {selectedSessions.length === 0 && (
                       <GrimoireButton
                         variant="seal"
-                        size="xs"
+                        size="sm"
                         onClick={() => void onCreateSessionForCard(selectedCard.id)}
                       >
-                        + 开启第一篇
+                        <PlusIcon size={15} />
+                        <span>开启第一篇</span>
                       </GrimoireButton>
                     )}
                   </div>
@@ -1594,18 +2225,46 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                     const isConfirmingDel = confirmDeleteSessionId === s.id;
                     const isRenaming = renamingSessionId === s.id;
                     const isBatchChecked = batchSelectedIds.includes(s.id);
+                    const isMenuOpen = openSessionMenuId === s.id;
+                    const isWholeCardClickable = !isRenaming && !isConfirmingDel;
+
+                    const handleCardActivate = () => {
+                      if (!isWholeCardClickable) return;
+                      if (batchMode) {
+                        setBatchSelectedIds((prev) =>
+                          prev.includes(s.id)
+                            ? prev.filter((id) => id !== s.id)
+                            : [...prev, s.id],
+                        );
+                        return;
+                      }
+                      void onSelectSession(s.id);
+                    };
 
                     return (
                       <div
                         key={s.id}
-                        className={`grimoire-folio-pane p-2.5 space-y-1.5 transition-colors ${
-                          isCurrentSess
-                            ? "!border-[#9E3B49]/70 shadow-[inset_3px_0_0_#9E3B49]"
-                            : ""
+                        role={isWholeCardClickable ? "button" : undefined}
+                        tabIndex={isWholeCardClickable ? 0 : undefined}
+                        onClick={handleCardActivate}
+                        onKeyDown={(e) => {
+                          if (!isWholeCardClickable || e.target !== e.currentTarget) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            handleCardActivate();
+                          }
+                        }}
+                        className={`theater-session-card group/sess relative !flex-col !items-stretch !gap-0 rounded-xl p-3 transition-all ${
+                          isCurrentSess ? "is-active" : ""
+                        } ${isWholeCardClickable ? "cursor-pointer" : ""} ${
+                          isMenuOpen ? "z-20" : ""
                         }`}
                       >
                         {isRenaming ? (
-                          <div className="flex items-center gap-1.5">
+                          <div
+                            className="flex items-center gap-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             <input
                               type="text"
                               autoFocus
@@ -1619,7 +2278,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                                   setRenamingSessionId(null);
                                 }
                               }}
-                              className="grimoire-ledger-input min-w-0 flex-1 !py-1 !text-[12px]"
+                              className="grimoire-ledger-input min-w-0 flex-1 !py-1.5 !text-[13px]"
                             />
                             <GrimoireButton
                               variant="seal"
@@ -1631,18 +2290,19 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                             <button
                               type="button"
                               onClick={() => setRenamingSessionId(null)}
-                              className="theater-shelf-pill rounded-md px-2 py-1 text-[11px] cursor-pointer"
+                              className="theater-shelf-pill !rounded-md !px-2.5 !py-1 text-[12px] cursor-pointer"
                             >
                               取消
                             </button>
                           </div>
                         ) : (
                           <>
-                            <div className="flex items-start gap-2">
+                            <div className="flex items-start gap-2.5">
                               {batchMode && (
                                 <input
                                   type="checkbox"
                                   checked={isBatchChecked}
+                                  onClick={(e) => e.stopPropagation()}
                                   onChange={(e) => {
                                     const checked = e.target.checked;
                                     setBatchSelectedIds((prev) =>
@@ -1651,28 +2311,23 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                                         : prev.filter((id) => id !== s.id),
                                     );
                                   }}
-                                  className="mt-1 shrink-0 cursor-pointer"
+                                  className="mt-1 h-4 w-4 shrink-0 cursor-pointer"
                                 />
                               )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (batchMode) return;
-                                  void onSelectSession(s.id);
-                                }}
-                                className="min-w-0 flex-1 text-left cursor-pointer"
-                              >
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-[12.5px] font-semibold leading-snug text-[#2F231D] break-words">
+
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[14px] font-semibold leading-snug text-[#2F231D] break-words">
                                     {s.title}
                                   </span>
                                   {isCurrentSess && (
-                                    <span className="grimoire-stamp !py-0 !text-[10px]">
+                                    <span className="grimoire-stamp shrink-0 !text-[11px]">
                                       阅读中
                                     </span>
                                   )}
                                 </div>
-                                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#7D6C5C]">
+
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[#7D6C5C]">
                                   <span>共 {s.turnCount} 幕</span>
                                   {s.updatedAt && (
                                     <>
@@ -1681,156 +2336,86 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                                     </>
                                   )}
                                   {typeof s.greetingIndex === "number" && (
-                                    <span className="grimoire-stamp !py-0 !px-1.5 !text-[10px]">
-                                      开场白 {s.greetingIndex + 1}
-                                    </span>
+                                    <>
+                                      <span>·</span>
+                                      <span>开场白 {s.greetingIndex + 1}</span>
+                                    </>
                                   )}
                                 </div>
-                              </button>
+                              </div>
+
+                              {/* Top-Right Hover Chevron + Single Overflow Menu Trigger */}
+                              {!batchMode && !isConfirmingDel && (
+                                <div
+                                  className="relative flex shrink-0 items-center gap-1"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <ChevronRightIcon
+                                    size={16}
+                                    className="pointer-events-none shrink-0 text-[#8E7B68] opacity-0 transition-all duration-150 group-hover/sess:translate-x-0.5 group-hover/sess:opacity-85"
+                                  />
+                                  <button
+                                    type="button"
+                                    data-session-menu-trigger={s.id}
+                                    aria-label="存档更多操作"
+                                    aria-expanded={isMenuOpen}
+                                    title="重命名、导出或删除"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      theaterFoley.playClick("soft");
+                                      toggleSessionMenu(s.id, e.currentTarget);
+                                    }}
+                                    className={`inline-flex h-7 w-7 items-center justify-center rounded-md text-[#7D6C5C] transition-colors cursor-pointer hover:bg-[#EFE7D6]/80 hover:text-[#2F231D] ${
+                                      isMenuOpen
+                                        ? "bg-[#EFE7D6]/80 text-[#2F231D] opacity-100"
+                                        : "opacity-70 group-hover/sess:opacity-100"
+                                    }`}
+                                  >
+                                    <MoreHorizontalIcon size={15} />
+                                  </button>
+                                </div>
+                              )}
                             </div>
 
                             {s.openingPreview && (
                               <p
-                                className={`line-clamp-2 font-serif text-[11.5px] leading-relaxed text-[#7A6B5C] ${
-                                  batchMode ? "pl-5" : ""
+                                className={`mt-1.5 line-clamp-2 font-serif text-[12.5px] leading-relaxed text-[#7A6B5C] ${
+                                  batchMode ? "pl-6" : ""
                                 }`}
                               >
                                 {s.openingPreview}
                               </p>
                             )}
 
-                            {!batchMode && (
-                              <div className="space-y-1.5 border-t border-[#E6D7BC]/75 pt-1.5 text-[11.5px]">
-                                <div className="flex items-center justify-between gap-2">
+                            {/* Clean Inline Delete Confirmation Strip */}
+                            {!batchMode && isConfirmingDel && (
+                              <div
+                                className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-[#C67B5C]/45 bg-[#FBF0EA] px-2.5 py-1.5 text-[12px] text-[#7E3422]"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <span className="truncate font-medium">确认删除此篇存档？</span>
+                                <div className="flex shrink-0 items-center gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() => void onSelectSession(s.id)}
-                                    className="font-medium text-[#862D3A] hover:underline cursor-pointer"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void onDeleteSession(s.id);
+                                    }}
+                                    className="rounded-md bg-[#8E2D2D] px-2.5 py-1 text-[12px] font-medium text-[#FFF8EC] hover:bg-[#742222] cursor-pointer"
                                   >
-                                    {isCurrentSess ? "返回此篇 →" : "继续阅读 →"}
+                                    确认删
                                   </button>
-
-                                  {isConfirmingDel ? (
-                                    <div
-                                      className="flex shrink-0 items-center gap-1.5"
-                                      onClick={(e) => e.stopPropagation()}
-                                    >
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          void onDeleteSession(s.id);
-                                        }}
-                                        className="rounded bg-[#8E2D2D] px-2 py-0.5 text-[11px] font-medium text-[#FFF8EC] hover:bg-[#742222] cursor-pointer"
-                                      >
-                                        确认删
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setConfirmDeleteSessionId(null);
-                                        }}
-                                        className="theater-shelf-pill rounded px-2 py-0.5 text-[11px] cursor-pointer"
-                                      >
-                                        取消
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <div
-                                      className="flex shrink-0 items-center gap-2.5 text-[#7D6C5C]"
-                                      onClick={(e) => e.stopPropagation()}
-                                    >
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          theaterFoley.playClick("soft");
-                                          setConfirmDeleteSessionId(null);
-                                          setRenamingSessionId(s.id);
-                                          setRenameSessionDraft(s.title);
-                                        }}
-                                        title="重命名此篇章"
-                                        className="hover:text-[#2F231D] hover:underline cursor-pointer"
-                                      >
-                                        重命名
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          theaterFoley.playClick("soft");
-                                          setRenamingSessionId(null);
-                                          setConfirmDeleteSessionId(s.id);
-                                        }}
-                                        title="删除此篇章存档"
-                                        className="text-[#8E6F42] hover:text-[#8E2D2D] hover:underline cursor-pointer"
-                                      >
-                                        删除
-                                      </button>
-                                    </div>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDeleteSessionId(null);
+                                    }}
+                                    className="theater-shelf-pill !rounded-md !px-2.5 !py-1 text-[12px] cursor-pointer"
+                                  >
+                                    取消
+                                  </button>
                                 </div>
-
-                                {(onExportSessionJsonl || onExportSessionLightNovel) &&
-                                  !isConfirmingDel && (
-                                    <div
-                                      className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[#7A6347]"
-                                      onClick={(e) => e.stopPropagation()}
-                                    >
-                                      <span className="text-[10px] text-[#9A8466] select-none">
-                                        导出
-                                      </span>
-                                      {onExportSessionJsonl && (
-                                        <button
-                                          type="button"
-                                          disabled={exportingKey !== null}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            void handleExportJsonl(s.id);
-                                          }}
-                                          title="导出 SillyTavern 兼容 .jsonl 存档"
-                                          className="theater-shelf-pill rounded px-1.5 py-0.5 text-[10.5px] cursor-pointer disabled:opacity-50"
-                                        >
-                                          {exportingKey === `${s.id}:jsonl`
-                                            ? "导出中…"
-                                            : "⬇ .jsonl"}
-                                        </button>
-                                      )}
-                                      {onExportSessionLightNovel && (
-                                        <>
-                                          <button
-                                            type="button"
-                                            disabled={exportingKey !== null}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              void handleExportLightNovel(s.id, "markdown");
-                                            }}
-                                            title="导出纯正文 Markdown 轻小说"
-                                            className="theater-shelf-pill rounded px-1.5 py-0.5 text-[10.5px] cursor-pointer disabled:opacity-50"
-                                          >
-                                            {exportingKey === `${s.id}:markdown`
-                                              ? "导出中…"
-                                              : "📄 MD轻小说"}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            disabled={exportingKey !== null}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              void handleExportLightNovel(s.id, "html");
-                                            }}
-                                            title="导出内嵌插图与书卷排版的典藏 HTML 轻小说"
-                                            className="theater-shelf-pill rounded px-1.5 py-0.5 text-[10.5px] cursor-pointer disabled:opacity-50"
-                                          >
-                                            {exportingKey === `${s.id}:html`
-                                              ? "导出中…"
-                                              : "📖 典藏HTML"}
-                                          </button>
-                                        </>
-                                      )}
-                                    </div>
-                                  )}
                               </div>
                             )}
                           </>
@@ -1842,12 +2427,121 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
               </div>
             </>
           ) : (
-            <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-[#8E7B68]">
+            <div className="flex flex-1 items-center justify-center p-6 text-[13px] text-[#8E7B68]">
               从左侧书架选一册角色卡查看存档
             </div>
           )}
         </section>
       </div>
+
+      {/* Unclipped Session Overflow Menu (rendered directly inside Catalog aside, outside .theater-scroll) */}
+      {openSessionMenu && activeMenuSession && (
+        <div
+          ref={sessionMenuRef}
+          style={{
+            top: openSessionMenu.top,
+            bottom: openSessionMenu.bottom,
+            right: openSessionMenu.right,
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className="theater-catalog-menu absolute z-50 w-[196px] p-1.5 text-[13px]"
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              theaterFoley.playClick("soft");
+              setOpenSessionMenu(null);
+              setConfirmDeleteSessionId(null);
+              setRenamingSessionId(activeMenuSession.id);
+              setRenameSessionDraft(activeMenuSession.title);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[#2F231D] hover:bg-[#EFE7D6]/80 transition-colors cursor-pointer"
+          >
+            <PencilIcon size={14} />
+            <span>重命名</span>
+          </button>
+
+          {(onExportSessionJsonl || onExportSessionLightNovel) && (
+            <>
+              <div className="my-1 border-t border-[#C5A265]/25" />
+              {onExportSessionJsonl && (
+                <button
+                  type="button"
+                  disabled={exportingKey !== null}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenSessionMenu(null);
+                    void handleExportJsonl(activeMenuSession.id);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[#2F231D] hover:bg-[#EFE7D6]/80 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <DownloadIcon size={14} />
+                  <span>
+                    {exportingKey === `${activeMenuSession.id}:jsonl`
+                      ? "导出中…"
+                      : "导出 .jsonl 存档"}
+                  </span>
+                </button>
+              )}
+              {onExportSessionLightNovel && (
+                <>
+                  <button
+                    type="button"
+                    disabled={exportingKey !== null}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenSessionMenu(null);
+                      void handleExportLightNovel(activeMenuSession.id, "markdown");
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[#2F231D] hover:bg-[#EFE7D6]/80 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <FileTextIcon size={14} />
+                    <span>
+                      {exportingKey === `${activeMenuSession.id}:markdown`
+                        ? "导出中…"
+                        : "导出 Markdown 轻小说"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingKey !== null}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenSessionMenu(null);
+                      void handleExportLightNovel(activeMenuSession.id, "html");
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[#2F231D] hover:bg-[#EFE7D6]/80 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <BookOpenIcon size={14} />
+                    <span>
+                      {exportingKey === `${activeMenuSession.id}:html`
+                        ? "导出中…"
+                        : "导出典藏 HTML 轻小说"}
+                    </span>
+                  </button>
+                </>
+              )}
+            </>
+          )}
+
+          <div className="my-1 border-t border-[#C5A265]/25" />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              theaterFoley.playClick("soft");
+              setOpenSessionMenu(null);
+              setRenamingSessionId(null);
+              setConfirmDeleteSessionId(activeMenuSession.id);
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left font-medium text-[#8E2D2D] hover:bg-[#EFE7D6]/80 transition-colors cursor-pointer"
+          >
+            <Trash2Icon size={14} />
+            <span>删除此篇存档</span>
+          </button>
+        </div>
+      )}
     </aside>
   );
 };

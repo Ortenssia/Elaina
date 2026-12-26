@@ -74,5 +74,6 @@ Build a lightweight, standalone offline Android edition of 《妮可冒险谭》
   - Hid remaining mobile TTS `声线` button/editor in `TheaterCatalogDrawer`, `多角色配音` pill in `TheaterComposerToolbar`, and `角色声线分配表` in `TheaterNotesDrawer`; improved mobile bookshelf/desk vertical scrolling.
   - Added Android launcher icon generation (`tauri icon icons/icon.png` in CI) so the APK uses Elaina's icon instead of Tauri's default icon.
   - Added Android live rear-camera QR scanner (`android.permission.CAMERA` in `AndroidManifest.xml` + `getUserMedia` + native `BarcodeDetector` + offline `jsqr` fallback) and photo/album QR image decoder (`选图识别`) inside `TheaterSyncModal`.
+  - Hid `写卡工坊` (`TheaterCardWorkshop`) entry and lazy overlay on `isMobileRuntime` so Android stays focused purely on playing cards.
 - **Remaining Unverified Boundary**: Physical Android phone re-test of `android-v1.0.1` APK and live PC↔phone Wi-Fi/Tailscale + WebDAV sync transfer await installation on user handset.
 - **Commit**: `1801808e` (initial push); `7d08f93c` (preinstalled `sdkmanager`); `d25251d4` (Node 22 + `@tauri-apps/cli@^2`); `86bbc5c2` (`--apk` flag & release-optimized ARM64 APK signing, tagged `android-v1.0.0`); `72f5b8e2` (verification record); followed by this `android-v1.0.1` real-device mobile layout polish commit.

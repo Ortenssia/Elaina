@@ -59,6 +59,10 @@ export const STAGE_SMART_THEME_TOKENS: Record<
       "--SmartThemeBotMesBlurTintColor": "rgba(250, 245, 234, 0.92)",
       "--SmartThemeBorderColor": "rgba(197, 162, 101, 0.45)",
       "--SmartThemeShadowColor": "rgba(72, 54, 34, 0.14)",
+      "--mainFontSize": "15px",
+      "--black70a": "rgba(0, 0, 0, 0.7)",
+      "--white70a": "rgba(255, 255, 255, 0.7)",
+      "--grey70": "rgba(112, 112, 112, 0.7)",
     },
   },
   nocturne: {
@@ -77,6 +81,10 @@ export const STAGE_SMART_THEME_TOKENS: Record<
       "--SmartThemeBotMesBlurTintColor": "rgba(28, 25, 23, 0.92)",
       "--SmartThemeBorderColor": "rgba(205, 174, 122, 0.28)",
       "--SmartThemeShadowColor": "rgba(0, 0, 0, 0.48)",
+      "--mainFontSize": "15px",
+      "--black70a": "rgba(0, 0, 0, 0.7)",
+      "--white70a": "rgba(255, 255, 255, 0.7)",
+      "--grey70": "rgba(112, 112, 112, 0.7)",
     },
   },
   vellum: {
@@ -95,6 +103,10 @@ export const STAGE_SMART_THEME_TOKENS: Record<
       "--SmartThemeBotMesBlurTintColor": "rgba(255, 255, 255, 0.94)",
       "--SmartThemeBorderColor": "rgba(156, 152, 146, 0.34)",
       "--SmartThemeShadowColor": "rgba(28, 26, 24, 0.10)",
+      "--mainFontSize": "15px",
+      "--black70a": "rgba(0, 0, 0, 0.7)",
+      "--white70a": "rgba(255, 255, 255, 0.7)",
+      "--grey70": "rgba(112, 112, 112, 0.7)",
     },
   },
 };
@@ -123,6 +135,10 @@ function buildAdaptiveSmartThemeTokens(accent?: CardAccentPalette | null): Smart
         "--SmartThemeBotMesBlurTintColor": "rgba(27, 29, 34, 0.94)",
         "--SmartThemeBorderColor": resolved.borderRgba || NEUTRAL_DARK_ACCENT.borderRgba,
         "--SmartThemeShadowColor": "rgba(0, 0, 0, 0.50)",
+        "--mainFontSize": "15px",
+        "--black70a": "rgba(0, 0, 0, 0.7)",
+        "--white70a": "rgba(255, 255, 255, 0.7)",
+        "--grey70": "rgba(112, 112, 112, 0.7)",
       },
     };
   }
@@ -148,6 +164,10 @@ function buildAdaptiveSmartThemeTokens(accent?: CardAccentPalette | null): Smart
       "--SmartThemeBotMesBlurTintColor": "rgba(255, 255, 255, 0.96)",
       "--SmartThemeBorderColor": resolved.borderRgba || "rgba(148, 163, 184, 0.28)",
       "--SmartThemeShadowColor": "rgba(15, 23, 42, 0.08)",
+      "--mainFontSize": "15px",
+      "--black70a": "rgba(0, 0, 0, 0.7)",
+      "--white70a": "rgba(255, 255, 255, 0.7)",
+      "--grey70": "rgba(112, 112, 112, 0.7)",
     },
   };
 }

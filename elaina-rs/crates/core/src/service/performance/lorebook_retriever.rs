@@ -267,6 +267,8 @@ mod tests {
             probability: 100,
             group: String::new(),
             group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
             extensions: None,
         }];
         let matched = retriever
@@ -322,6 +324,8 @@ mod tests {
             probability: 100,
             group: String::new(),
             group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
             extensions: None,
         }];
         let opts = LorebookMatchOptions::default();

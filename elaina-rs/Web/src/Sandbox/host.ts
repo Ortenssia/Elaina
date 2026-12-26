@@ -1,6 +1,7 @@
 import { SandboxDiagnosticsCollector } from "./diagnostics";
 import {
   configureSandboxProxyRouter,
+  isFontAwesomeStylesheetUrl,
   resolveRemoteUrl,
   rewriteCssUrls,
   rewriteSandboxResourceUrl,
@@ -17,6 +18,7 @@ import type {
   HostToSandboxMessage,
   SandboxHealthReport,
   SandboxSeedContext,
+  SandboxSessionHydrationCapability,
 } from "./types";
 import {
   detectRequiredVendors,
@@ -58,6 +60,55 @@ function applySandboxStageTheme(
   }
 }
 
+const DEFAULT_STAGE_VH_PX = 620;
+const PERCENT_ROOT_HEIGHT_CSS_RE = /(?:^|[;{\s])(?:min-)?height\s*:\s*100%(?![\w.%])/i;
+
+let activeStageVhPx = DEFAULT_STAGE_VH_PX;
+let isFixedViewportAppActive = false;
+let transientModalExpanded = false;
+let cardDeclaresPercentRootHeight = false;
+let isSessionScriptHostMode = false;
+let lastReportedHeight = 0;
+let lastReportedContentInsetRight = -1;
+let activeExecutingScriptName = "";
+let mutationObserverObserveWrapped = false;
+let onCardDomObserverAttached: (() => void) | null = null;
+const elainaInternalObservers = new WeakSet<MutationObserver>();
+
+function installSessionMutationObserverProbe(): void {
+  if (mutationObserverObserveWrapped || typeof MutationObserver === "undefined") return;
+  const proto = MutationObserver.prototype;
+  if (!proto || typeof proto.observe !== "function") return;
+  mutationObserverObserveWrapped = true;
+  const origObserve = proto.observe;
+  proto.observe = function elainaPatchedMutationObserverObserve(
+    this: MutationObserver,
+    target: Node,
+    options?: MutationObserverInit,
+  ): void {
+    const winRec = window as unknown as { __elainaVirtualParentDoc?: unknown };
+    const isVirtualParentDoc =
+      winRec.__elainaVirtualParentDoc !== undefined && target === winRec.__elainaVirtualParentDoc;
+    const actualTarget = isVirtualParentDoc ? document : target;
+    if (
+      isSessionScriptHostMode &&
+      !elainaInternalObservers.has(this) &&
+      (isVirtualParentDoc ||
+        actualTarget === document ||
+        actualTarget === document.documentElement ||
+        actualTarget === document.body ||
+        (actualTarget instanceof Element && actualTarget.id === "chat"))
+    ) {
+      onCardDomObserverAttached?.();
+    }
+    return origObserve.call(this, actualTarget, options);
+  };
+}
+
+function computeStageVhPx(stageHeight: number): number {
+  return Math.max(460, Math.round(stageHeight - 16));
+}
+
 function ensureAutoHeightLayoutClamp(isFixedViewportCard = false): void {
   if (!document.head) return;
   let clamp = document.getElementById("elaina-layout-clamp") as HTMLStyleElement | null;
@@ -66,20 +117,28 @@ function ensureAutoHeightLayoutClamp(isFixedViewportCard = false): void {
     clamp.id = "elaina-layout-clamp";
   }
   // Keep `html, body` auto-sized so ResizeObserver never enters a 100vh feedback loop, while
-  // preserving explicit pixel `min-height` (e.g. `.app { height: 100vh; min-height: 680px }`)
-  // on card containers so full-viewport opening pages never collapse to a 160px strip.
-  clamp.textContent = isFixedViewportCard
-    ? "html, body { min-height: 0 !important; }"
-    : "html, body { height: auto !important; min-height: 0 !important; } #elaina-sandbox-root [style*='100vh']:not([data-elaina-pinned-overlay]) { height: var(--elaina-stage-vh, 620px) !important; min-height: 0 !important; }";
-  document.head.appendChild(clamp);
+  // narrowing the inline `[style*='100vh']` guard to explicit `height: 100vh` (excluding
+  // `min-height` and `max-height`) so `min-height: 100vh` cards can grow naturally when content
+  // is taller than one screen. When an out-of-flow `position: fixed` full-viewport root app is
+  // detected, pin `html, body` deterministically to `--elaina-stage-vh` (host-driven, zero loop).
+  const nextCss = isFixedViewportCard
+    ? "html, body { height: var(--elaina-stage-vh, 620px) !important; min-height: 0 !important; }"
+    : "html, body { height: auto !important; min-height: 0 !important; } #elaina-sandbox-root [style*='100vh']:not([data-elaina-pinned-overlay]):not([style*='min-height']):not([style*='max-height']) { height: var(--elaina-stage-vh, 620px) !important; }";
+  if (clamp.textContent !== nextCss) {
+    clamp.textContent = nextCss;
+  }
+  if (!clamp.isConnected) {
+    document.head.appendChild(clamp);
+  }
 }
 
 /**
  * Rewrites `<N>vh` / `<N>dvh` / `<N>svh` / `<N>lvh` values on `height` / `min-height` /
- * `max-height` declarations outside `@keyframes` to `var(--elaina-stage-vh, 620px)` (for 100vh)
- * or `calc(var(--elaina-stage-vh, 620px) * <N/100>)` so viewport-sized card containers and
- * inner scroll panels resolve deterministically against the host stage height instead of the
- * auto-sized iframe height.
+ * `max-height`, `flex-basis`, `grid-template-rows`, and CSS custom property (`--*`) declarations
+ * outside `@keyframes` to `var(--elaina-stage-vh, 620px)` (for 100vh) or
+ * `calc(var(--elaina-stage-vh, 620px) * <N/100>)` so viewport-sized card containers and inner
+ * scroll panels resolve deterministically against the host stage height instead of the auto-sized
+ * iframe height.
  */
 export function rewriteViewportHeightUnitsInCss(css: string): string {
   if (!css || !/(?:d|s|l)?vh\b/i.test(css)) return css;
@@ -88,7 +147,7 @@ export function rewriteViewportHeightUnitsInCss(css: string): string {
   let i = 0;
   const rewriteHeightValue = (val: string) =>
     val.replace(
-      /(?<![.\w-])(\d+(?:\.\d+)?|\.\d+)(?:d|s|l)?vh\b/gi,
+      /(?<![.\w/-])(\d+(?:\.\d+)?|\.\d+)(?:d|s|l)?vh\b/gi,
       (match, rawNum: string) => {
         const num = Number.parseFloat(rawNum);
         if (!Number.isFinite(num) || num <= 0) return match;
@@ -101,7 +160,7 @@ export function rewriteViewportHeightUnitsInCss(css: string): string {
     );
   const rewriteChunk = (chunk: string) =>
     chunk.replace(
-      /(?<![-\w])((?:min-|max-)?height\s*:\s*)([^;{}]+)(?=[;}]|$)/gi,
+      /(?<![-\w])((?:(?:min-|max-)?height|flex-basis|grid-template-rows|--[A-Za-z0-9_-]+)\s*:\s*)([^;{}]+)(?=[;}]|$)/gi,
       (full, propPrefix: string, rawVal: string) => {
         if (!/(?:d|s|l)?vh\b/i.test(rawVal)) return full;
         const nextVal = rewriteHeightValue(rawVal);
@@ -139,6 +198,35 @@ export function rewriteViewportHeightUnitsInCss(css: string): string {
 
 const PINNED_OVERLAY_ATTR = "data-elaina-pinned-overlay";
 const PINNED_OVERLAY_PROPS = ["top", "bottom", "height", "max-height", "--elaina-overlay-h"] as const;
+const OVERLAY_CANDIDATE_SELECTOR =
+  "[style*='fixed'], [class*='modal'], [class*='overlay'], [class*='backdrop'], [class*='dialog'], [class*='lightbox'], [class*='popup'], [role='dialog']";
+const HYDRATE_STAGE_ATTR = "data-elaina-hydrate-stage";
+const EXCLUDED_SESSION_STYLE_IDS = new Set([
+  "elaina-base-theme",
+  "elaina-layout-clamp",
+  "elaina-overlay-pin",
+]);
+
+function isInsideHydrateStage(node: Node | null): boolean {
+  if (!node) return false;
+  const el = node instanceof Element ? node : node.parentElement;
+  return Boolean(el && el.closest(`[${HYDRATE_STAGE_ATTR}='1']`));
+}
+
+function ensureSessionHydrateChatContainer(): HTMLElement | null {
+  if (!document.body) return null;
+  let chat = document.getElementById("chat");
+  if (!chat) {
+    chat = document.createElement("div");
+    chat.id = "chat";
+    chat.setAttribute(HYDRATE_STAGE_ATTR, "1");
+    chat.setAttribute("aria-hidden", "true");
+    chat.style.cssText =
+      "position:fixed;left:-99999px;top:0;width:860px;pointer-events:none;opacity:0;";
+    document.body.appendChild(chat);
+  }
+  return chat;
+}
 
 interface SandboxVisibleViewport {
   top: number;
@@ -158,11 +246,12 @@ function ensurePinnedOverlayStyle(): void {
 }
 
 /**
- * Creates the pass that keeps full-screen `position: fixed` overlays inside the visible slice.
- * The sandbox iframe is auto-sized to its content, so `top: 0; height: 100%` would otherwise span
- * the whole (possibly thousands of pixels tall) iframe and center modal content off-screen.
+ * Creates the pass that keeps full-screen `position: fixed` overlays safely clamped to the
+ * visible bounds in ALL iframes, and additionally pins overlays to the scrolled visible slice
+ * in tall iframes (`docH - vp.height > 48`) so modal content never centers off-screen or clips
+ * its header/close button above `y = 0`.
  */
-function createFixedOverlayPinner() {
+function createFixedOverlayPinner(onOverlayStateChange?: () => void) {
   let viewport: SandboxVisibleViewport | null = null;
   let scheduled = false;
   let lastRunAt = 0;
@@ -171,10 +260,25 @@ function createFixedOverlayPinner() {
   const pinned = new Set<HTMLElement>();
   const dirtyCandidates = new Set<HTMLElement>();
 
-  const OVERLAY_CANDIDATE_SELECTOR =
-    "[style*='fixed'], [class*='modal'], [class*='overlay'], [class*='backdrop'], [class*='dialog'], [class*='lightbox'], [class*='popup'], [role='dialog']";
+  const restoreScrollPinProps = (el: HTMLElement) => {
+    const orig = saved.get(el);
+    if (!orig) return;
+    for (const prop of ["top", "bottom", "height", "max-height"] as const) {
+      const savedEntry = orig.get(prop);
+      const targetVal = savedEntry ? savedEntry[0] : "";
+      const targetPrio = savedEntry ? savedEntry[1] : "";
+      if (
+        el.style.getPropertyValue(prop) !== targetVal ||
+        el.style.getPropertyPriority(prop) !== targetPrio
+      ) {
+        if (targetVal) el.style.setProperty(prop, targetVal, targetPrio);
+        else el.style.removeProperty(prop);
+      }
+    }
+  };
 
-  const unpin = (el: HTMLElement) => {
+  const unpin = (el: HTMLElement): boolean => {
+    const wasPinned = pinned.delete(el);
     const orig = saved.get(el);
     if (orig) {
       for (const [prop, [value, priority]] of orig) {
@@ -184,10 +288,16 @@ function createFixedOverlayPinner() {
     }
     saved.delete(el);
     el.removeAttribute(PINNED_OVERLAY_ATTR);
-    pinned.delete(el);
+    return wasPinned;
   };
 
-  const apply = (el: HTMLElement, vp: SandboxVisibleViewport) => {
+  const apply = (
+    el: HTMLElement,
+    vp: SandboxVisibleViewport | null,
+    docH: number,
+    scrollPin: boolean,
+  ): boolean => {
+    const wasPinned = pinned.has(el);
     if (!saved.has(el)) {
       const orig = new Map<string, [string, string]>();
       for (const prop of PINNED_OVERLAY_PROPS) {
@@ -195,82 +305,128 @@ function createFixedOverlayPinner() {
       }
       saved.set(el, orig);
     }
-    el.setAttribute(PINNED_OVERLAY_ATTR, "1");
-    pinned.add(el);
-    const topPx = `${vp.top}px`;
-    const heightPx = `${vp.height}px`;
-    // Skip identical writes so our own style mutations never re-trigger the observer loop.
-    if (
-      el.style.getPropertyValue("top") === topPx &&
-      el.style.getPropertyValue("height") === heightPx &&
-      el.style.getPropertyPriority("top") === "important"
-    ) {
-      return;
+    if (el.getAttribute(PINNED_OVERLAY_ATTR) !== "1") {
+      el.setAttribute(PINNED_OVERLAY_ATTR, "1");
     }
-    el.style.setProperty("top", topPx, "important");
-    el.style.setProperty("bottom", "auto", "important");
-    el.style.setProperty("height", heightPx, "important");
-    el.style.setProperty("max-height", heightPx, "important");
-    el.style.setProperty("--elaina-overlay-h", heightPx);
+    pinned.add(el);
+
+    const effectiveOverlayH = Math.max(
+      1,
+      Math.round(vp && vp.height > 0 ? Math.min(docH, vp.height) : docH),
+    );
+    const overlayHPx = `${effectiveOverlayH}px`;
+
+    if (scrollPin && vp) {
+      const topPx = `${vp.top}px`;
+      const heightPx = `${vp.height}px`;
+      // Skip identical writes so our own style mutations never re-trigger the observer loop.
+      if (
+        el.style.getPropertyValue("top") !== topPx ||
+        el.style.getPropertyPriority("top") !== "important"
+      ) {
+        el.style.setProperty("top", topPx, "important");
+      }
+      if (
+        el.style.getPropertyValue("bottom") !== "auto" ||
+        el.style.getPropertyPriority("bottom") !== "important"
+      ) {
+        el.style.setProperty("bottom", "auto", "important");
+      }
+      if (
+        el.style.getPropertyValue("height") !== heightPx ||
+        el.style.getPropertyPriority("height") !== "important"
+      ) {
+        el.style.setProperty("height", heightPx, "important");
+      }
+      if (
+        el.style.getPropertyValue("max-height") !== heightPx ||
+        el.style.getPropertyPriority("max-height") !== "important"
+      ) {
+        el.style.setProperty("max-height", heightPx, "important");
+      }
+      if (el.style.getPropertyValue("--elaina-overlay-h") !== heightPx) {
+        el.style.setProperty("--elaina-overlay-h", heightPx);
+      }
+    } else {
+      // Short iframe: keep safe-bounds clamping active without overriding top/bottom/height.
+      restoreScrollPinProps(el);
+      if (el.style.getPropertyValue("--elaina-overlay-h") !== overlayHPx) {
+        el.style.setProperty("--elaina-overlay-h", overlayHPx);
+      }
+    }
+    return !wasPinned;
   };
 
   const inspectElement = (
     el: HTMLElement,
-    vp: SandboxVisibleViewport,
+    vp: SandboxVisibleViewport | null,
     docW: number,
     docH: number,
-  ) => {
-    if (!el.isConnected) {
-      if (pinned.has(el)) unpin(el);
-      return;
+    scrollPin: boolean,
+  ): boolean => {
+    if (!el.isConnected || isInsideHydrateStage(el)) {
+      return pinned.has(el) ? unpin(el) : false;
     }
     const isPinned = pinned.has(el);
     const cs = window.getComputedStyle(el);
     if (cs.position !== "fixed") {
-      if (isPinned) unpin(el);
-      return;
+      return isPinned ? unpin(el) : false;
     }
-    if (cs.display === "none" || cs.visibility === "hidden" || cs.pointerEvents === "none") {
-      if (isPinned && cs.pointerEvents === "none") unpin(el);
-      return;
+    const opacity = Number.parseFloat(cs.opacity);
+    if (
+      cs.display === "none" ||
+      cs.visibility === "hidden" ||
+      cs.pointerEvents === "none" ||
+      (Number.isFinite(opacity) && opacity < 0.05)
+    ) {
+      return isPinned ? unpin(el) : false;
+    }
+    if (isFixedViewportAppActive && !scrollPin && !el.matches(OVERLAY_CANDIDATE_SELECTOR)) {
+      return isPinned ? unpin(el) : false;
     }
     if (!isPinned) {
       const rect = el.getBoundingClientRect();
       const coversViewport =
-        rect.top <= 1 && rect.height >= docH * 0.9 && rect.width >= docW * 0.6;
-      if (!coversViewport) return;
+        rect.top <= 4 &&
+        rect.height >= Math.max(40, docH * 0.85) &&
+        rect.width >= Math.max(120, docW * 0.6);
+      if (!coversViewport) return false;
     }
-    apply(el, vp);
+    return apply(el, vp, docH, scrollPin);
   };
 
   const run = () => {
     lastRunAt = Date.now();
-    const docH = window.innerHeight;
-    const vp = viewport;
-    const needsPin = Boolean(vp) && docH - (vp?.height ?? docH) > 48;
-    if (!vp || !needsPin) {
+    if (!document.body || isSessionScriptHostMode) {
       dirtyCandidates.clear();
-      for (const el of Array.from(pinned)) unpin(el);
+      let changed = false;
+      for (const el of Array.from(pinned)) {
+        if (unpin(el)) changed = true;
+      }
+      if (changed) onOverlayStateChange?.();
       return;
     }
-    if (!document.body) return;
-    ensurePinnedOverlayStyle();
-    const docW = window.innerWidth;
+    const docH = Math.max(1, window.innerHeight);
+    const docW = Math.max(1, window.innerWidth);
+    const vp = viewport;
+    const scrollPin = Boolean(vp) && docH - (vp?.height ?? docH) > 48;
 
     const toCheck = new Set<HTMLElement>(pinned);
     if (fullScanNeeded) {
       fullScanNeeded = false;
       for (const child of Array.from(document.body.children)) {
-        if (child instanceof HTMLElement) toCheck.add(child);
+        if (child instanceof HTMLElement && !isInsideHydrateStage(child)) toCheck.add(child);
       }
       const rootEl = document.getElementById("elaina-sandbox-root");
       if (rootEl) {
         for (const child of Array.from(rootEl.children)) {
-          if (child instanceof HTMLElement) toCheck.add(child);
+          if (child instanceof HTMLElement && !isInsideHydrateStage(child)) toCheck.add(child);
         }
       }
-      for (const el of Array.from(document.body.querySelectorAll<HTMLElement>(OVERLAY_CANDIDATE_SELECTOR))) {
-        toCheck.add(el);
+      for (const el of Array.from(
+        document.body.querySelectorAll<HTMLElement>(OVERLAY_CANDIDATE_SELECTOR),
+      )) {
+        if (!isInsideHydrateStage(el)) toCheck.add(el);
       }
     } else {
       for (const el of dirtyCandidates) {
@@ -279,8 +435,18 @@ function createFixedOverlayPinner() {
     }
     dirtyCandidates.clear();
 
+    if (toCheck.size > 0) {
+      ensurePinnedOverlayStyle();
+    }
+
+    let stateChanged = false;
     for (const el of toCheck) {
-      inspectElement(el, vp, docW, docH);
+      if (inspectElement(el, vp, docW, docH, scrollPin)) {
+        stateChanged = true;
+      }
+    }
+    if (stateChanged) {
+      onOverlayStateChange?.();
     }
   };
 
@@ -289,7 +455,7 @@ function createFixedOverlayPinner() {
       fullScanNeeded = true;
     } else if (candidates) {
       for (const el of candidates) {
-        dirtyCandidates.add(el);
+        if (!isInsideHydrateStage(el)) dirtyCandidates.add(el);
       }
     }
     if (scheduled) return;
@@ -309,9 +475,21 @@ function createFixedOverlayPinner() {
       const height = Math.max(1, Math.round(next.height));
       if (viewport && viewport.top === top && viewport.height === height) return;
       viewport = { top, height };
-      // Re-pin already pinned overlays immediately so open modals follow host scrolling.
-      for (const el of Array.from(pinned)) apply(el, viewport);
+      const docH = Math.max(1, window.innerHeight);
+      const scrollPin = docH - height > 48;
+      // Re-pin / re-clamp already tracked overlays immediately so open modals follow host scrolling/resize.
+      for (const el of Array.from(pinned)) apply(el, viewport, docH, scrollPin);
       schedule(undefined, pinned.size === 0);
+    },
+    handleWindowResize() {
+      if (pinned.size === 0) return;
+      const docH = Math.max(1, window.innerHeight);
+      const vp = viewport;
+      const scrollPin = Boolean(vp) && docH - (vp?.height ?? docH) > 48;
+      for (const el of Array.from(pinned)) apply(el, vp, docH, scrollPin);
+    },
+    hasPinned(): boolean {
+      return pinned.size > 0;
     },
     schedule,
   };
@@ -368,16 +546,392 @@ function measureSandboxHealth(
   };
 }
 
+function syncSandboxRootHorizontalOverflow(root: HTMLElement | null): void {
+  if (!root || !root.isConnected || root.id !== "elaina-sandbox-root") return;
+  // Keep `#elaina-sandbox-root` at `overflow: visible` unless horizontal overflow exists,
+  // preventing CSS Overflow Level 3 from coercing `overflow-y: visible` into `overflow-y: auto`.
+  if (root.scrollWidth <= root.clientWidth + 2) {
+    if (root.style.overflowX !== "") {
+      root.style.overflowX = "";
+    }
+    return;
+  }
+
+  const docEl = document.documentElement;
+  const bodyOx = document.body ? window.getComputedStyle(document.body).overflowX : "";
+  const htmlOx = docEl ? window.getComputedStyle(docEl).overflowX : "";
+  const pageHidesOverflowX =
+    bodyOx === "hidden" || bodyOx === "clip" || htmlOx === "hidden" || htmlOx === "clip";
+  const docOverflowX = docEl ? docEl.scrollWidth > docEl.clientWidth + 2 : false;
+
+  // Distinguish genuine wide in-flow content (e.g. wide tables/cards on narrow screens) from
+  // decorative pseudo-elements (`::before { inset: -26px -260px }`) or hidden off-canvas drawers
+  // that extend outside the viewport without overflowing any visible in-flow element.
+  let hasRealVisibleChildOverflow = false;
+  const rootRight = root.getBoundingClientRect().right;
+  const scanChildren = (parent: Element, depth: number): void => {
+    if (hasRealVisibleChildOverflow || depth > 2) return;
+    for (const child of Array.from(parent.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      const tag = child.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || tag === "META") continue;
+      const cs = window.getComputedStyle(child);
+      if (
+        cs.display === "none" ||
+        cs.visibility === "hidden" ||
+        cs.position === "fixed" ||
+        cs.pointerEvents === "none" ||
+        Number.parseFloat(cs.opacity) < 0.05
+      ) {
+        continue;
+      }
+      const rect = child.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      if (rect.right > rootRight + 8 && rect.left < rootRight - 2) {
+        hasRealVisibleChildOverflow = true;
+        return;
+      }
+      if (
+        depth < 2 &&
+        cs.overflowX !== "hidden" &&
+        cs.overflowX !== "clip" &&
+        cs.overflowX !== "auto" &&
+        cs.overflowX !== "scroll"
+      ) {
+        scanChildren(child, depth + 1);
+      }
+    }
+  };
+  scanChildren(root, 0);
+
+  // When `body`/`html` hides horizontal overflow and no visible in-flow child actually overflows
+  // the viewport, use `overflow-x: clip` (which does NOT coerce `overflow-y: visible` to `auto`)
+  // instead of `auto`, avoiding ghost horizontal scrollbars from off-canvas drawers or backdrops.
+  const target =
+    !hasRealVisibleChildOverflow && (pageHidesOverflowX || !docOverflowX) ? "clip" : "auto";
+  if (root.style.overflowX !== target) {
+    root.style.overflowX = target;
+  }
+}
+
+function hasMeaningfulVisibleDom(el: Element): boolean {
+  if (el.getAttribute("data-elaina-error-banner") === "1") return false;
+  if (el.querySelector("canvas, svg, img, button, input, select, textarea, iframe")) return true;
+  const text = (el instanceof HTMLElement ? el.innerText : el.textContent) || "";
+  if (text.trim().length > 0) return true;
+  return el.children.length > 0;
+}
+
+function hasFixedFullViewportRootApp(root: HTMLElement): boolean {
+  const candidates = new Set<HTMLElement>();
+  const collectChildren = (parent: Element | null, depth: number) => {
+    if (!parent || depth > 2) return;
+    for (const child of Array.from(parent.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      const tag = child.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || tag === "META") continue;
+      if (child.getAttribute("data-elaina-error-banner") === "1") continue;
+      candidates.add(child);
+      if (depth < 2 && child.children.length > 0 && child.children.length <= 6) {
+        collectChildren(child, depth + 1);
+      }
+    }
+  };
+  collectChildren(root, 0);
+  if (document.body && document.body !== root) {
+    collectChildren(document.body, 0);
+  }
+  const winW = Math.max(1, window.innerWidth);
+  const winH = Math.max(1, window.innerHeight);
+  for (const el of candidates) {
+    if (!el.isConnected || isInsideHydrateStage(el)) continue;
+    const cs = window.getComputedStyle(el);
+    if (cs.position !== "fixed") continue;
+    if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") continue;
+    const rect = el.getBoundingClientRect();
+    const coversViewport = rect.width >= winW * 0.5 && rect.height >= Math.min(winH * 0.5, 80);
+    const isInsetZero =
+      cs.top === "0px" &&
+      (cs.bottom === "0px" || rect.height >= Math.min(winH * 0.5, 80)) &&
+      rect.width >= winW * 0.5;
+    if ((coversViewport || isInsetZero) && hasMeaningfulVisibleDom(el)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function maybePromoteCollapsedPercentHeightRoot(root: HTMLElement, rootH: number): boolean {
+  if (rootH >= 48 || root.id !== "elaina-sandbox-root") return false;
+  if (root.dataset.elainaPercentRootPromoted === "1") return false;
+  if (root.querySelector("[data-elaina-error-banner='1']")) return false;
+  let hasAppChild = false;
+  for (const child of Array.from(root.children)) {
+    if (!(child instanceof HTMLElement)) continue;
+    const tag = child.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK") continue;
+    const cs = window.getComputedStyle(child);
+    if (cs.display === "none" || cs.visibility === "hidden") continue;
+    if (hasMeaningfulVisibleDom(child)) {
+      hasAppChild = true;
+      break;
+    }
+  }
+  if (!hasAppChild) return false;
+  const hasCanvas = root.querySelector("canvas") !== null;
+  if (!cardDeclaresPercentRootHeight && !hasCanvas) return false;
+  // Promote `#elaina-sandbox-root` to the host-driven `--elaina-stage-vh` so `height: 100%`
+  // child chains resolve deterministically without entering a ResizeObserver feedback loop.
+  root.dataset.elainaPercentRootPromoted = "1";
+  root.style.minHeight = "var(--elaina-stage-vh, 620px)";
+  root.style.height = "var(--elaina-stage-vh, 620px)";
+  return true;
+}
+
+/**
+ * Measures the height needed by any currently open interactive full-frame `position: fixed`
+ * modal/overlay (excluding `pointer-events: none` backdrops/toasts and hidden dialogs).
+ * Accounts for inner scrollable flex bodies (e.g. `.gf-win-body { flex: 1; overflow-y: auto }`)
+ * so compact status cards temporarily expand up to `activeStageVhPx` while the modal is open
+ * and cleanly shrink back once closed.
+ */
+function measureTransientFixedModalNeededHeight(root: HTMLElement | null): number {
+  if (isSessionScriptHostMode || !document.body) return 0;
+  const candidates = new Set<HTMLElement>();
+  for (const child of Array.from(document.body.children)) {
+    if (child instanceof HTMLElement) candidates.add(child);
+  }
+  if (root && root !== document.body) {
+    for (const child of Array.from(root.children)) {
+      if (child instanceof HTMLElement) candidates.add(child);
+    }
+  }
+  for (const el of Array.from(
+    document.body.querySelectorAll<HTMLElement>(OVERLAY_CANDIDATE_SELECTOR),
+  )) {
+    candidates.add(el);
+  }
+
+  const winW = Math.max(1, window.innerWidth);
+  const winH = Math.max(1, window.innerHeight);
+  let maxNeeded = 0;
+
+  for (const el of candidates) {
+    if (!el.isConnected) continue;
+    if (el.id === "elaina-sandbox-root" || isInsideHydrateStage(el)) continue;
+    const tag = el.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || tag === "META") continue;
+    if (el.getAttribute("data-elaina-error-banner") === "1") continue;
+
+    const cs = window.getComputedStyle(el);
+    if (cs.position !== "fixed") continue;
+    if (cs.display === "none" || cs.visibility === "hidden" || cs.pointerEvents === "none") {
+      continue;
+    }
+    const opacity = Number.parseFloat(cs.opacity);
+    if (Number.isFinite(opacity) && opacity < 0.05) continue;
+
+    const isPinned = el.getAttribute(PINNED_OVERLAY_ATTR) === "1";
+    const rect = el.getBoundingClientRect();
+    const coversFrame =
+      isPinned ||
+      (rect.top <= 4 &&
+        rect.width >= Math.max(120, winW * 0.6) &&
+        rect.height >= Math.max(40, winH * 0.85));
+    if (!coversFrame) continue;
+
+    const padTop = Number.parseFloat(cs.paddingTop) || 0;
+    const padBottom = Number.parseFloat(cs.paddingBottom) || 0;
+    const modalPad = Math.max(24, Math.ceil(padTop + padBottom));
+
+    const collectInnerScrollDelta = (node: HTMLElement, depth: number): number => {
+      if (depth > 2) return 0;
+      let sum = 0;
+      for (const sub of Array.from(node.children)) {
+        if (!(sub instanceof HTMLElement)) continue;
+        const sCs = window.getComputedStyle(sub);
+        if (sCs.display === "none" || sCs.visibility === "hidden") continue;
+        const delta = sub.scrollHeight - sub.clientHeight;
+        if (
+          delta > 2 &&
+          (sCs.overflowY === "auto" ||
+            sCs.overflowY === "scroll" ||
+            sCs.overflowY === "hidden" ||
+            sCs.overflowY === "clip")
+        ) {
+          sum += delta;
+        } else if (depth < 2 && sub.children.length > 0 && sub.children.length <= 12) {
+          sum += collectInnerScrollDelta(sub, depth + 1);
+        }
+      }
+      return sum;
+    };
+
+    let maxChildNeeded = 0;
+    for (const child of Array.from(el.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      const cTag = child.tagName;
+      if (cTag === "SCRIPT" || cTag === "STYLE" || cTag === "LINK" || cTag === "META") continue;
+      const cCs = window.getComputedStyle(child);
+      if (cCs.display === "none" || cCs.visibility === "hidden") continue;
+      const cRect = child.getBoundingClientRect();
+      const childH =
+        Math.max(child.scrollHeight, Math.ceil(cRect.height)) +
+        collectInnerScrollDelta(child, 1);
+      if (childH > maxChildNeeded) maxChildNeeded = childH;
+    }
+
+    const needed =
+      maxChildNeeded > 0 ? Math.max(el.scrollHeight, maxChildNeeded + modalPad) : el.scrollHeight;
+    if (needed > maxNeeded) {
+      maxNeeded = needed;
+    }
+  }
+
+  return Math.ceil(maxNeeded);
+}
+
+/**
+ * Measures the right-edge horizontal inset (px) of a centered in-flow card container inside
+ * `#elaina-sandbox-root` (ignoring fixed overlays, scripts, and styles), returning `0` when the
+ * card spans full width or is left-aligned.
+ */
+function measureCardContentInsetRight(root: HTMLElement | null): number {
+  if (!root || !root.isConnected || isSessionScriptHostMode || isFixedViewportAppActive) return 0;
+  const winW = window.innerWidth;
+  if (!Number.isFinite(winW) || winW <= 160) return 0;
+
+  const isTransparentFullWidthWrapper = (el: HTMLElement, rect: DOMRect): boolean => {
+    if (rect.width < winW - 24) return false;
+    const cs = window.getComputedStyle(el);
+    const bgTransparent =
+      cs.backgroundColor === "transparent" || cs.backgroundColor === "rgba(0, 0, 0, 0)";
+    const noBgImg = !cs.backgroundImage || cs.backgroundImage === "none";
+    const noBorders =
+      (Number.parseFloat(cs.borderLeftWidth) || 0) === 0 &&
+      (Number.parseFloat(cs.borderRightWidth) || 0) === 0;
+    const noShadow = !cs.boxShadow || cs.boxShadow === "none";
+    return bgTransparent && noBgImg && noBorders && noShadow;
+  };
+
+  let container: HTMLElement = root;
+  for (let depth = 0; depth < 3; depth += 1) {
+    const visibleChildren: Array<{ el: HTMLElement; rect: DOMRect }> = [];
+    for (const child of Array.from(container.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      const tag = child.tagName;
+      if (
+        tag === "SCRIPT" ||
+        tag === "STYLE" ||
+        tag === "LINK" ||
+        tag === "META" ||
+        tag === "TEMPLATE" ||
+        tag === "NOSCRIPT"
+      ) {
+        continue;
+      }
+      if (
+        child.getAttribute("data-elaina-error-banner") === "1" ||
+        child.getAttribute(HYDRATE_STAGE_ATTR) === "1"
+      ) {
+        continue;
+      }
+      const cs = window.getComputedStyle(child);
+      if (
+        cs.display === "none" ||
+        cs.visibility === "hidden" ||
+        cs.position === "fixed" ||
+        cs.position === "absolute" ||
+        cs.pointerEvents === "none"
+      ) {
+        continue;
+      }
+      const opacity = Number.parseFloat(cs.opacity);
+      if (Number.isFinite(opacity) && opacity < 0.05) continue;
+      const rect = child.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      visibleChildren.push({ el: child, rect });
+    }
+
+    if (visibleChildren.length === 0) return 0;
+
+    if (
+      visibleChildren.length === 1 &&
+      isTransparentFullWidthWrapper(visibleChildren[0].el, visibleChildren[0].rect)
+    ) {
+      container = visibleChildren[0].el;
+      continue;
+    }
+
+    let minLeft = Infinity;
+    let maxRight = -Infinity;
+    for (const item of visibleChildren) {
+      if (item.rect.left < minLeft) minLeft = item.rect.left;
+      if (item.rect.right > maxRight) maxRight = item.rect.right;
+    }
+    const width = maxRight - minLeft;
+    if (width > 120 && width < winW - 24 && minLeft > 8) {
+      return Math.max(0, Math.round(winW - maxRight));
+    }
+    return 0;
+  }
+
+  return 0;
+}
+
 function reportHeight(rpc: SandboxRpcClient): void {
   try {
     const root = getLiveMountRoot();
-    const rootRectH = root ? Math.ceil(root.getBoundingClientRect().height) : 0;
-    const rootScrollH = root ? root.scrollHeight : 0;
-    const rootH = Math.max(rootRectH, rootScrollH);
-    const bodyScrollH = document.body ? document.body.scrollHeight : 0;
-    const h = rootH > 0 ? rootH : bodyScrollH;
-    if (h > 0) {
-      rpc.post({ type: "elaina_iframe_height", height: Math.ceil(h) });
+    syncSandboxRootHorizontalOverflow(root);
+    const rootRect = root ? root.getBoundingClientRect() : null;
+    let rootRectH = rootRect ? Math.ceil(Math.max(rootRect.height, rootRect.bottom)) : 0;
+    let rootScrollH = root ? root.scrollHeight : 0;
+    let rootH = Math.max(rootRectH, rootScrollH);
+    let bodyScrollH = document.body ? document.body.scrollHeight : 0;
+    let baseInFlowH = Math.max(rootH, bodyScrollH);
+    let h = baseInFlowH;
+
+    if (baseInFlowH < 48 && root) {
+      if (hasFixedFullViewportRootApp(root)) {
+        isFixedViewportAppActive = true;
+        transientModalExpanded = false;
+        ensureAutoHeightLayoutClamp(true);
+        h = Math.max(h, activeStageVhPx);
+      } else if (maybePromoteCollapsedPercentHeightRoot(root, rootH)) {
+        const promotedRect = root.getBoundingClientRect();
+        rootRectH = Math.ceil(Math.max(promotedRect.height, promotedRect.bottom));
+        rootScrollH = root.scrollHeight;
+        rootH = Math.max(rootRectH, rootScrollH);
+        bodyScrollH = document.body ? document.body.scrollHeight : 0;
+        baseInFlowH = Math.max(rootH, bodyScrollH);
+        h = Math.max(baseInFlowH, activeStageVhPx);
+      }
+    } else if (isFixedViewportAppActive) {
+      h = Math.max(h, activeStageVhPx);
+    } else {
+      const modalNeededH = measureTransientFixedModalNeededHeight(root);
+      if (modalNeededH > baseInFlowH) {
+        transientModalExpanded = true;
+        h = Math.min(Math.max(baseInFlowH, modalNeededH), activeStageVhPx);
+      } else {
+        transientModalExpanded = false;
+        h = baseInFlowH;
+      }
+    }
+
+    const nextHeight = Math.ceil(h);
+    const contentInsetRight = measureCardContentInsetRight(root);
+    if (
+      nextHeight > 0 &&
+      (nextHeight !== lastReportedHeight || contentInsetRight !== lastReportedContentInsetRight)
+    ) {
+      lastReportedHeight = nextHeight;
+      lastReportedContentInsetRight = contentInsetRight;
+      rpc.post({
+        type: "elaina_iframe_height",
+        height: nextHeight,
+        contentInsetRight,
+      });
     }
   } catch {
     // Ignore measurement errors during teardown
@@ -2452,6 +3006,7 @@ async function mountHtmlFragmentInto(
 ): Promise<void> {
   const parser = new DOMParser();
   const doc = parser.parseFromString(htmlText, "text/html");
+  const isScriptHostHtml = Boolean(doc.body?.querySelector("#elaina-script-host-slot"));
 
   // Carry over styles and stylesheet links with local-vendor or /proxy rewriting.
   const headNodes = doc.head
@@ -2469,21 +3024,39 @@ async function mountHtmlFragmentInto(
           diagnostics,
         );
       } else if (rewritten.url) {
+        const isFaLink = isFontAwesomeStylesheetUrl(rawHref);
+        if (isFaLink) {
+          // Pre-load local `icons.min.css` at head start as an instant offline/error fallback;
+          // if the proxied FontAwesome stylesheet loads online below, it overrides via cascade.
+          await ensureSandboxVendorLoaded("icons", proxyConfig.vendorBasePath, diagnostics);
+        }
         const link = document.createElement("link");
         link.rel = "stylesheet";
         link.href = rewritten.url;
-        link.onerror = () => diagnostics.recordFailedUrl(resolveRemoteUrl(rawHref, baseUrl));
+        link.onerror = () => {
+          diagnostics.recordFailedUrl(resolveRemoteUrl(rawHref, baseUrl));
+          if (isFaLink) {
+            void ensureSandboxVendorLoaded("icons", proxyConfig.vendorBasePath, diagnostics);
+          }
+        };
         document.head.appendChild(link);
       }
     } else {
+      const rawCss = node.textContent || "";
+      if (PERCENT_ROOT_HEIGHT_CSS_RE.test(rawCss)) {
+        cardDeclaresPercentRootHeight = true;
+      }
       const st = document.createElement("style");
+      if (isScriptHostHtml) {
+        st.dataset.elainaScriptHostStatic = "1";
+      }
       st.textContent = rewriteViewportHeightUnitsInCss(
-        rewriteCssUrls(node.textContent || "", proxyConfig, baseUrl),
+        rewriteCssUrls(rawCss, proxyConfig, baseUrl),
       );
       document.head.appendChild(st);
     }
   }
-  ensureAutoHeightLayoutClamp();
+  ensureAutoHeightLayoutClamp(isFixedViewportAppActive);
 
   const container = doc.body || doc.documentElement;
   // Rewrite relative asset URLs, inline styles, and local gallery overrides before mounting.
@@ -2506,6 +3079,9 @@ async function mountHtmlFragmentInto(
     if (el.hasAttribute("style")) {
       const rawStyle = el.getAttribute("style");
       if (rawStyle) {
+        if (PERCENT_ROOT_HEIGHT_CSS_RE.test(rawStyle)) {
+          cardDeclaresPercentRootHeight = true;
+        }
         let rewrittenStyle = rawStyle;
         if (rewrittenStyle.includes("url(")) {
           rewrittenStyle = rewriteCssUrls(rewrittenStyle, proxyConfig, baseUrl);
@@ -2515,6 +3091,11 @@ async function mountHtmlFragmentInto(
         }
         if (rewrittenStyle !== rawStyle) el.setAttribute("style", rewrittenStyle);
       }
+    }
+  }
+  for (const st of Array.from(container.querySelectorAll("style"))) {
+    if (PERCENT_ROOT_HEIGHT_CSS_RE.test(st.textContent || "")) {
+      cardDeclaresPercentRootHeight = true;
     }
   }
 
@@ -2546,12 +3127,27 @@ async function mountHtmlFragmentInto(
   patchJqueryLoad();
 
   targetEl.innerHTML = container.innerHTML;
+  if (isScriptHostHtml || document.getElementById("elaina-script-host-slot")) {
+    isSessionScriptHostMode = true;
+    // Wrap MutationObserver.prototype.observe BEFORE session scripts run so card observers
+    // targeting document/body/#chat/virtualParentDoc are detected cleanly.
+    installSessionMutationObserverProbe();
+    // Ensure hidden off-screen `#chat` exists BEFORE session scripts run so card scripts
+    // attaching a MutationObserver directly to `#chat` bind successfully at boot.
+    ensureSessionHydrateChatContainer();
+  }
   scanSandboxMediaSubtree(targetEl, proxyConfig, baseUrl, diagnostics, rpc);
   reportHeight(rpc);
 
   // Execute scripts sequentially in original document order.
   for (const orig of scripts) {
     if (!isExecutableScriptElement(orig)) continue;
+    const scriptName =
+      orig.getAttribute("data-script-name")?.trim() ||
+      orig.getAttribute("data-elaina-script-name")?.trim() ||
+      orig.getAttribute("data-script-id")?.trim() ||
+      orig.getAttribute("data-elaina-session-script")?.trim() ||
+      "";
     const rawSrc = orig.getAttribute("src");
     if (rawSrc) {
       const rewritten = rewriteSandboxResourceUrl(rawSrc, proxyConfig, baseUrl);
@@ -2571,6 +3167,9 @@ async function mountHtmlFragmentInto(
           if (lname === "defer" || lname === "async" || lname === "src") continue;
           el.setAttribute(attr.name, attr.value);
         }
+        if (scriptName && !el.hasAttribute("data-script-name")) {
+          el.setAttribute("data-script-name", scriptName);
+        }
         el.src = rewritten.url;
         el.async = false;
         el.onload = () => {
@@ -2580,6 +3179,14 @@ async function mountHtmlFragmentInto(
         };
         el.onerror = () => {
           diagnostics.recordFailedUrl(resolveRemoteUrl(rawSrc, baseUrl));
+          // Prevent uncaught `ReferenceError: tailwind is not defined` on cards that run
+          // `tailwind.config = {...}` immediately after an offline/blocked Tailwind Play CDN tag.
+          if (/tailwindcss/i.test(rawSrc)) {
+            const w = window as unknown as Record<string, unknown>;
+            if (typeof w.tailwind === "undefined") {
+              w.tailwind = { config: {} };
+            }
+          }
           resolve();
         };
         document.body.appendChild(el);
@@ -2601,6 +3208,9 @@ async function mountHtmlFragmentInto(
         if (esmRewrite.wrappedInAsyncIife && attr.name.toLowerCase() === "type") continue;
         el.setAttribute(attr.name, attr.value);
       }
+      if (scriptName && !el.hasAttribute("data-script-name")) {
+        el.setAttribute("data-script-name", scriptName);
+      }
       if (esmRewrite.rewritten) {
         el.dataset.elainaEsmRewritten = "1";
       }
@@ -2619,10 +3229,18 @@ async function mountHtmlFragmentInto(
         }
       }
       el.textContent = body;
+      const prevScriptName = activeExecutingScriptName;
+      activeExecutingScriptName = scriptName;
       try {
         document.body.appendChild(el);
       } catch (err) {
-        diagnostics.recordScriptError(err instanceof Error ? err.message : String(err));
+        if (scriptName) {
+          diagnostics.reportError(scriptName, err);
+        } else {
+          diagnostics.recordScriptError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        activeExecutingScriptName = prevScriptName;
       }
       reportHeight(rpc);
     }
@@ -2792,10 +3410,24 @@ function bindSandboxImageElement(
         retryAttempt += 1;
         chip.remove();
         img.style.display = "";
-        const retryBase = (img.getAttribute("src") || activeSrc).replace(/[?&]_r=\d+_\d+$/i, "");
-        if (retryBase) {
-          const sep = retryBase.includes("?") ? "&" : "?";
-          const nextUrl = `${retryBase}${sep}_r=${Date.now()}_${retryAttempt}`;
+        const rawRetrySrc = img.getAttribute("src") || activeSrc;
+        if (rawRetrySrc) {
+          let nextUrl: string;
+          if (/(?:^|\/)proxy\?/i.test(rawRetrySrc)) {
+            let cleaned = rawRetrySrc.replace(/[?&](?:bypass_cache=1|_r=[^&]+)/gi, "");
+            if (!cleaned.includes("?") && cleaned.includes("&")) {
+              cleaned = cleaned.replace("&", "?");
+            }
+            const sep = cleaned.includes("?") ? "&" : "?";
+            nextUrl = `${cleaned}${sep}bypass_cache=1&_r=${Date.now()}_${retryAttempt}`;
+          } else {
+            let cleaned = rawRetrySrc.replace(/[?&]_r=[^&]+/gi, "");
+            if (!cleaned.includes("?") && cleaned.includes("&")) {
+              cleaned = cleaned.replace("&", "?");
+            }
+            const sep = cleaned.includes("?") ? "&" : "?";
+            nextUrl = `${cleaned}${sep}_r=${Date.now()}_${retryAttempt}`;
+          }
           img.dataset.elainaRewrittenSrc = nextUrl;
           img.setAttribute("src", nextUrl);
         }
@@ -2813,6 +3445,9 @@ function rewriteElementInlineStyleAttr(
 ): void {
   const rawStyle = el.getAttribute("style");
   if (!rawStyle) return;
+  if (PERCENT_ROOT_HEIGHT_CSS_RE.test(rawStyle)) {
+    cardDeclaresPercentRootHeight = true;
+  }
   const hasUrl = rawStyle.includes("url(");
   const hasVh = /(?:d|s|l)?vh\b/i.test(rawStyle);
   if (!hasUrl && !hasVh) return;
@@ -2839,6 +3474,9 @@ function rewriteStyleElementContent(
 ): void {
   const rawCss = st.textContent || "";
   if (!rawCss) return;
+  if (PERCENT_ROOT_HEIGHT_CSS_RE.test(rawCss)) {
+    cardDeclaresPercentRootHeight = true;
+  }
   const hasUrl = rawCss.includes("url(");
   const hasVh = /(?:d|s|l)?vh\b/i.test(rawCss);
   if (!hasUrl && !hasVh) return;
@@ -2860,27 +3498,58 @@ function scanSandboxMediaSubtree(
   baseUrl: string | undefined,
   diagnostics: SandboxDiagnosticsCollector,
   rpc: SandboxRpcClient,
+  allowHydrateStage = false,
 ): void {
+  if (!allowHydrateStage && container instanceof Node && isInsideHydrateStage(container)) return;
   if (container instanceof HTMLImageElement) {
     bindSandboxImageElement(container, proxyConfig, baseUrl, diagnostics, rpc);
   } else if (container instanceof HTMLStyleElement) {
-    rewriteStyleElementContent(container, proxyConfig, baseUrl);
+    if (!isSessionScriptHostMode) {
+      rewriteStyleElementContent(container, proxyConfig, baseUrl);
+    }
   } else if (container instanceof HTMLElement && container.hasAttribute("style")) {
     rewriteElementInlineStyleAttr(container, proxyConfig, baseUrl);
   }
   if ("querySelectorAll" in container) {
     for (const img of Array.from(container.querySelectorAll("img"))) {
-      bindSandboxImageElement(img as HTMLImageElement, proxyConfig, baseUrl, diagnostics, rpc);
+      if (allowHydrateStage || !isInsideHydrateStage(img)) {
+        bindSandboxImageElement(img as HTMLImageElement, proxyConfig, baseUrl, diagnostics, rpc);
+      }
     }
     for (const el of Array.from(container.querySelectorAll("[style]"))) {
-      if (el instanceof HTMLElement) {
+      if (el instanceof HTMLElement && (allowHydrateStage || !isInsideHydrateStage(el))) {
         rewriteElementInlineStyleAttr(el, proxyConfig, baseUrl);
       }
     }
-    for (const st of Array.from(container.querySelectorAll("style"))) {
-      if (st instanceof HTMLStyleElement) {
-        rewriteStyleElementContent(st, proxyConfig, baseUrl);
+    if (!isSessionScriptHostMode) {
+      for (const st of Array.from(container.querySelectorAll("style"))) {
+        if (st instanceof HTMLStyleElement && (allowHydrateStage || !isInsideHydrateStage(st))) {
+          rewriteStyleElementContent(st, proxyConfig, baseUrl);
+        }
       }
+    }
+  }
+}
+
+function qualifyHydratedSandboxAssetUrls(container: HTMLElement, proxyConfig: SandboxProxyConfig): void {
+  if (!proxyConfig.proxyAvailable) return;
+  const origin = window.location.origin;
+  if (!origin || origin === "null") return;
+  for (const img of Array.from(container.querySelectorAll("img[src]"))) {
+    const src = img.getAttribute("src") || "";
+    if (src.startsWith("/proxy?") || src.startsWith("/gallery?")) {
+      img.setAttribute("src", `${origin}${src}`);
+    }
+  }
+  for (const el of Array.from(container.querySelectorAll("[style]"))) {
+    const rawStyle = el.getAttribute("style") || "";
+    if (!rawStyle || (!rawStyle.includes("/proxy?") && !rawStyle.includes("/gallery?"))) continue;
+    const nextStyle = rawStyle.replace(
+      /url\(\s*(["']?)(\/(?:proxy|gallery)\?[^)"'\s]+)\1\s*\)/gi,
+      (_m, q: string, rel: string) => `url(${q}${origin}${rel}${q})`,
+    );
+    if (nextStyle !== rawStyle) {
+      el.setAttribute("style", nextStyle);
     }
   }
 }
@@ -2927,6 +3596,44 @@ export function bootSandboxHost(): void {
   installDynamicModuleScriptHook();
   let resizeObserver: ResizeObserver | null = null;
   let mutationObserver: MutationObserver | null = null;
+  let sessionStyleObserver: MutationObserver | null = null;
+  let sessionStyleDebounceTimer = 0;
+  let lastEmittedSessionStylesSig = "";
+  let sessionHasDomObserver = false;
+  let sessionInjectedStyleCount = 0;
+  let lastEmittedCapabilitySig = "";
+  const initialHostStyles = new WeakSet<HTMLStyleElement>();
+  for (const st of Array.from(document.querySelectorAll<HTMLStyleElement>("style"))) {
+    initialHostStyles.add(st);
+  }
+
+  const getSessionHydrationCapability = (): SandboxSessionHydrationCapability => ({
+    hasDomObserver: sessionHasDomObserver,
+    hasRenderListener: bridge?.hasRenderEventListeners() ?? false,
+    injectedStyleCount: sessionInjectedStyleCount,
+  });
+
+  const formatCapabilitySig = (cap: SandboxSessionHydrationCapability): string =>
+    `${cap.hasDomObserver ? 1 : 0}:${cap.hasRenderListener ? 1 : 0}:${cap.injectedStyleCount}`;
+
+  const emitSessionHydrationCapabilityIfChanged = (force = false) => {
+    if (!isSessionScriptHostMode || !scriptsReady) return;
+    const capability = getSessionHydrationCapability();
+    const sig = formatCapabilitySig(capability);
+    if (!force && sig === lastEmittedCapabilitySig) return;
+    lastEmittedCapabilitySig = sig;
+    rpc.post({
+      type: "elaina_session_hydration_capability",
+      capability,
+    });
+  };
+
+  onCardDomObserverAttached = () => {
+    if (!sessionHasDomObserver) {
+      sessionHasDomObserver = true;
+      emitSessionHydrationCapabilityIfChanged();
+    }
+  };
   let heightRafPending = false;
   const scheduleReportHeight = () => {
     if (heightRafPending) return;
@@ -2936,7 +3643,176 @@ export function bootSandboxHost(): void {
       reportHeight(rpc);
     });
   };
-  const overlayPinner = createFixedOverlayPinner();
+  const overlayPinner = createFixedOverlayPinner(() => {
+    scheduleReportHeight();
+  });
+  window.addEventListener("resize", () => {
+    overlayPinner.handleWindowResize();
+    scheduleReportHeight();
+  });
+
+  const collectAndEmitSessionStyles = () => {
+    if (!isSessionScriptHostMode) return;
+    const styles: string[] = [];
+    const collectFrom = (container: Element | null) => {
+      if (!container) return;
+      for (const st of Array.from(container.querySelectorAll<HTMLStyleElement>("style"))) {
+        if (EXCLUDED_SESSION_STYLE_IDS.has(st.id)) continue;
+        if (initialHostStyles.has(st)) continue;
+        if (st.dataset.elainaScriptHostStatic === "1") continue;
+        if (isInsideHydrateStage(st)) continue;
+        const css = (st.textContent || "").trim();
+        if (css.length > 0) styles.push(css);
+      }
+    };
+    collectFrom(document.head);
+    collectFrom(document.body);
+    const nextCount = styles.length;
+    const countChanged = nextCount !== sessionInjectedStyleCount;
+    sessionInjectedStyleCount = nextCount;
+    const sig = styles.join("\u0000");
+    if (sig !== lastEmittedSessionStylesSig) {
+      lastEmittedSessionStylesSig = sig;
+      rpc.post({
+        type: "elaina_session_injected_styles",
+        styles,
+      });
+    }
+    if (countChanged) {
+      emitSessionHydrationCapabilityIfChanged();
+    }
+  };
+
+  const scheduleSessionStyleHarvest = () => {
+    if (!isSessionScriptHostMode) return;
+    if (sessionStyleDebounceTimer) {
+      window.clearTimeout(sessionStyleDebounceTimer);
+    }
+    sessionStyleDebounceTimer = window.setTimeout(() => {
+      sessionStyleDebounceTimer = 0;
+      collectAndEmitSessionStyles();
+    }, 40);
+  };
+
+  const handleSessionHydrateRequest = async (
+    requestId: string,
+    fragments: Record<string, string>,
+    messageId?: number,
+  ): Promise<void> => {
+    const safeInput =
+      fragments && typeof fragments === "object" ? fragments : ({} as Record<string, string>);
+    const createdNodes: Array<{ fragKey: string; mes: HTMLElement; mesText: HTMLElement }> = [];
+    try {
+      const chatEl = ensureSessionHydrateChatContainer();
+      const entries = Object.entries(safeInput);
+      if (!chatEl || entries.length === 0) {
+        rpc.post({
+          type: "elaina_session_hydrate_response",
+          requestId,
+          fragments: { ...safeInput },
+        });
+        return;
+      }
+      const mesId =
+        typeof messageId === "number" && Number.isFinite(messageId)
+          ? Math.max(0, Math.floor(messageId))
+          : 0;
+      for (const [fragKey, html] of entries) {
+        const mes = document.createElement("div");
+        mes.className = "mes";
+        mes.setAttribute("mesid", String(mesId));
+        mes.setAttribute("is_user", "false");
+        mes.setAttribute("is_system", "false");
+        mes.dataset.elainaHydrateReq = requestId;
+        const mesText = document.createElement("div");
+        mesText.className = "mes_text";
+        mesText.dataset.elainaFragKey = fragKey;
+        mesText.innerHTML = typeof html === "string" ? html : "";
+        mes.appendChild(mesText);
+        chatEl.appendChild(mes);
+        createdNodes.push({ fragKey, mes, mesText });
+      }
+
+      // Adaptive MutationObserver quiet-window settle (min 75ms, reset 30ms on stage mutation,
+      // hard cap 220ms) paired with render-event dispatch so both MutationObserver hydrators
+      // and MO=false render-event hydrators finish mutating `.mes_text` cleanly.
+      const MIN_SETTLE_MS = 75;
+      const QUIET_RESET_MS = 30;
+      const MAX_SETTLE_MS = 220;
+      const startTime = Date.now();
+      const minDeadline = startTime + MIN_SETTLE_MS;
+      const hardDeadline = startTime + MAX_SETTLE_MS;
+
+      let stageObserver: MutationObserver | null = null;
+      let settleTimer = 0;
+      let hardCapTimer = 0;
+      const settlePromise = new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (settleTimer) window.clearTimeout(settleTimer);
+          if (hardCapTimer) window.clearTimeout(hardCapTimer);
+          stageObserver?.disconnect();
+          stageObserver = null;
+          resolve();
+        };
+        const scheduleAt = (targetTs: number) => {
+          if (settled) return;
+          if (settleTimer) window.clearTimeout(settleTimer);
+          const delay = Math.max(0, targetTs - Date.now());
+          settleTimer = window.setTimeout(finish, delay);
+        };
+        if (typeof MutationObserver !== "undefined") {
+          stageObserver = new MutationObserver(() => {
+            const now = Date.now();
+            const nextTarget = Math.min(hardDeadline, Math.max(minDeadline, now + QUIET_RESET_MS));
+            scheduleAt(nextTarget);
+          });
+          elainaInternalObservers.add(stageObserver);
+          stageObserver.observe(chatEl, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            characterData: true,
+          });
+        }
+        hardCapTimer = window.setTimeout(finish, MAX_SETTLE_MS);
+        scheduleAt(minDeadline);
+      });
+
+      bridge?.emitEvent("character_message_rendered", mesId, [mesId]);
+      bridge?.emitEvent("message_rendered", mesId, [mesId]);
+
+      await settlePromise;
+
+      const hydrated: Record<string, string> = {};
+      for (const item of createdNodes) {
+        scanSandboxMediaSubtree(item.mesText, activeProxyConfig, undefined, diagnostics, rpc, true);
+        qualifyHydratedSandboxAssetUrls(item.mesText, activeProxyConfig);
+        hydrated[item.fragKey] = item.mesText.innerHTML;
+      }
+      rpc.post({
+        type: "elaina_session_hydrate_response",
+        requestId,
+        fragments: hydrated,
+      });
+    } catch {
+      rpc.post({
+        type: "elaina_session_hydrate_response",
+        requestId,
+        fragments: { ...safeInput },
+      });
+    } finally {
+      for (const item of createdNodes) {
+        try {
+          item.mes.remove();
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    }
+  };
 
   // Unified right-click bridge: suppress Chromium's default web context menu inside every sandbox
   // iframe and delegate to Theater's themed context menu (while preserving Shift+Right-Click for
@@ -3046,25 +3922,43 @@ export function bootSandboxHost(): void {
 
   if (typeof MutationObserver !== "undefined") {
     // Document-level: cards may append overlays to <body> outside the mount root.
-    // Feed ONLY newly added or style/class-mutated elements to `overlayPinner` so animated
-    // Vue/React cards never trigger O(N) `querySelectorAll("*")` forced reflows.
-    new MutationObserver((mutations) => {
+    // Feed ONLY newly added (including nested modal descendants) or style/class-mutated elements
+    // to `overlayPinner` so animated Vue/React cards never trigger O(N) `querySelectorAll("*")` forced reflows.
+    const overlayObserver = new MutationObserver((mutations) => {
       const candidates: HTMLElement[] = [];
+      let hadRemovalWhilePinned = false;
       for (const m of mutations) {
         if (m.type === "attributes" && m.target instanceof HTMLElement) {
-          candidates.push(m.target);
+          if (!isInsideHydrateStage(m.target)) {
+            candidates.push(m.target);
+          }
         } else if (m.type === "childList") {
           for (const added of Array.from(m.addedNodes)) {
-            if (added instanceof HTMLElement) {
+            if (added instanceof HTMLElement && !isInsideHydrateStage(added)) {
               candidates.push(added);
+              for (const desc of Array.from(
+                added.querySelectorAll<HTMLElement>(OVERLAY_CANDIDATE_SELECTOR),
+              )) {
+                if (!isInsideHydrateStage(desc)) {
+                  candidates.push(desc);
+                }
+              }
             }
+          }
+          if (m.removedNodes.length > 0 && overlayPinner.hasPinned()) {
+            hadRemovalWhilePinned = true;
           }
         }
       }
-      if (candidates.length > 0) {
-        overlayPinner.schedule(candidates, false);
+      if (candidates.length > 0 || hadRemovalWhilePinned) {
+        overlayPinner.schedule(candidates.length > 0 ? candidates : undefined, false);
+        if (transientModalExpanded || overlayPinner.hasPinned()) {
+          scheduleReportHeight();
+        }
       }
-    }).observe(document.documentElement, {
+    });
+    elainaInternalObservers.add(overlayObserver);
+    overlayObserver.observe(document.documentElement, {
       childList: true,
       subtree: true,
       attributes: true,
@@ -3072,7 +3966,7 @@ export function bootSandboxHost(): void {
     });
   }
 
-  diagnostics.installGlobalTraps((msg) => {
+  const handleRenderFallbackError = (msg: string) => {
     const liveRoot = getLiveMountRoot();
     if (
       liveRoot &&
@@ -3097,7 +3991,40 @@ export function bootSandboxHost(): void {
         health: measureSandboxHealth(liveRoot, diagnostics, "early"),
       });
     }
+  };
+
+  window.addEventListener("error", (ev) => {
+    const currentEl = document.currentScript;
+    const attrName =
+      currentEl instanceof Element
+        ? currentEl.getAttribute("data-script-name")?.trim() ||
+          currentEl.getAttribute("data-elaina-script-name")?.trim() ||
+          currentEl.getAttribute("data-script-id")?.trim() ||
+          currentEl.getAttribute("data-elaina-session-script")?.trim() ||
+          ""
+        : "";
+    const resolvedName = attrName || activeExecutingScriptName;
+    if (!resolvedName) return;
+    ev.stopImmediatePropagation();
+    const errObj = ev?.error;
+    const baseMsg =
+      errObj instanceof Error
+        ? errObj.message
+          ? `${errObj.name}: ${errObj.message}`
+          : errObj.name || "Error"
+        : String(ev?.message ?? "Script execution error");
+    const loc =
+      ev?.filename || (typeof ev?.lineno === "number" && ev.lineno > 0)
+        ? ` @ ${ev?.filename || "inline"}:${ev?.lineno ?? 0}${
+            typeof ev?.colno === "number" && ev.colno > 0 ? `:${ev.colno}` : ""
+          }`
+        : "";
+    const formatted = `[${resolvedName}] ${baseMsg}${loc}`.slice(0, 480);
+    diagnostics.recordScriptError(formatted);
+    handleRenderFallbackError(formatted);
   });
+
+  diagnostics.installGlobalTraps(handleRenderFallbackError);
 
   const patchJqueryLoad = () => {
     const jq = win.jQuery as
@@ -3196,6 +4123,31 @@ export function bootSandboxHost(): void {
     vendorBasePath: string,
   ) => {
     scriptsReady = false;
+    isFixedViewportAppActive = false;
+    transientModalExpanded = false;
+    cardDeclaresPercentRootHeight = false;
+    isSessionScriptHostMode = false;
+    lastReportedHeight = 0;
+    lastReportedContentInsetRight = -1;
+    lastEmittedSessionStylesSig = "";
+    sessionHasDomObserver = false;
+    sessionInjectedStyleCount = 0;
+    lastEmittedCapabilitySig = "";
+    if (sessionStyleDebounceTimer) {
+      window.clearTimeout(sessionStyleDebounceTimer);
+      sessionStyleDebounceTimer = 0;
+    }
+    if (sessionStyleObserver) {
+      sessionStyleObserver.disconnect();
+      sessionStyleObserver = null;
+    }
+    const resetRoot = document.getElementById("elaina-sandbox-root");
+    if (resetRoot) {
+      delete resetRoot.dataset.elainaPercentRootPromoted;
+      resetRoot.style.minHeight = "";
+      resetRoot.style.height = "";
+      resetRoot.style.overflowX = "";
+    }
     activeProxyConfig = {
       proxyAvailable,
       vendorBasePath,
@@ -3208,7 +4160,10 @@ export function bootSandboxHost(): void {
 
     if (!bridge) {
       installVirtualParentDomShim(rpc);
-      bridge = installTavernBridge(seed, rpc, diagnostics);
+      bridge = installTavernBridge(seed, rpc, diagnostics, {
+        onRenderListenerRegistered: () => emitSessionHydrationCapabilityIfChanged(),
+        onRenderListenerChanged: () => emitSessionHydrationCapabilityIfChanged(),
+      });
     } else {
       bridge.patchSeed(seed);
     }
@@ -3235,12 +4190,81 @@ export function bootSandboxHost(): void {
       scanSandboxMediaSubtree(postMountRoot, activeProxyConfig, undefined, diagnostics, rpc);
       reportHeight(rpc);
     }
-    scriptsReady = true;
+    isSessionScriptHostMode = Boolean(document.getElementById("elaina-script-host-slot"));
+    if (isSessionScriptHostMode) {
+      ensureSessionHydrateChatContainer();
+      collectAndEmitSessionStyles();
+      if (typeof MutationObserver !== "undefined" && !sessionStyleObserver) {
+        sessionStyleObserver = new MutationObserver((mutations) => {
+          let styleTouched = false;
+          for (const m of mutations) {
+            if (m.type === "characterData") {
+              if (m.target.parentElement instanceof HTMLStyleElement) {
+                styleTouched = true;
+                break;
+              }
+            } else if (m.type === "childList") {
+              if (m.target instanceof HTMLStyleElement) {
+                styleTouched = true;
+                break;
+              }
+              for (const node of [...Array.from(m.addedNodes), ...Array.from(m.removedNodes)]) {
+                if (
+                  node instanceof HTMLStyleElement ||
+                  (node instanceof Element &&
+                    !isInsideHydrateStage(node) &&
+                    node.querySelector("style") !== null)
+                ) {
+                  styleTouched = true;
+                  break;
+                }
+              }
+              if (styleTouched) break;
+            }
+          }
+          if (styleTouched) {
+            scheduleSessionStyleHarvest();
+          }
+        });
+        elainaInternalObservers.add(sessionStyleObserver);
+        if (document.head) {
+          sessionStyleObserver.observe(document.head, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+          });
+        }
+        if (document.body) {
+          sessionStyleObserver.observe(document.body, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+          });
+        }
+      }
+    }
     while (pendingBusMessages.length > 0) {
       const queued = pendingBusMessages.shift();
       if (queued) deliverBusMessage(queued);
     }
-    rpc.post({ type: "elaina_sandbox_scripts_ready" });
+    const initialCapability = isSessionScriptHostMode
+      ? getSessionHydrationCapability()
+      : undefined;
+    if (initialCapability) {
+      lastEmittedCapabilitySig = formatCapabilitySig(initialCapability);
+    }
+    scriptsReady = true;
+    rpc.post(
+      initialCapability
+        ? {
+            type: "elaina_sandbox_scripts_ready",
+            sessionHydrationCapability: initialCapability,
+          }
+        : { type: "elaina_sandbox_scripts_ready" },
+    );
+    if (!isSessionScriptHostMode) {
+      overlayPinner.schedule(undefined, true);
+    }
 
     if (typeof ResizeObserver !== "undefined" && !resizeObserver) {
       resizeObserver = new ResizeObserver(scheduleReportHeight);
@@ -3254,23 +4278,31 @@ export function bootSandboxHost(): void {
     const mutationObserveTarget = document.body ?? postMountRoot;
     if (typeof MutationObserver !== "undefined" && !mutationObserver && mutationObserveTarget) {
       mutationObserver = new MutationObserver((mutations) => {
+        let shouldReportHeight = false;
         for (const m of mutations) {
           if (m.type === "attributes" && m.target instanceof HTMLElement) {
+            if (isInsideHydrateStage(m.target)) continue;
+            shouldReportHeight = true;
             if (m.attributeName === "src" && m.target instanceof HTMLImageElement) {
               bindSandboxImageElement(m.target, activeProxyConfig, undefined, diagnostics, rpc);
             } else if (m.attributeName === "style") {
               rewriteElementInlineStyleAttr(m.target, activeProxyConfig, undefined);
             }
           } else if (m.type === "childList") {
+            if (isInsideHydrateStage(m.target)) continue;
+            shouldReportHeight = true;
             for (const added of Array.from(m.addedNodes)) {
-              if (added instanceof Element) {
+              if (added instanceof Element && !isInsideHydrateStage(added)) {
                 scanSandboxMediaSubtree(added, activeProxyConfig, undefined, diagnostics, rpc);
               }
             }
           }
         }
-        scheduleReportHeight();
+        if (shouldReportHeight) {
+          scheduleReportHeight();
+        }
       });
+      elainaInternalObservers.add(mutationObserver);
       mutationObserver.observe(mutationObserveTarget, {
         childList: true,
         subtree: true,
@@ -3342,8 +4374,9 @@ export function bootSandboxHost(): void {
         overlayPinner.setViewport({ top: msg.top, height: msg.height });
       }
       if (typeof msg.stageHeight === "number" && Number.isFinite(msg.stageHeight) && msg.stageHeight > 0) {
-        const clampedStageVh = Math.max(460, Math.min(700, Math.round(msg.stageHeight - 72)));
-        const nextVal = `${clampedStageVh}px`;
+        const nextStageVh = computeStageVhPx(msg.stageHeight);
+        activeStageVhPx = nextStageVh;
+        const nextVal = `${nextStageVh}px`;
         if (document.documentElement.style.getPropertyValue("--elaina-stage-vh") !== nextVal) {
           document.documentElement.style.setProperty("--elaina-stage-vh", nextVal);
           scheduleReportHeight();
@@ -3397,6 +4430,8 @@ export function bootSandboxHost(): void {
         restoreEditSelection();
         exec(msg.action);
       }
+    } else if (msg.type === "elaina_session_hydrate_request") {
+      void handleSessionHydrateRequest(msg.requestId, msg.fragments, msg.messageId);
     } else if (msg.type === "elaina_sandbox_prompt_ready_request") {
       const reqId = msg.requestId;
       const fallbackChat = Array.isArray(msg.payload?.chat) ? msg.payload.chat : [];

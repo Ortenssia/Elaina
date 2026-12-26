@@ -16,20 +16,27 @@
 
 import {
   convertStatDataToStatusBlocks,
+  dedupePresetMetaNotes,
   expandLegacyAngleMacros,
+  extractPresetMetaDetailsFromText,
   extractTheaterNativeSparks,
   extractTheaterStatusBlocks,
   extractTheaterThinkingBlocks,
+  isPresetMetaPlaceholderBody,
   stripLeakedProtocolTokens,
   stripRawVariableUpdateBlocks,
   stripScriptCgTags,
   type ExtractedTheaterContent,
   type TheaterInlineBannerBlock,
   type TheaterInlineFoldBlock,
+  type TheaterPresetMetaKind,
+  type TheaterPresetMetaNote,
   type TheaterStatusBlock,
   type TheaterStatusExtractMode,
 } from "../theaterRichText";
+export type { TheaterPresetMetaKind, TheaterPresetMetaNote };
 import {
+  dedupeStatusWidgets,
   expandNestedWidgetSentinels,
   isHtmlUiString,
   isPureStylesheetFragment,
@@ -116,6 +123,7 @@ export interface TavernCompatPageProjection {
   inlineWidgets: CapturedTheaterHtmlWidget[];
   statusWidgets: CapturedTheaterHtmlWidget[];
   sharedStyles?: string[];
+  presetMetaNotes?: TheaterPresetMetaNote[];
 }
 
 export interface CanonicalTheaterTurnInput {
@@ -171,6 +179,8 @@ export interface CanonicalTheaterTurn {
   statusWidgets: CapturedTheaterHtmlWidget[];
   /** Hoisted shared `<style>` CSS sheets (`tavern_compat` finalized only). */
   sharedStyles: string[];
+  /** Unified cross-preset auxiliary notes rendered in the quiet Preset Meta Rail. */
+  presetMetaNotes: TheaterPresetMetaNote[];
   /** Unified status state across MVU, Grimoire heuristic blocks, and TavernCompat HTML status widgets. */
   status: CanonicalTheaterStatusModel;
   /** Lossless wrapper span for inline prose editing ("润色"), or `null` when raw edit applies. */
@@ -388,8 +398,9 @@ export function splitGrimoireEditWrapper(
       /^([\s\S]*?)(<(game|game_content|gametxt)\b[^>]*>[ \t]*\r?\n?)([\s\S]*?)(\r?\n?[ \t]*<\/\3\s*>)([\s\S]*)$/i,
     );
     if (match) {
-      const [, leading, openTag, , inner, closeTag, trailing] = match;
-      const cleanInner = inner.trim();
+      const [, leading, openTag, tagName, inner, closeTag, trailing] = match;
+      const nestedLeadingRe = new RegExp(`^(?:<${tagName}\\b[^>]*>[ \\t]*\\r?\\n?)+`, "i");
+      const cleanInner = inner.trim().replace(nestedLeadingRe, "").trim();
       if (
         cleanInner.length > 0 &&
         isTagOnlyLeadingPrefix(leading) &&
@@ -472,12 +483,25 @@ function extractRawEmbeddedHtmlBlocks(
     return `\n\n${TAVERN_WIDGET_SENTINEL_PREFIX}${slotIdx}@@\n\n`;
   };
 
-  // 1. Fenced ```html / ```htm interactive blocks embedded directly in card prose/firstMes.
-  working = working.replace(/```(?:html|htm)[ \t]*\r?\n([\s\S]*?)\r?\n?```/gi, (full, body: string) => {
-    const trimmed = body.trim();
-    if (!trimmed || !isHtmlUiString(trimmed)) return full;
-    return pushEmbedded("raw_fenced", "卡内 HTML 面板", trimmed);
-  });
+  // 1. Fenced ```html / ```htm / ```xml (or bare ```) interactive HTML blocks embedded
+  //    directly in card prose/firstMes. For bare/xml fences (no explicit `html`/`htm` tag),
+  //    require the trimmed inner body to start with an HTML document/UI root tag so ordinary
+  //    markdown code blocks remain untouched.
+  working = working.replace(
+    /```(html|htm|xml)?[ \t]*\r?\n([\s\S]*?)\r?\n?```/gi,
+    (full, lang: string | undefined, body: string) => {
+      const trimmed = body.trim();
+      if (!trimmed || !isHtmlUiString(trimmed)) return full;
+      const hasExplicitHtmlTag = Boolean(lang && /^(?:html|htm)$/i.test(lang));
+      if (
+        !hasExplicitHtmlTag &&
+        !/^<(?:!doctype|html|style|script|div|section|table)\b/i.test(trimmed)
+      ) {
+        return full;
+      }
+      return pushEmbedded("raw_fenced", "卡内 HTML 面板", trimmed);
+    },
+  );
 
   // 2. Full standalone HTML documents embedded directly without markdown fencing.
   working = working.replace(/(?:<!doctype\s+html[^>]*>\s*)?<html\b[\s\S]*?<\/html>/gi, (match) => {
@@ -586,7 +610,11 @@ export function detectPresetManagedThinkingUi(
     | { kind: "prose"; text: string }
     | { kind: "widget"; widget: CapturedTheaterHtmlWidget }
   >,
+  presetMetaNotes?: TheaterPresetMetaNote[],
 ): boolean {
+  if (presetMetaNotes?.some((note) => note.kind === "brief")) {
+    return true;
+  }
   const renderedHtml = [
     ...inlineWidgets.map((w) => `${w.name}\n${w.html}`),
     ...blocks.map((b) =>
@@ -617,10 +645,33 @@ function mergeThinkingText(
   externalThinkingText?: string | null,
   ...inlineParts: Array<string | undefined | null>
 ): string | undefined {
-  const ext = externalThinkingText?.trim();
-  if (ext) return ext;
-  const parts = inlineParts.map((p) => p?.trim() ?? "").filter(Boolean);
-  return parts.length > 0 ? parts.join("\n\n") : undefined;
+  const ext = externalThinkingText?.trim() ?? "";
+  const dedupedInline: string[] = [];
+  for (const rawPart of inlineParts) {
+    const part = rawPart?.trim() ?? "";
+    if (!part) continue;
+    const partNorm = part.replace(/\r\n?/g, "\n");
+    const existingIdx = dedupedInline.findIndex((existing) => {
+      const exNorm = existing.replace(/\r\n?/g, "\n");
+      return exNorm === partNorm || exNorm.includes(partNorm) || partNorm.includes(exNorm);
+    });
+    if (existingIdx >= 0) {
+      const exNorm = dedupedInline[existingIdx].replace(/\r\n?/g, "\n");
+      if (partNorm.includes(exNorm) && partNorm !== exNorm) {
+        dedupedInline[existingIdx] = part;
+      }
+    } else {
+      dedupedInline.push(part);
+    }
+  }
+  const inline = dedupedInline.join("\n\n");
+  if (!ext) return inline || undefined;
+  if (!inline) return ext;
+  const extNorm = ext.replace(/\r\n?/g, "\n");
+  const inlineNorm = inline.replace(/\r\n?/g, "\n");
+  if (extNorm === inlineNorm || extNorm.includes(inlineNorm)) return ext;
+  if (inlineNorm.includes(extNorm)) return inline;
+  return `${ext}\n\n${inline}`;
 }
 
 function dedupeStrings(items: string[]): string[] {
@@ -672,7 +723,7 @@ export function buildCanonicalTheaterTurn(
   if (input.pipeline === "tavern_compat") {
     // Hard Invariant #3: live streaming bypasses display regexes and emits 0 iframes/widgets.
     if (isStreaming) {
-      const split = extractTheaterThinkingBlocks(input.rawSource ?? "");
+      const split = extractTheaterThinkingBlocks(input.rawSource ?? "", { isStreaming: true });
       const cleaned = expandLegacyAngleMacros(
         unwrapCustomXmlWrapperTags(
           stripUnclosedStreamingBlocks(
@@ -707,6 +758,7 @@ export function buildCanonicalTheaterTurn(
         inlineWidgets: [],
         statusWidgets: [],
         sharedStyles: [],
+        presetMetaNotes: [],
         status: {
           mvuBlocks,
           heuristicBlocks: [],
@@ -754,45 +806,55 @@ export function buildCanonicalTheaterTurn(
       }
     }
 
-    // Fold any un-consumed standalone preset `<summary>...</summary>` (outside `<details>`) and
-    // `<comment>...</comment>` blocks (e.g. Meowssiah when `effectiveHidePresetHtmlSkins` suppressed
-    // the preset's pink HTML panel) into clean collapsed static `<details>` widgets so raw summary
-    // bullets and author notes never leak into story prose or TTS reading.
-    const pushStandalonePresetFold = (label: string, rawInner: string, idPrefix: string): string => {
+    // Route any un-consumed standalone preset `<comment>...</comment>` BEFORE
+    // `<summary>...</summary>` into the unified Preset Meta Rail (`presetMetaNotes`) while:
+    // - skipping fenced code blocks & inline backtick spans (so `` `<summary>` `` inside `<comment>` is never hijacked)
+    // - preserving HTML `<details>...<summary>...</summary>...</details>`
+    // - ignoring placeholder-only bodies matching `^[.…·\-_\s]+$`
+    const stagedPresetMetaNotes: TheaterPresetMetaNote[] = [];
+    const stagePresetMetaNote = (note: TheaterPresetMetaNote): string => {
+      const slot = stagedPresetMetaNotes.length;
+      stagedPresetMetaNotes.push(note);
+      return `\n\n@@ELAINA_PRESET_META_${slot}@@\n\n`;
+    };
+    const pushStandalonePresetMeta = (
+      label: string,
+      kind: TheaterPresetMetaKind,
+      rawInner: string,
+      idPrefix: string,
+    ): string => {
       const cleanBody = rawInner
         .replace(/<br\s*\/?>/gi, "\n")
         .replace(/<\/?(?:p|div|li)\b[^>]*>/gi, "\n")
-        .replace(/<[^>]+>/g, "")
+        .replace(/`[^`\r\n]+`|<[^>]+>/g, (m) => (m.startsWith("`") ? m : ""))
         .replace(/\r\n?/g, "\n")
         .replace(/\n{3,}/g, "\n\n")
         .trim();
-      if (!cleanBody) return "";
-      const escapedBody = cleanBody
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-      const idx = inlineWidgets.length;
-      inlineWidgets.push({
-        id: `${idPrefix}_${idx}`,
-        name: label,
-        html:
-          `<details class="elaina-preset-fold" style="margin:6px 0;border:1px solid rgba(197,162,101,0.32);border-radius:8px;padding:6px 10px;background:rgba(197,162,101,0.06);font-size:12.5px;line-height:1.65;">` +
-          `<summary style="cursor:pointer;font-weight:600;opacity:0.86;list-style:none;user-select:none;">✦ ${label}</summary>` +
-          `<div style="margin-top:6px;white-space:pre-line;opacity:0.88;">${escapedBody}</div>` +
-          `</details>`,
-        isStatusWidget: false,
-        isStaticLightHtml: true,
+      if (!cleanBody || isPresetMetaPlaceholderBody(cleanBody)) return "";
+      return stagePresetMetaNote({
+        id: `${idPrefix}_${stagedPresetMetaNotes.length}`,
+        label,
+        kind,
+        content: cleanBody,
       });
-      return `\n\n${TAVERN_WIDGET_SENTINEL_PREFIX}${idx}@@\n\n`;
     };
     working = working
       .replace(
-        /(?<!<details\b[^>]*>\s*)<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/gi,
-        (_m, inner: string) => pushStandalonePresetFold("本幕小结", inner, "preset_summary_fold"),
+        /```[\s\S]*?```|`[^`\r\n]+`|<comment\b[^>]*>([\s\S]*?)<\/comment\s*>/gi,
+        (full, inner: string | undefined) =>
+          inner === undefined
+            ? full
+            : pushStandalonePresetMeta("作者附注", "comment", inner, "preset_comment_meta"),
       )
       .replace(
-        /<comment\b[^>]*>([\s\S]*?)<\/comment\s*>/gi,
-        (_m, inner: string) => pushStandalonePresetFold("作者附注", inner, "preset_comment_fold"),
+        /```[\s\S]*?```|`[^`\r\n]+`|<details\b[^>]*>[\s\S]*?<\/details\s*>|<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/gi,
+        (full, inner: string | undefined, offset: number, src: string) => {
+          if (inner === undefined) return full;
+          if (/<details\b[^>]*>\s*$/i.test(src.slice(Math.max(0, offset - 200), offset))) {
+            return full;
+          }
+          return pushStandalonePresetMeta("本幕小结", "summary", inner, "preset_summary_meta");
+        },
       );
 
     const hadStatusBlockWrapper = /<Status_block\b/i.test(working);
@@ -806,7 +868,7 @@ export function buildCanonicalTheaterTurn(
     }
     working = extractRawEmbeddedHtmlBlocks(working, inlineWidgets, consumedInlineSlots);
 
-    // Final zero-leak sentinel sweep across all widgets before building blocks.
+    // Final zero-leak sentinel sweep across all widgets before inspecting or building blocks.
     for (const w of inlineWidgets) {
       if (w.html.includes(TAVERN_WIDGET_SENTINEL_PREFIX)) {
         w.html = expandNestedWidgetSentinels(w.html, inlineWidgets, consumedInlineSlots);
@@ -821,6 +883,74 @@ export function buildCanonicalTheaterTurn(
         w.html = expandNestedWidgetSentinels(w.html, inlineWidgets, consumedInlineSlots);
       }
     }
+
+    // Route captured preset-level auxiliary `<details>` widgets (`transam-fold` excl.
+    // `data-ta-view="thinking-stream"`, `hm-past`, `elaina-preset-fold`, and bare/unstyled
+    // standard preset headings like `摘要`, `Previous events`, `背景剧情`, `内心`) into
+    // `presetMetaNotes` while leaving card-authored `<details>` components completely intact.
+    const widgetMetaNotesBySlot = new Map<number, TheaterPresetMetaNote[]>();
+    for (let idx = 0; idx < inlineWidgets.length; idx++) {
+      if (consumedInlineSlots.has(idx)) continue;
+      const w = inlineWidgets[idx];
+      if (!w || w.isStatusWidget) continue;
+      const trimmedHtml = w.html.trim();
+      if (!trimmedHtml || !/^<details\b/i.test(trimmedHtml)) continue;
+      const extracted = extractPresetMetaDetailsFromText(trimmedHtml, {
+        idPrefix: `widget_meta_${idx}`,
+        startIndex: 0,
+      });
+      if (extracted.matchedCount > 0 && extracted.text.trim() === "") {
+        consumedInlineSlots.add(idx);
+        if (extracted.notes.length > 0) {
+          widgetMetaNotesBySlot.set(idx, extracted.notes);
+        }
+      }
+    }
+
+    // Also inspect top-level `<details>...</details>` blocks remaining in `working`.
+    const workingDetailsMeta = extractPresetMetaDetailsFromText(working, {
+      idPrefix: "working_meta",
+      startIndex: stagedPresetMetaNotes.length,
+      emitMarker: (note) => stagePresetMetaNote(note),
+    });
+    working = workingDetailsMeta.text;
+
+    // Collect all preset meta notes in exact document order and strip temporary markers.
+    const orderedPresetMetaNotesRaw: TheaterPresetMetaNote[] = [];
+    const seenStagedSlots = new Set<number>();
+    const seenWidgetMetaSlots = new Set<number>();
+    if (stagedPresetMetaNotes.length > 0 || widgetMetaNotesBySlot.size > 0) {
+      const orderScanRe = /@@ELAINA_(?:PRESET_META|TAVERN_WIDGET)_(\d+)@@/g;
+      let om: RegExpExecArray | null;
+      while ((om = orderScanRe.exec(working)) !== null) {
+        const slotIdx = Number(om[1]);
+        if (om[0].startsWith("@@ELAINA_PRESET_META_")) {
+          const note = stagedPresetMetaNotes[slotIdx];
+          if (note && !seenStagedSlots.has(slotIdx)) {
+            seenStagedSlots.add(slotIdx);
+            orderedPresetMetaNotesRaw.push(note);
+          }
+        } else {
+          const widgetNotes = widgetMetaNotesBySlot.get(slotIdx);
+          if (widgetNotes && !seenWidgetMetaSlots.has(slotIdx)) {
+            seenWidgetMetaSlots.add(slotIdx);
+            orderedPresetMetaNotesRaw.push(...widgetNotes);
+          }
+        }
+      }
+      for (let i = 0; i < stagedPresetMetaNotes.length; i++) {
+        if (!seenStagedSlots.has(i)) {
+          orderedPresetMetaNotesRaw.push(stagedPresetMetaNotes[i]);
+        }
+      }
+      for (const [slotIdx, widgetNotes] of widgetMetaNotesBySlot.entries()) {
+        if (!seenWidgetMetaSlots.has(slotIdx)) {
+          orderedPresetMetaNotesRaw.push(...widgetNotes);
+        }
+      }
+      working = working.replace(/@@ELAINA_PRESET_META_\d+@@/g, "");
+    }
+    const presetMetaNotes = dedupePresetMetaNotes(orderedPresetMetaNotesRaw);
 
     // Build both coarse `tavernCompatBlocks` (prose chunk | widget) and canonical
     // `blocks` (prose group | light_html | widget) + exact 1-to-1 `readableParagraphs`.
@@ -900,9 +1030,11 @@ export function buildCanonicalTheaterTurn(
     const visibleInlineWidgets = inlineWidgets.filter((_, idx) => !consumedInlineSlots.has(idx));
     const prose = proseParts.join("\n\n").trim();
     const isPureInteractivePage = prose.length === 0 && visibleInlineWidgets.length > 0;
-    const effectiveStatusWidgets = isPureInteractivePage
-      ? statusWidgets.filter((w) => !w.isSyntheticStatus)
-      : statusWidgets;
+    const effectiveStatusWidgets = dedupeStatusWidgets(
+      isPureInteractivePage
+        ? statusWidgets.filter((w) => !w.isSyntheticStatus)
+        : statusWidgets,
+    );
 
     const tavernCompatPage: TavernCompatPageProjection = {
       prose,
@@ -912,6 +1044,7 @@ export function buildCanonicalTheaterTurn(
       inlineWidgets: visibleInlineWidgets,
       statusWidgets: effectiveStatusWidgets,
       ...(sharedStyles.length > 0 ? { sharedStyles } : {}),
+      ...(presetMetaNotes.length > 0 ? { presetMetaNotes } : {}),
     };
 
     return {
@@ -924,11 +1057,13 @@ export function buildCanonicalTheaterTurn(
       hasPresetManagedThinkingUi: detectPresetManagedThinkingUi(
         visibleInlineWidgets,
         tavernCompatBlocks,
+        presetMetaNotes,
       ),
       nativeSparks,
       inlineWidgets: visibleInlineWidgets,
       statusWidgets: effectiveStatusWidgets,
       sharedStyles,
+      presetMetaNotes,
       status: {
         mvuBlocks,
         heuristicBlocks: [],
@@ -966,6 +1101,7 @@ export function buildCanonicalTheaterTurn(
   const readableParagraphs: string[] = [];
   const heuristicBlocks: TheaterStatusBlock[] = [];
   const allSparks: string[] = [];
+  const allPresetMetaNotes: TheaterPresetMetaNote[] = [];
   const inlineThinkingParts: string[] = [];
   const proseParts: string[] = [];
 
@@ -992,6 +1128,9 @@ export function buildCanonicalTheaterTurn(
     }
     if (extracted.nativeSparks?.length) {
       allSparks.push(...extracted.nativeSparks);
+    }
+    if (extracted.presetMetaNotes?.length) {
+      allPresetMetaNotes.push(...extracted.presetMetaNotes);
     }
     if (!hasMvuStatData && extracted.statusBlocks.length > 0) {
       heuristicBlocks.push(...extracted.statusBlocks);
@@ -1081,6 +1220,7 @@ export function buildCanonicalTheaterTurn(
     inlineWidgets: [],
     statusWidgets: [],
     sharedStyles: [],
+    presetMetaNotes: dedupePresetMetaNotes(allPresetMetaNotes),
     status: {
       mvuBlocks,
       heuristicBlocks,

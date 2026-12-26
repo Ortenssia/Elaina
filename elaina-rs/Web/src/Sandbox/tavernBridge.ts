@@ -75,6 +75,577 @@ function projectPatchFromState(
   return out;
 }
 
+export function computeDeltaData(
+  prevStat: Record<string, unknown> | null | undefined,
+  nextStat: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  const prev = prevStat && typeof prevStat === "object" ? prevStat : {};
+  const next = nextStat && typeof nextStat === "object" ? nextStat : {};
+  const isMvuTuple = (val: unknown): val is [unknown, string] =>
+    Array.isArray(val) &&
+    val.length === 2 &&
+    typeof val[1] === "string" &&
+    (val[0] === null || typeof val[0] !== "object");
+  const unwrap = (val: unknown): unknown => (isMvuTuple(val) ? val[0] : val);
+  const formatScalar = (val: unknown): string => {
+    if (val === null || val === undefined) return "";
+    if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+      return String(val);
+    }
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return String(val);
+    }
+  };
+
+  const diffObj = (
+    a: Record<string, unknown>,
+    b: Record<string, unknown>,
+  ): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const k of keys) {
+      if (k === "$meta") continue;
+      const hasA = Object.prototype.hasOwnProperty.call(a, k);
+      const hasB = Object.prototype.hasOwnProperty.call(b, k);
+      const va = a[k];
+      const vb = b[k];
+      if (!hasA && hasB) {
+        out[k] = deepClone(unwrap(vb));
+        continue;
+      }
+      if (hasA && !hasB) {
+        out[k] = `${formatScalar(unwrap(va))}->(removed)`;
+        continue;
+      }
+      if (isMvuTuple(va) || isMvuTuple(vb)) {
+        const ua = unwrap(va);
+        const ub = unwrap(vb);
+        if (JSON.stringify(ua) !== JSON.stringify(ub)) {
+          out[k] = `${formatScalar(ua)}->${formatScalar(ub)}`;
+        }
+        continue;
+      }
+      if (
+        va &&
+        typeof va === "object" &&
+        !Array.isArray(va) &&
+        vb &&
+        typeof vb === "object" &&
+        !Array.isArray(vb)
+      ) {
+        const sub = diffObj(va as Record<string, unknown>, vb as Record<string, unknown>);
+        if (Object.keys(sub).length > 0) {
+          out[k] = sub;
+        }
+        continue;
+      }
+      if (JSON.stringify(va) !== JSON.stringify(vb)) {
+        if (
+          (va === null || typeof va !== "object") &&
+          (vb === null || typeof vb !== "object")
+        ) {
+          out[k] = `${formatScalar(va)}->${formatScalar(vb)}`;
+        } else {
+          out[k] = deepClone(vb);
+        }
+      }
+    }
+    return out;
+  };
+
+  return diffObj(prev, next);
+}
+
+function splitMvuPathSegments(rawPath: string): string[] {
+  const normalized = String(rawPath || "")
+    .trim()
+    .replace(/^stat_data[./]/, "")
+    .replace(/^\/+/, "");
+  if (!normalized) return [];
+  const segments: string[] = [];
+  let cur = "";
+  let i = 0;
+  while (i < normalized.length) {
+    const ch = normalized[i];
+    if (ch === "/" || ch === ".") {
+      if (cur) {
+        segments.push(cur.replace(/~1/g, "/").replace(/~0/g, "~"));
+        cur = "";
+      }
+      i += 1;
+    } else if (ch === "[") {
+      if (cur) {
+        segments.push(cur.replace(/~1/g, "/").replace(/~0/g, "~"));
+        cur = "";
+      }
+      const close = normalized.indexOf("]", i + 1);
+      if (close < 0) {
+        cur += normalized.slice(i);
+        break;
+      }
+      let inner = normalized.slice(i + 1, close).trim();
+      if (
+        (inner.startsWith("'") && inner.endsWith("'")) ||
+        (inner.startsWith('"') && inner.endsWith('"'))
+      ) {
+        inner = inner.slice(1, -1);
+      }
+      if (inner) segments.push(inner);
+      i = close + 1;
+    } else {
+      cur += ch;
+      i += 1;
+    }
+  }
+  if (cur) {
+    segments.push(cur.replace(/~1/g, "/").replace(/~0/g, "~"));
+  }
+  return segments;
+}
+
+function isMvuValueTuple(val: unknown): val is [unknown, string] {
+  return (
+    Array.isArray(val) &&
+    val.length === 2 &&
+    typeof val[1] === "string" &&
+    (val[0] === null || typeof val[0] !== "object")
+  );
+}
+
+function mvuValToNumber(val: unknown): number | null {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (isMvuValueTuple(val)) return mvuValToNumber(val[0]);
+  if (typeof val === "string") {
+    const trimmed = val.trim().replace(/^\+/, "");
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function getMvuPathValue(root: unknown, rawPath: string): unknown {
+  const segs = splitMvuPathSegments(rawPath);
+  let cur: unknown = root;
+  for (const seg of segs) {
+    if (cur === null || cur === undefined) return undefined;
+    if (Array.isArray(cur)) {
+      const idx = Number(seg);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
+      cur = cur[idx];
+    } else if (typeof cur === "object") {
+      if (!(seg in (cur as Record<string, unknown>))) return undefined;
+      cur = (cur as Record<string, unknown>)[seg];
+    } else {
+      return undefined;
+    }
+  }
+  return cur;
+}
+
+function setMvuPathValue(root: Record<string, unknown>, rawPath: string, nextVal: unknown): boolean {
+  const segs = splitMvuPathSegments(rawPath);
+  if (segs.length === 0) return false;
+  let cur: unknown = root;
+  for (let i = 0; i < segs.length - 1; i += 1) {
+    const seg = segs[i];
+    const nextSeg = segs[i + 1];
+    const nextLooksArray = nextSeg === "-" || /^\d+$/.test(nextSeg);
+    if (Array.isArray(cur)) {
+      const idx = Number(seg);
+      if (!Number.isInteger(idx) || idx < 0) return false;
+      if (cur[idx] === undefined || cur[idx] === null || typeof cur[idx] !== "object") {
+        cur[idx] = nextLooksArray ? [] : {};
+      }
+      cur = cur[idx];
+    } else if (cur && typeof cur === "object") {
+      const obj = cur as Record<string, unknown>;
+      if (obj[seg] === undefined || obj[seg] === null || typeof obj[seg] !== "object") {
+        obj[seg] = nextLooksArray ? [] : {};
+      }
+      cur = obj[seg];
+    } else {
+      return false;
+    }
+  }
+  const last = segs[segs.length - 1];
+  if (Array.isArray(cur)) {
+    if (last === "-") {
+      cur.push(deepClone(nextVal));
+      return true;
+    }
+    const idx = Number(last);
+    if (!Number.isInteger(idx) || idx < 0) return false;
+    const existing = cur[idx];
+    if (isMvuValueTuple(existing) && (nextVal === null || typeof nextVal !== "object")) {
+      cur[idx] = [nextVal, existing[1]];
+    } else {
+      cur[idx] = deepClone(nextVal);
+    }
+    return true;
+  }
+  if (cur && typeof cur === "object") {
+    const obj = cur as Record<string, unknown>;
+    const existing = obj[last];
+    if (isMvuValueTuple(existing) && (nextVal === null || typeof nextVal !== "object")) {
+      obj[last] = [nextVal, existing[1]];
+    } else {
+      obj[last] = deepClone(nextVal);
+    }
+    return true;
+  }
+  return false;
+}
+
+function removeMvuPathValue(root: Record<string, unknown>, rawPath: string): boolean {
+  const segs = splitMvuPathSegments(rawPath);
+  if (segs.length === 0) return false;
+  let cur: unknown = root;
+  for (let i = 0; i < segs.length - 1; i += 1) {
+    const seg = segs[i];
+    if (Array.isArray(cur)) {
+      const idx = Number(seg);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return false;
+      cur = cur[idx];
+    } else if (cur && typeof cur === "object") {
+      cur = (cur as Record<string, unknown>)[seg];
+    } else {
+      return false;
+    }
+  }
+  const last = segs[segs.length - 1];
+  if (Array.isArray(cur)) {
+    const idx = Number(last);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return false;
+    cur.splice(idx, 1);
+    return true;
+  }
+  if (cur && typeof cur === "object" && last in (cur as Record<string, unknown>)) {
+    delete (cur as Record<string, unknown>)[last];
+    return true;
+  }
+  return false;
+}
+
+function splitTopLevelMvuArgs(raw: string): string[] {
+  const args: string[] = [];
+  let cur = "";
+  let depth = 0;
+  let quote: "'" | '"' | "`" | null = null;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (quote) {
+      cur += ch;
+      if (ch === "\\") escaped = true;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === "(" || ch === "[" || ch === "{") {
+      depth += 1;
+      cur += ch;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      depth -= 1;
+      cur += ch;
+    } else if (ch === "," && depth === 0) {
+      args.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) args.push(cur.trim());
+  return args;
+}
+
+function parseMvuJsLiteral(raw: string): { ok: true; value: unknown } | { ok: false } {
+  const trimmed = raw.trim().replace(/\/\/.*$/gm, "").trim();
+  if (!trimmed) return { ok: false };
+  if (trimmed === "true") return { ok: true, value: true };
+  if (trimmed === "false") return { ok: true, value: false };
+  if (trimmed === "null") return { ok: true, value: null };
+  if (trimmed === "undefined") return { ok: true, value: undefined };
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (Number.isFinite(n)) return { ok: true, value: n };
+  }
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+      (trimmed.startsWith('"') && trimmed.endsWith('"')))
+  ) {
+    try {
+      if (trimmed.startsWith('"')) return { ok: true, value: JSON.parse(trimmed) };
+      const inner = trimmed
+        .slice(1, -1)
+        .replace(/\\'/g, "'")
+        .replace(/\\n/g, "\n")
+        .replace(/\\r/g, "\r")
+        .replace(/\\t/g, "\t")
+        .replace(/\\\\/g, "\\");
+      return { ok: true, value: inner };
+    } catch {
+      return { ok: true, value: trimmed.slice(1, -1) };
+    }
+  }
+  try {
+    return { ok: true, value: JSON.parse(trimmed) };
+  } catch {
+    // Allow simple single-quoted JSON-like arrays/objects
+    if (
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    ) {
+      try {
+        const normalized = trimmed
+          .replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (_m, s: string) =>
+            JSON.stringify(s.replace(/\\'/g, "'")),
+          )
+          .replace(/,\s*([}\]])/g, "$1");
+        return { ok: true, value: JSON.parse(normalized) };
+      } catch {
+        return { ok: false };
+      }
+    }
+    return { ok: false };
+  }
+}
+
+function findBalancedJsonArraysInText(body: string): unknown[][] {
+  const found: unknown[][] = [];
+  let pos = 0;
+  while (pos < body.length) {
+    const start = body.indexOf("[", pos);
+    if (start < 0) break;
+    let look = start + 1;
+    while (look < body.length && /\s/.test(body[look])) look += 1;
+    if (body[look] === "{") {
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      let end = -1;
+      for (let i = start; i < body.length; i += 1) {
+        const ch = body[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === "\\") esc = true;
+          else if (ch === '"') inStr = false;
+        } else {
+          if (ch === '"') inStr = true;
+          else if (ch === "[") depth += 1;
+          else if (ch === "]") {
+            depth -= 1;
+            if (depth === 0) {
+              end = i;
+              break;
+            }
+          }
+        }
+      }
+      if (end > start) {
+        try {
+          const parsed = JSON.parse(body.slice(start, end + 1));
+          if (Array.isArray(parsed)) {
+            found.push(parsed);
+            pos = end + 1;
+            continue;
+          }
+        } catch {
+          // ignore malformed array and continue scanning
+        }
+      }
+    }
+    pos = start + 1;
+  }
+  return found;
+}
+
+function applySingleMvuJsonPatchOp(
+  stat: Record<string, unknown>,
+  rawOp: unknown,
+): boolean {
+  if (!rawOp || typeof rawOp !== "object") return false;
+  const obj = rawOp as Record<string, unknown>;
+  const op = String(obj.op ?? "").trim().toLowerCase();
+  const path = String(obj.path ?? "").trim();
+  if (!op || !path) return false;
+  if (op === "replace" || op === "add" || op === "insert") {
+    if (!("value" in obj)) return false;
+    if (path.endsWith("/-")) {
+      const parentPath = path.slice(0, -2);
+      if (parentPath && getMvuPathValue(stat, parentPath) === undefined) {
+        setMvuPathValue(stat, parentPath, []);
+      }
+    }
+    return setMvuPathValue(stat, path, obj.value);
+  }
+  if (op === "delta") {
+    const delta = mvuValToNumber(obj.value);
+    if (delta === null) return false;
+    const current = mvuValToNumber(getMvuPathValue(stat, path)) ?? 0;
+    const next = current + delta;
+    const rounded = Math.abs(next - Math.round(next)) < 1e-9 ? Math.round(next) : next;
+    return setMvuPathValue(stat, path, rounded);
+  }
+  if (op === "remove") {
+    return removeMvuPathValue(stat, path);
+  }
+  if (op === "copy" || op === "move") {
+    const from = String(obj.from ?? "").trim();
+    if (!from) return false;
+    const copied = getMvuPathValue(stat, from);
+    if (copied === undefined) return false;
+    if (op === "move") removeMvuPathValue(stat, from);
+    return setMvuPathValue(stat, path, deepClone(copied));
+  }
+  return false;
+}
+
+export function parseMvuMessageContent(
+  message: string,
+  baseStatData?: Record<string, unknown> | null,
+): {
+  stat_data: Record<string, unknown>;
+  appliedOps: number;
+} {
+  const working: Record<string, unknown> =
+    baseStatData && typeof baseStatData === "object" ? deepClone(baseStatData) : {};
+  let appliedOps = 0;
+  const text = String(message ?? "");
+  if (!text) return { stat_data: working, appliedOps: 0 };
+
+  const applyBlockBody = (body: string) => {
+    const patchArrays: unknown[][] = [];
+    const jpRe = /<([A-Za-z0-9_-]*JSONPatch[A-Za-z0-9_-]*)(?:\s[^>]*)?>([\s\S]*?)<\/\1\s*>/gi;
+    let jm: RegExpExecArray | null;
+    while ((jm = jpRe.exec(body)) !== null) {
+      patchArrays.push(...findBalancedJsonArraysInText(jm[2] ?? ""));
+    }
+    if (patchArrays.length === 0) {
+      const fenceRe = /```(?:json|jsonpatch)?[ \t]*\r?\n([\s\S]*?)```/gi;
+      let fm: RegExpExecArray | null;
+      while ((fm = fenceRe.exec(body)) !== null) {
+        patchArrays.push(...findBalancedJsonArraysInText(fm[1] ?? ""));
+      }
+    }
+    if (patchArrays.length === 0) {
+      patchArrays.push(...findBalancedJsonArraysInText(body));
+    }
+    for (const ops of patchArrays) {
+      for (const op of ops) {
+        if (applySingleMvuJsonPatchOp(working, op)) {
+          appliedOps += 1;
+        }
+      }
+    }
+
+    // Also evaluate `_.set(...)`, `_.add(...)`, `_.assign(...)`, `_.insert(...)`, `_.remove(...)`
+    const callRe = /_\.(set|add|assign|insert|remove)\s*\(([^;\n]+)\)/g;
+    let cm: RegExpExecArray | null;
+    while ((cm = callRe.exec(body)) !== null) {
+      const method = cm[1];
+      const args = splitTopLevelMvuArgs(cm[2] ?? "");
+      if (args.length === 0) continue;
+      const pathRes = parseMvuJsLiteral(args[0]);
+      if (!pathRes.ok || typeof pathRes.value !== "string" || !pathRes.value.trim()) continue;
+      const path = pathRes.value.trim();
+
+      if (method === "set") {
+        // Supports `_.set('path', newVal)` and `_.set('path', oldVal, newVal)`
+        const valArg = args.length >= 3 ? args[2] : args[1];
+        if (!valArg) continue;
+        const valRes = parseMvuJsLiteral(valArg);
+        if (valRes.ok && setMvuPathValue(working, path, valRes.value)) {
+          appliedOps += 1;
+        }
+      } else if (method === "add") {
+        const deltaArg = args[1];
+        if (!deltaArg) continue;
+        const deltaRes = parseMvuJsLiteral(deltaArg);
+        const delta = deltaRes.ok ? mvuValToNumber(deltaRes.value) : null;
+        if (delta === null) continue;
+        const cur = mvuValToNumber(getMvuPathValue(working, path)) ?? 0;
+        const next = cur + delta;
+        const rounded = Math.abs(next - Math.round(next)) < 1e-9 ? Math.round(next) : next;
+        if (setMvuPathValue(working, path, rounded)) {
+          appliedOps += 1;
+        }
+      } else if (method === "assign") {
+        const patchArg = args[1];
+        if (!patchArg) continue;
+        const patchRes = parseMvuJsLiteral(patchArg);
+        if (
+          patchRes.ok &&
+          patchRes.value &&
+          typeof patchRes.value === "object" &&
+          !Array.isArray(patchRes.value)
+        ) {
+          let touched = false;
+          for (const [k, v] of Object.entries(patchRes.value as Record<string, unknown>)) {
+            if (setMvuPathValue(working, `${path}.${k}`, v)) touched = true;
+          }
+          if (touched) appliedOps += 1;
+        }
+      } else if (method === "insert") {
+        const itemArg = args[1];
+        if (!itemArg) continue;
+        const itemRes = parseMvuJsLiteral(itemArg);
+        if (!itemRes.ok) continue;
+        if (getMvuPathValue(working, path) === undefined) {
+          setMvuPathValue(working, path, []);
+        }
+        if (setMvuPathValue(working, `${path}/-`, itemRes.value)) {
+          appliedOps += 1;
+        }
+      } else if (method === "remove") {
+        if (args[1]) {
+          const targetRes = parseMvuJsLiteral(args[1]);
+          if (targetRes.ok && typeof targetRes.value === "string" && targetRes.value.trim()) {
+            if (removeMvuPathValue(working, `${path}.${targetRes.value.trim()}`)) {
+              appliedOps += 1;
+              continue;
+            }
+          }
+        }
+        if (removeMvuPathValue(working, path)) {
+          appliedOps += 1;
+        }
+      }
+    }
+  };
+
+  const updateSpans: Array<[number, number]> = [];
+  const updateRe =
+    /<([A-Za-z0-9_-]*(?:UpdateVariable|update_variable)[A-Za-z0-9_-]*)(?:\s[^>]*)?>([\s\S]*?)<\/\1\s*>/gi;
+  let um: RegExpExecArray | null;
+  while ((um = updateRe.exec(text)) !== null) {
+    updateSpans.push([um.index, um.index + um[0].length]);
+    applyBlockBody(um[2] ?? "");
+  }
+
+  const standaloneJpRe =
+    /<([A-Za-z0-9_-]*JSONPatch[A-Za-z0-9_-]*)(?:\s[^>]*)?>([\s\S]*?)<\/\1\s*>/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = standaloneJpRe.exec(text)) !== null) {
+    const start = sm.index;
+    const end = sm.index + sm[0].length;
+    if (updateSpans.some(([us, ue]) => start >= us && end <= ue)) continue;
+    applyBlockBody(sm[2] ?? "");
+  }
+
+  return { stat_data: working, appliedOps };
+}
+
 export interface InstalledTavernBridge {
   patchSeed: (nextSeed: Partial<SandboxSeedContext>, partial?: boolean) => void;
   emitEvent: (name: string, payload?: unknown, args?: unknown[]) => void;
@@ -82,7 +653,21 @@ export interface InstalledTavernBridge {
     chat: Array<Record<string, unknown>>;
     dryRun?: boolean;
   }) => Promise<Array<Record<string, unknown>>>;
+  hasRenderEventListeners: () => boolean;
 }
+
+export interface InstallTavernBridgeOptions {
+  onRenderListenerRegistered?: () => void;
+  onRenderListenerChanged?: (hasRenderListener: boolean) => void;
+}
+
+const RENDER_EVENT_NAMES = new Set([
+  "character_message_rendered",
+  "user_message_rendered",
+  "message_updated",
+  "message_received",
+  "message_rendered",
+]);
 
 /**
  * Full Stage 3 `JS-Slash-Runner` / `TavernHelper` / `Mvu` / `SillyTavern` bridge.
@@ -116,10 +701,15 @@ export function installTavernBridge(
   initialSeed: SandboxSeedContext,
   rpc: SandboxRpcClient,
   diagnostics: SandboxDiagnosticsCollector,
+  options?: InstallTavernBridgeOptions,
 ): InstalledTavernBridge {
   let seed: SandboxSeedContext = deepClone(initialSeed);
   let statData: Record<string, unknown> =
     seed.statData && typeof seed.statData === "object" ? deepClone(seed.statData) : {};
+  let previousStatData: Record<string, unknown> =
+    seed.previousStatData && typeof seed.previousStatData === "object"
+      ? deepClone(seed.previousStatData)
+      : {};
   let localVars: Record<string, unknown> = hydrateVarRecord(seed.variables);
   let globalVarsCache: Record<string, unknown> = hydrateVarRecord(seed.globalVars);
   let charVarsCache: Record<string, unknown> = hydrateVarRecord(seed.charVars);
@@ -167,6 +757,27 @@ export function installTavernBridge(
 
   const listeners = new Map<string, EventCallback[]>();
 
+  const hasRenderEventListeners = (): boolean => {
+    for (const [evName, list] of listeners.entries()) {
+      if (list.length > 0 && RENDER_EVENT_NAMES.has(evName.toLowerCase())) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let lastKnownHasRenderListener = false;
+  const syncRenderListenerState = (addedRenderListener = false) => {
+    const next = hasRenderEventListeners();
+    if (addedRenderListener) {
+      options?.onRenderListenerRegistered?.();
+    }
+    if (next !== lastKnownHasRenderListener) {
+      lastKnownHasRenderListener = next;
+      options?.onRenderListenerChanged?.(next);
+    }
+  };
+
   const eventRemoveListener = (name: string, fn: EventCallback) => {
     const list = listeners.get(name);
     if (!list) return;
@@ -174,6 +785,9 @@ export function installTavernBridge(
       name,
       list.filter((cb) => cb !== fn),
     );
+    if (RENDER_EVENT_NAMES.has(String(name || "").toLowerCase())) {
+      syncRenderListenerState(false);
+    }
   };
 
   const eventOn = (name: string, fn: EventCallback) => {
@@ -181,6 +795,9 @@ export function installTavernBridge(
     const list = listeners.get(name) ?? [];
     list.push(fn);
     listeners.set(name, list);
+    if (RENDER_EVENT_NAMES.has(String(name).toLowerCase())) {
+      syncRenderListenerState(true);
+    }
     return { stop: () => eventRemoveListener(name, fn) };
   };
 
@@ -194,8 +811,10 @@ export function installTavernBridge(
 
   let inFlightGlobalWrites = 0;
   let inFlightLocalWrites = 0;
+  let inFlightCharWrites = 0;
   let hasDeferredLocalSeedSync = false;
   let hasDeferredGlobalSeedSync = false;
+  let hasDeferredCharSeedSync = false;
 
   const reconcileLocalVarsFromSeed = () => {
     let varsChanged = false;
@@ -235,12 +854,24 @@ export function installTavernBridge(
     }
   };
 
+  const reconcileCharVarsFromSeed = () => {
+    if (seed.charVars && typeof seed.charVars === "object") {
+      const nextChar = hydrateVarRecord(seed.charVars);
+      if (JSON.stringify(nextChar) !== JSON.stringify(charVarsCache)) {
+        charVarsCache = nextChar;
+        emitFromHost("variables_updated", buildVarEnvelope("character"));
+      }
+    }
+  };
+
   const absorbVariablesBatchResult = (res: unknown) => {
     if (!res || typeof res !== "object") return;
     const obj = res as {
       activeStatData?: Record<string, unknown>;
       session?: { variables?: Record<string, string> };
       globalVars?: Record<string, string>;
+      charVars?: Record<string, unknown>;
+      characterVars?: Record<string, unknown>;
     };
     if (obj.activeStatData && typeof obj.activeStatData === "object") {
       seed.statData = deepClone(obj.activeStatData);
@@ -253,6 +884,16 @@ export function installTavernBridge(
     if (obj.globalVars && typeof obj.globalVars === "object") {
       seed.globalVars = deepClone(obj.globalVars);
       hasDeferredGlobalSeedSync = true;
+    }
+    const returnedCharVars =
+      obj.charVars && typeof obj.charVars === "object"
+        ? obj.charVars
+        : obj.characterVars && typeof obj.characterVars === "object"
+          ? obj.characterVars
+          : null;
+    if (returnedCharVars) {
+      seed.charVars = deepClone(returnedCharVars);
+      hasDeferredCharSeedSync = true;
     }
   };
 
@@ -269,6 +910,14 @@ export function installTavernBridge(
     if (inFlightGlobalWrites === 0 && hasDeferredGlobalSeedSync) {
       hasDeferredGlobalSeedSync = false;
       reconcileGlobalVarsFromSeed();
+    }
+  };
+
+  const finishCharWrite = () => {
+    inFlightCharWrites = Math.max(0, inFlightCharWrites - 1);
+    if (inFlightCharWrites === 0 && hasDeferredCharSeedSync) {
+      hasDeferredCharSeedSync = false;
+      reconcileCharVarsFromSeed();
     }
   };
 
@@ -369,10 +1018,12 @@ export function installTavernBridge(
     beforeStat: Record<string, unknown>,
     relay = false,
   ) => {
+    previousStatData = deepClone(beforeStat);
+    const delta = computeDeltaData(beforeStat, afterStat);
     const afterEnvelope = {
       stat_data: deepClone(afterStat),
       display_data: deepClone(afterStat),
-      delta_data: {},
+      delta_data: delta,
     };
     const beforeEnvelope = {
       stat_data: deepClone(beforeStat),
@@ -489,6 +1140,7 @@ export function installTavernBridge(
         inFlightGlobalWrites += 1;
       } else if (scope === "character") {
         charVarsCache = deepClone(vars);
+        inFlightCharWrites += 1;
       } else if (scope === "message") {
         const nextMsgStat =
           vars.stat_data && typeof vars.stat_data === "object"
@@ -559,6 +1211,7 @@ export function installTavernBridge(
         })
         .finally(() => {
           if (scope === "global") finishGlobalWrite();
+          else if (scope === "character") finishCharWrite();
           else if (scope === "chat" || scope === "message") {
             finishLocalWrite();
           }
@@ -586,6 +1239,7 @@ export function installTavernBridge(
         inFlightGlobalWrites += 1;
       } else if (scope === "character") {
         deepMerge(charVarsCache, deepClone(patch));
+        inFlightCharWrites += 1;
       } else if (scope === "message") {
         const rawDelta =
           patch.stat_data && typeof patch.stat_data === "object"
@@ -669,6 +1323,7 @@ export function installTavernBridge(
         })
         .finally(() => {
           if (scope === "global") finishGlobalWrite();
+          else if (scope === "character") finishCharWrite();
           else if (scope === "chat" || scope === "message") {
             finishLocalWrite();
           }
@@ -695,6 +1350,7 @@ export function installTavernBridge(
     } else if (scope === "character") {
       deletedLocally = path in charVarsCache;
       delete charVarsCache[path];
+      inFlightCharWrites += 1;
     } else if (
       scope === "message" ||
       path.startsWith("stat_data.") ||
@@ -1037,6 +1693,89 @@ export function installTavernBridge(
     });
   };
 
+  const rotateChatMessage = async (
+    messageId?: number | string,
+    directionOrSwipeId?:
+      | "next"
+      | "prev"
+      | number
+      | { direction?: "next" | "prev" | number; swipe_id?: number; swipeId?: number },
+  ): Promise<{ ok: boolean; swipe_id?: number; message?: string; swipes?: string[] }> => {
+    let targetId = resolveRawMessageId(messageId) ?? currentMessageId;
+    if (targetId < 0) targetId = Math.max(0, chatMessages.length + targetId);
+
+    const op: Record<string, unknown> = { op: "rotate", messageId: targetId };
+    if (typeof directionOrSwipeId === "number" && Number.isFinite(directionOrSwipeId)) {
+      op.swipeId = Math.max(0, Math.floor(directionOrSwipeId));
+    } else if (typeof directionOrSwipeId === "string" && directionOrSwipeId.trim()) {
+      const dir = directionOrSwipeId.trim().toLowerCase();
+      if (/^-?\d+$/.test(dir)) {
+        op.swipeId = Math.max(0, Number(dir));
+      } else {
+        op.direction = dir === "prev" || dir === "left" || dir === "previous" ? "prev" : "next";
+      }
+    } else if (directionOrSwipeId && typeof directionOrSwipeId === "object") {
+      const spec = directionOrSwipeId;
+      if (typeof spec.swipeId === "number" && Number.isFinite(spec.swipeId)) {
+        op.swipeId = Math.max(0, Math.floor(spec.swipeId));
+      } else if (typeof spec.swipe_id === "number" && Number.isFinite(spec.swipe_id)) {
+        op.swipeId = Math.max(0, Math.floor(spec.swipe_id));
+      }
+      if (spec.direction !== undefined) {
+        op.direction = spec.direction;
+      }
+    } else {
+      op.direction = "next";
+    }
+
+    try {
+      const res = (await rpc.request("messages.batch", { ops: [op] })) as {
+        results?: Array<{
+          ok?: boolean;
+          swipe_id?: number;
+          swipeId?: number;
+          message?: string;
+          swipes?: string[];
+        }>;
+        ok?: boolean;
+        swipe_id?: number;
+        swipeId?: number;
+        message?: string;
+        swipes?: string[];
+      } | null;
+      const entry = Array.isArray(res?.results) ? res?.results?.[0] : res;
+      const nextSwipeId =
+        typeof entry?.swipe_id === "number"
+          ? entry.swipe_id
+          : typeof entry?.swipeId === "number"
+            ? entry.swipeId
+            : undefined;
+      const nextMessage = typeof entry?.message === "string" ? entry.message : undefined;
+      const nextSwipes = Array.isArray(entry?.swipes) ? entry.swipes.map(String) : undefined;
+      if (chatMessages[targetId]) {
+        if (nextSwipeId !== undefined) chatMessages[targetId].swipe_id = nextSwipeId;
+        if (nextMessage !== undefined) {
+          chatMessages[targetId].message = nextMessage;
+          chatMessages[targetId].mes = nextMessage;
+        }
+        if (nextSwipes) chatMessages[targetId].swipes = nextSwipes;
+      }
+      if (entry?.ok !== false) {
+        eventEmit("message_swiped", targetId);
+        eventEmit("message_updated", targetId);
+      }
+      return {
+        ok: Boolean(entry?.ok ?? true),
+        ...(nextSwipeId !== undefined ? { swipe_id: nextSwipeId } : {}),
+        ...(nextMessage !== undefined ? { message: nextMessage } : {}),
+        ...(nextSwipes ? { swipes: nextSwipes } : {}),
+      };
+    } catch (err) {
+      diagnostics.reportError("rotateChatMessage", err);
+      return { ok: false };
+    }
+  };
+
   // ── 3. Dynamic Worldbook CRUD (lorebook.batch) ──
 
   const normalizeWbName = (name?: string | null): string =>
@@ -1205,7 +1944,11 @@ export function installTavernBridge(
   };
 
   const getGlobalWorldbookNames = (): string[] =>
-    Array.isArray(seed.worldbookNames) ? [...seed.worldbookNames] : [];
+    Array.isArray(seed.globalWorldbookNames)
+      ? [...seed.globalWorldbookNames]
+      : Array.isArray(seed.worldbookNames)
+        ? [...seed.worldbookNames]
+        : [];
 
   const getLorebookEntries = async (
     worldbookName?: string,
@@ -1403,19 +2146,15 @@ export function installTavernBridge(
     if (primary) ensureWorldbookNameInSeed(primary);
     for (const extra of additional) ensureWorldbookNameInSeed(extra);
 
-    const ops: Array<Record<string, unknown>> = [];
-    for (const extra of additional) {
-      ops.push({ op: "create_worldbook", worldbookName: extra });
-    }
-    if (primary) {
-      ops.push({ op: "rebind_chat_worldbook", worldbookName: primary });
-    }
-    if (ops.length > 0) {
-      try {
-        await rpc.request("lorebook.batch", { ops });
-      } catch {
-        // Local cache already updated
-      }
+    const allNames: string[] = [];
+    if (primary) allNames.push(primary);
+    for (const extra of additional) allNames.push(extra);
+    try {
+      await rpc.request("lorebook.batch", {
+        ops: [{ op: "rebind_char_worldbooks", worldbookNames: allNames }],
+      });
+    } catch {
+      // Local cache already updated
     }
     eventEmit("lorebook_updated", { primary, additional });
     return { primary, additional: [...additional] };
@@ -1602,6 +2341,7 @@ export function installTavernBridge(
     return String(total);
   };
   let lastGenerationType = "normal";
+  let isCurrentlyGenerating = false;
 
   const customMacros = new Map<string, string | (() => unknown)>();
   const registerMacro = (key: string, value: string | (() => unknown)) => {
@@ -1789,10 +2529,14 @@ export function installTavernBridge(
 
   const eventClearEvent = (name: string) => {
     listeners.delete(name);
+    if (RENDER_EVENT_NAMES.has(String(name || "").toLowerCase())) {
+      syncRenderListenerState(false);
+    }
   };
 
   const eventClearAll = () => {
     listeners.clear();
+    syncRenderListenerState(false);
   };
 
   const waitGlobalInitialized = (name: string, timeoutMs = 8000): Promise<unknown> => {
@@ -1862,17 +2606,28 @@ export function installTavernBridge(
   // ── 5. JS-Slash-Runner Extended Safe Contract Helpers (Live Parity) ──
   let audioBgmList: Array<Record<string, unknown>> = [];
   let audioAmbientList: Array<Record<string, unknown>> = [];
+  let audioSfxList: Array<Record<string, unknown>> = [];
   const scriptButtonsById = new Map<string, Array<Record<string, unknown>>>();
   const audioPlayers: Record<"bgm" | "ambient", HTMLAudioElement | null> = {
     bgm: null,
     ambient: null,
   };
+  const activeSfxPlayers = new Set<HTMLAudioElement>();
+  const MAX_CONCURRENT_SFX = 16;
   const audioSettings: Record<
-    "bgm" | "ambient",
+    "bgm" | "ambient" | "sfx",
     { volume: number; muted: boolean; loop: boolean; mode?: string }
   > = {
     bgm: { volume: 0.6, muted: false, loop: true },
     ambient: { volume: 0.6, muted: false, loop: true },
+    sfx: { volume: 0.8, muted: false, loop: false },
+  };
+
+  const normalizeAudioChannel = (type?: string): "bgm" | "ambient" | "sfx" => {
+    const lower = String(type || "bgm").trim().toLowerCase();
+    if (lower === "ambient" || lower === "ambience") return "ambient";
+    if (lower === "sfx" || lower === "se" || lower === "effect" || lower === "sound") return "sfx";
+    return "bgm";
   };
 
   const cleanupAudioPlayers = () => {
@@ -1887,6 +2642,15 @@ export function installTavernBridge(
         }
         audioPlayers[ch] = null;
       }
+    }
+    for (const el of Array.from(activeSfxPlayers)) {
+      try {
+        el.pause();
+        el.src = "";
+      } catch {
+        // ignore
+      }
+      activeSfxPlayers.delete(el);
     }
   };
   try {
@@ -1952,16 +2716,14 @@ export function installTavernBridge(
   };
 
   const getAudioSettings = (type?: string) => {
-    const channel: "bgm" | "ambient" =
-      String(type || "bgm").toLowerCase() === "ambient" ? "ambient" : "bgm";
+    const channel = normalizeAudioChannel(type);
     return { ...audioSettings[channel] };
   };
   const setAudioSettings = (
     type?: string,
     settings?: Record<string, unknown>,
   ) => {
-    const channel: "bgm" | "ambient" =
-      String(type || "bgm").toLowerCase() === "ambient" ? "ambient" : "bgm";
+    const channel = normalizeAudioChannel(type);
     const cfg = audioSettings[channel];
     if (settings && typeof settings === "object") {
       if (typeof settings.volume === "number" && Number.isFinite(settings.volume)) {
@@ -1978,24 +2740,38 @@ export function installTavernBridge(
         if (settings.mode === "repeat") cfg.loop = true;
       }
     }
-    const player = audioPlayers[channel];
-    if (player) {
-      try {
-        player.volume = cfg.volume;
-        player.muted = cfg.muted;
-        player.loop = cfg.loop;
-      } catch {
-        // ignore audio property assignment errors
+    if (channel === "sfx") {
+      for (const el of activeSfxPlayers) {
+        try {
+          el.volume = cfg.volume;
+          el.muted = cfg.muted;
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      const player = audioPlayers[channel];
+      if (player) {
+        try {
+          player.volume = cfg.volume;
+          player.muted = cfg.muted;
+          player.loop = cfg.loop;
+        } catch {
+          // ignore audio property assignment errors
+        }
       }
     }
     return { ...cfg };
   };
 
-  const getAudioList = (type?: string) =>
-    deepClone(type === "ambient" ? audioAmbientList : audioBgmList);
+  const getAudioList = (type?: string) => {
+    const channel = normalizeAudioChannel(type);
+    if (channel === "ambient") return deepClone(audioAmbientList);
+    if (channel === "sfx") return deepClone(audioSfxList);
+    return deepClone(audioBgmList);
+  };
   const playAudio = async (type?: string, audio?: unknown): Promise<boolean> => {
-    const channel: "bgm" | "ambient" =
-      String(type || "bgm").toLowerCase() === "ambient" ? "ambient" : "bgm";
+    const channel = normalizeAudioChannel(type);
     const cfg = audioSettings[channel];
     let rawUrl = "";
     let loop = cfg.loop;
@@ -2007,27 +2783,34 @@ export function installTavernBridge(
       rawUrl = String(obj.url ?? obj.src ?? "").trim();
       if (typeof obj.loop === "boolean") {
         loop = obj.loop;
-        cfg.loop = loop;
+        if (channel !== "sfx") cfg.loop = loop;
       }
       if (typeof obj.volume === "number" && Number.isFinite(obj.volume)) {
         volume = Math.max(0, Math.min(1, obj.volume));
-        cfg.volume = volume;
+        if (channel !== "sfx") cfg.volume = volume;
       }
     } else {
-      const list = channel === "ambient" ? audioAmbientList : audioBgmList;
+      const list =
+        channel === "ambient"
+          ? audioAmbientList
+          : channel === "sfx"
+            ? audioSfxList
+            : audioBgmList;
       const first = list[0];
       if (first && typeof first === "object") {
         rawUrl = String((first as Record<string, unknown>).url ?? "").trim();
       }
     }
     if (!rawUrl) {
-      const existing = audioPlayers[channel];
-      if (existing) {
-        try {
-          await existing.play();
-          return true;
-        } catch {
-          return false;
+      if (channel !== "sfx") {
+        const existing = audioPlayers[channel];
+        if (existing) {
+          try {
+            await existing.play();
+            return true;
+          } catch {
+            return false;
+          }
         }
       }
       return false;
@@ -2039,6 +2822,38 @@ export function installTavernBridge(
       typeof resolveUrl === "function" && !/^(?:data|blob):/i.test(rawUrl)
         ? resolveUrl(rawUrl)
         : rawUrl;
+    if (channel === "sfx") {
+      try {
+        // Overlapping one-shot SFX player that never interrupts bgm/ambient.
+        if (activeSfxPlayers.size >= MAX_CONCURRENT_SFX) {
+          const oldest = activeSfxPlayers.values().next().value;
+          if (oldest) {
+            try {
+              oldest.pause();
+              oldest.src = "";
+            } catch {
+              // ignore
+            }
+            activeSfxPlayers.delete(oldest);
+          }
+        }
+        const sfxEl = new Audio(resolvedUrl);
+        sfxEl.loop = loop;
+        sfxEl.volume = volume;
+        sfxEl.muted = cfg.muted;
+        const release = () => {
+          activeSfxPlayers.delete(sfxEl);
+        };
+        sfxEl.addEventListener("ended", release, { once: true });
+        sfxEl.addEventListener("error", release, { once: true });
+        activeSfxPlayers.add(sfxEl);
+        await sfxEl.play();
+        return true;
+      } catch (err) {
+        diagnostics.reportError("playAudio(sfx)", err);
+        return false;
+      }
+    }
     let normalizedTargetHref = resolvedUrl;
     try {
       normalizedTargetHref = new URL(resolvedUrl, window.location.href).href;
@@ -2077,10 +2892,29 @@ export function installTavernBridge(
           }
         }
       }
+      for (const el of activeSfxPlayers) {
+        try {
+          el.pause();
+          paused = true;
+        } catch {
+          // ignore
+        }
+      }
       return paused;
     }
-    const channel: "bgm" | "ambient" =
-      String(type).toLowerCase() === "ambient" ? "ambient" : "bgm";
+    const channel = normalizeAudioChannel(type);
+    if (channel === "sfx") {
+      let paused = false;
+      for (const el of activeSfxPlayers) {
+        try {
+          el.pause();
+          paused = true;
+        } catch {
+          // ignore
+        }
+      }
+      return paused;
+    }
     const player = audioPlayers[channel];
     if (!player) return false;
     try {
@@ -2091,11 +2925,25 @@ export function installTavernBridge(
     }
   };
   const stopAudio = async (type?: string): Promise<boolean> => {
-    const channels: Array<"bgm" | "ambient"> = !type
-      ? ["bgm", "ambient"]
-      : [String(type).toLowerCase() === "ambient" ? "ambient" : "bgm"];
+    const channels: Array<"bgm" | "ambient" | "sfx"> = !type
+      ? ["bgm", "ambient", "sfx"]
+      : [normalizeAudioChannel(type)];
     let stopped = false;
     for (const ch of channels) {
+      if (ch === "sfx") {
+        for (const el of Array.from(activeSfxPlayers)) {
+          try {
+            el.pause();
+            el.currentTime = 0;
+            el.src = "";
+            stopped = true;
+          } catch {
+            // ignore
+          }
+          activeSfxPlayers.delete(el);
+        }
+        continue;
+      }
       const player = audioPlayers[ch];
       if (!player) continue;
       try {
@@ -2110,13 +2958,31 @@ export function installTavernBridge(
   };
   const insertAudioList = (type: string, list: Array<Record<string, unknown>>) => {
     if (!Array.isArray(list)) return;
-    if (type === "ambient") audioAmbientList = [...audioAmbientList, ...deepClone(list)];
+    const channel = normalizeAudioChannel(type);
+    if (channel === "ambient") audioAmbientList = [...audioAmbientList, ...deepClone(list)];
+    else if (channel === "sfx") audioSfxList = [...audioSfxList, ...deepClone(list)];
     else audioBgmList = [...audioBgmList, ...deepClone(list)];
   };
   const replaceAudioList = (type: string, list: Array<Record<string, unknown>>) => {
     const next = Array.isArray(list) ? deepClone(list) : [];
-    if (type === "ambient") audioAmbientList = next;
+    const channel = normalizeAudioChannel(type);
+    if (channel === "ambient") audioAmbientList = next;
+    else if (channel === "sfx") audioSfxList = next;
     else audioBgmList = next;
+  };
+  const audioManagerApi = {
+    play: playAudio,
+    playAudio,
+    playSfx: (audio: unknown) => playAudio("sfx", audio),
+    pause: pauseAudio,
+    pauseAudio,
+    stop: stopAudio,
+    stopAudio,
+    getAudioList,
+    insertAudioList,
+    replaceAudioList,
+    getAudioSettings,
+    setAudioSettings,
   };
 
   const getPresetNames = () =>
@@ -2174,6 +3040,32 @@ export function installTavernBridge(
       await replacePreset(name, updated);
     }
     return updated;
+  };
+  const setPreset = replacePreset;
+  const loadPreset = async (name: string): Promise<boolean> => {
+    const cleanName = String(name ?? "").trim();
+    if (!cleanName) return false;
+    try {
+      const res = (await rpc.request("preset.load", { name: cleanName })) as {
+        ok?: boolean;
+        loadedName?: string;
+      } | null;
+      if (res?.ok) {
+        const loaded = typeof res.loadedName === "string" && res.loadedName.trim()
+          ? res.loadedName.trim()
+          : cleanName;
+        if (seed.activePreset) {
+          seed.activePreset = { ...seed.activePreset, name: loaded };
+        }
+        eventEmit("oai_preset_changed_after", { name: loaded });
+        return true;
+      }
+      return false;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      diagnostics.recordScriptError(`loadPreset: ${msg}`);
+      return false;
+    }
   };
 
   const getScriptId = () => getIframeName();
@@ -2459,7 +3351,29 @@ export function installTavernBridge(
     const active = String(seed.activePreset?.name ?? "").trim();
     return active ? [active] : ["default"];
   };
-  const setLorebookSettings = async () => true;
+  const lorebookSettingsState: Record<string, unknown> = {
+    selected_global_lorebooks: [],
+    scan_depth: 4,
+    context_percentage: 25,
+    budget_cap: 0,
+    min_activations: 0,
+    max_depth: 0,
+    max_recursion_steps: 2,
+    insertion_strategy: "character_first",
+    include_names: true,
+    recursive: true,
+    case_sensitive: false,
+    match_whole_words: false,
+    use_group_scoring: false,
+    overflow_alert: false,
+  };
+  const getLorebookSettings = () => deepClone(lorebookSettingsState);
+  const setLorebookSettings = async (patch?: Record<string, unknown>) => {
+    if (patch && typeof patch === "object") {
+      deepMerge(lorebookSettingsState, deepClone(patch));
+    }
+    return deepClone(lorebookSettingsState);
+  };
 
   // Session-scoped ephemeral prompt injection store (`injectPrompts` / `uninjectPrompts`)
   type InjectedPromptRecord = {
@@ -2470,6 +3384,7 @@ export function installTavernBridge(
     role: string;
     should_scan?: boolean;
     once?: boolean;
+    ephemeral?: boolean;
     order?: number;
     [key: string]: unknown;
   };
@@ -2484,6 +3399,15 @@ export function installTavernBridge(
     extra?: Record<string, unknown>,
   ) => {
     const snapshot = getInjectedPrompts();
+    const injections = snapshot.map((entry) => ({
+      id: entry.id,
+      content: entry.content,
+      position: entry.position,
+      depth: entry.depth,
+      role: entry.role,
+      ...(typeof entry.should_scan === "boolean" ? { should_scan: entry.should_scan } : {}),
+      ...(entry.once || entry.ephemeral ? { ephemeral: true } : {}),
+    }));
     try {
       (window as unknown as Record<string, unknown>).__elainaInjectedPrompts = snapshot;
     } catch {
@@ -2491,10 +3415,19 @@ export function installTavernBridge(
     }
     try {
       rpc.post({
+        type: "elaina_prompt_injections_updated",
+        sessionId: seed.sessionId ?? null,
+        widgetId: rpc.instanceId,
+        injections,
+      });
+      rpc.post({
         type: "elaina_sandbox_custom_event",
         eventName: "elaina_prompt_injections_updated",
         payload: {
           action,
+          sessionId: seed.sessionId ?? null,
+          widgetId: rpc.instanceId,
+          injections,
           prompts: snapshot,
           ...(extra ?? {}),
         },
@@ -2502,7 +3435,7 @@ export function installTavernBridge(
     } catch {
       // ignore transport errors
     }
-    emitFromHost("prompt_injections_updated", { action, prompts: snapshot, ...(extra ?? {}) });
+    emitFromHost("prompt_injections_updated", { action, prompts: snapshot, injections, ...(extra ?? {}) });
   };
 
   const injectPrompts = (
@@ -2531,6 +3464,9 @@ export function installTavernBridge(
             ? item.id.trim()
             : `elaina_inj_${++injectSeq}`;
         const depthNum = Number(item.depth ?? opt?.depth ?? 0);
+        const isEphemeral = Boolean(
+          item.once ?? item.ephemeral ?? opt?.once ?? opt?.ephemeral ?? false,
+        );
         const record: InjectedPromptRecord = {
           ...deepClone(item),
           id,
@@ -2543,7 +3479,8 @@ export function installTavernBridge(
             : typeof opt?.should_scan === "boolean"
               ? { should_scan: opt.should_scan }
               : {}),
-          once: Boolean(item.once ?? opt?.once ?? false),
+          once: isEphemeral,
+          ephemeral: isEphemeral,
         };
         injectedPromptsMap.set(id, record);
         added.push(deepClone(record));
@@ -2625,24 +3562,69 @@ export function installTavernBridge(
     return SlashCommandParser.addCommandObject(cmdObj);
   };
 
-  // QuickReply compatibility shim
-  const quickReplyEntries = new Map<string, { label: string; message: string }>();
+  // QuickReply compatibility shim (hydrated from `seed.quickReplySets` + local registrations)
+  const quickReplyEntries = new Map<
+    string,
+    { label: string; message: string; title?: string; preventAutoExecute?: boolean }
+  >();
   const quickReplyHelper = {
     isAvailable: true,
-    list: () => {
-      const out: Array<{ label: string; message: string }> = [];
-      for (const item of quickReplyEntries.values()) out.push({ ...item });
-      for (const btns of scriptButtonsById.values()) {
-        for (const b of btns) {
-          const lbl = String(b?.name ?? "").trim();
-          if (lbl && !quickReplyEntries.has(lbl)) {
-            out.push({ label: lbl, message: lbl });
+    list: (setName?: string) => {
+      const out: Array<{
+        label: string;
+        message: string;
+        title?: string;
+        preventAutoExecute?: boolean;
+        set?: string;
+      }> = [];
+      const seen = new Set<string>();
+      const targetSet = typeof setName === "string" ? setName.trim().toLowerCase() : "";
+      if (Array.isArray(seed.quickReplySets)) {
+        for (const qrSet of seed.quickReplySets) {
+          if (targetSet && String(qrSet?.name ?? "").trim().toLowerCase() !== targetSet) continue;
+          for (const entry of qrSet?.entries ?? []) {
+            const lbl = String(entry?.label ?? "").trim();
+            if (!lbl) continue;
+            const key = `${qrSet.name}::${lbl}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push({
+              label: lbl,
+              message: String(entry?.message ?? lbl),
+              ...(entry?.title ? { title: String(entry.title) } : {}),
+              ...(entry?.preventAutoExecute ? { preventAutoExecute: true } : {}),
+              set: qrSet.name,
+            });
+          }
+        }
+      }
+      if (!targetSet || targetSet === "default") {
+        for (const item of quickReplyEntries.values()) {
+          if (!seen.has(`default::${item.label}`)) {
+            seen.add(`default::${item.label}`);
+            out.push({ ...item, set: "default" });
+          }
+        }
+        for (const btns of scriptButtonsById.values()) {
+          for (const b of btns) {
+            const lbl = String(b?.name ?? "").trim();
+            if (lbl && !quickReplyEntries.has(lbl) && !seen.has(`default::${lbl}`)) {
+              seen.add(`default::${lbl}`);
+              out.push({ label: lbl, message: lbl, set: "default" });
+            }
           }
         }
       }
       return out;
     },
-    getQuickReplySets: () => ["default"],
+    getQuickReplySets: () => {
+      if (Array.isArray(seed.quickReplySets) && seed.quickReplySets.length > 0) {
+        return seed.quickReplySets
+          .map((s) => String(s?.name ?? "").trim())
+          .filter((n) => n.length > 0);
+      }
+      return ["default"];
+    },
     createQuickReply: (label: string, message?: string) => {
       const cleanLabel = String(label ?? "").trim();
       if (!cleanLabel) return false;
@@ -2653,11 +3635,32 @@ export function installTavernBridge(
       return true;
     },
     deleteQuickReply: (label: string) => quickReplyEntries.delete(String(label ?? "").trim()),
-    execute: async (labelOrText: string) => {
+    execute: async (labelOrText: string, setName?: string) => {
       const raw = String(labelOrText ?? "").trim();
       if (!raw) return "";
-      const stored = quickReplyEntries.get(raw);
-      const targetText = stored ? stored.message : raw;
+      const targetSet = typeof setName === "string" ? setName.trim().toLowerCase() : "";
+      let matchedEntry:
+        | { label: string; message: string; preventAutoExecute?: boolean }
+        | undefined;
+      if (Array.isArray(seed.quickReplySets)) {
+        for (const qrSet of seed.quickReplySets) {
+          if (targetSet && String(qrSet?.name ?? "").trim().toLowerCase() !== targetSet) continue;
+          const hit = (qrSet?.entries ?? []).find(
+            (e) => String(e?.label ?? "").trim() === raw,
+          );
+          if (hit) {
+            matchedEntry = hit;
+            break;
+          }
+        }
+      }
+      if (!matchedEntry) {
+        matchedEntry = quickReplyEntries.get(raw);
+      }
+      const targetText = matchedEntry ? matchedEntry.message : raw;
+      if (matchedEntry?.preventAutoExecute) {
+        return triggerSlash(`/setinput ${targetText}`);
+      }
       // If a matching script button listener exists, dispatch the button event first.
       const btnEvent = getButtonEvent(raw);
       if ((listeners.get(btnEvent)?.length ?? 0) > 0 || (listeners.get(raw)?.length ?? 0) > 0) {
@@ -2671,9 +3674,79 @@ export function installTavernBridge(
       return triggerSlash(`/send ${targetText}`);
     },
     executeQuickReply: async (setOrText: string, label?: string) =>
-      quickReplyHelper.execute(label !== undefined ? label : setOrText),
-    run: async (labelOrText: string) => quickReplyHelper.execute(labelOrText),
+      label !== undefined
+        ? quickReplyHelper.execute(label, setOrText)
+        : quickReplyHelper.execute(setOrText),
+    run: async (labelOrText: string, setName?: string) =>
+      quickReplyHelper.execute(labelOrText, setName),
   };
+
+  // Lightweight `window.stMemoryEnhancement` read/export shim backed by `seed.memoryTables`
+  type MemoryTableSheet = {
+    id: string;
+    name: string;
+    columns: string[];
+    rows: string[][];
+    note?: string;
+  };
+  const getNormalizedMemorySheets = (): MemoryTableSheet[] => {
+    const raw = seed.memoryTables;
+    const list = Array.isArray(raw)
+      ? raw
+      : raw && typeof raw === "object" && Array.isArray((raw as { tables?: unknown }).tables)
+        ? ((raw as { tables: unknown[] }).tables)
+        : raw && typeof raw === "object" && Array.isArray((raw as { sheets?: unknown }).sheets)
+          ? ((raw as { sheets: unknown[] }).sheets)
+          : [];
+    return list
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      .map((item, idx) => ({
+        id: String(item.id ?? item.uid ?? `sheet_${idx}`),
+        name: String(item.name ?? item.title ?? `Table ${idx + 1}`),
+        columns: Array.isArray(item.columns) ? item.columns.map(String) : [],
+        rows: Array.isArray(item.rows)
+          ? item.rows.map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? "")) : []))
+          : [],
+        ...(typeof item.note === "string" && item.note ? { note: item.note } : {}),
+      }));
+  };
+  const formatMemorySheetsAsMarkdown = (sheets: MemoryTableSheet[]): string => {
+    const blocks: string[] = [];
+    for (const sheet of sheets) {
+      if (sheet.columns.length === 0) continue;
+      const header = `| ${sheet.columns.join(" | ")} |`;
+      const sep = `| ${sheet.columns.map(() => "---").join(" | ")} |`;
+      const body = sheet.rows.map((row) => {
+        const padded = sheet.columns.map((_, i) => String(row[i] ?? "").replace(/\|/g, "\\|"));
+        return `| ${padded.join(" | ")} |`;
+      });
+      blocks.push(`### ${sheet.name}\n${header}\n${sep}${body.length > 0 ? `\n${body.join("\n")}` : ""}`);
+    }
+    return blocks.join("\n\n");
+  };
+  const stMemoryEnhancementShim = {
+    isAvailable: () => true,
+    getTables: () => deepClone(getNormalizedMemorySheets()),
+    getSheets: () => deepClone(getNormalizedMemorySheets()),
+    getTable: (nameOrIndex: string | number) => {
+      const sheets = getNormalizedMemorySheets();
+      if (typeof nameOrIndex === "number") {
+        const hit = sheets[nameOrIndex];
+        return hit ? deepClone(hit) : null;
+      }
+      const key = String(nameOrIndex ?? "").trim().toLowerCase();
+      const hit = sheets.find(
+        (s) => s.id.toLowerCase() === key || s.name.trim().toLowerCase() === key,
+      );
+      return hit ? deepClone(hit) : null;
+    },
+    exportToText: () => formatMemorySheetsAsMarkdown(getNormalizedMemorySheets()),
+    getMarkdown: () => formatMemorySheetsAsMarkdown(getNormalizedMemorySheets()),
+    formatTables: () => formatMemorySheetsAsMarkdown(getNormalizedMemorySheets()),
+    exportToJson: () => JSON.stringify({ sheets: getNormalizedMemorySheets() }, null, 2),
+    exportJson: () => JSON.stringify({ sheets: getNormalizedMemorySheets() }, null, 2),
+  };
+
   const getTavernRegexes = () =>
     Array.isArray(seed.tavernRegexes) ? deepClone(seed.tavernRegexes) : [];
   const replaceTavernRegexes = async (
@@ -2705,7 +3778,156 @@ export function installTavernBridge(
     }
     return updated;
   };
-  const formatAsTavernRegexedString = (text: string) => substitudeMacros(String(text ?? ""));
+
+  const normalizeRegexPlacement = (raw: unknown): string => {
+    if (typeof raw === "number") {
+      if (raw === 1) return "user_input";
+      if (raw === 2) return "ai_output";
+      if (raw === 3) return "slash_command";
+      if (raw === 5) return "world_info";
+      if (raw === 6) return "reasoning";
+      return String(raw);
+    }
+    const s = String(raw ?? "").trim().toLowerCase();
+    if (s === "1" || s === "user" || s === "user_input") return "user_input";
+    if (s === "2" || s === "ai" || s === "ai_output" || s === "assistant") return "ai_output";
+    if (s === "3" || s === "slash" || s === "slash_command") return "slash_command";
+    if (s === "5" || s === "world_info" || s === "worldinfo") return "world_info";
+    if (s === "6" || s === "reasoning" || s === "thinking") return "reasoning";
+    return s;
+  };
+
+  const escapeRegexPatternChars = (val: string) =>
+    val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  const formatAsTavernRegexedString = (
+    text: string,
+    placement?: number | string,
+    options?: {
+      depth?: number;
+      is_prompt?: boolean;
+      is_markdown?: boolean;
+      is_edit?: boolean;
+    },
+  ): string => {
+    let working = String(text ?? "");
+    const list = Array.isArray(seed.tavernRegexes) ? seed.tavernRegexes : [];
+    const targetPlacement = placement !== undefined ? normalizeRegexPlacement(placement) : "";
+    const depth =
+      typeof options?.depth === "number" && Number.isFinite(options.depth)
+        ? Math.max(0, Math.floor(options.depth))
+        : undefined;
+    const userName = getCurrentPersonaName();
+    const charName = String(seed.charData?.name || "");
+
+    for (const script of list) {
+      if (!script || script.enabled === false || script.disabled === true) continue;
+      const rawFind = String(script.find_regex ?? "").trim();
+      if (!rawFind) continue;
+
+      if (options?.is_prompt === true && script.markdown_only && !script.prompt_only) continue;
+      if (options?.is_markdown === true && script.prompt_only && !script.markdown_only) continue;
+
+      if (targetPlacement && Array.isArray(script.placement) && script.placement.length > 0) {
+        const normalizedPlacements = script.placement.map(normalizeRegexPlacement);
+        if (!normalizedPlacements.includes(targetPlacement)) continue;
+      }
+      if (depth !== undefined) {
+        if (typeof script.min_depth === "number" && depth < script.min_depth) continue;
+        if (typeof script.max_depth === "number" && depth > script.max_depth) continue;
+      }
+
+      const subMode = Number(script.substitute_regex ?? 0);
+      const applyFindSub = (pat: string) => {
+        if (subMode !== 1 && subMode !== 2) return pat;
+        const fmt = (v: string) => (subMode === 2 ? escapeRegexPatternChars(v) : v);
+        return pat
+          .replace(/\{\{char\}\}|<char>/gi, () => fmt(charName))
+          .replace(/\{\{user\}\}|<user>/gi, () => fmt(userName));
+      };
+
+      let compiled: RegExp | null = null;
+      try {
+        if (rawFind.startsWith("/")) {
+          const lastSlash = rawFind.lastIndexOf("/");
+          if (lastSlash > 0) {
+            const pat = applyFindSub(rawFind.slice(1, lastSlash));
+            const flags = rawFind.slice(lastSlash + 1).replace(/[^gimsuyd]/g, "");
+            compiled = new RegExp(pat, flags || "g");
+          }
+        }
+        if (!compiled) {
+          compiled = new RegExp(applyFindSub(rawFind), "g");
+        }
+      } catch {
+        continue;
+      }
+
+      const trims = Array.isArray(script.trim_strings)
+        ? script.trim_strings.filter((t): t is string => typeof t === "string" && t.length > 0)
+        : [];
+      const trimVal = (s: string) => {
+        let out = s;
+        for (const tok of trims) out = out.split(tok).join("");
+        return out;
+      };
+      const rawReplace = String(script.replace_string ?? "");
+      try {
+        working = working.replace(compiled, (...args: unknown[]) => {
+          const fullMatch = trimVal(String(args[0] ?? ""));
+          const lastArg = args[args.length - 1];
+          const hasGroups = Boolean(lastArg && typeof lastArg === "object");
+          const groupsObj = hasGroups ? (lastArg as Record<string, unknown>) : null;
+          const offsetIdx = hasGroups ? args.length - 3 : args.length - 2;
+          const captures = args.slice(1, Math.max(1, offsetIdx));
+
+          const MATCH_SENTINEL = "\u0000ELAINA_RX_MATCH\u0000";
+          const withMacros = rawReplace
+            .replace(/\{\{match\}\}/gi, MATCH_SENTINEL)
+            .replace(/\{\{char\}\}|<char>/gi, () => charName.replace(/\$/g, "$$$$"))
+            .replace(/\{\{user\}\}|<user>/gi, () => userName.replace(/\$/g, "$$$$"));
+
+          const expanded = withMacros.replace(
+            /\$(\$|&|<([^>]+)>|(\d{1,2}))/g,
+            (tok, code: string, named?: string, digits?: string) => {
+              if (code === "$") return "$";
+              if (code === "&") return fullMatch;
+              if (named !== undefined) {
+                if (groupsObj && Object.prototype.hasOwnProperty.call(groupsObj, named)) {
+                  const val = groupsObj[named];
+                  return val !== undefined && val !== null ? trimVal(String(val)) : "";
+                }
+                return "";
+              }
+              if (digits !== undefined) {
+                const n = Number(digits);
+                if (n >= 1 && n <= captures.length) {
+                  const cap = captures[n - 1];
+                  return cap !== undefined && cap !== null ? trimVal(String(cap)) : "";
+                }
+                if (digits.length === 2) {
+                  const first = Number(digits[0]);
+                  if (first >= 1 && first <= captures.length) {
+                    const cap = captures[first - 1];
+                    return `${cap !== undefined && cap !== null ? trimVal(String(cap)) : ""}${digits[1]}`;
+                  }
+                }
+                return tok;
+              }
+              return tok;
+            },
+          );
+          return expanded.includes(MATCH_SENTINEL)
+            ? expanded.split(MATCH_SENTINEL).join(fullMatch)
+            : expanded;
+        });
+      } catch {
+        // ignore malformed replacement
+      }
+    }
+
+    return substitudeMacros(working);
+  };
 
   const generate = async (opts?: { user_input?: string }) => {
     const userInput = typeof opts?.user_input === "string" ? opts.user_input.trim() : "";
@@ -2733,33 +3955,26 @@ export function installTavernBridge(
   const stopGenerationById = () => Promise.resolve(false);
   const stopAllGeneration = () => Promise.resolve(false);
 
-  const getLorebookSettings = () => ({
-    selected_global_lorebooks: [],
-    scan_depth: 4,
-    context_percentage: 25,
-    budget_cap: 0,
-    min_activations: 0,
-    max_depth: 0,
-    max_recursion_steps: 2,
-    insertion_strategy: "character_first",
-    include_names: true,
-    recursive: true,
-    case_sensitive: false,
-    match_whole_words: false,
-    use_group_scoring: false,
-    overflow_alert: false,
-  });
-
   const tavernEvents = {
+    APP_READY: "app_ready",
     MESSAGE_RECEIVED: "message_received",
     MESSAGE_SENT: "message_sent",
     MESSAGE_UPDATED: "message_updated",
     MESSAGE_DELETED: "message_deleted",
+    MESSAGE_RENDERED: "message_rendered",
     CHARACTER_MESSAGE_RENDERED: "character_message_rendered",
+    USER_MESSAGE_RENDERED: "user_message_rendered",
+    CHARACTER_EDITED: "character_edited",
+    CHARACTER_SELECTED: "character_selected",
+    GROUP_CHAT_CREATED: "group_chat_created",
     CHAT_CHANGED: "chat_changed",
     CHAT_CREATED: "chat_created",
     MESSAGE_EDITED: "message_edited",
     MESSAGE_SWIPED: "message_swiped",
+    MORE_MESSAGES_LOADED: "more_messages_loaded",
+    IMPERSONATE_READY: "impersonate_ready",
+    SETTINGS_UPDATED: "settings_updated",
+    MAIN_API_CHANGED: "main_api_changed",
     GENERATION_STARTED: "generation_started",
     GENERATION_STOPPED: "generation_stopped",
     GENERATION_ENDED: "generation_ended",
@@ -2773,6 +3988,7 @@ export function installTavernBridge(
     LOREBOOK_UPDATED: "lorebook_updated",
     WORLDINFO_UPDATED: "worldinfo_updated",
     WORLD_INFO_ACTIVATED: "world_info_activated",
+    WORLDINFO_FORCE_ACTIVATE: "worldinfo_force_activate",
   };
 
   const iframeEvents = {
@@ -2850,6 +4066,69 @@ export function installTavernBridge(
   const registerVariableSchema = (schema: unknown, _option?: unknown): boolean =>
     registerMvuSchema(unwrapStatDataSchema(schema));
 
+  const setExtensionPrompt = (
+    key: string,
+    value: string,
+    position?: number | string,
+    depth?: number,
+    scan?: boolean,
+    role?: number | string,
+  ) => {
+    const cleanKey = String(key ?? "").trim();
+    if (!cleanKey) return;
+    const text = String(value ?? "");
+    if (!text) {
+      uninjectPrompts([cleanKey]);
+    } else {
+      const resolvePosition = (rawPos: number | string | undefined): string => {
+        if (typeof rawPos === "number") {
+          if (rawPos === -1) return "none";
+          if (rawPos === 0) return "after_prompt";
+          if (rawPos === 2) return "before_prompt";
+          return "in_chat";
+        }
+        const low = String(rawPos ?? "").trim().toLowerCase();
+        if (low === "none" || low === "-1") return "none";
+        if (low === "before_prompt" || low === "before" || low === "top" || low === "2") {
+          return "before_prompt";
+        }
+        if (
+          low === "after_prompt" ||
+          low === "after" ||
+          low === "bottom" ||
+          low === "in_prompt" ||
+          low === "0"
+        ) {
+          return "after_prompt";
+        }
+        return "in_chat";
+      };
+      const resolveRole = (rawRole: number | string | undefined): string => {
+        if (typeof rawRole === "number") {
+          if (rawRole === 1) return "user";
+          if (rawRole === 2) return "assistant";
+          return "system";
+        }
+        const low = String(rawRole ?? "").trim().toLowerCase();
+        if (low === "user" || low === "1") return "user";
+        if (low === "assistant" || low === "char" || low === "model" || low === "2") {
+          return "assistant";
+        }
+        return "system";
+      };
+      injectPrompts([
+        {
+          id: cleanKey,
+          content: text,
+          position: resolvePosition(position),
+          depth: typeof depth === "number" && Number.isFinite(depth) ? depth : 0,
+          role: resolveRole(role),
+          ...(typeof scan === "boolean" ? { should_scan: scan } : {}),
+        },
+      ]);
+    }
+  };
+
   const rawTavernHelper: Record<string, unknown> = {
     getAllVariables,
     getVariables,
@@ -2867,6 +4146,7 @@ export function installTavernBridge(
     setChatMessages,
     createChatMessages,
     deleteChatMessages,
+    rotateChatMessage,
     getCurrentMessageId,
     getLastMessageId,
     getCharWorldbookNames,
@@ -2890,6 +4170,7 @@ export function installTavernBridge(
     injectPrompts,
     uninjectPrompts,
     getInjectedPrompts,
+    setExtensionPrompt,
     getWorldbook: getLorebookEntries,
     replaceWorldbook: setLorebookEntries,
     createWorldbookEntries: createLorebookEntries,
@@ -2906,12 +4187,15 @@ export function installTavernBridge(
     replaceAudioList,
     setAudioSettings,
     getAudioSettings,
+    AudioManager: audioManagerApi,
     getPresetNames,
     getLoadedPresetName,
     getTavernVersion,
     getTavernHelperVersion,
     getPreset,
     replacePreset,
+    setPreset,
+    loadPreset,
     updatePresetWith,
     getScriptId,
     getScriptName,
@@ -2923,6 +4207,7 @@ export function installTavernBridge(
     getButtonEvent,
     eventOnButton,
     QuickReply: quickReplyHelper,
+    stMemoryEnhancement: stMemoryEnhancementShim,
     getTavernRegexes,
     replaceTavernRegexes,
     updateTavernRegexesWith,
@@ -2966,6 +4251,30 @@ export function installTavernBridge(
   };
 
   const tavernHelperProxy = wrapApiWithDiagnostics(rawTavernHelper, "TavernHelper", diagnostics);
+  rawTavernHelper.api = tavernHelperProxy;
+
+  const getMvuData = (option?: unknown) => {
+    const { messageId } = extractScope(option);
+    const resolved = resolveMessageStatData(messageId);
+    const prevForDiff =
+      messageId !== undefined && messageId > 0
+        ? resolveMessageStatData(messageId - 1)
+        : previousStatData;
+    return {
+      stat_data: resolved,
+      display_data: deepClone(resolved),
+      delta_data: computeDeltaData(prevForDiff, resolved),
+      initialized_lorebooks: {},
+    };
+  };
+
+  const replaceMvuData = (nextData: Record<string, unknown>, option?: unknown) => {
+    if (nextData && typeof nextData === "object") {
+      previousStatData = deepClone(statData);
+      replaceVariables(nextData.stat_data ? nextData : { stat_data: nextData }, option);
+    }
+    return Promise.resolve(true);
+  };
 
   const rawMvu: Record<string, unknown> = {
     events: {
@@ -2979,21 +4288,10 @@ export function installTavernBridge(
     registerMvuSchema,
     registerVariableSchema,
     isDuringExtraAnalysis: () => false,
-    getMvuData: (option?: unknown) => {
-      const { messageId } = extractScope(option);
-      const resolved = resolveMessageStatData(messageId);
-      return {
-        stat_data: resolved,
-        display_data: deepClone(resolved),
-        delta_data: {},
-      };
-    },
-    replaceMvuData: (nextData: Record<string, unknown>, option?: unknown) => {
-      if (nextData && typeof nextData === "object") {
-        replaceVariables(nextData.stat_data ? nextData : { stat_data: nextData }, option);
-      }
-      return Promise.resolve(true);
-    },
+    getMvuData,
+    getVariables: getMvuData,
+    replaceMvuData,
+    setMvuData: replaceMvuData,
     getRecordFromMvuData: (
       mvuData: { stat_data?: Record<string, unknown> } | null | undefined,
       path: string,
@@ -3038,15 +4336,42 @@ export function installTavernBridge(
       emitFromHost("mag_variable_updated", singlePayload);
       return true;
     },
-    parseMessage: async () => ({
-      stat_data: deepClone(statData),
-      display_data: deepClone(statData),
-      delta_data: {},
-    }),
+    parseMessage: async (message?: unknown, oldData?: Record<string, unknown>) => {
+      const hasOldData = Boolean(oldData && typeof oldData === "object");
+      const rawOldStat = hasOldData
+        ? oldData!.stat_data && typeof oldData!.stat_data === "object"
+          ? (oldData!.stat_data as Record<string, unknown>)
+          : (oldData as Record<string, unknown>)
+        : statData;
+      const baseStat = deepClone(rawOldStat);
+      const parsed = parseMvuMessageContent(String(message ?? ""), baseStat);
+      let nextStat = parsed.stat_data;
+      const schemaApplied = applyRegisteredMvuSchemas(nextStat);
+      if (schemaApplied.changed) {
+        nextStat = schemaApplied.next;
+      }
+      const deltaData = computeDeltaData(baseStat, nextStat);
+      if (!hasOldData && parsed.appliedOps > 0) {
+        previousStatData = deepClone(baseStat);
+      }
+      const prevLorebooks =
+        hasOldData &&
+        oldData!.initialized_lorebooks &&
+        typeof oldData!.initialized_lorebooks === "object"
+          ? deepClone(oldData!.initialized_lorebooks as Record<string, unknown>)
+          : {};
+      return {
+        stat_data: nextStat,
+        display_data: deepClone(nextStat),
+        delta_data: deltaData,
+        initialized_lorebooks: prevLorebooks,
+      };
+    },
     isMvuAvailable: () => true,
   };
 
   const mvuProxy = wrapApiWithDiagnostics(rawMvu, "Mvu", diagnostics);
+  rawTavernHelper.Mvu = mvuProxy;
 
   const getCurrentChatId = () => String(seed.sessionId || "elaina_theater");
   const getRequestHeaders = () => ({ "Content-Type": "application/json" });
@@ -3142,24 +4467,8 @@ export function installTavernBridge(
       ToolManager,
       unregisterFunctionTool,
       substituteParams: substitudeMacros,
-      setExtensionPrompt: (key: string, value: string, position?: number, depth?: number) => {
-        const cleanKey = String(key ?? "").trim();
-        if (!cleanKey) return;
-        const text = String(value ?? "");
-        if (!text) {
-          uninjectPrompts([cleanKey]);
-        } else {
-          injectPrompts([
-            {
-              id: cleanKey,
-              content: text,
-              position: position === 1 ? "in_chat" : "in_chat",
-              depth: typeof depth === "number" && Number.isFinite(depth) ? depth : 0,
-              role: "system",
-            },
-          ]);
-        }
-      },
+      setExtensionPrompt,
+      TavernHelper: tavernHelperProxy,
       extensionSettings: extensionSettingsCache,
       extension_settings: extensionSettingsCache,
       powerUserSettings,
@@ -3290,11 +4599,19 @@ export function installTavernBridge(
     eventSource: eventSourceObj,
     event_types: tavernEvents,
     substituteParams: substitudeMacros,
-    generating: false,
+    setExtensionPrompt,
+    TavernHelper: tavernHelperProxy,
     libs: libsShim,
     getContext: buildSillyTavernContext,
   };
   Object.defineProperties(rawSillyTavern, {
+    generating: {
+      enumerable: true,
+      get: () => isCurrentlyGenerating,
+      set: (v: unknown) => {
+        isCurrentlyGenerating = Boolean(v);
+      },
+    },
     name1: {
       enumerable: true,
       get: () => getCurrentPersonaName(),
@@ -3340,6 +4657,7 @@ export function installTavernBridge(
     },
   });
   const sillyTavernProxy = wrapApiWithDiagnostics(rawSillyTavern, "SillyTavern", diagnostics);
+  rawTavernHelper.SillyTavern = sillyTavernProxy;
 
   const ejsTemplate = createEjsTemplateRuntime({
     getVariables: (scope) =>
@@ -3381,6 +4699,9 @@ export function installTavernBridge(
     getCharName: () => String(seed.charData?.name || ""),
     getUserName: () => getCurrentPersonaName(),
     getHistoryMessages: () => chatMessages.map((m) => String(m.message || "")),
+    getMessageCount: () => chatMessages.length,
+    isFirstTurn: () => chatMessages.length <= 1,
+    getRunType: () => lastGenerationType || "normal",
     getLastUserMessage: () => {
       for (let i = chatMessages.length - 1; i >= 0; i -= 1) {
         if (chatMessages[i]?.is_user || chatMessages[i]?.role === "user") {
@@ -3446,6 +4767,7 @@ export function installTavernBridge(
       updateScriptButtonsWith: scopedUpdateScriptButtonsWith,
     };
     const scopedHelper = wrapApiWithDiagnostics(scopedRaw, "TavernHelper", diagnostics);
+    scopedRaw.api = scopedHelper;
     return {
       TavernHelper: scopedHelper,
       getScriptId: scopedGetScriptId,
@@ -3459,6 +4781,43 @@ export function installTavernBridge(
     };
   };
 
+  const rawBuiltin: Record<string, unknown> = {
+    duringGenerating: () => isCurrentlyGenerating,
+    isGenerating: () => isCurrentlyGenerating,
+    getContext: buildSillyTavernContext,
+    addOneMessage: async (mes: unknown, _options?: unknown) => {
+      if (typeof mes === "string") {
+        const clean = mes.trim();
+        if (!clean) return undefined;
+        return createChatMessages([{ role: "assistant", message: clean }]);
+      }
+      if (mes && typeof mes === "object") {
+        const rec = mes as Record<string, unknown>;
+        const text = String(rec.mes ?? rec.message ?? "").trim();
+        if (!text) return undefined;
+        const role: "user" | "assistant" =
+          rec.is_user === true || rec.role === "user" ? "user" : "assistant";
+        return createChatMessages([{ role, message: text }]);
+      }
+      return undefined;
+    },
+    saveChat: async () => true,
+    saveSettingsDebounced,
+    saveSettings,
+    saveMetadataDebounced,
+    saveMetadata,
+    reloadCurrentChat: async () => true,
+    stopGeneration,
+    deleteLastMessage,
+    getCurrentChatId,
+    substituteParams: substitudeMacros,
+    triggerSlash,
+    executeSlashCommands: (cmd: string) => triggerSlash(cmd),
+    executeSlashCommandsWithOptions: (cmd: string) => triggerSlash(cmd),
+  };
+  const builtinProxy = wrapApiWithDiagnostics(rawBuiltin, "builtin", diagnostics);
+  rawTavernHelper.builtin = builtinProxy;
+
   const win = window as unknown as Record<string, unknown>;
   win.__elainaCreateScopedScriptBridge = createScopedScriptBridge;
   win.__elainaSeedScriptButtons = seedScriptButtonsFor;
@@ -3469,6 +4828,7 @@ export function installTavernBridge(
   win.setVar = setVar;
   win.TavernHelper = tavernHelperProxy;
   win.tavernHelper = tavernHelperProxy;
+  win.builtin = builtinProxy;
   win.EjsTemplate = ejsTemplate;
   win.tavern_events = tavernEvents;
   win.iframe_events = iframeEvents;
@@ -3486,6 +4846,7 @@ export function installTavernBridge(
   win.setChatMessages = setChatMessages;
   win.createChatMessages = createChatMessages;
   win.deleteChatMessages = deleteChatMessages;
+  win.rotateChatMessage = rotateChatMessage;
   win.getCurrentMessageId = getCurrentMessageId;
   win.getLastMessageId = getLastMessageId;
   win.getCharWorldbookNames = getCharWorldbookNames;
@@ -3509,10 +4870,13 @@ export function installTavernBridge(
   win.injectPrompts = injectPrompts;
   win.uninjectPrompts = uninjectPrompts;
   win.getInjectedPrompts = getInjectedPrompts;
+  win.setExtensionPrompt = setExtensionPrompt;
   win.powerUserSettings = powerUserSettings;
   win.SlashCommandParser = SlashCommandParser;
   win.registerSlashCommand = registerSlashCommand;
   win.QuickReply = quickReplyHelper;
+  win.stMemoryEnhancement = stMemoryEnhancementShim;
+  win.AudioManager = audioManagerApi;
   win.getWorldbook = getLorebookEntries;
   win.replaceWorldbook = setLorebookEntries;
   win.createWorldbookEntries = createLorebookEntries;
@@ -3537,6 +4901,8 @@ export function installTavernBridge(
   win.getTavernHelperVersion = getTavernHelperVersion;
   win.getPreset = getPreset;
   win.replacePreset = replacePreset;
+  win.setPreset = setPreset;
+  win.loadPreset = loadPreset;
   win.updatePresetWith = updatePresetWith;
   win.getScriptId = getScriptId;
   win.getScriptName = getScriptName;
@@ -3635,11 +5001,21 @@ export function installTavernBridge(
       } else if ("statData" in nextSeed || "variables" in nextSeed) {
         hasDeferredLocalSeedSync = true;
       }
+      if ("previousStatData" in nextSeed) {
+        previousStatData =
+          seed.previousStatData && typeof seed.previousStatData === "object"
+            ? deepClone(seed.previousStatData)
+            : {};
+      }
       if ("charVars" in nextSeed && seed.charVars && typeof seed.charVars === "object") {
-        const nextChar = hydrateVarRecord(seed.charVars);
-        if (JSON.stringify(nextChar) !== JSON.stringify(charVarsCache)) {
-          charVarsCache = nextChar;
-          varsChanged = true;
+        if (inFlightCharWrites === 0) {
+          const nextChar = hydrateVarRecord(seed.charVars);
+          if (JSON.stringify(nextChar) !== JSON.stringify(charVarsCache)) {
+            charVarsCache = nextChar;
+            varsChanged = true;
+          }
+        } else {
+          hasDeferredCharSeedSync = true;
         }
       }
       if ("globalVars" in nextSeed && seed.globalVars && typeof seed.globalVars === "object") {
@@ -3677,6 +5053,7 @@ export function installTavernBridge(
     },
     emitEvent: (name: string, payload?: unknown, args?: unknown[]) => {
       if (name === "generation_started") {
+        isCurrentlyGenerating = true;
         if (typeof payload === "string" && payload.trim()) {
           lastGenerationType = payload.trim();
         } else if (
@@ -3686,6 +5063,8 @@ export function installTavernBridge(
         ) {
           lastGenerationType = String((payload as { type: string }).type).trim() || "normal";
         }
+      } else if (name === "generation_ended" || name === "generation_stopped") {
+        isCurrentlyGenerating = false;
       }
       emitFromHost(name, payload, args);
     },
@@ -3702,21 +5081,26 @@ export function installTavernBridge(
       if (injectedPromptsMap.size > 0) {
         const onceIds: string[] = [];
         for (const inj of injectedPromptsMap.values()) {
-          if (!inj.content) continue;
+          if (!inj.content || inj.position === "none") continue;
           const role =
             inj.role === "user" || inj.role === "assistant" || inj.role === "system"
               ? inj.role
               : "system";
-          const entry = { role, content: inj.content };
-          if (inj.position === "before_prompt" || inj.position === "top") {
-            currentMessages.unshift(entry);
-          } else if (inj.position === "after_prompt" || inj.position === "bottom") {
-            currentMessages.push(entry);
-          } else {
-            const insertIdx = Math.max(0, currentMessages.length - Math.max(0, inj.depth));
-            currentMessages.splice(insertIdx, 0, entry);
+          const alreadyMerged = currentMessages.some(
+            (m) => m && m.role === role && m.content === inj.content,
+          );
+          if (!alreadyMerged) {
+            const entry = { role, content: inj.content };
+            if (inj.position === "before_prompt" || inj.position === "top") {
+              currentMessages.unshift(entry);
+            } else if (inj.position === "after_prompt" || inj.position === "bottom") {
+              currentMessages.push(entry);
+            } else {
+              const insertIdx = Math.max(0, currentMessages.length - Math.max(0, inj.depth));
+              currentMessages.splice(insertIdx, 0, entry);
+            }
           }
-          if (inj.once && !dryRun) {
+          if ((inj.once || inj.ephemeral) && !dryRun) {
             onceIds.push(inj.id);
           }
         }
@@ -3819,5 +5203,6 @@ export function installTavernBridge(
 
       return Array.isArray(currentMessages) ? currentMessages : [];
     },
+    hasRenderEventListeners,
   };
 }

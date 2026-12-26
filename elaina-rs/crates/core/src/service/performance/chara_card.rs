@@ -600,6 +600,8 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
                 .and_then(value_as_usize_lenient)
                 .filter(|&v| v > 0)
                 .or(book_scan_depth);
+            let outlet_name = parse_lore_outlet_name(item);
+            let delay_until_recursion = parse_lore_delay_until_recursion(item);
             let extensions = item
                 .get("extensions")
                 .filter(|v| !v.is_null())
@@ -633,15 +635,60 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
                 probability,
                 group,
                 group_weight,
+                outlet_name,
+                delay_until_recursion,
                 extensions,
             })
         })
         .collect()
 }
 
+pub(crate) fn parse_lore_outlet_name(item: &Value) -> Option<String> {
+    item.get("outletName")
+        .or_else(|| item.get("outlet_name"))
+        .or_else(|| item.get("extensions").and_then(|e| e.get("outletName")))
+        .or_else(|| item.get("extensions").and_then(|e| e.get("outlet_name")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+pub(crate) fn parse_lore_delay_until_recursion(item: &Value) -> Option<u32> {
+    let val = item
+        .get("delayUntilRecursion")
+        .or_else(|| item.get("delay_until_recursion"))
+        .or_else(|| {
+            item.get("extensions")
+                .and_then(|e| e.get("delay_until_recursion"))
+        })
+        .or_else(|| {
+            item.get("extensions")
+                .and_then(|e| e.get("delayUntilRecursion"))
+        })?;
+    match val {
+        Value::Bool(true) => Some(1),
+        Value::Bool(false) | Value::Null => None,
+        Value::Number(_) => value_as_u64_lenient(val)
+            .filter(|&v| v > 0)
+            .map(|v| v.min(u32::MAX as u64) as u32),
+        Value::String(s) => {
+            let t = s.trim();
+            if t.eq_ignore_ascii_case("true") {
+                Some(1)
+            } else if t.eq_ignore_ascii_case("false") || t.is_empty() {
+                None
+            } else {
+                t.parse::<u32>().ok().filter(|&v| v > 0)
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_lore_position(item: &Value) -> LorebookPosition {
     // In SillyTavern CCv2/v3 character_book entries, top-level `position` is constrained to
-    // `"before_char"` / `"after_char"` while the real ST position (`4` = AtDepth) lives in
+    // `"before_char"` / `"after_char"` while the real ST position (`0..=7`) lives in
     // `extensions.position`. Prefer non-null `extensions.position` first, falling back to top-level.
     let pos = item
         .get("extensions")
@@ -651,12 +698,24 @@ pub(crate) fn parse_lore_position(item: &Value) -> LorebookPosition {
     match pos {
         Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
             "before_char" | "beforechar" | "0" => LorebookPosition::BeforeChar,
+            "after_char" | "afterchar" | "1" => LorebookPosition::AfterChar,
+            "an_top" | "antop" | "before_an" | "2" => LorebookPosition::ANTop,
+            "an_bottom" | "anbottom" | "after_an" | "3" => LorebookPosition::ANBottom,
             "at_depth" | "in_chat" | "4" => LorebookPosition::AtDepth,
+            "em_top" | "emtop" | "before_em" | "5" => LorebookPosition::EMTop,
+            "em_bottom" | "embottom" | "after_em" | "6" => LorebookPosition::EMBottom,
+            "outlet" | "7" => LorebookPosition::Outlet,
             _ => LorebookPosition::AfterChar,
         },
         Some(Value::Number(n)) => match n.as_u64() {
             Some(0) => LorebookPosition::BeforeChar,
+            Some(1) => LorebookPosition::AfterChar,
+            Some(2) => LorebookPosition::ANTop,
+            Some(3) => LorebookPosition::ANBottom,
             Some(4) => LorebookPosition::AtDepth,
+            Some(5) => LorebookPosition::EMTop,
+            Some(6) => LorebookPosition::EMBottom,
+            Some(7) => LorebookPosition::Outlet,
             _ => LorebookPosition::AfterChar,
         },
         _ => LorebookPosition::AfterChar,
@@ -820,6 +879,7 @@ pub(crate) fn parse_regex_script_value(item: &Value, idx: usize) -> Option<Regex
                 Value::Number(n) => match n.as_u64() {
                     Some(1) => placement.push(RegexPlacement::UserInput),
                     Some(2) => placement.push(RegexPlacement::AiOutput),
+                    Some(3) => placement.push(RegexPlacement::SlashCommand),
                     Some(5) => placement.push(RegexPlacement::WorldInfo),
                     Some(6) => placement.push(RegexPlacement::Reasoning),
                     _ => {}
@@ -828,6 +888,9 @@ pub(crate) fn parse_regex_script_value(item: &Value, idx: usize) -> Option<Regex
                     "1" | "user_input" | "user" => placement.push(RegexPlacement::UserInput),
                     "2" | "ai_output" | "ai" | "assistant" => {
                         placement.push(RegexPlacement::AiOutput)
+                    }
+                    "3" | "slash" | "slash_command" | "slashcommand" => {
+                        placement.push(RegexPlacement::SlashCommand)
                     }
                     "5" | "world_info" | "worldinfo" | "lorebook" => {
                         placement.push(RegexPlacement::WorldInfo)

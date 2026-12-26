@@ -24,7 +24,13 @@ import {
   type CapturedTheaterHtmlWidget,
   type TavernProseOrHtmlSegment,
 } from "./theaterDisplayRegex";
-import { buildCanonicalTheaterTurn } from "./theaterTurnPipeline";
+import {
+  buildCanonicalTheaterTurn,
+  type TheaterPresetMetaKind,
+  type TheaterPresetMetaNote,
+} from "./theaterTurnPipeline";
+
+export type { TheaterPresetMetaKind, TheaterPresetMetaNote };
 
 export type TavernCompatHtmlWidgetItem = CapturedTheaterHtmlWidget;
 
@@ -47,6 +53,8 @@ export interface TavernCompatPreparedPage {
    * Shadow DOM widgets on the same turn still receive the preset's visual styling.
    */
   sharedStyles?: string[];
+  /** Unified cross-preset auxiliary notes rendered in the quiet Preset Meta Rail. */
+  presetMetaNotes?: TheaterPresetMetaNote[];
 }
 
 export {
@@ -100,5 +108,8 @@ export function prepareTavernCompatPageContent(params: {
     inlineWidgets: canonical.inlineWidgets,
     statusWidgets: canonical.statusWidgets,
     ...(canonical.sharedStyles.length > 0 ? { sharedStyles: canonical.sharedStyles } : {}),
+    ...(canonical.presetMetaNotes.length > 0
+      ? { presetMetaNotes: canonical.presetMetaNotes }
+      : {}),
   };
 }

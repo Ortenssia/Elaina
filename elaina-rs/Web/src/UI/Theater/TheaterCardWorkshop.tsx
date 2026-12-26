@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
+  THEATER_LOREBOOK_POSITION_OPTIONS,
   theaterApi,
   type TheaterCardCopilotProposal,
   type TheaterCardLintReport,
@@ -11,6 +12,7 @@ import {
 } from "../../Service/theaterApi";
 import type { TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
+import { Select } from "../ui/select";
 import { theaterFoley } from "./theaterFoley";
 import { TheaterLightShadowWidget } from "./renderers/TheaterLightShadowWidget";
 
@@ -581,6 +583,12 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                 position: (raw.position as TheaterLorebookPosition) ?? base.position,
                 depth: typeof raw.depth === "number" ? raw.depth : base.depth,
                 order: typeof raw.order === "number" ? raw.order : base.order,
+                outletName:
+                  raw.outletName !== undefined ? raw.outletName : base.outletName,
+                delayUntilRecursion:
+                  raw.delayUntilRecursion !== undefined
+                    ? raw.delayUntilRecursion
+                    : base.delayUntilRecursion,
                 enabled: typeof raw.enabled === "boolean" ? raw.enabled : true,
               };
               if (existingIdx >= 0) {
@@ -783,9 +791,9 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
     alwaysOnTokens > 8000 ? "#963434" : alwaysOnTokens > 4000 ? "#B07A28" : "#2E6A4E";
 
   const inputCls =
-    "w-full rounded-[7px] border border-[#D4C2A2] bg-[#FFFDF8] px-2.5 py-1.5 text-[12.5px] text-[#2F2418] focus:border-[#8E3535] focus:outline-none";
+    "w-full rounded-[7px] border border-[#D4C2A2] bg-[#FFFDF8] px-3 py-1.5 text-[13px] text-[#2F2418] focus:border-[#8E3535] focus:outline-none";
   const textareaCls =
-    "w-full rounded-[8px] border border-[#D4C2A2] bg-[#FFFDF8] px-3 py-2 text-[12.5px] leading-[1.7] text-[#2F2418] focus:border-[#8E3535] focus:outline-none resize-y select-text";
+    "w-full rounded-[8px] border border-[#D4C2A2] bg-[#FFFDF8] px-3 py-2 text-[13px] leading-[1.72] text-[#2F2418] focus:border-[#8E3535] focus:outline-none resize-y select-text";
 
   return (
     <div
@@ -820,20 +828,23 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
       />
 
       {/* Top Workshop Bar */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#DCCAA8] bg-[#F3E8D3]/88 px-3.5 py-2">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#DCCAA8] bg-[#F3E8D3]/88 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <div className="flex items-baseline gap-2 shrink-0">
-            <span className="text-[15px] font-semibold tracking-[0.06em] text-[#2B2015]">
+            <span className="text-[16px] font-semibold tracking-[0.06em] text-[#2B2015]">
               写卡工坊
             </span>
-            <span className="text-[11px] text-[#8E7858]">创作 · 预览 · 热试玩 · 导出</span>
+            <span className="hidden xl:inline text-[12px] text-[#8E7858]">
+              创作 · 预览 · 热试玩 · 导出
+            </span>
           </div>
 
-          <select
+          <Select
+            tone="auto"
+            size="sm"
             aria-label="选择正在编辑的角色卡"
             value={draft.id || "__new__"}
-            onChange={(e) => {
-              const id = e.target.value;
+            onChange={(id) => {
               if (id === "__new__" || id === draft.id) return;
               const found = cards.find((c) => c.id === id);
               if (found && confirmDiscardIfDirty(`切换到「${found.name}」`)) {
@@ -848,41 +859,42 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                 }
               }
             }}
-            className="max-w-[210px] rounded-[7px] border border-[#C8B289] bg-[#FFFDF8] px-2 py-1 text-[12px] text-[#2F2418] focus:border-[#8E3535] focus:outline-none"
-          >
-            {!draft.id && <option value="__new__">（新草稿）{draft.name}</option>}
-            {cards.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
+            className="w-auto min-w-[160px] max-w-[230px]"
+            options={[
+              ...(!draft.id ? [{ value: "__new__", label: `（新草稿）${draft.name}` }] : []),
+              ...cards.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+          />
 
-          <GrimoireButton variant="parchment" size="xs" onClick={handleNewBlankCard}>
-            + 新建卡
-          </GrimoireButton>
-          <GrimoireButton
-            variant="parchment"
-            size="xs"
-            disabled={saving || !draft.id}
-            onClick={() => void handleDuplicateCurrent()}
-            title="复制当前角色卡为独立草稿用于二创改写"
-          >
-            复刻二创
-          </GrimoireButton>
-          <GrimoireButton
-            variant="parchment"
-            size="xs"
-            onClick={() => materialFileRef.current?.click()}
-            title="导入本地 .txt / .md 设定或大纲素材供右侧 AI 助手提炼成卡"
-          >
-            导入素材
-          </GrimoireButton>
+          <span aria-hidden="true" className="hidden sm:block h-4 w-px bg-[#D4C09B]" />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <GrimoireButton variant="parchment" size="xs" onClick={handleNewBlankCard}>
+              + 新建卡
+            </GrimoireButton>
+            <GrimoireButton
+              variant="parchment"
+              size="xs"
+              disabled={saving || !draft.id}
+              onClick={() => void handleDuplicateCurrent()}
+              title="复制当前角色卡为独立草稿用于二创改写"
+            >
+              复刻二创
+            </GrimoireButton>
+            <GrimoireButton
+              variant="parchment"
+              size="xs"
+              onClick={() => materialFileRef.current?.click()}
+              title="导入本地 .txt / .md 设定或大纲素材供右侧 AI 助手提炼成卡"
+            >
+              导入素材
+            </GrimoireButton>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {notice && (
-            <span className="max-w-[280px] truncate rounded-[6px] border border-[#D4B98C] bg-[#FDF6E7] px-2 py-0.5 text-[11px] text-[#7A3528]">
+            <span className="max-w-[280px] truncate rounded-[6px] border border-[#D4B98C] bg-[#FDF6E7] px-2.5 py-1 text-[12px] text-[#7A3528]">
               {notice}
             </span>
           )}
@@ -903,6 +915,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
           >
             {playtesting ? "拉起试玩…" : "▶ 一键热试玩"}
           </GrimoireButton>
+          <span aria-hidden="true" className="hidden sm:block h-4 w-px bg-[#D4C09B]" />
           <GrimoireButton
             variant="parchment"
             size="xs"
@@ -919,10 +932,10 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
       </header>
 
       {/* Main 3-Column Studio */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[216px_minmax(0,1fr)_348px]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[232px_minmax(0,1fr)_360px]">
         {/* Left Column: 6 Sections + Real-BPE Token Meter */}
-        <aside className="flex min-h-0 flex-col justify-between border-r border-[#DFCEA9] bg-[#F7EEDD]/65 p-2.5 overflow-y-auto">
-          <nav className="space-y-1">
+        <aside className="flex min-h-0 flex-col justify-between border-r border-[#DFCEA9] bg-[#F7EEDD]/65 p-3 overflow-y-auto">
+          <nav className="space-y-1.5">
             {(
               [
                 ["basic", "基础设定", "角色核心与背景"],
@@ -952,42 +965,42 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                     theaterFoley.playClick("soft");
                     setSection(key);
                   }}
-                  className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                  className={`w-full rounded-[8px] border px-3 py-2.5 text-left transition-colors cursor-pointer ${
                     active
                       ? "border-[#9E3B49]/55 bg-[#F4E3D7]/85 text-[#7A2A34] shadow-xs"
                       : "border-transparent text-[#4B3A29] hover:border-[#D8C5A0] hover:bg-[#FBF6EA]"
                   }`}
                 >
-                  <div className="flex items-center justify-between text-[12.5px] font-medium">
+                  <div className="flex items-center justify-between text-[13px] font-medium">
                     <span>{label}</span>
                     {key === "export" && lintReport && lintReport.errorCount > 0 && (
-                      <span className="rounded-full bg-[#963434] px-1.5 py-[1px] text-[9.5px] text-white">
+                      <span className="rounded-full bg-[#963434] px-1.5 py-0.5 font-mono text-[12px] leading-none text-white">
                         {lintReport.errorCount}
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 truncate text-[10.5px] text-[#836E55]">{sub}</div>
+                  <div className="mt-0.5 truncate text-[12px] text-[#836E55]">{sub}</div>
                 </button>
               );
             })}
           </nav>
 
           {/* Real BPE Token Budget Gauge */}
-          <div className="mt-3 rounded-[9px] border border-[#D8C5A0] bg-[#FBF6EB] p-2.5 text-[11px]">
-            <div className="mb-1 flex items-center justify-between">
+          <div className="mt-3.5 rounded-[9px] border border-[#D8C5A0] bg-[#FBF6EB] p-3 text-[12px]">
+            <div className="mb-1.5 flex items-center justify-between">
               <span className="font-semibold text-[#3B2C1D]">开局常驻预算</span>
               <span className="font-mono font-semibold" style={{ color: budgetColor }}>
                 {alwaysOnTokens} tok
               </span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E8DAC0]">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-[#E8DAC0]">
               <div
                 className="h-full rounded-full transition-all"
                 style={{ width: `${budgetPct}%`, backgroundColor: budgetColor }}
               />
             </div>
             {lintReport && (
-              <div className="mt-2 grid grid-cols-2 gap-x-2 gap-y-0.5 font-mono text-[10px] text-[#756147]">
+              <div className="mt-2.5 grid grid-cols-2 gap-x-2 gap-y-1 font-mono text-[12px] text-[#756147]">
                 <span>人设 {lintReport.tokenBudget.description}</span>
                 <span>场景 {lintReport.tokenBudget.scenario}</span>
                 <span>蓝灯 {lintReport.tokenBudget.constantLorebook}</span>
@@ -1000,12 +1013,14 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
         </aside>
 
         {/* Center Column: Active Section Canvas */}
-        <main className="min-h-0 overflow-y-auto p-4 space-y-4">
+        <main className="min-h-0 overflow-y-auto p-5 space-y-5">
           {section === "basic" && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_110px_1fr]">
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-[1fr_120px_1fr]">
                 <div>
-                  <label className="mb-1 block text-[11.5px] text-[#6D5A42]">角色 / 世界名称</label>
+                  <label className="mb-1.5 block text-[12.5px] font-medium text-[#5E4B35]">
+                    角色 / 世界名称
+                  </label>
                   <input
                     className={inputCls}
                     value={draft.name}
@@ -1014,7 +1029,9 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] text-[#6D5A42]">版本号</label>
+                  <label className="mb-1.5 block text-[12.5px] font-medium text-[#5E4B35]">
+                    版本号
+                  </label>
                   <input
                     className={`${inputCls} font-mono`}
                     value={draft.characterVersion ?? ""}
@@ -1025,7 +1042,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] text-[#6D5A42]">
+                  <label className="mb-1.5 block text-[12.5px] font-medium text-[#5E4B35]">
                     标签（逗号分隔）
                   </label>
                   <input
@@ -1046,11 +1063,11 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               </div>
 
               <div>
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <label className="text-[11.5px] font-medium text-[#4A3828]">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="text-[12.5px] font-medium text-[#4A3828]">
                     核心人设（Description）
                   </label>
-                  <div className="flex items-center gap-1.5 text-[10.5px]">
+                  <div className="flex items-center gap-2 text-[12px]">
                     <button
                       type="button"
                       disabled={copilotBusy}
@@ -1059,7 +1076,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                           "请基于当前内容扩写并具象化核心人设（外貌细节、性格底线、说话习惯、隐藏软肋），通过 set_field 提案返回。",
                         )
                       }
-                      className="rounded border border-[#C5A265]/60 bg-[#FBF6EA] px-2 py-0.5 text-[#6D5231] hover:border-[#8E3535] hover:text-[#7D2828] cursor-pointer"
+                      className="rounded border border-[#C5A265]/60 bg-[#FBF6EA] px-2.5 py-1 text-[#6D5231] hover:border-[#8E3535] hover:text-[#7D2828] cursor-pointer"
                     >
                       ✦ AI 扩写
                     </button>
@@ -1071,7 +1088,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                           "请将当前核心人设中偏重的世界观/地点/次要人物拆成 3~5 条绿灯世界书条目（配精准关键词），同时精简主设定常驻 Token。",
                         )
                       }
-                      className="rounded border border-[#C5A265]/60 bg-[#FBF6EA] px-2 py-0.5 text-[#6D5231] hover:border-[#8E3535] hover:text-[#7D2828] cursor-pointer"
+                      className="rounded border border-[#C5A265]/60 bg-[#FBF6EA] px-2.5 py-1 text-[#6D5231] hover:border-[#8E3535] hover:text-[#7D2828] cursor-pointer"
                     >
                       ✦ 拆进世界书
                     </button>
@@ -1086,9 +1103,9 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-[11.5px] text-[#6D5A42]">
+                  <label className="mb-1.5 block text-[12.5px] font-medium text-[#5E4B35]">
                     性格摘要（Personality）
                   </label>
                   <textarea
@@ -1100,7 +1117,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11.5px] text-[#6D5A42]">
+                  <label className="mb-1.5 block text-[12.5px] font-medium text-[#5E4B35]">
                     初始场景与关系背景（Scenario）
                   </label>
                   <textarea
@@ -1113,13 +1130,13 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                 </div>
               </div>
 
-              <details className="rounded-[9px] border border-[#DECBA8] bg-[#FBF6EB]/75 p-3">
-                <summary className="cursor-pointer text-[12px] font-medium text-[#5A4632]">
+              <details className="rounded-[9px] border border-[#DECBA8] bg-[#FBF6EB]/75 p-3.5">
+                <summary className="cursor-pointer text-[13px] font-medium text-[#5A4632]">
                   进阶字段（对话范例 / 系统覆盖 / Post-History / 作者说明）
                 </summary>
-                <div className="mt-3 space-y-3">
+                <div className="mt-3.5 space-y-3.5">
                   <div>
-                    <label className="mb-1 block text-[11px] text-[#6D5A42]">
+                    <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
                       对话文风范例（mes_example）
                     </label>
                     <textarea
@@ -1130,9 +1147,9 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       placeholder="<START>\n{{user}}: …\n{{char}}: …"
                     />
                   </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
                     <div>
-                      <label className="mb-1 block text-[11px] text-[#6D5A42]">
+                      <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
                         卡内系统指令（system_prompt）
                       </label>
                       <textarea
@@ -1145,7 +1162,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] text-[#6D5A42]">
+                      <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
                         历史后置提示（post_history_instructions）
                       </label>
                       <textarea
@@ -1162,7 +1179,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                     </div>
                   </div>
                   <div>
-                    <label className="mb-1 block text-[11px] text-[#6D5A42]">
+                    <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
                       作者说明（creator_notes，不发给模型）
                     </label>
                     <textarea
@@ -1181,11 +1198,11 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
 
           {section === "greetings" && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="text-[12.5px] font-semibold text-[#3B2C1D]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[13.5px] font-semibold text-[#3B2C1D]">
                   开场白剧本（支持多分支开局切换）
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <GrimoireButton
                     variant="parchment"
                     size="xs"
@@ -1214,8 +1231,8 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-[9px] border border-[#D8C5A0] bg-[#FBF6EB]/80 p-3">
-                <div className="mb-1.5 flex items-center justify-between text-[11.5px]">
+              <div className="rounded-[9px] border border-[#D8C5A0] bg-[#FBF6EB]/80 p-3.5">
+                <div className="mb-2 flex items-center justify-between text-[12.5px]">
                   <span className="font-semibold text-[#7A2A34]">主开场白 #1（First Message）</span>
                   <button
                     type="button"
@@ -1225,7 +1242,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                         "请润色主开场白 #1，去掉套话与空洞形容，增强感官细节与开局悬念，通过 set_field(firstMes) 提案返回。",
                       )
                     }
-                    className="rounded border border-[#C5A265]/60 px-2 py-0.5 text-[10.5px] text-[#6D5231] hover:border-[#8E3535] cursor-pointer"
+                    className="rounded border border-[#C5A265]/60 px-2.5 py-1 text-[12px] text-[#6D5231] hover:border-[#8E3535] cursor-pointer"
                   >
                     ✦ AI 去套话润色
                   </button>
@@ -1242,9 +1259,9 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               {(draft.alternateGreetings ?? []).map((alt, idx) => (
                 <div
                   key={`alt-greeting-${idx}`}
-                  className="rounded-[9px] border border-[#DECBA8] bg-[#FFFDF8] p-3"
+                  className="rounded-[9px] border border-[#DECBA8] bg-[#FFFDF8] p-3.5"
                 >
-                  <div className="mb-1.5 flex items-center justify-between text-[11.5px]">
+                  <div className="mb-2 flex items-center justify-between text-[12.5px]">
                     <span className="font-medium text-[#4A3828]">备用开场白 #{idx + 2}</span>
                     <button
                       type="button"
@@ -1257,7 +1274,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                           ),
                         }));
                       }}
-                      className="text-[11px] text-[#963434] hover:underline cursor-pointer"
+                      className="text-[12px] text-[#963434] hover:underline cursor-pointer"
                     >
                       删除
                     </button>
@@ -1283,9 +1300,9 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
           )}
 
           {section === "worldbook" && (
-            <div className="grid min-h-[460px] grid-cols-1 gap-3 md:grid-cols-[210px_minmax(0,1fr)]">
-              <div className="flex flex-col rounded-[9px] border border-[#DECBA8] bg-[#FBF6EB]/85 p-2">
-                <div className="mb-2 flex items-center gap-1.5">
+            <div className="grid min-h-[460px] grid-cols-1 gap-3.5 md:grid-cols-[232px_minmax(0,1fr)]">
+              <div className="flex flex-col rounded-[9px] border border-[#DECBA8] bg-[#FBF6EB]/85 p-2.5">
+                <div className="mb-2.5 flex items-center gap-1.5">
                   <GrimoireButton
                     variant="seal"
                     size="xs"
@@ -1312,9 +1329,9 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                     ✦ AI 补齐
                   </GrimoireButton>
                 </div>
-                <div className="flex-1 space-y-1 overflow-y-auto">
+                <div className="flex-1 space-y-1.5 overflow-y-auto">
                   {draft.lorebook.length === 0 ? (
-                    <div className="p-3 text-center text-[11px] text-[#8A7557]">
+                    <div className="p-3 text-center text-[12px] text-[#8A7557]">
                       暂无内嵌世界书条目
                     </div>
                   ) : (
@@ -1325,13 +1342,13 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                           key={entry.id}
                           type="button"
                           onClick={() => setSelectedLoreId(entry.id)}
-                          className={`w-full rounded-[7px] border px-2 py-1.5 text-left text-[11.5px] cursor-pointer ${
+                          className={`w-full rounded-[7px] border px-2.5 py-2 text-left text-[12.5px] cursor-pointer ${
                             active
                               ? "border-[#9E3B49]/60 bg-[#F4E3D7]/80 font-medium text-[#7A2A34]"
                               : "border-transparent hover:bg-[#F3E9D4]"
                           }`}
                         >
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-2">
                             <span
                               className={`h-2 w-2 shrink-0 rounded-full ${
                                 !entry.enabled
@@ -1351,7 +1368,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                             <span className="truncate">{entry.name || "未命名词条"}</span>
                           </div>
                           {!entry.constant && entry.keys.length > 0 && (
-                            <div className="mt-0.5 truncate pl-3.5 text-[10px] text-[#836E55]">
+                            <div className="mt-1 truncate pl-4 text-[12px] text-[#836E55]">
                               {entry.keys.join(" · ")}
                             </div>
                           )}
@@ -1363,10 +1380,10 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               </div>
 
               {selectedLore ? (
-                <div className="rounded-[9px] border border-[#DECBA8] bg-[#FFFDF8] p-3 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7D8BC] pb-2">
+                <div className="rounded-[9px] border border-[#DECBA8] bg-[#FFFDF8] p-4 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7D8BC] pb-2.5">
                     <input
-                      className={`${inputCls} max-w-[260px] font-medium`}
+                      className={`${inputCls} max-w-[280px] font-medium`}
                       value={selectedLore.name}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -1378,8 +1395,8 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                         }));
                       }}
                     />
-                    <div className="flex items-center gap-2 text-[11.5px]">
-                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <div className="flex items-center gap-3 text-[12.5px]">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={selectedLore.enabled}
@@ -1395,7 +1412,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                         />
                         启用
                       </label>
-                      <label className="inline-flex items-center gap-1 cursor-pointer text-[#3858A8]">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#3858A8]">
                         <input
                           type="checkbox"
                           checked={selectedLore.constant}
@@ -1428,9 +1445,9 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2.5 md:grid-cols-[1fr_130px_70px_70px]">
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_164px]">
                     <div>
-                      <label className="mb-1 block text-[10.5px] text-[#756147]">
+                      <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
                         触发关键词（逗号分隔，蓝灯可留空）
                       </label>
                       <input
@@ -1452,12 +1469,16 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[10.5px] text-[#756147]">注入位置</label>
-                      <select
-                        className={inputCls}
-                        value={selectedLore.position}
-                        onChange={(e) => {
-                          const pos = e.target.value as TheaterLorebookPosition;
+                      <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
+                        注入位置
+                      </label>
+                      <Select
+                        tone="auto"
+                        size="sm"
+                        aria-label="注入位置"
+                        value={selectedLore.position ?? "after_char"}
+                        onChange={(val) => {
+                          const pos = val as TheaterLorebookPosition;
                           mutateDraft((p) => ({
                             ...p,
                             lorebook: p.lorebook.map((item) =>
@@ -1465,22 +1486,25 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                             ),
                           }));
                         }}
-                      >
-                        <option value="before_char">角色设定前</option>
-                        <option value="after_char">角色设定后</option>
-                        <option value="at_depth">对话深度 @D</option>
-                      </select>
+                        options={THEATER_LOREBOOK_POSITION_OPTIONS}
+                      />
                     </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div>
-                      <label className="mb-1 block text-[10.5px] text-[#756147]">深度</label>
+                      <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
+                        深度 @D
+                      </label>
                       <input
                         type="number"
                         min={0}
                         max={20}
-                        className={`${inputCls} font-mono`}
-                        value={selectedLore.depth}
+                        disabled={(selectedLore.position ?? "after_char") !== "at_depth"}
+                        className={`${inputCls} font-mono disabled:opacity-50`}
+                        value={selectedLore.depth ?? 4}
                         onChange={(e) => {
-                          const depth = Number(e.target.value) || 0;
+                          const depth = Math.max(0, Number(e.target.value) || 0);
                           mutateDraft((p) => ({
                             ...p,
                             lorebook: p.lorebook.map((item) =>
@@ -1491,11 +1515,13 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[10.5px] text-[#756147]">顺序</label>
+                      <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
+                        顺序 Order
+                      </label>
                       <input
                         type="number"
                         className={`${inputCls} font-mono`}
-                        value={selectedLore.order}
+                        value={selectedLore.order ?? 100}
                         onChange={(e) => {
                           const order = Number(e.target.value) || 100;
                           mutateDraft((p) => ({
@@ -1507,10 +1533,68 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                         }}
                       />
                     </div>
+                    <div>
+                      <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
+                        递归延迟
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10}
+                        aria-label="递归延迟层级"
+                        placeholder="0 (不延迟)"
+                        className={`${inputCls} font-mono`}
+                        value={selectedLore.delayUntilRecursion ?? ""}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          const nextVal = !raw
+                            ? null
+                            : (() => {
+                                const n = Math.min(10, Math.max(0, Math.floor(Number(raw) || 0)));
+                                return n > 0 ? n : null;
+                              })();
+                          mutateDraft((p) => ({
+                            ...p,
+                            lorebook: p.lorebook.map((item) =>
+                              item.id === selectedLore.id
+                                ? { ...item, delayUntilRecursion: nextVal }
+                                : item,
+                            ),
+                          }));
+                        }}
+                      />
+                    </div>
                   </div>
 
+                  {(selectedLore.position ?? "after_char") === "outlet" && (
+                    <div>
+                      <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
+                        Outlet 名称（供模板 {"{{outlet::名称}}"} 占位引用）
+                      </label>
+                      <input
+                        aria-label="Outlet 出口名称"
+                        className={inputCls}
+                        placeholder="如：status_slot"
+                        value={selectedLore.outletName ?? ""}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          mutateDraft((p) => ({
+                            ...p,
+                            lorebook: p.lorebook.map((item) =>
+                              item.id === selectedLore.id
+                                ? { ...item, outletName: val.trim() ? val : undefined }
+                                : item,
+                            ),
+                          }));
+                        }}
+                      />
+                    </div>
+                  )}
+
                   <div>
-                    <label className="mb-1 block text-[10.5px] text-[#756147]">条目正文</label>
+                    <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
+                      条目正文
+                    </label>
                     <textarea
                       rows={10}
                       className={textareaCls}
@@ -1529,7 +1613,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="flex items-center justify-center rounded-[9px] border border-dashed border-[#D8C5A0] p-6 text-[12px] text-[#836E55]">
+                <div className="flex items-center justify-center rounded-[9px] border border-dashed border-[#D8C5A0] p-6 text-[12.5px] text-[#836E55]">
                   点击左侧「+ 新词条」或「✦ AI 补齐」创建内嵌世界书。
                 </div>
               )}
@@ -1537,13 +1621,13 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
           )}
 
           {section === "regex" && (
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               {/* Quick Light-Frontend Template Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-[#DECBA8] bg-[#FBF6EB]/85 px-3 py-2">
-                <div className="text-[11.5px] text-[#5A4632]">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[9px] border border-[#DECBA8] bg-[#FBF6EB]/85 px-3.5 py-2.5">
+                <div className="text-[12.5px] text-[#5A4632]">
                   一键套用零 iframe 轻前端模板（自动适配羊皮纸 / 素白 / 暮夜墨）：
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
                   {LIGHT_FRONTEND_TEMPLATES.map((tpl) => (
                     <button
                       key={tpl.id}
@@ -1562,7 +1646,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                         setRegexPreviewSample(tpl.sample);
                         flashNotice(`已添加轻前端模板「${tpl.label}」`);
                       }}
-                      className="rounded-full border border-[#C5A265]/65 bg-[#FFFDF8] px-2.5 py-0.5 text-[11px] text-[#5B4226] hover:border-[#8E3535] hover:text-[#7D2828] cursor-pointer"
+                      className="rounded-full border border-[#C5A265]/65 bg-[#FFFDF8] px-3 py-1 text-[12px] text-[#5B4226] hover:border-[#8E3535] hover:text-[#7D2828] cursor-pointer"
                     >
                       + {tpl.label}
                     </button>
@@ -1570,8 +1654,8 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-[190px_minmax(0,1fr)]">
-                <div className="rounded-[9px] border border-[#DECBA8] bg-[#FBF6EB]/80 p-2 space-y-1">
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-[210px_minmax(0,1fr)]">
+                <div className="rounded-[9px] border border-[#DECBA8] bg-[#FBF6EB]/80 p-2.5 space-y-1.5">
                   <GrimoireButton
                     variant="seal"
                     size="xs"
@@ -1602,7 +1686,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       key={rx.id}
                       type="button"
                       onClick={() => setSelectedRegexId(rx.id)}
-                      className={`w-full rounded-[7px] border px-2 py-1.5 text-left text-[11.5px] truncate cursor-pointer ${
+                      className={`w-full rounded-[7px] border px-2.5 py-2 text-left text-[12.5px] truncate cursor-pointer ${
                         selectedRegex?.id === rx.id
                           ? "border-[#9E3B49]/60 bg-[#F4E3D7]/80 font-medium text-[#7A2A34]"
                           : "border-transparent hover:bg-[#F3E9D4]"
@@ -1614,10 +1698,10 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                 </div>
 
                 {selectedRegex ? (
-                  <div className="space-y-3 rounded-[9px] border border-[#DECBA8] bg-[#FFFDF8] p-3">
+                  <div className="space-y-3.5 rounded-[9px] border border-[#DECBA8] bg-[#FFFDF8] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <input
-                        className={`${inputCls} max-w-[260px] font-medium`}
+                        className={`${inputCls} max-w-[280px] font-medium`}
                         value={selectedRegex.name}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -1629,8 +1713,8 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                           }));
                         }}
                       />
-                      <div className="flex items-center gap-2 text-[11.5px]">
-                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <div className="flex items-center gap-3 text-[12.5px]">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={selectedRegex.markdownOnly}
@@ -1664,11 +1748,11 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-[10.5px] text-[#756147]">
+                      <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
                         匹配正则（findRegex）
                       </label>
                       <input
-                        className={`${inputCls} font-mono text-[11.5px]`}
+                        className={`${inputCls} font-mono text-[12.5px]`}
                         value={selectedRegex.findRegex}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -1682,12 +1766,12 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[10.5px] text-[#756147]">
+                      <label className="mb-1.5 block text-[12px] font-medium text-[#6D5A42]">
                         替换 HTML / CSS（replaceString）
                       </label>
                       <textarea
                         rows={5}
-                        className={`${textareaCls} font-mono text-[11.5px]`}
+                        className={`${textareaCls} font-mono text-[12.5px]`}
                         value={selectedRegex.replaceString}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -1702,12 +1786,12 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                     </div>
 
                     {/* Live Zero-Iframe Shadow DOM Preview */}
-                    <div className="rounded-[8px] border border-[#D8C5A0] bg-[#F7EEDD]/65 p-2.5 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="rounded-[8px] border border-[#D8C5A0] bg-[#F7EEDD]/65 p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
                         <span className="font-medium text-[#5A4632]">
                           实时 Shadow DOM 轻前端预览
                         </span>
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center gap-1.5">
                           {(
                             [
                               ["parchment", "羊皮纸"],
@@ -1719,7 +1803,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                               key={tId}
                               type="button"
                               onClick={() => setPreviewStageTheme(tId)}
-                              className={`rounded px-1.5 py-0.5 text-[10px] cursor-pointer ${
+                              className={`rounded px-2 py-0.5 text-[12px] cursor-pointer ${
                                 previewStageTheme === tId
                                   ? "bg-[#3B2E24] text-[#FBF5E8]"
                                   : "text-[#6D5B47]"
@@ -1731,7 +1815,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                         </div>
                       </div>
                       <input
-                        className={`${inputCls} font-mono text-[11px]`}
+                        className={`${inputCls} font-mono text-[12px]`}
                         value={regexPreviewSample}
                         onChange={(e) => setRegexPreviewSample(e.target.value)}
                         placeholder="输入测试样例文本（如 <sms>你好</sms>）…"
@@ -1756,7 +1840,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="flex items-center justify-center rounded-[9px] border border-dashed border-[#D8C5A0] p-6 text-[12px] text-[#836E55]">
+                  <div className="flex items-center justify-center rounded-[9px] border border-dashed border-[#D8C5A0] p-6 text-[12.5px] text-[#836E55]">
                     选择上方轻前端模板或新建正则脚本即可实时预览效果。
                   </div>
                 )}
@@ -1765,8 +1849,8 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
           )}
 
           {section === "cover" && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-[240px_minmax(0,1fr)]">
-              <div className="flex flex-col items-center gap-2.5 rounded-[10px] border border-[#D8C5A0] bg-[#FBF6EB] p-3">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-[248px_minmax(0,1fr)]">
+              <div className="flex flex-col items-center gap-3 rounded-[10px] border border-[#D8C5A0] bg-[#FBF6EB] p-3.5">
                 <div className="aspect-[3/4] w-full overflow-hidden rounded-[8px] border border-[#C5A265]/60 bg-[#EFE4CE] flex items-center justify-center">
                   {coverPreviewUrl ? (
                     <img
@@ -1775,7 +1859,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       className="h-full w-full object-cover"
                     />
                   ) : (
-                    <span className="px-4 text-center text-[11.5px] text-[#836E55]">
+                    <span className="px-4 text-center text-[12px] leading-relaxed text-[#836E55]">
                       暂未设置立绘封面（导出 PNG 将自动使用羊皮纸纹章封面）
                     </span>
                   )}
@@ -1790,11 +1874,11 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                 </GrimoireButton>
               </div>
 
-              <div className="space-y-3 rounded-[10px] border border-[#DECBA8] bg-[#FFFDF8] p-3.5">
-                <div className="text-[13px] font-semibold text-[#3B2C1D]">
+              <div className="space-y-3.5 rounded-[10px] border border-[#DECBA8] bg-[#FFFDF8] p-4">
+                <div className="text-[13.5px] font-semibold text-[#3B2C1D]">
                   ✦ AI 封面立绘工坊（直连 Elaina 生图配置）
                 </div>
-                <p className="text-[11.5px] text-[#7A664C]">
+                <p className="text-[12.5px] leading-relaxed text-[#7A664C]">
                   自动生成 1024×1536 竖版角色封面并直接绑定到当前角色卡，导出 PNG 时自动封入卡图。
                 </p>
                 <textarea
@@ -1832,8 +1916,8 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
           {section === "export" && (
             <div className="space-y-4">
               {/* Export Action Strip */}
-              <div className="rounded-[10px] border border-[#D8C5A0] bg-[#FBF6EB] p-3.5 space-y-2.5">
-                <div className="text-[13px] font-semibold text-[#3B2C1D]">
+              <div className="rounded-[10px] border border-[#D8C5A0] bg-[#FBF6EB] p-4 space-y-3">
+                <div className="text-[13.5px] font-semibold text-[#3B2C1D]">
                   标准酒馆角色卡导出（同时兼容 V2 / V3 规范）
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1865,16 +1949,16 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               </div>
 
               {/* External Agent Source Directory Interop */}
-              <div className="rounded-[10px] border border-[#DECBA8] bg-[#FFFDF8] p-3.5 space-y-2">
-                <div className="text-[12.5px] font-semibold text-[#3B2C1D]">
+              <div className="rounded-[10px] border border-[#DECBA8] bg-[#FFFDF8] p-4 space-y-2.5">
+                <div className="text-[13.5px] font-semibold text-[#3B2C1D]">
                   外部 Agent 源码目录互通（兼容 TavernWeave / Antigravity / Git）
                 </div>
-                <p className="text-[11px] text-[#7A664C]">
+                <p className="text-[12px] leading-relaxed text-[#7A664C]">
                   可将本卡拆解为可读的 Markdown + JSON 目录供外部 Agent 协同改写，改完后一键热重载回工坊。
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
-                    className={`${inputCls} flex-1 min-w-[240px] font-mono text-[11.5px]`}
+                    className={`${inputCls} flex-1 min-w-[240px] font-mono text-[12.5px]`}
                     value={workspaceDir}
                     onChange={(e) => setWorkspaceDir(e.target.value)}
                     placeholder="填写本地源码目录路径（如 E:/Cards/my_world_src）"
@@ -1899,27 +1983,27 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               </div>
 
               {/* Static Lint Report */}
-              <div className="rounded-[10px] border border-[#DECBA8] bg-[#FFFDF8] p-3.5 space-y-2">
+              <div className="rounded-[10px] border border-[#DECBA8] bg-[#FFFDF8] p-4 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[12.5px] font-semibold text-[#3B2C1D]">
+                  <span className="text-[13.5px] font-semibold text-[#3B2C1D]">
                     静态体检报告（真实 BPE 预算 + 语法与兼容性）
                   </span>
                   {lintReport && (
-                    <span className="text-[11px] text-[#756147]">
+                    <span className="text-[12px] text-[#756147]">
                       {lintReport.errorCount} 报错 · {lintReport.warnCount} 警告
                     </span>
                   )}
                 </div>
                 {!lintReport || lintReport.issues.length === 0 ? (
-                  <div className="rounded-[8px] border border-[#B8D8C2] bg-[#F1F9F3] px-3 py-2.5 text-[12px] text-[#285E3E]">
+                  <div className="rounded-[8px] border border-[#B8D8C2] bg-[#F1F9F3] px-3.5 py-2.5 text-[12.5px] text-[#285E3E]">
                     ✦ 所有静态检查项均已通过，可直接导出或在剧场试玩。
                   </div>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     {lintReport.issues.map((issue, idx) => (
                       <div
                         key={`lint-${idx}`}
-                        className={`flex items-start justify-between gap-2 rounded-[8px] border px-3 py-2 text-[11.5px] ${
+                        className={`flex items-start justify-between gap-2.5 rounded-[8px] border px-3.5 py-2.5 text-[12.5px] ${
                           issue.severity === "error"
                             ? "border-[#D9A3A3] bg-[#FDF2F2] text-[#7D2424]"
                             : issue.severity === "warn"
@@ -1929,12 +2013,12 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       >
                         <div className="space-y-0.5">
                           <div className="font-medium">{issue.message}</div>
-                          <div className="text-[11px] opacity-85">{issue.suggestion}</div>
+                          <div className="text-[12px] opacity-85">{issue.suggestion}</div>
                         </div>
                         <button
                           type="button"
                           onClick={() => setSection(issue.section)}
-                          className="shrink-0 rounded border border-current/35 px-2 py-0.5 text-[10.5px] cursor-pointer"
+                          className="shrink-0 rounded border border-current/35 px-2.5 py-1 text-[12px] cursor-pointer"
                         >
                           定位
                         </button>
@@ -1949,10 +2033,10 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
 
         {/* Right Column: Built-in AI Card Copilot with Reviewable Diff Proposals */}
         <aside className="flex min-h-0 flex-col border-l border-[#DFCEA9] bg-[#F7EEDD]/72">
-          <div className="flex shrink-0 items-center justify-between border-b border-[#DECBA8] px-3 py-2">
+          <div className="flex shrink-0 items-center justify-between border-b border-[#DECBA8] px-3.5 py-2.5">
             <div>
-              <div className="text-[12.5px] font-semibold text-[#3B2C1D]">✦ AI 写卡副驾驶</div>
-              <div className="text-[10px] text-[#836E55]">
+              <div className="text-[13.5px] font-semibold text-[#3B2C1D]">✦ AI 写卡副驾驶</div>
+              <div className="text-[12px] text-[#836E55]">
                 审阅提案后再写入，绝不私自覆盖手稿
               </div>
             </div>
@@ -1961,14 +2045,14 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               onClick={() =>
                 setCopilotTurns((prev) => prev.slice(0, 1))
               }
-              className="rounded border border-[#D4C09B] px-1.5 py-0.5 text-[10px] text-[#756147] hover:text-[#2F2418] cursor-pointer"
+              className="rounded border border-[#D4C09B] px-2 py-1 text-[12px] text-[#756147] hover:text-[#2F2418] cursor-pointer"
             >
               清空对话
             </button>
           </div>
 
           {materialFileName && (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DECBA8] bg-[#F4E6CE] px-3 py-1.5 text-[11px] text-[#6B4A23]">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DECBA8] bg-[#F4E6CE] px-3.5 py-2 text-[12px] text-[#6B4A23]">
               <span className="truncate">
                 📎 已挂载素材：{materialFileName}（{materialText.length} 字）
               </span>
@@ -1986,7 +2070,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
           )}
 
           {/* Quick Starter Chips */}
-          <div className="flex shrink-0 flex-wrap gap-1 border-b border-[#E5D6B8] px-2.5 py-2">
+          <div className="flex shrink-0 flex-wrap gap-1.5 border-b border-[#E5D6B8] px-3 py-2.5">
             {[
               "根据当前想法补全核心人设与场景",
               "写 2 条不同氛围的开场白",
@@ -1998,7 +2082,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                 type="button"
                 disabled={copilotBusy}
                 onClick={() => void handleSendCopilot(q)}
-                className="rounded-full border border-[#D4C09B] bg-[#FBF6EA] px-2 py-0.5 text-[10.5px] text-[#5B452E] hover:border-[#8E3535] hover:text-[#7D2828] disabled:opacity-45 cursor-pointer"
+                className="rounded-full border border-[#D4C09B] bg-[#FBF6EA] px-2.5 py-1 text-[12px] text-[#5B452E] hover:border-[#8E3535] hover:text-[#7D2828] disabled:opacity-45 cursor-pointer"
               >
                 {q}
               </button>
@@ -2008,12 +2092,12 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
           {/* Chat Feed + Reviewable Diff Proposal Cards */}
           <div
             ref={copilotScrollRef}
-            className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2.5 select-text"
+            className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 select-text"
           >
             {copilotTurns.map((turn) => (
               <div
                 key={turn.id}
-                className={`rounded-[9px] border p-2.5 text-[12px] leading-relaxed ${
+                className={`rounded-[9px] border p-3 text-[12.5px] leading-relaxed ${
                   turn.role === "user"
                     ? "ml-4 border-[#C8B289] bg-[#EFE3CC]/75 text-[#2F2418]"
                     : "border-[#DFCFAF] bg-[#FFFDF8] text-[#2F2418]"
@@ -2021,20 +2105,20 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               >
                 <div className="whitespace-pre-wrap break-words">{turn.content}</div>
                 {turn.modelUsed && (
-                  <div className="mt-1 font-mono text-[9.5px] text-[#8A7557]">
+                  <div className="mt-1.5 font-mono text-[12px] text-[#8A7557]">
                     {turn.modelUsed}
                   </div>
                 )}
 
                 {turn.proposals && turn.proposals.length > 0 && (
-                  <div className="mt-2.5 space-y-1.5 border-t border-[#E6D7BA] pt-2">
-                    <div className="flex items-center justify-between text-[10.5px] font-medium text-[#7A2A34]">
+                  <div className="mt-2.5 space-y-2 border-t border-[#E6D7BA] pt-2.5">
+                    <div className="flex items-center justify-between text-[12px] font-medium text-[#7A2A34]">
                       <span>结构化修改提案（{turn.proposals.length} 项）</span>
                       {turn.proposals.length >= 2 && (
                         <button
                           type="button"
                           onClick={() => handleAdoptAllProposals(turn)}
-                          className="rounded bg-[#9E3B49] px-1.5 py-0.5 text-[10px] text-[#FDF8EE] hover:bg-[#862D3A] cursor-pointer"
+                          className="rounded bg-[#9E3B49] px-2 py-0.5 text-[12px] text-[#FDF8EE] hover:bg-[#862D3A] cursor-pointer"
                         >
                           全部采纳
                         </button>
@@ -2051,7 +2135,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       return (
                         <div
                           key={prop.id}
-                          className={`rounded-[7px] border p-2 text-[11px] ${
+                          className={`rounded-[7px] border p-2.5 text-[12px] ${
                             status === "applied"
                               ? "border-[#A9CFAF] bg-[#F2F9F3]"
                               : status === "dismissed"
@@ -2059,38 +2143,38 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                                 : "border-[#D8C29B] bg-[#FAF4E7]"
                           }`}
                         >
-                          <div className="flex items-start justify-between gap-1.5">
+                          <div className="flex items-start justify-between gap-2">
                             <div className="font-medium text-[#3B2C1D]">{prop.summary}</div>
-                            <span className="shrink-0 rounded bg-[#E9DAC0] px-1 py-[1px] font-mono text-[9.5px] text-[#6B5233]">
+                            <span className="shrink-0 rounded bg-[#E9DAC0] px-1.5 py-0.5 font-mono text-[12px] text-[#6B5233]">
                               {prop.op}
                             </span>
                           </div>
                           {previewText && (
-                            <div className="mt-1 max-h-[84px] overflow-y-auto whitespace-pre-wrap rounded bg-white/75 p-1.5 text-[10.5px] text-[#524130]">
+                            <div className="mt-1.5 max-h-[90px] overflow-y-auto whitespace-pre-wrap rounded bg-white/75 p-2 text-[12px] text-[#524130]">
                               {previewText.slice(0, 360)}
                               {previewText.length > 360 ? "……" : ""}
                             </div>
                           )}
-                          <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                          <div className="mt-2 flex items-center justify-end gap-2">
                             {status === "applied" ? (
-                              <span className="text-[10.5px] font-medium text-[#286440]">
+                              <span className="text-[12px] font-medium text-[#286440]">
                                 ✓ 已采纳写入
                               </span>
                             ) : status === "dismissed" ? (
-                              <span className="text-[10.5px] text-[#8A7557]">已忽略</span>
+                              <span className="text-[12px] text-[#8A7557]">已忽略</span>
                             ) : (
                               <>
                                 <button
                                   type="button"
                                   onClick={() => handleDismissProposal(turn.id, prop.id)}
-                                  className="rounded border border-[#D4C09B] px-2 py-0.5 text-[10.5px] text-[#756147] hover:text-[#2F2418] cursor-pointer"
+                                  className="rounded border border-[#D4C09B] px-2.5 py-1 text-[12px] text-[#756147] hover:text-[#2F2418] cursor-pointer"
                                 >
                                   忽略
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleAdoptProposal(turn.id, prop)}
-                                  className="rounded bg-[#9E3B49] px-2 py-0.5 text-[10.5px] font-medium text-[#FDF8EE] hover:bg-[#862D3A] cursor-pointer"
+                                  className="rounded bg-[#9E3B49] px-2.5 py-1 text-[12px] font-medium text-[#FDF8EE] hover:bg-[#862D3A] cursor-pointer"
                                 >
                                   采纳写入
                                 </button>
@@ -2105,15 +2189,15 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               </div>
             ))}
             {copilotBusy && (
-              <div className="rounded-[9px] border border-[#DFCFAF] bg-[#FFFDF8] px-3 py-2 text-[11.5px] text-[#7A664C]">
+              <div className="rounded-[9px] border border-[#DFCFAF] bg-[#FFFDF8] px-3.5 py-2.5 text-[12.5px] text-[#7A664C]">
                 正在构思并生成结构化提案……
               </div>
             )}
           </div>
 
           {/* Copilot Input */}
-          <div className="shrink-0 border-t border-[#DECBA8] bg-[#FBF6EA] p-2.5">
-            <div className="flex gap-1.5">
+          <div className="shrink-0 border-t border-[#DECBA8] bg-[#FBF6EA] p-3">
+            <div className="flex gap-2">
               <textarea
                 rows={2}
                 value={copilotInput}
@@ -2125,7 +2209,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                   }
                 }}
                 placeholder="告诉写卡副驾驶你想写什么或怎么改… (Enter 发送)"
-                className="min-w-0 flex-1 rounded-[7px] border border-[#D4C2A2] bg-white px-2.5 py-1.5 text-[12px] text-[#2F2418] focus:border-[#8E3535] focus:outline-none resize-none select-text"
+                className="min-w-0 flex-1 rounded-[7px] border border-[#D4C2A2] bg-white px-3 py-2 text-[12.5px] text-[#2F2418] focus:border-[#8E3535] focus:outline-none resize-none select-text"
               />
               <GrimoireButton
                 variant="seal"

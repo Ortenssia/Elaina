@@ -10,6 +10,7 @@ import {
   type TheaterDrawingPromptTemplate,
 } from "../../../Service/theaterApi";
 import { GrimoireButton, GrimoireCheckbox } from "../../Grimoire/GrimoireControls";
+import { Select } from "../../ui/select";
 import { theaterFoley } from "../theaterFoley";
 import { TheaterColabGpuPanel } from "./TheaterColabGpuPanel";
 
@@ -426,18 +427,18 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="grimoire-floating-card theater-subpanel flex max-h-[90vh] w-full max-w-[700px] flex-col overflow-hidden rounded-[14px]"
+        className="grimoire-floating-card theater-subpanel flex max-h-[90vh] w-full max-w-[740px] flex-col overflow-hidden rounded-[14px]"
       >
-        <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[#9E3B49] text-[12px]">✦</span>
+        <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-5 py-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="text-[#9E3B49] text-[13px]">✦</span>
             <span
               style={{ fontFamily: "var(--font-display)" }}
-              className="text-[14px] font-semibold tracking-[0.04em] text-[#2F231A]"
+              className="text-[15.5px] font-semibold tracking-[0.04em] text-[#2F231A]"
             >
               本幕插画工坊
             </span>
-            <span className="text-[11px] text-[#846D4E] truncate">
+            <span className="text-[12px] text-[#846D4E] truncate">
               CAPUT {displayedPageRoman} · 兼容 OpenAI / Gemini / Vertex AI / ComfyUI
             </span>
           </div>
@@ -448,21 +449,21 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
               theaterFoley.playClick("soft");
               onClose();
             }}
-            className="text-[12px] text-[#7D6A50] hover:text-[#2F2418] disabled:opacity-40 cursor-pointer"
+            className="rounded-md px-2 py-0.5 text-[13px] text-[#7D6A50] hover:bg-[#EAE0CA]/70 hover:text-[#2F2418] disabled:opacity-40 cursor-pointer"
           >
             ✕
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4 text-[12px] text-[#3B2E24]">
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5 text-[12.5px] text-[#3B2E24]">
           {/* Section I: Provider & Model / ComfyUI Workflow */}
-          <div className="space-y-2">
+          <div className="space-y-3">
             <div className="grimoire-section-rule justify-between">
               <div className="flex items-center gap-2">
                 <span>I</span>
                 <span>绘图接口与模型（可覆盖全局魔力回路）</span>
               </div>
-              <span className="text-[10.5px] font-normal text-[#7E684A]">
+              <span className="text-[12px] font-normal text-[#7E684A]">
                 {(() => {
                   const effProv = drawingDraft.provider || globalImagePrimary?.provider || "";
                   const effModel =
@@ -483,13 +484,16 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="space-y-1">
-                <label className="block text-[10.5px] text-[#7A6447]">绘图供应商</label>
-                <select
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-[12px] font-medium text-[#725B3E]">绘图供应商</label>
+                <Select
+                  tone="auto"
+                  size="sm"
+                  aria-label="绘图供应商"
                   value={drawingDraft.provider ?? ""}
-                  onChange={(e) => {
-                    const nextProv = e.target.value || null;
+                  onChange={(val) => {
+                    const nextProv = val || null;
                     if (nextProv === MANAGED_COLAB_PROVIDER_ID) {
                       handleUseManagedColabProvider();
                       return;
@@ -513,64 +517,72 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                       }));
                     }
                   }}
-                  className="grimoire-ledger-input w-full !py-1.5 !text-[12px]"
-                >
-                  <option value="">
-                    跟随全局魔力回路
-                    {globalImagePrimary?.provider && globalImagePrimary?.model
-                      ? `（${globalImagePrimary.provider} · ${globalImagePrimary.model}）`
-                      : "（未配置）"}
-                  </option>
-                  {compatibleDrawingProviders.map((p) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name === MANAGED_COLAB_PROVIDER_ID
-                        ? p.protocolLabel
-                        : `${p.name} · ${p.protocolLabel}`}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    {
+                      value: "",
+                      label: `跟随全局魔力回路${
+                        globalImagePrimary?.provider && globalImagePrimary?.model
+                          ? `（${globalImagePrimary.provider} · ${globalImagePrimary.model}）`
+                          : "（未配置）"
+                      }`,
+                    },
+                    ...compatibleDrawingProviders.map((p) => ({
+                      value: p.name,
+                      label:
+                        p.name === MANAGED_COLAB_PROVIDER_ID
+                          ? p.protocolLabel
+                          : `${p.name} · ${p.protocolLabel}`,
+                    })),
+                  ]}
+                />
               </div>
 
-              <div className="space-y-1">
-                <label className="block text-[10.5px] text-[#7A6447]">
+              <div className="space-y-1.5">
+                <label className="block text-[12px] font-medium text-[#725B3E]">
                   {isComfyProvider
                     ? "ComfyUI 工作流模板（API 格式 JSON）"
                     : "生图模型（可下拉选择或直接填写模型 ID）"}
                 </label>
                 {isComfyProvider ? (
                   <div className="flex gap-1.5">
-                    <select
+                    <Select
+                      tone="auto"
+                      size="sm"
                       aria-label="选择 ComfyUI 工作流"
                       value={drawingDraft.comfyWorkflowId || drawingDraft.model || ""}
-                      onChange={(e) => {
-                        const wfId = e.target.value || null;
+                      onChange={(val) => {
+                        const wfId = val || null;
                         setDrawingDraft((prev) => ({
                           ...prev,
                           comfyWorkflowId: wfId,
                           model: wfId,
                         }));
                       }}
-                      className="grimoire-ledger-input flex-1 !py-1.5 !text-[12px]"
-                    >
-                      <option value="">
-                        {loadingWorkflows
-                          ? "读取工作流中…"
-                          : comfyWorkflows.length === 0
-                            ? "尚未导入工作流（请点击下方导入）"
-                            : "请选择一份工作流模板"}
-                      </option>
-                      {isManagedColabProvider &&
-                        !comfyWorkflows.some((w) => w.id === MANAGED_COLAB_WORKFLOW_ID) && (
-                          <option value={MANAGED_COLAB_WORKFLOW_ID}>
-                            ✦ Colab 托管 Anima 工作流（自动匹配所选权重）
-                          </option>
-                        )}
-                      {comfyWorkflows.map((wf) => (
-                        <option key={wf.id} value={wf.id}>
-                          {wf.name}（{wf.nodeCount} 节点）
-                        </option>
-                      ))}
-                    </select>
+                      className="flex-1"
+                      options={[
+                        {
+                          value: "",
+                          label: loadingWorkflows
+                            ? "读取工作流中…"
+                            : comfyWorkflows.length === 0
+                              ? "尚未导入工作流（请点击下方导入）"
+                              : "请选择一份工作流模板",
+                        },
+                        ...(isManagedColabProvider &&
+                        !comfyWorkflows.some((w) => w.id === MANAGED_COLAB_WORKFLOW_ID)
+                          ? [
+                              {
+                                value: MANAGED_COLAB_WORKFLOW_ID,
+                                label: "✦ Colab 托管 Anima 工作流（自动匹配所选权重）",
+                              },
+                            ]
+                          : []),
+                        ...comfyWorkflows.map((wf) => ({
+                          value: wf.id,
+                          label: `${wf.name}（${wf.nodeCount} 节点）`,
+                        })),
+                      ]}
+                    />
                     <GrimoireButton
                       variant="parchment"
                       size="xs"
@@ -593,7 +605,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                         }))
                       }
                       placeholder="如 gemini-2.5-flash-image / imagen-3.0-generate-002 / gpt-image-1"
-                      className="grimoire-ledger-input flex-1 !py-1.5 !text-[12px] font-mono"
+                      className="grimoire-ledger-input flex-1 !py-1.5 !text-[12.5px] font-mono"
                     />
                     <datalist id="theater-drawing-model-list">
                       {(
@@ -607,7 +619,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                     </datalist>
                   </div>
                 ) : (
-                  <div className="rounded-[7px] border border-[#DFCEA9] bg-[#F6EFE0]/80 px-2.5 py-1.5 text-[11.5px] text-[#6E5C45]">
+                  <div className="rounded-[7px] border border-[#DFCEA9] bg-[#F6EFE0]/80 px-3 py-2 text-[12px] text-[#6E5C45]">
                     {globalImagePrimary?.model
                       ? `全局模型：${globalImagePrimary.model}`
                       : "请在左侧选一个供应商，或前往「星相仪 → 魔力回路」添加 ComfyUI / 生图供应商"}
@@ -625,9 +637,9 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
 
             {/* ComfyUI Workflow Toolbar & Importer */}
             {isComfyProvider && (
-              <div className="rounded-[8px] border border-[#DFCEA9]/90 bg-[#FBF6EB]/75 px-3 py-2 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="flex flex-wrap items-center gap-1.5">
+              <div className="rounded-[10px] border border-[#DFCEA9]/90 bg-[#FBF6EB]/75 px-3.5 py-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                  <div className="flex flex-wrap items-center gap-2">
                     <GrimoireButton
                       variant="parchment"
                       size="xs"
@@ -650,14 +662,14 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleDeleteSelectedWorkflow()}
-                        className="text-[11px] text-[#9E3B49] hover:underline cursor-pointer px-1"
+                        className="text-[12px] text-[#9E3B49] hover:underline cursor-pointer px-1"
                       >
                         删除当前工作流
                       </button>
                     )}
                   </div>
                   {selectedWorkflow && (
-                    <span className="text-[10.5px] text-[#7A6447] font-mono">
+                    <span className="text-[12px] text-[#7A6447] font-mono">
                       占位符：{selectedWorkflow.placeholders.join(" ") || "无"}
                     </span>
                   )}
@@ -665,7 +677,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
 
                 {probeResult && (
                   <div
-                    className={`rounded px-2 py-1 text-[11px] ${
+                    className={`rounded-md px-3 py-2 text-[12px] ${
                       probeResult.ok
                         ? "bg-[#E8F4EC] text-[#225C38] border border-[#A8D5B8]"
                         : "bg-[#FCECEB] text-[#8E2A2A] border border-[#E5B4B1]"
@@ -687,20 +699,20 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                 )}
 
                 {workflowFeedback && (
-                  <div className="text-[11px] text-[#5C4426]">{workflowFeedback}</div>
+                  <div className="text-[12px] text-[#5C4426]">{workflowFeedback}</div>
                 )}
 
                 {importOpen && (
-                  <div className="space-y-2 border-t border-[#DFCEA9]/70 pt-2">
-                    <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-2.5 border-t border-[#DFCEA9]/70 pt-2.5">
+                    <div className="grid grid-cols-2 gap-2.5">
                       <input
                         type="text"
                         value={importName}
                         onChange={(e) => setImportName(e.target.value)}
                         placeholder="工作流名称（如 Anima3-FP8-竖图）"
-                        className="grimoire-ledger-input !py-1 !text-[11.5px]"
+                        className="grimoire-ledger-input !py-1.5 !text-[12.5px]"
                       />
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2">
                         <input
                           ref={fileInputRef}
                           type="file"
@@ -723,7 +735,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                         >
                           选择 .json 文件
                         </GrimoireButton>
-                        <label className="flex items-center gap-1 text-[11px] cursor-pointer select-none">
+                        <label className="flex items-center gap-1.5 text-[12px] cursor-pointer select-none">
                           <GrimoireCheckbox
                             checked={importAutoMap}
                             onChange={setImportAutoMap}
@@ -737,7 +749,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                       value={importRawJson}
                       onChange={(e) => setImportRawJson(e.target.value)}
                       placeholder="粘贴 ComfyUI 导出的 Save (API Format) JSON（包含 class_type 节点）。支持占位符：%prompt%、%negative_prompt%、%width%、%height%、%seed%、%reference_image%"
-                      className="grimoire-ledger-area w-full font-mono !text-[11px] resize-y"
+                      className="grimoire-ledger-area w-full font-mono !text-[12px] resize-y"
                     />
                     <div className="flex justify-end gap-2">
                       <GrimoireButton
@@ -763,64 +775,69 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
           </div>
 
           {/* Section II: Resolution, Prompt Template, Style & Toggles */}
-          <div className="space-y-2">
+          <div className="space-y-3">
             <div className="grimoire-section-rule">
               <span>II</span>
               <span>画幅、提示词风格与自动化</span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="space-y-1">
-                <label className="block text-[10.5px] text-[#7A6447]">画面尺寸 / 比例</label>
-                <select
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-[12px] font-medium text-[#725B3E]">画面尺寸 / 比例</label>
+                <Select
+                  tone="auto"
+                  size="sm"
+                  aria-label="画面尺寸与比例"
                   value={drawingDraft.size ?? "1536x1024"}
-                  onChange={(e) => setDrawingDraft((prev) => ({ ...prev, size: e.target.value }))}
-                  className="grimoire-ledger-input w-full !py-1.5 !text-[12px]"
-                >
-                  {isComfyProvider && (
-                    <>
-                      <option value="832x1216">二次元竖幅 2:3（832×1216 · Anima3 推荐）</option>
-                      <option value="1216x832">二次元横幅 3:2（1216×832 · 轻小说）</option>
-                      <option value="896x1152">竖幅 7:9（896×1152）</option>
-                      <option value="1152x896">横幅 9:7（1152×896）</option>
-                    </>
-                  )}
-                  <option value="1536x1024">横幅轻小说 3:2（1536×1024）</option>
-                  <option value="1792x1024">宽银幕 16:9（1792×1024）</option>
-                  <option value="1024x1536">竖幅立绘 2:3（1024×1536）</option>
-                  <option value="1024x1792">长竖幅 9:16（1024×1792）</option>
-                  <option value="1024x1024">方图 1:1（1024×1024）</option>
-                  <option value="auto">由模型自动决定</option>
-                </select>
+                  onChange={(val) => setDrawingDraft((prev) => ({ ...prev, size: val }))}
+                  options={[
+                    ...(isComfyProvider
+                      ? [
+                          { value: "832x1216", label: "二次元竖幅 2:3（832×1216 · Anima3 推荐）" },
+                          { value: "1216x832", label: "二次元横幅 3:2（1216×832 · 轻小说）" },
+                          { value: "896x1152", label: "竖幅 7:9（896×1152）" },
+                          { value: "1152x896", label: "横幅 9:7（1152×896）" },
+                        ]
+                      : []),
+                    { value: "1536x1024", label: "横幅轻小说 3:2（1536×1024）" },
+                    { value: "1792x1024", label: "宽银幕 16:9（1792×1024）" },
+                    { value: "1024x1536", label: "竖幅立绘 2:3（1024×1536）" },
+                    { value: "1024x1792", label: "长竖幅 9:16（1024×1792）" },
+                    { value: "1024x1024", label: "方图 1:1（1024×1024）" },
+                    { value: "auto", label: "由模型自动决定" },
+                  ]}
+                />
               </div>
 
-              <div className="space-y-1">
-                <label className="block text-[10.5px] text-[#7A6447]">
+              <div className="space-y-1.5">
+                <label className="block text-[12px] font-medium text-[#725B3E]">
                   AI 提示词提炼模板（适配不同生图底模）
                 </label>
-                <select
+                <Select
+                  tone="auto"
+                  size="sm"
                   aria-label="AI 提示词提炼模板"
                   value={activePromptTemplate}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     setDrawingDraft((prev) => ({
                       ...prev,
-                      promptTemplate: e.target.value as TheaterDrawingPromptTemplate,
+                      promptTemplate: val as TheaterDrawingPromptTemplate,
                     }))
                   }
-                  className="grimoire-ledger-input w-full !py-1.5 !text-[12px]"
-                >
-                  <option value="natural_prose">自然语言（默认 · Gemini / GPT / Flux）</option>
-                  <option value="anima3_hybrid">Anima3 V89 混排（全小写 · NL 前置 · 无质量/光影词）</option>
-                  <option value="moss_nl">Moss V22 自然语言（结构标签 + 连贯英文画面句）</option>
-                  <option value="danbooru_tags">Danbooru 纯标签（Illustrious / NoobAI）</option>
-                  <option value="custom">自定义提炼指令</option>
-                </select>
+                  options={[
+                    { value: "natural_prose", label: "自然语言（默认 · Gemini / GPT / Flux）" },
+                    { value: "anima3_hybrid", label: "Anima3 V89 混排（全小写 · NL 前置 · 无质量/光影词）" },
+                    { value: "moss_nl", label: "Moss V22 自然语言（结构标签 + 连贯英文画面句）" },
+                    { value: "danbooru_tags", label: "Danbooru 纯标签（Illustrious / NoobAI）" },
+                    { value: "custom", label: "自定义提炼指令" },
+                  ]}
+                />
               </div>
             </div>
 
             {activePromptTemplate === "custom" && (
-              <div className="space-y-1">
-                <label className="block text-[10.5px] text-[#7A6447]">
+              <div className="space-y-1.5">
+                <label className="block text-[12px] font-medium text-[#725B3E]">
                   自定义画面提炼指令（告知 LLM 如何把剧情转成生图提示词）
                 </label>
                 <textarea
@@ -833,14 +850,14 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                     }))
                   }
                   placeholder="例如：输出英文 Danbooru 标签+简短场景句，始终保留角色发色与瞳色，不要输出任何中文解释。"
-                  className="grimoire-ledger-area w-full !text-[11.5px] resize-y"
+                  className="grimoire-ledger-area w-full !text-[12.5px] resize-y"
                 />
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="space-y-1">
-                <label className="block text-[10.5px] text-[#7A6447]">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-[12px] font-medium text-[#725B3E]">
                   固定画风前缀（可选，叠加在提示词前）
                 </label>
                 <input
@@ -850,40 +867,43 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                     setDrawingDraft((prev) => ({ ...prev, stylePrefix: e.target.value }))
                   }
                   placeholder="如 masterpiece, best quality, anime light novel illustration"
-                  className="grimoire-ledger-input w-full !py-1.5 !text-[12px]"
+                  className="grimoire-ledger-input w-full !py-1.5 !text-[12.5px]"
                 />
               </div>
 
               {!isComfyProvider ? (
-                <div className="space-y-1">
-                  <label className="block text-[10.5px] text-[#7A6447]">
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] font-medium text-[#725B3E]">
                     画质档位（OpenAI 接口生效）
                   </label>
-                  <select
+                  <Select
+                    tone="auto"
+                    size="sm"
+                    aria-label="画质档位"
                     value={drawingDraft.quality ?? "auto"}
-                    onChange={(e) =>
-                      setDrawingDraft((prev) => ({ ...prev, quality: e.target.value }))
+                    onChange={(val) =>
+                      setDrawingDraft((prev) => ({ ...prev, quality: val }))
                     }
-                    className="grimoire-ledger-input w-full !py-1.5 !text-[12px]"
-                  >
-                    <option value="auto">自动（默认）</option>
-                    <option value="standard">标准（standard）</option>
-                    <option value="hd">高清（hd）</option>
-                    <option value="high">高精细（high）</option>
-                    <option value="medium">中等（medium）</option>
-                  </select>
+                    options={[
+                      { value: "auto", label: "自动（默认）" },
+                      { value: "standard", label: "标准（standard）" },
+                      { value: "hd", label: "高清（hd）" },
+                      { value: "high", label: "高精细（high）" },
+                      { value: "medium", label: "中等（medium）" },
+                    ]}
+                  />
                 </div>
               ) : (
-                <div className="space-y-1 flex flex-col justify-end">
-                  <div className="rounded-[7px] border border-[#DFCEA9] bg-[#F6EFE0]/70 px-2.5 py-1.5 text-[11px] text-[#6E5C45]">
+                <div className="space-y-1.5 flex flex-col justify-end">
+                  <div className="rounded-[7px] border border-[#DFCEA9] bg-[#F6EFE0]/70 px-3 py-2 text-[12px] text-[#6E5C45]">
                     步数 / CFG / 采样器由 ComfyUI 工作流节点控制，种子每次自动随机。
                   </div>
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-0.5 text-[11.5px]">
-              <label className="flex items-center gap-1.5 cursor-pointer select-none">
+            <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1 text-[12.5px]">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
                 <GrimoireCheckbox
                   checked={drawingDraft.useCardReference}
                   onChange={(checked) =>
@@ -894,7 +914,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                   携带角色立绘参考
                 </span>
               </label>
-              <label className="flex items-center gap-1.5 cursor-pointer select-none">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
                 <GrimoireCheckbox
                   checked={drawingDraft.distillPromptWithLlm}
                   onChange={(checked) =>
@@ -905,7 +925,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                   AI 自动提炼画面
                 </span>
               </label>
-              <label className="flex items-center gap-1.5 cursor-pointer select-none">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
                 <GrimoireCheckbox
                   checked={drawingDraft.autoBackdrop}
                   onChange={(checked) =>
@@ -916,7 +936,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                   转场自动绘背景
                 </span>
               </label>
-              <label className="flex items-center gap-1.5 cursor-pointer select-none">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
                 <GrimoireCheckbox
                   checked={Boolean(drawingDraft.autoCg)}
                   onChange={(checked) =>
@@ -927,7 +947,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                   每幕自动绘插画
                 </span>
               </label>
-              <label className="flex items-center gap-1.5 cursor-pointer select-none col-span-2">
+              <label className="flex items-center gap-2 cursor-pointer select-none col-span-2">
                 <GrimoireCheckbox
                   checked={drawingDraft.useVisualContinuity ?? true}
                   onChange={(checked) =>
@@ -941,22 +961,22 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
             </div>
 
             {/* Collapsible Character Visual DNA & Distillation Model Panel */}
-            <div className="rounded-[8px] border border-[#DFCEA9]/90 bg-[#FBF6EB]/75 px-3 py-2 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="rounded-[10px] border border-[#DFCEA9]/90 bg-[#FBF6EB]/75 px-3.5 py-2.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
                 <button
                   type="button"
                   onClick={() => setDnaPanelOpen((v) => !v)}
-                  className="flex items-center gap-1.5 font-medium text-[#5C4426] hover:text-[#2F231A] cursor-pointer"
+                  className="flex items-center gap-2 font-medium text-[#5C4426] hover:text-[#2F231A] cursor-pointer"
                 >
                   <span>{dnaPanelOpen ? "▾" : "▸"}</span>
                   <span>角色外观 DNA 与画面提炼模型</span>
-                  <span className="rounded border border-[#D8C29B] bg-[#F4E9D6]/85 px-1.5 py-0.2 text-[10px] font-normal text-[#7A5628]">
+                  <span className="rounded border border-[#D8C29B] bg-[#F4E9D6]/85 px-2 py-0.5 text-[12px] font-normal text-[#7A5628]">
                     {Object.keys(drawingDraft.visualDnaMap ?? {}).length > 0
                       ? `已锚定 ${Object.keys(drawingDraft.visualDnaMap ?? {}).length} 位角色`
                       : "未提取（直读角色卡/世界书）"}
                   </span>
                 </button>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   {onExtractVisualDna && (
                     <GrimoireButton
                       variant="parchment"
@@ -986,28 +1006,30 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setDnaPanelOpen((v) => !v)}
-                    className="text-[10.5px] text-[#7A6447] hover:underline cursor-pointer"
+                    className="text-[12px] text-[#7A6447] hover:underline cursor-pointer"
                   >
                     {dnaPanelOpen ? "收起" : "展开管理"}
                   </button>
                 </div>
               </div>
 
-              {dnaFeedback && <div className="text-[11px] text-[#5C4426]">{dnaFeedback}</div>}
+              {dnaFeedback && <div className="text-[12px] text-[#5C4426]">{dnaFeedback}</div>}
 
               {dnaPanelOpen && (
-                <div className="space-y-2.5 border-t border-[#DFCEA9]/70 pt-2">
+                <div className="space-y-3 border-t border-[#DFCEA9]/70 pt-2.5">
                   {/* Optional Dedicated Distillation / st-chatu8 Planning Model */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-1">
-                      <label className="block text-[10.5px] text-[#7A6447]">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="block text-[12px] font-medium text-[#725B3E]">
                         提示词提炼 / 分镜规划供应商（可选省钱副模型）
                       </label>
-                      <select
+                      <Select
+                        tone="auto"
+                        size="sm"
                         aria-label="提示词提炼供应商"
                         value={drawingDraft.distillProvider ?? ""}
-                        onChange={(e) => {
-                          const nextProv = e.target.value || null;
+                        onChange={(val) => {
+                          const nextProv = val || null;
                           const matchedGroup = availableChatModelGroups.find(
                             (g) => g.provider === nextProv,
                           );
@@ -1017,21 +1039,22 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                             distillModel: nextProv ? matchedGroup?.models[0] ?? null : null,
                           }));
                         }}
-                        className="grimoire-ledger-input w-full !py-1 !text-[11.5px]"
-                      >
-                        <option value="">
-                          自动（优先摘要副模型
-                          {summaryModelHint ? `：${summaryModelHint}` : "，否则主对话模型"}）
-                        </option>
-                        {availableChatModelGroups.map((g) => (
-                          <option key={g.provider} value={g.provider}>
-                            {g.provider}
-                          </option>
-                        ))}
-                      </select>
+                        options={[
+                          {
+                            value: "",
+                            label: `自动（优先摘要副模型${
+                              summaryModelHint ? `：${summaryModelHint}` : "，否则主对话模型"
+                            }）`,
+                          },
+                          ...availableChatModelGroups.map((g) => ({
+                            value: g.provider,
+                            label: g.provider,
+                          })),
+                        ]}
+                      />
                     </div>
-                    <div className="space-y-1">
-                      <label className="block text-[10.5px] text-[#7A6447]">
+                    <div className="space-y-1.5">
+                      <label className="block text-[12px] font-medium text-[#725B3E]">
                         提炼 / 分镜模型 ID
                       </label>
                       {drawingDraft.distillProvider ? (
@@ -1047,7 +1070,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                               }))
                             }
                             placeholder="如 gemini-2.5-flash / deepseek-chat"
-                            className="grimoire-ledger-input w-full !py-1 !text-[11.5px] font-mono"
+                            className="grimoire-ledger-input w-full !py-1.5 !text-[12px] font-mono"
                           />
                           <datalist id="theater-distill-model-list">
                             {(
@@ -1060,7 +1083,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                           </datalist>
                         </>
                       ) : (
-                        <div className="rounded-[6px] border border-[#DFCEA9] bg-[#F6EFE0]/70 px-2 py-1 text-[11px] text-[#6E5C45]">
+                        <div className="rounded-[6px] border border-[#DFCEA9] bg-[#F6EFE0]/70 px-2.5 py-1.5 text-[12px] text-[#6E5C45]">
                           {summaryModelHint
                             ? `当前自动使用摘要副模型：${summaryModelHint}`
                             : "当前自动跟随主对话模型"}
@@ -1070,9 +1093,9 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                   </div>
 
                   {/* Editable Character Visual DNA Rows */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10.5px] text-[#7A6447]">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] text-[#7A6447]">
                         角色固定外观锚点（仅填发色、瞳色、体态、永久印记；勿写固定服装，以便随剧情换装）
                       </span>
                       <button
@@ -1087,23 +1110,23 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                             },
                           ])
                         }
-                        className="text-[10.5px] text-[#7A2A34] hover:underline cursor-pointer"
+                        className="shrink-0 text-[12px] text-[#7A2A34] hover:underline cursor-pointer"
                       >
                         + 添加角色
                       </button>
                     </div>
 
                     {dnaRows.length === 0 ? (
-                      <div className="rounded border border-dashed border-[#D8C29B] px-2.5 py-2 text-[11px] text-[#846D4E]">
+                      <div className="rounded border border-dashed border-[#D8C29B] px-3 py-2.5 text-[12px] leading-relaxed text-[#846D4E]">
                         尚无固定外观锚点。点击右上角「✦ AI 自动提取角色外观 DNA」一键生成，或手动添加；st-chatu8 预设中的{" "}
                         <code className="font-mono">{"${角色名}$"}</code> 也会自动替换为此处的英文外观标签。
                       </div>
                     ) : (
-                      <div className="space-y-1.5 max-h-[180px] overflow-y-auto pr-0.5">
+                      <div className="space-y-2 max-h-[180px] overflow-y-auto pr-0.5">
                         {dnaRows.map((row) => (
                           <div
                             key={row.id}
-                            className="grid grid-cols-[120px_1fr_24px] items-center gap-1.5"
+                            className="grid grid-cols-[128px_1fr_26px] items-center gap-2"
                           >
                             <input
                               type="text"
@@ -1115,7 +1138,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                                 commitDnaRowsToDraft(next);
                               }}
                               placeholder="角色名"
-                              className="grimoire-ledger-input !py-1 !text-[11px]"
+                              className="grimoire-ledger-input !py-1.5 !text-[12px]"
                             />
                             <input
                               type="text"
@@ -1127,7 +1150,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                                 commitDnaRowsToDraft(next);
                               }}
                               placeholder="如 long ashen silver hair, violet eyes, slender witch"
-                              className="grimoire-ledger-input !py-1 !text-[11px] font-mono"
+                              className="grimoire-ledger-input !py-1.5 !text-[12px] font-mono"
                             />
                             <button
                               type="button"
@@ -1136,7 +1159,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                                 const next = dnaRows.filter((r) => r.id !== row.id);
                                 commitDnaRowsToDraft(next);
                               }}
-                              className="text-[11px] text-[#9E3B49] hover:text-[#6E1A1A] cursor-pointer text-center"
+                              className="text-[12px] text-[#9E3B49] hover:text-[#6E1A1A] cursor-pointer text-center"
                             >
                               ✕
                             </button>
@@ -1151,13 +1174,13 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
           </div>
 
           {/* Section III: Positive & Negative Prompt */}
-          <div className="space-y-2">
+          <div className="space-y-3">
             <div className="grimoire-section-rule justify-between">
               <div className="flex items-center gap-2">
                 <span>III</span>
                 <span>本幕画面提示词</span>
                 {cgPromptUsedLlm && (
-                  <span className="rounded border border-[#C5A265]/55 bg-[#F7ECD7] px-1.5 py-0.2 text-[10px] font-normal text-[#7A5628]">
+                  <span className="rounded border border-[#C5A265]/55 bg-[#F7ECD7] px-2 py-0.5 text-[12px] font-normal text-[#7A5628]">
                     AI 已提炼
                   </span>
                 )}
@@ -1181,7 +1204,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
               </div>
             </div>
             {cgPromptWarning && (
-              <div className="flex items-start justify-between gap-2 rounded-[7px] border border-[#D8B46C] bg-[#FDF5E4] px-2.5 py-1.5 text-[11px] text-[#7A5216]">
+              <div className="flex items-start justify-between gap-2 rounded-[7px] border border-[#D8B46C] bg-[#FDF5E4] px-3 py-2 text-[12px] text-[#7A5216]">
                 <span className="min-w-0 break-words">▲ {cgPromptWarning}</span>
                 <button
                   type="button"
@@ -1201,13 +1224,13 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                   ? "正在根据本页正文与角色设定提炼纯净画面提示词……"
                   : "可在此直接微调画面主体、表情、动作、构图与光影；自动剔除状态栏文本"
               }
-              className="grimoire-ledger-area w-full font-serif !text-[12.5px] !leading-[1.7] resize-y"
+              className="grimoire-ledger-area w-full font-serif !text-[13px] !leading-[1.75] resize-y"
             />
 
             {isComfyProvider && (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <label className="text-[10.5px] text-[#7A6447]">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[12px] font-medium text-[#725B3E]">
                     负向提示词（Negative Prompt · 注入 ComfyUI <code className="font-mono">%negative_prompt%</code>）
                   </label>
                   <button
@@ -1218,7 +1241,7 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                         negativePrompt: DEFAULT_ANIME_NEGATIVE_PROMPT,
                       }))
                     }
-                    className="text-[10.5px] text-[#7A2A34] hover:underline cursor-pointer"
+                    className="shrink-0 text-[12px] text-[#7A2A34] hover:underline cursor-pointer"
                   >
                     填入二次元常用负向词
                   </button>
@@ -1231,12 +1254,12 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                     setDrawingDraft((prev) => ({ ...prev, negativePrompt: e.target.value }))
                   }
                   placeholder="例如：lowres, bad anatomy, bad hands, worst quality, watermark..."
-                  className="grimoire-ledger-area w-full font-mono !text-[11px] resize-y"
+                  className="grimoire-ledger-area w-full font-mono !text-[12px] resize-y"
                 />
               </div>
             )}
 
-            <div className="text-[10.5px] text-[#846D4E]">
+            <div className="text-[12px] leading-relaxed text-[#846D4E]">
               {isComfyProvider ? (
                 <>
                   提示：本机跑 Anima3 建议使用 FP8/GGUF 量化权重并开启 ComfyUI 显存卸载；在 ComfyUI 中通过{" "}
@@ -1254,47 +1277,48 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
           </div>
 
           {/* Section IV: st-chatu8 Multi-Image Preset & Inline Paragraph Mounting */}
-          <div className="space-y-2">
+          <div className="space-y-3">
             <div className="grimoire-section-rule justify-between">
               <div className="flex items-center gap-2">
                 <span>IV</span>
                 <span>st-chatu8 多图预设（按段落内嵌多张插画）</span>
               </div>
               {inlineIllustrationCount > 0 && (
-                <span className="text-[10.5px] font-normal text-[#7E684A]">
+                <span className="text-[12px] font-normal text-[#7E684A]">
                   本幕已挂载 {inlineIllustrationCount} 张（待绘 {inlinePendingCount} 张）
                 </span>
               )}
             </div>
 
-            <div className="rounded-[8px] border border-[#DFCEA9]/90 bg-[#FBF6EB]/75 px-3 py-2.5 space-y-2">
-              <div className="grid grid-cols-[1fr_92px] gap-2">
-                <div className="space-y-1">
-                  <label className="block text-[10.5px] text-[#7A6447]">
+            <div className="rounded-[10px] border border-[#DFCEA9]/90 bg-[#FBF6EB]/75 px-3.5 py-3 space-y-3">
+              <div className="grid grid-cols-[1fr_104px] gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] font-medium text-[#725B3E]">
                     st-chatu8 预设（支持导入 V89 Anima3 / V22 Moss / Mosslayout JSON）
                   </label>
-                  <select
+                  <Select
+                    tone="auto"
+                    size="sm"
                     aria-label="选择 st-chatu8 多图预设"
                     value={drawingDraft.chatu8PresetId ?? ""}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       setDrawingDraft((prev) => ({
                         ...prev,
-                        chatu8PresetId: e.target.value || null,
+                        chatu8PresetId: val || null,
                       }))
                     }
-                    className="grimoire-ledger-input w-full !py-1.5 !text-[12px]"
-                  >
-                    <option value="">不启用（单图模式）</option>
-                    {chatu8Presets.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}（{p.presetKind} · {p.enabledEntries} 条）
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: "", label: "不启用（单图模式）" },
+                      ...chatu8Presets.map((p) => ({
+                        value: p.id,
+                        label: `${p.name}（${p.presetKind} · ${p.enabledEntries} 条）`,
+                      })),
+                    ]}
+                  />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="block text-[10.5px] text-[#7A6447]">每幕张数</label>
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] font-medium text-[#725B3E]">每幕张数</label>
                   <input
                     type="number"
                     min={1}
@@ -1304,13 +1328,13 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                       const n = Math.max(1, Math.min(8, Number(e.target.value) || 3));
                       setDrawingDraft((prev) => ({ ...prev, chatu8ImageCount: n }));
                     }}
-                    className="grimoire-ledger-input w-full !py-1.5 !text-[12px] font-mono"
+                    className="grimoire-ledger-input w-full !py-1.5 !text-[12.5px] font-mono"
                   />
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     ref={chatu8FileInputRef}
                     type="file"
@@ -1334,14 +1358,14 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleDeleteSelectedChatu8()}
-                      className="text-[11px] text-[#9E3B49] hover:underline cursor-pointer px-1"
+                      className="text-[12px] text-[#9E3B49] hover:underline cursor-pointer px-1"
                     >
                       删除当前预设
                     </button>
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
                   {onPlanInlineIllustrations && (
                     <GrimoireButton
                       variant="parchment"
@@ -1382,9 +1406,9 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
               </div>
 
               {chatu8Feedback && (
-                <div className="text-[11px] text-[#5C4426]">{chatu8Feedback}</div>
+                <div className="text-[12px] text-[#5C4426]">{chatu8Feedback}</div>
               )}
-              <div className="text-[10.5px] text-[#846D4E]">
+              <div className="text-[12px] leading-relaxed text-[#846D4E]">
                 选中预设后，开启「每幕自动绘插画」会自动按本预设规划并逐张嵌入正文对应段落；也可先只点「AI 规划本幕多图分镜」预览每段提示词，再单张点击「绘出此图」。
               </div>
             </div>
@@ -1392,19 +1416,19 @@ export const TheaterCgStudioModal: React.FC<TheaterCgStudioModalProps> = ({
         </div>
 
         {saveError && (
-          <div className="flex items-center justify-between gap-2 border-t border-[#E5B4B1] bg-[#FCECEB] px-4 py-2 text-[11.5px] text-[#8E2A2A]">
+          <div className="flex items-center justify-between gap-2 border-t border-[#E5B4B1] bg-[#FCECEB] px-5 py-2.5 text-[12.5px] text-[#8E2A2A]">
             <span className="min-w-0 break-words">▲ {saveError}</span>
             <button
               type="button"
               onClick={() => setSaveError(null)}
-              className="shrink-0 text-[11px] text-[#8E2A2A]/80 hover:text-[#6E1A1A] cursor-pointer"
+              className="shrink-0 text-[12px] text-[#8E2A2A]/80 hover:text-[#6E1A1A] cursor-pointer"
             >
               ✕
             </button>
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-2 border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-4 py-2.5">
+        <div className="flex items-center justify-between gap-2 border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-5 py-3">
           <GrimoireButton
             variant="parchment"
             size="sm"

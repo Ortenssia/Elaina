@@ -413,14 +413,81 @@ export function formatCompactTokens(n: number): string {
   return String(n);
 }
 
+function parseHexRgb(raw: string | null | undefined): [number, number, number] | null {
+  if (!raw) return null;
+  const m = raw.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!m) return null;
+  const v = m[1];
+  if (v.length === 3) {
+    return [
+      parseInt(v[0] + v[0], 16),
+      parseInt(v[1] + v[1], 16),
+      parseInt(v[2] + v[2], 16),
+    ];
+  }
+  return [
+    parseInt(v.slice(0, 2), 16),
+    parseInt(v.slice(2, 4), 16),
+    parseInt(v.slice(4, 6), 16),
+  ];
+}
+
 /**
- * Resolves stage-adapted semantic typography for `TavernCompatRenderer` and `TheaterCanvasStreamView`.
- * Guarantees character dialogue (`“...”` / `「...」`) remains unmistakably distinct from narration
- * across `parchment`, `vellum`, `nocturne`, and dark/light `adaptive` surfaces:
- * 1. Explicit card-authored prose quote color (`.mes_text q` / `--SmartThemeQuoteColor`)
- * 2. Chromatic card accent (in `adaptive` mode)
- * 3. User's chosen `藏书阁` dialogue palette hue adapted for surface contrast
- * 4. High-contrast warm rose-amber fallback (never neutral white-on-gray)
+ * Returns true for near-neutral dark/light inks (e.g. `#1F1713`, `#2A1F19`, `#3A2E25`, grays)
+ * whose RGB channel spread is small (< 26), preventing low-lightness HSL saturation spikes
+ * from turning neutral charcoal/walnut text into saturated orange on dark stages.
+ */
+function isNearNeutralHex(raw: string | null | undefined): boolean {
+  const rgb = parseHexRgb(raw);
+  if (!rgb) return false;
+  const max = Math.max(rgb[0], rgb[1], rgb[2]);
+  const min = Math.min(rgb[0], rgb[1], rgb[2]);
+  return max - min < 26;
+}
+
+function hexLightness(raw: string | null | undefined): number | null {
+  const rgb = parseHexRgb(raw);
+  if (!rgb) return null;
+  const max = Math.max(rgb[0], rgb[1], rgb[2]) / 255;
+  const min = Math.min(rgb[0], rgb[1], rgb[2]) / 255;
+  return (max + min) / 2;
+}
+
+/**
+ * Adapts a user-chosen ink color to readable high-contrast output for dark or light stages
+ * while preserving the user's selected hue for chromatic colors.
+ */
+function adaptUserRoleColor(
+  rawColor: string | null | undefined,
+  isDarkStage: boolean,
+  options: {
+    targetLightness: [number, number];
+    neutralFallback: string;
+    minSaturation?: number;
+  },
+): string {
+  if (!rawColor || isNearNeutralHex(rawColor)) {
+    if (!isDarkStage && rawColor) {
+      const l = hexLightness(rawColor);
+      if (l !== null && l <= 0.42) return rawColor;
+    }
+    return options.neutralFallback;
+  }
+  const adapted = adaptHexColorForStageSurface(rawColor, isDarkStage, {
+    minSaturation: options.minSaturation ?? 0.14,
+    targetLightness: options.targetLightness,
+  });
+  return adapted ?? options.neutralFallback;
+}
+
+/**
+ * Resolves stage-adapted semantic typography for `TavernCompatRenderer`, `TheaterCanvasStreamView`,
+ * `GrimoirePageRenderer` (nocturne), and `TheaterCodexView` preview across `parchment`, `vellum`,
+ * `nocturne`, and dark/light `adaptive` surfaces.
+ *
+ * Always preserves user-configured `bold`, `italic`, `underline`, `subtleBg`, and `fontScale` flags
+ * for every role, and adapts user-selected role hues (instead of discarding them for generic card
+ * accents) so `墨韵排版` palettes and per-role tweaks take immediate effect on dark & light stages.
  */
 export function resolveEffectiveTavernTypography(params: {
   typography: TheaterTypographyConfig;
@@ -447,58 +514,100 @@ export function resolveEffectiveTavernTypography(params: {
       ? rebalancePaletteForSurface(cardAccent, isDarkStage)
       : cardAccent;
 
-  const narrationColor = isDarkStage ? "#E5E7EB" : "#1F2328";
+  // Only honor explicit card-authored `.mes_text q` / `.mes_text p > em` colors in adaptive mode
+  // when the user is still on the factory default palette (`four_ink`); switching palettes or
+  // customizing individual swatches always reflects the user's chosen hues immediately.
+  const allowCardProseOverride =
+    stageTheme === "adaptive" && typography.presetId === "four_ink";
+
+  const narrationColor = adaptUserRoleColor(
+    typography.roles.narration.color,
+    isDarkStage,
+    {
+      targetLightness: isDarkStage ? [0.78, 0.88] : [0.20, 0.34],
+      neutralFallback: isDarkStage ? "#E6E2DC" : "#1F2328",
+    },
+  );
+
+  const cardDialogueColor = allowCardProseOverride
+    ? adaptHexColorForStageSurface(balancedAccent?.dialogueHex, isDarkStage, {
+        minSaturation: 0.18,
+        targetLightness: isDarkStage ? [0.70, 0.80] : [0.30, 0.44],
+      })
+    : null;
 
   const dialogueColor =
-    adaptHexColorForStageSurface(balancedAccent?.dialogueHex, isDarkStage, {
-      minSaturation: 0.18,
-      targetLightness: isDarkStage ? [0.70, 0.80] : [0.30, 0.44],
-    }) ??
-    (stageTheme === "adaptive"
-      ? adaptHexColorForStageSurface(balancedAccent?.accentHex, isDarkStage, {
-          minSaturation: 0.22,
-          targetLightness: isDarkStage ? [0.72, 0.82] : [0.28, 0.40],
-        })
-      : null) ??
-    adaptHexColorForStageSurface(typography.roles.dialogue.color, isDarkStage, {
-      minSaturation: 0.14,
+    cardDialogueColor ??
+    adaptUserRoleColor(typography.roles.dialogue.color, isDarkStage, {
       targetLightness: isDarkStage ? [0.72, 0.82] : [0.28, 0.40],
-    }) ??
-    (isDarkStage ? "#F2A8B0" : "#7A2834");
+      neutralFallback: isDarkStage ? "#F4E4C8" : "#231B16",
+    });
+
+  const cardActionColor = allowCardProseOverride
+    ? adaptHexColorForStageSurface(balancedAccent?.actionHex, isDarkStage, {
+        minSaturation: 0.10,
+        targetLightness: isDarkStage ? [0.72, 0.82] : [0.38, 0.50],
+      })
+    : null;
 
   const actionColor =
-    adaptHexColorForStageSurface(balancedAccent?.actionHex, isDarkStage, {
-      minSaturation: 0.10,
-      targetLightness: isDarkStage ? [0.76, 0.84] : [0.38, 0.50],
-    }) ?? (isDarkStage ? "#A5ADBA" : "#6B7280");
+    cardActionColor ??
+    adaptUserRoleColor(typography.roles.action.color, isDarkStage, {
+      targetLightness: isDarkStage ? [0.68, 0.78] : [0.36, 0.48],
+      neutralFallback: isDarkStage ? "#B0B7C3" : "#5F5346",
+    });
 
-  const subtleAccentInk =
-    adaptHexColorForStageSurface(
-      balancedAccent?.accentHex ?? balancedAccent?.accentInkHex,
-      isDarkStage,
-      {
-        minSaturation: 0.16,
-        targetLightness: isDarkStage ? [0.74, 0.84] : [0.28, 0.40],
-      },
-    ) ?? (isDarkStage ? "#D8B986" : "#374151");
+  const termColor = adaptUserRoleColor(
+    typography.roles.term.color,
+    isDarkStage,
+    {
+      targetLightness: isDarkStage ? [0.72, 0.82] : [0.28, 0.42],
+      neutralFallback: isDarkStage ? "#EDE8DF" : "#2F2418",
+    },
+  );
+
+  const locationColor = adaptUserRoleColor(
+    typography.roles.location.color,
+    isDarkStage,
+    {
+      targetLightness: isDarkStage ? [0.74, 0.84] : [0.28, 0.42],
+      neutralFallback: isDarkStage ? "#E6D8C0" : "#3A2E25",
+    },
+  );
+
+  const bookTitleColor = adaptUserRoleColor(
+    typography.roles.bookTitle.color,
+    isDarkStage,
+    {
+      targetLightness: isDarkStage ? [0.74, 0.84] : [0.28, 0.42],
+      neutralFallback: isDarkStage ? "#D8D3CC" : "#374151",
+    },
+  );
+
+  const worldbookGlossColor = adaptUserRoleColor(
+    typography.worldbookGlossColor,
+    isDarkStage,
+    {
+      targetLightness: isDarkStage ? [0.74, 0.84] : [0.28, 0.42],
+      neutralFallback: isDarkStage ? "#D8B986" : "#374151",
+    },
+  );
 
   return {
     ...typography,
-    worldbookGlossColor: subtleAccentInk,
+    worldbookGlossColor,
     roles: {
       ...typography.roles,
       narration: { ...typography.roles.narration, color: narrationColor },
       dialogue: {
         ...typography.roles.dialogue,
         color: dialogueColor,
-        bold: true,
         fontWeight: 500,
-        fontScale: Math.max(1.01, typography.roles.dialogue.fontScale ?? 1.02),
       },
-      action: { ...typography.roles.action, color: actionColor, italic: true },
-      term: { ...typography.roles.term, color: subtleAccentInk, subtleBg: false },
-      location: { ...typography.roles.location, color: subtleAccentInk, subtleBg: false },
-      bookTitle: { ...typography.roles.bookTitle, color: isDarkStage ? "#D1D5DB" : "#374151" },
+      action: { ...typography.roles.action, color: actionColor },
+      term: { ...typography.roles.term, color: termColor },
+      location: { ...typography.roles.location, color: locationColor },
+      bookTitle: { ...typography.roles.bookTitle, color: bookTitleColor },
     },
   };
 }

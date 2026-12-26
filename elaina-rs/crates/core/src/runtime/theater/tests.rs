@@ -2264,8 +2264,24 @@ async fn continue_places_prose_before_post_history_avoids_double_append_and_rege
 
     // Verify CachedPreparedTurn did NOT duplicate `existing_prose` when retrieved via token.
     let token = prep_cont["prepareToken"].as_str().unwrap();
+    let cont_fp = {
+        let cat = mgr.lock_catalog();
+        let s = cat.sessions.iter().find(|s| s.id == sess.id).unwrap();
+        let card = cat.cards.iter().find(|c| c.id == s.card_id).unwrap();
+        let preset = resolve_effective_preset(&cat, s, card);
+        let wbs = collect_active_worldbooks(&cat, s, Some(card));
+        let (prov, model) = turn_engine::resolve_session_route_for_fingerprint(s, &config);
+        let anchor_text = if preset.effective_capabilities().inject_stage_protocol {
+            "（请顺着当前开场剧情继续往下推进）"
+        } else {
+            ""
+        };
+        turn_engine::compute_prepared_turn_context_fingerprint(
+            card, &preset, &wbs, prov, model, anchor_text,
+        )
+    };
     let cached = mgr
-        .take_prepared_turn(token, &sess.id, "continue")
+        .take_prepared_turn(token, &sess.id, "continue", Some(&root_node_id), &cont_fp)
         .expect("cached prepared continue turn");
     let prose_occurrences = cached
         .assembled
@@ -2308,8 +2324,17 @@ async fn continue_places_prose_before_post_history_avoids_double_append_and_rege
         "regenerate mode must expand lastGenerationType to regenerate, got:\n{regen_joined}"
     );
     let regen_tok = prep_regen["prepareToken"].as_str().unwrap();
+    let regen_fp = {
+        let cat = mgr.lock_catalog();
+        let s = cat.sessions.iter().find(|s| s.id == sess.id).unwrap();
+        let card = cat.cards.iter().find(|c| c.id == s.card_id).unwrap();
+        let preset = resolve_effective_preset(&cat, s, card);
+        let wbs = collect_active_worldbooks(&cat, s, Some(card));
+        let (prov, model) = turn_engine::resolve_session_route_for_fingerprint(s, &config);
+        turn_engine::compute_prepared_turn_context_fingerprint(card, &preset, &wbs, prov, model, "")
+    };
     assert!(
-        mgr.take_prepared_turn(regen_tok, &sess.id, "regenerate")
+        mgr.take_prepared_turn(regen_tok, &sess.id, "regenerate", None, &regen_fp)
             .is_some(),
         "regenerate prepare_token must be stored under mode 'regenerate'"
     );
@@ -2361,6 +2386,8 @@ fn auto_heals_legacy_misclassified_at_depth_lorebook_entries_on_catalog_load() {
         probability: 100,
         group: String::new(),
         group_weight: 100,
+        outlet_name: None,
+        delay_until_recursion: None,
         extensions: Some(json!({ "position": 4, "depth": 0, "role": 1 })),
     };
 
@@ -2515,6 +2542,8 @@ async fn stale_catgod_oracle_ledger_auto_resets_when_d0_worldbook_active_and_on_
         probability: 100,
         group: String::new(),
         group_weight: 100,
+        outlet_name: None,
+        delay_until_recursion: None,
         extensions: None,
     };
 
@@ -2743,6 +2772,8 @@ async fn local_gallery_d1_worldbook_synthesizes_only_without_native_image_rules(
         probability: 100,
         group: String::new(),
         group_weight: 100,
+        outlet_name: None,
+        delay_until_recursion: None,
         extensions: None,
     });
 
@@ -2862,6 +2893,8 @@ fn snapshot_slim_mode_strips_inactive_cards_preserves_active_and_get_card_hydrat
         probability: 100,
         group: String::new(),
         group_weight: 100,
+        outlet_name: None,
+        delay_until_recursion: None,
         extensions: None,
     };
 
@@ -3810,6 +3843,8 @@ async fn external_preset_capabilities_override_drives_lore_sinking_raw_history_a
         probability: 100,
         group: String::new(),
         group_weight: 100,
+        outlet_name: None,
+        delay_until_recursion: None,
         extensions: None,
     });
 
@@ -4438,4 +4473,1159 @@ async fn sync_config_masks_webdav_password_and_manifest_computes_sha256() {
     assert!(bundle_no_keys.provider_configs.is_none());
 
     let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn edit_node_executes_run_on_edit_regexes_and_skips_non_edit_scripts() {
+    use crate::domain::stage::RegexPlacement;
+    let root = std::env::temp_dir().join(format!(
+        "elaina_run_on_edit_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = TheaterManager::new(&root);
+    {
+        let mut cat = mgr.lock_catalog();
+        cat.regex_scripts.push(RegexScript {
+            id: "rx_edit_ai".into(),
+            name: "Edit AI".into(),
+            enabled: true,
+            find_regex: "/OLD_AI/g".into(),
+            replace_string: "NEW_AI".into(),
+            placement: vec![RegexPlacement::AiOutput],
+            markdown_only: false,
+            prompt_only: false,
+            run_on_edit: true,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+        });
+        cat.regex_scripts.push(RegexScript {
+            id: "rx_skip_non_edit".into(),
+            name: "Skip Non-Edit".into(),
+            enabled: true,
+            find_regex: "/KEEP_ME/g".into(),
+            replace_string: "BROKEN".into(),
+            placement: vec![RegexPlacement::AiOutput],
+            markdown_only: false,
+            prompt_only: false,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+        });
+        cat.regex_scripts.push(RegexScript {
+            id: "rx_edit_user".into(),
+            name: "Edit User".into(),
+            enabled: true,
+            find_regex: "/OLD_USER/g".into(),
+            replace_string: "NEW_USER".into(),
+            placement: vec![RegexPlacement::UserInput],
+            markdown_only: false,
+            prompt_only: false,
+            run_on_edit: true,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+        });
+        mgr.save_catalog(&cat).unwrap();
+    }
+    let session = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    let root_node_id = session.story_nodes[0].id.clone();
+
+    let updated = mgr
+        .edit_node(
+            &session.id,
+            &root_node_id,
+            Some("hi OLD_USER".into()),
+            Some("OLD_AI and KEEP_ME".into()),
+            None,
+        )
+        .unwrap();
+    let edited_node = updated
+        .story_nodes
+        .iter()
+        .find(|n| n.id == root_node_id)
+        .unwrap();
+    assert_eq!(edited_node.user_input.as_deref(), Some("hi NEW_USER"));
+    assert_eq!(
+        edited_node.stage_turn.raw_output.as_deref(),
+        Some("NEW_AI and KEEP_ME")
+    );
+    assert_eq!(
+        edited_node.stage_turn.beats[0].display_text,
+        "NEW_AI and KEEP_ME"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn theater_export_preset_json_command_returns_valid_st_preset() {
+    use crate::interface::command::{AppCommand, CommandKind};
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "elaina_export_preset_cmd_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_root).unwrap();
+    let repo: Arc<dyn MemoryRepo> = Arc::new(
+        crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+    );
+    let (bus, _rx) = crate::interface::bus::EventBus::new(16);
+    let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root(
+        RuntimeConfig::default(),
+        repo,
+        bus,
+        Arc::new(crate::infra::vfs::VfsMount::new()),
+        &tmp_root,
+    ));
+
+    let cmd = AppCommand::new(
+        "exp-preset-1",
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(json!({
+        "action": "theater_export_preset_json",
+        "presetId": BUILTIN_PRESET_DIRECT_ID
+    }));
+    let res = runtime.dispatch(cmd).await.unwrap();
+    assert!(res.ok, "{:?}", res.error);
+    assert_eq!(res.payload["ok"], json!(true));
+    let fname = res.payload["filename"].as_str().unwrap();
+    assert!(fname.ends_with(".json"), "filename: {fname}");
+    let raw_json = res.payload["json"].as_str().unwrap();
+    let doc: Value = serde_json::from_str(raw_json).expect("valid exported preset JSON");
+    assert!(doc["prompts"].is_array());
+    assert!(doc["prompt_order"].is_array());
+    assert!(doc.get("continue_nudge_prompt").is_some());
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[tokio::test]
+async fn card_preset_prefs_persist_inherit_export_and_cleanup_on_delete() {
+    use crate::interface::command::{AppCommand, CommandKind};
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "elaina_card_preset_prefs_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_root).unwrap();
+    let repo: Arc<dyn MemoryRepo> = Arc::new(
+        crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+    );
+    let (bus, _rx) = crate::interface::bus::EventBus::new(16);
+    let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root(
+        RuntimeConfig::default(),
+        repo,
+        bus,
+        Arc::new(crate::infra::vfs::VfsMount::new()),
+        &tmp_root,
+    ));
+
+    // Seed a custom card and two custom presets.
+    let card = CharacterCard {
+        id: "card.bound.demo".into(),
+        name: "绑卡测试角色".into(),
+        character_version: "1.0.0".into(),
+        source_update_url: None,
+        description: "desc".into(),
+        personality: String::new(),
+        scenario: String::new(),
+        first_mes: "你好".into(),
+        mes_example: String::new(),
+        system_prompt: String::new(),
+        creator_notes: String::new(),
+        post_history_instructions: String::new(),
+        alternate_greetings: Vec::new(),
+        tags: Vec::new(),
+        visual_kind: CharacterVisualKind::CardAvatar,
+        avatar_path: None,
+        expression_sprites: BTreeMap::new(),
+        voice_binding: None,
+        memory_scope: MemoryScope::Isolated,
+        lorebook: Vec::new(),
+        linked_worldbooks: Vec::new(),
+        regex_scripts: Vec::new(),
+        tavern_helper_scripts: Vec::new(),
+        ruby_analyzer_config: None,
+    };
+    let card = runtime.theater().save_authored_card(card, None).unwrap();
+
+    let mut p1 = default_direct_narrative_preset();
+    p1.id = "preset_custom_alpha".into();
+    p1.name = "Alpha Preset".into();
+    p1.builtin = false;
+    let p1 = runtime.theater().save_preset(p1).unwrap();
+
+    let mut p2 = default_direct_narrative_preset();
+    p2.id = "preset_custom_beta".into();
+    p2.name = "Beta Preset".into();
+    p2.builtin = false;
+    let p2 = runtime.theater().save_preset(p2).unwrap();
+
+    // 1. Built-in Elaina keeps director default when no card_preset_prefs entry exists.
+    let elaina_sess = runtime
+        .theater()
+        .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+        .unwrap();
+    assert_eq!(
+        elaina_sess.preset_id.as_deref(),
+        Some(BUILTIN_PRESET_DIRECTOR_ID)
+    );
+
+    // 2. Bind preset via IPC command (camelCase) and verify return payload.
+    let bind_cmd = AppCommand::new(
+        "bind-preset-1",
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(json!({
+        "action": "theater_set_card_preset_pref",
+        "cardId": card.id,
+        "presetId": p1.id,
+    }));
+    let bind_res = runtime.dispatch(bind_cmd).await.unwrap();
+    assert!(bind_res.ok, "{:?}", bind_res.error);
+    assert_eq!(bind_res.payload["ok"], json!(true));
+    assert_eq!(bind_res.payload["cardId"], json!(card.id));
+    assert_eq!(bind_res.payload["presetId"], json!(p1.id));
+    assert_eq!(bind_res.payload["cardPresetPrefs"][&card.id], json!(p1.id));
+
+    // Seed card_worldbook_prefs & card_persona_prefs to verify snapshot export of all three maps.
+    {
+        let theater = runtime.theater();
+        let mut cat = theater.lock_catalog();
+        cat.card_worldbook_prefs
+            .insert(card.id.clone(), vec!["wb_demo_1".into()]);
+        cat.card_persona_prefs.insert(
+            card.id.clone(),
+            TheaterCardPersonaPref {
+                persona_id: Some(BUILTIN_PERSONA_TRAVELER_ID.into()),
+                user_name_override: Some("星旅人".into()),
+            },
+        );
+        theater.save_meta_only(&cat).unwrap();
+    }
+
+    // 3. Snapshot exports cardWorldbookPrefs, cardPresetPrefs, and cardPersonaPrefs.
+    let snap = runtime.theater().snapshot().unwrap();
+    assert_eq!(snap["cardPresetPrefs"][&card.id], json!(p1.id));
+    assert_eq!(snap["cardWorldbookPrefs"][&card.id], json!(["wb_demo_1"]));
+    assert_eq!(
+        snap["cardPersonaPrefs"][&card.id]["userNameOverride"],
+        json!("星旅人")
+    );
+
+    // 4. New session inherits card's bound preset.
+    let sess_bound = runtime.theater().create_session(&card.id, None, None).unwrap();
+    assert_eq!(sess_bound.preset_id.as_deref(), Some(p1.id.as_str()));
+
+    // 5. Persistence across fresh TheaterManager reload.
+    let reloaded_mgr = TheaterManager::new(&tmp_root);
+    let reloaded_snap = reloaded_mgr.snapshot().unwrap();
+    assert_eq!(reloaded_snap["cardPresetPrefs"][&card.id], json!(p1.id));
+    let sess_reloaded = reloaded_mgr.create_session(&card.id, None, None).unwrap();
+    assert_eq!(sess_reloaded.preset_id.as_deref(), Some(p1.id.as_str()));
+
+    // 6. Deleting bound preset cleans up card_preset_prefs.
+    assert!(runtime.theater().delete_preset(&p1.id).unwrap());
+    let after_del_preset = runtime.theater().snapshot().unwrap();
+    assert!(after_del_preset["cardPresetPrefs"].get(&card.id).is_none());
+
+    // 7. Re-bind via snake_case payload, then clear via empty string, then re-bind & delete card.
+    let rebind_cmd = AppCommand::new(
+        "bind-preset-2",
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(json!({
+        "action": "theater_set_card_preset_pref",
+        "card_id": card.id,
+        "preset_id": p2.id,
+    }));
+    assert!(runtime.dispatch(rebind_cmd).await.unwrap().ok);
+    let clear_cmd = AppCommand::new(
+        "bind-preset-3",
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(json!({
+        "action": "theater_set_card_preset_pref",
+        "cardId": card.id,
+        "presetId": "",
+    }));
+    let clear_res = runtime.dispatch(clear_cmd).await.unwrap();
+    assert!(clear_res.ok);
+    assert_eq!(clear_res.payload["presetId"], Value::Null);
+    assert!(clear_res.payload["cardPresetPrefs"].get(&card.id).is_none());
+
+    runtime
+        .theater()
+        .set_card_preset_pref(&card.id, Some(&p2.id))
+        .unwrap();
+    assert!(runtime.theater().delete_card(&card.id).unwrap());
+    let after_del_card = runtime.theater().snapshot().unwrap();
+    assert!(after_del_card["cardPresetPrefs"].get(&card.id).is_none());
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn consciousness_templates_and_discipline_note_resolution() {
+    let lite = living_mind_lite_persona_analyzer_config();
+    assert_eq!(lite.template_id.as_deref(), Some("living_mind_lite"));
+    assert_eq!(lite.source_label, "living-mind-lite");
+    assert_eq!(lite.cycle_length, 2);
+    assert_eq!(lite.tasks.len(), 1);
+    assert_eq!(lite.tasks[0].id, "mind_lite_boundary");
+    assert_eq!(lite.tasks[0].display_name, "知情边界与主体议程");
+    assert_eq!(lite.tasks[0].output_key, "意识·日常松弛");
+    assert_eq!(lite.tasks[0].cycle_positions, vec![2]);
+    let lite_note = resolve_effective_discipline_note(&lite).expect("lite discipline note");
+    assert!(lite_note.chars().count() >= 50 && lite_note.chars().count() <= 160);
+    assert!(lite_note.contains("盲区"));
+
+    let deep = living_mind_deep_persona_analyzer_config();
+    assert_eq!(deep.template_id.as_deref(), Some("living_mind_deep"));
+    assert_eq!(deep.source_label, "living-mind-deep");
+    assert_eq!(deep.cycle_length, 2);
+    assert_eq!(deep.tasks.len(), 3);
+    let deep_ids: Vec<&str> = deep.tasks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(deep_ids, vec!["mind_epistemic", "mind_subtext", "mind_agency"]);
+    assert_eq!(deep.tasks[0].output_key, "意识·认知账本");
+    assert_eq!(deep.tasks[1].output_key, "意识·潜台词");
+    assert_eq!(deep.tasks[2].output_key, "意识·主体动机");
+    assert!(deep.tasks.iter().all(|t| t.cycle_positions == vec![2]));
+    let deep_note = resolve_effective_discipline_note(&deep).expect("deep discipline note");
+    assert!(deep_note.chars().count() >= 60 && deep_note.chars().count() <= 180);
+    assert!(deep_note.contains("潜台词"));
+
+    let univ = default_universal_persona_analyzer_config();
+    assert_eq!(univ.template_id.as_deref(), Some("universal"));
+    assert!(resolve_effective_discipline_note(&univ).is_none());
+
+    assert_eq!(
+        persona_analyzer_config_by_template("living_mind_lite")
+            .unwrap()
+            .template_id
+            .as_deref(),
+        Some("living_mind_lite")
+    );
+    assert_eq!(
+        persona_analyzer_config_by_template("living_mind_deep")
+            .unwrap()
+            .template_id
+            .as_deref(),
+        Some("living_mind_deep")
+    );
+    assert!(persona_analyzer_config_by_template("unknown_tpl").is_none());
+
+    // Backward-compatible deserialization of legacy config without `templateId` / `disciplineNote`
+    let legacy_json = json!({
+        "enabledByDefault": false,
+        "cycleLength": 4,
+        "sourceLabel": "legacy",
+        "tasks": []
+    });
+    let parsed: TheaterPersonaAnalyzerConfig = serde_json::from_value(legacy_json).unwrap();
+    assert!(parsed.template_id.is_none());
+    assert!(parsed.discipline_note.is_none());
+
+    // Template fallback when `discipline_note` is cleared on a `living_mind_lite` config
+    let mut lite_cleared = lite.clone();
+    lite_cleared.discipline_note = None;
+    assert_eq!(
+        resolve_effective_discipline_note(&lite_cleared).as_deref(),
+        Some(lite_note.as_str())
+    );
+}
+
+#[test]
+fn consciousness_d2_bundled_discipline_zero_cache_loss() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_consciousness_d2_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = TheaterManager::new(&root);
+    let mut session = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    session.persona_analyzer_config = Some(living_mind_deep_persona_analyzer_config());
+    let leaf = session.active_leaf_id.clone().unwrap();
+
+    let mut state = TheaterBranchPersonaState::default();
+    state.entries.push(TheaterPersonaDossierEntry {
+        id: "d_epistemic".into(),
+        task_id: "mind_epistemic".into(),
+        output_key: "意识·认知账本".into(),
+        title: "认知与误判账本".into(),
+        content: "已知：旅人来借宿。盲区：不知道旅人怀里的信件。".into(),
+        extra_keys: Vec::new(),
+        group: "active".into(),
+        enabled: true,
+        constant: true,
+        depth_override: None,
+        order: 78,
+        updated_at: 1,
+        source_node_id: Some(leaf.clone()),
+        sanitized_hits: 0,
+    });
+    state.entries.push(TheaterPersonaDossierEntry {
+        id: "d_subtext".into(),
+        task_id: "mind_subtext".into(),
+        output_key: "意识·潜台词".into(),
+        title: "内在摩擦与潜台词".into(),
+        content: "表面礼貌寒暄，实则想尽快结束谈话回去整理笔记。".into(),
+        extra_keys: Vec::new(),
+        group: "active".into(),
+        enabled: true,
+        constant: true,
+        depth_override: None,
+        order: 79,
+        updated_at: 1,
+        source_node_id: Some(leaf.clone()),
+        sanitized_hits: 0,
+    });
+    session.set_branch_persona_state(&leaf, state);
+
+    // Disabled -> zero @D2 hits (100% KV-cache preservation)
+    session.persona_analyzer_enabled = false;
+    assert!(
+        build_persona_dossier_lorebook_hits(&session, Some(&leaf), &[], "继续").is_empty(),
+        "disabled consciousness engine must emit zero @D2 hits"
+    );
+
+    // Enabled -> discipline note bundled ONLY onto the FIRST @D2 hit block
+    session.persona_analyzer_enabled = true;
+    let hits = build_persona_dossier_lorebook_hits(&session, Some(&leaf), &[], "继续");
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].hit.position, crate::domain::stage::LorebookPosition::AtDepth);
+    assert_eq!(hits[0].hit.depth, 2);
+    assert!(
+        hits[0].hit.content.starts_with("[意识演出纪律]\n"),
+        "first @D2 hit must prepend bundled discipline note: {}",
+        hits[0].hit.content
+    );
+    assert!(hits[0].hit.content.contains("[动态人设档案 · 认知与误判账本]"));
+    assert!(
+        !hits[1].hit.content.contains("[意识演出纪律]"),
+        "second @D2 hit must not duplicate discipline note"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn consciousness_per_card_preference_remembered_and_template_switch_preserves_sidecar() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_consciousness_card_pref_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = TheaterManager::new(&root);
+
+    // 1. Untouched ordinary card starts with consciousness disabled
+    let s1 = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    assert!(!s1.persona_analyzer_enabled);
+    assert!(s1.persona_analyzer_config.is_none());
+
+    // 2. Enable via `living_mind_lite`, then customize sidecar provider/model/depth/sanitize
+    let s1 = mgr
+        .update_persona_analyzer(&s1.id, Some(true), None, false, Some("living_mind_lite"), None)
+        .unwrap();
+    assert!(s1.persona_analyzer_enabled);
+    let mut customized = s1.persona_analyzer_config.clone().unwrap();
+    assert_eq!(customized.template_id.as_deref(), Some("living_mind_lite"));
+    customized.provider_override = Some("my_sidecar".into());
+    customized.model_override = Some("gemini-flash-lite".into());
+    customized.use_kv_safe_depth = true;
+    customized.kv_safe_depth = 3;
+    customized.sanitize_cliches = false;
+    let _ = mgr
+        .update_persona_analyzer(&s1.id, None, Some(customized), false, None, None)
+        .unwrap();
+
+    // 3. Switch to `living_mind_deep` -> sidecar settings must be preserved!
+    let s1_deep = mgr
+        .update_persona_analyzer(&s1.id, None, None, false, Some("living_mind_deep"), None)
+        .unwrap();
+    let deep_cfg = s1_deep.persona_analyzer_config.as_ref().unwrap();
+    assert_eq!(deep_cfg.template_id.as_deref(), Some("living_mind_deep"));
+    assert_eq!(deep_cfg.tasks.len(), 3);
+    assert_eq!(deep_cfg.provider_override.as_deref(), Some("my_sidecar"));
+    assert_eq!(deep_cfg.model_override.as_deref(), Some("gemini-flash-lite"));
+    assert_eq!(deep_cfg.kv_safe_depth, 3);
+    assert!(!deep_cfg.sanitize_cliches);
+
+    // 4. Reload TheaterManager from disk -> new session on same card inherits pref + snapshot exposes it
+    let reloaded = TheaterManager::new(&root);
+    let snap = reloaded.snapshot_with_options(true, None).unwrap();
+    let elaina_card = snap["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"].as_str() == Some(BUILTIN_ELAINA_CARD_ID))
+        .unwrap();
+    assert_eq!(elaina_card["consciousnessEnabledPref"].as_bool(), Some(true));
+    assert_eq!(
+        snap["cardConsciousnessPrefs"][BUILTIN_ELAINA_CARD_ID]["enabled"].as_bool(),
+        Some(true)
+    );
+
+    let s2 = reloaded
+        .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+        .unwrap();
+    assert!(s2.persona_analyzer_enabled);
+    let s2_cfg = s2.persona_analyzer_config.as_ref().unwrap();
+    assert_eq!(s2_cfg.template_id.as_deref(), Some("living_mind_deep"));
+    assert_eq!(s2_cfg.provider_override.as_deref(), Some("my_sidecar"));
+    assert_eq!(s2_cfg.model_override.as_deref(), Some("gemini-flash-lite"));
+
+    // 5. Disabling on s2 updates the card preference so s3 starts disabled
+    let _ = reloaded
+        .update_persona_analyzer(&s2.id, Some(false), None, false, None, None)
+        .unwrap();
+    let s3 = reloaded
+        .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+        .unwrap();
+    assert!(!s3.persona_analyzer_enabled);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn consciousness_parse_combined_deep_cards_and_fallback_variants() {
+    let deep = living_mind_deep_persona_analyzer_config();
+
+    let canonical = "\
+===CARD:mind_epistemic===
+已知：对方刚推开咖啡馆门。
+盲区：不知对方刚见过导师。
+误判：以为只是顺路避雨。
+===CARD:mind_subtext===
+表面继续低头看书，实则在等对方先开口；唯一破绽是翻页停顿半拍。
+===CARD:mind_agency===
+独立诉求：傍晚前要赶完稿子。耐心尚足，但若被反复打断会直接起身告辞。";
+
+    let parsed = parse_combined_consciousness_cards(canonical, &deep.tasks);
+    assert_eq!(parsed.len(), 3);
+    assert!(parsed["mind_epistemic"].contains("顺路避雨"));
+    assert!(parsed["mind_subtext"].contains("翻页停顿半拍"));
+    assert!(parsed["mind_agency"].contains("赶完稿子"));
+
+    // Tolerant markdown heading / bold / output_key / display_name variants
+    let noisy = "\
+### ===CARD: mind_epistemic ===
+只有认知内容。
+**===card: 意识·潜台词===**
+只有潜台词内容。
+`===CARD: 主体性与动机审计===`
+只有主体动机内容。";
+    let parsed_noisy = parse_combined_consciousness_cards(noisy, &deep.tasks);
+    assert_eq!(parsed_noisy.len(), 3);
+    assert_eq!(parsed_noisy["mind_epistemic"], "只有认知内容。");
+    assert_eq!(parsed_noisy["mind_subtext"], "只有潜台词内容。");
+    assert_eq!(parsed_noisy["mind_agency"], "只有主体动机内容。");
+
+    // Missing delimiters -> empty map so caller falls back to individual per-task calls
+    let no_markers = "这是一段没有分隔标记的普通自由文本输出。";
+    assert!(parse_combined_consciousness_cards(no_markers, &deep.tasks).is_empty());
+}
+
+#[test]
+fn consciousness_fallback_client_selection_and_partial_delta_persistence() {
+    // 1. Fallback route resolution skips failed (provider, model) and selects backup route
+    let mut cfg = RuntimeConfig::default();
+    let mk_prov = |model: &str| crate::infra::loader::config::ProviderConfig {
+        model_parameters: std::collections::HashMap::new(),
+        enabled_models: vec![model.into()],
+        api_type: ProviderApiType::default(),
+        base_url: "https://example.invalid/v1".into(),
+        api_key: "sk-test-key".into(),
+        api_keys: Vec::new(),
+        api_key_strategy: crate::infra::loader::config::ApiKeyRotationStrategy::Failover,
+        timeout_seconds: 30,
+        max_tokens: 1024,
+        temperature: 0.5,
+    };
+    cfg.providers.insert("prov_a".into(), mk_prov("model_a"));
+    cfg.providers.insert("prov_b".into(), mk_prov("model_b"));
+    cfg.reason_primary = crate::infra::loader::config::ModelRoute {
+        provider: "prov_a".into(),
+        model: "model_a".into(),
+        thinking_mode: None,
+        streaming_tools: None,
+    };
+    cfg.reason_backup = crate::infra::loader::config::ModelRoute {
+        provider: "prov_b".into(),
+        model: "model_b".into(),
+        thinking_mode: None,
+        streaming_tools: None,
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "elaina_consciousness_fb_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mgr = TheaterManager::new(&root);
+    let session = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+
+    let (_, fb_prov, fb_model) = TheaterManager::resolve_fallback_analyzer_client_and_model(
+        &session,
+        &cfg,
+        "prov_a",
+        "model_a",
+    )
+    .expect("must resolve backup provider/model");
+    assert_eq!(fb_prov, "prov_b");
+    assert_eq!(fb_model, "model_b");
+
+    // 2. Partial multi-task persistence: completed task #1 entry & bookmark are kept even with last_error
+    let leaf = session.active_leaf_id.clone().unwrap();
+    let entry1 = TheaterPersonaDossierEntry {
+        id: "dossier_t1".into(),
+        task_id: "mind_epistemic".into(),
+        output_key: "意识·认知账本".into(),
+        title: "认知与误判账本".into(),
+        content: "已保存的第一张卡内容。".into(),
+        extra_keys: Vec::new(),
+        group: "active".into(),
+        enabled: true,
+        constant: true,
+        depth_override: None,
+        order: 78,
+        updated_at: 42,
+        source_node_id: Some(leaf.clone()),
+        sanitized_hits: 0,
+    };
+    let saved = mgr
+        .persist_persona_deltas(
+            &session.id,
+            &leaf,
+            &[entry1],
+            &[("mind_epistemic".into(), leaf.clone())],
+            Some(42),
+            Some("task #2 timeout".into()),
+        )
+        .unwrap();
+    let branch_state = saved.resolve_branch_persona_state(Some(&leaf));
+    assert_eq!(branch_state.entries.len(), 1);
+    assert_eq!(branch_state.entries[0].content, "已保存的第一张卡内容。");
+    assert_eq!(
+        branch_state.task_bookmarks.get("mind_epistemic").map(String::as_str),
+        Some(leaf.as_str())
+    );
+    assert_eq!(branch_state.last_error.as_deref(), Some("task #2 timeout"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn manual_memory_table_refresh_is_branch_locked_and_discards_deleted_node() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p1_02_manual_branch_lock_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let mut sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    sess.ensure_story_tree();
+    sess.memory_table_enabled = true;
+    let root_id = sess.active_leaf_id.clone().unwrap();
+
+    let mut base_tables = default_theater_memory_tables();
+    let table_id = base_tables[0].id.clone();
+    base_tables[0]
+        .rows
+        .push(vec!["公共根行".into(), "初始状态".into()]);
+    sess.story_nodes[0].memory_tables = Some(base_tables.clone());
+    sess.memory_tables = base_tables.clone();
+
+    let mut branch_b_tables = base_tables.clone();
+    branch_b_tables[0]
+        .rows
+        .push(vec!["Branch B 专属行".into(), "B状态".into()]);
+
+    let tmpl = sess.story_nodes[0].clone();
+    let mk_node = |id: &str, parent: &str, tables: Option<Vec<TheaterMemoryTable>>| {
+        let mut n = tmpl.clone();
+        n.id = id.into();
+        n.parent_id = Some(parent.into());
+        n.user_input = Some(format!("input_{id}"));
+        n.stage_turn.id = id.into();
+        n.memory_tables = tables;
+        n
+    };
+    sess.story_nodes.push(mk_node("node_a1", &root_id, None));
+    sess.story_nodes.push(mk_node("node_a2", "node_a1", None));
+    sess.story_nodes
+        .push(mk_node("node_b1", &root_id, Some(branch_b_tables.clone())));
+
+    // 1. Manual refresh started on Branch A (`node_a1`), then user switched to Branch B (`node_b1`)
+    //    before LLM writeback completed.
+    sess.active_leaf_id = Some("node_b1".into());
+    sess.memory_tables = branch_b_tables.clone();
+    let delta_a = json!([
+        {
+            "op": "add",
+            "table": table_id,
+            "row": ["Branch A 刷新行", "A新状态"]
+        }
+    ])
+    .to_string();
+    let ops = memory_ops::apply_manual_memory_table_refresh(&mut sess, Some("node_a1"), &delta_a);
+    assert_eq!(ops, 1);
+
+    // Branch B (`sess.memory_tables` and `node_b1`) MUST remain 100% untouched.
+    assert!(sess.memory_tables[0]
+        .rows
+        .iter()
+        .any(|r| r.first().map(String::as_str) == Some("Branch B 专属行")));
+    assert!(!sess.memory_tables[0]
+        .rows
+        .iter()
+        .any(|r| r.first().map(String::as_str) == Some("Branch A 刷新行")));
+    let b_resolved = sess.resolve_branch_memory_tables(Some("node_b1"));
+    assert!(!b_resolved[0]
+        .rows
+        .iter()
+        .any(|r| r.first().map(String::as_str) == Some("Branch A 刷新行")));
+
+    // Branch A (`node_a1` and descendant `node_a2`) MUST have received the refreshed row.
+    let a1_resolved = sess.resolve_branch_memory_tables(Some("node_a1"));
+    let a2_resolved = sess.resolve_branch_memory_tables(Some("node_a2"));
+    assert!(a1_resolved[0]
+        .rows
+        .iter()
+        .any(|r| r.first().map(String::as_str) == Some("Branch A 刷新行")));
+    assert!(a2_resolved[0]
+        .rows
+        .iter()
+        .any(|r| r.first().map(String::as_str) == Some("Branch A 刷新行")));
+
+    // 2. When user stays on Branch A (or its descendant `node_a2`), session.memory_tables IS synced.
+    sess.active_leaf_id = Some("node_a2".into());
+    sess.memory_tables = a2_resolved;
+    let delta_a2 = json!([
+        {
+            "op": "add",
+            "table": table_id,
+            "row": ["Branch A 二次刷新行", "A2状态"]
+        }
+    ])
+    .to_string();
+    let ops2 = memory_ops::apply_manual_memory_table_refresh(&mut sess, Some("node_a1"), &delta_a2);
+    assert_eq!(ops2, 1);
+    assert!(sess.memory_tables[0]
+        .rows
+        .iter()
+        .any(|r| r.first().map(String::as_str) == Some("Branch A 二次刷新行")));
+
+    // 3. If the captured leaf was deleted while the LLM ran, discard cleanly (0 ops, unmodified).
+    let before_tables = sess.memory_tables.clone();
+    sess.story_nodes.retain(|n| n.id != "node_a2");
+    let delta_deleted = json!([
+        {
+            "op": "add",
+            "table": table_id,
+            "row": ["已删节点污染行", "不应写入"]
+        }
+    ])
+    .to_string();
+    let ops_del =
+        memory_ops::apply_manual_memory_table_refresh(&mut sess, Some("node_a2"), &delta_deleted);
+    assert_eq!(ops_del, 0);
+    assert_eq!(sess.memory_tables, before_tables);
+
+    // 4. Captured `None` (0-node session) discards if a node appeared in the meantime, and applies only when still 0-node.
+    let ops_none_when_nonempty =
+        memory_ops::apply_manual_memory_table_refresh(&mut sess, None, &delta_deleted);
+    assert_eq!(ops_none_when_nonempty, 0);
+
+    sess.story_nodes.clear();
+    sess.turns.clear();
+    sess.active_leaf_id = None;
+    sess.memory_tables = default_theater_memory_tables();
+    let delta_zero = json!([
+        {
+            "op": "add",
+            "table": table_id,
+            "row": ["零节点初始化行", "生效"]
+        }
+    ])
+    .to_string();
+    let ops_zero = memory_ops::apply_manual_memory_table_refresh(&mut sess, None, &delta_zero);
+    assert_eq!(ops_zero, 1);
+    assert!(sess.memory_tables[0]
+        .rows
+        .iter()
+        .any(|r| r.first().map(String::as_str) == Some("零节点初始化行")));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn cached_prepared_turn_preserves_concurrent_global_vars_and_invalidates_on_context_change() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p1_03_cached_prep_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = Arc::new(TheaterManager::new(&root));
+    let sess = mgr
+        .create_session(BUILTIN_ELAINA_CARD_ID, Some("CacheGuard"), None)
+        .unwrap();
+    let root_leaf = sess.active_leaf_id.clone();
+
+    // Seed preset CBS that mutates `visit_count` from "1" -> "2" during Prepare, while leaving `gold` untouched.
+    {
+        let mut cat = mgr.lock_catalog();
+        cat.global_vars.insert("gold".into(), "100".into());
+        cat.global_vars.insert("visit_count".into(), "1".into());
+        cat.global_vars.insert("temp_flag".into(), "old".into());
+        if let Some(p) = cat.presets.first_mut() {
+            p.prompts.push(crate::domain::stage::PromptBlock {
+                id: "blk_gv_cbs".into(),
+                identifier: "gv_cbs".into(),
+                name: "GlobalVarCBS".into(),
+                role: PromptRole::System,
+                content: "{{setglobalvar::visit_count::2}}".into(),
+                enabled: true,
+                marker: false,
+                injection_position: crate::domain::stage::InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 99,
+                forbid_overrides: false,
+            });
+        }
+        let pid = cat.presets.first().map(|p| p.id.clone());
+        if let Some(s) = cat.sessions.iter_mut().find(|s| s.id == sess.id) {
+            s.preset_id = pid;
+        }
+        mgr.save_catalog(&cat).unwrap();
+    }
+
+    let config = RuntimeConfig::default();
+    let e5 = LocalE5Embedder::new();
+    let repo: Arc<dyn MemoryRepo> = Arc::new(
+        crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+    );
+
+    let compute_fp = |mgr: &TheaterManager, user_text: &str| {
+        let cat = mgr.lock_catalog();
+        let s = cat.sessions.iter().find(|s| s.id == sess.id).unwrap();
+        let card = cat.cards.iter().find(|c| c.id == s.card_id).unwrap();
+        let preset = resolve_effective_preset(&cat, s, card);
+        let wbs = collect_active_worldbooks(&cat, s, Some(card));
+        let (prov, model) = turn_engine::resolve_session_route_for_fingerprint(s, &config);
+        turn_engine::compute_prepared_turn_context_fingerprint(
+            card, &preset, &wbs, prov, model, user_text,
+        )
+    };
+
+    // 1. Prepare mutates `visit_count` -> "2"; concurrent Bridge updates `gold` -> "200" and adds `bridge_key`.
+    let prep1 = mgr
+        .prepare_turn_request(
+            &sess.id,
+            "normal",
+            "走进酒馆",
+            None,
+            None,
+            None,
+            &config,
+            e5.clone(),
+            &repo,
+        )
+        .await
+        .unwrap();
+    let tok1 = prep1["prepareToken"].as_str().unwrap();
+    let mut live_global_vars = {
+        let mut cat = mgr.lock_catalog();
+        cat.global_vars.insert("gold".into(), "200".into());
+        cat.global_vars.insert("bridge_key".into(), "alive".into());
+        cat.global_vars.clone()
+    };
+
+    let fp1 = compute_fp(&mgr, "走进酒馆");
+    let cached1 = mgr
+        .take_prepared_turn(tok1, &sess.id, "normal", root_leaf.as_deref(), &fp1)
+        .expect("matching token/parent/fingerprint must hit");
+    assert_eq!(cached1.initial_global_vars.get("gold").map(String::as_str), Some("100"));
+    assert_eq!(cached1.global_vars.get("visit_count").map(String::as_str), Some("2"));
+
+    turn_engine::merge_var_delta(
+        &mut live_global_vars,
+        &cached1.initial_global_vars,
+        &cached1.global_vars,
+    );
+    assert_eq!(
+        live_global_vars.get("gold").map(String::as_str),
+        Some("200"),
+        "concurrent Bridge mutation to `gold` must NOT be overwritten by stale Prepare snapshot"
+    );
+    assert_eq!(
+        live_global_vars.get("bridge_key").map(String::as_str),
+        Some("alive"),
+        "concurrent Bridge key insertion must be preserved"
+    );
+    assert_eq!(
+        live_global_vars.get("visit_count").map(String::as_str),
+        Some("2"),
+        "genuine Prepare mutation to `visit_count` must still be applied"
+    );
+
+    // 2. Parent branch mismatch invalidates and discards the cached turn.
+    let prep2 = mgr
+        .prepare_turn_request(
+            &sess.id,
+            "normal",
+            "走进酒馆",
+            None,
+            None,
+            None,
+            &config,
+            e5.clone(),
+            &repo,
+        )
+        .await
+        .unwrap();
+    let tok2 = prep2["prepareToken"].as_str().unwrap();
+    assert!(
+        mgr.take_prepared_turn(tok2, &sess.id, "normal", Some("different_branch_leaf"), &fp1)
+            .is_none(),
+        "mismatched parent_id must invalidate CachedPreparedTurn"
+    );
+    assert!(
+        mgr.take_prepared_turn(tok2, &sess.id, "normal", root_leaf.as_deref(), &fp1)
+            .is_none(),
+        "stale CachedPreparedTurn must be discarded on mismatch"
+    );
+
+    // 3. Config / model / user_text / preset / worldbook change invalidates context_fingerprint.
+    let prep3 = mgr
+        .prepare_turn_request(
+            &sess.id,
+            "normal",
+            "走进酒馆",
+            None,
+            None,
+            None,
+            &config,
+            e5.clone(),
+            &repo,
+        )
+        .await
+        .unwrap();
+    let tok3 = prep3["prepareToken"].as_str().unwrap();
+    {
+        let mut cat = mgr.lock_catalog();
+        if let Some(s) = cat.sessions.iter_mut().find(|s| s.id == sess.id) {
+            s.model_override = Some("claude-sonnet-4-6".into());
+        }
+    }
+    let fp_after_model_switch = compute_fp(&mgr, "走进酒馆");
+    assert_ne!(fp1, fp_after_model_switch);
+    assert!(
+        mgr.take_prepared_turn(
+            tok3,
+            &sess.id,
+            "normal",
+            root_leaf.as_deref(),
+            &fp_after_model_switch,
+        )
+        .is_none(),
+        "model_override change must invalidate CachedPreparedTurn"
+    );
+
+    let fp_diff_user = compute_fp(&mgr, "离开酒馆");
+    assert_ne!(fp_after_model_switch, fp_diff_user);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn clearing_history_window_anchor_does_not_resurrect_ancestor_anchor() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p2_03_anchor_reset_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let mut sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    sess.ensure_story_tree();
+
+    // Build chain A -> B -> C -> D -> E -> F, plus sibling branch A -> B -> C -> D2.
+    let tmpl = sess.story_nodes[0].clone();
+    sess.story_nodes[0].id = "A".into();
+    sess.story_nodes[0].parent_id = None;
+    sess.story_nodes[0].stage_turn.id = "A".into();
+    let mk = |id: &str, parent: &str| {
+        let mut n = tmpl.clone();
+        n.id = id.into();
+        n.parent_id = Some(parent.into());
+        n.user_input = Some(format!("turn_{id}"));
+        n.stage_turn.id = id.into();
+        n
+    };
+    sess.story_nodes.push(mk("B", "A"));
+    sess.story_nodes.push(mk("C", "B"));
+    sess.story_nodes.push(mk("D", "C"));
+    sess.story_nodes.push(mk("E", "D"));
+    sess.story_nodes.push(mk("F", "E"));
+    sess.story_nodes.push(mk("D2", "C"));
+
+    // Ancestor C establishes anchor at B.
+    sess.active_leaf_id = Some("C".into());
+    sess.set_branch_history_window_anchor(Some("B".into()));
+    assert_eq!(
+        sess.resolve_history_window_anchor(&["A", "B", "C", "D", "E"]),
+        Some("B")
+    );
+
+    // Leaf E explicitly clears the anchor -> must NOT resurrect C's anchor!
+    sess.active_leaf_id = Some("E".into());
+    sess.set_branch_history_window_anchor(None);
+    assert_eq!(
+        sess.branch_history_window_anchors.get("E").map(String::as_str),
+        Some("")
+    );
+    assert_eq!(
+        sess.resolve_history_window_anchor(&["A", "B", "C", "D", "E"]),
+        None
+    );
+
+    // rebuild_active_turns must also preserve cleared state (no resurrection).
+    sess.rebuild_active_turns();
+    assert_eq!(sess.history_window_anchor_node_id, None);
+
+    // Descendant F inherits E's Reset Sentinel and stays None without duplicating sentinels.
+    sess.active_leaf_id = Some("F".into());
+    assert_eq!(
+        sess.resolve_history_window_anchor(&["A", "B", "C", "D", "E", "F"]),
+        None
+    );
+    sess.set_branch_history_window_anchor(None);
+    assert!(!sess.branch_history_window_anchors.contains_key("F"));
+
+    // Sibling branch D2 still inherits C's anchor "B".
+    assert_eq!(
+        sess.resolve_history_window_anchor(&["A", "B", "C", "D2"]),
+        Some("B")
+    );
+
+    // Backward-compatible JSON serde roundtrip preserves the Reset Sentinel.
+    let serialized = serde_json::to_string(&sess).unwrap();
+    let roundtripped: TheaterSession = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(
+        roundtripped.resolve_history_window_anchor(&["A", "B", "C", "D", "E"]),
+        None
+    );
+    assert_eq!(
+        roundtripped.resolve_history_window_anchor(&["A", "B", "C", "D2"]),
+        Some("B")
+    );
+
+    // Setting a new anchor on E cleanly overrides the Reset Sentinel.
+    sess.active_leaf_id = Some("E".into());
+    sess.set_branch_history_window_anchor(Some("D".into()));
+    assert_eq!(
+        sess.resolve_history_window_anchor(&["A", "B", "C", "D", "E"]),
+        Some("D")
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sidecar_memory_refresh_queue_deduplicates_bounds_and_drains_fifo() {
+    let mut queues: std::collections::HashMap<String, std::collections::VecDeque<String>> =
+        std::collections::HashMap::new();
+
+    // 1. Rapid multi-turn enqueue: first spawns worker, subsequent enqueue without spawning; duplicates collapse.
+    assert!(memory_ops::enqueue_pending_memory_refresh(&mut queues, "s1", "t1", 16));
+    assert!(!memory_ops::enqueue_pending_memory_refresh(&mut queues, "s1", "t2", 16));
+    assert!(!memory_ops::enqueue_pending_memory_refresh(&mut queues, "s1", "t2", 16));
+    assert!(!memory_ops::enqueue_pending_memory_refresh(&mut queues, "s1", "t3", 16));
+
+    // Separate session spawns its own independent worker.
+    assert!(memory_ops::enqueue_pending_memory_refresh(&mut queues, "s2", "x1", 16));
+
+    // 2. Worker pops in FIFO order; re-enqueueing an already-popped turn (e.g. Continue) is accepted.
+    assert_eq!(
+        memory_ops::pop_next_pending_memory_refresh(&mut queues, "s1").as_deref(),
+        Some("t1")
+    );
+    assert!(!memory_ops::enqueue_pending_memory_refresh(&mut queues, "s1", "t1", 16));
+    assert_eq!(
+        memory_ops::pop_next_pending_memory_refresh(&mut queues, "s1").as_deref(),
+        Some("t2")
+    );
+    assert_eq!(
+        memory_ops::pop_next_pending_memory_refresh(&mut queues, "s1").as_deref(),
+        Some("t3")
+    );
+    assert_eq!(
+        memory_ops::pop_next_pending_memory_refresh(&mut queues, "s1").as_deref(),
+        Some("t1")
+    );
+    // Queue now empty -> worker exits and removes session entry atomically.
+    assert_eq!(memory_ops::pop_next_pending_memory_refresh(&mut queues, "s1"), None);
+    assert!(!queues.contains_key("s1"));
+    assert!(queues.contains_key("s2"));
+
+    // 3. New turn after worker exit spawns a fresh worker.
+    assert!(memory_ops::enqueue_pending_memory_refresh(&mut queues, "s1", "t4", 4));
+    assert_eq!(
+        memory_ops::pop_next_pending_memory_refresh(&mut queues, "s1").as_deref(),
+        Some("t4")
+    );
+
+    // 4. Bounded cap evicts oldest pending items while preserving FIFO order of the newest `cap` turns.
+    for i in 1..=6 {
+        assert!(!memory_ops::enqueue_pending_memory_refresh(
+            &mut queues,
+            "s1",
+            &format!("n{i}"),
+            4,
+        ));
+    }
+    let mut drained = Vec::new();
+    while let Some(id) = memory_ops::pop_next_pending_memory_refresh(&mut queues, "s1") {
+        drained.push(id);
+    }
+    assert_eq!(drained, vec!["n3", "n4", "n5", "n6"]);
+    assert!(!queues.contains_key("s1"));
+
+    // 5. Verify `session_has_story_node` detects deleted nodes so the drainer skips them cleanly.
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p2_04_node_check_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    let leaf = sess.active_leaf_id.clone().unwrap();
+    assert!(mgr.session_has_story_node(&sess.id, &leaf));
+    assert!(!mgr.session_has_story_node(&sess.id, "nonexistent_deleted_node"));
+    let _ = std::fs::remove_dir_all(&root);
 }

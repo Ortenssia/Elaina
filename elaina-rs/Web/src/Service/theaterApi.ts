@@ -37,7 +37,51 @@ export interface TheaterStageBeat {
 }
 
 export type TheaterPromptRole = "system" | "user" | "assistant";
-export type TheaterLorebookPosition = "before_char" | "after_char" | "at_depth";
+export type TheaterLorebookPosition =
+  | "before_char"
+  | "after_char"
+  | "an_top"
+  | "an_bottom"
+  | "at_depth"
+  | "em_top"
+  | "em_bottom"
+  | "outlet";
+
+export const THEATER_LOREBOOK_POSITION_OPTIONS: Array<{
+  value: TheaterLorebookPosition;
+  label: string;
+}> = [
+  { value: "before_char", label: "角色设定前" },
+  { value: "after_char", label: "角色设定后" },
+  { value: "an_top", label: "作者注释前" },
+  { value: "an_bottom", label: "作者注释后" },
+  { value: "em_top", label: "示例对话前" },
+  { value: "em_bottom", label: "示例对话后" },
+  { value: "at_depth", label: "对话深度 @D" },
+  { value: "outlet", label: "Outlet 命名出口" },
+];
+
+export const THEATER_LOREBOOK_POSITION_LABELS: Record<TheaterLorebookPosition, string> = {
+  before_char: "角色设定前",
+  after_char: "角色设定后",
+  an_top: "作者注释前",
+  an_bottom: "作者注释后",
+  em_top: "示例对话前",
+  em_bottom: "示例对话后",
+  at_depth: "对话深度 @D",
+  outlet: "Outlet 命名出口",
+};
+
+export const THEATER_LOREBOOK_POSITION_SHORT_LABELS: Record<TheaterLorebookPosition, string> = {
+  before_char: "角色前",
+  after_char: "角色后",
+  an_top: "注前",
+  an_bottom: "注后",
+  em_top: "例前",
+  em_bottom: "例后",
+  at_depth: "深度 @D",
+  outlet: "Outlet",
+};
 export type TheaterInjectionPosition = "relative" | "in_chat";
 export type TheaterOutputProtocolMode = "direct_narrative" | "director_ndjson";
 export type TheaterRoleMergeStrategy =
@@ -84,6 +128,8 @@ export interface TheaterLorebookEntry {
   probability?: number;
   group?: string;
   groupWeight?: number;
+  outletName?: string | null;
+  delayUntilRecursion?: number | null;
 }
 
 export interface TheaterRegexScript {
@@ -281,6 +327,7 @@ export interface TheaterLorebookHitTrace {
   entryName: string;
   position: TheaterLorebookPosition;
   depth: number;
+  outletName?: string | null;
   reason: string;
   score: number;
   chars: number;
@@ -340,6 +387,8 @@ export interface TheaterCharacterCard {
   summaryPreview?: string;
   hasRubyAnalyzer?: boolean;
   rubyAnalyzerConfig?: TheaterPersonaAnalyzerConfig | null;
+  consciousnessEnabledPref?: boolean | null;
+  consciousnessConfigPref?: TheaterPersonaAnalyzerConfig | null;
 }
 
 export interface TheaterTurnMetrics {
@@ -459,6 +508,8 @@ export interface TheaterPersonaAnalyzerConfig {
   providerOverride?: string | null;
   modelOverride?: string | null;
   sourceLabel: string;
+  templateId?: string | null;
+  disciplineNote?: string | null;
   formatProtection: TheaterPersonaFormatProtection;
   tasks: TheaterPersonaAnalyzerTask[];
 }
@@ -505,6 +556,293 @@ export function resolveActiveBranchPersonaState(
     curId = byId.get(curId)?.parentId;
   }
   return dossiers["__root__"] ?? dossiers["root"] ?? null;
+}
+
+export type TheaterUniversalTheme = "auto" | "modern" | "xianxia" | "fantasy";
+export type TheaterUniversalResolvedTheme = "modern" | "xianxia" | "fantasy";
+export type TheaterUniversalStatusUpdateMode = "sidecar" | "manual";
+
+export interface TheaterUniversalStatusConfig {
+  enabled: boolean;
+  theme: TheaterUniversalTheme;
+  updateMode: TheaterUniversalStatusUpdateMode;
+  providerOverride?: string | null;
+  modelOverride?: string | null;
+  injectD2Projection: boolean;
+  customMapImagePath?: string | null;
+}
+
+export interface TheaterUniversalEventRecord {
+  id: string;
+  timeLabel: string;
+  locationName: string;
+  summary: string;
+  participants: string[];
+}
+
+export interface TheaterUniversalSceneState {
+  timeLabel: string;
+  weatherLabel: string;
+  atmosphere: string;
+  currentLocationId: string;
+  currentLocationName: string;
+  recentEvents: TheaterUniversalEventRecord[];
+}
+
+export interface TheaterUniversalCharacterState {
+  id: string;
+  name: string;
+  present: boolean;
+  locationId: string;
+  locationName: string;
+  mood: string;
+  outfitOuter: string;
+  outfitInner: string;
+  outfitAccessories: string;
+  outfitCondition: string;
+  bodyPosture: string;
+  bodyCondition: string;
+  inventory: string[];
+  themeStats: Record<string, string>;
+}
+
+export interface TheaterUniversalRelationship {
+  id: string;
+  sourceName: string;
+  targetName: string;
+  roleLabel: string;
+  addressTerm: string;
+  affinity?: number | null;
+  trust?: number | null;
+  tension?: number | null;
+  summary: string;
+  promises: string[];
+}
+
+export interface TheaterUniversalLocationNode {
+  id: string;
+  name: string;
+  parentId?: string | null;
+  kind: string;
+  connectedTo: string[];
+  persistentDesc: string;
+  persistentDetails: string[];
+  visited: boolean;
+  lastVisitedAt?: number | null;
+}
+
+export interface TheaterUniversalWorldState {
+  scene: TheaterUniversalSceneState;
+  characters: TheaterUniversalCharacterState[];
+  relationships: TheaterUniversalRelationship[];
+  locations: TheaterUniversalLocationNode[];
+  lastUpdatedAt?: number | null;
+  lastAnalyzedNodeId?: string | null;
+  lastError?: string | null;
+}
+
+export function resolveActiveBranchUniversalState(
+  session: TheaterSession | null | undefined,
+  targetNodeId?: string | null,
+): TheaterUniversalWorldState | null {
+  if (!session?.branchUniversalStates) return null;
+  const states = session.branchUniversalStates;
+  const nodes = session.storyNodes ?? [];
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const visited = new Set<string>();
+  let curId: string | null | undefined = targetNodeId ?? session.activeLeafId;
+  while (curId && !visited.has(curId)) {
+    visited.add(curId);
+    const hit = states[curId];
+    if (hit) return hit;
+    curId = byId.get(curId)?.parentId;
+  }
+  return states["__root__"] ?? states["root"] ?? null;
+}
+
+const UNIVERSAL_THEME_XIANXIA_KEYWORDS = [
+  "修仙",
+  "仙侠",
+  "武侠",
+  "古风",
+  "古代",
+  "灵气",
+  "灵力",
+  "宗门",
+  "筑基",
+  "金丹",
+  "元婴",
+  "化神",
+  "渡劫",
+  "飞升",
+  "江湖",
+  "剑修",
+  "御剑",
+  "炼丹",
+  "法宝",
+  "经脉",
+  "师尊",
+  "师兄",
+  "师妹",
+  "道友",
+  "道侣",
+  "魔尊",
+  "仙界",
+  "皇宫",
+  "朝堂",
+  "宫廷",
+  "王爷",
+  "公主",
+  "丞相",
+  "府邸",
+  "侠客",
+  "汉服",
+  "长安",
+  "仙途",
+  "xianxia",
+  "wuxia",
+  "cultivation",
+  "cultivator",
+  "immortal sect",
+  "martial arts",
+  "ancient china",
+];
+
+const UNIVERSAL_THEME_FANTASY_KEYWORDS = [
+  "西幻",
+  "奇幻",
+  "魔法",
+  "魔力",
+  "魔导",
+  "魔药",
+  "魔女",
+  "圣女",
+  "精灵",
+  "龙族",
+  "骑士",
+  "王国",
+  "帝国",
+  "圣殿",
+  "教会",
+  "魔王",
+  "勇者",
+  "冒险者",
+  "公会",
+  "地下城",
+  "地城",
+  "炼金",
+  "咒语",
+  "恶魔",
+  "天使",
+  "吸血鬼",
+  "兽人",
+  "异世界",
+  "领主",
+  "贵族",
+  "城堡",
+  "魔石",
+  "剑与魔法",
+  "fantasy",
+  "magic",
+  "mana",
+  "sorcerer",
+  "wizard",
+  "witch",
+  "grimoire",
+  "elf",
+  "dragon",
+  "knight",
+  "guild",
+  "dungeon",
+  "kingdom",
+  "isekai",
+];
+
+const UNIVERSAL_THEME_MODERN_KEYWORDS = [
+  "现代",
+  "都市",
+  "校园",
+  "日常",
+  "公寓",
+  "咖啡馆",
+  "办公室",
+  "公司",
+  "地铁",
+  "手机",
+  "微信",
+  "医院",
+  "警局",
+  "侦探",
+  "大学",
+  "高中",
+  "写字楼",
+  "便利店",
+  "赛博",
+  "科幻",
+  "modern",
+  "urban",
+  "contemporary",
+  "slice of life",
+  "school",
+  "apartment",
+  "office",
+  "cyberpunk",
+  "sci-fi",
+];
+
+export function inferUniversalStatusTheme(
+  card?: TheaterCharacterCard | null,
+  worldbooks?: TheaterWorldbook[] | null,
+): TheaterUniversalResolvedTheme {
+  const parts: string[] = [];
+  if (card) {
+    if (card.name) parts.push(card.name);
+    if (Array.isArray(card.tags) && card.tags.length > 0) {
+      parts.push(card.tags.join(" "));
+      // Give tags higher signal weight by including twice.
+      parts.push(card.tags.join(" "));
+    }
+    if (card.description) parts.push(card.description.slice(0, 1600));
+    if (card.personality) parts.push(card.personality.slice(0, 600));
+    if (card.scenario) parts.push(card.scenario.slice(0, 1200));
+    if (card.firstMes) parts.push(card.firstMes.slice(0, 800));
+  }
+  if (Array.isArray(worldbooks)) {
+    for (const wb of worldbooks.slice(0, 6)) {
+      if (wb.name) parts.push(wb.name);
+      if (wb.description) parts.push(wb.description.slice(0, 400));
+      if (Array.isArray(wb.tags) && wb.tags.length > 0) parts.push(wb.tags.join(" "));
+      for (const entry of (wb.entries ?? []).slice(0, 12)) {
+        if (entry.name) parts.push(entry.name);
+        if (Array.isArray(entry.keys) && entry.keys.length > 0) {
+          parts.push(entry.keys.slice(0, 6).join(" "));
+        }
+      }
+    }
+  }
+
+  const corpus = parts.join(" \n ").toLowerCase();
+  if (!corpus.trim()) return "modern";
+
+  const countHits = (keywords: string[]): number => {
+    let score = 0;
+    for (const kw of keywords) {
+      if (corpus.includes(kw)) score += 1;
+    }
+    return score;
+  };
+
+  const xianxiaScore = countHits(UNIVERSAL_THEME_XIANXIA_KEYWORDS);
+  const fantasyScore = countHits(UNIVERSAL_THEME_FANTASY_KEYWORDS);
+  const modernScore = countHits(UNIVERSAL_THEME_MODERN_KEYWORDS);
+
+  if (xianxiaScore > 0 && xianxiaScore >= fantasyScore && xianxiaScore >= modernScore) {
+    return "xianxia";
+  }
+  if (fantasyScore > 0 && fantasyScore > xianxiaScore && fantasyScore >= modernScore) {
+    return "fantasy";
+  }
+  return "modern";
 }
 
 export interface TheaterChronicleEntry {
@@ -713,6 +1051,8 @@ export interface TheaterSession {
   personaAnalyzerEnabled?: boolean;
   personaAnalyzerConfig?: TheaterPersonaAnalyzerConfig | null;
   branchPersonaDossiers?: Record<string, TheaterBranchPersonaState>;
+  universalStatusConfig?: TheaterUniversalStatusConfig | null;
+  branchUniversalStates?: Record<string, TheaterUniversalWorldState>;
   compaction?: TheaterCompactionSettings;
   streamOutput?: boolean;
   drawing?: TheaterDrawingConfig;
@@ -966,7 +1306,14 @@ export interface TheaterStateSnapshot {
   personas?: TheaterUserPersona[];
   defaultPersonaId?: string | null;
   globalVars?: Record<string, string>;
+  cardVars?: Record<string, Record<string, string>>;
   cardRenderModePrefs?: Record<string, TheaterRenderMode>;
+  cardWorldbookPrefs?: Record<string, string[]>;
+  cardPresetPrefs?: Record<string, string>;
+  cardPersonaPrefs?: Record<
+    string,
+    string | { personaId?: string | null; userNameOverride?: string | null } | null | undefined
+  >;
   injectTypographyGuide?: boolean;
   subscriptions?: TheaterAssetSubscription[];
   activeAudioSurface?: string | null;
@@ -1009,12 +1356,30 @@ export interface TheaterSendTurnResponse {
   memoryWriteTarget: "companion_shared" | "theater_isolated";
 }
 
+export interface TheaterSlashBgmDirective {
+  command: string;
+  action: string;
+  url?: string | null;
+  mood?: string | null;
+  volume?: string | null;
+  loopEnabled?: boolean | null;
+}
+
 export interface TheaterSlashExecuteResponse {
   pipeOutput: string;
   echoes: string[];
   setInput?: string | null;
   queuedSends: string[];
   d0Injections?: string[];
+  bgmDirectives?: TheaterSlashBgmDirective[];
+  ephemeralInjections?: Array<{
+    id: string;
+    content: string;
+    position?: string;
+    depth?: number;
+    role?: string;
+    ephemeral?: boolean;
+  }>;
   triggerRequested: boolean;
   variablesMutated: boolean;
   messagesMutated: boolean;
@@ -1187,6 +1552,47 @@ function isMvuVariableUpdateDebugScriptLike(
   );
 }
 
+function looksLikeStructuredInlineHtmlUi(text: string): boolean {
+  if (!text || !text.includes("<")) return false;
+  // Structured multi-cell HTML table UI (e.g. stat sheets, schedules, inventory grids).
+  if (/<table\b[^>]*>[\s\S]*?<tr\b[^>]*>[\s\S]*?<t[dh]\b/i.test(text)) {
+    return true;
+  }
+  // Container/block HTML elements carrying inline layout or card box-model CSS.
+  const blockStyleRe =
+    /<(?:div|section|article|aside|header|footer|nav|main|fieldset|table|details)\b[^>]*\bstyle\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+  let blockStyledCount = 0;
+  let m: RegExpExecArray | null;
+  while ((m = blockStyleRe.exec(text)) !== null) {
+    const styleVal = (m[1] ?? m[2] ?? "").toLowerCase();
+    if (!styleVal.trim()) continue;
+    blockStyledCount += 1;
+    // Explicit flex/grid/table layout on a container tag is a strong light-frontend signal.
+    if (/\bdisplay\s*:\s*(?:inline-)?(?:flex|grid|table)\b/i.test(styleVal)) {
+      return true;
+    }
+    // Box-model / visual card properties (require >= 2 distinct cues to avoid false-positiving a single margin/color div).
+    const visualCueMatches = styleVal.match(
+      /\b(?:background(?:-color|-image)?|linear-gradient|radial-gradient|border(?:-radius|-left|-right|-top|-bottom)?|padding|box-shadow|backdrop-filter|grid-template|flex-direction|justify-content|align-items|gap|max-width|min-width|width)\s*:/gi,
+    );
+    if (visualCueMatches && visualCueMatches.length >= 2) {
+      return true;
+    }
+  }
+  // Multi-element inline-styled block structure (e.g. nested styled cards / HUD strips).
+  if (blockStyledCount >= 2) {
+    return true;
+  }
+  // Styled block wrapping embedded media/interactive elements (`<img>`, `<svg>`, `<button>`).
+  if (
+    blockStyledCount >= 1 &&
+    /<(?:img|svg|button|progress|meter)\b/i.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function looksLikeCardHtmlWidgetScript(script: TheaterRegexScript): boolean {
   if (!script.enabled || !script.markdownOnly || script.promptOnly) return false;
   if (isMvuVariableUpdateDebugScriptLike(script)) return false;
@@ -1204,6 +1610,9 @@ function looksLikeCardHtmlWidgetScript(script: TheaterRegexScript): boolean {
     rep.includes("```html") ||
     rep.includes("```htm")
   ) {
+    return true;
+  }
+  if (looksLikeStructuredInlineHtmlUi(script.replaceString ?? "")) {
     return true;
   }
   const combined = `${script.name ?? ""} ${script.findRegex ?? ""}`.toLowerCase();
@@ -1246,6 +1655,9 @@ function looksLikeRawEmbeddedHtmlFrontend(text: string | null | undefined): bool
     ) {
       return true;
     }
+  }
+  if (looksLikeStructuredInlineHtmlUi(text)) {
+    return true;
   }
   return false;
 }
@@ -1493,6 +1905,7 @@ export const theaterApi = {
   setActivePreset: (presetId: string) => commandBus.setActiveTheaterPreset(presetId),
   importPreset: (contentJson: string, name?: string) =>
     commandBus.importTheaterPreset<TheaterPreset>(contentJson, name),
+  exportPresetJson: (presetId: string) => commandBus.exportTheaterPresetJson(presetId),
   saveWorldbook: (worldbook: TheaterWorldbook) =>
     commandBus.saveTheaterWorldbook<TheaterWorldbook>(worldbook),
   deleteWorldbook: (worldbookId: string) => commandBus.deleteTheaterWorldbook(worldbookId),
@@ -1521,6 +1934,12 @@ export const theaterApi = {
       renderMode: TheaterRenderMode;
       cardRenderModePrefs: Record<string, TheaterRenderMode>;
     }>(cardId, renderMode),
+  setCardPresetPref: (cardId: string, presetId: string | null) =>
+    commandBus.setTheaterCardPresetPref<{
+      cardId?: string;
+      presetId?: string | null;
+      cardPresetPrefs?: Record<string, string>;
+    }>(cardId, presetId),
   setTypographyGuide: (enabled: boolean) =>
     commandBus.setTheaterTypographyGuide<{ injectTypographyGuide: boolean }>(enabled),
   acquireAudioLease: () => commandBus.manageTheaterAudioLease("acquire"),
@@ -1705,6 +2124,7 @@ export const theaterApi = {
     enabled?: boolean;
     config?: TheaterPersonaAnalyzerConfig;
     initDefault?: boolean;
+    templateId?: string;
     importRubyJson?: string;
   }) =>
     commandBus.updateTheaterPersonaAnalyzer<{ ok: boolean; session: TheaterSession }>(payload),
@@ -1727,6 +2147,49 @@ export const theaterApi = {
     delete?: boolean;
   }) =>
     commandBus.updateTheaterPersonaDossierEntry<{ ok: boolean; session: TheaterSession }>(payload),
+  updateUniversalStatus: async (payload: {
+    sessionId: string;
+    enabled?: boolean;
+    theme?: TheaterUniversalTheme;
+    updateMode?: TheaterUniversalStatusUpdateMode;
+    providerOverride?: string | null;
+    modelOverride?: string | null;
+    injectD2Projection?: boolean;
+    customMapImagePath?: string | null;
+    stateOverride?: TheaterUniversalWorldState;
+    nodeId?: string | null;
+  }): Promise<{ ok: boolean; session: TheaterSession }> => {
+    const raw = await commandBus.updateTheaterUniversalStatus<
+      { ok?: boolean; session?: TheaterSession } | TheaterSession
+    >(payload);
+    if (raw && typeof raw === "object" && "session" in raw && raw.session) {
+      return { ok: raw.ok ?? true, session: raw.session };
+    }
+    return { ok: true, session: raw as TheaterSession };
+  },
+  runUniversalStatus: async (payload: {
+    sessionId: string;
+    nodeId?: string | null;
+  }): Promise<{
+    ok: boolean;
+    session?: TheaterSession;
+    worldState?: TheaterUniversalWorldState | null;
+    error?: string | null;
+  }> => {
+    const raw = await commandBus.runTheaterUniversalStatus<{
+      ok?: boolean;
+      session?: TheaterSession;
+      worldState?: TheaterUniversalWorldState | null;
+      state?: TheaterUniversalWorldState | null;
+      error?: string | null;
+    }>(payload);
+    return {
+      ok: raw?.ok ?? true,
+      session: raw?.session,
+      worldState: raw?.worldState ?? raw?.state ?? null,
+      error: raw?.error ?? null,
+    };
+  },
   getSyncStatus: () => commandBus.getTheaterSyncStatus<TheaterSyncStatusResponse>(),
   updateSyncConfig: (patch: {
     lanEnabled?: boolean;

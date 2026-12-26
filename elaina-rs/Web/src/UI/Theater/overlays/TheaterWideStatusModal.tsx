@@ -15,6 +15,8 @@ import {
 import { TheaterStatusCard } from "../renderers/theaterRenderPrimitives";
 import { theaterFoley } from "../theaterFoley";
 
+export const TheaterSharedStylesContext = React.createContext<string[] | undefined>(undefined);
+
 export interface TheaterWideStatusModalProps {
   sessionId: string | null;
   turnId: string;
@@ -25,6 +27,7 @@ export interface TheaterWideStatusModalProps {
   totalFields: number;
   frontispieceStatusBlocks: TheaterStatusBlock[];
   statusWidgets: ExtractedCardHtmlWidget[];
+  sharedStyles?: string[];
   widgetSeedContext: TheaterHtmlWidgetSeedContext;
   onClose: () => void;
   onOpenCompactionSettings: () => void;
@@ -54,6 +57,7 @@ export const TheaterWideStatusModal: React.FC<TheaterWideStatusModalProps> = ({
   totalFields,
   frontispieceStatusBlocks,
   statusWidgets,
+  sharedStyles,
   widgetSeedContext,
   onClose,
   onOpenCompactionSettings,
@@ -72,6 +76,16 @@ export const TheaterWideStatusModal: React.FC<TheaterWideStatusModalProps> = ({
   onGlobalRegexUpdated,
   onTriggerContinue,
 }) => {
+  const inheritedSharedStyles = React.useContext(TheaterSharedStylesContext);
+  const resolvedSharedStyles = sharedStyles ?? inheritedSharedStyles;
+  const [activeWidgetIdx, setActiveWidgetIdx] = React.useState(0);
+  React.useEffect(() => {
+    setActiveWidgetIdx(0);
+  }, [turnId, sessionId]);
+  const safeWidgetIdx =
+    statusWidgets.length > 0 ? Math.min(activeWidgetIdx, statusWidgets.length - 1) : 0;
+  const activeStatusWidget = statusWidgets[safeWidgetIdx] ?? statusWidgets[0] ?? null;
+
   const showingCardHtmlHud =
     effectiveRenderPipeline === "tavern_compat" &&
     (leftDossierView === "card_html" || frontispieceStatusBlocks.length === 0) &&
@@ -83,11 +97,11 @@ export const TheaterWideStatusModal: React.FC<TheaterWideStatusModalProps> = ({
         theaterFoley.playClick("soft");
         onClose();
       }}
-      className="absolute inset-0 z-[65] bg-[#141318]/72 flex items-center justify-center p-5"
+      className="absolute inset-0 z-[65] bg-[#141318]/72 flex items-center justify-center p-2.5"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-[min(980px,95vw)] max-h-[90vh] flex flex-col rounded-[14px] border shadow-[0_18px_48px_rgba(16,14,22,0.42)] overflow-hidden ${
+        className={`w-[min(1440px,96vw)] h-[94vh] flex flex-col rounded-[14px] border shadow-[0_18px_48px_rgba(16,14,22,0.42)] overflow-hidden ${
           showingCardHtmlHud
             ? "border-[#3A384A] bg-[#16151C] text-[#E6E2DC]"
             : "theater-subpanel border-[#C5A265]/75 bg-[#FAF4E7] text-[#2F231D]"
@@ -187,54 +201,84 @@ export const TheaterWideStatusModal: React.FC<TheaterWideStatusModalProps> = ({
             </button>
           </div>
         </div>
+        {showingCardHtmlHud && statusWidgets.length > 1 && (
+          <div
+            role="tablist"
+            aria-label="卡内状态面板切换"
+            className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[#2D2B3A] bg-[#1A1822] px-4 py-1.5 text-[11px]"
+          >
+            {statusWidgets.map((w, idx) => {
+              const selected = idx === safeWidgetIdx;
+              return (
+                <button
+                  key={`wide-tab-${w.id}-${idx}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    setActiveWidgetIdx(idx);
+                  }}
+                  className={`max-w-[220px] truncate rounded-md border px-2.5 py-0.5 transition-colors cursor-pointer ${
+                    selected
+                      ? "border-[#6F86D6]/75 bg-[#2E385C] text-[#F4F6FF] font-medium"
+                      : "border-[#363347] bg-[#211F2C] text-[#A8A2B8] hover:text-[#EAE4D9] hover:border-[#524E6A]"
+                  }`}
+                  title={w.name || `状态面板 #${idx + 1}`}
+                >
+                  {w.name || `状态面板 #${idx + 1}`}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <div
-          className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden select-text ${
+          className={`flex-1 min-h-0 overflow-y-auto overflow-x-auto select-text ${
             showingCardHtmlHud ? "p-0" : "p-4 space-y-3"
           }`}
         >
-          {showingCardHtmlHud ? (
-            statusWidgets.slice(0, 1).map((w) => (
-              <TheaterHtmlWidget
-                sessionId={sessionId}
-                key={`wide-widget-${w.id}-${turnId}`}
-                widget={w}
-                seed={widgetSeedContext}
-                minHeight={240}
-                maxHeight={16000}
-                onUpdateStatData={onUpdateStatData}
-                onSetMessage={(mid, msg, sid) => {
-                  onClose();
-                  onSetMessage(mid, msg, sid);
-                }}
-                onCreateMessages={(msgs) => {
-                  onClose();
-                  onCreateMessages(msgs);
-                }}
-                onSendText={(txt) => {
-                  onClose();
-                  onSendText(txt);
-                }}
-                onSetInput={(txt) => {
-                  onClose();
-                  onSetInput(txt);
-                }}
-                onNotice={onNotice}
-                onFallbackToGrimoire={() => {
-                  onClose();
-                  onFallbackToGrimoire();
-                }}
-                onSessionUpdated={onSessionUpdated}
-                onWorldbooksUpdated={onWorldbooksUpdated}
-                onGlobalVarsUpdated={onGlobalVarsUpdated}
-                onPresetUpdated={onPresetUpdated}
-                onCardUpdated={onCardUpdated}
-                onGlobalRegexUpdated={onGlobalRegexUpdated}
-                onTriggerContinue={() => {
-                  onClose();
-                  onTriggerContinue();
-                }}
-              />
-            ))
+          {showingCardHtmlHud && activeStatusWidget ? (
+            <TheaterHtmlWidget
+              sessionId={sessionId}
+              key={`wide-widget-${activeStatusWidget.id}-${turnId}`}
+              widget={activeStatusWidget}
+              seed={widgetSeedContext}
+              sharedStyles={resolvedSharedStyles}
+              minHeight={240}
+              maxHeight={16000}
+              onUpdateStatData={onUpdateStatData}
+              onSetMessage={(mid, msg, sid) => {
+                onClose();
+                onSetMessage(mid, msg, sid);
+              }}
+              onCreateMessages={(msgs) => {
+                onClose();
+                onCreateMessages(msgs);
+              }}
+              onSendText={(txt) => {
+                onClose();
+                onSendText(txt);
+              }}
+              onSetInput={(txt) => {
+                onClose();
+                onSetInput(txt);
+              }}
+              onNotice={onNotice}
+              onFallbackToGrimoire={() => {
+                onClose();
+                onFallbackToGrimoire();
+              }}
+              onSessionUpdated={onSessionUpdated}
+              onWorldbooksUpdated={onWorldbooksUpdated}
+              onGlobalVarsUpdated={onGlobalVarsUpdated}
+              onPresetUpdated={onPresetUpdated}
+              onCardUpdated={onCardUpdated}
+              onGlobalRegexUpdated={onGlobalRegexUpdated}
+              onTriggerContinue={() => {
+                onClose();
+                onTriggerContinue();
+              }}
+            />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {frontispieceStatusBlocks.map((block, bIdx) => (

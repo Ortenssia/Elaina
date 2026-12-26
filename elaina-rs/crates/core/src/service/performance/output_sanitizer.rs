@@ -16,7 +16,7 @@ use regex::Regex;
 use crate::service::performance::memory_table::strip_memory_table_tags;
 use crate::service::performance::mvu_engine::strip_mvu_tags_for_display_and_history;
 use crate::service::performance::prompt_assembler::{
-    extract_thinking_blocks, recover_escaped_body_from_thinking_wrapper,
+    extract_thinking_blocks_with_meta, recover_escaped_body_from_thinking_wrapper_with_mode,
     strip_status_blocks_for_prompt,
 };
 
@@ -128,9 +128,16 @@ static ANTML_STRAY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)</?antml:[a-zA-Z0-9_-]+(?:\s[^>]*)?/?>").expect("valid antml stray regex")
 });
 
+static NON_THINK_STOP_TOKENS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)<\|(?:im_end|im_start|eot_id|end_of_text|begin_of_text|endoftext|end)\|>|<｜(?:begin|end)▁of▁sentence｜>|<｜(?:User|Assistant)｜>|<(?:start|end)_of_turn>|\[/?INST\]",
+    )
+    .expect("valid non-think stop tokens regex")
+});
+
 static STOP_TOKENS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)<\|(?:im_end|im_start|eot_id|end_of_text|begin_of_text|endoftext|end)\|>",
+        r"(?i)<\|(?:im_end|im_start|eot_id|end_of_text|begin_of_text|endoftext|end)\|>|<｜(?:begin|end)▁of▁thinking｜>|<\|(?:begin|end)_of_thought\|>|<\|(?:begin|end)_of_thinking\|>|<｜(?:begin|end)▁of▁sentence｜>|<｜(?:User|Assistant)｜>|<(?:start|end)_of_turn>|\[/?INST\]",
     )
     .expect("valid stop tokens regex")
 });
@@ -147,14 +154,18 @@ static LEADING_HTML_COMMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?is)^(?:\s*<!--[\s\S]*?-->\s*)+").expect("valid leading html comment re")
 });
 
-static ORPHAN_CLOSE_THINK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)</(?:think_nya~?|report_nya~?|thinking|thought|think)>")
-        .expect("valid orphan close think re")
+static STREAM_CLOSE_THINK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?is)(?:</(?:think_nya~?|report_nya~?|recorder_thinking|antml:thinking|seed:think|thinking|thought|think|reasoning|scratchpad|cot)\s*>|<[｜|]end[▁_]of[▁_](?:thinking|thought)[｜|]>)(?:\s*<!--\s*</(?:think|cot)>\s*-->)?",
+    )
+    .expect("valid stream close think re")
 });
 
 static ANY_OPEN_THINK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)<(?:think_nya~?|report_nya~?|thinking|thought|think)(?:\s[^>]*)?>")
-        .expect("valid any open think re")
+    Regex::new(
+        r"(?i)<(?:think_nya~?|report_nya~?|recorder_thinking|antml:thinking|seed:think|thinking|thought|think|reasoning|scratchpad|cot)(?:\s[^>]*)?>|<[｜|]begin[▁_]of[▁_](?:thinking|thought)[｜|]>",
+    )
+    .expect("valid any open think re")
 });
 
 static HTML_ERROR_STATUS_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -343,6 +354,13 @@ fn strip_antml_blocks(
         let tag_name = caps.get(1).unwrap().as_str();
         let start = cursor + whole.start();
         let body_start = cursor + whole.end();
+        // Preserve `<antml:thinking>` for `extract_thinking_blocks_with_meta` so reasoning
+        // is captured in `thinking` rather than silently discarded.
+        if tag_name.eq_ignore_ascii_case("antml:thinking") {
+            out.push_str(&input[cursor..body_start]);
+            cursor = body_start;
+            continue;
+        }
         out.push_str(&input[cursor..start]);
 
         if let Some(block_end) = find_matching_close_tag_ci(input, body_start, tag_name) {
@@ -358,8 +376,22 @@ fn strip_antml_blocks(
     }
 
     if ANTML_STRAY_RE.is_match(&out) {
-        out = ANTML_STRAY_RE.replace_all(&out, "").into_owned();
-        changed = true;
+        let mut stray_removed = false;
+        out = ANTML_STRAY_RE
+            .replace_all(&out, |caps: &regex::Captures<'_>| {
+                let matched = caps.get(0).map_or("", |m| m.as_str());
+                let lower = matched.to_ascii_lowercase();
+                if lower.starts_with("<antml:thinking") || lower.starts_with("</antml:thinking") {
+                    matched.to_string()
+                } else {
+                    stray_removed = true;
+                    String::new()
+                }
+            })
+            .into_owned();
+        if stray_removed {
+            changed = true;
+        }
     }
     if changed {
         push_artifact(artifacts, "antml");
@@ -398,66 +430,35 @@ fn strip_model_protocol_artifacts(
             push_artifact(artifacts, "function_calls");
         }
         out = strip_antml_blocks(&out, streaming, artifacts);
-        if STOP_TOKENS_RE.is_match(&out) {
-            out = STOP_TOKENS_RE.replace_all(&out, "").into_owned();
-            push_artifact(artifacts, "stop_token");
-        }
         if out.contains("</s>") {
             out = out.replace("</s>", "");
             push_artifact(artifacts, "stop_token");
         }
     }
+    if (out.contains('<') || out.contains('[')) && NON_THINK_STOP_TOKENS_RE.is_match(&out) {
+        out = NON_THINK_STOP_TOKENS_RE
+            .replace_all(&out, "")
+            .into_owned();
+        push_artifact(artifacts, "stop_token");
+    }
 
     out
 }
 
-/// Recover orphan leading `...reasoning...</think>\nProse` when an opening `<think>` tag
-/// was consumed by assistant prefill or stripped by an upstream relay.
-fn extract_orphan_leading_think(
-    input: &str,
-    artifacts: &mut Vec<&'static str>,
-) -> (String, Option<String>) {
-    if !input.contains("</") {
-        return (input.to_string(), None);
+fn strip_all_stop_tokens(input: &str, artifacts: &mut Vec<&'static str>) -> String {
+    if !(input.contains('<') || input.contains('[')) {
+        return input.to_string();
     }
-    let Some(close_match) = ORPHAN_CLOSE_THINK_RE.find(input) else {
-        return (input.to_string(), None);
-    };
-    let before = &input[..close_match.start()];
-    if ANY_OPEN_THINK_RE.is_match(before) {
-        return (input.to_string(), None);
+    let mut out = input.to_string();
+    if STOP_TOKENS_RE.is_match(&out) {
+        out = STOP_TOKENS_RE.replace_all(&out, "").into_owned();
+        push_artifact(artifacts, "stop_token");
     }
-    let after = &input[close_match.end()..];
-    // Only split when there is actual reasoning before the orphan close tag.
-    let reasoning = before.trim();
-    push_artifact(artifacts, "orphan_close_think");
-    (
-        after.trim_start().to_string(),
-        (!reasoning.is_empty()).then(|| reasoning.to_string()),
-    )
-}
-
-fn merge_thinking(a: Option<String>, b: Option<String>) -> Option<String> {
-    match (a, b) {
-        (None, None) => None,
-        (Some(x), None) | (None, Some(x)) => {
-            let t = x.trim();
-            (!t.is_empty()).then(|| t.to_string())
-        }
-        (Some(x), Some(y)) => {
-            let xt = x.trim();
-            let yt = y.trim();
-            if xt.is_empty() {
-                (!yt.is_empty()).then(|| yt.to_string())
-            } else if yt.is_empty() || xt.contains(yt) {
-                Some(xt.to_string())
-            } else if yt.contains(xt) {
-                Some(yt.to_string())
-            } else {
-                Some(format!("{xt}\n\n{yt}"))
-            }
-        }
+    if out.contains("</s>") {
+        out = out.replace("</s>", "");
+        push_artifact(artifacts, "stop_token");
     }
+    out
 }
 
 /// Detect third-party relay empty cards, HTML error pages, and raw JSON error envelopes.
@@ -617,6 +618,14 @@ pub fn trim_partial_streaming_tail(text: &mut String) {
         || lower.starts_with("</thought")
         || lower.starts_with("<report_nya")
         || lower.starts_with("</report_nya")
+        || lower.starts_with("<recorder_thinking")
+        || lower.starts_with("</recorder_thinking")
+        || lower.starts_with("<seed:think")
+        || lower.starts_with("</seed:think")
+        || lower.starts_with("<reasoning")
+        || lower.starts_with("</reasoning")
+        || lower.starts_with("<scratchpad")
+        || lower.starts_with("</scratchpad")
         || lower.starts_with("<cot")
         || lower.starts_with("</cot")
         || lower.starts_with("<stage")
@@ -636,6 +645,7 @@ pub(crate) fn strip_stream_display_control_tags(
     artifacts: &mut Vec<&'static str>,
 ) -> String {
     let mut text = strip_model_protocol_artifacts(input, true, artifacts);
+    text = strip_all_stop_tokens(&text, artifacts);
     if !text.contains('<') {
         return text.trim().to_string();
     }
@@ -679,14 +689,18 @@ pub fn sanitize_output(raw: &str, profile: SanitizeProfile) -> SanitizedOutput {
     // 1. Check for proxy error cards / HTML error pages / JSON error envelopes before stripping.
     let proxy_error = detect_proxy_error(raw, profile);
 
-    // 2. Strip leaked model/tool/stop protocol tokens (DSML, tool_call, function_calls, antml, stop tokens).
+    // 2. Strip leaked model/tool/non-thinking stop protocol tokens (DSML, tool_call, function_calls, non-thinking antml).
     let after_proto = strip_model_protocol_artifacts(raw, streaming, &mut artifacts);
 
-    // 3. Recover escaped story body from thinking wrapper + orphan leading `</think>` + standard thinking blocks.
-    let recovered = recover_escaped_body_from_thinking_wrapper(&after_proto).unwrap_or(after_proto);
-    let (after_orphan, orphan_think) = extract_orphan_leading_think(&recovered, &mut artifacts);
-    let (after_think, std_think) = extract_thinking_blocks(&after_orphan);
-    let thinking = merge_thinking(orphan_think, std_think);
+    // 3. Recover escaped/unescaped stuffed thinking wrapper, extract paired thinking tags and
+    //    native reasoning delimiters, and run guarded orphan-close recovery (picking LAST valid delimiter).
+    let (after_think_raw, thinking, had_orphan) =
+        extract_thinking_blocks_with_meta(&after_proto, streaming);
+    if had_orphan {
+        push_artifact(&mut artifacts, "orphan_close_think");
+    }
+    // Strip any stray reasoning/stop tokens that remained after thinking extraction (e.g. empty-tail trailing delimiter).
+    let after_think = strip_all_stop_tokens(&after_think_raw, &mut artifacts);
 
     // Also re-check proxy error on the post-thinking text for sidecars (e.g. `<think>ok</think><div><style>...`).
     let final_proxy_error = proxy_error.or_else(|| detect_proxy_error(&after_think, profile));
@@ -721,6 +735,23 @@ fn contains_thinking_or_cot_marker_lower(lower: &str) -> bool {
         || lower.contains("<thought")
         || lower.contains("</thought")
         || lower.contains("<report_nya")
+        || lower.contains("</report_nya")
+        || lower.contains("<recorder_thinking")
+        || lower.contains("</recorder_thinking")
+        || lower.contains("<antml:thinking")
+        || lower.contains("</antml:thinking")
+        || lower.contains("<seed:think")
+        || lower.contains("</seed:think")
+        || lower.contains("<reasoning")
+        || lower.contains("</reasoning")
+        || lower.contains("<scratchpad")
+        || lower.contains("</scratchpad")
+        || lower.contains("end▁of▁thinking")
+        || lower.contains("begin▁of▁thinking")
+        || lower.contains("end_of_thought")
+        || lower.contains("begin_of_thought")
+        || lower.contains("end_of_thinking")
+        || lower.contains("begin_of_thinking")
         || lower.contains("<cot")
         || lower.contains("_cot")
 }
@@ -762,25 +793,25 @@ impl StreamSanitizer {
         let sanitized = sanitize_output(raw, SanitizeProfile::MainTurnStream);
         if sanitized.thinking.is_some() && !sanitized.clean_text.is_empty() {
             let lower = raw.to_ascii_lowercase();
-            let close_end = [
-                "</think_nya~>",
-                "</think_nya>",
-                "</thinking>",
-                "</thought>",
-                "</think>",
-                "</report_nya~>",
-                "</report_nya>",
-                "</cot>",
-            ]
-            .iter()
-            .filter_map(|tag| lower.find(tag).map(|i| i + tag.len()))
-            .max();
+            // Scan left-to-right so trailing `<!--</think>-->` is consumed atomically with
+            // its preceding closing tag (never falsely matching `</think>` inside `<!--</think>-->`),
+            // and take `.last()` (equivalent to `.rfind()`) for the final thinking boundary.
+            let close_end = STREAM_CLOSE_THINK_RE
+                .find_iter(raw)
+                .filter(|m| {
+                    let before = &raw[..m.start()];
+                    !before.ends_with('`') && !before.trim_end().ends_with("<!--")
+                })
+                .map(|m| m.end())
+                .last();
             if let Some(end_idx) = close_end {
                 if end_idx < raw.len() && raw.is_char_boundary(end_idx) {
                     let prefix_before_close = &raw[..end_idx];
-                    // Never lock when escaped body recovery was used inside the thinking wrapper.
-                    let has_escaped_body = prefix_before_close.contains("&lt;")
-                        || prefix_before_close.contains("&#60;");
+                    // Never lock when escaped or unescaped stuffed-wrapper recovery was used.
+                    let has_escaped_or_stuffed = prefix_before_close.contains("&lt;")
+                        || prefix_before_close.contains("&#60;")
+                        || recover_escaped_body_from_thinking_wrapper_with_mode(raw, true)
+                            .is_some();
                     // Only lock if there is no narrative prose before the opening thinking tag.
                     let open_start = [
                         "<think_nya~>",
@@ -790,7 +821,15 @@ impl StreamSanitizer {
                         "<think>",
                         "<report_nya~>",
                         "<report_nya>",
+                        "<recorder_thinking>",
+                        "<antml:thinking>",
+                        "<seed:think>",
+                        "<reasoning>",
+                        "<scratchpad>",
                         "<cot>",
+                        "<｜begin▁of▁thinking｜>",
+                        "<|begin_of_thought|>",
+                        "<|begin_of_thinking|>",
                     ]
                     .iter()
                     .filter_map(|tag| lower[..end_idx].find(tag))
@@ -802,7 +841,7 @@ impl StreamSanitizer {
                             .trim()
                             .is_empty()
                     });
-                    if !has_escaped_body && !prefix_has_prose {
+                    if !has_escaped_or_stuffed && !prefix_has_prose {
                         let after = &raw[end_idx..];
                         let after_lower = after.to_ascii_lowercase();
                         let mut dummy_artifacts = Vec::new();
@@ -1046,5 +1085,85 @@ mod tests {
             detect_proxy_error(anthropic_err, SanitizeProfile::SidecarPlainText),
             Some(ProxyErrorKind::JsonErrorEnvelope)
         );
+    }
+
+    #[test]
+    fn sanitize_output_replays_178_json_and_strips_expanded_stop_tokens() {
+        let raw = concat!(
+            "<think_nya>\n",
+            "草稿：\n\n&lt;game&gt;\n（场景：由远及近）旧草稿内容。（结尾停在这里）\n&lt;/game&gt;\n",
+            "顺序：\n&lt;game&gt;...&lt;/game&gt;\n&lt;summary&gt;...&lt;/summary&gt;\n",
+            "好，写。&lt;｜end▁of▁thinking｜&gt;&lt;game&gt;\n",
+            "阁楼外雾色渐浓，煤气灯在潮湿的玻璃窗上投下微光。\n",
+            "&lt;/game&gt;\n",
+            "&lt;StatusPlaceHolderImpl/&gt;\n",
+            "</think_nya><!--</think>-->"
+        );
+        let res = sanitize_output(raw, SanitizeProfile::MainTurnCommit);
+        assert!(res.clean_text.contains("阁楼外雾色渐浓"));
+        assert!(!res.clean_text.contains("旧草稿内容"));
+        assert!(!res.clean_text.contains("end▁of▁thinking"));
+        assert!(res.thinking.as_deref().unwrap_or("").contains("旧草稿内容"));
+
+        // Expanded STOP_TOKENS_RE (including stray reasoning tokens with empty tail, DeepSeek sentence/role tokens, Gemma turns, Llama INST)
+        let stray = "<｜begin▁of▁sentence｜><｜Assistant｜>[INST]窗外细雨绵绵。[/INST]<start_of_turn><end_of_turn><｜end▁of▁sentence｜><｜end▁of▁thinking｜><|end_of_thought|><|end_of_thinking|>";
+        let res_stray = sanitize_output(stray, SanitizeProfile::MainTurnCommit);
+        assert_eq!(res_stray.clean_text.trim(), "窗外细雨绵绵。");
+        assert!(res_stray.stripped_artifacts.contains(&"stop_token"));
+
+        // Orphan native reasoning delimiter splits thinking cleanly
+        let orphan_native = "梳理人物关系与时间线。<|end_of_thought|>\n她转过身来，轻声道谢。";
+        let res_orphan = sanitize_output(orphan_native, SanitizeProfile::MainTurnCommit);
+        assert_eq!(res_orphan.clean_text, "她转过身来，轻声道谢。");
+        assert_eq!(res_orphan.thinking.as_deref(), Some("梳理人物关系与时间线。"));
+        assert!(res_orphan.stripped_artifacts.contains(&"orphan_close_think"));
+
+        // Stray trailing `</think>` with empty tail must NOT wipe prose
+        let trailing_close = "晚风拂过石阶，灯笼微微晃动。\n</think>";
+        let res_trail = sanitize_output(trailing_close, SanitizeProfile::MainTurnCommit);
+        assert!(res_trail.clean_text.contains("晚风拂过石阶，灯笼微微晃动。"));
+        assert!(res_trail.thinking.is_none());
+    }
+
+    #[test]
+    fn stream_sanitizer_handles_draft_to_delimiter_ticks_and_rfind_with_think_comment() {
+        // 1. Streaming ticks inside stuffed `<think_nya>`: draft must NOT flash before real delimiter arrives.
+        let mut s1 = StreamSanitizer::new();
+        let tick_draft = concat!(
+            "<think_nya>\n",
+            "草稿：\n\n&lt;game&gt;\n",
+            "（场景：由远及近）这是一段超过四十个字的草稿正文，用于测试流式传输时绝不能提前闪现草稿内容。（结尾停在这里）\n",
+            "&lt;/game&gt;\n",
+            "嗯，需要补充细节。"
+        );
+        let (p_draft, t_draft) = s1.extract(tick_draft, true);
+        assert!(
+            p_draft.is_empty(),
+            "draft block preceded by 草稿： must not flash during streaming, got: {p_draft}"
+        );
+        assert!(t_draft.unwrap_or_default().contains("需要补充细节"));
+
+        let tick_real = format!(
+            "{tick_draft}\n好，写。&lt;｜end▁of▁thinking｜&gt;&lt;game&gt;\n灰雾阁楼的煤油灯轻轻摇曳。"
+        );
+        let (p_real, t_real) = s1.extract(&tick_real, true);
+        assert!(p_real.contains("灰雾阁楼的煤油灯轻轻摇曳。"), "got: {p_real}");
+        assert!(!p_real.contains("草稿正文"));
+        assert!(t_real.unwrap_or_default().contains("好，写。"));
+
+        // 2. Native `<｜end▁of▁thinking｜>` + `<!--</think>-->` + `.rfind()` locking
+        let mut s2 = StreamSanitizer::new();
+        let tick1 = "<｜begin▁of▁thinking｜>先回忆旧约定，避免误写 </think> 标签。<｜end▁of▁thinking｜><!--</think>-->\n第一句正文。";
+        let (p1, t1) = s2.extract(tick1, true);
+        assert_eq!(p1, "第一句正文。");
+        assert!(t1.unwrap_or_default().contains("先回忆旧约定"));
+        assert!(
+            s2.locked_prose_start.is_some(),
+            "StreamSanitizer should lock after `<｜end▁of▁thinking｜><!--</think>-->`"
+        );
+
+        let tick2 = format!("{tick1}第二句正文。");
+        let (p2, _) = s2.extract(&tick2, true);
+        assert_eq!(p2, "第一句正文。第二句正文。");
     }
 }

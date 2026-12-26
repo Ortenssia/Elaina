@@ -50,6 +50,52 @@ pub(crate) fn map_size_for_non_comfy_provider(raw_sz: &str) -> String {
     best.to_string()
 }
 
+pub(crate) const PENDING_MEMORY_REFRESH_CAP: usize = 16;
+
+/// Enqueue a node ID into a session's FIFO Sidecar memory-refresh queue (deduplicated and
+/// bounded to `cap` pending items). Presence of `session_id` in `queues` tracks whether a
+/// background drainer worker is currently active for that session:
+/// - Returns `true` when the caller MUST spawn a new drainer worker.
+/// - Returns `false` when an active drainer worker is already running and will pick up `turn_id`.
+pub(crate) fn enqueue_pending_memory_refresh(
+    queues: &mut std::collections::HashMap<String, std::collections::VecDeque<String>>,
+    session_id: &str,
+    turn_id: &str,
+    cap: usize,
+) -> bool {
+    let cap = cap.max(1);
+    if let Some(queue) = queues.get_mut(session_id) {
+        if !queue.iter().any(|id| id == turn_id) {
+            while queue.len() >= cap {
+                queue.pop_front();
+            }
+            queue.push_back(turn_id.to_string());
+        }
+        false
+    } else {
+        let mut queue = std::collections::VecDeque::with_capacity(cap.min(16));
+        queue.push_back(turn_id.to_string());
+        queues.insert(session_id.to_string(), queue);
+        true
+    }
+}
+
+/// Pop the next pending node ID in FIFO order for an active drainer worker.
+/// When the queue is empty, removes `session_id` from `queues` under the same lock so no
+/// concurrent enqueue can be stranded without a running worker.
+pub(crate) fn pop_next_pending_memory_refresh(
+    queues: &mut std::collections::HashMap<String, std::collections::VecDeque<String>>,
+    session_id: &str,
+) -> Option<String> {
+    if let Some(queue) = queues.get_mut(session_id) {
+        if let Some(next_tid) = queue.pop_front() {
+            return Some(next_tid);
+        }
+        queues.remove(session_id);
+    }
+    None
+}
+
 /// Replay parsed Sidecar memory-table delta ops against the LATEST branch tables at `target_node_id`,
 /// preserving concurrent manual edits and forward-propagating through descendant nodes so fast
 /// consecutive turns never shadow earlier Sidecar results (while never leaking to sibling branches).
@@ -59,6 +105,9 @@ pub(crate) fn apply_sidecar_delta_and_propagate(
     cleaned_reply: &str,
 ) -> usize {
     target.ensure_story_tree();
+    if !target.story_nodes.iter().any(|n| n.id == target_node_id) {
+        return 0;
+    }
     let mut latest_at_tid = target.resolve_branch_memory_tables(Some(target_node_id));
     if latest_at_tid.is_empty() {
         latest_at_tid = default_theater_memory_tables();
@@ -113,6 +162,47 @@ pub(crate) fn apply_sidecar_delta_and_propagate(
         target.memory_tables = target.resolve_branch_memory_tables(target.active_leaf_id.as_deref());
     }
     applied_ops
+}
+
+/// Branch-locked writeback for manual AI memory-table refresh (`target_node_id.is_none()`):
+/// - When `captured_leaf_id` is `Some(orig_leaf)`:
+///   - If `orig_leaf` was deleted while the LLM ran, discards cleanly (`0` ops, untouched session).
+///   - Otherwise applies delta onto `orig_leaf` and propagates to its descendants, updating
+///     `target.memory_tables` ONLY if `target.active_leaf_id` is `orig_leaf` or a descendant.
+///     An unrelated active branch B stays 100% untouched.
+/// - When `captured_leaf_id` is `None` (0-node session): applies only if `target.active_leaf_id`
+///   is still `None`.
+pub(crate) fn apply_manual_memory_table_refresh(
+    target: &mut TheaterSession,
+    captured_leaf_id: Option<&str>,
+    cleaned_reply: &str,
+) -> usize {
+    target.ensure_story_tree();
+    if let Some(orig_leaf) = captured_leaf_id {
+        if !target.story_nodes.iter().any(|n| n.id == orig_leaf) {
+            return 0;
+        }
+        let applied_ops = apply_sidecar_delta_and_propagate(target, orig_leaf, cleaned_reply);
+        if applied_ops > 0 {
+            target.memory_table_enabled = true;
+        }
+        applied_ops
+    } else {
+        if target.active_leaf_id.is_some() {
+            return 0;
+        }
+        let mut latest_tables = target.resolve_branch_memory_tables(None);
+        if latest_tables.is_empty() {
+            latest_tables = default_theater_memory_tables();
+        }
+        let mut applied_ops = 0usize;
+        apply_memory_table_json_body(cleaned_reply, &mut latest_tables, &mut applied_ops);
+        if applied_ops > 0 {
+            target.memory_table_enabled = true;
+            target.memory_tables = latest_tables;
+        }
+        applied_ops
+    }
 }
 
 pub(super) fn collect_memory_table_turn_excerpts(
@@ -370,8 +460,7 @@ impl TheaterManager {
 
         // Replay delta ops inside the catalog lock against the LATEST branch memory tables
         // so manual edits or concurrent turns submitted while Sidecar ran are never clobbered.
-        let mut applied_ops = 0usize;
-        let updated_session = {
+        let (updated_session, applied_ops) = {
             let mut catalog = self.lock_catalog();
             let target = catalog
                 .sessions
@@ -381,35 +470,24 @@ impl TheaterManager {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             target.ensure_story_tree();
-            if let Some(tid) = target_node_id {
-                applied_ops = apply_sidecar_delta_and_propagate(target, tid, &cleaned_reply);
-                if applied_ops > 0 {
-                    target.updated_at = Utc::now().to_rfc3339();
-                    let cloned = target.clone();
-                    self.save_single_session(&catalog, session_id)?;
-                    cloned
-                } else {
-                    target.clone()
-                }
+            let applied_ops = if let Some(tid) = target_node_id {
+                apply_sidecar_delta_and_propagate(target, tid, &cleaned_reply)
             } else {
-                let effective_leaf = target.active_leaf_id.clone().or(resolved_leaf_id);
-                let mut latest_tables = target.resolve_branch_memory_tables(effective_leaf.as_deref());
-                if latest_tables.is_empty() {
-                    latest_tables = default_theater_memory_tables();
-                }
-                apply_memory_table_json_body(&cleaned_reply, &mut latest_tables, &mut applied_ops);
-                target.memory_table_enabled = true;
-                target.memory_tables = latest_tables.clone();
-                if let Some(leaf_id) = target.active_leaf_id.clone() {
-                    if let Some(node) = target.story_nodes.iter_mut().find(|n| n.id == leaf_id) {
-                        node.memory_tables = Some(latest_tables);
-                    }
-                }
+                apply_manual_memory_table_refresh(
+                    target,
+                    resolved_leaf_id.as_deref(),
+                    &cleaned_reply,
+                )
+            };
+            let cloned = if applied_ops > 0 {
                 target.updated_at = Utc::now().to_rfc3339();
                 let cloned = target.clone();
                 self.save_single_session(&catalog, session_id)?;
                 cloned
-            }
+            } else {
+                target.clone()
+            };
+            (cloned, applied_ops)
         };
         Ok(json!({
             "session": updated_session,
@@ -417,8 +495,18 @@ impl TheaterManager {
         }))
     }
 
+    pub(crate) fn session_has_story_node(&self, session_id: &str, node_id: &str) -> bool {
+        let mut catalog = self.lock_catalog();
+        let Some(session) = catalog.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return false;
+        };
+        session.ensure_story_tree();
+        session.story_nodes.iter().any(|n| n.id == node_id)
+    }
+
     /// Spawn optional fire-and-forget post-turn maintenance tasks:
-    /// 1) Zero-intrusion Sidecar memory-table sync (when enabled & mode == Sidecar).
+    /// 1) Zero-intrusion Sidecar memory-table sync (when enabled & mode == Sidecar), serialized
+    ///    through a per-session FIFO queue so rapid consecutive turns are never dropped.
     /// 2) Auto-archive batch + automatic `small` -> `grand` chronicle consolidation (when enabled).
     pub(super) fn spawn_post_turn_memory_maintenance(
         self: &Arc<Self>,
@@ -431,54 +519,126 @@ impl TheaterManager {
             && updated_session.effective_memory_table_mode()
                 == TheaterMemoryTableUpdateMode::Sidecar
         {
-            let mgr = Arc::clone(self);
-            let sid = updated_session.id.clone();
-            let tid = turn_id.to_string();
-            let cfg = config.clone();
-            let bus = event_bus.clone();
-            tokio::spawn(async move {
-                match mgr
-                    .refresh_memory_tables_for_node(&sid, Some(&tid), &cfg)
-                    .await
-                {
-                    Ok(val) => {
-                        let ops = val.get("appliedOps").and_then(Value::as_u64).unwrap_or(0);
-                        if ops > 0 {
-                            emit_theater_event(
-                                &bus,
-                                EventKind::OutputDelta,
-                                OperationStatus::Delta,
-                                json!({
-                                    "domain": "theater",
-                                    "event": "memory_tables_updated",
-                                    "sessionId": sid,
-                                    "turnId": tid,
-                                    "appliedOps": ops,
-                                }),
-                            );
+            let should_spawn = {
+                let mut queues = self
+                    .pending_memory_refresh_nodes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                enqueue_pending_memory_refresh(
+                    &mut queues,
+                    &updated_session.id,
+                    turn_id,
+                    PENDING_MEMORY_REFRESH_CAP,
+                )
+            };
+            if should_spawn {
+                let mgr = Arc::clone(self);
+                let sid = updated_session.id.clone();
+                let cfg = config.clone();
+                let bus = event_bus.clone();
+                tokio::spawn(async move {
+                    struct DrainerPanicGuard<'a> {
+                        queues: &'a Mutex<
+                            std::collections::HashMap<String, std::collections::VecDeque<String>>,
+                        >,
+                        session_id: String,
+                        armed: bool,
+                    }
+                    impl Drop for DrainerPanicGuard<'_> {
+                        fn drop(&mut self) {
+                            if self.armed {
+                                let mut map =
+                                    self.queues.lock().unwrap_or_else(|e| e.into_inner());
+                                map.remove(&self.session_id);
+                            }
                         }
                     }
-                    Err(err) => {
-                        tracing::warn!(
-                            session_id = %sid,
-                            turn_id = %tid,
-                            "Theater Sidecar memory table sync failed: {err}"
-                        );
-                        emit_theater_event(
-                            &bus,
-                            EventKind::StateChanged,
-                            OperationStatus::Delta,
-                            json!({
-                                "domain": "theater",
-                                "event": "memory_tables_error",
-                                "sessionId": sid,
-                                "turnId": tid,
-                                "error": err.to_string(),
-                            }),
-                        );
+
+                    let mut guard = DrainerPanicGuard {
+                        queues: &mgr.pending_memory_refresh_nodes,
+                        session_id: sid.clone(),
+                        armed: true,
+                    };
+
+                    loop {
+                        let next_tid = {
+                            let mut queues = mgr
+                                .pending_memory_refresh_nodes
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            pop_next_pending_memory_refresh(&mut queues, &sid)
+                        };
+                        let Some(next_tid) = next_tid else {
+                            guard.armed = false;
+                            break;
+                        };
+
+                        if !mgr.session_has_story_node(&sid, &next_tid) {
+                            continue;
+                        }
+
+                        // If a manual refresh is currently in-flight for this session, wait briefly
+                        // for it to release `refreshing_memory_sessions` instead of dropping this turn.
+                        for _ in 0..300 {
+                            let busy = mgr
+                                .refreshing_memory_sessions
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .contains(&sid);
+                            if !busy {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        }
+
+                        if !mgr.session_has_story_node(&sid, &next_tid) {
+                            continue;
+                        }
+
+                        match mgr
+                            .refresh_memory_tables_for_node(&sid, Some(&next_tid), &cfg)
+                            .await
+                        {
+                            Ok(val) => {
+                                let ops = val.get("appliedOps").and_then(Value::as_u64).unwrap_or(0);
+                                if ops > 0 {
+                                    emit_theater_event(
+                                        &bus,
+                                        EventKind::OutputDelta,
+                                        OperationStatus::Delta,
+                                        json!({
+                                            "domain": "theater",
+                                            "event": "memory_tables_updated",
+                                            "sessionId": sid,
+                                            "turnId": next_tid,
+                                            "appliedOps": ops,
+                                        }),
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    session_id = %sid,
+                                    turn_id = %next_tid,
+                                    "Theater Sidecar memory table sync failed: {err}"
+                                );
+                                emit_theater_event(
+                                    &bus,
+                                    EventKind::StateChanged,
+                                    OperationStatus::Delta,
+                                    json!({
+                                        "domain": "theater",
+                                        "event": "memory_tables_error",
+                                        "sessionId": sid,
+                                        "turnId": next_tid,
+                                        "error": err.to_string(),
+                                    }),
+                                );
+                            }
+                        }
                     }
-                }
-            });
+                });
+            }
         }
 
         if updated_session.compaction.auto_archive_enabled {

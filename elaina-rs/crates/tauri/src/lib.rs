@@ -264,11 +264,13 @@ fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
         }
     }
     memory_release::trim_current_process_working_set_best_effort();
-    let freed_proxy_bytes = app_handle.state::<sandbox_protocol::SandboxProxyCache>().purge();
+    let freed_proxy_bytes = app_handle
+        .state::<sandbox_protocol::SandboxProxyCache>()
+        .purge_memory();
     if freed_proxy_bytes > 0 {
         tracing::info!(
             freed_proxy_bytes,
-            "Purged elaina-sandbox proxy LRU cache for low-memory sleep"
+            "Purged elaina-sandbox proxy RAM LRU cache for low-memory sleep (disk cache preserved)"
         );
     }
 }
@@ -1524,12 +1526,18 @@ pub fn run() {
                     match &event {
                         AppEvent::Object(o) => {
                             let _ = app_handle.emit("object-event", o);
-                            if o.payload.get("domain").and_then(|v| v.as_str()) == Some("theater")
-                                && o.payload.get("event").and_then(|v| v.as_str())
-                                    == Some("persona_analyzer_updated")
-                            {
-                                let _ = app_handle
-                                    .emit("theater-persona-analyzer-updated", &o.payload);
+                            if o.payload.get("domain").and_then(|v| v.as_str()) == Some("theater") {
+                                match o.payload.get("event").and_then(|v| v.as_str()) {
+                                    Some("persona_analyzer_updated") => {
+                                        let _ = app_handle
+                                            .emit("theater-persona-analyzer-updated", &o.payload);
+                                    }
+                                    Some("universal_state_updated") => {
+                                        let _ = app_handle
+                                            .emit("theater-universal-state-updated", &o.payload);
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                         AppEvent::Semantic(s) => {
@@ -1574,6 +1582,7 @@ pub fn run() {
             memory_release::release_memory,
             native_stage::native_mascot_stage_sync,
             native_stage::native_mascot_stage_hide,
+            sandbox_protocol::sandbox_proxy_cache_stats,
             sandbox_protocol::sandbox_purge_proxy_cache,
         ])
         .build(tauri_context)

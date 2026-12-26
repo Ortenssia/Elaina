@@ -116,6 +116,10 @@ pub struct TheaterPersonaAnalyzerConfig {
     pub model_override: Option<String>,
     #[serde(default = "default_source_label")]
     pub source_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discipline_note: Option<String>,
     #[serde(default)]
     pub format_protection: TheaterPersonaFormatProtection,
     #[serde(default)]
@@ -185,6 +189,8 @@ pub fn default_universal_persona_analyzer_config() -> TheaterPersonaAnalyzerConf
         provider_override: None,
         model_override: None,
         source_label: "built-in".into(),
+        template_id: Some("universal".into()),
+        discipline_note: None,
         format_protection: TheaterPersonaFormatProtection::default(),
         tasks: vec![TheaterPersonaAnalyzerTask {
             id: "persona_arc_default".into(),
@@ -215,6 +221,191 @@ pub fn default_universal_persona_analyzer_config() -> TheaterPersonaAnalyzerConf
             read_tags: Vec::new(),
         }],
     }
+}
+
+/// Built-in Living Mind Lite template (**「日常松弛」**): lightweight epistemic boundary +
+/// independent agency tracker (~250 chars) designed to keep everyday RP natural without drama bloat.
+pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfig {
+    TheaterPersonaAnalyzerConfig {
+        enabled_by_default: false,
+        cycle_length: 2,
+        use_kv_safe_depth: true,
+        kv_safe_depth: 2,
+        sanitize_cliches: true,
+        provider_override: None,
+        model_override: None,
+        source_label: "living-mind-lite".into(),
+        template_id: Some("living_mind_lite".into()),
+        discipline_note: Some(
+            "严格遵守角色知情盲区，绝不提及、暗示或猜中角色未亲历的场外信息；日常互动保持松弛自然，不强造阴谋或过度戏剧化；尊重每位角色的独立作息、目标与耐心底线，拒绝客服式迎合。"
+                .into(),
+        ),
+        format_protection: TheaterPersonaFormatProtection::default(),
+        tasks: vec![TheaterPersonaAnalyzerTask {
+            id: "mind_lite_boundary".into(),
+            enabled: true,
+            display_name: "知情边界与主体议程".into(),
+            cycle_positions: vec![2],
+            prompt_key: String::new(),
+            prompt_template: concat!(
+                "你是虚构互动小说的角色状态归档员。请根据设定与最新增量剧情，为当前在场或强关联的 1~3 位角色（「{{char}}」为主）滚动覆盖重写一份精炼的《意识·日常松弛》笔记。\n",
+                "总字数严格控制在 250 字以内，只写以下两项：\n",
+                "1. 【知情边界】：列出角色「已知事实」与「认知盲区（严禁提及或猜中）」——杜绝全知视角与场外信息泄漏；\n",
+                "2. 【独立议程与耐心底线】：记录角色此刻自己的正事/作息/真实兴致与耐心底线（反客服化、反无条件讨好），保持日常松弛节奏，严禁凭空编造阴谋、冲突或过度戏剧化。\n",
+                "硬约束：滚动覆盖旧内容，直陈客观状态，严禁复述台词、严禁抒情修辞或客套寒暄。"
+            )
+            .into(),
+            output_key: "意识·日常松弛".into(),
+            extra_keys: Vec::new(),
+            output_var_name: "mind_lite_boundary".into(),
+            output_constant: true,
+            position: 4,
+            depth: 2,
+            order: 78,
+            manual_only: false,
+            read_chat_vars: true,
+            read_tag_mode: String::new(),
+            read_tags: Vec::new(),
+        }],
+    }
+}
+
+/// Built-in Living Mind Deep template (**「深度博弈」**): 3-card structured consciousness ledger
+/// (epistemic boundaries, subtext friction, independent agency) totaling ~450 chars.
+pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfig {
+    TheaterPersonaAnalyzerConfig {
+        enabled_by_default: false,
+        cycle_length: 2,
+        use_kv_safe_depth: true,
+        kv_safe_depth: 2,
+        sanitize_cliches: true,
+        provider_override: None,
+        model_override: None,
+        source_label: "living-mind-deep".into(),
+        template_id: Some("living_mind_deep".into()),
+        discipline_note: Some(
+            "严格遵守角色认知盲区，严禁提及、暗指或猜中未知事实；潜台词与真实意图绝不可在对话中直接说破，须通过表面策略与至多一处细微非语言破绽间接流露；日常桥段保持松弛克制，禁止无故煽情或硬造戏剧冲突；尊重各角色的独立诉求与耐心底线。"
+                .into(),
+        ),
+        format_protection: TheaterPersonaFormatProtection::default(),
+        tasks: vec![
+            TheaterPersonaAnalyzerTask {
+                id: "mind_epistemic".into(),
+                enabled: true,
+                display_name: "认知与误判账本".into(),
+                cycle_positions: vec![2],
+                prompt_key: String::new(),
+                prompt_template: concat!(
+                    "请仅追踪当前在场或强关联的 1~3 位核心角色（以「{{char}}」为主），滚动覆盖更新《意识·认知账本》（每人≤150字，总计约150字）。\n",
+                    "逐位只列三项：\n",
+                    "- 已知事实：角色亲眼所见或已确凿得知的信息；\n",
+                    "- 认知盲区（严禁提及或猜中）：场外发生或被隐瞒、角色绝不可能知晓的事实；\n",
+                    "- 主观误判：角色基于有限线索对「{{user}}」或局势产生的偏差推论。\n",
+                    "硬约束：直陈信息差，严禁复述台词或堆砌修辞。"
+                )
+                .into(),
+                output_key: "意识·认知账本".into(),
+                extra_keys: Vec::new(),
+                output_var_name: "mind_epistemic".into(),
+                output_constant: true,
+                position: 4,
+                depth: 2,
+                order: 78,
+                manual_only: false,
+                read_chat_vars: true,
+                read_tag_mode: String::new(),
+                read_tags: Vec::new(),
+            },
+            TheaterPersonaAnalyzerTask {
+                id: "mind_subtext".into(),
+                enabled: true,
+                display_name: "内在摩擦与潜台词".into(),
+                cycle_positions: vec![2],
+                prompt_key: String::new(),
+                prompt_template: concat!(
+                    "请仅追踪当前在场或强关联的 1~3 位核心角色（以「{{char}}」为主），滚动覆盖更新《意识·潜台词》（每人≤150字，总计约150字）。\n",
+                    "逐位只列五项：\n",
+                    "- 当下矛盾拉扯：此刻内心冲突的两端；\n",
+                    "- 自我合理化借口：角色说服自己所用的体面理由；\n",
+                    "- 真实意图：未说出口的真实诉求或试探；\n",
+                    "- 表面策略：准备在言行上呈现的态度与做法；\n",
+                    "- 唯一允许露出的细微非语言破绽：仅限一处极克制的微动作/停顿/视线变化。\n",
+                    "硬约束：严禁写台词草稿，严禁空泛抒情或网文套话。"
+                )
+                .into(),
+                output_key: "意识·潜台词".into(),
+                extra_keys: Vec::new(),
+                output_var_name: "mind_subtext".into(),
+                output_constant: true,
+                position: 4,
+                depth: 2,
+                order: 79,
+                manual_only: false,
+                read_chat_vars: true,
+                read_tag_mode: String::new(),
+                read_tags: Vec::new(),
+            },
+            TheaterPersonaAnalyzerTask {
+                id: "mind_agency".into(),
+                enabled: true,
+                display_name: "主体性与动机审计".into(),
+                cycle_positions: vec![2],
+                prompt_key: String::new(),
+                prompt_template: concat!(
+                    "请仅追踪当前在场或强关联的 1~3 位核心角色（以「{{char}}」为主），滚动覆盖更新《意识·主体动机》（每人≤150字，总计约150字）。\n",
+                    "逐位只列三项：\n",
+                    "- 独立诉求：角色独立于「{{user}}」之外的自身事务、利益或日程；\n",
+                    "- 耐心电量与不可逆底线：当前耐心余量、触发抽身/冷淡的阈值与不可退让原则；\n",
+                    "- 上位者或侵入者的动机衰减：如某方抽离、冷处理或不配合时，对方的控制感与兴致如何真实衰减或转向。\n",
+                    "硬约束：保持克制客观，反对无条件顺从，也不强行激化矛盾。"
+                )
+                .into(),
+                output_key: "意识·主体动机".into(),
+                extra_keys: Vec::new(),
+                output_var_name: "mind_agency".into(),
+                output_constant: true,
+                position: 4,
+                depth: 2,
+                order: 80,
+                manual_only: false,
+                read_chat_vars: true,
+                read_tag_mode: String::new(),
+                read_tags: Vec::new(),
+            },
+        ],
+    }
+}
+
+/// Resolve a built-in persona analyzer / consciousness template by ID.
+pub fn persona_analyzer_config_by_template(template_id: &str) -> Option<TheaterPersonaAnalyzerConfig> {
+    match template_id.trim().to_ascii_lowercase().as_str() {
+        "living_mind_lite" | "living-mind-lite" | "lite" => {
+            Some(living_mind_lite_persona_analyzer_config())
+        }
+        "living_mind_deep" | "living-mind-deep" | "deep" => {
+            Some(living_mind_deep_persona_analyzer_config())
+        }
+        "universal" | "default" | "built-in" => Some(default_universal_persona_analyzer_config()),
+        _ => None,
+    }
+}
+
+/// Resolve the effective `@D2` bundled performance discipline note for an analyzer config.
+pub fn resolve_effective_discipline_note(cfg: &TheaterPersonaAnalyzerConfig) -> Option<String> {
+    if let Some(note) = cfg
+        .discipline_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(note.to_string());
+    }
+    cfg.template_id
+        .as_deref()
+        .and_then(persona_analyzer_config_by_template)
+        .and_then(|tpl| tpl.discipline_note)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// Extract RUBY analyzer config from SillyTavern character card `data` object
@@ -312,6 +503,23 @@ pub fn parse_ruby_analyzer_json(root: &Value) -> Option<TheaterPersonaAnalyzerCo
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| "RUBY".into());
 
+    let template_id = obj
+        .get("templateId")
+        .or_else(|| obj.get("template_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| Some("ruby".into()));
+
+    let discipline_note = obj
+        .get("disciplineNote")
+        .or_else(|| obj.get("discipline_note"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
     let format_protection = parse_format_protection(
         obj.get("formatProtection")
             .or_else(|| obj.get("format_protection")),
@@ -336,6 +544,8 @@ pub fn parse_ruby_analyzer_json(root: &Value) -> Option<TheaterPersonaAnalyzerCo
         provider_override,
         model_override,
         source_label,
+        template_id,
+        discipline_note,
         format_protection,
         tasks,
     })

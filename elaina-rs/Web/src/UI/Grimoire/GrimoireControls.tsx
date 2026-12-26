@@ -8,7 +8,7 @@ export interface GrimoireButtonProps
   type?: "button" | "submit" | "reset";
   variant?: GrimoireButtonVariant;
   size?: GrimoireButtonSize;
-  /** Render fine lace corner filigree & hairline double-frame (default true for parchment/seal/danger). */
+  /** Render fine lace corner filigree & hairline double-frame (default true only for md non-subtle). */
   ornate?: boolean;
 }
 
@@ -56,7 +56,7 @@ export const GrimoireButton: React.FC<GrimoireButtonProps> = ({
   children,
   ...rest
 }) => {
-  const showOrnate = ornate ?? variant !== "subtle";
+  const showOrnate = ornate ?? (size === "md" && variant !== "subtle");
   return (
     <button
       type={type}

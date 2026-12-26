@@ -7,6 +7,7 @@ import type {
 } from "../../Service/theaterApi";
 import type { TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
+import { Select } from "../ui/select";
 import {
   THEATER_AMBIENT_PRESETS,
   theaterAmbientAudio,
@@ -29,6 +30,15 @@ import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
 import type { TheaterScriptShortcutItem } from "./TheaterSessionScriptHost";
 import { isTheaterMobileRuntime } from "./utils/mobileRuntime";
+import {
+  ChevronDownIcon,
+  ExternalLinkIcon,
+  MusicIcon,
+  RefreshCwIcon,
+  SlidersIcon,
+  SparklesIcon,
+  XIcon,
+} from "./TheaterIcons";
 
 export interface TheaterComposerToolbarProps {
   activeSession: TheaterSession | null;
@@ -107,6 +117,21 @@ export interface TheaterComposerToolbarProps {
   contextBudgetTokens?: number | null;
   multiSpeakerEnabled?: boolean;
   onToggleMultiSpeaker?: () => void;
+  quickReplyCount?: number;
+  quickReplyBarOpen?: boolean;
+  onToggleQuickReplyBar?: () => void;
+  consciousnessEnabled?: boolean;
+  consciousnessRunning?: boolean;
+  consciousnessModeLabel?: string;
+  onToggleConsciousnessEnabled?: () => void;
+  onOpenConsciousnessDrawer?: () => void;
+  universalStatusEnabled?: boolean;
+  universalStatusRunning?: boolean;
+  universalStatusThemeLabel?: string;
+  hasCardNativeStatusBar?: boolean;
+  onToggleUniversalStatus?: () => void;
+  onCloseTopBarPopovers?: () => void;
+  closeLocalPopoversNonce?: number;
 }
 
 /**
@@ -178,6 +203,21 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
   contextBudgetTokens = null,
   multiSpeakerEnabled = false,
   onToggleMultiSpeaker,
+  quickReplyCount = 0,
+  quickReplyBarOpen = false,
+  onToggleQuickReplyBar,
+  consciousnessEnabled = false,
+  consciousnessRunning = false,
+  consciousnessModeLabel,
+  onToggleConsciousnessEnabled,
+  onOpenConsciousnessDrawer,
+  universalStatusEnabled = false,
+  universalStatusRunning = false,
+  universalStatusThemeLabel,
+  hasCardNativeStatusBar = false,
+  onToggleUniversalStatus,
+  onCloseTopBarPopovers,
+  closeLocalPopoversNonce = 0,
 }: TheaterComposerToolbarProps) {
   const [scriptPopoverOpen, setScriptPopoverOpen] = useState(false);
   const [ambientPopoverOpen, setAmbientPopoverOpen] = useState(false);
@@ -191,6 +231,12 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
   const toolbarRootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => theaterAmbientAudio.subscribe(setAmbientSnap), []);
+
+  useEffect(() => {
+    if (!closeLocalPopoversNonce) return;
+    setScriptPopoverOpen(false);
+    setAmbientPopoverOpen(false);
+  }, [closeLocalPopoversNonce]);
 
   const historicalPageOptions = useMemo(() => {
     if (!isViewingHistory || !displayedStageTurn) return [];
@@ -223,6 +269,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
   useEffect(() => {
     if (!anyPopoverOpen) return;
     const onMouseDown = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-elaina-select-content]")) return;
       const root = toolbarRootRef.current;
       if (root && root.contains(e.target as Node)) return;
       setToolkitMenuOpen(false);
@@ -270,6 +317,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             type="button"
             onClick={() => {
               theaterFoley.playClick("soft");
+              onCloseTopBarPopovers?.();
               setSparksPopoverOpen(false);
               setMetricsPopoverOpen(false);
               setDirectorPopoverOpen(false);
@@ -297,6 +345,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             size="xs"
             onClick={() => {
               theaterFoley.playClick("soft");
+              onCloseTopBarPopovers?.();
               setSparksPopoverOpen(false);
               setMetricsPopoverOpen(false);
               setDirectorPopoverOpen(false);
@@ -307,20 +356,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             aria-label="打开剧场设定"
             title="剧场设定（语音 / 音效 / 自动翻页 / 绘插画 / 版式快捷开关）"
           >
-            <svg
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.35"
-              strokeLinecap="round"
-              className="h-3 w-3 shrink-0"
-              aria-hidden="true"
-            >
-              <path d="M2.5 4.2 H13.5 M2.5 8 H13.5 M2.5 11.8 H13.5" strokeOpacity="0.7" />
-              <circle cx="5.5" cy="4.2" r="1.35" fill={toolkitMenuOpen ? "#8e333c" : "#fbf6ea"} />
-              <circle cx="10.5" cy="8" r="1.35" fill={toolkitMenuOpen ? "#8e333c" : "#fbf6ea"} />
-              <circle cx="6.8" cy="11.8" r="1.35" fill={toolkitMenuOpen ? "#8e333c" : "#fbf6ea"} />
-            </svg>
+            <SlidersIcon className="h-3.5 w-3.5 shrink-0" />
             <span>设定</span>
             {(voiceOn || cgGenerating) && (
               <span
@@ -338,27 +374,29 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
         )}
 
         {toolkitMenuOpen && (
-          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[364px] max-w-[92vw] p-3 text-left text-[11.5px] text-[#2F2418]">
+          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[392px] max-w-[92vw] p-3.5 text-left text-[12.5px] text-[#2F2418]">
             <div className="mb-2.5 flex items-center justify-between border-b border-[#D8C29B] pb-1.5">
               <span
                 style={{ fontFamily: "var(--font-display)" }}
-                className="text-[12.5px] font-semibold tracking-[0.08em] text-[#3B2C1D]"
+                className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold tracking-[0.06em] text-[#3B2C1D]"
               >
-                ✦ 剧场设定
+                <SparklesIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
+                <span>剧场设定</span>
               </span>
               <button
                 type="button"
                 onClick={() => setToolkitMenuOpen(false)}
-                className="text-[11px] text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+                aria-label="关闭剧场设定"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
               >
-                ✕
+                <XIcon className="h-3.5 w-3.5" />
               </button>
             </div>
 
             <div className="grid grid-cols-2 gap-3.5">
               {/* Column 1: Audio & Stage */}
               <div>
-                <div className="grimoire-section-rule mb-1 !text-[10.5px]">
+                <div className="grimoire-section-rule mb-1 !text-[12px]">
                   <span>I</span>
                   <span>声画与演出</span>
                 </div>
@@ -371,8 +409,17 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
                 >
                   <span>角色朗读</span>
-                  <span className={voiceOn ? "text-[#8A2E3A] font-medium" : "text-[#8D7B64]"}>
-                    {voiceOn ? "● 闻声" : "○ 静音"}
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
+                      voiceOn ? "text-[#8A2E3A] font-medium" : "text-[#8D7B64]"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        voiceOn ? "bg-current" : "border border-current opacity-65"
+                      }`}
+                    />
+                    {voiceOn ? "闻声" : "静音"}
                   </span>
                 </button>
                 <button
@@ -386,8 +433,17 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
                 >
                   <span>落笔音效</span>
-                  <span className={foleyOn ? "text-[#8A2E3A] font-medium" : "text-[#8D7B64]"}>
-                    {foleyOn ? "● 开" : "○ 关"}
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
+                      foleyOn ? "text-[#8A2E3A] font-medium" : "text-[#8D7B64]"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        foleyOn ? "bg-current" : "border border-current opacity-65"
+                      }`}
+                    />
+                    {foleyOn ? "开" : "关"}
                   </span>
                 </button>
                 <button
@@ -399,8 +455,17 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
                 >
                   <span>自动翻阅</span>
-                  <span className={autoPlay ? "text-[#8A2E3A] font-medium" : "text-[#8D7B64]"}>
-                    {autoPlay ? "● 开" : "○ 关"}
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
+                      autoPlay ? "text-[#8A2E3A] font-medium" : "text-[#8D7B64]"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        autoPlay ? "bg-current" : "border border-current opacity-65"
+                      }`}
+                    />
+                    {autoPlay ? "开" : "关"}
                   </span>
                 </button>
                 <button
@@ -417,7 +482,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                         ? "插画工坊 / 重绘"
                         : "插画工坊 / 绘图"}
                   </span>
-                  <span className="text-[10.5px] text-[#9E3B49]">✦</span>
+                  <SparklesIcon className="h-3.5 w-3.5 text-[#9E3B49]" />
                 </button>
                 {displayedStageTurn?.cgPath && (
                   <button
@@ -430,14 +495,14 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                     className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 text-[#7A2A34] cursor-pointer"
                   >
                     <span>全屏赏阅</span>
-                    <span className="text-[10px]">↗</span>
+                    <ExternalLinkIcon className="h-3.5 w-3.5" />
                   </button>
                 )}
               </div>
 
               {/* Column 2: Reading & Page Switches */}
               <div className="border-l border-[#E2D1B2] pl-3">
-                <div className="grimoire-section-rule mb-1 !text-[10.5px]">
+                <div className="grimoire-section-rule mb-1 !text-[12px]">
                   <span>II</span>
                   <span>书页与显隐</span>
                 </div>
@@ -463,17 +528,24 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 >
                   <span>状态档案</span>
                   <span
-                    className={
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
                       statusDisplayPlacement !== "hidden"
                         ? "text-[#7A2A34] font-medium"
                         : "text-[#8D7B64]"
-                    }
+                    }`}
                   >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        statusDisplayPlacement !== "hidden"
+                          ? "bg-current"
+                          : "border border-current opacity-65"
+                      }`}
+                    />
                     {statusDisplayPlacement === "footer"
-                      ? "● 页尾"
+                      ? "页尾"
                       : statusDisplayPlacement === "hidden"
-                        ? "○ 隐藏"
-                        : "● 自动"}
+                        ? "隐藏"
+                        : "自动"}
                   </span>
                 </button>
                 <button
@@ -493,19 +565,26 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 >
                   <span>状态识别</span>
                   <span
-                    className={
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
                       statusExtractMode === "auto"
                         ? "text-[#7A2A34] font-medium"
                         : statusExtractMode === "standard_only"
                           ? "text-[#38487E] font-medium"
                           : "text-[#8D7B64]"
-                    }
+                    }`}
                   >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        statusExtractMode !== "preserve_raw"
+                          ? "bg-current"
+                          : "border border-current opacity-65"
+                      }`}
+                    />
                     {statusExtractMode === "auto"
-                      ? "● 通用自动"
+                      ? "通用自动"
                       : statusExtractMode === "standard_only"
-                        ? "◆ 仅标准"
-                        : "○ 原文等宽"}
+                        ? "仅标准"
+                        : "原文等宽"}
                   </span>
                 </button>
                 <button
@@ -518,13 +597,20 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 >
                   <span>台词识别</span>
                   <span
-                    className={
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
                       typography.inferActionDialogue
                         ? "text-[#7A2A34] font-medium"
                         : "text-[#8D7B64]"
-                    }
+                    }`}
                   >
-                    {typography.inferActionDialogue ? "● 开" : "○ 关"}
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        typography.inferActionDialogue
+                          ? "bg-current"
+                          : "border border-current opacity-65"
+                      }`}
+                    />
+                    {typography.inferActionDialogue ? "开" : "关"}
                   </span>
                 </button>
                 <button
@@ -537,13 +623,20 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 >
                   <span>思绪折页</span>
                   <span
-                    className={
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
                       typography.showThinkingPanel
                         ? "text-[#7A2A34] font-medium"
                         : "text-[#8D7B64]"
-                    }
+                    }`}
                   >
-                    {typography.showThinkingPanel ? "● 显" : "○ 隐"}
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        typography.showThinkingPanel
+                          ? "bg-current"
+                          : "border border-current opacity-65"
+                      }`}
+                    />
+                    {typography.showThinkingPanel ? "显" : "隐"}
                   </span>
                 </button>
                 <button
@@ -556,13 +649,20 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 >
                   <span>用量账本</span>
                   <span
-                    className={
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
                       typography.showMetricsFooter
                         ? "text-[#7A2A34] font-medium"
                         : "text-[#8D7B64]"
-                    }
+                    }`}
                   >
-                    {typography.showMetricsFooter ? "● 显" : "○ 隐"}
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        typography.showMetricsFooter
+                          ? "bg-current"
+                          : "border border-current opacity-65"
+                      }`}
+                    />
+                    {typography.showMetricsFooter ? "显" : "隐"}
                   </span>
                 </button>
                 <button
@@ -574,13 +674,14 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 >
                   <span>生成方式</span>
                   <span
-                    className={
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
                       (activeSession?.streamOutput ?? true)
                         ? "text-[#7A2A34] font-medium"
                         : "text-[#38487E] font-medium"
-                    }
+                    }`}
                   >
-                    {(activeSession?.streamOutput ?? true) ? "● 流式" : "◆ 一次性"}
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                    {(activeSession?.streamOutput ?? true) ? "流式" : "一次性"}
                   </span>
                 </button>
                 <button
@@ -594,20 +695,218 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 >
                   <span>滚轮切页</span>
                   <span
-                    className={
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
                       typography.wheelPageFlip
                         ? "text-[#7A2A34] font-medium"
                         : "text-[#8D7B64]"
-                    }
+                    }`}
                   >
-                    {typography.wheelPageFlip ? "● 边缘连滚" : "○ 关"}
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        typography.wheelPageFlip
+                          ? "bg-current"
+                          : "border border-current opacity-65"
+                      }`}
+                    />
+                    {typography.wheelPageFlip ? "边缘连滚" : "关"}
                   </span>
                 </button>
               </div>
             </div>
 
+            {/* Consciousness Engine Quick Toggle & Drawer Entry */}
+            {activeSession && (onToggleConsciousnessEnabled || onOpenConsciousnessDrawer) && (
+              <div className="mt-2 border-t border-[#E2D1B2] pt-2">
+                <div className="flex items-center justify-between gap-2 px-1 py-0.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="text-[12.5px] font-medium text-[#2F2418] shrink-0">
+                      意识引擎
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] leading-tight truncate ${
+                        consciousnessRunning
+                          ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#8A2E3A]"
+                          : consciousnessEnabled
+                            ? "border-[#C5A265]/55 bg-[#F5EBDA] font-medium text-[#5C4426]"
+                            : "border-[#DFCEA9] bg-[#F7EEDC] text-[#7D6A50]"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          consciousnessRunning
+                            ? "bg-current animate-pulse"
+                            : consciousnessEnabled
+                              ? "bg-current"
+                              : "border border-current opacity-65"
+                        }`}
+                      />
+                      <span className="truncate">
+                        {consciousnessRunning
+                          ? "推演中…"
+                          : consciousnessEnabled
+                            ? consciousnessModeLabel || "已开启"
+                            : "未开启"}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {onToggleConsciousnessEnabled && (
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={consciousnessEnabled}
+                        aria-label="快捷开关意识引擎"
+                        data-testid="composer-consciousness-toggle"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          onToggleConsciousnessEnabled();
+                        }}
+                        title={
+                          consciousnessEnabled
+                            ? "点击快捷关闭意识引擎（关闭即零缓存损耗）"
+                            : "点击快捷开启意识引擎（首次默认日常松弛）"
+                        }
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                          consciousnessEnabled
+                            ? "border-[#9E3B49] bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
+                            : "border-[#D4BD95] bg-[#FAF2E2] text-[#6D5B47] hover:border-[#A88652] hover:text-[#2F2418]"
+                        }`}
+                      >
+                        <span>{consciousnessEnabled ? "已开" : "已关"}</span>
+                      </button>
+                    )}
+                    {onOpenConsciousnessDrawer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playDrawerRustle();
+                          setToolkitMenuOpen(false);
+                          onOpenConsciousnessDrawer();
+                        }}
+                        className="rounded-[6px] border border-[#D4BD95] bg-[#FAF2E2] px-2 py-0.5 text-[12px] text-[#5C4426] hover:border-[#A88652] hover:text-[#2F2418] transition-colors cursor-pointer"
+                        title="打开意识抽屉配置模式、节奏与旁路模型"
+                      >
+                        配置
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Universal Fallback Status Bar Quick Toggle */}
+            {activeSession && onToggleUniversalStatus && (
+              <div className="mt-2 border-t border-[#E2D1B2] pt-2">
+                <div className="flex items-center justify-between gap-2 px-1 py-0.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="text-[12.5px] font-medium text-[#2F2418] shrink-0">
+                      通用状态栏
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] leading-tight truncate ${
+                        universalStatusRunning
+                          ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#8A2E3A]"
+                          : universalStatusEnabled
+                            ? "border-[#C5A265]/55 bg-[#F5EBDA] font-medium text-[#5C4426]"
+                            : "border-[#DFCEA9] bg-[#F7EEDC] text-[#7D6A50]"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          universalStatusRunning
+                            ? "bg-current animate-pulse"
+                            : universalStatusEnabled
+                              ? "bg-current"
+                              : "border border-current opacity-65"
+                        }`}
+                      />
+                      <span className="truncate">
+                        {universalStatusRunning
+                          ? "推演中…"
+                          : universalStatusEnabled
+                            ? universalStatusThemeLabel && universalStatusThemeLabel !== "未开启"
+                              ? `${universalStatusThemeLabel} · 补全`
+                              : "已开启"
+                            : hasCardNativeStatusBar
+                              ? "原卡自带"
+                              : "未开启"}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={universalStatusEnabled}
+                      aria-label="快捷开关通用状态栏"
+                      data-testid="composer-universal-status-toggle"
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        onToggleUniversalStatus();
+                      }}
+                      title={
+                        universalStatusEnabled
+                          ? "点击关闭通用状态栏（关闭后不再注入 @D2 投影与后台推演）"
+                          : hasCardNativeStatusBar
+                            ? "原卡自带状态栏；点击仍可手动开启通用状态栏补全"
+                            : "点击开启通用状态栏（自动按题材补全人物/场景/关系/互动地图）"
+                      }
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                        universalStatusEnabled
+                          ? "border-[#9E3B49] bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
+                          : "border-[#D4BD95] bg-[#FAF2E2] text-[#6D5B47] hover:border-[#A88652] hover:text-[#2F2418]"
+                      }`}
+                    >
+                      <span>{universalStatusEnabled ? "已开" : "已关"}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* SillyTavern Quick Reply (.json) Entry inside Settings Popover */}
+            {onToggleQuickReplyBar && (
+              <div className="mt-2 border-t border-[#E2D1B2] pt-1.5">
+                <button
+                  type="button"
+                  data-testid="settings-quick-reply-toggle"
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    setToolkitMenuOpen(false);
+                    onToggleQuickReplyBar();
+                  }}
+                  className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
+                  title="展开或收起酒馆 Quick Reply（.json）快捷指令栏，可导入或管理快捷指令集"
+                >
+                  <span>快捷指令 (酒馆 QR)</span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-[12px] ${
+                      quickReplyBarOpen || quickReplyCount > 0
+                        ? "text-[#7A2A34] font-medium"
+                        : "text-[#8D7B64]"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        quickReplyBarOpen
+                          ? "bg-current"
+                          : "border border-current opacity-65"
+                      }`}
+                    />
+                    {quickReplyCount > 0
+                      ? `${quickReplyCount} 条`
+                      : quickReplyBarOpen
+                        ? "已展开"
+                        : "未导入"}
+                  </span>
+                </button>
+              </div>
+            )}
+
             {/* Unified Quiet Marginalia Jump Bar */}
-            <div className="mt-2.5 flex items-center justify-around border-t border-[#DECBA8] pt-2 text-[11px]">
+            <div className="mt-2.5 flex items-center justify-around border-t border-[#DECBA8] pt-2 text-[12px]">
               <button
                 type="button"
                 onClick={() => {
@@ -615,7 +914,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   setToolkitMenuOpen(false);
                   onOpenCodex("typography", null);
                 }}
-                className="theater-marginalia-btn !text-[11px]"
+                className="theater-marginalia-btn !text-[12px]"
               >
                 墨韵排版
               </button>
@@ -630,7 +929,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                     effectiveModel ? { provider: effectiveProvider, model: effectiveModel } : null,
                   );
                 }}
-                className="theater-marginalia-btn !text-[11px] !text-[#7A2A34]"
+                className="theater-marginalia-btn !text-[12px] !text-[#7A2A34]"
               >
                 当前模型配置
               </button>
@@ -642,7 +941,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   setToolkitMenuOpen(false);
                   onOpenCodex("inspector", null);
                 }}
-                className="theater-marginalia-btn !text-[11px] !text-[#38487E]"
+                className="theater-marginalia-btn !text-[12px] !text-[#38487E]"
               >
                 拼装透视
               </button>
@@ -658,6 +957,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             type="button"
             onClick={() => {
               theaterFoley.playClick("soft");
+              onCloseTopBarPopovers?.();
               setToolkitMenuOpen(false);
               setSparksPopoverOpen(false);
               setMetricsPopoverOpen(false);
@@ -679,6 +979,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             size="xs"
             onClick={() => {
               theaterFoley.playClick("soft");
+              onCloseTopBarPopovers?.();
               setToolkitMenuOpen(false);
               setSparksPopoverOpen(false);
               setMetricsPopoverOpen(false);
@@ -701,26 +1002,28 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
         )}
 
         {directorPopoverOpen && (
-          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[388px] max-w-[78vw] p-3 text-left text-[11.5px] text-[#2F2418] space-y-2.5">
+          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[404px] max-w-[82vw] p-3.5 text-left text-[12.5px] text-[#2F2418] space-y-2.5">
             <div className="flex items-center justify-between border-b border-[#D8C29B] pb-1.5">
               <span
                 style={{ fontFamily: "var(--font-display)" }}
-                className="text-[12px] font-semibold tracking-[0.06em] text-[#3B2C1D]"
+                className="inline-flex items-center gap-1.5 text-[13px] font-semibold tracking-[0.04em] text-[#3B2C1D]"
               >
-                ✦ 导戏引导 · 替我发言 · 快捷签
+                <SparklesIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
+                <span>导戏引导 · 替我发言 · 快捷签</span>
               </span>
               <button
                 type="button"
                 onClick={() => setDirectorPopoverOpen(false)}
-                className="text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+                aria-label="关闭导戏面板"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
               >
-                ✕
+                <XIcon className="h-3.5 w-3.5" />
               </button>
             </div>
 
             {/* Single-Turn OOC Guided Instruction */}
             <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10.5px] text-[#7D6A50]">
+              <div className="flex items-center justify-between text-[12px] text-[#7D6A50]">
                 <span>本轮导演引导（仅下一幕生效，发送后自动清空）</span>
                 {guidedNote.trim().length > 0 && (
                   <button
@@ -737,13 +1040,13 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 value={guidedNote}
                 onChange={(e) => setGuidedNote(e.target.value)}
                 placeholder="例：推进到次日清晨，让角色主动提起昨夜的约定；或作为「替我发言」的意图提示……"
-                className="w-full resize-none rounded-md border border-[#D8C29B] bg-[#FBF6EB] px-2.5 py-1.5 text-[11.5px] leading-relaxed text-[#2F231D] focus:border-[#7A2A34] focus:outline-none"
+                className="w-full resize-none rounded-md border border-[#D8C29B] bg-[#FBF6EB] px-2.5 py-1.5 text-[12.5px] leading-relaxed text-[#2F231D] focus:border-[#7A2A34] focus:outline-none"
               />
             </div>
 
             {/* Impersonate Action */}
             <div className="flex items-center justify-between gap-2 border-y border-[#E6D7BA] py-2">
-              <span className="text-[10.5px] text-[#6E5B48]">
+              <span className="text-[12px] text-[#6E5B48]">
                 让模型以玩家视角代写回复并填入输入框
               </span>
               <GrimoireButton
@@ -752,13 +1055,14 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 disabled={impersonating || sending}
                 onClick={onImpersonate}
               >
-                {impersonating ? "代写中…" : "✦ 替我发言"}
+                <SparklesIcon className="h-3.5 w-3.5" />
+                <span>{impersonating ? "代写中…" : "替我发言"}</span>
               </GrimoireButton>
             </div>
 
             {/* Quick Prompt Chips */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[10.5px] text-[#7D6A50]">
+              <div className="flex items-center justify-between text-[12px] text-[#7D6A50]">
                 <span>快捷指令签（点击即填入导戏或直接预填正文）</span>
                 <button
                   type="button"
@@ -772,7 +1076,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 {(typography.quickPrompts ?? []).map((qp) => (
                   <div
                     key={qp.id}
-                    className="group inline-flex items-center rounded-full border border-[#D6BE96] bg-[#FBF6EB] text-[10.5px] text-[#463628] overflow-hidden"
+                    className="group inline-flex items-center rounded-full border border-[#D6BE96] bg-[#FBF6EB] text-[12px] text-[#463628] overflow-hidden"
                   >
                     <button
                       type="button"
@@ -788,13 +1092,13 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                         }
                       }}
                       title={`${qp.kind === "ooc" ? "[单次导戏] " : "[填入发言] "}${qp.text}`}
-                      className="px-2 py-0.5 hover:bg-[#EFE2C6] cursor-pointer flex items-center gap-1"
+                      className="px-2.5 py-0.5 hover:bg-[#EFE2C6] cursor-pointer flex items-center gap-1"
                     >
                       <span
                         className={
                           qp.kind === "ooc"
-                            ? "text-[9px] text-[#7A2A34]"
-                            : "text-[9px] text-[#38487E]"
+                            ? "text-[11px] font-semibold text-[#7A2A34]"
+                            : "text-[11px] font-semibold text-[#38487E]"
                         }
                       >
                         {qp.kind === "ooc" ? "导" : "言"}
@@ -811,39 +1115,44 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                         });
                       }}
                       title="移除该快捷签"
-                      className="pr-1.5 pl-0.5 text-[#9B8568] hover:text-[#8E313D] cursor-pointer"
+                      aria-label={`移除快捷签 ${qp.label}`}
+                      className="inline-flex h-5 w-5 items-center justify-center text-[#9B8568] hover:text-[#8E313D] cursor-pointer"
                     >
-                      ×
+                      <XIcon className="h-3 w-3" />
                     </button>
                   </div>
                 ))}
               </div>
 
               {addingQuickPrompt && (
-                <div className="rounded-md border border-[#D8C29B] bg-[#FBF6EB] p-2 space-y-1.5">
+                <div className="rounded-md border border-[#D8C29B] bg-[#FBF6EB] p-2.5 space-y-2">
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
                       value={newQpLabel}
                       onChange={(e) => setNewQpLabel(e.target.value)}
                       placeholder="短标题（如：加快节奏）"
-                      className="flex-1 rounded border border-[#D8C29B] bg-white/85 px-2 py-1 text-[11px] focus:border-[#7A2A34] focus:outline-none"
+                      className="flex-1 rounded border border-[#D8C29B] bg-white/85 px-2.5 py-1 text-[12px] focus:border-[#7A2A34] focus:outline-none"
                     />
-                    <select
+                    <Select
+                      tone="auto"
+                      size="xs"
+                      aria-label="快捷指令类型"
                       value={newQpKind}
-                      onChange={(e) => setNewQpKind(e.target.value as "ooc" | "send")}
-                      className="rounded border border-[#D8C29B] bg-white/85 px-1.5 py-1 text-[11px]"
-                    >
-                      <option value="ooc">单次导戏</option>
-                      <option value="send">填入发言</option>
-                    </select>
+                      onChange={(val) => setNewQpKind(val as "ooc" | "send")}
+                      className="w-auto min-w-[92px] shrink-0"
+                      options={[
+                        { value: "ooc", label: "单次导戏" },
+                        { value: "send", label: "填入发言" },
+                      ]}
+                    />
                   </div>
                   <input
                     type="text"
                     value={newQpText}
                     onChange={(e) => setNewQpText(e.target.value)}
                     placeholder="指令内容…"
-                    className="w-full rounded border border-[#D8C29B] bg-white/85 px-2 py-1 text-[11px] focus:border-[#7A2A34] focus:outline-none"
+                    className="w-full rounded border border-[#D8C29B] bg-white/85 px-2.5 py-1 text-[12px] focus:border-[#7A2A34] focus:outline-none"
                   />
                   <div className="flex justify-end">
                     <GrimoireButton
@@ -887,6 +1196,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               data-testid="composer-script-shortcuts-btn"
               onClick={() => {
                 theaterFoley.playClick("soft");
+                onCloseTopBarPopovers?.();
                 setToolkitMenuOpen(false);
                 setDirectorPopoverOpen(false);
                 setMetricsPopoverOpen(false);
@@ -897,7 +1207,8 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               title="卡内助手脚本快捷操作（变量重算/初始化等）"
               className={`theater-modern-pill ${scriptPopoverOpen ? "is-active" : ""}`}
             >
-              <span>脚本 ({scriptShortcuts.length}) ▾</span>
+              <span>脚本 ({scriptShortcuts.length})</span>
+              <ChevronDownIcon className="h-3.5 w-3.5 opacity-75" />
             </button>
           ) : (
             <GrimoireButton
@@ -906,6 +1217,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               data-testid="composer-script-shortcuts-btn"
               onClick={() => {
                 theaterFoley.playClick("soft");
+                onCloseTopBarPopovers?.();
                 setToolkitMenuOpen(false);
                 setDirectorPopoverOpen(false);
                 setMetricsPopoverOpen(false);
@@ -915,20 +1227,22 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               }}
               title="卡内助手脚本快捷操作（变量重算/初始化等）"
             >
-              <span>脚本 ({scriptShortcuts.length}) ▾</span>
+              <span>脚本 ({scriptShortcuts.length})</span>
+              <ChevronDownIcon className="h-3.5 w-3.5 opacity-75" />
             </GrimoireButton>
           )}
 
           {scriptPopoverOpen && (
-            <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[260px] max-w-[82vw] p-2.5 text-left">
-              <div className="mb-2 flex items-center justify-between border-b border-[#D8C29B] pb-1.5 text-[11.5px] font-semibold text-[#3B2C1D]">
+            <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[280px] max-w-[82vw] p-3 text-left">
+              <div className="mb-2 flex items-center justify-between border-b border-[#D8C29B] pb-1.5 text-[13px] font-semibold text-[#3B2C1D]">
                 <span>卡内脚本快捷操作</span>
                 <button
                   type="button"
                   onClick={() => setScriptPopoverOpen(false)}
-                  className="text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+                  aria-label="关闭脚本快捷操作"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
                 >
-                  ✕
+                  <XIcon className="h-3.5 w-3.5" />
                 </button>
               </div>
               <div className="flex flex-col gap-1">
@@ -941,16 +1255,16 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       onTriggerScriptButton?.(btn);
                       setScriptPopoverOpen(false);
                     }}
-                    className="grimoire-choice-plate flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-[11.5px] cursor-pointer"
+                    className="grimoire-choice-plate flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-[12.5px] cursor-pointer"
                     title={`触发脚本「${btn.scriptName}」按钮：${btn.buttonName}`}
                   >
                     <span className="truncate font-medium">{btn.buttonName}</span>
-                    <span className="ml-2 shrink-0 text-[10px] opacity-65">运行</span>
+                    <span className="ml-2 shrink-0 text-[11.5px] opacity-70">运行</span>
                   </button>
                 ))}
               </div>
               {hasScriptHostWidget && onToggleScriptViewport && (
-                <div className="mt-2 border-t border-[#D8C29B]/70 pt-1.5 flex items-center justify-between text-[10.5px]">
+                <div className="mt-2 border-t border-[#D8C29B]/70 pt-1.5 flex items-center justify-between text-[12px]">
                   <span className="opacity-70">调试视口</span>
                   <button
                     type="button"
@@ -959,9 +1273,12 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       onToggleScriptViewport();
                       setScriptPopoverOpen(false);
                     }}
-                    className="font-medium text-[#862D3A] hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 font-medium text-[#862D3A] hover:underline cursor-pointer"
                   >
-                    {scriptViewportExpanded ? "隐藏脚本视口 ▴" : "展开脚本视口 ▾"}
+                    <span>{scriptViewportExpanded ? "隐藏脚本视口" : "展开脚本视口"}</span>
+                    <ChevronDownIcon
+                      className={`h-3.5 w-3.5 ${scriptViewportExpanded ? "rotate-180" : ""}`}
+                    />
                   </button>
                 </div>
               )}
@@ -1008,9 +1325,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             }}
             title="打开宽幅状态档案视窗（支持羊皮纸多栏总览与卡内原版交互面板）"
           >
-            <span aria-hidden="true" className="text-[9px] text-[#B08A4E]">
-              ✦
-            </span>
+            <SparklesIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
             <span>
               状态档案
               {totalFrontispieceStatusFields > 0 ? ` (${totalFrontispieceStatusFields})` : ""}
@@ -1025,6 +1340,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               type="button"
               onClick={() => {
                 theaterFoley.playClick("soft");
+                onCloseTopBarPopovers?.();
                 setToolkitMenuOpen(false);
                 setDirectorPopoverOpen(false);
                 setMetricsPopoverOpen(false);
@@ -1050,6 +1366,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               size="xs"
               onClick={() => {
                 theaterFoley.playClick("soft");
+                onCloseTopBarPopovers?.();
                 setToolkitMenuOpen(false);
                 setDirectorPopoverOpen(false);
                 setMetricsPopoverOpen(false);
@@ -1063,12 +1380,9 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   : "查看或由副模型实时生成紧扣当前剧情的续写灵感（支持填入微调、AI 扩写或一键直发）"
               }
             >
-              <span
-                aria-hidden="true"
-                className={`text-[9px] ${sparksPopoverOpen ? "text-[#F2D9A6]" : "text-[#B08A4E]"}`}
-              >
-                ✦
-              </span>
+              <SparklesIcon
+                className={`h-3.5 w-3.5 ${sparksPopoverOpen ? "text-[#F2D9A6]" : "text-[#B08A4E]"}`}
+              />
               <span>
                 {isViewingHistory ? "本页选项" : "续写灵感"}
                 {displayedSparksList.length > 0 ? ` (${displayedSparksList.length})` : ""}
@@ -1077,13 +1391,17 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
           )}
 
           {sparksPopoverOpen && (
-            <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[430px] max-w-[82vw] p-3 text-left">
-              <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#D8C29B] pb-1.5 text-[11.5px] font-semibold tracking-[0.06em] text-[#3B2C1D]">
+            <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[448px] max-w-[86vw] p-3.5 text-left">
+              <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#D8C29B] pb-1.5 text-[13px] font-semibold tracking-[0.04em] text-[#3B2C1D]">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span style={{ fontFamily: "var(--font-display)" }} className="shrink-0">
-                    {isViewingHistory ? "✦ 本页历史选项" : "✦ 续写灵感"}
+                  <span
+                    style={{ fontFamily: "var(--font-display)" }}
+                    className="inline-flex shrink-0 items-center gap-1"
+                  >
+                    <SparklesIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
+                    <span>{isViewingHistory ? "本页历史选项" : "续写灵感"}</span>
                   </span>
-                  <span className="truncate font-normal text-[10px] tracking-normal text-[#856F52]">
+                  <span className="truncate font-normal text-[11.5px] tracking-normal text-[#856F52]">
                     {isViewingHistory
                       ? "点选填入输入框参考"
                       : generatingSparks
@@ -1106,24 +1424,28 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       disabled={generatingSparks || sending}
                       onClick={() => onGenerateSparks(sparksStyleHint)}
                       title="调用轻量化副模型（不污染主对话 Prompt Cache），基于最近几幕实时生成 3-4 条剧情续写灵感"
-                      className="rounded-full border border-[#B08A4E]/60 bg-[#F9F0DD] px-2 py-0.5 text-[10.5px] font-medium text-[#6B4A23] hover:border-[#8E3535] hover:text-[#7D2828] disabled:opacity-50 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-full border border-[#B08A4E]/60 bg-[#F9F0DD] px-2.5 py-0.5 text-[12px] font-medium text-[#6B4A23] hover:border-[#8E3535] hover:text-[#7D2828] disabled:opacity-50 cursor-pointer"
                     >
-                      {generatingSparks ? "构思中…" : "↻ 换一批"}
+                      <RefreshCwIcon
+                        className={`h-3 w-3 ${generatingSparks ? "animate-spin" : ""}`}
+                      />
+                      <span>{generatingSparks ? "构思中…" : "换一批"}</span>
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => setSparksPopoverOpen(false)}
-                    className="text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+                    aria-label="关闭续写灵感"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
                   >
-                    ✕
+                    <XIcon className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
 
               {/* Direction Style Chips (live page only) */}
               {!isViewingHistory && (
-                <div className="mb-2 flex flex-wrap items-center gap-1">
+                <div className="mb-2 flex flex-wrap items-center gap-1.5">
                   {(["综合", "情感拉近", "推进剧情", "试探拉扯", "意外转折"] as const).map(
                     (chip) => {
                       const active = sparksStyleHint === chip;
@@ -1138,7 +1460,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                           type="button"
                           disabled={sending}
                           onClick={() => onSelectSparksChip(chip)}
-                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer disabled:opacity-50 ${
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] transition-colors cursor-pointer disabled:opacity-50 ${
                             active
                               ? "border-[#9E3B49]/60 bg-[#F6E4DE] font-medium text-[#7D2828]"
                               : "border-[#D8C29B]/75 bg-[#FBF6EA] text-[#6D5B47] hover:border-[#B08A4E] hover:text-[#2F2418]"
@@ -1150,7 +1472,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                           ) : isCached ? (
                             <span
                               aria-hidden="true"
-                              className="h-1 w-1 rounded-full bg-[#B08A4E]"
+                              className="h-1.5 w-1.5 rounded-full bg-[#B08A4E]"
                               title="已缓存本幕该方向灵感"
                             />
                           ) : null}
@@ -1164,24 +1486,25 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
               <div className="flex flex-col gap-1">
                 {!isViewingHistory && generatingSparks ? (
                   <div className="space-y-1.5 rounded-[8px] border border-[#DFCFAF]/80 bg-[#FAF4E7]/80 px-3 py-2.5">
-                    <div className="text-[11px] text-[#7A5E36]">
-                      ✦ 副模型正在构思「{sparksStyleHint}」方向灵感……
+                    <div className="inline-flex items-center gap-1.5 text-[12px] text-[#7A5E36]">
+                      <SparklesIcon className="h-3.5 w-3.5" />
+                      <span>副模型正在构思「{sparksStyleHint}」方向灵感……</span>
                     </div>
                     <div className="h-5 w-[92%] animate-pulse rounded bg-[#EADBC0]/75" />
                     <div className="h-5 w-[84%] animate-pulse rounded bg-[#EADBC0]/65" />
                     <div className="h-5 w-[76%] animate-pulse rounded bg-[#EADBC0]/55" />
                   </div>
                 ) : displayedSparksList.length === 0 ? (
-                  <div className="rounded-[8px] border border-dashed border-[#D8C29B] bg-[#FAF4E7]/75 px-3 py-3 text-center text-[11.5px] text-[#7D6A50]">
+                  <div className="rounded-[8px] border border-dashed border-[#D8C29B] bg-[#FAF4E7]/75 px-3 py-3 text-center text-[12.5px] text-[#7D6A50]">
                     {sparksStyleHint === "综合"
-                      ? "当前幕尚未附带选项，点击右上角「↻ 换一批」由副模型结合近文即时构思。"
-                      : `暂无「${sparksStyleHint}」方向灵感，点击右上角「↻ 换一批」重试生成。`}
+                      ? "当前幕尚未附带选项，点击右上角「换一批」由副模型结合近文即时构思。"
+                      : `暂无「${sparksStyleHint}」方向灵感，点击右上角「换一批」重试生成。`}
                   </div>
                 ) : (
                   displayedSparksList.map((spark, idx) => {
                     const isExpanding = !isViewingHistory && expandingSparkIdx === idx;
                     return (
-                      <div key={`pop-spark-${idx}-${spark}`} className="flex items-center gap-1">
+                      <div key={`pop-spark-${idx}-${spark}`} className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => {
@@ -1213,7 +1536,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                               disabled={sending || impersonating || expandingSparkIdx !== null}
                               onClick={() => onExpandSpark(spark, idx)}
                               title="以这条灵感为方向，让 AI 替你扩写成完整动作与台词并填入输入框"
-                              className="shrink-0 rounded border border-[#D8C29B]/80 bg-[#F7EFE0]/90 px-1.5 py-1 text-[10.5px] text-[#6E5637] hover:border-[#B08A4E] hover:text-[#2F2418] disabled:opacity-45 cursor-pointer"
+                              className="shrink-0 rounded-md border border-[#D8C29B]/80 bg-[#F7EFE0]/90 px-2 py-1 text-[12px] text-[#6E5637] hover:border-[#B08A4E] hover:text-[#2F2418] disabled:opacity-45 cursor-pointer"
                             >
                               {isExpanding ? "扩写…" : "扩写"}
                             </button>
@@ -1226,7 +1549,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                                 onSend(spark);
                               }}
                               title="不经修改直接作为本轮行动发送"
-                              className="shrink-0 rounded border border-[#9E3B49]/45 bg-[#F8E9E4]/90 px-1.5 py-1 text-[10.5px] font-medium text-[#862D3A] hover:bg-[#9E3B49] hover:text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
+                              className="shrink-0 rounded-md border border-[#9E3B49]/45 bg-[#F8E9E4]/90 px-2 py-1 text-[12px] font-medium text-[#862D3A] hover:bg-[#9E3B49] hover:text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
                             >
                               直发
                             </button>
@@ -1250,6 +1573,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             onClick={() => {
               theaterFoley.playClick("soft");
               theaterAmbientAudio.unlockFromUserGesture();
+              onCloseTopBarPopovers?.();
               setToolkitMenuOpen(false);
               setDirectorPopoverOpen(false);
               setScriptPopoverOpen(false);
@@ -1278,6 +1602,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             onClick={() => {
               theaterFoley.playClick("soft");
               theaterAmbientAudio.unlockFromUserGesture();
+              onCloseTopBarPopovers?.();
               setToolkitMenuOpen(false);
               setDirectorPopoverOpen(false);
               setScriptPopoverOpen(false);
@@ -1288,9 +1613,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             aria-label="环境声景控制"
             title={`环境声景：${ambientSnap.enabled ? (ambientSnap.mutedForCardBgm ? "已为卡内 BGM 静音" : "已开启") : "已关闭"}`}
           >
-            <span aria-hidden="true" className="text-[10px]">
-              ♪
-            </span>
+            <MusicIcon className="h-3.5 w-3.5" />
             <span>声景</span>
             {ambientSnap.enabled && !ambientSnap.mutedForCardBgm && (
               <span
@@ -1308,25 +1631,27 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
         )}
 
         {ambientPopoverOpen && (
-          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[288px] max-w-[88vw] p-3 text-left text-[11.5px] text-[#2F2418] space-y-2.5">
+          <div className="grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[308px] max-w-[88vw] p-3.5 text-left text-[12.5px] text-[#2F2418] space-y-2.5">
             <div className="flex items-center justify-between border-b border-[#D8C29B] pb-1.5">
               <span
                 style={{ fontFamily: "var(--font-display)" }}
-                className="text-[12px] font-semibold tracking-[0.06em] text-[#3B2C1D]"
+                className="inline-flex items-center gap-1.5 text-[13px] font-semibold tracking-[0.04em] text-[#3B2C1D]"
               >
-                ♪ 环境声景
+                <MusicIcon className="h-3.5 w-3.5 text-[#B08A4E]" />
+                <span>环境声景</span>
               </span>
               <button
                 type="button"
                 onClick={() => setAmbientPopoverOpen(false)}
-                className="text-[11px] text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+                aria-label="关闭环境声景面板"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
               >
-                ✕
+                <XIcon className="h-3.5 w-3.5" />
               </button>
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-[#4E3E2E]">启用环境声景铺底</span>
+              <span className="text-[12.5px] text-[#4E3E2E]">启用环境声景铺底</span>
               <button
                 type="button"
                 onClick={() => {
@@ -1335,28 +1660,33 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   theaterAmbientAudio.setEnabled(next);
                   if (next) theaterAmbientAudio.unlockFromUserGesture();
                 }}
-                className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer ${
                   ambientSnap.enabled
                     ? "border-[#8A2E3A]/60 bg-[#F6E4DE] text-[#7A2A34]"
                     : "border-[#D5C09B] bg-[#FBF6EA] text-[#7D6A50]"
                 }`}
               >
-                {ambientSnap.enabled ? "● 已开启" : "○ 已关闭"}
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    ambientSnap.enabled ? "bg-current" : "border border-current opacity-65"
+                  }`}
+                />
+                {ambientSnap.enabled ? "已开启" : "已关闭"}
               </button>
             </div>
 
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10.5px] text-[#7B674E]">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[12px] text-[#7B674E]">
                 <span>氛围模式</span>
                 {ambientSnap.mode === "auto" && (
-                  <span className="text-[10px] text-[#8E6A3A]">
+                  <span className="text-[11.5px] text-[#8E6A3A]">
                     当前跟随：
                     {THEATER_AMBIENT_PRESETS.find((p) => p.id === ambientSnap.resolvedPreset)
                       ?.label ?? ambientSnap.resolvedPreset}
                   </span>
                 )}
               </div>
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
                     { id: "auto" as TheaterAmbientMode, label: "自动", hint: "随剧情氛围自动平滑切换" },
@@ -1378,7 +1708,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                         theaterAmbientAudio.setMode(item.id);
                         if (ambientSnap.enabled) theaterAmbientAudio.unlockFromUserGesture();
                       }}
-                      className={`rounded-md border px-1.5 py-1 text-[10.5px] transition-colors cursor-pointer truncate ${
+                      className={`rounded-md border px-2 py-1 text-[12px] transition-colors cursor-pointer truncate ${
                         active
                           ? "border-[#9E3B49]/65 bg-[#F6E4DE] font-medium text-[#7A2A34]"
                           : "border-[#D8C29B]/80 bg-[#FBF6EA] text-[#5B4937] hover:border-[#B08A4E] hover:text-[#2F2418]"
@@ -1392,7 +1722,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             </div>
 
             <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10.5px] text-[#7B674E]">
+              <div className="flex items-center justify-between text-[12px] text-[#7B674E]">
                 <span>环境音量</span>
                 <span className="font-mono text-[#4E3E2E]">
                   {Math.round(ambientSnap.volume * 100)}%
@@ -1418,21 +1748,28 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 theaterFoley.playClick("soft");
                 theaterAmbientAudio.setMutedForCardBgm(!ambientSnap.mutedForCardBgm);
               }}
-              className="grimoire-ledger-row flex w-full items-center justify-between border-t border-[#E3D3B3] px-1 pt-2 pb-0.5 text-[11px] cursor-pointer"
+              className="grimoire-ledger-row flex w-full items-center justify-between border-t border-[#E3D3B3] px-1 pt-2 pb-0.5 text-[12px] cursor-pointer"
               title="当角色卡自带背景音乐时，一键静默内置环境声景以避免叠加"
             >
               <span>卡内 BGM 互斥静音</span>
               <span
-                className={
+                className={`inline-flex items-center gap-1.5 ${
                   ambientSnap.mutedForCardBgm ? "font-medium text-[#8A2E3A]" : "text-[#8D7B64]"
-                }
+                }`}
               >
-                {ambientSnap.mutedForCardBgm ? "● 已静音" : "○ 未静音"}
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    ambientSnap.mutedForCardBgm
+                      ? "bg-current"
+                      : "border border-current opacity-65"
+                  }`}
+                />
+                {ambientSnap.mutedForCardBgm ? "已静音" : "未静音"}
               </span>
             </button>
 
             {(ambientSnap.ducked || ambientSnap.awaitingGesture) && (
-              <div className="text-[10px] text-[#856F52]">
+              <div className="text-[11.5px] text-[#856F52]">
                 {ambientSnap.ducked
                   ? "语音朗读中：环境音已自动压低 (-12dB)"
                   : "点击页面任意位置即可解锁浏览器音频输出"}
@@ -1480,12 +1817,43 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
           </GrimoireButton>
         ))}
 
+      {onToggleQuickReplyBar &&
+        (quickReplyCount > 0 || quickReplyBarOpen) &&
+        (isModernTavernSurface ? (
+          <button
+            type="button"
+            data-testid="composer-quick-reply-btn"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              onToggleQuickReplyBar();
+            }}
+            title="打开或收起酒馆 Quick Reply（.json）快捷指令栏"
+            className={`theater-modern-pill shrink-0 ${quickReplyBarOpen ? "is-active" : ""}`}
+          >
+            <span>快捷指令{quickReplyCount > 0 ? ` (${quickReplyCount})` : ""}</span>
+          </button>
+        ) : (
+          <GrimoireButton
+            variant={quickReplyBarOpen ? "seal" : "parchment"}
+            size="xs"
+            data-testid="composer-quick-reply-btn"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              onToggleQuickReplyBar();
+            }}
+            title="打开或收起酒馆 Quick Reply（.json）快捷指令栏"
+          >
+            <span>快捷指令{quickReplyCount > 0 ? ` (${quickReplyCount})` : ""}</span>
+          </GrimoireButton>
+        ))}
+
       {typography.showMetricsFooter && currentTurnMetrics && (
         <div className="relative min-w-0">
           <button
             type="button"
             onClick={() => {
               theaterFoley.playClick("soft");
+              onCloseTopBarPopovers?.();
               setToolkitMenuOpen(false);
               setDirectorPopoverOpen(false);
               setScriptPopoverOpen(false);
@@ -1495,7 +1863,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
             }}
             title="点击查看本轮与整篇 Token / 缓存 / 速率 / 费用账簿"
             style={{ fontVariantNumeric: "tabular-nums" }}
-            className={`flex items-center gap-1.5 truncate font-sans tabular-nums text-[11px] transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 truncate font-sans tabular-nums text-[12px] transition-colors cursor-pointer ${
               isDarkResolvedSurface
                 ? "text-[#D1D5DB] hover:text-[#F9FAFB]"
                 : isModernTavernSurface || activeStageTheme === "vellum"
@@ -1531,9 +1899,9 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
           </button>
 
           {metricsPopoverOpen && (
-            <div className="theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[300px] rounded-[10px] border border-[#C8B289] bg-[#FBF6EA] p-3 text-left text-[11.5px] text-[#2F2418] shadow-[0_12px_32px_rgba(68,50,30,0.24)]">
+            <div className="theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[320px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3.5 text-left text-[12.5px] text-[#2F2418] shadow-[0_12px_32px_rgba(68,50,30,0.24)]">
               <div className="mb-2 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
-                <div className="flex items-center gap-1.5 font-semibold">
+                <div className="flex items-center gap-1.5 text-[13px] font-semibold">
                   {typography.showModelLogo && (
                     <TheaterVendorLogo
                       provider={currentTurnMetrics.provider}
@@ -1541,19 +1909,20 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                       vendorOverride={currentTurnModelProfile?.vendorLogo}
                     />
                   )}
-                  <span className="truncate max-w-[180px]">
+                  <span className="truncate max-w-[200px]">
                     {currentTurnModelProfile?.displayName || currentTurnMetrics.model}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setMetricsPopoverOpen(false)}
-                  className="text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+                  aria-label="关闭用量账本"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
                 >
-                  ✕
+                  <XIcon className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[12px]">
                 <span className="text-[#7B674E]">本轮输入 Token</span>
                 <span className="text-right font-mono">
                   {currentTurnMetrics.usageEstimated ? "~" : ""}
@@ -1601,8 +1970,8 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 const uncachedBarColor =
                   ratio >= 0.9 ? "#9E3B49" : ratio >= 0.75 ? "#C27D2C" : "#B08A4E";
                 return (
-                  <div className="mt-2 border-t border-[#E3D3B3] pt-2 space-y-1">
-                    <div className="flex items-center justify-between text-[10.5px]">
+                  <div className="mt-2.5 border-t border-[#E3D3B3] pt-2 space-y-1.5">
+                    <div className="flex items-center justify-between text-[12px]">
                       <span className="text-[#7B674E]">上下文 Token 预算</span>
                       <span
                         className={`font-mono ${
@@ -1636,7 +2005,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                         />
                       )}
                     </div>
-                    <div className="flex items-center justify-between text-[10px] text-[#7D6A50]">
+                    <div className="flex items-center justify-between text-[11.5px] text-[#7D6A50]">
                       <span className="inline-flex items-center gap-1">
                         <span className="h-1.5 w-1.5 rounded-full bg-[#3E7C59]" />
                         缓存 {formatCompactTokens(cachedTok)}
@@ -1658,7 +2027,7 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 );
               })()}
               {sessionLedgerTotals.turns > 1 && (
-                <div className="mt-2 border-t border-[#E3D3B3] pt-1.5 text-[10.5px] text-[#6E5B45]">
+                <div className="mt-2 border-t border-[#E3D3B3] pt-2 text-[12px] text-[#6E5B45]">
                   <div className="flex justify-between">
                     <span>本篇累计（{sessionLedgerTotals.turns} 轮）</span>
                     <span className="font-mono">
@@ -1669,13 +2038,13 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                   </div>
                 </div>
               )}
-              <div className="mt-2 flex items-center justify-between border-t border-[#E3D3B3] pt-1.5 text-[10.5px]">
+              <div className="mt-2 flex items-center justify-between border-t border-[#E3D3B3] pt-2 text-[12px]">
                 <span className="text-[#8E7757]">
                   {currentTurnMetrics.usageEstimated
                     ? "接口未返回 usage，按字符估算"
                     : "来自模型接口真实 usage"}
                 </span>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => {

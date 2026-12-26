@@ -134,8 +134,44 @@ pub struct LorebookEntry {
     /// Relative weight within `group` (ST `groupWeight`, default 100).
     #[serde(default = "default_lore_group_weight")]
     pub group_weight: u32,
+    /// Optional named outlet target when `position == LorebookPosition::Outlet` (ST `outletName`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outlet_name: Option<String>,
+    /// Delay triggering until recursion level N (ST `delayUntilRecursion`: bool `true` -> `Some(1)` or number `N`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_delay_until_recursion"
+    )]
+    pub delay_until_recursion: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<serde_json::Value>,
+}
+
+fn deserialize_delay_until_recursion<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match val {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Bool(true)) => Some(1),
+        Some(serde_json::Value::Bool(false)) => None,
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .and_then(|v| (v > 0).then(|| v.min(u32::MAX as u64) as u32)),
+        Some(serde_json::Value::String(s)) => {
+            let t = s.trim();
+            if t.eq_ignore_ascii_case("true") {
+                Some(1)
+            } else if t.eq_ignore_ascii_case("false") || t.is_empty() {
+                None
+            } else {
+                t.parse::<u32>().ok().filter(|&v| v > 0)
+            }
+        }
+        _ => None,
+    })
 }
 
 fn default_lore_priority() -> i32 {

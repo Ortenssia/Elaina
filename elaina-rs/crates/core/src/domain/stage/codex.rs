@@ -37,7 +37,17 @@ impl PromptRole {
 pub enum LorebookPosition {
     BeforeChar,
     AfterChar,
+    #[serde(rename = "an_top", alias = "ANTop", alias = "before_an")]
+    ANTop,
+    #[serde(rename = "an_bottom", alias = "ANBottom", alias = "after_an")]
+    ANBottom,
     AtDepth,
+    #[serde(rename = "em_top", alias = "EMTop", alias = "before_em")]
+    EMTop,
+    #[serde(rename = "em_bottom", alias = "EMBottom", alias = "after_em")]
+    EMBottom,
+    #[serde(rename = "outlet", alias = "Outlet")]
+    Outlet,
 }
 
 impl Default for LorebookPosition {
@@ -281,6 +291,7 @@ pub fn apply_model_profile_to_preset(
 pub enum RegexPlacement {
     UserInput,
     AiOutput,
+    SlashCommand,
     PromptOnly,
     WorldInfo,
     Reasoning,
@@ -751,6 +762,10 @@ pub struct TheaterPreset {
     pub prefill_mode: PrefillMode,
     #[serde(default)]
     pub assistant_prefill: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub continue_nudge_prompt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub continue_postfix: String,
     #[serde(default)]
     pub sampling: SamplingParams,
     #[serde(default = "default_lore_max_entries")]
@@ -1152,6 +1167,8 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
         role_merge: RoleMergeStrategy::MergeConsecutive,
         prefill_mode: PrefillMode::Disabled,
         assistant_prefill: String::new(),
+        continue_nudge_prompt: String::new(),
+        continue_postfix: String::new(),
         sampling: SamplingParams {
             context_budget_tokens: Some(64_000),
             ..SamplingParams::default()

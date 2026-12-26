@@ -23,12 +23,12 @@
   --color-ink-muted: #c8c4ce;
   --color-ink-subtle: #968c9a;
   /* Crisp geometric sans for UI chrome; literary serif strictly for Elaina's dialogue & diary prose. */
-  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Inter", "HarmonyOS Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
   --font-serif: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
   --font-display: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
   --font-grimoire: "Cinzel Decorative", "LXGW WenKai", "Noto Serif SC Variable", Georgia, serif;
   --font-calligraphy: "Ma Shan Zheng", "LXGW WenKai", cursive;
-  --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", monospace;
+  --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei UI", "Hiragino Sans GB", monospace;
   --color-danger: #9e3b49;
   --color-warning: #c48745;
   --radius-control: 0.5rem;

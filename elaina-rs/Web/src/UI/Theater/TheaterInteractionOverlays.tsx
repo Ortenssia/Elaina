@@ -454,9 +454,10 @@ const SHORTCUT_GROUPS: Array<{
   {
     title: "面板、检索与排版",
     items: [
-      { keys: "Ctrl+F", desc: "全篇章关键词检索与跨页跳转" },
+      { keys: "Ctrl+F", desc: "开关全篇章关键词检索与跨页跳转" },
       { keys: "Ctrl+1 / 2 / 3 / 4", desc: "开关 目录 / 备忘 / 藏书阁 / 分支树" },
       { keys: "Ctrl+= / Ctrl+- / Ctrl+0", desc: "放大 / 缩小 / 重置正文字号" },
+      { keys: "F11", desc: "切换沉浸全屏画布（释放 ~94% 视口）" },
       { keys: "M", desc: "切换角色语音播报静音" },
       { keys: "Shift + 右键", desc: "呼出系统原生右键菜单（排查用）" },
       { keys: "?", desc: "打开 / 关闭本快捷键速查卡" },
@@ -820,7 +821,7 @@ export const TheaterDeleteChapterModal: React.FC<TheaterDeleteChapterModalProps>
           onCancel();
         }
       }}
-      className="absolute inset-0 z-[60] flex items-center justify-center bg-[#231B16]/48 p-4 select-none"
+      className="fixed inset-0 z-[85] flex items-center justify-center bg-[#231B16]/48 p-4 select-none"
     >
       <div
         onClick={(e) => e.stopPropagation()}

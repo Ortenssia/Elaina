@@ -6,7 +6,11 @@ import {
   type TheaterStatusField,
   type TheaterWorldbookGlossTerm,
 } from "../theaterRichText";
-import { renderTheaterStyledRun } from "../TheaterStyledRun";
+import {
+  groupTheaterStyledRunNodes,
+  renderTheaterStyledRun,
+  type RenderedTheaterRunEntry,
+} from "../TheaterStyledRun";
 import type { TheaterTypographyConfig } from "../theaterTypography";
 
 export function canUseDropCap(text: string): boolean {
@@ -36,21 +40,20 @@ export const TheaterStaticRichText = React.memo(function TheaterStaticRichText({
       }),
     [text, worldbookTerms, typography.inferActionDialogue],
   );
-  return (
-    <>
-      {runs.map((run, idx) =>
-        renderTheaterStyledRun(
-          run,
-          run.text,
-          `sr-${idx}`,
-          typography,
-          undefined,
-          calmGlossMode,
-          isDarkSurface,
-        ),
-      )}
-    </>
-  );
+  const entries: RenderedTheaterRunEntry[] = runs.map((run, idx) => ({
+    run,
+    index: idx,
+    node: renderTheaterStyledRun(
+      run,
+      run.text,
+      `sr-${idx}`,
+      typography,
+      undefined,
+      calmGlossMode,
+      isDarkSurface,
+    ),
+  }));
+  return <>{groupTheaterStyledRunNodes(entries, "sr", isDarkSurface)}</>;
 });
 
 export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
@@ -214,37 +217,37 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
   // Synchronous completion check avoids a 1-frame DOM teardown/re-render flash when streaming ends.
   const isCompletedStream = !isStreaming && streamedBeatKeyRef.current === beatKey;
 
-  // Keep identical run keys (`${beatKey}-r-${idx}`) across streaming & finalized branches so
-  // React updates text in place without destroying DOM nodes or resetting Chromium's scroll anchor.
+  // Keep identical run keys (`${beatKey}-r-${idx}`) and blockquote wrapper keys (`${beatKey}-bq-${startIdx}`)
+  // across streaming & finalized branches so React updates text in place without destroying DOM nodes
+  // or resetting Chromium's scroll anchor.
   if (
     isCompletedStream ||
     (!isStreaming && instantReveal) ||
     (typedLen >= totalChars && totalChars > 0)
   ) {
-    return (
-      <>
-        {runs.map((run, idx) =>
-          run.isLineBreak ? (
-            <br key={`${beatKey}-r-${idx}`} />
-          ) : (
-            renderTheaterStyledRun(
-              run,
-              run.text,
-              `${beatKey}-r-${idx}`,
-              typography,
-              undefined,
-              calmGlossMode,
-              isDarkSurface,
-            )
-          ),
-        )}
-      </>
-    );
+    const finalizedEntries: RenderedTheaterRunEntry[] = runs.map((run, idx) => ({
+      run,
+      index: idx,
+      node: run.isLineBreak ? (
+        <br key={`${beatKey}-r-${idx}`} />
+      ) : (
+        renderTheaterStyledRun(
+          run,
+          run.text,
+          `${beatKey}-r-${idx}`,
+          typography,
+          undefined,
+          calmGlossMode,
+          isDarkSurface,
+        )
+      ),
+    }));
+    return <>{groupTheaterStyledRunNodes(finalizedEntries, beatKey, isDarkSurface)}</>;
   }
 
   const freshWindowStart = isStreaming ? Number.POSITIVE_INFINITY : Math.max(0, typedLen - 24);
   let cursor = 0;
-  const rendered: React.ReactNode[] = [];
+  const renderedEntries: RenderedTheaterRunEntry[] = [];
 
   for (let i = 0; i < runs.length; i++) {
     const run = runs[i];
@@ -254,12 +257,18 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
 
     const visibleEnd = Math.min(len, typedLen - cursor);
     if (run.isLineBreak) {
-      rendered.push(<br key={`${beatKey}-r-${i}`} />);
+      renderedEntries.push({
+        run,
+        index: i,
+        node: <br key={`${beatKey}-r-${i}`} />,
+      });
     } else {
       const slice = isAtomicVisual ? run.text : run.text.slice(0, visibleEnd);
       const localFreshStart = Math.max(0, freshWindowStart - cursor);
-      rendered.push(
-        renderTheaterStyledRun(
+      renderedEntries.push({
+        run,
+        index: i,
+        node: renderTheaterStyledRun(
           run,
           slice,
           `${beatKey}-r-${i}`,
@@ -268,12 +277,12 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
           calmGlossMode,
           isDarkSurface,
         ),
-      );
+      });
     }
     cursor += len;
   }
 
-  return <>{rendered}</>;
+  return <>{groupTheaterStyledRunNodes(renderedEntries, beatKey, isDarkSurface)}</>;
 });
 
 const STATUS_BADGE_TONE: Record<NonNullable<TheaterStatusField["tone"]>, string> = {

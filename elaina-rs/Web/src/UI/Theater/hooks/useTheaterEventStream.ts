@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { listenObjectEvents } from "../../../Service/eventBus";
+import { useEffect, useRef } from "react";
+import { listenObjectEvents, safeListen } from "../../../Service/eventBus";
 import {
   isSPresetOutputActive,
   theaterApi,
@@ -39,6 +39,7 @@ export interface UseTheaterEventStreamParams {
   setActiveSession: React.Dispatch<React.SetStateAction<TheaterSession | null>>;
   setPersonaAnalyzerRunning?: React.Dispatch<React.SetStateAction<boolean>>;
   onPersonaAnalyzerStatusChange?: (sessionId: string, running: boolean) => void;
+  onUniversalStatusStateChange?: (running: boolean) => void;
   showNotice: (msg: string) => void;
 }
 
@@ -66,11 +67,18 @@ export function useTheaterEventStream({
   setActiveSession,
   setPersonaAnalyzerRunning,
   onPersonaAnalyzerStatusChange,
+  onUniversalStatusStateChange,
   showNotice,
 }: UseTheaterEventStreamParams): void {
+  const onUniversalStatusStateChangeRef = useRef(onUniversalStatusStateChange);
+  onUniversalStatusStateChangeRef.current = onUniversalStatusStateChange;
+
   useEffect(() => {
     let unlistenFn: (() => void) | null = null;
+    let unlistenUniversalFn: (() => void) | null = null;
     let disposed = false;
+    let lastUniversalEventKey = "";
+    let lastUniversalEventAt = 0;
     let accDisplayText = "";
     let accThinkingText = "";
     let announcedLiveBeatTurnId: string | null = null;
@@ -206,17 +214,26 @@ export function useTheaterEventStream({
           ) {
             return;
           }
-          const split = extractTheaterThinkingBlocks(formatted.output || "");
+          const split = extractTheaterThinkingBlocks(formatted.output || "", { isStreaming: true });
           const combinedProse =
             job.continued && job.existingProse
               ? split.prose
                 ? `${job.existingProse}\n\n${split.prose}`
                 : job.existingProse
               : split.prose;
-          const combinedThinking =
-            [job.thinkingText?.trim(), split.thinkingText?.trim()]
-              .filter((s): s is string => Boolean(s))
-              .join("\n\n") || null;
+          const extThinking = job.thinkingText?.trim() ?? "";
+          const inlineThinking = split.thinkingText?.trim() ?? "";
+          const extNorm = extThinking.replace(/\r\n?/g, "\n");
+          const inlineNorm = inlineThinking.replace(/\r\n?/g, "\n");
+          const combinedThinking = !extThinking
+            ? inlineThinking || null
+            : !inlineThinking
+              ? extThinking
+              : extNorm === inlineNorm || extNorm.includes(inlineNorm)
+                ? extThinking
+                : inlineNorm.includes(extNorm)
+                  ? inlineThinking
+                  : `${extThinking}\n\n${inlineThinking}`;
           accDisplayText = combinedProse;
           accThinkingText = combinedThinking ?? "";
           pendingProsePayload = {
@@ -238,6 +255,63 @@ export function useTheaterEventStream({
           }
         });
     };
+
+    const handleUniversalStateUpdated = (rawPayload: unknown) => {
+      if (disposed) return;
+      let p: Record<string, unknown> | null = null;
+      if (typeof rawPayload === "string") {
+        try {
+          const parsed = JSON.parse(rawPayload);
+          if (parsed && typeof parsed === "object") {
+            p = parsed as Record<string, unknown>;
+          }
+        } catch {
+          return;
+        }
+      } else if (rawPayload && typeof rawPayload === "object") {
+        p = rawPayload as Record<string, unknown>;
+      }
+      if (!p || typeof p.sessionId !== "string") return;
+      const sessionId = p.sessionId;
+      const status = typeof p.status === "string" ? p.status : "";
+      if (!status) return;
+      const nodeId = typeof p.nodeId === "string" ? p.nodeId : "";
+      const errMsg = typeof p.error === "string" && p.error.trim() ? p.error.trim() : "";
+      // Deduplicate identical payloads arriving back-to-back over both `object-event`
+      // and `theater-universal-state-updated` from the Tauri event forwarder.
+      const dedupeKey = `${sessionId}|${status}|${nodeId}|${errMsg}`;
+      const now = Date.now();
+      if (dedupeKey === lastUniversalEventKey && now - lastUniversalEventAt < 300) {
+        return;
+      }
+      lastUniversalEventKey = dedupeKey;
+      lastUniversalEventAt = now;
+
+      const isCurrent = sessionId === activeSessionIdRef.current;
+      if (!isCurrent) return;
+      if (status === "running") {
+        onUniversalStatusStateChangeRef.current?.(true);
+      } else if (status === "done") {
+        onUniversalStatusStateChangeRef.current?.(false);
+        refreshSessionGuarded(sessionId);
+      } else if (status === "error") {
+        onUniversalStatusStateChangeRef.current?.(false);
+        refreshSessionGuarded(sessionId);
+        showNotice(`通用状态栏后台推演未完成：${errMsg || "未知错误"}`);
+      }
+    };
+
+    void safeListen<unknown>("theater-universal-state-updated", (event) => {
+      handleUniversalStateUpdated(event.payload);
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlistenUniversalFn = fn;
+        }
+      })
+      .catch(() => {});
 
     void listenObjectEvents((parsed) => {
       if (parsed.source !== "runtime.theater") return;
@@ -276,6 +350,13 @@ export function useTheaterEventStream({
             showNotice(`动态人设后台分析未完成：${errMsg}`);
           }
         }
+        return;
+      }
+      if (
+        (p.event === "universal_state_updated" || p.event === "theater-universal-state-updated") &&
+        typeof p.sessionId === "string"
+      ) {
+        handleUniversalStateUpdated(p);
         return;
       }
       if (p.sessionId !== activeSessionIdRef.current) return;
@@ -525,6 +606,7 @@ export function useTheaterEventStream({
       disposed = true;
       cancelPendingProseRaf();
       unlistenFn?.();
+      unlistenUniversalFn?.();
     };
   }, [triggerPageFlip]);
 }

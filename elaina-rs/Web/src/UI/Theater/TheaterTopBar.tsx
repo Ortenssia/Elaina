@@ -2,20 +2,28 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { elainaLineartFace } from "../../assets/grimoireAssets";
 import {
+  findMatchingModelProfile,
   isSPresetOutputActive,
   isSPresetRequestActive,
   type TheaterCharacterCard,
+  type TheaterModelProfile,
   type TheaterPreset,
   type TheaterRenderMode,
   type TheaterSession,
 } from "../../Service/theaterApi";
 import type { CardAccentPalette, TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
-import type { TheaterModelProfile } from "../../Service/theaterApi";
 import { BUILTIN_FOLEY_PROFILES, theaterFoley } from "./theaterFoley";
 import type { TheaterTypographyConfig } from "./theaterTypography";
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
 import { SyncArrowsIcon } from "./overlays/TheaterSyncModal";
+import {
+  ChevronDownIcon,
+  SettingsIcon,
+  SlidersIcon,
+  SparklesIcon,
+  XIcon,
+} from "./TheaterIcons";
 
 export interface TheaterTopBarProps {
   activeSession: TheaterSession | null;
@@ -34,6 +42,7 @@ export interface TheaterTopBarProps {
   effectiveModel: string;
   isCustomModelOverride: boolean;
   activeModelProfile: TheaterModelProfile | null;
+  modelProfiles?: TheaterModelProfile[];
   globalReasonModel?: string | null;
   availableModelGroups: Array<{ provider: string; models: string[] }>;
   typography: TheaterTypographyConfig;
@@ -49,21 +58,26 @@ export interface TheaterTopBarProps {
   viewMenuOpen: boolean;
   setViewMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
   drawerOpen: boolean;
+  consciousnessOpen: boolean;
+  consciousnessEnabled: boolean;
   notesOpen: boolean;
   galleryOpen: boolean;
   codexOpen: boolean;
+  spresetCodexOpen?: boolean;
   workshopOpen: boolean;
   backlogOpen: boolean;
   presetTuningOpen: boolean;
   shortcutsHelpOpen: boolean;
   syncOpen: boolean;
   isWindowMaximized: boolean;
+  zenMode?: boolean;
   isMobileRuntime?: boolean;
   isCompactViewport?: boolean;
   archiveRecommended: boolean;
   hasSessionNotesIndicator: boolean;
   personaAnalyzerRunning?: boolean;
   onToggleMaximizeWindow: () => void;
+  onToggleZenMode?: () => void;
   onSelectSessionModel: (provider: string | null, model: string | null) => void;
   onOpenCodexModelConfig: (provider: string, model: string) => void;
   onSetCardRenderMode: (mode: TheaterRenderMode) => void;
@@ -77,6 +91,7 @@ export interface TheaterTopBarProps {
   onOpenPresetTuning: () => void;
   onOpenSPresetCodex: () => void;
   onToggleDrawer: () => void;
+  onToggleConsciousness: () => void;
   onToggleNotes: () => void;
   onToggleGallery: () => void;
   onToggleCodex: (section: CodexSection) => void;
@@ -84,6 +99,7 @@ export interface TheaterTopBarProps {
   onToggleBacklog: () => void;
   onToggleSync: () => void;
   onToggleShortcutsHelp: () => void;
+  onCloseComposerPopovers?: () => void;
   onCloseWindow: () => void;
   onShowNotice: (msg: string) => void;
 }
@@ -110,6 +126,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   effectiveModel,
   isCustomModelOverride,
   activeModelProfile,
+  modelProfiles,
   globalReasonModel,
   availableModelGroups,
   typography,
@@ -125,21 +142,26 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   viewMenuOpen,
   setViewMenuOpen,
   drawerOpen,
+  consciousnessOpen,
+  consciousnessEnabled,
   notesOpen,
   galleryOpen,
   codexOpen,
+  spresetCodexOpen = false,
   workshopOpen,
   backlogOpen,
   presetTuningOpen,
   shortcutsHelpOpen,
   syncOpen,
   isWindowMaximized,
+  zenMode = false,
   isMobileRuntime = false,
   isCompactViewport = false,
   archiveRecommended,
   hasSessionNotesIndicator,
   personaAnalyzerRunning = false,
   onToggleMaximizeWindow,
+  onToggleZenMode,
   onSelectSessionModel,
   onOpenCodexModelConfig,
   onSetCardRenderMode,
@@ -153,6 +175,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   onOpenPresetTuning,
   onOpenSPresetCodex,
   onToggleDrawer,
+  onToggleConsciousness,
   onToggleNotes,
   onToggleGallery,
   onToggleCodex,
@@ -160,6 +183,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   onToggleBacklog,
   onToggleSync,
   onToggleShortcutsHelp,
+  onCloseComposerPopovers,
   onCloseWindow,
   onShowNotice,
 }: TheaterTopBarProps) {
@@ -167,7 +191,14 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   const [manualProviderDraft, setManualProviderDraft] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const modelMenuRef = useRef<HTMLDivElement | null>(null);
+  const viewMenuRef = useRef<HTMLDivElement | null>(null);
   const isCompactBar = Boolean(isCompactViewport || isMobileRuntime);
+  const consciousnessState: "off" | "on" | "running" = personaAnalyzerRunning
+    ? "running"
+    : consciousnessEnabled
+      ? "on"
+      : "off";
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -177,6 +208,9 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         setMobileMenuOpen(false);
       }
     };
@@ -187,6 +221,23 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [mobileMenuOpen]);
+
+  useEffect(() => {
+    if (!modelMenuOpen && !viewMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (modelMenuOpen && !(modelMenuRef.current && modelMenuRef.current.contains(target))) {
+        setModelMenuOpen(false);
+      }
+      if (viewMenuOpen && !(viewMenuRef.current && viewMenuRef.current.contains(target))) {
+        setViewMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown, true);
+    };
+  }, [modelMenuOpen, viewMenuOpen, setModelMenuOpen, setViewMenuOpen]);
 
   const handleMinimizeWindow = useCallback(async () => {
     theaterFoley.playClick("soft");
@@ -207,8 +258,12 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
         if (target?.closest("[data-no-drag], button, input, select, a")) return;
         onToggleMaximizeWindow();
       }}
-      className={`relative z-[45] flex items-center justify-between border-b pb-1 px-1 select-none gap-1.5 sm:gap-2 ${
-        isCompactBar ? "min-h-[48px] cursor-default" : "cursor-move"
+      className={`relative z-[60] flex shrink-0 items-center justify-between border-b select-none gap-1.5 sm:gap-2 ${
+        isCompactBar
+          ? "min-h-[48px] px-1 pb-1 cursor-default"
+          : isWindowMaximized
+            ? "px-2 pt-1 pb-1 cursor-move"
+            : "px-3 pt-2 pb-1.5 cursor-move"
       } ${isModernTavernSurface ? "" : "border-[#C5A265]/26"}`}
       style={{
         ...(isModernTavernSurface
@@ -290,7 +345,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
 
         {/* Quiet Clickable Model Switcher Stamp with Optional Vendor Logo */}
         {activeSession && (
-          <div className="relative flex min-w-0 shrink items-center" data-no-drag>
+          <div ref={modelMenuRef} className="relative flex min-w-0 shrink items-center" data-no-drag>
             {!isCompactBar && (
               <span
                 className={`mr-2 h-3.5 w-px shrink-0 max-[1240px]:hidden ${
@@ -305,6 +360,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 theaterFoley.playClick("soft");
                 setViewMenuOpen(false);
                 setMobileMenuOpen(false);
+                onCloseComposerPopovers?.();
                 setModelMenuOpen((v) => !v);
                 setManualProviderDraft(
                   effectiveProvider || availableModelGroups[0]?.provider || "",
@@ -314,12 +370,12 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
               title={`当前模型：${effectiveProvider || "默认"} / ${effectiveModel || "未配置"}（点击切换本篇模型）`}
               className={
                 isModernTavernSurface
-                  ? `theater-modern-pill min-w-0 max-w-full !py-[1.5px] ${
-                      isCompactBar ? "!px-2 !text-[11.5px]" : "!text-[12.5px]"
+                  ? `theater-modern-pill h-7 min-w-0 max-w-full !py-0 ${
+                      isCompactBar ? "!px-2 !text-[12px]" : "!px-2.5 !text-[12.5px]"
                     } ${modelMenuOpen || isCustomModelOverride ? "is-active" : ""}`
-                  : `inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border ${
-                      isCompactBar ? "px-2 py-0.5 text-[11.5px]" : "gap-1.5 px-2.5 py-[1.5px] text-[12.5px]"
-                    } font-serif leading-tight transition-colors cursor-pointer ${
+                  : `inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full border ${
+                      isCompactBar ? "px-2 text-[12px]" : "px-2.5 text-[12.5px]"
+                    } font-sans font-medium leading-tight transition-colors cursor-pointer ${
                       modelMenuOpen || isCustomModelOverride
                         ? "border-[#9E3B49]/55 bg-[#F6E4DE]/80 text-[#7A2A34]"
                         : "border-[#C5A265]/45 bg-[#FBF7EE]/85 text-[#5D4C3E] hover:border-[#A88652] hover:text-[#2B231E]"
@@ -336,7 +392,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
               <span
                 className={
                   isCompactBar
-                    ? "min-w-0 max-w-[78px] truncate text-[11.5px]"
+                    ? "min-w-0 max-w-[84px] truncate text-[12px]"
                     : "min-w-0 max-w-[165px] max-[1380px]:max-w-[128px] max-[1120px]:max-w-[92px] truncate text-[12.5px]"
                 }
               >
@@ -348,19 +404,19 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                   title="已启用本模型专属配置"
                 />
               )}
-              <span className="text-[9.5px] opacity-80">▾</span>
+              <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 opacity-75" />
             </button>
 
             {modelMenuOpen && (
               <div
                 className={
                   isCompactBar
-                    ? "theater-subpanel fixed left-2 right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] mx-auto max-w-[360px] max-h-[76dvh] overflow-y-auto rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-2.5 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
-                    : "theater-subpanel absolute left-2.5 top-full z-50 mt-1.5 w-[310px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-2.5 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                    ? "theater-subpanel fixed left-2 right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] mx-auto max-w-[360px] max-h-[76dvh] overflow-y-auto rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                    : "theater-subpanel absolute left-2.5 top-full z-50 mt-1.5 w-[328px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
                 }
               >
                 <div className="mb-2 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
-                  <span className="text-[12px] font-semibold">本篇推理模型</span>
+                  <span className="text-[13px] font-semibold">本篇推理模型</span>
                   <div className="flex items-center gap-2">
                     {effectiveModel && (
                       <button
@@ -370,18 +426,20 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                           setModelMenuOpen(false);
                           onOpenCodexModelConfig(effectiveProvider, effectiveModel);
                         }}
-                        className="rounded border border-[#D4BD95] bg-[#FAF2E2] px-1.5 py-0.5 text-[10.5px] text-[#6B5233] hover:border-[#A88652] hover:text-[#2B231E] cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-md border border-[#D4BD95] bg-[#FAF2E2] px-2 py-0.5 text-[12px] text-[#6B5233] hover:border-[#A88652] hover:text-[#2B231E] cursor-pointer"
                         title="为当前模型单独设置 max_tokens / 温度 / 协议兼容 / 单价"
                       >
-                        ⚙ 专属配置
+                        <SettingsIcon className="h-3.5 w-3.5" />
+                        <span>专属配置</span>
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => setModelMenuOpen(false)}
-                      className="text-[11px] text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+                      aria-label="关闭模型切换菜单"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
                     >
-                      ✕
+                      <XIcon className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -389,21 +447,22 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 <button
                   type="button"
                   onClick={() => onSelectSessionModel(null, null)}
-                  className={`mb-2 flex w-full items-center justify-between rounded-[7px] border px-2.5 py-1.5 text-left text-[11.5px] cursor-pointer ${
+                  className={`mb-2 flex w-full items-center gap-1.5 rounded-[7px] border px-2.5 py-1.5 text-left text-[12.5px] cursor-pointer ${
                     !isCustomModelOverride
                       ? "border-[#9C3B3B] bg-[#F4E3D7]/70 font-medium text-[#7D2828]"
                       : "border-[#E4D6BA] bg-[#FFFDF8] text-[#4C3B28] hover:border-[#C5AE86]"
                   }`}
                 >
+                  <SparklesIcon className="h-3.5 w-3.5 shrink-0 opacity-80" />
                   <span className="truncate">
-                    ✦ 跟随全局主模型（{formatShortModelName(globalReasonModel)}）
+                    跟随全局主模型（{formatShortModelName(globalReasonModel)}）
                   </span>
                 </button>
 
-                <div className="max-h-[220px] space-y-2 overflow-y-auto pr-0.5">
+                <div className="max-h-[228px] space-y-2 overflow-y-auto pr-0.5">
                   {availableModelGroups.map((group) => (
                     <div key={group.provider}>
-                      <div className="mb-1 px-1 text-[10.5px] font-medium uppercase tracking-wider text-[#8C7554]">
+                      <div className="mb-1 px-1 text-[11.5px] font-medium uppercase tracking-wider text-[#8C7554]">
                         {group.provider}
                       </div>
                       <div className="space-y-1">
@@ -417,14 +476,21 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                               key={`${group.provider}:${m}`}
                               type="button"
                               onClick={() => onSelectSessionModel(group.provider, m)}
-                              className={`flex w-full items-center gap-1.5 rounded-[6px] border px-2 py-1 text-left font-mono text-[11px] cursor-pointer ${
+                              className={`flex w-full items-center gap-1.5 rounded-[6px] border px-2.5 py-1.5 text-left font-mono text-[12px] cursor-pointer ${
                                 selected
                                   ? "border-[#9C3B3B] bg-[#F4E3D7]/75 font-semibold text-[#7D2828]"
                                   : "border-transparent bg-[#FFFDF8] text-[#3B2E22] hover:border-[#D6C3A0]"
                               }`}
                             >
                               {typography.showModelLogo && (
-                                <TheaterVendorLogo provider={group.provider} model={m} />
+                                <TheaterVendorLogo
+                                  provider={group.provider}
+                                  model={m}
+                                  vendorOverride={
+                                    findMatchingModelProfile(modelProfiles, group.provider, m)
+                                      ?.vendorLogo
+                                  }
+                                />
                               )}
                               <span className="truncate">{m}</span>
                             </button>
@@ -436,11 +502,11 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 </div>
 
                 {/* Manual model ID entry for relay/custom models */}
-                <div className="mt-2 border-t border-[#E3D3B3] pt-2">
-                  <div className="mb-1 text-[10.5px] text-[#7D6A50]">自定义指定模型 ID</div>
-                  <div className="flex gap-1">
+                <div className="mt-2.5 border-t border-[#E3D3B3] pt-2">
+                  <div className="mb-1 text-[12px] text-[#7D6A50]">自定义指定模型 ID</div>
+                  <div className="flex gap-1.5">
                     <input
-                      className="min-w-0 flex-1 rounded-[6px] border border-[#D4C2A2] bg-[#FFFDF8] px-2 py-1 font-mono text-[11px] text-[#2F2418] focus:border-[#9E3C3C] focus:outline-none"
+                      className="min-w-0 flex-1 rounded-[6px] border border-[#D4C2A2] bg-[#FFFDF8] px-2.5 py-1.5 font-mono text-[12px] text-[#2F2418] focus:border-[#9E3C3C] focus:outline-none"
                       placeholder="如 deepseek-chat / claude-sonnet-4"
                       value={manualModelDraft}
                       onChange={(e) => setManualModelDraft(e.target.value)}
@@ -454,7 +520,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                           manualModelDraft.trim(),
                         )
                       }
-                      className="rounded-[6px] border border-[#8E3535] bg-[#8E3535] px-2.5 py-1 text-[11px] text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
+                      className="rounded-[6px] border border-[#8E3535] bg-[#8E3535] px-3 py-1.5 text-[12px] font-medium text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
                     >
                       应用
                     </button>
@@ -467,21 +533,23 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
 
         {/* Consolidated Per-Card View Popover (`视图 ▾`: Pipeline / Stage Theme / Preset Skin / HUD Wing) */}
         {activeSession && activeCard && (
-          <div className="relative flex shrink-0 items-center gap-1.5" data-no-drag>
+          <div ref={viewMenuRef} className="relative flex shrink-0 items-center gap-1.5" data-no-drag>
             {!isCompactBar && (
               <button
                 type="button"
                 onClick={() => {
                   theaterFoley.playClick("soft");
                   setModelMenuOpen(false);
+                  setMobileMenuOpen(false);
+                  onCloseComposerPopovers?.();
                   setViewMenuOpen((v) => !v);
                 }}
                 aria-expanded={viewMenuOpen}
                 title={`当前视图：${effectiveRenderPipeline === "tavern_compat" ? "酒馆原版" : "书卷视图"} · 舞台底色：${activeStageTheme === "adaptive" ? "自适应（随卡变色）" : activeStageTheme === "nocturne" ? "暮夜墨卷" : activeStageTheme === "vellum" ? "素白画纸" : "羊皮纸"}（点击调整渲染模式、底色、预设皮肤与右侧翼栏）`}
                 className={
                   isModernTavernSurface
-                    ? `theater-modern-pill !py-[1.5px] !text-[12.5px] ${viewMenuOpen ? "is-active" : ""}`
-                    : `inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[1.5px] font-serif text-[12.5px] leading-tight transition-colors cursor-pointer ${
+                    ? `theater-modern-pill h-7 !py-0 !px-2.5 !text-[12.5px] ${viewMenuOpen ? "is-active" : ""}`
+                    : `inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 font-sans text-[12.5px] font-medium leading-tight transition-colors cursor-pointer ${
                         viewMenuOpen
                           ? "border-[#9E3B49]/55 bg-[#F6E4DE]/85 text-[#7A2A34]"
                           : "border-[#C5A265]/45 bg-[#FBF7EE]/85 text-[#5D4C3E] hover:border-[#A88652] hover:text-[#2B231E]"
@@ -512,7 +580,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                     title="右侧状态翼栏已开启"
                   />
                 )}
-                <span className="text-[9.5px] opacity-80">▾</span>
+                <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 opacity-75" />
               </button>
             )}
 
@@ -521,25 +589,26 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 className={
                   isCompactBar
                     ? "theater-subpanel fixed left-2 right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] mx-auto max-w-[360px] max-h-[78dvh] overflow-y-auto rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
-                    : "theater-subpanel absolute left-0 top-full z-50 mt-1.5 w-[280px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                    : "theater-subpanel absolute left-0 top-full z-50 mt-1.5 w-[304px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
                 }
               >
                 <div className="mb-2.5 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
-                  <span className="text-[12px] font-semibold">舞台与视觉偏好</span>
+                  <span className="text-[13px] font-semibold">舞台与视觉偏好</span>
                   <button
                     type="button"
                     onClick={() => setViewMenuOpen(false)}
-                    className="text-[11px] text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+                    aria-label="关闭视图偏好菜单"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
                   >
-                    ✕
+                    <XIcon className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
                 {/* 1. Render Pipeline */}
                 <div className="mb-3">
-                  <div className="mb-1 flex items-center justify-between text-[10.5px] text-[#7D6A50]">
+                  <div className="mb-1.5 flex items-center justify-between text-[12px] text-[#7D6A50]">
                     <span>渲染管线（按本卡记住）</span>
-                    <span className="text-[10px]">
+                    <span className="text-[11.5px]">
                       {cardRenderModePref === "auto"
                         ? `自动·${autoDetectedTavernFrontend ? "原版" : "书卷"}`
                         : "已固定"}
@@ -548,7 +617,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                   <div
                     role="group"
                     aria-label="渲染模式切换"
-                    className="grid grid-cols-3 gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[11px]"
+                    className="grid grid-cols-3 gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[12px]"
                   >
                     <button
                       type="button"
@@ -581,7 +650,9 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                       onClick={() => onSetCardRenderMode("auto")}
                       className={`rounded-[6px] py-1 transition-colors cursor-pointer ${
                         cardRenderModePref === "auto"
-                          ? "bg-[#3B2E24] font-medium text-[#FBF5E8] shadow-xs"
+                          ? isDarkResolvedSurface
+                            ? "bg-[#9E3B49] font-medium text-[#FDF8EE] shadow-xs"
+                            : "bg-[#3B2E24] font-medium text-[#FBF5E8] shadow-xs"
                           : "text-[#6D5B47] hover:text-[#2B231E]"
                       }`}
                       title={`恢复自动识别（本卡自动识别为：${autoDetectedTavernFrontend ? "酒馆原版" : "书卷视图"}）`}
@@ -593,13 +664,13 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
 
                 {/* 2. Per-Card Stage Surface Theme */}
                 <div className="mb-3">
-                  <div className="mb-1 text-[10.5px] text-[#7D6A50]">
+                  <div className="mb-1.5 text-[12px] text-[#7D6A50]">
                     舞台底色（同步 --SmartTheme）
                   </div>
                   <div
                     role="group"
                     aria-label="舞台底色切换"
-                    className="grid grid-cols-2 gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[11px]"
+                    className="grid grid-cols-2 gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[12px]"
                   >
                     {(
                       [
@@ -636,9 +707,11 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                           type="button"
                           onClick={() => onSetCardStageTheme(item.id)}
                           title={item.title}
-                          className={`inline-flex items-center justify-center gap-1 rounded-[6px] py-1 px-1.5 transition-colors cursor-pointer ${
+                          className={`inline-flex items-center justify-center gap-1.5 rounded-[6px] py-1 px-1.5 transition-colors cursor-pointer ${
                             active
-                              ? "bg-[#3B2E24] font-medium text-[#FBF5E8] shadow-xs"
+                              ? isDarkResolvedSurface
+                                ? "bg-[#9E3B49] font-medium text-[#FDF8EE] shadow-xs"
+                                : "bg-[#3B2E24] font-medium text-[#FBF5E8] shadow-xs"
                               : "text-[#6D5B47] hover:text-[#2B231E]"
                           }`}
                         >
@@ -656,15 +729,15 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
 
                 {/* 3. Quick Prose Font Size (`A- / 字号 / A+`) */}
                 <div className="mb-3 border-t border-[#E3D3B3] pt-2.5">
-                  <div className="mb-1 flex items-center justify-between text-[10.5px] text-[#7D6A50]">
+                  <div className="mb-1.5 flex items-center justify-between text-[12px] text-[#7D6A50]">
                     <span>正文字号</span>
-                    <span className="font-mono text-[10px]">Ctrl+= / - / 0</span>
+                    <span className="font-mono text-[11.5px]">Ctrl+= / - / 0</span>
                   </div>
                   <div
                     role="group"
                     aria-label="正文字号调节"
                     title="快捷调节正文字号（快捷键 Ctrl+= / Ctrl+- / Ctrl+0）"
-                    className="grid grid-cols-3 gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[11px]"
+                    className="grid grid-cols-3 gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[12px]"
                   >
                     <button
                       type="button"
@@ -710,10 +783,10 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 {/* 4. Preset HTML Skin Isolation Toggle */}
                 {effectiveRenderPipeline === "tavern_compat" && presetHasHtmlSkinRegexes && (
                   <div className="mb-3">
-                    <div className="mb-1 text-[10.5px] text-[#7D6A50]">
+                    <div className="mb-1.5 text-[12px] text-[#7D6A50]">
                       预设美化 HTML 皮肤
                     </div>
-                    <div className="grid grid-cols-2 gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[11px]">
+                    <div className="grid grid-cols-2 gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[12px]">
                       <button
                         type="button"
                         onClick={() => {
@@ -725,7 +798,9 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                         }}
                         className={`rounded-[6px] py-1 transition-colors cursor-pointer ${
                           effectiveHidePresetHtmlSkins
-                            ? "bg-[#3B2E24] font-medium text-[#FBF5E8]"
+                            ? isDarkResolvedSurface
+                              ? "bg-[#9E3B49] font-medium text-[#FDF8EE]"
+                              : "bg-[#3B2E24] font-medium text-[#FBF5E8]"
                             : "text-[#6D5B47] hover:text-[#2B231E]"
                         }`}
                       >
@@ -752,15 +827,15 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
 
                 {/* 4. Tactile Acoustic Foley Profile & Volume */}
                 <div className="mb-3 border-t border-[#E3D3B3] pt-2.5">
-                  <div className="mb-1 flex items-center justify-between text-[10.5px] text-[#7D6A50]">
+                  <div className="mb-1.5 flex items-center justify-between text-[12px] text-[#7D6A50]">
                     <span>交互音效（实体声学 / 静音）</span>
-                    <span className="font-mono text-[10px]">
+                    <span className="font-mono text-[11.5px]">
                       {typography.foleyProfile === "silent"
                         ? "静音"
                         : `${Math.round(typography.foleyVolume * 100)}%`}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[11px]">
+                  <div className="grid grid-cols-3 gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[12px]">
                     {BUILTIN_FOLEY_PROFILES.map((prof) => {
                       const active = typography.foleyProfile === prof.id;
                       return (
@@ -780,7 +855,9 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                           }}
                           className={`rounded-[6px] py-1 transition-colors cursor-pointer ${
                             active
-                              ? "bg-[#3B2E24] font-medium text-[#FBF5E8] shadow-xs"
+                              ? isDarkResolvedSurface
+                                ? "bg-[#9E3B49] font-medium text-[#FDF8EE] shadow-xs"
+                                : "bg-[#3B2E24] font-medium text-[#FBF5E8] shadow-xs"
                               : "text-[#6D5B47] hover:text-[#2B231E]"
                           }`}
                         >
@@ -811,7 +888,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                       <button
                         type="button"
                         onClick={() => theaterFoley.playCue("page_forward", { forcePreview: true })}
-                        className="rounded border border-[#D4BD95] bg-[#FAF2E2] px-1.5 py-0.5 text-[10px] text-[#6B5233] hover:border-[#8E3535] cursor-pointer"
+                        className="rounded-md border border-[#D4BD95] bg-[#FAF2E2] px-2 py-0.5 text-[11.5px] text-[#6B5233] hover:border-[#8E3535] cursor-pointer"
                         title="试听棉纸翻页声"
                       >
                         试听
@@ -830,15 +907,15 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                           theaterFoley.playClick("soft");
                           onToggleTavernShowLeftFolio();
                         }}
-                        className={`flex w-full items-center justify-between rounded-[7px] border px-2.5 py-1.5 text-[11.5px] transition-colors cursor-pointer ${
+                        className={`flex w-full items-center justify-between rounded-[7px] border px-2.5 py-1.5 text-[12px] transition-colors cursor-pointer ${
                           !tavernShowLeftFolio
-                            ? "border-[#38487E]/50 bg-[#EAEFF9] font-medium text-[#2A3B6A]"
+                            ? "border-[#38487E]/50 bg-[#EEF2FA] font-medium text-[#2A3B6A]"
                             : "border-[#DFCEA9] bg-[#FFFDF8] text-[#4C3B28] hover:border-[#B08A4E]"
                         }`}
                         title="酒馆原版默认隐藏左侧立绘栏以全宽展开卡内界面，可随时在此切回"
                       >
                         <span>酒馆原版全宽展开（隐藏左栏）</span>
-                        <span className="text-[10.5px]">
+                        <span className="text-[11.5px]">
                           {!tavernShowLeftFolio ? "已开启" : "已显示左栏"}
                         </span>
                       </button>
@@ -848,15 +925,15 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                           theaterFoley.playClick("soft");
                           onToggleTavernStreamMode();
                         }}
-                        className={`flex w-full items-center justify-between rounded-[7px] border px-2.5 py-1.5 text-[11.5px] transition-colors cursor-pointer ${
+                        className={`flex w-full items-center justify-between rounded-[7px] border px-2.5 py-1.5 text-[12px] transition-colors cursor-pointer ${
                           tavernStreamMode
-                            ? "border-[#38487E]/50 bg-[#EAEFF9] font-medium text-[#2A3B6A]"
+                            ? "border-[#38487E]/50 bg-[#EEF2FA] font-medium text-[#2A3B6A]"
                             : "border-[#DFCEA9] bg-[#FFFDF8] text-[#4C3B28] hover:border-[#B08A4E]"
                         }`}
                         title="在酒馆原版下开启连续对话流（将近期历史楼层直接呈现在当前幕上方）"
                       >
                         <span>连续对话流（Canvas Stream）</span>
-                        <span className="text-[10.5px]">
+                        <span className="text-[11.5px]">
                           {tavernStreamMode ? "已开启" : "单页模式"}
                         </span>
                       </button>
@@ -868,14 +945,14 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                       onToggleStatusDock();
                       setViewMenuOpen(false);
                     }}
-                    className={`flex w-full items-center justify-between rounded-[7px] border px-2.5 py-1.5 text-[11.5px] transition-colors cursor-pointer ${
+                    className={`flex w-full items-center justify-between rounded-[7px] border px-2.5 py-1.5 text-[12px] transition-colors cursor-pointer ${
                       effectiveStatusDockOpen
                         ? "border-[#9E3B49]/55 bg-[#F4E3D7]/80 font-medium text-[#7D2828]"
                         : "border-[#DFCEA9] bg-[#FFFDF8] text-[#4C3B28] hover:border-[#B08A4E]"
                     }`}
                   >
                     <span>右侧状态与世界账簿翼栏</span>
-                    <span className="text-[10.5px]">
+                    <span className="text-[11.5px]">
                       {effectiveStatusDockOpen ? "已开启" : "已收起"}
                     </span>
                   </button>
@@ -893,18 +970,18 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 }}
                 className={
                   isModernTavernSurface
-                    ? `theater-modern-pill !py-[1.5px] !text-[12.5px] ${presetTuningOpen ? "is-active" : ""}`
-                    : `inline-flex items-center gap-1 rounded-full border px-2.5 py-[1.5px] font-serif text-[12.5px] leading-tight transition-colors cursor-pointer ${
+                    ? `theater-modern-pill h-7 !py-0 !px-2.5 !text-[12.5px] ${presetTuningOpen ? "is-active" : ""}`
+                    : `inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 font-sans text-[12.5px] font-medium leading-tight transition-colors cursor-pointer ${
                         presetTuningOpen
                           ? "border-[#38487E]/65 bg-[#E9EEF8] text-[#2B3D70]"
                           : "border-[#C5A265]/45 bg-[#FBF7EE]/85 text-[#5C4426] hover:border-[#38487E] hover:text-[#2F3D6E]"
                       }`
                 }
-                title={`打开「${activePreset.name}」预设调优台：一键拨动条目开关与角色后处理`}
-                aria-label="调优台"
+                title="当前预设与条目开关"
+                aria-label="预设"
               >
-                <span aria-hidden="true">⚙</span>
-                <span className="max-[1120px]:hidden">调优台</span>
+                <SlidersIcon className="h-3.5 w-3.5" />
+                <span className="max-[1120px]:hidden">预设</span>
               </button>
             )}
 
@@ -928,6 +1005,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 return (
                   <button
                     type="button"
+                    aria-pressed={spresetCodexOpen}
                     onClick={() => {
                       theaterFoley.playDrawerRustle();
                       setViewMenuOpen(false);
@@ -935,20 +1013,33 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                     }}
                     className={
                       isModernTavernSurface
-                        ? `theater-modern-pill !py-[1.5px] !text-[12.5px] ${anyOn ? "is-active" : ""}`
-                        : `inline-flex items-center gap-1 rounded-full border px-2.5 py-[1.5px] font-serif text-[12.5px] leading-tight transition-colors cursor-pointer ${
-                            anyOn
-                              ? "border-[#9E3B49]/45 bg-[#F8E9E4]/90 text-[#862D3A] hover:bg-[#F3DDD6]"
-                              : "border-[#C5A265]/40 bg-[#FBF7EE]/75 text-[#5C4A36] hover:text-[#3A2B1D]"
+                        ? `theater-modern-pill h-7 !py-0 !px-2.5 !text-[12.5px] ${
+                            spresetCodexOpen || anyOn ? "is-active" : ""
+                          } ${spresetCodexOpen ? "ring-1 ring-current/35" : ""}`
+                        : `inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 font-sans text-[12.5px] font-medium leading-tight transition-colors cursor-pointer ${
+                            spresetCodexOpen
+                              ? "border-[#9E3B49] bg-[#F3D8D0] text-[#7A202E] ring-1 ring-[#9E3B49]/35"
+                              : anyOn
+                                ? "border-[#9E3B49]/45 bg-[#F8E9E4]/90 text-[#862D3A] hover:bg-[#F3DDD6]"
+                                : "border-[#C5A265]/40 bg-[#FBF7EE]/75 text-[#5C4A36] hover:text-[#3A2B1D]"
                           }`
                     }
                     title={
-                      anyOn
-                        ? `SPreset 隔离管线已启用：${activeModules.join(" · ")}（点击进入藏书阁调整）`
-                        : "当前预设包含 SPreset 扩展，但处于旁路停用状态（点击进入藏书阁开启）"
+                      spresetCodexOpen
+                        ? "再次点击关闭 SPreset 藏书阁面板"
+                        : anyOn
+                          ? `SPreset 隔离管线已启用：${activeModules.join(" · ")}（点击进入藏书阁调整，再点关闭）`
+                          : "当前预设包含 SPreset 扩展，但处于旁路停用状态（点击进入藏书阁开启，再点关闭）"
                     }
                   >
-                    <span className="text-[9.5px]" aria-hidden="true">{anyOn ? "✦" : "○"}</span>
+                    {anyOn ? (
+                      <SparklesIcon className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full border border-current opacity-70"
+                        aria-hidden="true"
+                      />
+                    )}
                     <span className="max-[1120px]:hidden">{anyOn ? "SPreset" : "SPreset 旁路"}</span>
                   </button>
                 );
@@ -998,6 +1089,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
               theaterFoley.playClick("soft");
               setModelMenuOpen(false);
               setViewMenuOpen(false);
+              onCloseComposerPopovers?.();
               setMobileMenuOpen((v) => !v);
             }}
             className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors cursor-pointer ${
@@ -1068,11 +1160,38 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                     className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
                   >
                     <span>视图与底色</span>
-                    <span className="text-[11px] opacity-65">
+                    <span className="text-[12px] opacity-65">
                       {effectiveRenderPipeline === "tavern_compat" ? "原版" : "书卷"}
                     </span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  data-consciousness-state={consciousnessState}
+                  onClick={() => {
+                    theaterFoley.playDrawerRustle();
+                    setMobileMenuOpen(false);
+                    onToggleConsciousness();
+                  }}
+                  className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
+                >
+                  <span>意识 · 角色心智</span>
+                  {personaAnalyzerRunning ? (
+                    <span
+                      data-testid="persona-analyzer-running-dot"
+                      className="h-1.5 w-1.5 rounded-full bg-[#9E3B49] animate-pulse"
+                      aria-label="意识引擎后台推演中"
+                    />
+                  ) : consciousnessEnabled ? (
+                    <span
+                      data-testid="consciousness-enabled-dot"
+                      className="h-1.5 w-1.5 rounded-full bg-[#9E3B49]"
+                      aria-label="意识引擎已开启"
+                    />
+                  ) : (
+                    <span className="text-[12px] opacity-55">未开</span>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1082,8 +1201,8 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                   }}
                   className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
                 >
-                  <span>备忘 · 卷宗与人设</span>
-                  {(personaAnalyzerRunning || archiveRecommended || hasSessionNotesIndicator) && (
+                  <span>记忆 · 人设与编年史</span>
+                  {(archiveRecommended || hasSessionNotesIndicator) && (
                     <span className="h-1.5 w-1.5 rounded-full bg-[#9E3B49]" aria-hidden="true" />
                   )}
                 </button>
@@ -1098,7 +1217,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 >
                   <span>图库</span>
                   {cardGalleryCount > 0 && (
-                    <span className="text-[11px] tabular-nums opacity-65">{cardGalleryCount}</span>
+                    <span className="text-[12px] tabular-nums opacity-65">{cardGalleryCount}</span>
                   )}
                 </button>
                 <button
@@ -1121,7 +1240,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                     }}
                     className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
                   >
-                    <span>调优台</span>
+                    <span>预设</span>
                   </button>
                 )}
                 <button
@@ -1135,19 +1254,21 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 >
                   <span>分支树</span>
                   {storyNodesCount > totalPages && (
-                    <span className="text-[11px] tabular-nums opacity-65">{storyNodesCount}</span>
+                    <span className="text-[12px] tabular-nums opacity-65">{storyNodesCount}</span>
                   )}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onToggleWorkshop();
-                  }}
-                  className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
-                >
-                  <span>写卡工坊</span>
-                </button>
+                {!isMobileRuntime && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onToggleWorkshop();
+                    }}
+                    className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
+                  >
+                    <span>写卡工坊</span>
+                  </button>
+                )}
                 <div className="my-0.5 h-px bg-[#DFCEA9]" />
                 <button
                   type="button"
@@ -1166,7 +1287,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           )}
         </div>
       ) : (
-        <div className="flex items-center gap-2 max-[1380px]:gap-1.5 shrink-0" data-no-drag>
+        <div className="flex items-center gap-1 max-[1380px]:gap-0.5 shrink-0" data-no-drag>
         <button
           type="button"
           onClick={() => {
@@ -1176,23 +1297,26 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           className={`theater-marginalia-btn ${drawerOpen ? "active" : ""}`}
         >
           <span>目录</span>
-          {sessionsCount > 1 ? <span className="text-[12px] tabular-nums">({sessionsCount})</span> : null}
+          {sessionsCount > 1 ? <span className="text-[12px] tabular-nums opacity-75">({sessionsCount})</span> : null}
         </button>
 
-        <span
-          className={`h-3 w-px ${isModernTavernSurface ? "bg-current opacity-20" : "bg-[#C5A265]/35"}`}
-          aria-hidden="true"
-        />
         <button
           type="button"
+          data-consciousness-state={consciousnessState}
           onClick={() => {
             theaterFoley.playDrawerRustle();
-            onToggleNotes();
+            onToggleConsciousness();
           }}
-          className={`theater-marginalia-btn inline-flex items-center gap-1 ${notesOpen ? "active" : ""}`}
-          title="本篇玩家人设、作者注释 (@D) 与长篇卷宗压缩归档"
+          className={`theater-marginalia-btn inline-flex items-center gap-1 ${consciousnessOpen ? "active" : ""}`}
+          title={
+            personaAnalyzerRunning
+              ? "意识引擎后台推演中（点击查看心智档案与配置）"
+              : consciousnessEnabled
+                ? "意识引擎已开启：角色心智、知情边界与潜台词推演"
+                : "意识引擎（未开启）：点击开启或配置角色心智与知情边界"
+          }
         >
-          <span>备忘</span>
+          <span>意识</span>
           {personaAnalyzerRunning ? (
             <span
               data-testid="persona-analyzer-running-dot"
@@ -1202,13 +1326,38 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                   ? "var(--card-accent, #4B5563)"
                   : "#9E3B49",
               }}
-              title="动态人设后台分析中"
-              aria-label="动态人设后台分析中"
+              title="意识引擎后台推演中"
+              aria-label="意识引擎后台推演中"
             />
-          ) : archiveRecommended ? (
+          ) : consciousnessEnabled ? (
+            <span
+              data-testid="consciousness-enabled-dot"
+              className="h-1.5 w-1.5 rounded-full opacity-85"
+              style={{
+                backgroundColor: isModernTavernSurface
+                  ? "var(--card-accent, #4B5563)"
+                  : "#9E3B49",
+              }}
+              title="意识引擎已开启"
+              aria-label="意识引擎已开启"
+            />
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            theaterFoley.playDrawerRustle();
+            onToggleNotes();
+          }}
+          className={`theater-marginalia-btn inline-flex items-center gap-1 ${notesOpen ? "active" : ""}`}
+          title="本篇玩家人设、编年史归档、作者注释 (@D) 与记忆表格"
+        >
+          <span>记忆</span>
+          {archiveRecommended ? (
             <>
               <span
-                className={`text-[10.5px] font-medium max-[1380px]:hidden ${
+                className={`text-[11.5px] font-medium max-[1380px]:hidden ${
                   isModernTavernSurface
                     ? isDarkResolvedSurface
                       ? "text-[#FCA5A5]"
@@ -1237,10 +1386,6 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           ) : null}
         </button>
 
-        <span
-          className={`h-3 w-px ${isModernTavernSurface ? "bg-current opacity-20" : "bg-[#C5A265]/35"}`}
-          aria-hidden="true"
-        />
         <button
           type="button"
           onClick={() => {
@@ -1252,14 +1397,10 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
         >
           <span>图库</span>
           {cardGalleryCount > 0 && (
-            <span className="text-[12px] tabular-nums">({cardGalleryCount})</span>
+            <span className="text-[12px] tabular-nums opacity-75">({cardGalleryCount})</span>
           )}
         </button>
 
-        <span
-          className={`h-3 w-px ${isModernTavernSurface ? "bg-current opacity-20" : "bg-[#C5A265]/35"}`}
-          aria-hidden="true"
-        />
         <button
           type="button"
           onClick={() => onToggleCodex("presets")}
@@ -1268,10 +1409,6 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           <span>藏书阁</span>
         </button>
 
-        <span
-          className={`h-3 w-px ${isModernTavernSurface ? "bg-current opacity-20" : "bg-[#C5A265]/35"}`}
-          aria-hidden="true"
-        />
         <button
           type="button"
           onClick={onToggleWorkshop}
@@ -1281,10 +1418,6 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           <span>工坊</span>
         </button>
 
-        <span
-          className={`h-3 w-px ${isModernTavernSurface ? "bg-current opacity-20" : "bg-[#C5A265]/35"}`}
-          aria-hidden="true"
-        />
         <button
           type="button"
           onClick={() => {
@@ -1295,14 +1428,10 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
         >
           <span>分支树</span>
           {storyNodesCount > totalPages ? (
-            <span className="text-[12px] tabular-nums">({storyNodesCount})</span>
+            <span className="text-[12px] tabular-nums opacity-75">({storyNodesCount})</span>
           ) : null}
         </button>
 
-        <span
-          className={`h-3 w-px ${isModernTavernSurface ? "bg-current opacity-20" : "bg-[#C5A265]/35"}`}
-          aria-hidden="true"
-        />
         <button
           type="button"
           data-testid="topbar-sync-btn"
@@ -1313,9 +1442,52 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           className={`theater-marginalia-btn inline-flex items-center gap-1 ${syncOpen ? "active" : ""}`}
           title="PC ↔ Android 局域网扫码直连 / WebDAV 云端故事树增量同步"
         >
-          <SyncArrowsIcon className="h-3 w-3" />
+          <SyncArrowsIcon className="h-3.5 w-3.5" />
           <span>同步</span>
         </button>
+
+        <span
+          className={`mx-1 h-3.5 w-px ${isModernTavernSurface ? "bg-current opacity-20" : "bg-[#C5A265]/35"}`}
+          aria-hidden="true"
+        />
+
+        {onToggleZenMode && (
+          <button
+            type="button"
+            data-testid="topbar-zen-btn"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              onToggleZenMode();
+            }}
+            aria-pressed={zenMode}
+            aria-label={zenMode ? "退出沉浸画布 (F11)" : "沉浸全屏画布 (F11)"}
+            title={zenMode ? "退出沉浸画布 (F11 / Esc)" : "沉浸全屏画布：折叠顶栏、章回栏与输入栏，释放 ~94% 视口高度 (F11)"}
+            className={`flex h-7 w-7 items-center justify-center rounded-full border text-[12px] transition-colors cursor-pointer ${
+              zenMode
+                ? isModernTavernSurface
+                  ? "border-[var(--card-accent,#374151)] bg-[var(--card-accent,#374151)] text-white"
+                  : "border-[#9E3B49]/55 bg-[#F8E9E4] text-[#862D3A]"
+                : isDarkResolvedSurface
+                  ? "border-white/20 text-[#E5E7EB] hover:bg-white/10 hover:text-white"
+                  : isModernTavernSurface || activeStageTheme === "vellum"
+                    ? "border-black/20 text-[#374151] hover:bg-black/5 hover:text-[#111827]"
+                    : "border-[#C5A265]/40 text-[#5C4936] hover:border-[#A88652] hover:bg-[#EFE7D6] hover:text-[#2B231E]"
+            }`}
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.45"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-3.5 w-3.5"
+              aria-hidden="true"
+            >
+              <path d="M2.75 6 V2.75 H6 M10 2.75 H13.25 V6 M13.25 10 V13.25 H10 M6 13.25 H2.75 V10" />
+            </svg>
+          </button>
+        )}
 
         <button
           type="button"
@@ -1325,7 +1497,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           }}
           aria-label="快捷键与交互速查"
           title="快捷键与交互速查 (?)"
-          className={`flex h-6 w-6 items-center justify-center rounded-full border text-[11px] font-sans tabular-nums font-medium transition-colors cursor-pointer ${
+          className={`flex h-7 w-7 items-center justify-center rounded-full border text-[12.5px] font-sans tabular-nums font-medium transition-colors cursor-pointer ${
             shortcutsHelpOpen
               ? isModernTavernSurface
                 ? "border-[var(--card-accent,#374151)] bg-[var(--card-accent,#374151)] text-white"
@@ -1341,7 +1513,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
         </button>
 
         <span
-          className={`h-3.5 w-px ${isModernTavernSurface ? "bg-current opacity-20" : "bg-[#C5A265]/35"}`}
+          className={`mx-0.5 h-3.5 w-px ${isModernTavernSurface ? "bg-current opacity-20" : "bg-[#C5A265]/35"}`}
           aria-hidden="true"
         />
 

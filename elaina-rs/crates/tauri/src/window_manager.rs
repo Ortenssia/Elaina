@@ -61,6 +61,148 @@ const DEFAULT_MAIN_POSITION: tauri::PhysicalPosition<i32> = tauri::PhysicalPosit
 const DEFAULT_MAIN_SIZE: tauri::PhysicalSize<u32> = tauri::PhysicalSize::new(850, 650);
 const ICONIC_COORD_THRESHOLD: i32 = -30_000;
 const MIN_VALID_MAIN_DIM: u32 = 100;
+const THEATER_WORK_AREA_DEFAULT_RATIO: f64 = 0.92;
+const THEATER_GEOMETRY_FILENAME: &str = "theater_window_geometry.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SavedTheaterGeometry {
+    pub width: f64,
+    pub height: f64,
+    pub was_maximized: bool,
+}
+
+/// Clamp a requested logical window size against the current monitor's logical work area.
+/// `max_ratio` is `0.92` for first-time defaults (so the window sits comfortably inside the
+/// taskbar-free desktop on 125%/150%-scaled laptops) and `1.0` for user-resized persisted sizes.
+/// Falls back cleanly to `(requested_w.max(min_w), requested_h.max(min_h))` when monitor info
+/// is unavailable.
+pub(crate) fn clamp_size_to_work_area(
+    requested_w: f64,
+    requested_h: f64,
+    min_w: f64,
+    min_h: f64,
+    work_area_logical: Option<(f64, f64)>,
+    max_ratio: f64,
+) -> (f64, f64) {
+    let req_w = if requested_w.is_finite() && requested_w > 0.0 {
+        requested_w
+    } else {
+        min_w
+    };
+    let req_h = if requested_h.is_finite() && requested_h > 0.0 {
+        requested_h
+    } else {
+        min_h
+    };
+    let Some((wa_w, wa_h)) = work_area_logical.filter(|(w, h)| {
+        w.is_finite() && h.is_finite() && *w >= MIN_VALID_MAIN_DIM as f64 && *h >= MIN_VALID_MAIN_DIM as f64
+    }) else {
+        return (req_w.max(min_w), req_h.max(min_h));
+    };
+    let ratio = max_ratio.clamp(0.5, 1.0);
+    let eff_min_w = min_w.min(wa_w);
+    let eff_min_h = min_h.min(wa_h);
+    let cap_w = (wa_w * ratio).floor().max(eff_min_w).min(wa_w);
+    let cap_h = (wa_h * ratio).floor().max(eff_min_h).min(wa_h);
+    (req_w.clamp(eff_min_w, cap_w), req_h.clamp(eff_min_h, cap_h))
+}
+
+/// Build an updated `SavedTheaterGeometry` snapshot while guarding against collapsed/invalid
+/// dimensions and preserving the last known normal (unmaximized) size when closing from a
+/// maximized state.
+pub(crate) fn sanitize_saved_theater_geometry(
+    logical_size: Option<(f64, f64)>,
+    was_maximized: bool,
+    previous: Option<SavedTheaterGeometry>,
+    default_size: (f64, f64),
+    min_size: (f64, f64),
+) -> Option<SavedTheaterGeometry> {
+    let min_accept_w = (min_size.0 * 0.5).max(MIN_VALID_MAIN_DIM as f64);
+    let min_accept_h = (min_size.1 * 0.5).max(MIN_VALID_MAIN_DIM as f64);
+    let valid_live = logical_size.filter(|(w, h)| {
+        w.is_finite() && h.is_finite() && *w >= min_accept_w && *h >= min_accept_h
+    });
+    if was_maximized {
+        let (norm_w, norm_h) = previous
+            .map(|p| (p.width, p.height))
+            .unwrap_or(default_size);
+        return Some(SavedTheaterGeometry {
+            width: norm_w.max(min_size.0),
+            height: norm_h.max(min_size.1),
+            was_maximized: true,
+        });
+    }
+    let (w, h) = valid_live?;
+    Some(SavedTheaterGeometry {
+        width: w.round().max(min_size.0),
+        height: h.round().max(min_size.1),
+        was_maximized: false,
+    })
+}
+
+fn current_monitor_work_area_logical(window: &tauri::WebviewWindow) -> Option<(f64, f64)> {
+    let monitor = window.current_monitor().ok().flatten()?;
+    let scale = monitor.scale_factor();
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let wa = monitor.work_area().size;
+    let w = (wa.width as f64) / scale;
+    let h = (wa.height as f64) / scale;
+    if w >= MIN_VALID_MAIN_DIM as f64 && h >= MIN_VALID_MAIN_DIM as f64 {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+fn current_window_logical_inner_size(window: &tauri::WebviewWindow) -> Option<(f64, f64)> {
+    let size = window.inner_size().ok()?;
+    let scale = window.scale_factor().ok().unwrap_or(1.0);
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    Some(((size.width as f64) / scale, (size.height as f64) / scale))
+}
+
+fn theater_geometry_file_path(app_handle: &AppHandle) -> Option<std::path::PathBuf> {
+    app_handle
+        .path()
+        .app_local_data_dir()
+        .ok()
+        .map(|dir| dir.join(THEATER_GEOMETRY_FILENAME))
+}
+
+fn load_persisted_theater_geometry(app_handle: &AppHandle) -> Option<SavedTheaterGeometry> {
+    let path = theater_geometry_file_path(app_handle)?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let parsed = serde_json::from_str::<SavedTheaterGeometry>(&raw).ok()?;
+    if parsed.width.is_finite()
+        && parsed.height.is_finite()
+        && parsed.width >= MIN_VALID_MAIN_DIM as f64
+        && parsed.height >= MIN_VALID_MAIN_DIM as f64
+    {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+fn save_persisted_theater_geometry(app_handle: &AppHandle, geom: SavedTheaterGeometry) {
+    let Some(path) = theater_geometry_file_path(app_handle) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(&geom) {
+        let _ = std::fs::write(path, json);
+    }
+}
 
 /// Guard against Win32 iconic coordinates (`(-32000, -32000)`) or zero/collapsed sizes
 /// when snapshotting `main`'s pre-modal geometry.
@@ -184,10 +326,12 @@ pub struct WindowManager {
     companion_hidden_for_modal: Mutex<bool>,
     wardrobe_preview_active: Mutex<bool>,
     in_place_modal: Mutex<Option<InPlaceModalState>>,
+    saved_theater_geometry: Mutex<Option<SavedTheaterGeometry>>,
 }
 
 impl WindowManager {
     pub fn new(app_handle: AppHandle) -> Self {
+        let initial_theater_geom = load_persisted_theater_geometry(&app_handle);
         Self {
             app_handle,
             managed_windows: Mutex::new(HashMap::new()),
@@ -195,6 +339,29 @@ impl WindowManager {
             companion_hidden_for_modal: Mutex::new(false),
             wardrobe_preview_active: Mutex::new(false),
             in_place_modal: Mutex::new(None),
+            saved_theater_geometry: Mutex::new(initial_theater_geom),
+        }
+    }
+
+    fn snapshot_theater_geometry(&self, main: &tauri::WebviewWindow) {
+        let was_maximized = main.is_maximized().unwrap_or(false);
+        let logical_size = current_window_logical_inner_size(main);
+        let updated = {
+            let mut slot = self.saved_theater_geometry.lock().unwrap();
+            let next = sanitize_saved_theater_geometry(
+                logical_size,
+                was_maximized,
+                *slot,
+                (1440.0, 900.0),
+                (960.0, 620.0),
+            );
+            if let Some(geom) = next {
+                *slot = Some(geom);
+            }
+            next
+        };
+        if let Some(geom) = updated {
+            save_persisted_theater_geometry(&self.app_handle, geom);
         }
     }
 
@@ -437,6 +604,7 @@ impl WindowManager {
                             let _ = child.destroy();
                         }
                     } else if prev_id == "theater" {
+                        self.snapshot_theater_geometry(&main);
                         let _ = self
                             .app_handle
                             .state::<crate::sandbox_protocol::SandboxProxyCache>()
@@ -458,17 +626,69 @@ impl WindowManager {
                     self.app_handle
                         .state::<crate::native_stage::NativeStageBridge>()
                         .set_modal_suppressed(true);
-                    if main.is_maximized().unwrap_or(false) {
-                        let _ = main.unmaximize();
-                    }
                     let _ = main.set_always_on_top(false);
                     let _ = main.set_ignore_cursor_events(false);
                     let _ = main.set_shadow(true);
                     let min_w = descriptor.min_width.unwrap_or(960.0);
                     let min_h = descriptor.min_height.unwrap_or(620.0);
                     let _ = main.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
-                    let _ = main.set_size(tauri::LogicalSize::new(descriptor.width, descriptor.height));
-                    let _ = main.center();
+                    if descriptor.id == "theater" {
+                        let work_area = current_monitor_work_area_logical(&main);
+                        let saved_theater = {
+                            let mut slot = self.saved_theater_geometry.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = load_persisted_theater_geometry(&self.app_handle);
+                            }
+                            *slot
+                        };
+                        let (target_w, target_h, restore_maximized) = match saved_theater {
+                            Some(geom) => {
+                                let (w, h) = clamp_size_to_work_area(
+                                    geom.width,
+                                    geom.height,
+                                    min_w,
+                                    min_h,
+                                    work_area,
+                                    if geom.was_maximized {
+                                        THEATER_WORK_AREA_DEFAULT_RATIO
+                                    } else {
+                                        1.0
+                                    },
+                                );
+                                (w, h, geom.was_maximized)
+                            }
+                            None => {
+                                let (w, h) = clamp_size_to_work_area(
+                                    descriptor.width,
+                                    descriptor.height,
+                                    min_w,
+                                    min_h,
+                                    work_area,
+                                    THEATER_WORK_AREA_DEFAULT_RATIO,
+                                );
+                                (w, h, false)
+                            }
+                        };
+                        if main.is_maximized().unwrap_or(false) && !restore_maximized {
+                            let _ = main.unmaximize();
+                        }
+                        if !restore_maximized {
+                            let _ = main.set_size(tauri::LogicalSize::new(target_w, target_h));
+                            let _ = main.center();
+                        } else {
+                            if !main.is_maximized().unwrap_or(false) {
+                                let _ = main.set_size(tauri::LogicalSize::new(target_w, target_h));
+                                let _ = main.center();
+                                let _ = main.maximize();
+                            }
+                        }
+                    } else {
+                        if main.is_maximized().unwrap_or(false) {
+                            let _ = main.unmaximize();
+                        }
+                        let _ = main.set_size(tauri::LogicalSize::new(descriptor.width, descriptor.height));
+                        let _ = main.center();
+                    }
                 }
                 let _ = main.set_always_on_top(false);
                 let _ = main.show();
@@ -654,6 +874,9 @@ impl WindowManager {
                     crate::memory_release::trim_current_process_working_set_best_effort();
                 }
                 if let Some(main) = self.app_handle.get_webview_window("main") {
+                    if id == "theater" {
+                        self.snapshot_theater_geometry(&main);
+                    }
                     let _ = main.set_shadow(false);
                     let _ = main.set_min_size(Some(tauri::LogicalSize::new(480.0, 360.0)));
                     restore_saved_main_geometry(&main, &state.saved);
@@ -1035,5 +1258,105 @@ mod tests {
         assert!(fixture.0.borrow().is_empty());
         present_existing(&fixture, true).unwrap();
         assert_eq!(*fixture.0.borrow(), vec!["show", "unminimize", "focus"]);
+    }
+
+    #[test]
+    fn clamp_size_to_work_area_protects_high_dpi_laptops_and_falls_back_cleanly() {
+        // 150%-scaled 1080p laptop: logical 1280x720 minus ~40px taskbar = 1280x680 work area.
+        let (w150, h150) = clamp_size_to_work_area(
+            1440.0,
+            900.0,
+            960.0,
+            620.0,
+            Some((1280.0, 680.0)),
+            THEATER_WORK_AREA_DEFAULT_RATIO,
+        );
+        assert_eq!((w150, h150), (1177.0, 625.0));
+
+        // 125%-scaled 1080p laptop: logical 1536x824 work area.
+        let (w125, h125) = clamp_size_to_work_area(
+            1440.0,
+            900.0,
+            960.0,
+            620.0,
+            Some((1536.0, 824.0)),
+            THEATER_WORK_AREA_DEFAULT_RATIO,
+        );
+        assert_eq!((w125, h125), (1413.0, 758.0));
+
+        // 100% 1080p desktop: 1440x900 fits within 92% of 1920x1040 cleanly.
+        let (w100, h100) = clamp_size_to_work_area(
+            1440.0,
+            900.0,
+            960.0,
+            620.0,
+            Some((1920.0, 1040.0)),
+            THEATER_WORK_AREA_DEFAULT_RATIO,
+        );
+        assert_eq!((w100, h100), (1440.0, 900.0));
+
+        // Unavailable monitor info falls back to requested dimensions clamped by min size.
+        let (w_none, h_none) = clamp_size_to_work_area(
+            1440.0,
+            900.0,
+            960.0,
+            620.0,
+            None,
+            THEATER_WORK_AREA_DEFAULT_RATIO,
+        );
+        assert_eq!((w_none, h_none), (1440.0, 900.0));
+    }
+
+    #[test]
+    fn sanitize_saved_theater_geometry_preserves_normal_size_on_maximize_and_rejects_collapsed() {
+        let normal = sanitize_saved_theater_geometry(
+            Some((1520.0, 920.0)),
+            false,
+            None,
+            (1440.0, 900.0),
+            (960.0, 620.0),
+        )
+        .expect("valid unmaximized size should persist");
+        assert_eq!(
+            normal,
+            SavedTheaterGeometry {
+                width: 1520.0,
+                height: 920.0,
+                was_maximized: false,
+            }
+        );
+
+        // Closing while maximized keeps the previous normal dimensions and flips was_maximized.
+        let maximized = sanitize_saved_theater_geometry(
+            Some((1920.0, 1040.0)),
+            true,
+            Some(normal),
+            (1440.0, 900.0),
+            (960.0, 620.0),
+        )
+        .expect("maximized close should persist");
+        assert_eq!(
+            maximized,
+            SavedTheaterGeometry {
+                width: 1520.0,
+                height: 920.0,
+                was_maximized: true,
+            }
+        );
+
+        // Collapsed/iconic unmaximized sizes are rejected.
+        assert!(sanitize_saved_theater_geometry(
+            Some((160.0, 28.0)),
+            false,
+            Some(normal),
+            (1440.0, 900.0),
+            (960.0, 620.0),
+        )
+        .is_none());
+
+        // JSON round-trip check.
+        let serialized = serde_json::to_string(&maximized).unwrap();
+        let deserialized: SavedTheaterGeometry = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized, maximized);
     }
 }

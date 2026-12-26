@@ -15,6 +15,14 @@ export interface SandboxProxyConfig {
   localGallery?: SandboxLocalGalleryMap | null;
 }
 
+const FONTAWESOME_CSS_RE = /(?:font-?awesome|fontawesome)[^?#]*\.css(?:[?#]|$)/i;
+
+export function isFontAwesomeStylesheetUrl(rawUrl: string): boolean {
+  const clean = String(rawUrl || "").trim();
+  if (!clean || clean.startsWith("data:") || clean.startsWith("blob:")) return false;
+  return FONTAWESOME_CSS_RE.test(clean);
+}
+
 const VENDOR_URL_MATCHERS: Array<{ key: SandboxVendorKey; file: string; re: RegExp }> = [
   { key: "vue", file: "vue.global.prod.js", re: /\bvue(?:\.global|\.runtime)?(?:\.prod)?(?:\.min)?\.js(?:[?#]|$)/i },
   { key: "jquery", file: "jquery.min.js", re: /\bjquery(?:[-@.\d]+)?(?:\.slim)?(?:\.min)?\.js(?:[?#]|$)/i },
@@ -26,7 +34,7 @@ const VENDOR_URL_MATCHERS: Array<{ key: SandboxVendorKey; file: string; re: RegE
   {
     key: "icons",
     file: "icons.min.css",
-    re: /(?:font-?awesome|fontawesome)[^?#]*\.css(?:[?#]|$)/i,
+    re: FONTAWESOME_CSS_RE,
   },
 ];
 
@@ -167,6 +175,14 @@ export function rewriteSandboxResourceUrl(
 
   const localVendor = matchLocalVendorForUrl(resolved, config.vendorBasePath);
   if (localVendor) {
+    // Allow online FontAwesome CDN stylesheets through `/proxy` so full vector glyphs load when
+    // online, while falling back to local `icons.min.css` offline or when the proxy request fails.
+    if (localVendor.key === "icons" && config.proxyAvailable && /^https?:\/\//i.test(resolved)) {
+      return {
+        url: `/proxy?url=${encodeURIComponent(resolved)}`,
+        proxied: true,
+      };
+    }
     return { url: localVendor.localUrl, matchedVendor: localVendor.key, proxied: false };
   }
 

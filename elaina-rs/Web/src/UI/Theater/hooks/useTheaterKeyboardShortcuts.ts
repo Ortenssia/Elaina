@@ -6,7 +6,7 @@ import {
   type TheaterStoryNode,
 } from "../../../Service/theaterApi";
 import type { CardGalleryItem } from "../cardGallery";
-import type { CodexSection } from "../TheaterCodexView";
+import type { CodexSection, TheaterCodexWorldbookJump } from "../TheaterCodexView";
 import type {
   TheaterChapterIndexEntry,
   TheaterContextMenuState,
@@ -71,6 +71,9 @@ export interface UseTheaterKeyboardShortcutsParams {
   sending: boolean;
   shortcutsHelpOpen: boolean;
   syncOpen: boolean;
+  quickReplyBarOpen?: boolean;
+  dockOverlayOpen?: boolean;
+  onCloseStatusDock?: () => void;
   showNotice: (msg: string) => void;
   sparksPopoverOpen: boolean;
   storyNodesLength: number;
@@ -95,6 +98,9 @@ export interface UseTheaterKeyboardShortcutsParams {
   setCodexInitialSection: React.Dispatch<React.SetStateAction<CodexSection>>;
   setCodexInitialWorldbookSeed: React.Dispatch<
     React.SetStateAction<{ id: number; name: string; content: string } | null>
+  >;
+  setCodexInitialWorldbookJump?: React.Dispatch<
+    React.SetStateAction<TheaterCodexWorldbookJump | null>
   >;
   setCodexOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setComposerCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
@@ -122,6 +128,7 @@ export interface UseTheaterKeyboardShortcutsParams {
   setSelectionAnchor: React.Dispatch<React.SetStateAction<TheaterSelectionAnchor | null>>;
   setShortcutsHelpOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSyncOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setQuickReplyBarOpen?: React.Dispatch<React.SetStateAction<boolean>>;
   setSparksPopoverOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setStopping: React.Dispatch<React.SetStateAction<boolean>>;
   setToolkitMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -180,6 +187,10 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
 
       // 2. Unified layered `Escape` dismissal (works cleanly across all layers)
       if (e.key === "Escape") {
+        // Yield to already-handled Escape events (e.g. Radix Select portal DismissableLayer)
+        if (e.defaultPrevented || document.querySelector("[data-elaina-select-content]")) {
+          return;
+        }
         if (p.contextMenu) {
           e.preventDefault();
           p.setContextMenu(null);
@@ -285,6 +296,7 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
           p.setCodexOpen(false);
           p.setCodexInitialPresetSubTab(undefined);
           p.setCodexInitialWorldbookSeed(null);
+          p.setCodexInitialWorldbookJump?.(null);
           p.setCodexInitialModelTarget(null);
           return;
         }
@@ -301,6 +313,16 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         if (p.drawerOpen) {
           e.preventDefault();
           p.setDrawerOpen(false);
+          return;
+        }
+        if (p.quickReplyBarOpen && p.setQuickReplyBarOpen) {
+          e.preventDefault();
+          p.setQuickReplyBarOpen(false);
+          return;
+        }
+        if (p.dockOverlayOpen && p.onCloseStatusDock) {
+          e.preventDefault();
+          p.onCloseStatusDock();
           return;
         }
         if (p.sendingRef.current && p.activeSessionIdRef.current) {
@@ -326,7 +348,7 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         const keyLower = e.key.toLowerCase();
         if (keyLower === "f" && !p.codexOpen && !p.cgStudioOpen && !p.workshopOpen) {
           e.preventDefault();
-          p.setSearchOpen(true);
+          p.setSearchOpen((v) => !v);
           return;
         }
         if (keyLower === "1") {
@@ -409,7 +431,14 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         return;
       }
 
-      // 4. Block single-key reading shortcuts when typing or any modal/drawer/overlay is open
+      // 4. Allow `?` to toggle the shortcuts cheat-sheet OFF even while it is open
+      if (!inEditable && !e.altKey && e.key === "?" && p.shortcutsHelpOpen) {
+        e.preventDefault();
+        p.setShortcutsHelpOpen(false);
+        return;
+      }
+
+      // 5. Block single-key reading shortcuts when typing or any modal/drawer/overlay is open
       const modalBlocking =
         inEditable ||
         p.codexOpen ||
@@ -421,6 +450,7 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         Boolean(p.openingPickerState) ||
         p.galleryOpen ||
         Boolean(p.lightboxState) ||
+        p.syncOpen ||
         p.notesOpen ||
         p.backlogOpen ||
         p.drawerOpen ||
@@ -578,6 +608,12 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
     p.selectionAnchor,
     p.sending,
     p.shortcutsHelpOpen,
+    p.syncOpen,
+    p.quickReplyBarOpen,
+    p.dockOverlayOpen,
+    p.onCloseStatusDock,
+    p.setCodexInitialWorldbookJump,
+    p.setQuickReplyBarOpen,
     p.showNotice,
     p.sparksPopoverOpen,
     p.storyNodesLength,

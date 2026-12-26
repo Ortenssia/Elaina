@@ -1,22 +1,27 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   TheaterCharacterCard,
+  TheaterMemoryTable,
   TheaterPreset,
   TheaterRegexScript,
   TheaterSession,
+  TheaterStoryNode,
   TheaterWorldbook,
 } from "../../Service/theaterApi";
 import {
   broadcastTheaterHostEvent,
   broadcastTheaterPeerMessage,
+  clearWidgetPromptInjections,
   dispatchSandboxHostRpc,
   getSessionBootReplayItems,
   registerSessionPromptReadyInterceptor,
   resolveSandboxHostUrl,
+  setWidgetPromptInjections,
   subscribeTheaterHostEvents,
   subscribeTheaterPeerMessages,
   validateSandboxMessageEvent,
 } from "../../Service/theaterBridgeHost";
+import type { QuickReplySet } from "./TheaterQuickReplyBar";
 import {
   SANDBOX_CHANNEL,
   type HostToSandboxMessage,
@@ -24,6 +29,7 @@ import {
   type SandboxHealthReport,
   type SandboxLocalGalleryMap,
   type SandboxSeedContext,
+  type SandboxSessionHydrationCapability,
 } from "../../Sandbox/types";
 import {
   resolveSmartThemeTokens,
@@ -93,6 +99,14 @@ export interface TheaterHtmlWidgetProps {
   onCardUpdated?: (card: TheaterCharacterCard) => void;
   onGlobalRegexUpdated?: (regexes: TheaterRegexScript[]) => void;
   onTriggerContinue?: () => void;
+  onContentBoundsChange?: (bounds: { contentInsetRight: number }) => void;
+  onSessionInjectedStylesChange?: (styles: string[]) => void;
+  onSessionHydrationCapabilityChange?: (cap: SandboxSessionHydrationCapability) => void;
+  onSessionFragmentHydratorReady?: (
+    hydrator:
+      | ((fragments: Record<string, string>, messageId?: number) => Promise<Record<string, string>>)
+      | null,
+  ) => void;
 }
 
 function hashQuick(input: string): string {
@@ -165,6 +179,9 @@ function computeHeavySeedSignature(seed: SandboxSeedContext): string {
   if (seed.worldbookNames?.length) {
     h = mixFnv(h, `W:${seed.worldbookNames.join(",")}`);
   }
+  if (seed.globalWorldbookNames?.length) {
+    h = mixFnv(h, `GW:${seed.globalWorldbookNames.join(",")}`);
+  }
   if (seed.charWorldbookNames) {
     h = mixFnv(
       h,
@@ -174,8 +191,16 @@ function computeHeavySeedSignature(seed: SandboxSeedContext): string {
   if (seed.presetNames?.length) {
     h = mixFnv(h, `PN:${seed.presetNames.join(",")}`);
   }
+  const memTables = Array.isArray(seed.memoryTables) ? seed.memoryTables : [];
+  if (memTables.length > 0) {
+    h = mixFnv(h, `MT:${JSON.stringify(memTables)}`);
+  }
+  const qrSets = seed.quickReplySets ?? [];
+  if (qrSets.length > 0) {
+    h = mixFnv(h, `QR:${JSON.stringify(qrSets)}`);
+  }
 
-  return `${lore.length}:${preset?.prompts?.length ?? 0}:${regexes.length}:${galleryEntries.length}:${(h >>> 0).toString(36)}`;
+  return `${lore.length}:${preset?.prompts?.length ?? 0}:${regexes.length}:${galleryEntries.length}:${memTables.length}:${qrSets.length}:${(h >>> 0).toString(36)}`;
 }
 
 /**
@@ -199,6 +224,98 @@ const RESERVED_HOST_CUSTOM_EVENTS = new Set([
   "chat_completion_prompt_ready",
   "chat_completion_settings_ready",
 ]);
+
+function resolveScrollableStageBounds(containerEl: HTMLElement | null): {
+  clipTop: number;
+  clipBottom: number;
+  stageHeight: number;
+} {
+  let clipTop = 0;
+  let clipBottom = typeof window !== "undefined" ? window.innerHeight : 760;
+  let stageHeight = clipBottom;
+  let foundScrollAncestor = false;
+
+  // Walk strictly ABOVE `containerEl` (`containerRef.current`, which has `overflow-y: hidden`
+  // and tightly hugs the iframe height). Including `containerEl` would intersect with the
+  // iframe's own height and create a downward feedback ratchet when `--elaina-stage-vh` updates.
+  for (
+    let node = containerEl?.parentElement ?? null;
+    node && node !== document.body && node !== document.documentElement;
+    node = node.parentElement
+  ) {
+    const cs = window.getComputedStyle(node);
+    const oy = cs.overflowY;
+    if (oy === "visible") continue;
+    const r = node.getBoundingClientRect();
+    clipTop = Math.max(clipTop, r.top);
+    clipBottom = Math.min(clipBottom, r.bottom);
+    if (!foundScrollAncestor && (oy === "auto" || oy === "scroll" || oy === "overlay")) {
+      let candidateH = node.clientHeight > 0 ? node.clientHeight : r.height;
+      // Inside content-hugging modals with `max-height` (e.g. `max-h-[94vh]` without fixed `height`),
+      // `node.clientHeight` shrinks to fit the iframe; derive the modal's true viewport budget from
+      // computed `maxHeight` minus sibling header chrome so `--elaina-stage-vh` never ratchets down.
+      const maxH = Number.parseFloat(cs.maxHeight);
+      if (Number.isFinite(maxH) && maxH > candidateH) {
+        candidateH = maxH;
+      } else if (node.parentElement) {
+        const pCs = window.getComputedStyle(node.parentElement);
+        const pMaxH = Number.parseFloat(pCs.maxHeight);
+        if (Number.isFinite(pMaxH) && pMaxH > 0) {
+          const nonScrollChrome = Math.max(0, node.parentElement.clientHeight - node.clientHeight);
+          const modalBudget = pMaxH - nonScrollChrome;
+          if (modalBudget > candidateH) {
+            candidateH = modalBudget;
+          }
+        }
+      }
+      if (candidateH > 0) {
+        stageHeight = candidateH;
+        foundScrollAncestor = true;
+      }
+    }
+  }
+
+  if (!foundScrollAncestor) {
+    const clippedH = clipBottom - clipTop;
+    stageHeight =
+      clippedH > 0 ? clippedH : typeof window !== "undefined" ? window.innerHeight : 760;
+  }
+
+  return {
+    clipTop,
+    clipBottom,
+    stageHeight: Math.max(240, Math.round(stageHeight)),
+  };
+}
+
+function computeVisibleViewportSlice(
+  iframeEl: HTMLIFrameElement | null,
+  containerEl: HTMLElement | null,
+): { top: number; height: number; stageHeight: number } {
+  const { clipTop, clipBottom, stageHeight } = resolveScrollableStageBounds(containerEl);
+  if (!iframeEl) {
+    return { top: 0, height: stageHeight, stageHeight };
+  }
+  const rect = iframeEl.getBoundingClientRect();
+  let top = Math.max(0, clipTop - rect.top);
+  let bottom = Math.max(top, Math.min(rect.height, clipBottom - rect.top));
+  // Keep a usable minimum slice when only a sliver of the iframe is on screen.
+  const minSlice = Math.min(rect.height, 240);
+  if (bottom - top < minSlice) {
+    if (top + minSlice <= rect.height) {
+      bottom = top + minSlice;
+    } else {
+      bottom = rect.height;
+      top = Math.max(0, bottom - minSlice);
+    }
+  }
+  const height = Math.max(1, bottom - top);
+  return {
+    top: Math.round(top),
+    height: Math.round(height),
+    stageHeight,
+  };
+}
 
 /**
  * Isolated `elaina-sandbox` iframe host component with origin-pinned JSON-RPC routing,
@@ -233,11 +350,17 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   onCardUpdated,
   onGlobalRegexUpdated,
   onTriggerContinue,
+  onContentBoundsChange,
+  onSessionInjectedStylesChange,
+  onSessionHydrationCapabilityChange,
+  onSessionFragmentHydratorReady,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [isVisibleToMount, setIsVisibleToMount] = useState<boolean>(!lazyMount);
-  const [frameHeight, setFrameHeight] = useState<number>(Math.max(minHeight, 160));
+  const [frameHeight, setFrameHeight] = useState<number>(
+    Math.min(maxHeight, Math.max(minHeight, 160)),
+  );
   const [diagnostics, setDiagnostics] = useState<SandboxDiagnosticsSnapshot | null>(null);
   const [health, setHealth] = useState<SandboxHealthReport | null>(null);
   const [bypassCircuitBreaker, setBypassCircuitBreaker] = useState(false);
@@ -280,6 +403,29 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     return `${styleBlock}\n${raw}`;
   }, [widget.html, sharedStyles]);
 
+  const likelyFullViewportWidget = useMemo(() => {
+    if (isSessionScriptHost) return false;
+    const h = effectiveHtml;
+    if (!h) return false;
+    if (widget.isStatusWidget) {
+      if (/<canvas\b/i.test(h)) return true;
+      return (
+        /(?:^|[}\s,])(?:html|body)(?:\s*,\s*(?:html|body))*\s*\{[^}]*?(?:^|[;\s])(?:min-)?height\s*:\s*(?:100(?:d|s|l)?vh\b|100%(?![\w.%]))/im.test(
+          h,
+        ) ||
+        /<body\b[^>]*\bstyle\s*=\s*["'][^"']*(?:min-)?height\s*:\s*(?:100(?:d|s|l)?vh\b|100%(?![\w.%]))/i.test(
+          h,
+        )
+      );
+    }
+    return (
+      /(?:100|[7-9]\d)(?:d|s|l)?vh\b/i.test(h) ||
+      /(?:^|[;{\s])(?:min-)?height\s*:\s*100%(?![\w.%])/i.test(h) ||
+      /position\s*:\s*fixed\b/i.test(h) ||
+      /<canvas\b/i.test(h)
+    );
+  }, [effectiveHtml, isSessionScriptHost, widget.isStatusWidget]);
+
   const htmlHash = useMemo(() => hashQuick(effectiveHtml), [effectiveHtml]);
   const instanceId = useMemo(
     () =>
@@ -307,9 +453,35 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   heightBoundsRef.current = { minHeight, maxHeight };
   const mountedRef = useRef(false);
   const lastHeavySeedSigRef = useRef<string>("");
+
+  // Pre-size full-viewport / canvas / fixed-app iframes to the true scrollable stage height
+  // before sandbox boot so scripts reading `window.innerHeight` on `DOMContentLoaded` never see 160px.
+  useLayoutEffect(() => {
+    if (!isVisibleToMount || !likelyFullViewportWidget || mountedRef.current) return;
+    const { stageHeight } = resolveScrollableStageBounds(containerRef.current);
+    const { minHeight: minH, maxHeight: maxH } = heightBoundsRef.current;
+    const initialTarget = Math.min(
+      maxH,
+      Math.max(minH, Math.max(460, Math.round(stageHeight - 16))),
+    );
+    setFrameHeight((prev) => (prev < initialTarget ? initialTarget : prev));
+  }, [isVisibleToMount, likelyFullViewportWidget, instanceId]);
   const pendingPromptReadyRef = useRef(
     new Map<string, { resolve: (chat: Array<Record<string, unknown>>) => void; timerId: number }>(),
   );
+  const pendingHydrateRef = useRef(
+    new Map<
+      string,
+      {
+        resolve: (fragments: Record<string, string>) => void;
+        timerId: number;
+        fallback: Record<string, string>;
+      }
+    >(),
+  );
+  const lastContentInsetRightRef = useRef<number | null>(null);
+  const lastSessionStylesSigRef = useRef<string>("");
+  const lastHydrationCapSigRef = useRef<string>("");
   const callbacksRef = useRef({
     onDiagnosticsChange,
     onUpdateStatData,
@@ -328,6 +500,10 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     onCardUpdated,
     onGlobalRegexUpdated,
     onTriggerContinue,
+    onContentBoundsChange,
+    onSessionInjectedStylesChange,
+    onSessionHydrationCapabilityChange,
+    onSessionFragmentHydratorReady,
   });
   callbacksRef.current = {
     onDiagnosticsChange,
@@ -347,6 +523,10 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     onCardUpdated,
     onGlobalRegexUpdated,
     onTriggerContinue,
+    onContentBoundsChange,
+    onSessionInjectedStylesChange,
+    onSessionHydrationCapabilityChange,
+    onSessionFragmentHydratorReady,
   };
 
   const postToSandbox = (payload: HostToSandboxMessage) => {
@@ -364,7 +544,8 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   postToSandboxRef.current = postToSandbox;
 
   // Report the iframe-local slice visible inside the Theater scroll containers so the sandbox can
-  // pin full-screen `position: fixed` overlays (card modals/lightboxes) to what the user can see.
+  // pin full-screen `position: fixed` overlays (card modals/lightboxes) to what the user can see
+  // and resolve `--elaina-stage-vh` against the real scrollable stage/modal height.
   useEffect(() => {
     if (!themeHandshakeDone) return;
     const frame = iframeRef.current;
@@ -375,39 +556,16 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
       rafId = 0;
       const el = iframeRef.current;
       if (!el) return;
-      const rect = el.getBoundingClientRect();
-      let clipTop = 0;
-      let clipBottom = window.innerHeight;
-      for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
-        const overflowY = window.getComputedStyle(node).overflowY;
-        if (overflowY === "visible") continue;
-        const r = node.getBoundingClientRect();
-        clipTop = Math.max(clipTop, r.top);
-        clipBottom = Math.min(clipBottom, r.bottom);
-      }
-      let top = Math.max(0, clipTop - rect.top);
-      let bottom = Math.max(top, Math.min(rect.height, clipBottom - rect.top));
-      // Keep a usable minimum slice when only a sliver of the iframe is on screen.
-      const minSlice = Math.min(rect.height, 240);
-      if (bottom - top < minSlice) {
-        if (top + minSlice <= rect.height) {
-          bottom = top + minSlice;
-        } else {
-          bottom = rect.height;
-          top = Math.max(0, bottom - minSlice);
-        }
-      }
-      const height = Math.max(1, bottom - top);
-      const stageHeight = Math.max(240, Math.round(clipBottom - clipTop));
-      const key = `${Math.round(top)}:${Math.round(height)}:${stageHeight}`;
+      const { top, height, stageHeight } = computeVisibleViewportSlice(el, containerRef.current);
+      const key = `${top}:${height}:${stageHeight}`;
       if (key === last) return;
       last = key;
       postToSandboxRef.current({
         channel: SANDBOX_CHANNEL,
         instanceId,
         type: "elaina_sandbox_visible_viewport",
-        top: Math.round(top),
-        height: Math.round(height),
+        top,
+        height,
         stageHeight,
       });
     };
@@ -415,17 +573,19 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
       if (!rafId) rafId = window.requestAnimationFrame(measure);
     };
     schedule();
-    // Attach scroll listeners ONLY to actual scrollable ancestors of this iframe (plus `window`),
-    // avoiding global capture-phase scroll notifications from unrelated side drawers/modals.
+    // Attach scroll & resize listeners ONLY to actual scrollable ancestors above `containerRef`
+    // (plus `window`), so composer collapse / Zen mode / modal resize update `stageHeight` immediately.
     const scrollTargets: Array<Window | HTMLElement> = [window];
+    const scrollElements: HTMLElement[] = [];
     for (
-      let node = frame.parentElement;
-      node && node !== document.body;
+      let node = containerRef.current?.parentElement ?? frame.parentElement;
+      node && node !== document.body && node !== document.documentElement;
       node = node.parentElement
     ) {
       const oy = window.getComputedStyle(node).overflowY;
       if (oy === "auto" || oy === "scroll" || oy === "overlay") {
         scrollTargets.push(node);
+        scrollElements.push(node);
       }
     }
     for (const target of scrollTargets) {
@@ -434,6 +594,9 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     window.addEventListener("resize", schedule);
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
     ro?.observe(frame);
+    for (const scrollEl of scrollElements) {
+      ro?.observe(scrollEl);
+    }
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       for (const target of scrollTargets) {
@@ -446,10 +609,30 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
 
   useLayoutEffect(() => {
     mountedRef.current = false;
+    lastContentInsetRightRef.current = null;
+    lastSessionStylesSigRef.current = "";
+    lastHydrationCapSigRef.current = "";
     setDiagnostics(null);
     setHealth(null);
     setDiagExpanded(false);
     setThemeHandshakeDone(false);
+
+    const reportHydrationCapability = (cap: SandboxSessionHydrationCapability | undefined) => {
+      if (!isSessionScriptHostRef.current || !cap || typeof cap !== "object") return;
+      const normalized: SandboxSessionHydrationCapability = {
+        hasDomObserver: Boolean(cap.hasDomObserver),
+        hasRenderListener: Boolean(cap.hasRenderListener),
+        injectedStyleCount:
+          typeof cap.injectedStyleCount === "number" && Number.isFinite(cap.injectedStyleCount)
+            ? Math.max(0, Math.floor(cap.injectedStyleCount))
+            : 0,
+      };
+      const sig = `${normalized.hasDomObserver ? 1 : 0}:${normalized.hasRenderListener ? 1 : 0}:${normalized.injectedStyleCount}`;
+      if (sig !== lastHydrationCapSigRef.current) {
+        lastHydrationCapSigRef.current = sig;
+        callbacksRef.current.onSessionHydrationCapabilityChange?.(normalized);
+      }
+    };
 
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
@@ -481,6 +664,28 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         return;
       }
 
+      // Handle raw (non-channel-wrapped) prompt injection sync messages from any sandbox iframe.
+      if (
+        rawData &&
+        typeof rawData === "object" &&
+        rawData.type === "elaina_prompt_injections_updated" &&
+        rawData.channel !== SANDBOX_CHANNEL
+      ) {
+        const injData = rawData as {
+          sessionId?: string | null;
+          widgetId?: string;
+          injections?: unknown;
+          prompts?: unknown;
+        };
+        const targetSid = injData.sessionId ?? sessionIdRef.current;
+        const widgetKey =
+          typeof injData.widgetId === "string" && injData.widgetId.trim()
+            ? injData.widgetId.trim()
+            : instanceId;
+        setWidgetPromptInjections(targetSid, widgetKey, injData.injections ?? injData.prompts ?? []);
+        return;
+      }
+
       // Relay card-defined `window.parent.postMessage(...)` payloads strictly between sibling
       // iframes in the same Theater session without ever exposing the host DOM.
       if (
@@ -507,6 +712,20 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
               tauriLeakDetected: true,
             }));
           }
+          // Send real scrollable stage height strictly BEFORE `elaina_sandbox_mount` (FIFO postMessage)
+          // so `--elaina-stage-vh` is already accurate before card HTML/CSS/DOMContentLoaded runs.
+          const initialViewport = computeVisibleViewportSlice(
+            iframeRef.current,
+            containerRef.current,
+          );
+          postToSandbox({
+            channel: SANDBOX_CHANNEL,
+            instanceId,
+            type: "elaina_sandbox_visible_viewport",
+            top: initialViewport.top,
+            height: initialViewport.height,
+            stageHeight: initialViewport.stageHeight,
+          });
           postToSandbox({
             channel: SANDBOX_CHANNEL,
             instanceId,
@@ -520,27 +739,98 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           break;
         }
         case "elaina_sandbox_scripts_ready": {
-          if (isSessionScriptHostRef.current && sessionIdRef.current) {
-            const missed = getSessionBootReplayItems(sessionIdRef.current, instanceId);
-            for (const item of missed) {
-              if (item.kind === "peer_message") {
-                postToSandbox({
-                  channel: SANDBOX_CHANNEL,
-                  instanceId,
-                  type: "elaina_sandbox_peer_message",
-                  payload: item.payload,
-                });
-              } else if (item.kind === "custom_event" && item.eventName) {
-                postToSandbox({
-                  channel: SANDBOX_CHANNEL,
-                  instanceId,
-                  type: "elaina_sandbox_host_event",
-                  eventName: item.eventName,
-                  payload: item.payload,
-                  args: item.args,
-                });
+          if (isSessionScriptHostRef.current) {
+            reportHydrationCapability(msg.sessionHydrationCapability);
+            if (sessionIdRef.current) {
+              const missed = getSessionBootReplayItems(sessionIdRef.current, instanceId);
+              for (const item of missed) {
+                if (item.kind === "peer_message") {
+                  postToSandbox({
+                    channel: SANDBOX_CHANNEL,
+                    instanceId,
+                    type: "elaina_sandbox_peer_message",
+                    payload: item.payload,
+                  });
+                } else if (item.kind === "custom_event" && item.eventName) {
+                  postToSandbox({
+                    channel: SANDBOX_CHANNEL,
+                    instanceId,
+                    type: "elaina_sandbox_host_event",
+                    eventName: item.eventName,
+                    payload: item.payload,
+                    args: item.args,
+                  });
+                }
               }
             }
+            const hydrateFragments = (
+              fragments: Record<string, string>,
+              messageId?: number,
+            ): Promise<Record<string, string>> => {
+              if (!mountedRef.current || !fragments || typeof fragments !== "object") {
+                return Promise.resolve(fragments ?? {});
+              }
+              const entries = Object.entries(fragments);
+              if (entries.length === 0) {
+                return Promise.resolve({});
+              }
+              const reqId = `hyd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+              return new Promise<Record<string, string>>((resolve) => {
+                const timerId = window.setTimeout(() => {
+                  const entry = pendingHydrateRef.current.get(reqId);
+                  if (entry) {
+                    pendingHydrateRef.current.delete(reqId);
+                    entry.resolve(entry.fallback);
+                  }
+                }, 600);
+                pendingHydrateRef.current.set(reqId, {
+                  resolve,
+                  timerId,
+                  fallback: fragments,
+                });
+                postToSandboxRef.current({
+                  channel: SANDBOX_CHANNEL,
+                  instanceId,
+                  type: "elaina_session_hydrate_request",
+                  requestId: reqId,
+                  fragments,
+                  ...(typeof messageId === "number" && Number.isFinite(messageId)
+                    ? { messageId }
+                    : {}),
+                });
+              });
+            };
+            callbacksRef.current.onSessionFragmentHydratorReady?.(hydrateFragments);
+          }
+          break;
+        }
+        case "elaina_session_hydration_capability": {
+          reportHydrationCapability(msg.capability);
+          break;
+        }
+        case "elaina_session_injected_styles": {
+          if (isSessionScriptHostRef.current && Array.isArray(msg.styles)) {
+            const normalized = msg.styles.filter(
+              (s): s is string => typeof s === "string" && s.trim().length > 0,
+            );
+            const sig = normalized.join("\u0000");
+            if (sig !== lastSessionStylesSigRef.current) {
+              lastSessionStylesSigRef.current = sig;
+              callbacksRef.current.onSessionInjectedStylesChange?.(normalized);
+            }
+          }
+          break;
+        }
+        case "elaina_session_hydrate_response": {
+          const pending = pendingHydrateRef.current.get(msg.requestId);
+          if (pending) {
+            window.clearTimeout(pending.timerId);
+            pendingHydrateRef.current.delete(msg.requestId);
+            const resolved =
+              msg.fragments && typeof msg.fragments === "object"
+                ? msg.fragments
+                : pending.fallback;
+            pending.resolve(resolved);
           }
           break;
         }
@@ -554,6 +844,28 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
               return clamped;
             });
           }
+          if (
+            typeof msg.contentInsetRight === "number" &&
+            Number.isFinite(msg.contentInsetRight) &&
+            msg.contentInsetRight >= 0
+          ) {
+            const nextInset = Math.max(0, Math.round(msg.contentInsetRight));
+            if (lastContentInsetRightRef.current !== nextInset) {
+              lastContentInsetRightRef.current = nextInset;
+              callbacksRef.current.onContentBoundsChange?.({ contentInsetRight: nextInset });
+            }
+          }
+          break;
+        }
+        case "elaina_prompt_injections_updated": {
+          const targetSid = msg.sessionId ?? sessionIdRef.current;
+          const widgetKey =
+            typeof msg.widgetId === "string" && msg.widgetId.trim()
+              ? msg.widgetId.trim()
+              : instanceId;
+          const fallbackPrompts =
+            "prompts" in msg ? (msg as { prompts?: unknown }).prompts : undefined;
+          setWidgetPromptInjections(targetSid, widgetKey, msg.injections ?? fallbackPrompts ?? []);
           break;
         }
         case "elaina_sandbox_custom_event": {
@@ -563,6 +875,28 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           }
           const rawEventName = typeof msg.eventName === "string" ? msg.eventName.trim() : "";
           const lowerEventName = rawEventName.toLowerCase();
+          if (lowerEventName === "elaina_prompt_injections_updated") {
+            const payloadObj =
+              msg.payload && typeof msg.payload === "object"
+                ? (msg.payload as {
+                    sessionId?: string | null;
+                    widgetId?: string;
+                    injections?: unknown;
+                    prompts?: unknown;
+                  })
+                : null;
+            const targetSid = payloadObj?.sessionId ?? sessionIdRef.current;
+            const widgetKey =
+              typeof payloadObj?.widgetId === "string" && payloadObj.widgetId.trim()
+                ? payloadObj.widgetId.trim()
+                : instanceId;
+            setWidgetPromptInjections(
+              targetSid,
+              widgetKey,
+              payloadObj?.injections ?? payloadObj?.prompts ?? [],
+            );
+            break;
+          }
           if (
             rawEventName &&
             sessionIdRef.current &&
@@ -612,7 +946,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           break;
         }
         case "elaina_th_script_buttons": {
-          if (!isSessionScriptHostRef.current || !sessionIdRef.current) break;
+          if (!sessionIdRef.current) break;
           broadcastTheaterHostEvent(
             "elaina_script_buttons_updated",
             {
@@ -719,6 +1053,14 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
               if (effects.session) cbs.onSessionUpdated?.(effects.session);
               if (effects.worldbooks) cbs.onWorldbooksUpdated?.(effects.worldbooks);
               if (effects.globalVars) cbs.onGlobalVarsUpdated?.(effects.globalVars);
+              if (effects.charVars) {
+                broadcastTheaterHostEvent(
+                  "elaina_char_vars_updated",
+                  { charVars: effects.charVars, cardId: effects.session?.cardId },
+                  instanceId,
+                  { sessionId: activeSessionId },
+                );
+              }
               if (effects.preset) cbs.onPresetUpdated?.(effects.preset);
               if (effects.card) cbs.onCardUpdated?.(effects.card);
               if (effects.globalRegexScripts) {
@@ -812,11 +1154,40 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         pending.resolve([]);
       }
       pendingPromptReadyRef.current.clear();
+      for (const pending of pendingHydrateRef.current.values()) {
+        window.clearTimeout(pending.timerId);
+        pending.resolve(pending.fallback);
+      }
+      pendingHydrateRef.current.clear();
+      if (isSessionScriptHostRef.current) {
+        callbacksRef.current.onSessionFragmentHydratorReady?.(null);
+        if (lastSessionStylesSigRef.current !== "") {
+          lastSessionStylesSigRef.current = "";
+          callbacksRef.current.onSessionInjectedStylesChange?.([]);
+        }
+        if (lastHydrationCapSigRef.current !== "") {
+          lastHydrationCapSigRef.current = "";
+          callbacksRef.current.onSessionHydrationCapabilityChange?.({
+            hasDomObserver: false,
+            hasRenderListener: false,
+            injectedStyleCount: 0,
+          });
+        }
+      }
     };
   }, [
     instanceId,
     sandboxEnv,
   ]);
+
+  // Clean up widget-scoped prompt injections on unmount or session switch.
+  useEffect(() => {
+    const sid = sessionId;
+    const wid = instanceId;
+    return () => {
+      clearWidgetPromptInjections(sid, wid);
+    };
+  }, [sessionId, instanceId]);
 
   // Session-scoped `CHAT_COMPLETION_PROMPT_READY` interceptor registration.
   useEffect(() => {
@@ -841,7 +1212,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           payload,
         });
       });
-    }, sessionId);
+    }, sessionId, instanceId);
   }, [enablePromptReadyHook, instanceId, sessionId]);
 
   // Session-scoped host event & cross-iframe peer message relay subscriptions.
@@ -902,6 +1273,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         seed: {
           sessionId: sessionId ?? seed.sessionId ?? null,
           statData: seed.statData,
+          ...(seed.previousStatData !== undefined ? { previousStatData: seed.previousStatData } : {}),
           variables: seed.variables,
           globalVars: seed.globalVars,
           charVars: seed.charVars,
@@ -912,7 +1284,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           stageTheme: seed.stageTheme,
           cardAccent: seed.cardAccent,
           charData: seed.charData,
-        },
+        } as Partial<SandboxSeedContext>,
         partial: true,
       });
     }
@@ -1155,15 +1527,19 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
 
 export function buildWidgetSeedContext(params: {
   statData: Record<string, unknown> | null | undefined;
+  previousStatData?: Record<string, unknown> | null;
   variables?: Record<string, string>;
   globalVars?: Record<string, string>;
+  charVars?: Record<string, string>;
   turns: Array<{
+    id?: string;
     role: string;
     userInput?: string | null;
     rawOutput?: string | null;
     beats: Array<{ speakerId: string; displayText: string }>;
     statData?: Record<string, unknown> | null;
   }>;
+  storyNodes?: TheaterStoryNode[];
   currentPageIndex: number;
   personaName: string;
   stageTheme?: TheaterStageSurfaceTheme;
@@ -1174,6 +1550,8 @@ export function buildWidgetSeedContext(params: {
   presets?: TheaterPreset[];
   regexScripts?: TheaterRegexScript[];
   localGallery?: SandboxLocalGalleryMap | null;
+  memoryTables?: TheaterMemoryTable[];
+  quickReplySets?: QuickReplySet[];
 }): TheaterHtmlWidgetSeedContext {
   const safeStat =
     params.statData && typeof params.statData === "object" ? params.statData : {};
@@ -1193,6 +1571,24 @@ export function buildWidgetSeedContext(params: {
     }
   }
 
+  // Group non-root storyNodes by parentId so assistant turns with sibling branches expose real `swipes` & `swipe_id`.
+  const storyNodes = params.storyNodes ?? [];
+  const nodeById = new Map<string, TheaterStoryNode>();
+  const siblingsByParent = new Map<string, TheaterStoryNode[]>();
+  for (const node of storyNodes) {
+    nodeById.set(node.id, node);
+    const parentKey = node.parentId ?? "__root__";
+    const list = siblingsByParent.get(parentKey);
+    if (list) list.push(node);
+    else siblingsByParent.set(parentKey, [node]);
+  }
+  const extractNodeText = (node: TheaterStoryNode): string =>
+    node.stageTurn.rawOutput ??
+    node.stageTurn.beats
+      .map((b) => b.displayText)
+      .filter(Boolean)
+      .join("\n\n");
+
   const chatMessages = params.turns.map((turn, idx) => {
     const isUser = turn.role === "user";
     const text = isUser
@@ -1205,19 +1601,34 @@ export function buildWidgetSeedContext(params: {
     const turnStat =
       turn.statData && typeof turn.statData === "object" ? turn.statData : safeStat;
     const isOpeningStage = idx === 0 && !isUser && openingSwipes.length > 0;
-    const matchedSwipeIdx = isOpeningStage
-      ? Math.max(
-          0,
-          openingSwipes.findIndex((s) => s.trim() === text.trim()),
-        )
-      : 0;
+    let swipeId: number | undefined;
+    let swipes: string[] | undefined;
+    if (isOpeningStage) {
+      swipeId = Math.max(
+        0,
+        openingSwipes.findIndex((s) => s.trim() === text.trim()),
+      );
+      swipes = openingSwipes;
+    } else if (!isUser && turn.id) {
+      const node = nodeById.get(turn.id);
+      if (node) {
+        const siblings = siblingsByParent.get(node.parentId ?? "__root__") ?? [];
+        if (siblings.length > 1) {
+          swipes = siblings.map(extractNodeText);
+          swipeId = Math.max(
+            0,
+            siblings.findIndex((s) => s.id === node.id),
+          );
+        }
+      }
+    }
     return {
       message_id: idx,
       name: isUser ? personaName : charName || "角色",
       role: (isUser ? "user" : "assistant") as "user" | "assistant",
       is_user: isUser,
       message: text,
-      ...(isOpeningStage ? { swipe_id: matchedSwipeIdx, swipes: openingSwipes } : {}),
+      ...(swipes ? { swipe_id: swipeId ?? 0, swipes } : {}),
       data: { stat_data: turnStat },
     };
   });
@@ -1250,10 +1661,18 @@ export function buildWidgetSeedContext(params: {
     pushUniqueWb(params.card?.name);
   }
   const allWbNames: string[] = [];
+  const globalWorldbookNames: string[] = [];
   for (const wb of params.worldbooks ?? []) {
     const trimmed = wb.name?.trim();
-    if (trimmed && !allWbNames.some((n) => n.toLowerCase() === trimmed.toLowerCase())) {
+    if (!trimmed) continue;
+    if (!allWbNames.some((n) => n.toLowerCase() === trimmed.toLowerCase())) {
       allWbNames.push(trimmed);
+    }
+    if (
+      wb.enabledGlobally &&
+      !globalWorldbookNames.some((n) => n.toLowerCase() === trimmed.toLowerCase())
+    ) {
+      globalWorldbookNames.push(trimmed);
     }
   }
   for (const name of linkedNames) {
@@ -1291,8 +1710,12 @@ export function buildWidgetSeedContext(params: {
 
   return {
     statData: safeStat,
+    ...(params.previousStatData && typeof params.previousStatData === "object"
+      ? { previousStatData: params.previousStatData }
+      : {}),
     variables: params.variables ?? {},
     globalVars: params.globalVars ?? {},
+    charVars: params.charVars ?? {},
     chatMessages,
     currentMessageId,
     lastMessageId,
@@ -1304,8 +1727,11 @@ export function buildWidgetSeedContext(params: {
       additional: linkedNames.slice(1),
     },
     worldbookNames: allWbNames,
+    globalWorldbookNames,
     lorebookEntries,
     localGallery: params.localGallery ?? null,
+    ...(params.memoryTables ? { memoryTables: params.memoryTables } : {}),
+    ...(params.quickReplySets ? { quickReplySets: params.quickReplySets } : {}),
     charData: {
       name: params.card?.name ?? "",
       description: params.card?.description ?? "",
@@ -1345,8 +1771,14 @@ export function buildWidgetSeedContext(params: {
             find_regex: r.findRegex,
             replace_string: r.replaceString,
             enabled: r.enabled,
+            disabled: !r.enabled,
             markdown_only: r.markdownOnly,
             prompt_only: r.promptOnly,
+            ...(r.placement ? { placement: r.placement } : {}),
+            ...(r.minDepth !== undefined ? { min_depth: r.minDepth } : {}),
+            ...(r.maxDepth !== undefined ? { max_depth: r.maxDepth } : {}),
+            ...(r.trimStrings ? { trim_strings: r.trimStrings } : {}),
+            ...(r.substituteRegex !== undefined ? { substitute_regex: r.substituteRegex } : {}),
           })),
         }
       : {}),

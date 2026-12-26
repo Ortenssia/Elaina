@@ -772,10 +772,297 @@ pub fn apply_memory_table_json_body(
     }
 }
 
-/// Strip complete or incomplete trailing `<MemoryTableUpdate>` blocks from prose / stream preview.
+/// Extract and apply SillyTavern `st-memory-enhancement` `<tableEdit>` blocks
+/// (`insertRow(tableIdx, {col: val})`, `updateRow(tableIdx, rowIdx, {col: val})`,
+/// `deleteRow(tableIdx, rowIdx)`) onto `tables`. Malformed commands are safely ignored.
+pub fn extract_and_apply_st_table_edit_updates(
+    raw_output: &str,
+    tables: &[TheaterMemoryTable],
+) -> MemoryTableUpdateResult {
+    let mut updated = tables.to_vec();
+    let mut applied_ops = 0usize;
+
+    static TABLE_EDIT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = TABLE_EDIT_RE.get_or_init(|| {
+        Regex::new(r"(?is)<tableEdit(?:\s[^>]*)?>([\s\S]*?)</tableEdit>")
+            .expect("valid tableEdit regex")
+    });
+
+    for caps in re.captures_iter(raw_output) {
+        let body = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        apply_st_table_edit_body(body, &mut updated, &mut applied_ops);
+    }
+
+    let cleaned_prose = strip_memory_table_tags(raw_output);
+    MemoryTableUpdateResult {
+        updated_tables: updated,
+        applied_ops,
+        cleaned_prose,
+    }
+}
+
+fn apply_st_table_edit_body(
+    raw_body: &str,
+    tables: &mut [TheaterMemoryTable],
+    applied_ops: &mut usize,
+) {
+    // Strip optional HTML comment wrapper (`<!-- ... -->`) commonly used by st-memory-enhancement.
+    let body = raw_body
+        .trim()
+        .strip_prefix("<!--")
+        .unwrap_or(raw_body.trim())
+        .trim()
+        .strip_suffix("-->")
+        .unwrap_or_else(|| raw_body.trim())
+        .trim();
+
+    let calls = extract_table_edit_calls(body);
+    for (func_name, args_raw) in calls {
+        let args = split_top_level_call_args(&args_raw);
+        match func_name.as_str() {
+            "insertRow" => {
+                let Some(table_idx) = args.first().and_then(|s| s.trim().parse::<usize>().ok())
+                else {
+                    continue;
+                };
+                let Some(obj_raw) = args.get(1) else {
+                    continue;
+                };
+                let Some(map) = parse_table_edit_object(obj_raw) else {
+                    continue;
+                };
+                let Some(target) = tables.get_mut(table_idx) else {
+                    continue;
+                };
+                let col_len = target.columns.len().max(1);
+                let mut new_row = vec![String::new(); col_len];
+                let mut any_non_empty = false;
+                for (k, v) in &map {
+                    if let Some(c_idx) = resolve_table_edit_col_index(&target.columns, k) {
+                        let cell = json_cell_to_string(v);
+                        if !cell.is_empty() {
+                            new_row[c_idx] = cell;
+                            any_non_empty = true;
+                        }
+                    }
+                }
+                if any_non_empty && !target.rows.iter().any(|existing| existing == &new_row) {
+                    target.rows.push(new_row);
+                    *applied_ops += 1;
+                }
+            }
+            "updateRow" => {
+                let Some(table_idx) = args.first().and_then(|s| s.trim().parse::<usize>().ok())
+                else {
+                    continue;
+                };
+                let Some(row_idx) = args.get(1).and_then(|s| s.trim().parse::<usize>().ok())
+                else {
+                    continue;
+                };
+                let Some(obj_raw) = args.get(2) else {
+                    continue;
+                };
+                let Some(map) = parse_table_edit_object(obj_raw) else {
+                    continue;
+                };
+                let Some(target) = tables.get_mut(table_idx) else {
+                    continue;
+                };
+                let col_len = target.columns.len().max(1);
+                if row_idx >= target.rows.len() {
+                    continue;
+                }
+                let row = &mut target.rows[row_idx];
+                if row.len() < col_len {
+                    row.resize(col_len, String::new());
+                }
+                let mut changed = false;
+                for (k, v) in &map {
+                    if let Some(c_idx) = resolve_table_edit_col_index(&target.columns, k) {
+                        let next_val = json_cell_to_string(v);
+                        if !is_preserve_placeholder(&next_val) {
+                            let resolved = if is_explicit_clear_token(&next_val) {
+                                String::new()
+                            } else {
+                                next_val
+                            };
+                            if row[c_idx] != resolved {
+                                row[c_idx] = resolved;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    *applied_ops += 1;
+                }
+            }
+            "deleteRow" => {
+                let Some(table_idx) = args.first().and_then(|s| s.trim().parse::<usize>().ok())
+                else {
+                    continue;
+                };
+                let Some(row_idx) = args.get(1).and_then(|s| s.trim().parse::<usize>().ok())
+                else {
+                    continue;
+                };
+                let Some(target) = tables.get_mut(table_idx) else {
+                    continue;
+                };
+                if row_idx < target.rows.len() {
+                    target.rows.remove(row_idx);
+                    *applied_ops += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn resolve_table_edit_col_index(columns: &[String], key: &str) -> Option<usize> {
+    let trimmed = key.trim();
+    if let Ok(idx) = trimmed.parse::<usize>() {
+        return (idx < columns.len()).then_some(idx);
+    }
+    find_column_index(columns, trimmed)
+}
+
+fn extract_table_edit_calls(body: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        let mut matched_name: Option<&str> = None;
+        for name in ["insertRow", "updateRow", "deleteRow"] {
+            if body[i..].starts_with(name) {
+                let prev_ok = i == 0
+                    || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
+                if prev_ok {
+                    matched_name = Some(name);
+                    break;
+                }
+            }
+        }
+        let Some(func) = matched_name else {
+            let ch = body[i..].chars().next().unwrap_or('\0');
+            i += ch.len_utf8().max(1);
+            continue;
+        };
+        let mut cur = i + func.len();
+        while cur < len && bytes[cur].is_ascii_whitespace() {
+            cur += 1;
+        }
+        if cur >= len || bytes[cur] != b'(' {
+            i += func.len();
+            continue;
+        }
+        let args_start = cur + 1;
+        cur = args_start;
+        let mut depth = 1i32;
+        let mut quote: Option<u8> = None;
+        while cur < len && depth > 0 {
+            let b = bytes[cur];
+            if let Some(q) = quote {
+                if b == b'\\' {
+                    cur += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+                cur += 1;
+                continue;
+            }
+            match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            cur += 1;
+        }
+        if depth == 0 {
+            let args_end = cur - 1;
+            out.push((func.to_string(), body[args_start..args_end].to_string()));
+            i = cur;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn split_top_level_call_args(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in raw.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            cur.push(ch);
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                quote = Some(ch);
+                cur.push(ch);
+            }
+            '(' | '[' | '{' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' | ']' | '}' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                args.push(cur.trim().to_string());
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let tail = cur.trim();
+    if !tail.is_empty() {
+        args.push(tail.to_string());
+    }
+    args
+}
+
+fn parse_table_edit_object(raw: &str) -> Option<serde_json::Map<String, Value>> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return None;
+    }
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+        return Some(map);
+    }
+    // YAML fallback handles JS object literals with unquoted numeric/ident keys or single quotes.
+    let val = serde_yaml::from_str::<Value>(trimmed).ok()?;
+    val.as_object().cloned()
+}
+
+/// Strip complete or incomplete trailing `<MemoryTableUpdate>` and `<tableEdit>` blocks from prose / stream preview.
 pub fn strip_memory_table_tags(text: &str) -> String {
     static COMPLETE_RE: OnceLock<Regex> = OnceLock::new();
     static UNCLOSED_RE: OnceLock<Regex> = OnceLock::new();
+    static TABLE_EDIT_COMPLETE_RE: OnceLock<Regex> = OnceLock::new();
+    static TABLE_EDIT_UNCLOSED_RE: OnceLock<Regex> = OnceLock::new();
     static MULTI_NL_RE: OnceLock<Regex> = OnceLock::new();
 
     let complete = COMPLETE_RE.get_or_init(|| {
@@ -786,11 +1073,25 @@ pub fn strip_memory_table_tags(text: &str) -> String {
         Regex::new(r"(?is)<MemoryTableUpdate(?:\s[^>]*)?>[\s\S]*$")
             .expect("valid unclosed memory table regex")
     });
+    let te_complete = TABLE_EDIT_COMPLETE_RE.get_or_init(|| {
+        Regex::new(r"(?is)<tableEdit(?:\s[^>]*)?>[\s\S]*?</tableEdit>")
+            .expect("valid complete tableEdit regex")
+    });
+    let te_unclosed = TABLE_EDIT_UNCLOSED_RE.get_or_init(|| {
+        Regex::new(r"(?is)<tableEdit(?:\s[^>]*)?>[\s\S]*$")
+            .expect("valid unclosed tableEdit regex")
+    });
     let nl = MULTI_NL_RE.get_or_init(|| Regex::new(r"\n{3,}").expect("valid nl regex"));
 
     let mut out = complete.replace_all(text, "").into_owned();
     if out.to_ascii_lowercase().contains("<memorytableupdate") {
         out = unclosed.replace_all(&out, "").into_owned();
+    }
+    if out.to_ascii_lowercase().contains("<tableedit") {
+        out = te_complete.replace_all(&out, "").into_owned();
+        if out.to_ascii_lowercase().contains("<tableedit") {
+            out = te_unclosed.replace_all(&out, "").into_owned();
+        }
     }
     nl.replace_all(&out, "\n\n").trim().to_string()
 }
@@ -1230,5 +1531,38 @@ mod tests {
         assert!(usr.contains("当前 MVU 状态变量只读摘要"));
         assert!(usr.contains("好感度=65"));
         assert!(!usr.contains("$meta"));
+    }
+
+    #[test]
+    fn parses_st_memory_enhancement_table_edit_blocks_safely() {
+        let tables = default_theater_memory_tables();
+        let raw = r#"窗外的雨渐渐停了，她收起油纸伞。
+<tableEdit>
+<!--
+insertRow(2, {"0": "艾莉", "1": "黑色旅袍", "2": "位于书房", "3": "信赖", "4": "持有地图"})
+updateRow(2, 0, {"2": "位于露台", "心情": "忽略未知列"})
+insertRow(3, {"物品名称": "银质怀表", "持有者/存放处": "艾莉", "数量与外观细节": "1枚"})
+insertRow(3, {"物品名称": "旧车票", "持有者/存放处": "旅人"})
+deleteRow(3, 1)
+insertRow(99, {"0": "越界表应安全忽略"})
+updateRow(2, 99, {"0": "越界行应安全忽略"})
+insertRow(2, {broken_json_not_valid
+-->
+</tableEdit>"#;
+
+        let res = extract_and_apply_st_table_edit_updates(raw, &tables);
+        assert_eq!(res.applied_ops, 5);
+        assert_eq!(res.cleaned_prose, "窗外的雨渐渐停了，她收起油纸伞。");
+        assert_eq!(res.updated_tables[2].rows.len(), 1);
+        assert_eq!(res.updated_tables[2].rows[0][0], "艾莉");
+        assert_eq!(res.updated_tables[2].rows[0][2], "位于露台");
+        assert_eq!(res.updated_tables[3].rows.len(), 1);
+        assert_eq!(res.updated_tables[3].rows[0][0], "银质怀表");
+
+        // Unclosed streaming <tableEdit> is also stripped cleanly.
+        assert_eq!(
+            strip_memory_table_tags("正文片段\n<tableEdit>\n<!-- insertRow(0,"),
+            "正文片段"
+        );
     }
 }

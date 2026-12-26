@@ -2,6 +2,7 @@ import type React from "react";
 import { normalizeTtsProvider, type ModelRoute } from "../../Service/tts";
 import type { ModelChoiceGroup } from "../../Service/settings/modelRoutePolicy";
 import { Select, type SelectGroup, type SelectOption } from "../ui/select";
+import { TheaterVendorLogo } from "../Theater/TheaterVendorLogo";
 
 export const modelChoiceValue = (provider: string, model: string) => JSON.stringify([provider, model]);
 
@@ -65,11 +66,41 @@ export const ModelRouteSelect: React.FC<ModelRouteSelectProps> = ({
     emptyLabel: "暂无模型，请先刷新或添加模型",
     options: [
       ...(bound && !selected && group.provider === route.provider
-        ? [{ value, label: `${route.model} · ${route.provider}（当前绑定，未在列表中）`, disabled: true }] : []),
+        ? [
+            {
+              value,
+              label: (
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <TheaterVendorLogo
+                    provider={route.provider}
+                    model={route.model}
+                    className="h-3.5 w-3.5 shrink-0 opacity-80"
+                  />
+                  <span className="truncate">
+                    {`${route.model} · ${route.provider}（当前绑定，未在列表中）`}
+                  </span>
+                </span>
+              ),
+              disabled: true,
+            },
+          ]
+        : []),
       ...group.models.map((model) => ({
         value: modelChoiceValue(group.provider, model.id),
-        label: `${model.id} · ${group.provider}${model.warning ? `（${model.warning}）` : ""}`,
-        selectedLabel: `${model.id} · ${group.provider}`,
+        label: (
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <TheaterVendorLogo
+              provider={group.provider}
+              model={model.id}
+              className="h-3.5 w-3.5 shrink-0 opacity-85"
+            />
+            <span className="truncate">{model.id}</span>
+            <span className="shrink-0 opacity-65">· {group.provider}</span>
+            {model.warning ? (
+              <span className="shrink-0 text-[#9E5B24]">（{model.warning}）</span>
+            ) : null}
+          </span>
+        ),
       })),
     ],
   }));

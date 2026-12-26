@@ -1,27 +1,24 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  resolveActiveBranchPersonaState,
   THEATER_PERSONA_CARD_NATIVE_ID,
   type TheaterCharacterCard,
   type TheaterChronicleEntry,
   type TheaterCompactionSettings,
   type TheaterMemoryTable,
-  type TheaterPersonaAnalyzerConfig,
-  type TheaterPersonaDossierGroup,
   type TheaterSession,
   type TheaterStateSnapshot,
 } from "../../../Service/theaterApi";
 import { GrimoireButton, GrimoireCheckbox } from "../../Grimoire/GrimoireControls";
+import { Select, type SelectGroup, type SelectOption } from "../../ui/select";
 import { theaterFoley } from "../theaterFoley";
 import {
   CURATED_KOKORO_ZH_FEMALE_VOICES,
   CURATED_KOKORO_ZH_MALE_VOICES,
 } from "../theaterVoiceCasting";
 import { TheaterMemoryLedgerPanel } from "../TheaterMemoryLedgerPanel";
-import { TheaterPersonaAnalyzerPanel } from "../TheaterPersonaAnalyzerPanel";
 import { isTheaterMobileRuntime } from "../utils/mobileRuntime";
 
-export type TheaterNotesTabId = "persona" | "chronicles" | "tables" | "analyzer";
+export type TheaterNotesTabId = "persona" | "chronicles" | "tables";
 
 export interface TheaterNotesDrawerProps {
   activeSession: TheaterSession;
@@ -85,25 +82,6 @@ export interface TheaterNotesDrawerProps {
   onDeleteChronicle: (entry: TheaterChronicleEntry) => Promise<void>;
   onSummarizeCurrentSession: () => Promise<void>;
   onSaveStoryNotes: () => Promise<void>;
-  personaAnalyzerRunning: boolean;
-  personaAnalyzerSaving: boolean;
-  onUpdatePersonaAnalyzer: (payload: {
-    enabled?: boolean;
-    config?: TheaterPersonaAnalyzerConfig;
-    initDefault?: boolean;
-    importRubyJson?: string;
-  }) => Promise<void>;
-  onRunPersonaAnalyzer: (taskId?: string) => Promise<void>;
-  onUpdatePersonaDossierEntry: (payload: {
-    entryId: string;
-    title?: string;
-    content?: string;
-    group?: TheaterPersonaDossierGroup;
-    enabled?: boolean;
-    constant?: boolean;
-    extraKeys?: string[];
-    delete?: boolean;
-  }) => Promise<void>;
   hasCardStatusBar?: boolean;
   onOpenStatusDock?: () => void;
   availableGuestCards?: TheaterCharacterCard[];
@@ -164,11 +142,6 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   onDeleteChronicle,
   onSummarizeCurrentSession,
   onSaveStoryNotes,
-  personaAnalyzerRunning,
-  personaAnalyzerSaving,
-  onUpdatePersonaAnalyzer,
-  onRunPersonaAnalyzer,
-  onUpdatePersonaDossierEntry,
   hasCardStatusBar = false,
   onOpenStatusDock,
   availableGuestCards,
@@ -177,11 +150,6 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   onUpdateSessionCast,
   onShowNotice,
 }) => {
-  const activePersonaBranchState = resolveActiveBranchPersonaState(activeSession);
-  const enabledPersonaDossierCount = (activePersonaBranchState?.entries ?? []).filter(
-    (e) => e.enabled,
-  ).length;
-
   const [castSectionOpen, setCastSectionOpen] = useState(false);
   const [savingCast, setSavingCast] = useState(false);
   const [newSpeakerName, setNewSpeakerName] = useState("");
@@ -291,57 +259,81 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
     await commitCastUpdate({ speakerVoiceMap: nextMap });
   };
 
-  const renderVoiceSelectOptions = (currentValue: string) => (
-    <>
-      <option value="mute">静音跳过 (mute)</option>
-      {currentValue && !knownPresetVoiceSet.has(currentValue) && (
-        <option value={currentValue}>当前：{currentValue}</option>
-      )}
-      <optgroup label="Kokoro 中文女声 (zf_*)">
-        {CURATED_KOKORO_ZH_FEMALE_VOICES.map((v) => (
-          <option key={v} value={v}>
-            女声 · {v}
-          </option>
-        ))}
-      </optgroup>
-      <optgroup label="Kokoro 中文男声 (zm_*)">
-        {CURATED_KOKORO_ZH_MALE_VOICES.map((v) => (
-          <option key={v} value={v}>
-            男声 · {v}
-          </option>
-        ))}
-      </optgroup>
-    </>
-  );
+  const buildVoiceSelectProps = (
+    currentValue: string,
+  ): { options: SelectOption[]; groups: SelectGroup[] } => ({
+    options: [
+      { value: "mute", label: "静音跳过 (mute)" },
+      ...(currentValue && !knownPresetVoiceSet.has(currentValue)
+        ? [{ value: currentValue, label: `当前：${currentValue}` }]
+        : []),
+    ],
+    groups: [
+      {
+        label: "Kokoro 中文女声 (zf_*)",
+        options: CURATED_KOKORO_ZH_FEMALE_VOICES.map((v) => ({
+          value: v,
+          label: `女声 · ${v}`,
+        })),
+      },
+      {
+        label: "Kokoro 中文男声 (zm_*)",
+        options: CURATED_KOKORO_ZH_MALE_VOICES.map((v) => ({
+          value: v,
+          label: `男声 · ${v}`,
+        })),
+      },
+    ],
+  });
 
   return (
-    <aside
-      className={`grimoire-sheet theater-subpanel absolute right-3 top-[52px] bottom-3 z-40 max-w-[94vw] flex flex-col text-[#2F2418] overflow-hidden transition-[width] duration-200 ${
-        notesTab === "tables" ? "w-[580px]" : notesTab === "analyzer" ? "w-[560px]" : "w-[436px]"
-      }`}
+    <div
+      onClick={() => {
+        theaterFoley.playDrawerRustle();
+        onClose();
+      }}
+      className="absolute inset-0 z-40 flex justify-end bg-[#1D1714]/28"
     >
-      <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/65 px-4 py-2.5">
-        <div>
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="本场记忆"
+        onClick={(e) => e.stopPropagation()}
+        className={`grimoire-sheet theater-subpanel relative h-full max-w-[94vw] border-l border-[#C5A265]/65 flex flex-col text-[#2F2418] overflow-hidden shadow-[-14px_0_40px_rgba(68,50,30,0.22)] transition-[width] duration-200 ${
+          notesTab === "tables" ? "w-[580px]" : "w-[480px]"
+        }`}
+      >
+      <div className="flex items-center justify-between gap-3 border-b border-[#D8C29B] bg-[#F4E9D6]/65 px-4 py-3">
+        <div className="min-w-0">
           <div
             style={{ fontFamily: "var(--font-display)" }}
-            className="text-[14px] font-semibold tracking-[0.06em] text-[#332418]"
+            className="text-[15px] font-semibold tracking-[0.05em] text-[#332418]"
           >
-            ✦ 剧情备忘与长篇卷宗
+            本场记忆
           </div>
-          <div className="text-[10.5px] text-[#7D6A50]">
-            仅对当前篇章生效 · 批量归档隐藏保缓存 · 结构化记忆表册
+          <div className="mt-0.5 text-[12px] leading-snug text-[#7D6A50]">
+            人设 · 编年史 · 记忆表格
           </div>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="px-1.5 py-0.5 text-[12px] text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+          aria-label="关闭本场记忆抽屉"
+          title="关闭"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[#C5A265]/45 bg-[#FFFDF7]/80 text-[#7D6A50] transition-colors hover:bg-[#EFE2C6] hover:text-[#2F2418] cursor-pointer"
         >
-          ✕
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="h-4 w-4">
+            <path
+              d="M4 4L12 12M12 4L4 12"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            />
+          </svg>
         </button>
       </div>
 
-      <div className="grimoire-subtab-bar px-4 pt-1.5 bg-[#F8F1E2]/75">
+      <div className="grimoire-subtab-bar px-4 pt-2 bg-[#F8F1E2]/75">
         <button
           type="button"
           onClick={() => setNotesTab("chronicles")}
@@ -366,40 +358,12 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
         >
           ◆ 我的人设 · 作者注
         </button>
-        <button
-          type="button"
-          data-testid="notes-tab-analyzer"
-          onClick={() => setNotesTab("analyzer")}
-          className={`grimoire-subtab ${notesTab === "analyzer" ? "active" : ""}`}
-        >
-          <span>动态人设</span>
-          {enabledPersonaDossierCount > 0 ? (
-            <span className="tabular-nums">({enabledPersonaDossierCount})</span>
-          ) : null}
-          {personaAnalyzerRunning && (
-            <span
-              className="h-1.5 w-1.5 rounded-full bg-current animate-pulse"
-              aria-hidden="true"
-            />
-          )}
-        </button>
       </div>
 
-      {notesTab === "analyzer" ? (
-        <TheaterPersonaAnalyzerPanel
-          activeSession={activeSession}
-          availableModelGroups={availableModelGroups}
-          running={personaAnalyzerRunning}
-          saving={personaAnalyzerSaving}
-          onUpdateAnalyzer={onUpdatePersonaAnalyzer}
-          onRunAnalyzer={onRunPersonaAnalyzer}
-          onUpdateDossierEntry={onUpdatePersonaDossierEntry}
-          onShowNotice={onShowNotice}
-        />
-      ) : notesTab === "tables" ? (
+      {notesTab === "tables" ? (
         <div className="flex flex-1 min-h-0 flex-col">
           {hasCardStatusBar && !activeSession.memoryTableEnabled && (
-            <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-lg border border-[#C5A265]/45 bg-[#FBF6EA]/85 px-3 py-2 text-[11.5px] text-[#5D4A35]">
+            <div className="mx-4 mt-3 flex items-center justify-between gap-2.5 rounded-lg border border-[#C5A265]/45 bg-[#FBF6EA]/85 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#5D4A35]">
               <span>
                 当前角色卡已自带状态栏，通用记忆表册主要用于无状态栏的纯文字卡。
               </span>
@@ -410,7 +374,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                     theaterFoley.playDrawerRustle();
                     onOpenStatusDock();
                   }}
-                  className="shrink-0 font-medium text-[#862D3A] hover:underline cursor-pointer"
+                  className="shrink-0 text-[12.5px] font-medium text-[#862D3A] hover:underline cursor-pointer"
                 >
                   打开右侧状态栏 →
                 </button>
@@ -432,9 +396,9 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
           />
         </div>
       ) : notesTab === "chronicles" ? (
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-4 p-4 text-[12px]">
-          <div className="border-b border-[#DECBA8] pb-3 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5D4A35]">
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-5 p-4 text-[13px]">
+          <div className="border-b border-[#DECBA8] pb-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[#5D4A35]">
               <span>
                 本分支共 <strong className="font-mono text-[#2F231D]">{totalPages}</strong> 幕 ·
                 已归档隐藏{" "}
@@ -450,7 +414,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
             </div>
 
             {branchChronicleStats.archiveRecommended && (
-              <div className="border-l-2 border-[#8E3535] bg-[#F4E6D8]/70 px-2.5 py-1.5 text-[11px] text-[#6E262E]">
+              <div className="border-l-2 border-[#8E3535] bg-[#F4E6D8]/70 px-3 py-2 text-[12.5px] leading-relaxed text-[#6E262E]">
                 未归档原文已达批次水位，建议点击下方「批量归档」锁入卷宗，保持前端 Prompt 静止以维持高缓存命中。
               </div>
             )}
@@ -485,16 +449,16 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
             </div>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             <div className="grimoire-section-rule justify-between">
               <span>当前分支已锁定卷宗</span>
-              <span className="font-normal text-[10px] text-[#8A7455]">
+              <span className="font-normal text-[12px] text-[#8A7455]">
                 回退分岔自动隔离不同时间线
               </span>
             </div>
 
             {branchChronicleStats.onBranch.length === 0 ? (
-              <div className="border border-dashed border-[#D6C19B] bg-[#FBF6EA]/70 px-3 py-4 text-center text-[11px] leading-relaxed text-[#7F6B51]">
+              <div className="rounded-lg border border-dashed border-[#D6C19B] bg-[#FBF6EA]/70 px-4 py-5 text-center text-[12.5px] leading-relaxed text-[#7F6B51]">
                 暂无归档卷宗。长对话超过{" "}
                 <span className="font-mono">
                   {compactionDraft.keepRecentRawChapters + compactionDraft.archiveBatchSize}
@@ -506,9 +470,9 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                 {branchChronicleStats.onBranch.map((entry) => {
                   const isEditing = editingChronicleId === entry.id;
                   return (
-                    <div key={entry.id} className="py-2.5 space-y-1.5">
+                    <div key={entry.id} className="py-3 space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5">
+                        <div className="flex min-w-0 items-center gap-2">
                           <span
                             className={`grimoire-stamp shrink-0 ${
                               entry.tier === "grand" ? "" : "indigo"
@@ -516,23 +480,23 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                           >
                             {entry.tier === "grand" ? "大总结" : "小总结"}
                           </span>
-                          <span className="truncate font-semibold text-[#2F231D]">
+                          <span className="truncate text-[13.5px] font-semibold text-[#2F231D]">
                             {entry.title}
                           </span>
                           {entry.coveredNodeIds.length > 0 && (
-                            <span className="shrink-0 font-mono text-[10px] text-[#8C7554]">
+                            <span className="shrink-0 font-mono text-[12px] text-[#8C7554]">
                               {entry.coveredNodeIds.length} 幕
                             </span>
                           )}
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5 text-[10.5px]">
+                        <div className="flex shrink-0 items-center gap-1.5 text-[12px]">
                           <button
                             type="button"
                             onClick={() => void onToggleChronicleHide(entry)}
-                            className={`cursor-pointer px-1.5 py-0.5 border text-[10px] ${
+                            className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors ${
                               entry.hideCoveredTurns
-                                ? "border-[#38487E]/45 bg-[#38487E]/10 text-[#2E3C6C]"
-                                : "border-[#C5A265]/45 bg-[#F5ECD9] text-[#7D6648]"
+                                ? "border-[#38487E]/45 bg-[#38487E]/10 text-[#2E3C6C] hover:bg-[#38487E]/18"
+                                : "border-[#C5A265]/50 bg-[#F5ECD9] text-[#7D6648] hover:bg-[#EDE0C4]"
                             }`}
                             title="切换是否对模型隐藏该卷宗覆盖的原始楼层（仅影响上下文，不影响翻书回看）"
                           >
@@ -542,30 +506,30 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                       </div>
 
                       {isEditing ? (
-                        <div className="space-y-2 pt-1">
+                        <div className="space-y-2.5 pt-1">
                           <input
                             type="text"
                             value={editingChronicleTitle}
                             onChange={(e) => setEditingChronicleTitle(e.target.value)}
-                            className="grimoire-ledger-input !text-[11.5px]"
+                            className="grimoire-ledger-input !text-[13px]"
                           />
                           <textarea
                             rows={5}
                             value={editingChronicleContent}
                             onChange={(e) => setEditingChronicleContent(e.target.value)}
-                            className="grimoire-ledger-area font-serif !text-[11.5px] resize-y"
+                            className="grimoire-ledger-area font-sans !px-3 !py-2 !text-[13px] !leading-[1.75] resize-y"
                           />
                           <div className="flex justify-end gap-2">
                             <GrimoireButton
                               variant="subtle"
-                              size="xs"
+                              size="sm"
                               onClick={() => setEditingChronicleId(null)}
                             >
                               取消
                             </GrimoireButton>
                             <GrimoireButton
                               variant="seal"
-                              size="xs"
+                              size="sm"
                               onClick={() => void onSaveChronicleEdit()}
                             >
                               保存修订
@@ -574,10 +538,10 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                         </div>
                       ) : (
                         <>
-                          <p className="font-serif text-[11.5px] leading-[1.65] text-[#463626] whitespace-pre-wrap select-text">
+                          <p className="font-serif text-[13px] leading-[1.75] text-[#463626] whitespace-pre-wrap select-text">
                             {entry.content}
                           </p>
-                          <div className="flex flex-wrap items-center justify-end gap-2.5 pt-0.5 text-[10.5px]">
+                          <div className="flex flex-wrap items-center justify-end gap-2 pt-1 text-[12px]">
                             <button
                               type="button"
                               onClick={() => {
@@ -585,14 +549,14 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                                 setEditingChronicleTitle(entry.title);
                                 setEditingChronicleContent(entry.content);
                               }}
-                              className="text-[#6E5941] hover:text-[#2F231D] cursor-pointer"
+                              className="rounded-full border border-[#D4C09B]/85 bg-[#FBF6EA] px-2.5 py-1 text-[12px] font-medium text-[#5C4934] transition-colors hover:border-[#B08A4E] hover:bg-[#F3E8D0] hover:text-[#2F231D] cursor-pointer"
                             >
                               编辑
                             </button>
                             <button
                               type="button"
                               onClick={() => void onPromoteChronicle(entry)}
-                              className="text-[#38487E] hover:underline cursor-pointer"
+                              className="rounded-full border border-[#38487E]/35 bg-[#38487E]/[0.06] px-2.5 py-1 text-[12px] font-medium text-[#38487E] transition-colors hover:bg-[#38487E]/14 cursor-pointer"
                               title="将此段重要剧情固化为当前角色卡的记忆世界书词条"
                             >
                               固化至世界书
@@ -600,7 +564,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                             <button
                               type="button"
                               onClick={() => void onDeleteChronicle(entry)}
-                              className="text-[#9E3B49] hover:underline cursor-pointer"
+                              className="rounded-full border border-[#9E3B49]/35 bg-[#9E3B49]/[0.05] px-2.5 py-1 text-[12px] font-medium text-[#9E3B49] transition-colors hover:bg-[#9E3B49]/14 cursor-pointer"
                               title="删除该卷宗并恢复其覆盖的原始幕次进入上下文"
                             >
                               撤销归档
@@ -615,13 +579,13 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
             )}
           </div>
 
-          <div className="space-y-2.5 border-t border-[#DECBA8] pt-3">
+          <div className="space-y-3 border-t border-[#DECBA8] pt-3.5">
             <div className="grimoire-section-rule">
               <span>压缩策略与专用书记官模型</span>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-start gap-2">
+            <div className="space-y-2.5">
+              <div className="flex items-start gap-2.5">
                 <GrimoireCheckbox
                   checked={compactionDraft.pruneOldStatusBlocks}
                   onChange={(checked) =>
@@ -638,15 +602,17 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                       pruneOldStatusBlocks: !prev.pruneOldStatusBlocks,
                     }))
                   }
-                  className="text-left text-[11.5px] leading-snug text-[#3E2F20] cursor-pointer"
+                  className="text-left text-[13px] leading-snug text-[#3E2F20] cursor-pointer"
                 >
-                  历史旧 <code className="font-mono text-[10.5px]">[STATUS]</code> 自动减脂
-                  <span className="ml-1 text-[10.5px] text-[#836C4E]">
-                    （仅保留最新 {compactionDraft.keepRecentStatusTurns} 轮状态块）
-                  </span>
+                  <div>
+                    历史旧 <code className="font-mono text-[12px]">[STATUS]</code> 自动减脂
+                  </div>
+                  <div className="mt-0.5 text-[12px] text-[#836C4E]">
+                    仅保留最新 {compactionDraft.keepRecentStatusTurns} 轮状态块
+                  </div>
                 </button>
               </div>
-              <div className="flex items-start gap-2">
+              <div className="flex items-start gap-2.5">
                 <GrimoireCheckbox
                   checked={compactionDraft.autoArchiveEnabled}
                   onChange={(checked) =>
@@ -663,15 +629,15 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                       autoArchiveEnabled: !prev.autoArchiveEnabled,
                     }))
                   }
-                  className="text-left text-[11.5px] leading-snug text-[#3E2F20] cursor-pointer"
+                  className="text-left text-[13px] leading-snug text-[#3E2F20] cursor-pointer"
                 >
-                  满批次后后台自动归档
-                  <span className="ml-1 text-[10.5px] text-[#836C4E]">
-                    （默认关闭，开启后每满一批异步压卷）
-                  </span>
+                  <div>满批次后后台自动归档</div>
+                  <div className="mt-0.5 text-[12px] text-[#836C4E]">
+                    默认关闭，开启后每满一批异步压卷
+                  </div>
                 </button>
               </div>
-              <div className="flex items-start gap-2">
+              <div className="flex items-start gap-2.5">
                 <GrimoireCheckbox
                   checked={compactionDraft.historyRagEnabled ?? true}
                   onChange={(checked) =>
@@ -688,17 +654,17 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                       historyRagEnabled: !(prev.historyRagEnabled ?? true),
                     }))
                   }
-                  className="text-left text-[11.5px] leading-snug text-[#3E2F20] cursor-pointer"
+                  className="text-left text-[13px] leading-snug text-[#3E2F20] cursor-pointer"
                 >
-                  远古剧情精准召回（本分支历史 RAG）
-                  <span className="ml-1 text-[10.5px] text-[#836C4E]">
-                    （自动检索已归档与窗口外原文片段，严格不跨分支）
-                  </span>
+                  <div>远古剧情精准召回（本分支历史 RAG）</div>
+                  <div className="mt-0.5 text-[12px] text-[#836C4E]">
+                    自动检索已归档与窗口外原文片段，严格不跨分支
+                  </div>
                 </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-[#5C4934]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px] text-[#5C4934]">
               <label className="inline-flex items-center gap-1.5">
                 <span>每批归档</span>
                 <input
@@ -712,7 +678,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                       archiveBatchSize: Math.max(3, Math.min(50, Number(e.target.value) || 10)),
                     }))
                   }
-                  className="grimoire-ledger-input !w-12 !px-1 !py-0.5 text-center font-mono !text-[11px]"
+                  className="grimoire-ledger-input !w-14 !px-1.5 !py-0.5 text-center font-mono !text-[12.5px]"
                 />
                 <span>幕</span>
               </label>
@@ -729,7 +695,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                       keepRecentRawChapters: Math.max(2, Math.min(40, Number(e.target.value) || 6)),
                     }))
                   }
-                  className="grimoire-ledger-input !w-12 !px-1 !py-0.5 text-center font-mono !text-[11px]"
+                  className="grimoire-ledger-input !w-14 !px-1.5 !py-0.5 text-center font-mono !text-[12.5px]"
                 />
                 <span>幕</span>
               </label>
@@ -746,24 +712,26 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                       keepRecentStatusTurns: Math.max(0, Math.min(12, Number(e.target.value) || 0)),
                     }))
                   }
-                  className="grimoire-ledger-input !w-10 !px-1 !py-0.5 text-center font-mono !text-[11px]"
+                  className="grimoire-ledger-input !w-12 !px-1.5 !py-0.5 text-center font-mono !text-[12.5px]"
                 />
                 <span>轮</span>
               </label>
             </div>
 
-            <label className="block space-y-1">
-              <span className="text-[11px] text-[#6E5941]">
+            <div className="block space-y-1.5">
+              <span className="text-[12.5px] text-[#6E5941]">
                 专用摘要模型（可选，推荐便宜快速模型如 Flash）
               </span>
-              <select
+              <Select
+                tone="auto"
+                size="sm"
+                aria-label="专用摘要模型"
                 value={
                   compactionDraft.summaryProvider && compactionDraft.summaryModel
                     ? `${compactionDraft.summaryProvider}::${compactionDraft.summaryModel}`
                     : ""
                 }
-                onChange={(e) => {
-                  const v = e.target.value;
+                onChange={(v) => {
                   if (!v) {
                     setCompactionDraft((prev) => ({
                       ...prev,
@@ -781,30 +749,31 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                     }));
                   }
                 }}
-                className="grimoire-ledger-input !text-[11.5px]"
-              >
-                <option value="">跟随当前篇章主模型（{effectiveModel || "默认"}）</option>
-                {availableModelGroups.map((g) => (
-                  <optgroup key={g.provider} label={g.provider}>
-                    {g.models.map((m) => (
-                      <option key={`${g.provider}::${m}`} value={`${g.provider}::${m}`}>
-                        {g.provider} · {m}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
+                options={[
+                  {
+                    value: "",
+                    label: `跟随当前篇章主模型（${effectiveModel || "默认"}）`,
+                  },
+                ]}
+                groups={availableModelGroups.map((g) => ({
+                  label: g.provider,
+                  options: g.models.map((m) => ({
+                    value: `${g.provider}::${m}`,
+                    label: `${g.provider} · ${m}`,
+                  })),
+                }))}
+              />
+            </div>
           </div>
         </div>
       ) : (
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-5 p-4 text-[12px]">
-          <div className="space-y-2">
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-5 p-4 text-[13px]">
+          <div className="space-y-2.5">
             <div className="grimoire-section-rule justify-between">
               <div className="flex items-center gap-2">
                 <span>I</span>
                 <label>
-                  玩家人设（<code className="font-mono text-[10.5px]">{"{{user}}"}</code>）
+                  玩家人设（<code className="font-mono text-[12px]">{"{{user}}"}</code>）
                 </label>
               </div>
               <button
@@ -813,45 +782,50 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                   theaterFoley.playClick("soft");
                   onOpenCodexSection("personas");
                 }}
-                className="text-[10.5px] font-normal text-[#7A2A34] hover:underline cursor-pointer"
+                className="text-[12px] font-medium text-[#7A2A34] hover:underline cursor-pointer"
               >
                 管理人设档案 →
               </button>
             </div>
-            <select
+            <Select
+              tone="auto"
+              size="sm"
+              aria-label="玩家人设"
               value={notePersonaDraft}
-              onChange={(e) => setNotePersonaDraft(e.target.value)}
-              className="grimoire-ledger-input !text-[12px]"
-            >
-              <option value="">
-                跟随全局默认（
-                {theaterSnapshot?.personas?.find(
-                  (p) => p.id === theaterSnapshot?.defaultPersonaId,
-                )?.name ?? "旅人"}
-                ）
-              </option>
-              <option value={THEATER_PERSONA_CARD_NATIVE_ID}>
-                ✦ 跟随卡内自带身份（不注入外部人设描述）
-              </option>
-              {(theaterSnapshot?.personas ?? []).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                  {p.description.trim() ? ` · ${p.description.trim().slice(0, 18)}` : ""}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setNotePersonaDraft(val)}
+              options={[
+                {
+                  value: "",
+                  label: `跟随全局默认（${
+                    theaterSnapshot?.personas?.find(
+                      (p) => p.id === theaterSnapshot?.defaultPersonaId,
+                    )?.name ?? "旅人"
+                  }）`,
+                },
+                {
+                  value: THEATER_PERSONA_CARD_NATIVE_ID,
+                  label: "✦ 跟随卡内自带身份（不注入外部人设描述）",
+                },
+                ...(theaterSnapshot?.personas ?? []).map((p) => ({
+                  value: p.id,
+                  label: `${p.name}${
+                    p.description.trim() ? ` · ${p.description.trim().slice(0, 18)}` : ""
+                  }`,
+                })),
+              ]}
+            />
             {notePersonaDraft === THEATER_PERSONA_CARD_NATIVE_ID && (
-              <p className="text-[10.5px] leading-relaxed text-[#7A5B3A] bg-[#F4EAD8]/75 border border-[#C9B38C]/50 rounded-[3px] px-2.5 py-1.5">
+              <p className="text-[12px] leading-relaxed text-[#7A5B3A] bg-[#F4EAD8]/75 border border-[#C9B38C]/50 rounded-md px-3 py-2">
                 已关闭外部人设描述注入，本篇完全遵循角色卡与世界书自带的主角身份；保存后该卡下次新开篇章将自动沿用此设定。
               </p>
             )}
-            <div className="space-y-1 pt-0.5">
-              <div className="flex items-center justify-between text-[10.5px] text-[#6E5B45]">
+            <div className="space-y-1.5 pt-0.5">
+              <div className="flex items-center justify-between gap-2 text-[12px] text-[#6E5B45]">
                 <span>
                   本篇称呼覆盖（替换{" "}
-                  <code className="font-mono text-[10px]">{"{{user}}"}</code>，留空沿用上方人设名）
+                  <code className="font-mono text-[12px]">{"{{user}}"}</code>，留空沿用上方人设名）
                 </span>
-                <span className="text-[10px] text-[#8E775E]">按卡记忆</span>
+                <span className="shrink-0 text-[12px] text-[#8E775E]">按卡记忆</span>
               </div>
               <input
                 type="text"
@@ -866,18 +840,18 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                         : theaterSnapshot?.defaultPersonaId),
                   )?.name ?? "旅人"
                 }）`}
-                className="grimoire-ledger-input !text-[12px]"
+                className="grimoire-ledger-input !text-[13px]"
               />
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="grimoire-section-rule justify-between">
               <div className="flex items-center gap-2">
                 <span>II</span>
                 <span>作者注释（Author&apos;s Note）</span>
               </div>
-              <div className="flex items-center gap-1.5 font-normal text-[10.5px] text-[#6E5B45]">
+              <div className="flex items-center gap-1.5 font-normal text-[12px] text-[#6E5B45]">
                 <span>@D</span>
                 <input
                   type="number"
@@ -887,20 +861,24 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                   onChange={(e) =>
                     setNoteDepthDraft(Math.max(0, Math.min(24, Number(e.target.value) || 0)))
                   }
-                  className="grimoire-ledger-input !w-10 !px-1 !py-0.5 text-center font-mono !text-[11px]"
+                  className="grimoire-ledger-input !w-12 !px-1.5 !py-0.5 text-center font-mono !text-[12px]"
                   title="插入深度：0=最新消息之后，4=倒数第4条消息前（推荐 2~4）"
                 />
-                <select
+                <Select
+                  tone="auto"
+                  size="sm"
+                  aria-label="作者注释消息角色"
                   value={noteRoleDraft}
-                  onChange={(e) =>
-                    setNoteRoleDraft(e.target.value as "system" | "user" | "assistant")
+                  onChange={(val) =>
+                    setNoteRoleDraft(val as "system" | "user" | "assistant")
                   }
-                  className="grimoire-ledger-input !w-auto !px-1 !py-0.5 !text-[10.5px]"
-                >
-                  <option value="system">System</option>
-                  <option value="user">User</option>
-                  <option value="assistant">Assistant</option>
-                </select>
+                  className="w-auto min-w-[96px]"
+                  options={[
+                    { value: "system", label: "System" },
+                    { value: "user", label: "User" },
+                    { value: "assistant", label: "Assistant" },
+                  ]}
+                />
               </div>
             </div>
             <textarea
@@ -908,14 +886,14 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
               value={noteAuthorDraft}
               onChange={(e) => setNoteAuthorDraft(e.target.value)}
               placeholder="例如：本幕保持黄昏细雨的细腻抒情笔调；强调角色克制中的暗流涌动，不要急于推进结局……"
-              className="grimoire-ledger-area font-serif resize-y"
+              className="grimoire-ledger-area font-sans !px-3 !py-2 !text-[13px] !leading-[1.75] resize-y"
             />
-            <div className="text-[10px] leading-snug text-[#8C7554]">
+            <div className="text-[12px] leading-relaxed text-[#8C7554]">
               自动插入倒数第 {noteDepthDraft} 条消息之前（推荐 @D2~@D4），用于稳住当前文风、节奏或短期伏笔，支持 CBS 宏。
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="grimoire-section-rule justify-between">
               <div className="flex items-center gap-2">
                 <span>III</span>
@@ -923,7 +901,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
               </div>
               <GrimoireButton
                 variant="parchment"
-                size="xs"
+                size="sm"
                 disabled={summarizingSession || sending || totalPages === 0}
                 onClick={() => void onSummarizeCurrentSession()}
                 className="!text-[#7A2A34]"
@@ -936,7 +914,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
               value={noteSummaryDraft}
               onChange={(e) => setNoteSummaryDraft(e.target.value)}
               placeholder="随时手写补充设定、临时约定或全局提要（会与左侧「卷宗压缩」共同注入历史记录之前）。"
-              className="grimoire-ledger-area font-serif resize-y"
+              className="grimoire-ledger-area font-sans !px-3 !py-2 !text-[13px] !leading-[1.75] resize-y"
             />
           </div>
 
@@ -944,7 +922,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
             availableGuestCards ||
             guestCardIds ||
             speakerVoiceMap) && (
-            <div className="space-y-2.5 border-t border-[#DECBA8] pt-3">
+            <div className="space-y-3 border-t border-[#DECBA8] pt-3.5">
               <button
                 type="button"
                 aria-expanded={castSectionOpen}
@@ -958,7 +936,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                   <span>IV</span>
                   <span>{isTheaterMobileRuntime() ? "同场客串角色" : "同场客串与声线分配"}</span>
                 </div>
-                <div className="flex items-center gap-2 font-normal text-[10.5px] text-[#7D6A50]">
+                <div className="flex items-center gap-2 font-normal text-[12px] text-[#7D6A50]">
                   {(currentGuestIds.length > 0 ||
                     (!isTheaterMobileRuntime() && voiceMapEntries.length > 0)) && (
                     <span className="tabular-nums text-[#7A2A34]">
@@ -972,27 +950,27 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
               </button>
 
               {castSectionOpen && (
-                <div className="space-y-3.5 pt-1">
+                <div className="space-y-4 pt-1">
                   {/* Read-only Guest Cards (max 3) */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 text-[12.5px]">
                       <span className="font-medium text-[#3E2F20]">
                         同场客串角色（最多 3 位）
                       </span>
-                      <span className="font-mono text-[10.5px] text-[#8E6F42]">
+                      <span className="font-mono text-[12px] text-[#8E6F42]">
                         {currentGuestIds.length}/3
                       </span>
                     </div>
-                    <p className="text-[10.5px] leading-relaxed text-[#7A5B3A] bg-[#F4EAD8]/75 border border-[#C9B38C]/50 rounded-[3px] px-2.5 py-1.5">
+                    <p className="text-[12px] leading-relaxed text-[#7A5B3A] bg-[#F4EAD8]/75 border border-[#C9B38C]/50 rounded-md px-3 py-2">
                       只读客串档案注入 @D2，不影响主卡状态栏/MVU
                     </p>
 
                     {selectableGuestCards.length === 0 ? (
-                      <div className="border border-dashed border-[#D6C19B] bg-[#FBF6EA]/70 px-3 py-2.5 text-[11px] text-[#7F6B51]">
+                      <div className="rounded-md border border-dashed border-[#D6C19B] bg-[#FBF6EA]/70 px-3 py-3 text-[12.5px] leading-relaxed text-[#7F6B51]">
                         藏书架中暂无其他角色卡可供客串，导入更多角色卡后可在此勾选。
                       </div>
                     ) : (
-                      <div className="max-h-40 overflow-y-auto divide-y divide-[#E2D0B0]/70 rounded-[4px] border border-[#D8C29B]/80 bg-[#FBF6EA]/60">
+                      <div className="max-h-44 overflow-y-auto divide-y divide-[#E2D0B0]/70 rounded-md border border-[#D8C29B]/80 bg-[#FBF6EA]/60">
                         {selectableGuestCards.map((card) => {
                           const checked = currentGuestIds.includes(card.id);
                           const disabledToggle =
@@ -1002,11 +980,11 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                           return (
                             <div
                               key={card.id}
-                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] ${
+                              className={`flex items-center justify-between gap-2 px-3 py-2 text-[13px] ${
                                 disabledToggle && !checked ? "opacity-55" : ""
                               }`}
                             >
-                              <div className="flex min-w-0 items-center gap-2">
+                              <div className="flex min-w-0 items-center gap-2.5">
                                 <GrimoireCheckbox
                                   checked={checked}
                                   disabled={disabledToggle}
@@ -1026,7 +1004,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                               </div>
                               {card.voiceBinding?.model && (
                                 <span
-                                  className="grimoire-stamp shrink-0 !py-0 !px-1.5 !text-[9.5px]"
+                                  className="grimoire-stamp shrink-0 !py-0.5 !px-2 !text-[12px]"
                                   title={`角色卡自带声线：${card.voiceBinding.model}`}
                                 >
                                   声线
@@ -1041,26 +1019,26 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
 
                   {/* Speaker -> Voice Map (hidden on mobile where TTS is disabled) */}
                   {!isTheaterMobileRuntime() && (
-                  <div className="space-y-2 border-t border-[#E2D0B0]/85 pt-2.5">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="space-y-2.5 border-t border-[#E2D0B0]/85 pt-3">
+                    <div className="flex items-center justify-between gap-2 text-[12.5px]">
                       <span className="font-medium text-[#3E2F20]">角色声线分配表</span>
-                      <span className="text-[10px] text-[#8A7455]">
+                      <span className="text-[12px] text-[#8A7455]">
                         多角色配音开启时按说话人匹配
                       </span>
                     </div>
 
                     {voiceMapEntries.length === 0 ? (
-                      <div className="border border-dashed border-[#D6C19B] bg-[#FBF6EA]/70 px-3 py-2 text-[11px] text-[#7F6B51]">
+                      <div className="rounded-md border border-dashed border-[#D6C19B] bg-[#FBF6EA]/70 px-3 py-2.5 text-[12.5px] leading-relaxed text-[#7F6B51]">
                         尚未指定角色声线。可为玩家名设为「静音跳过 (mute)」，或为常驻 NPC 固定 Kokoro 声线。
                       </div>
                     ) : (
-                      <div className="divide-y divide-[#E2D0B0]/70 rounded-[4px] border border-[#D8C29B]/80 bg-[#FBF6EA]/60">
+                      <div className="divide-y divide-[#E2D0B0]/70 rounded-md border border-[#D8C29B]/80 bg-[#FBF6EA]/60">
                         {voiceMapEntries.map(([speaker, voice]) => {
                           const isEditing = editingSpeakerKey === speaker;
                           return (
                             <div
                               key={speaker}
-                              className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 text-[11px]"
+                              className="flex flex-wrap items-center gap-2 px-3 py-2 text-[12.5px]"
                             >
                               {isEditing ? (
                                 <>
@@ -1076,16 +1054,18 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                                         setEditingSpeakerKey(null);
                                       }
                                     }}
-                                    className="grimoire-ledger-input min-w-0 flex-1 !py-0.5 !text-[11px]"
+                                    className="grimoire-ledger-input min-w-0 flex-1 !py-1 !text-[12.5px]"
                                     placeholder="说话人姓名"
                                   />
-                                  <select
+                                  <Select
+                                    tone="auto"
+                                    size="sm"
+                                    aria-label="编辑说话人声线"
                                     value={editingSpeakerVoiceDraft}
-                                    onChange={(e) => setEditingSpeakerVoiceDraft(e.target.value)}
-                                    className="grimoire-ledger-input !w-auto !py-0.5 !text-[11px]"
-                                  >
-                                    {renderVoiceSelectOptions(editingSpeakerVoiceDraft)}
-                                  </select>
+                                    onChange={(val) => setEditingSpeakerVoiceDraft(val)}
+                                    className="w-auto min-w-[132px] max-w-[170px] shrink-0"
+                                    {...buildVoiceSelectProps(editingSpeakerVoiceDraft)}
+                                  />
                                   <GrimoireButton
                                     variant="seal"
                                     size="xs"
@@ -1097,7 +1077,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => setEditingSpeakerKey(null)}
-                                    className="text-[10.5px] text-[#7D6A50] hover:text-[#2F231D] cursor-pointer"
+                                    className="rounded-full border border-[#D4C09B]/80 px-2.5 py-0.5 text-[12px] text-[#7D6A50] hover:text-[#2F231D] cursor-pointer"
                                   >
                                     取消
                                   </button>
@@ -1110,17 +1090,18 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                                   >
                                     {speaker}
                                   </span>
-                                  <select
+                                  <Select
+                                    tone="auto"
+                                    size="sm"
                                     value={voice}
                                     disabled={!onUpdateSessionCast || savingCast}
-                                    onChange={(e) =>
-                                      void handleChangeSpeakerVoice(speaker, e.target.value)
+                                    onChange={(val) =>
+                                      void handleChangeSpeakerVoice(speaker, val)
                                     }
                                     aria-label={`${speaker} 的声线`}
-                                    className="grimoire-ledger-input !w-auto max-w-[155px] !py-0.5 !text-[11px]"
-                                  >
-                                    {renderVoiceSelectOptions(voice)}
-                                  </select>
+                                    className="w-auto min-w-[132px] max-w-[170px] shrink-0"
+                                    {...buildVoiceSelectProps(voice)}
+                                  />
                                   {onUpdateSessionCast && (
                                     <>
                                       <button
@@ -1132,7 +1113,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                                           setEditingSpeakerNameDraft(speaker);
                                           setEditingSpeakerVoiceDraft(voice);
                                         }}
-                                        className="shrink-0 text-[10.5px] text-[#6E5941] hover:text-[#2F231D] hover:underline cursor-pointer disabled:opacity-45"
+                                        className="shrink-0 rounded-full border border-[#D4C09B]/80 bg-[#FBF6EA] px-2.5 py-0.5 text-[12px] font-medium text-[#5C4934] transition-colors hover:border-[#B08A4E] hover:text-[#2F231D] cursor-pointer disabled:opacity-45"
                                         title="编辑说话人名称与声线"
                                       >
                                         编辑
@@ -1141,10 +1122,11 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                                         type="button"
                                         disabled={savingCast}
                                         onClick={() => void handleRemoveSpeakerVoice(speaker)}
-                                        className="shrink-0 text-[11px] text-[#9E3B49] hover:underline cursor-pointer disabled:opacity-45"
+                                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#9E3B49]/30 bg-[#9E3B49]/[0.05] text-[12px] text-[#9E3B49] transition-colors hover:bg-[#9E3B49]/14 cursor-pointer disabled:opacity-45"
                                         title="移除此声线分配"
+                                        aria-label={`移除 ${speaker} 的声线分配`}
                                       >
-                                        ✕
+                                        ×
                                       </button>
                                     </>
                                   )}
@@ -1157,7 +1139,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                     )}
 
                     {onUpdateSessionCast && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <input
                           type="text"
                           value={newSpeakerName}
@@ -1170,20 +1152,21 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                             }
                           }}
                           placeholder="说话人名（如：店老板 / 旅人）"
-                          className="grimoire-ledger-input min-w-[120px] flex-1 !py-1 !text-[11px]"
+                          className="grimoire-ledger-input min-w-[130px] flex-1 !py-1.5 !text-[12.5px]"
                         />
-                        <select
+                        <Select
+                          tone="auto"
+                          size="sm"
                           value={newSpeakerVoice}
                           disabled={savingCast}
-                          onChange={(e) => setNewSpeakerVoice(e.target.value)}
+                          onChange={(val) => setNewSpeakerVoice(val)}
                           aria-label="选择声线预设"
-                          className="grimoire-ledger-input !w-auto max-w-[150px] !py-1 !text-[11px]"
-                        >
-                          {renderVoiceSelectOptions(newSpeakerVoice)}
-                        </select>
+                          className="w-auto min-w-[132px] max-w-[165px] shrink-0"
+                          {...buildVoiceSelectProps(newSpeakerVoice)}
+                        />
                         <GrimoireButton
                           variant="parchment"
-                          size="xs"
+                          size="sm"
                           disabled={savingCast || !newSpeakerName.trim()}
                           onClick={() => void handleAddSpeakerVoice()}
                         >
@@ -1200,15 +1183,15 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
         </div>
       )}
 
-      {notesTab !== "tables" && notesTab !== "analyzer" && (
-        <div className="flex items-center justify-between gap-2 border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-4 py-2.5">
+      {notesTab !== "tables" && (
+        <div className="flex items-center justify-between gap-2 border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-4 py-3">
           <button
             type="button"
             onClick={() => {
               theaterFoley.playClick("soft");
               onOpenCodexSection("inspector");
             }}
-            className="theater-marginalia-btn !text-[11px] !text-[#38487E]"
+            className="theater-marginalia-btn !text-[12.5px] !text-[#38487E]"
           >
             拼装透视查看注入 →
           </button>
@@ -1222,6 +1205,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
           </GrimoireButton>
         </div>
       )}
-    </aside>
+      </aside>
+    </div>
   );
 };

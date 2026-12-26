@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { commandBus, type ModelCatalogSnapshot } from "../../Service/commandBus";
 import { filterEnabledProviderModels } from "../../Service/settings/modelCatalogState";
 import {
@@ -6,6 +6,9 @@ import {
   isSPresetOutputActive,
   isSPresetRequestActive,
   resolveEffectivePresetCapabilities,
+  THEATER_LOREBOOK_POSITION_LABELS,
+  THEATER_LOREBOOK_POSITION_OPTIONS,
+  THEATER_LOREBOOK_POSITION_SHORT_LABELS,
   theaterApi,
   type TheaterCharacterCard,
   type TheaterInjectionPosition,
@@ -40,12 +43,17 @@ import {
   theaterFoley,
   type TheaterFoleyCueId,
 } from "./theaterFoley";
-import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
+import {
+  formatShortModelName,
+  MODEL_VENDOR_OPTIONS,
+  TheaterVendorLogo,
+} from "./TheaterVendorLogo";
 import {
   applyPalettePreset,
   createDefaultTypographyConfig,
   loadTheaterTypographyConfig,
   PARCHMENT_INK_SWATCHES,
+  resolveEffectiveTavernTypography,
   saveTheaterTypographyConfig,
   SEMANTIC_ROLE_META,
   subscribeTheaterTypography,
@@ -59,15 +67,18 @@ import {
   GrimoireButton,
   GrimoireCheckbox,
 } from "../Grimoire/GrimoireControls";
+import { Select } from "../ui/select";
 import "./TheaterFolio.css";
 import { TheaterUpdatesPanel } from "./TheaterUpdatesPanel";
 import {
   assetBadgeToneClass,
+  buildScopePillDescriptor,
   classifyGlobalRegexScript,
   classifyTheaterPreset,
   classifyTheaterWorldbook,
   PRESET_SCOPE_QUICK_OPTIONS,
   WORLDBOOK_SCOPE_QUICK_OPTIONS,
+  worldbookMatchesCardLinks,
 } from "./theaterAssetBadges";
 
 export type CodexSection =
@@ -207,11 +218,7 @@ const ROLE_LABEL: Record<TheaterPromptRole, string> = {
   assistant: "AST",
 };
 
-const POS_LABEL: Record<TheaterLorebookPosition, string> = {
-  before_char: "角色前",
-  after_char: "角色后",
-  at_depth: "深度 @D",
-};
+const POS_LABEL: Record<TheaterLorebookPosition, string> = THEATER_LOREBOOK_POSITION_SHORT_LABELS;
 
 export function TheaterCodexView({
   embeddedInSettings = false,
@@ -266,6 +273,11 @@ export function TheaterCodexView({
   const [selectedEntryId, setSelectedEntryId] = useState<string>("");
   const [wbTestInput, setWbTestInput] = useState("");
   const [wbTestHits, setWbTestHits] = useState<TheaterLorebookHitTrace[] | null>(null);
+  const [proseMonoMode, setProseMonoMode] = useState(false);
+  const wbTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const wbScrollMapRef = useRef<Map<string, number>>(new Map());
+  const presetBlockTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const presetBlockScrollMapRef = useRef<Map<string, number>>(new Map());
 
   // Regex editor state
   const [regexScope, setRegexScope] = useState<"global" | "card" | "preset">("global");
@@ -293,7 +305,7 @@ export function TheaterCodexView({
   const [modelSubTab, setModelSubTab] = useState<"core" | "overrides">("core");
   const [presetFilterQuery, setPresetFilterQuery] = useState<string>("");
   const [presetCategoryFilter, setPresetCategoryFilter] = useState<
-    "all" | "general" | "dedicated" | "spreset" | "scripted"
+    "all" | "general" | "card_bound" | "dedicated" | "spreset" | "scripted"
   >("all");
   const [wbFilterQuery, setWbFilterQuery] = useState<string>("");
   const [wbCategoryFilter, setWbCategoryFilter] = useState<
@@ -313,6 +325,83 @@ export function TheaterCodexView({
   const [customFoleyNames, setCustomFoleyNames] = useState<
     Partial<Record<TheaterFoleyCueId, string>>
   >(() => theaterFoley.getCustomSampleNames());
+  const typographySectionRef = useRef<HTMLDivElement | null>(null);
+  const [isDarkCodex, setIsDarkCodex] = useState<boolean>(() => {
+    if (embeddedInSettings || typeof document === "undefined") return false;
+    return (
+      document.body.dataset.theaterStageTheme === "nocturne" ||
+      document.body.dataset.theaterStageDark === "1"
+    );
+  });
+  const [previewSurfaceOverride, setPreviewSurfaceOverride] = useState<
+    "dark" | "parchment" | null
+  >(null);
+
+  useEffect(() => {
+    if (embeddedInSettings || typeof document === "undefined") {
+      setIsDarkCodex(false);
+      return;
+    }
+    const detectDarkCodex = (): boolean => {
+      const stageRoot = typographySectionRef.current?.closest(
+        ".theater-stage-root",
+      ) as HTMLElement | null;
+      if (stageRoot) {
+        if (stageRoot.dataset.stageTheme === "nocturne") return true;
+        return stageRoot.dataset.modernChrome === "1" && stageRoot.dataset.adaptiveDark === "1";
+      }
+      return (
+        document.body.dataset.theaterStageTheme === "nocturne" ||
+        document.body.dataset.theaterStageDark === "1"
+      );
+    };
+    const sync = () => setIsDarkCodex(detectDarkCodex());
+    sync();
+    if (typeof MutationObserver === "undefined") return;
+    const obs = new MutationObserver(sync);
+    const stageRoot = typographySectionRef.current?.closest(".theater-stage-root");
+    if (stageRoot) {
+      obs.observe(stageRoot, {
+        attributes: true,
+        attributeFilter: ["data-stage-theme", "data-modern-chrome", "data-adaptive-dark"],
+      });
+    }
+    obs.observe(document.body, {
+      attributes: true,
+      attributeFilter: ["data-theater-stage-theme", "data-theater-stage-dark"],
+    });
+    return () => obs.disconnect();
+  }, [embeddedInSettings, section]);
+
+  const darkAdaptedTypography = useMemo(
+    () =>
+      resolveEffectiveTavernTypography({
+        typography,
+        stageTheme: "nocturne",
+      }),
+    [typography],
+  );
+  const previewIsDark = previewSurfaceOverride
+    ? previewSurfaceOverride === "dark"
+    : isDarkCodex;
+  const previewTypography = previewIsDark ? darkAdaptedTypography : typography;
+  const darkPresetPreviewDots = useMemo(() => {
+    const base = createDefaultTypographyConfig();
+    const out: Record<string, [string, string, string, string]> = {};
+    for (const preset of TYPOGRAPHY_PALETTE_PRESETS) {
+      const adapted = resolveEffectiveTavernTypography({
+        typography: applyPalettePreset(base, preset.id),
+        stageTheme: "nocturne",
+      });
+      out[preset.id] = [
+        adapted.roles.narration.color,
+        adapted.roles.dialogue.color,
+        adapted.roles.term.color,
+        adapted.roles.location.color,
+      ];
+    }
+    return out;
+  }, []);
 
   useEffect(() => subscribeTheaterTypography(setTypography), []);
 
@@ -550,11 +639,15 @@ export function TheaterCodexView({
     });
   }, []);
 
+  const cards = useMemo(() => snapshot?.cards ?? [], [snapshot]);
+  const sessions = useMemo(() => snapshot?.sessions ?? [], [snapshot]);
   const presets = useMemo(() => snapshot?.presets ?? [], [snapshot]);
   const worldbooks = useMemo(() => snapshot?.worldbooks ?? [], [snapshot]);
   const globalRegexScripts = useMemo(() => snapshot?.regexScripts ?? [], [snapshot]);
   const modelProfiles = useMemo(() => snapshot?.modelProfiles ?? [], [snapshot]);
   const personas = useMemo(() => snapshot?.personas ?? [], [snapshot]);
+  const cardWorldbookPrefs = useMemo(() => snapshot?.cardWorldbookPrefs ?? {}, [snapshot]);
+  const cardPresetPrefs = useMemo(() => snapshot?.cardPresetPrefs ?? {}, [snapshot]);
   const defaultPersonaId = snapshot?.defaultPersonaId ?? personas[0]?.id ?? "";
   const activePresetId = snapshot?.activePresetId ?? presets[0]?.id ?? "";
 
@@ -985,6 +1078,37 @@ export function TheaterCodexView({
     }
   };
 
+  const handleExportPresetJson = async (presetId: string, fallbackName: string) => {
+    if (!presetId) return;
+    setBusy(true);
+    try {
+      const res = await theaterApi.exportPresetJson(presetId);
+      const rawJson = typeof res?.json === "string" ? res.json : "";
+      if (!rawJson) {
+        showFlash("导出预设失败：后端未返回有效 JSON 内容");
+        return;
+      }
+      const filename =
+        typeof res?.filename === "string" && res.filename.trim()
+          ? res.filename.trim()
+          : `${fallbackName || "preset"}.json`;
+      const blob = new Blob([rawJson], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showFlash(`已导出预设 JSON：「${fallbackName || filename}」`);
+    } catch (err) {
+      showFlash(`导出预设失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSavePresetStorage = async () => {
     if (!presetDraft?.id) return;
     try {
@@ -1124,6 +1248,24 @@ export function TheaterCodexView({
     }
   };
 
+  const handleSetCardBoundPreset = async (cardId: string, presetId: string | null, cardName?: string) => {
+    setBusy(true);
+    try {
+      await theaterApi.setCardPresetPref(cardId, presetId);
+      await reloadAll();
+      const label = cardName || cardId;
+      showFlash(
+        presetId
+          ? `已将预设绑定为「${label}」的专属预设（新开篇章自动使用）`
+          : `已取消「${label}」的专属预设绑定`,
+      );
+    } catch (err) {
+      showFlash(`更新角色预设绑定失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const updatePresetRegexScriptAt = (
     index: number,
     patch: Partial<TheaterRegexScript>,
@@ -1204,6 +1346,23 @@ export function TheaterCodexView({
   const isEditingCardLore = selectedWbKey.startsWith("card:") && Boolean(activeCard);
   const currentEntries = isEditingCardLore ? cardLoreDraft : (wbDraft?.entries ?? []);
   const activeEntry = currentEntries.find((e) => e.id === selectedEntryId) ?? null;
+
+  const activeWbEntryScrollKey =
+    selectedWbKey && activeEntry ? `${selectedWbKey}:${activeEntry.id}` : "";
+  const activePresetBlockScrollKey =
+    selectedPresetId && expandedBlockId ? `${selectedPresetId}:${expandedBlockId}` : "";
+
+  useLayoutEffect(() => {
+    const el = wbTextareaRef.current;
+    if (!el || !activeWbEntryScrollKey) return;
+    el.scrollTop = wbScrollMapRef.current.get(activeWbEntryScrollKey) ?? 0;
+  }, [activeWbEntryScrollKey]);
+
+  useLayoutEffect(() => {
+    const el = presetBlockTextareaRef.current;
+    if (!el || !activePresetBlockScrollKey) return;
+    el.scrollTop = presetBlockScrollMapRef.current.get(activePresetBlockScrollKey) ?? 0;
+  }, [activePresetBlockScrollKey]);
 
   const updateActiveEntry = (patch: Partial<TheaterLorebookEntry>) => {
     if (!selectedEntryId) return;
@@ -1556,6 +1715,12 @@ export function TheaterCodexView({
     : "bg-[#F8F0E0] border-[#C5A776]";
   const cardBg = "grimoire-folio-pane";
   const inputCls = "grimoire-ledger-input";
+  const selectTone = embeddedInSettings ? "parchment" : "auto";
+  const proseTextareaCls = `${inputCls} !px-3.5 !py-3 ${
+    proseMonoMode
+      ? "font-mono !text-[12.5px] !leading-[1.7]"
+      : "font-sans !text-[13.5px] !leading-[1.8] tracking-[0.015em]"
+  } ${isDarkCodex ? "!text-[#D4DAE4]" : ""}`;
   const btnPrimary = "grimoire-seal-btn";
   const btnInk = "grimoire-brass-btn";
   const checkCls = "h-3.5 w-3.5 cursor-pointer accent-[#8E3535]";
@@ -1598,10 +1763,10 @@ export function TheaterCodexView({
         <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-center md:gap-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-baseline gap-2">
-              <span className="shrink-0 whitespace-nowrap text-[15px] font-semibold tracking-[0.06em] text-[#2B2015]">
+              <span className="shrink-0 whitespace-nowrap text-[16px] font-semibold tracking-[0.06em] text-[#2B2015]">
                 藏书阁
               </span>
-              <span className="hidden sm:inline truncate text-[11px] tracking-[0.12em] text-[#8E7858]">
+              <span className="hidden sm:inline truncate text-[12px] tracking-[0.1em] text-[#8E7858]">
                 典籍卷轴 · 预设 / 世界书 / 正则 / 模型 / 墨韵
               </span>
             </div>
@@ -1614,7 +1779,7 @@ export function TheaterCodexView({
             )}
           </div>
 
-          <nav className="flex w-full flex-nowrap items-center gap-1 overflow-x-auto pb-0.5 text-[12.5px] md:w-auto md:pb-0 [scrollbar-width:none]">
+          <nav className="flex w-full flex-nowrap items-center gap-1 overflow-x-auto pb-0.5 text-[13px] md:w-auto md:pb-0 [scrollbar-width:none]">
             {(
               [
                 ["presets", `叙事预设 (${presets.length})`],
@@ -1655,7 +1820,7 @@ export function TheaterCodexView({
 
         <div className="flex items-center gap-2 empty:hidden">
           {notice && (
-            <span className="rounded-[6px] border border-[#D4B98C] bg-[#FDF6E7] px-2.5 py-0.5 text-[11.5px] text-[#7A3528]">
+            <span className="rounded-[6px] border border-[#D4B98C] bg-[#FDF6E7] px-2.5 py-0.5 text-[12px] text-[#7A3528]">
               {notice}
             </span>
           )}
@@ -1670,7 +1835,7 @@ export function TheaterCodexView({
       </div>
 
       {/* Calm 1-Line Contextual Section Guide Strip */}
-      <div className="border-b border-[#E4D4B5] bg-[#FAF4E8]/85 px-4 py-1.5 text-[11.5px] text-[#756046]">
+      <div className="border-b border-[#E4D4B5] bg-[#FAF4E8]/85 px-4 py-1.5 text-[12px] text-[#756046]">
         {
           (
             {
@@ -1697,7 +1862,7 @@ export function TheaterCodexView({
 
       {/* ── SECTION 1: PRESETS & PROMPT STACK ──────────────────────────── */}
       {section === "presets" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[240px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[268px_minmax(0,1fr)]">
           {/* Left preset index */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
             <div className="mb-2 flex items-center gap-2">
@@ -1721,21 +1886,22 @@ export function TheaterCodexView({
               </GrimoireButton>
             </div>
 
-            <div className="mb-1.5 relative">
+            <div className="mb-2 relative">
               <input
                 type="search"
                 value={presetFilterQuery}
                 onChange={(e) => setPresetFilterQuery(e.target.value)}
                 placeholder="筛选预设卷名或专用标记…"
                 aria-label="筛选叙事预设"
-                className={`${inputCls} !py-1 text-[11.5px]`}
+                className={`${inputCls} !py-1.5 text-[12.5px]`}
               />
             </div>
 
-            <div className="mb-2 flex flex-wrap gap-1">
+            <div className="mb-2 flex flex-wrap gap-1.5">
               {(
                 [
                   ["all", "全部"],
+                  ["card_bound", "🔗 绑卡"],
                   ["general", "通用"],
                   ["dedicated", "专用"],
                   ["spreset", "SPreset"],
@@ -1746,7 +1912,7 @@ export function TheaterCodexView({
                   key={key}
                   type="button"
                   onClick={() => setPresetCategoryFilter(key)}
-                  className={`rounded-full border px-1.5 py-[1px] text-[10px] transition-colors cursor-pointer ${
+                  className={`rounded-full border px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
                     presetCategoryFilter === key
                       ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#862D3A]"
                       : "border-[#DFCFAF] bg-[#FBF6EA]/70 text-[#7A6347] hover:border-[#C5A265]"
@@ -1760,8 +1926,10 @@ export function TheaterCodexView({
             <div className="min-h-0 flex-1 divide-y divide-[#E4D5B8]/70 overflow-y-auto pr-0.5">
               {(() => {
                 const q = presetFilterQuery.trim().toLowerCase();
+                const presetBindingCtx = { cards, cardPresetPrefs, sessions, activePresetId };
                 const visiblePresets = presets.filter((p) => {
-                  const cls = classifyTheaterPreset(p);
+                  const cls = classifyTheaterPreset(p, presetBindingCtx);
+                  if (presetCategoryFilter === "card_bound" && !cls.isCardBound) return false;
                   if (presetCategoryFilter === "general" && cls.isDedicated) return false;
                   if (presetCategoryFilter === "dedicated" && !cls.isDedicated) return false;
                   if (presetCategoryFilter === "spreset" && !cls.hasSpreset) return false;
@@ -1772,6 +1940,7 @@ export function TheaterCodexView({
                   const hay = [
                     p.name,
                     cls.effectiveScopeTag,
+                    ...cls.cardBinding.boundCards.map((c) => c.name),
                     ...cls.badges.map((b) => b.label),
                   ]
                     .join(" ")
@@ -1780,7 +1949,7 @@ export function TheaterCodexView({
                 });
                 if (visiblePresets.length === 0) {
                   return (
-                    <div className="px-2 py-4 text-center text-[11.5px] text-[#8B7659]">
+                    <div className="px-2 py-4 text-center text-[12.5px] text-[#8B7659]">
                       当前筛选条件下无匹配预设
                     </div>
                   );
@@ -1789,14 +1958,16 @@ export function TheaterCodexView({
                   const selected = p.id === selectedPresetId;
                   const isGlobal = p.id === activePresetId;
                   const isSession = activeSession?.presetId === p.id;
-                  const cls = classifyTheaterPreset(p);
+                  const cls = classifyTheaterPreset(p, presetBindingCtx);
                   const metaParts: string[] = [];
                   if (p.builtin) metaParts.push("内置");
-                  if (isGlobal) metaParts.push("全局默认");
                   if (activeSession && !activeSession.presetId && isGlobal) {
                     metaParts.push("本场跟随");
                   }
                   metaParts.push(p.outputMode === "direct_narrative" ? "叙事直出" : "NDJSON");
+                  if (cls.cardBinding.pinnedSessionCount > 0) {
+                    metaParts.push(`${cls.cardBinding.pinnedSessionCount}场锁定`);
+                  }
                   return (
                     <button
                       key={p.id}
@@ -1809,23 +1980,44 @@ export function TheaterCodexView({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
+                        <span className="truncate text-[13px] font-medium text-[#2C2116]">
                           {p.name}
                         </span>
-                        {isSession && <span className="grimoire-stamp shrink-0">本场</span>}
+                        <div className="flex shrink-0 items-center gap-1">
+                          {isGlobal && (
+                            <span
+                              title="全局默认预设"
+                              className={`rounded-full border px-2 py-0.5 text-[11.5px] font-medium ${assetBadgeToneClass(
+                                "emerald",
+                              )}`}
+                            >
+                              ★ 默认
+                            </span>
+                          )}
+                          {isSession && (
+                            <span
+                              title="当前篇章已锁定此预设"
+                              className={`rounded-full border px-2 py-0.5 text-[11.5px] font-medium ${assetBadgeToneClass(
+                                "amber",
+                              )}`}
+                            >
+                              📌 本场
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-[10.5px] text-[#846E50]">
+                      <div className="mt-1 text-[12px] text-[#846E50]">
                         {metaParts.join(" · ")}
                         {p.sampling.maxTokens ? ` · ${p.sampling.maxTokens}t` : ""}
                         {p.regexScripts.length > 0 ? ` · ${p.regexScripts.length}正` : ""}
                       </div>
                       {cls.badges.length > 0 && (
-                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
                           {cls.badges.map((badge, bIdx) => (
                             <span
                               key={`${p.id}_b_${bIdx}`}
                               title={badge.title}
-                              className={`rounded-full border px-1.5 py-[1px] text-[9.5px] ${assetBadgeToneClass(
+                              className={`rounded-full border px-2 py-0.5 text-[11.5px] ${assetBadgeToneClass(
                                 badge.tone,
                               )}`}
                             >
@@ -1852,7 +2044,7 @@ export function TheaterCodexView({
                     onClick={() => setPresetSubTab("basic")}
                     className={`grimoire-subtab ${presetSubTab === "basic" ? "active" : ""}`}
                   >
-                    <span className="text-[10px]">◆</span>
+                    <span className="text-[11.5px]">◆</span>
                     常用编排
                   </button>
                   <button
@@ -1860,7 +2052,7 @@ export function TheaterCodexView({
                     onClick={() => setPresetSubTab("tuning")}
                     className={`grimoire-subtab ${presetSubTab === "tuning" ? "active" : ""}`}
                   >
-                    <span className="text-[10px]">✦</span>
+                    <span className="text-[11.5px]">✦</span>
                     采样与协议微调
                   </button>
                   <button
@@ -1868,7 +2060,7 @@ export function TheaterCodexView({
                     onClick={() => setPresetSubTab("spreset")}
                     className={`grimoire-subtab ${presetSubTab === "spreset" ? "active" : ""}`}
                   >
-                    <span className="text-[10px]">✧</span>
+                    <span className="text-[11.5px]">✧</span>
                     <span>SPreset 扩展</span>
                     {presetDraft.spreset && (
                       <span
@@ -1885,11 +2077,11 @@ export function TheaterCodexView({
                     onClick={() => setPresetSubTab("regex")}
                     className={`grimoire-subtab ${presetSubTab === "regex" ? "active" : ""}`}
                   >
-                    <span className="text-[10px]">※</span>
+                    <span className="text-[11.5px]">※</span>
                     <span>预设正则 ({presetDraft.regexScripts.length})</span>
                   </button>
                 </div>
-                <div className="pb-2 text-[10.5px] font-mono text-[#7C684C]">
+                <div className="pb-2 text-[12px] font-mono text-[#7C684C]">
                   T={formatCleanDecimal(presetDraft.sampling.temperature)} · max=
                   {presetDraft.sampling.maxTokens ?? "默认"} · 上下文
                   {typeof presetDraft.sampling.contextBudgetTokens === "number" &&
@@ -1907,7 +2099,7 @@ export function TheaterCodexView({
                     {/* Row 1: Preset Name + Output Length Stamps */}
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
                       <div>
-                        <label className="mb-1 block text-[11px] tracking-[0.04em] text-[#6D5A42]">
+                        <label className="mb-1 block text-[12.5px] font-medium tracking-[0.03em] text-[#6D5A42]">
                           预设卷名
                         </label>
                         <input
@@ -1918,10 +2110,10 @@ export function TheaterCodexView({
                       </div>
                       <div>
                         <div className="mb-1 flex items-center justify-between gap-2">
-                          <label className="text-[11px] tracking-[0.04em] text-[#6D5A42]">
+                          <label className="text-[12.5px] font-medium tracking-[0.03em] text-[#6D5A42]">
                             单轮输出上限（Max Tokens）
                           </label>
-                          <span className="text-[10px] text-[#8B7455]">
+                          <span className="text-[12px] text-[#8B7455]">
                             思考模型建议 ≥ 8192 防截断
                           </span>
                         </div>
@@ -1945,7 +2137,7 @@ export function TheaterCodexView({
                                     sampling: { ...presetDraft.sampling, maxTokens: val },
                                   })
                                 }
-                                className={`grimoire-choice-plate px-2.5 py-1 text-[11px] ${
+                                className={`grimoire-choice-plate px-2.5 py-1 text-[12.5px] ${
                                   active ? "active text-[#7C2432] font-medium" : "text-[#584530]"
                                 }`}
                               >
@@ -1974,21 +2166,26 @@ export function TheaterCodexView({
                       </div>
                     </div>
 
-                    {/* Row 1b: Dedicated Scope Tag / Classification Badges */}
+                    {/* Row 1b: Dedicated Scope Tag / Classification Badges + Bound Cards */}
                     {(() => {
-                      const draftCls = classifyTheaterPreset(presetDraft);
+                      const draftCls = classifyTheaterPreset(presetDraft, {
+                        cards,
+                        cardPresetPrefs,
+                        sessions,
+                        activePresetId,
+                      });
                       return (
-                        <div className="rounded-[9px] border border-[#E2D2B4] bg-[#FBF6EA]/75 px-3 py-2.5">
+                        <div className="rounded-[9px] border border-[#E2D2B4] bg-[#FBF6EA]/75 px-3.5 py-2.5 space-y-2">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <label className="text-[11px] font-medium tracking-[0.04em] text-[#6D5A42]">
+                            <label className="text-[12.5px] font-medium tracking-[0.03em] text-[#6D5A42]">
                               专用标记 / 适用范围
                             </label>
-                            <div className="flex flex-wrap items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               {draftCls.badges.map((badge, idx) => (
                                 <span
                                   key={`draft_badge_${idx}`}
                                   title={badge.title}
-                                  className={`rounded-full border px-2 py-[1px] text-[10px] ${assetBadgeToneClass(
+                                  className={`rounded-full border px-2 py-0.5 text-[11.5px] ${assetBadgeToneClass(
                                     badge.tone,
                                   )}`}
                                 >
@@ -1997,9 +2194,33 @@ export function TheaterCodexView({
                               ))}
                             </div>
                           </div>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {draftCls.cardBinding.boundCards.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 rounded-[7px] border border-[#9E3B49]/25 bg-[#F8E9E4]/55 px-2.5 py-1.5 text-[12px]">
+                              <span className="font-medium text-[#7D2B36]">🔗 已绑定角色卡：</span>
+                              {draftCls.cardBinding.boundCards.map((bc) => (
+                                <span
+                                  key={bc.id}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#9E3B49]/35 bg-[#FFFDF8] px-2 py-0.5 text-[12px] text-[#7A2A34]"
+                                >
+                                  <span>{bc.name}</span>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleSetCardBoundPreset(bc.id, null, bc.name)
+                                    }
+                                    title={`解除与「${bc.name}」的绑定`}
+                                    className="text-[12px] opacity-65 hover:opacity-100 cursor-pointer"
+                                  >
+                                    ✕
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <input
-                              className={`${inputCls} !max-w-[230px] !py-1 text-[11.5px]`}
+                              className={`${inputCls} !max-w-[240px] !py-1 text-[12.5px]`}
                               placeholder={
                                 draftCls.effectiveScopeTag
                                   ? `留空将自动识别为「${draftCls.effectiveScopeTag}」`
@@ -2022,7 +2243,7 @@ export function TheaterCodexView({
                                       scopeTag: active ? "" : opt,
                                     })
                                   }
-                                  className={`rounded-full border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                                  className={`rounded-full border px-2.5 py-0.5 text-[12px] transition-colors cursor-pointer ${
                                     active
                                       ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#862D3A]"
                                       : "border-[#DFCFAF] bg-[#FFFDF8] text-[#6E593F] hover:border-[#C5A265]"
@@ -2114,11 +2335,11 @@ export function TheaterCodexView({
                                 isMatched ? "active" : ""
                               }`}
                             >
-                              <div className="flex items-center justify-between gap-1 text-[12px] font-semibold text-[#312316]">
+                              <div className="flex items-center justify-between gap-1 text-[13px] font-semibold text-[#312316]">
                                 <span>{p.label}</span>
-                                {isMatched && <span className="text-[10px] text-[#8E3535]">✦</span>}
+                                {isMatched && <span className="text-[12px] text-[#8E3535]">✦</span>}
                               </div>
-                              <div className="mt-0.5 text-[10px] text-[#7D684C]">{p.sub}</div>
+                              <div className="mt-0.5 text-[12px] text-[#7D684C]">{p.sub}</div>
                             </button>
                           );
                         })}
@@ -2129,10 +2350,10 @@ export function TheaterCodexView({
                     <div>
                       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#DECBA8] pb-2">
                         <div className="min-w-0">
-                          <span className="text-[12.5px] font-semibold tracking-[0.04em] text-[#3A2C1D]">
+                          <span className="text-[13.5px] font-semibold tracking-[0.04em] text-[#3A2C1D]">
                             ✦ 提示词槽位编排栈
                           </span>
-                          <span className="ml-2 text-[11px] text-[#8B7658]">
+                          <span className="ml-2 text-[12px] text-[#8B7658]">
                             启用 {presetDraft.prompts.filter((p) => p.enabled).length}/{presetDraft.prompts.length} 项 · 策略：
                             {presetDraft.roleMerge === "native"
                               ? "原生多角色（保留 system 破甲）"
@@ -2185,7 +2406,7 @@ export function TheaterCodexView({
                         <button
                           type="button"
                           onClick={() => setPromptEnabledOnly((v) => !v)}
-                          className={`grimoire-choice-plate px-2.5 py-1 text-[11px] cursor-pointer ${
+                          className={`grimoire-choice-plate px-2.5 py-1 text-[12.5px] cursor-pointer ${
                             promptEnabledOnly ? "active text-[#7C2432] font-medium" : "text-[#584530]"
                           }`}
                         >
@@ -2197,7 +2418,7 @@ export function TheaterCodexView({
                           const usrCnt = enabledList.filter((p) => p.role === "user").length;
                           const astCnt = enabledList.filter((p) => p.role === "assistant").length;
                           return (
-                            <span className="text-[10.5px] font-mono text-[#7D684A]">
+                            <span className="text-[12px] font-mono text-[#7D684A]">
                               sys {sysCnt} · usr {usrCnt} · ast {astCnt}
                             </span>
                           );
@@ -2285,7 +2506,7 @@ export function TheaterCodexView({
                                   className="rounded-lg border border-[#DFCEAE] overflow-hidden"
                                 >
                                   {useGrouped && (
-                                    <div className="flex items-center justify-between gap-2 bg-[#F4EBD7]/85 px-2.5 py-1.5 text-[11px] text-[#5C4426]">
+                                    <div className="flex items-center justify-between gap-2 bg-[#F4EBD7]/85 px-3 py-2 text-[12.5px] text-[#5C4426]">
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -2296,16 +2517,16 @@ export function TheaterCodexView({
                                         }
                                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium hover:text-[#7C2432] cursor-pointer"
                                       >
-                                        <span className="shrink-0 text-[10px] text-[#8E6F42]">
+                                        <span className="shrink-0 text-[11.5px] text-[#8E6F42]">
                                           {isCollapsed ? "▸" : "▾"}
                                         </span>
                                         <span className="truncate">{grp.title}</span>
-                                        <span className="shrink-0 font-mono text-[10px] text-[#8A7557]">
+                                        <span className="shrink-0 font-mono text-[11.5px] text-[#8A7557]">
                                           ({enabledInGroup}/{grp.items.length})
                                         </span>
                                       </button>
                                       {grp.items.some((e) => !e.blk.marker) && (
-                                        <div className="flex shrink-0 items-center gap-1.5 text-[10px]">
+                                        <div className="flex shrink-0 items-center gap-1.5 text-[12px]">
                                           <button
                                             type="button"
                                             onClick={() => toggleGroupEnabled(grp.items, true)}
@@ -2346,11 +2567,11 @@ export function TheaterCodexView({
                                     updatePromptBlock(blk.id, { enabled: next })
                                   }
                                 />
-                                <span className="w-5 shrink-0 font-mono text-[10px] text-[#9A8362]">
+                                <span className="w-6 shrink-0 font-mono text-[11.5px] text-[#9A8362]">
                                   {String(idx + 1).padStart(2, "0")}
                                 </span>
                                 <span
-                                  className={`shrink-0 text-[10.5px] tracking-[0.04em] ${
+                                  className={`shrink-0 text-[12px] tracking-[0.04em] ${
                                     blk.role === "assistant"
                                       ? "text-[#8A3030]"
                                       : blk.role === "user"
@@ -2363,12 +2584,12 @@ export function TheaterCodexView({
                                 <button
                                   type="button"
                                   onClick={() => setExpandedBlockId(expanded ? null : blk.id)}
-                                  className="min-w-0 flex-1 truncate text-left text-[12.5px] font-medium text-[#2F2418] cursor-pointer"
+                                  className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-[#2F2418] cursor-pointer"
                                 >
                                   {blk.name}
                                 </button>
                                 {blk.marker && (
-                                  <span className="shrink-0 text-[10.5px] italic text-[#8D7657]">
+                                  <span className="shrink-0 text-[11.5px] italic text-[#8D7657]">
                                     〔动态锚点〕
                                   </span>
                                 )}
@@ -2377,12 +2598,12 @@ export function TheaterCodexView({
                                     @D{blk.injectionDepth}
                                   </span>
                                 )}
-                            <div className="flex items-center gap-0.5 text-[11px]">
+                            <div className="flex items-center gap-0.5 text-[12px]">
                               <button
                                 type="button"
                                 onClick={() => movePromptBlock(idx, -1)}
                                 disabled={idx === 0}
-                                className="rounded px-1.5 py-0.5 text-[#6D5A42] hover:bg-[#EFE2CA] disabled:opacity-30"
+                                className="rounded px-1.5 py-0.5 text-[#6D5A42] hover:bg-[#EFE2CA] disabled:opacity-30 cursor-pointer"
                                 title="上移"
                               >
                                 ↑
@@ -2391,7 +2612,7 @@ export function TheaterCodexView({
                                 type="button"
                                 onClick={() => movePromptBlock(idx, 1)}
                                 disabled={idx === presetDraft.prompts.length - 1}
-                                className="rounded px-1.5 py-0.5 text-[#6D5A42] hover:bg-[#EFE2CA] disabled:opacity-30"
+                                className="rounded px-1.5 py-0.5 text-[#6D5A42] hover:bg-[#EFE2CA] disabled:opacity-30 cursor-pointer"
                                 title="下移"
                               >
                                 ↓
@@ -2399,7 +2620,7 @@ export function TheaterCodexView({
                               <button
                                 type="button"
                                 onClick={() => setExpandedBlockId(expanded ? null : blk.id)}
-                                className="rounded px-1.5 py-0.5 text-[#6D5A42] hover:bg-[#EFE2CA]"
+                                className="rounded px-1.5 py-0.5 text-[#6D5A42] hover:bg-[#EFE2CA] cursor-pointer"
                               >
                                 {expanded ? "收起" : "编辑"}
                               </button>
@@ -2407,7 +2628,7 @@ export function TheaterCodexView({
                                 <button
                                   type="button"
                                   onClick={() => deletePromptBlock(blk.id)}
-                                  className="rounded px-1.5 py-0.5 text-[#9B3B3B] hover:bg-[#F5E0DC]"
+                                  className="rounded px-1.5 py-0.5 text-[#9B3B3B] hover:bg-[#F5E0DC] cursor-pointer"
                                   title="删除槽位"
                                 >
                                   ✕
@@ -2417,10 +2638,10 @@ export function TheaterCodexView({
                           </div>
 
                           {expanded && (
-                            <div className="space-y-2 border-t border-[#ECE0C8] bg-[#FAF4E8]/70 p-2.5">
-                              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                            <div className="space-y-2.5 border-t border-[#ECE0C8] bg-[#FAF4E8]/70 p-3">
+                              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                                 <div className="col-span-2">
-                                  <label className="text-[10.5px] text-[#7A664C]">槽位名称</label>
+                                  <label className="text-[12.5px] font-medium text-[#7A664C]">槽位名称</label>
                                   <input
                                     className={inputCls}
                                     value={blk.name}
@@ -2430,43 +2651,48 @@ export function TheaterCodexView({
                                   />
                                 </div>
                                 <div>
-                                  <label className="text-[10.5px] text-[#7A664C]">角色 (Role)</label>
-                                  <select
-                                    className={inputCls}
+                                  <label className="text-[12.5px] font-medium text-[#7A664C]">角色 (Role)</label>
+                                  <Select
+                                    tone={selectTone}
+                                    size="sm"
+                                    aria-label="槽位角色"
                                     value={blk.role}
-                                    onChange={(e) =>
+                                    onChange={(val) =>
                                       updatePromptBlock(blk.id, {
-                                        role: e.target.value as TheaterPromptRole,
+                                        role: val as TheaterPromptRole,
                                       })
                                     }
-                                  >
-                                    <option value="system">system</option>
-                                    <option value="user">user</option>
-                                    <option value="assistant">assistant</option>
-                                  </select>
+                                    options={[
+                                      { value: "system", label: "system" },
+                                      { value: "user", label: "user" },
+                                      { value: "assistant", label: "assistant" },
+                                    ]}
+                                  />
                                 </div>
                                 <div>
-                                  <label className="text-[10.5px] text-[#7A664C]">注入方式</label>
-                                  <select
-                                    className={inputCls}
+                                  <label className="text-[12.5px] font-medium text-[#7A664C]">注入方式</label>
+                                  <Select
+                                    tone={selectTone}
+                                    size="sm"
+                                    aria-label="槽位注入方式"
                                     value={blk.injectionPosition}
-                                    onChange={(e) =>
+                                    onChange={(val) =>
                                       updatePromptBlock(blk.id, {
-                                        injectionPosition: e.target
-                                          .value as TheaterInjectionPosition,
+                                        injectionPosition: val as TheaterInjectionPosition,
                                       })
                                     }
-                                  >
-                                    <option value="relative">相对顺序</option>
-                                    <option value="in_chat">对话内深度 (@D)</option>
-                                  </select>
+                                    options={[
+                                      { value: "relative", label: "相对顺序" },
+                                      { value: "in_chat", label: "对话内深度 (@D)" },
+                                    ]}
+                                  />
                                 </div>
                               </div>
 
                               {blk.injectionPosition === "in_chat" && (
-                                <div className="grid grid-cols-2 gap-2 sm:w-1/2">
+                                <div className="grid grid-cols-2 gap-2.5 sm:w-1/2">
                                   <div>
-                                    <label className="text-[10.5px] text-[#7A664C]">
+                                    <label className="text-[12.5px] font-medium text-[#7A664C]">
                                       深度 Depth（0 = 紧跟最新输入后）
                                     </label>
                                     <input
@@ -2483,7 +2709,7 @@ export function TheaterCodexView({
                                     />
                                   </div>
                                   <div>
-                                    <label className="text-[10.5px] text-[#7A664C]">同深度排序 Order</label>
+                                    <label className="text-[12.5px] font-medium text-[#7A664C]">同深度排序 Order</label>
                                     <input
                                       type="number"
                                       className={inputCls}
@@ -2500,14 +2726,44 @@ export function TheaterCodexView({
 
                               {(!blk.marker || blk.identifier === "postHistory") && (
                                 <div>
-                                  <label className="text-[10.5px] text-[#7A664C]">
-                                    槽位文本（支持 {"{{char}}"}、{"{{user}}"}、{"{{setvar::k::v}}"}、{"{{getvar::k}}"}）
-                                  </label>
+                                  <div className="mb-1 flex items-center justify-between gap-2 text-[12px] text-[#7A664C]">
+                                    <label className="font-medium">
+                                      槽位文本（支持 {"{{char}}"}、{"{{user}}"}、{"{{setvar::k::v}}"}、{"{{getvar::k}}"}）
+                                    </label>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span>{blk.content.length} 字</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setProseMonoMode((v) => !v)}
+                                        title={proseMonoMode ? "切换为正文无衬线字体" : "切换为等宽字体（适合查看 EJS/模板语法）"}
+                                        className={`rounded border px-2 py-0.5 text-[12px] transition-colors cursor-pointer ${
+                                          proseMonoMode
+                                            ? isDarkCodex
+                                              ? "border-[#D8B986]/55 bg-[#D8B986]/16 text-[#F3DFB8]"
+                                              : "border-[#8E3535]/55 bg-[#F5E1DC] text-[#7D2828]"
+                                            : isDarkCodex
+                                              ? "border-white/15 bg-white/5 text-[#9CA3AF] hover:text-[#E5E7EB]"
+                                              : "border-[#D6C3A0] bg-[#FAF4E8] text-[#6E5C45] hover:text-[#3A2C1D]"
+                                        }`}
+                                      >
+                                        {proseMonoMode ? "等宽" : "正文"}
+                                      </button>
+                                    </div>
+                                  </div>
                                   <textarea
+                                    ref={presetBlockTextareaRef}
                                     rows={8}
-                                    className={`${inputCls} min-h-[160px] resize-y leading-relaxed`}
+                                    className={`${proseTextareaCls} min-h-[160px] resize-y`}
                                     placeholder="输入该槽位的系统提示词、文风要求或后置约束……"
                                     value={blk.content}
+                                    onScroll={(e) => {
+                                      if (selectedPresetId) {
+                                        presetBlockScrollMapRef.current.set(
+                                          `${selectedPresetId}:${blk.id}`,
+                                          e.currentTarget.scrollTop,
+                                        );
+                                      }
+                                    }}
                                     onChange={(e) =>
                                       updatePromptBlock(blk.id, { content: e.target.value })
                                     }
@@ -2540,7 +2796,7 @@ export function TheaterCodexView({
                       </div>
                       <div className="grid grid-cols-2 gap-3.5">
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             Temperature
                           </label>
                           <input
@@ -2560,12 +2816,12 @@ export function TheaterCodexView({
                               })
                             }
                           />
-                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                          <div className="mt-0.5 text-[11.5px] text-[#8D7759]">
                             0~2 · 推荐 0.8~1.1
                           </div>
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">Top-P</label>
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">Top-P</label>
                           <input
                             type="number"
                             step="0.02"
@@ -2583,12 +2839,12 @@ export function TheaterCodexView({
                               })
                             }
                           />
-                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                          <div className="mt-0.5 text-[11.5px] text-[#8D7759]">
                             0~1 · 推荐 0.90~0.95
                           </div>
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             Freq Penalty
                           </label>
                           <input
@@ -2609,12 +2865,12 @@ export function TheaterCodexView({
                               })
                             }
                           />
-                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                          <div className="mt-0.5 text-[11.5px] text-[#8D7759]">
                             -2~2 · 轻度去复读 0~0.3
                           </div>
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             Pres Penalty
                           </label>
                           <input
@@ -2635,12 +2891,12 @@ export function TheaterCodexView({
                               })
                             }
                           />
-                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                          <div className="mt-0.5 text-[11.5px] text-[#8D7759]">
                             -2~2 · 鼓励新情节 0~0.25
                           </div>
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             上下文字符预算
                           </label>
                           <input
@@ -2660,12 +2916,12 @@ export function TheaterCodexView({
                               })
                             }
                           />
-                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                          <div className="mt-0.5 text-[11.5px] text-[#8D7759]">
                             省流 16k · 常规 24k~36k · 长记忆 60k+（编辑后自动清空下方 Token 覆盖）
                           </div>
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             上下文 Token 上限（可选）
                           </label>
                           <input
@@ -2685,7 +2941,7 @@ export function TheaterCodexView({
                               })
                             }
                           />
-                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                          <div className="mt-0.5 text-[11.5px] text-[#8D7759]">
                             直设真实 Token 预算（如 16000 / 32000 / 64000），优先于字符估算
                           </div>
                         </div>
@@ -2700,72 +2956,89 @@ export function TheaterCodexView({
                       </div>
                       <div className="space-y-3">
                         <div>
-                          <label className="mb-0.5 block text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="mb-0.5 block text-[12.5px] font-medium text-[#6B573F]">
                             演出输出协议
                           </label>
-                          <select
-                            className={inputCls}
+                          <Select
+                            tone={selectTone}
+                            size="sm"
+                            aria-label="演出输出协议"
                             value={presetDraft.outputMode}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setPresetDraft({
                                 ...presetDraft,
-                                outputMode: e.target.value as TheaterOutputProtocolMode,
+                                outputMode: val as TheaterOutputProtocolMode,
                               })
                             }
-                          >
-                            <option value="direct_narrative">
-                              叙事直出 + 尾部舞台标签（推荐酒馆卡）
-                            </option>
-                            <option value="director_ndjson">
-                              视觉小说导演（严格 NDJSON 多节拍）
-                            </option>
-                          </select>
+                            options={[
+                              {
+                                value: "direct_narrative",
+                                label: "叙事直出 + 尾部舞台标签（推荐酒馆卡）",
+                              },
+                              {
+                                value: "director_ndjson",
+                                label: "视觉小说导演（严格 NDJSON 多节拍）",
+                              },
+                            ]}
+                          />
                         </div>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div>
-                            <label className="mb-0.5 block text-[10.5px] font-medium text-[#6B573F]">
+                            <label className="mb-0.5 block text-[12.5px] font-medium text-[#6B573F]">
                               消息角色合并策略
                             </label>
-                            <select
-                              className={inputCls}
+                            <Select
+                              tone={selectTone}
+                              size="sm"
+                              aria-label="消息角色合并策略"
                               value={presetDraft.roleMerge}
-                              onChange={(e) =>
+                              onChange={(val) =>
                                 setPresetDraft({
                                   ...presetDraft,
-                                  roleMerge: e.target.value as TheaterRoleMergeStrategy,
+                                  roleMerge: val as TheaterRoleMergeStrategy,
                                 })
                               }
-                            >
-                              <option value="native">保持原生多角色（推荐 OpenAI / DeepSeek，保留尾部 system 破甲）</option>
-                              <option value="merge_consecutive">合并相邻同角色（会降级尾部 system 为 user）</option>
-                              <option value="strict_alternating">严格 User/Assistant 交替</option>
-                              <option value="single_user">合并为单条 User（纯单消息兼容）</option>
-                            </select>
+                              options={[
+                                {
+                                  value: "native",
+                                  label: "保持原生多角色（推荐 OpenAI / DeepSeek，保留尾部 system 破甲）",
+                                },
+                                {
+                                  value: "merge_consecutive",
+                                  label: "合并相邻同角色（会降级尾部 system 为 user）",
+                                },
+                                { value: "strict_alternating", label: "严格 User/Assistant 交替" },
+                                { value: "single_user", label: "合并为单条 User（纯单消息兼容）" },
+                              ]}
+                            />
                           </div>
                           <div>
-                            <label className="mb-0.5 block text-[10.5px] font-medium text-[#6B573F]">
+                            <label className="mb-0.5 block text-[12.5px] font-medium text-[#6B573F]">
                               末尾预填（Prefill）
                             </label>
-                            <select
-                              className={inputCls}
+                            <Select
+                              tone={selectTone}
+                              size="sm"
+                              aria-label="末尾预填模式"
                               value={presetDraft.prefillMode}
-                              onChange={(e) =>
+                              onChange={(val) =>
                                 setPresetDraft({
                                   ...presetDraft,
-                                  prefillMode: e.target.value as TheaterPrefillMode,
+                                  prefillMode: val as TheaterPrefillMode,
                                 })
                               }
-                            >
-                              <option value="disabled">关闭预填</option>
-                              <option value="assistant_message">尾部 Assistant 预填</option>
-                              <option value="fallback_user_hint">兼容：尾部续写引导</option>
-                            </select>
+                              options={[
+                                { value: "disabled", label: "关闭预填" },
+                                { value: "assistant_message", label: "尾部 Assistant 预填" },
+                                { value: "fallback_user_hint", label: "兼容：尾部续写引导" },
+                              ]}
+                            />
                           </div>
                         </div>
 
                         {presetDraft.prefillMode !== "disabled" && (
                           <div>
-                            <label className="mb-0.5 block text-[10.5px] font-medium text-[#6B573F]">
+                            <label className="mb-0.5 block text-[12.5px] font-medium text-[#6B573F]">
                               预填内容（支持 {"{{char}}"} / {"{{user}}"} 等 CBS 宏）
                             </label>
                             <textarea
@@ -2782,7 +3055,7 @@ export function TheaterCodexView({
 
                         <div className="grid grid-cols-3 gap-2.5">
                           <div>
-                            <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            <label className="text-[12.5px] font-medium text-[#6B573F]">
                               世界书条数
                             </label>
                             <input
@@ -2800,7 +3073,7 @@ export function TheaterCodexView({
                             />
                           </div>
                           <div>
-                            <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            <label className="text-[12.5px] font-medium text-[#6B573F]">
                               世界书字数
                             </label>
                             <input
@@ -2818,7 +3091,7 @@ export function TheaterCodexView({
                             />
                           </div>
                           <div>
-                            <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            <label className="text-[12.5px] font-medium text-[#6B573F]">
                               递归层数
                             </label>
                             <input
@@ -2846,11 +3119,11 @@ export function TheaterCodexView({
                     <div className="lg:col-span-2 rounded-[9px] border border-[#DECBA8] bg-[#FBF6EA]/85 p-3.5 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[11px] text-[#8E3535]">✦</span>
-                          <span className="text-[12px] font-semibold tracking-[0.04em] text-[#3A2C1D]">
+                          <span className="text-[12.5px] text-[#8E3535]">✦</span>
+                          <span className="text-[13px] font-semibold tracking-[0.04em] text-[#3A2C1D]">
                             底层组装策略（显式能力开关）
                           </span>
-                          <span className="rounded-full border border-[#D4BF99] bg-[#F4EBD7] px-2 py-[1px] text-[10px] text-[#7A6347]">
+                          <span className="rounded-full border border-[#D4BF99] bg-[#F4EBD7] px-2 py-0.5 text-[11.5px] text-[#7A6347]">
                             {presetDraft.capabilities
                               ? "已自定义策略"
                               : presetDraft.builtin
@@ -2926,10 +3199,10 @@ export function TheaterCodexView({
                                   className="mt-0.5 shrink-0"
                                 />
                                 <div className="min-w-0">
-                                  <div className="text-[11.5px] font-medium text-[#2F2317]">
+                                  <div className="text-[12.5px] font-medium text-[#2F2317]">
                                     {item.label}
                                   </div>
-                                  <div className="mt-0.5 text-[10px] leading-snug text-[#846E50]">
+                                  <div className="mt-0.5 text-[12px] leading-snug text-[#846E50]">
                                     {item.hint}
                                   </div>
                                 </div>
@@ -2945,12 +3218,12 @@ export function TheaterCodexView({
                   <div className="space-y-4">
                     {!presetDraft.spreset ? (
                       <div className="rounded-[10px] border border-[#DECBA8] bg-[#FBF6EA]/90 p-5 text-center space-y-2.5">
-                        <div className="text-[13px] font-medium text-[#3A2B1D]">
-                          当前预设未包含 <code className="font-mono text-[12px]">extensions.SPreset</code> 扩展
+                        <div className="text-[13.5px] font-medium text-[#3A2B1D]">
+                          当前预设未包含 <code className="font-mono text-[12.5px]">extensions.SPreset</code> 扩展
                         </div>
-                        <p className="mx-auto max-w-lg text-[11.5px] leading-relaxed text-[#7A6448]">
+                        <p className="mx-auto max-w-lg text-[12.5px] leading-relaxed text-[#7A6448]">
                           本预设仅使用原生提示词槽位与正则脚本，运行期零沙盒开销。若导入包含 SPreset（如喵赛亚
-                          <code className="font-mono text-[11px]"> Meowssiah</code>）的酒馆预设 JSON，系统会自动识别请求终审脚本、虚拟工具绑定与流式输出格式化器。
+                          <code className="font-mono text-[12px]"> Meowssiah</code>）的酒馆预设 JSON，系统会自动识别请求终审脚本、虚拟工具绑定与流式输出格式化器。
                         </p>
                         <div className="pt-1">
                           <GrimoireButton
@@ -3020,10 +3293,10 @@ export function TheaterCodexView({
                                 className="mt-0.5 shrink-0"
                               />
                               <div>
-                                <div className="flex items-center gap-2 text-[13px] font-medium text-[#2F2317]">
+                                <div className="flex items-center gap-2 text-[13.5px] font-medium text-[#2F2317]">
                                   <span>启用 SPreset 隔离管线</span>
                                   <span
-                                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                    className={`rounded-full px-2 py-0.5 text-[11.5px] font-medium ${
                                       masterEnabled
                                         ? "bg-[#9E3B49]/12 text-[#862D3A]"
                                         : "bg-[#E7DAC2] text-[#7A6448]"
@@ -3032,14 +3305,14 @@ export function TheaterCodexView({
                                     {masterEnabled ? "隔离沙盒生效" : "已旁路"}
                                   </span>
                                 </div>
-                                <div className="mt-0.5 text-[11px] text-[#755F44]">
-                                  所有脚本仅在跨源隔离沙盒（<code className="font-mono text-[10.5px]">elaina-sandbox</code>）中按需执行，不注入宿主 DOM，不加载远程 URL；关闭后立即回退为原生纯槽位拼装（记得点击「保存卷轴修改」生效）。
+                                <div className="mt-0.5 text-[12px] text-[#755F44]">
+                                  所有脚本仅在跨源隔离沙盒（<code className="font-mono text-[12px]">elaina-sandbox</code>）中按需执行，不注入宿主 DOM，不加载远程 URL；关闭后立即回退为原生纯槽位拼装（记得点击「保存卷轴修改」生效）。
                                 </div>
                               </div>
                             </div>
                             {presetDirty && (
                               <div className="flex items-center gap-2 shrink-0">
-                                <span className="rounded-full border border-[#C67B5C]/55 bg-[#FBF0EA] px-2 py-0.5 text-[10.5px] font-medium text-[#8C3726]">
+                                <span className="rounded-full border border-[#C67B5C]/55 bg-[#FBF0EA] px-2 py-0.5 text-[12px] font-medium text-[#8C3726]">
                                   有未保存改动
                                 </span>
                                 <GrimoireButton
@@ -3061,7 +3334,7 @@ export function TheaterCodexView({
                             }`}
                           >
                             {/* 1. FinalRequestProcessing */}
-                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3 space-y-2">
+                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3.5 space-y-2">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
                                   <GrimoireCheckbox
@@ -3076,15 +3349,15 @@ export function TheaterCodexView({
                                     }
                                     ariaLabel="启用 FinalRequestProcessing"
                                   />
-                                  <span className="text-[12.5px] font-medium text-[#2F2317]">
+                                  <span className="text-[13px] font-medium text-[#2F2317]">
                                     请求终审脚本 (FinalRequestProcessing)
                                   </span>
                                 </div>
-                                <span className="rounded bg-[#F3E9D6] px-1.5 py-0.5 font-mono text-[10px] text-[#7A6347]">
+                                <span className="rounded bg-[#F3E9D6] px-2 py-0.5 font-mono text-[11.5px] text-[#7A6347]">
                                   {formatByteSize(sp.finalRequestProcessing?.script)}
                                 </span>
                               </div>
-                              <p className="text-[11px] leading-relaxed text-[#7A6448]">
+                              <p className="text-[12px] leading-relaxed text-[#7A6448]">
                                 在发包前改写 <code className="font-mono">messages[]</code>、注入虚拟工具声明、思维签名与路由参数。
                               </p>
                               {sp.finalRequestProcessing?.script?.trim() ? (
@@ -3095,34 +3368,34 @@ export function TheaterCodexView({
                                       cur === "finalRequest" ? null : "finalRequest",
                                     )
                                   }
-                                  className="text-[11px] text-[#38487E] hover:underline cursor-pointer"
+                                  className="text-[12px] text-[#38487E] hover:underline cursor-pointer"
                                 >
                                   {expandedSpresetScript === "finalRequest"
                                     ? "收起脚本源码 ▲"
                                     : "检视脚本源码（只读）▾"}
                                 </button>
                               ) : (
-                                <div className="text-[10.5px] text-[#9A8569]">未配置脚本</div>
+                                <div className="text-[12px] text-[#9A8569]">未配置脚本</div>
                               )}
                               {expandedSpresetScript === "finalRequest" && (
-                                <pre className="max-h-56 overflow-auto rounded border border-[#E5D6B8] bg-[#FAF4E8] p-2 font-mono text-[10.5px] leading-relaxed text-[#3B2E20]">
+                                <pre className="max-h-56 overflow-auto rounded border border-[#E5D6B8] bg-[#FAF4E8] p-2.5 font-mono text-[12px] leading-relaxed text-[#3B2E20]">
                                   {sp.finalRequestProcessing?.script}
                                 </pre>
                               )}
                             </div>
 
                             {/* 2. ToolBindings */}
-                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3 space-y-2">
+                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3.5 space-y-2">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-[12.5px] font-medium text-[#2F2317]">
+                                <span className="text-[13px] font-medium text-[#2F2317]">
                                   虚拟工具绑定 (ToolBindings)
                                 </span>
-                                <span className="rounded bg-[#EEF1FA] px-1.5 py-0.5 font-mono text-[10px] text-[#38487E]">
+                                <span className="rounded bg-[#EEF1FA] px-2 py-0.5 font-mono text-[11.5px] text-[#38487E]">
                                   {toolEntries.filter(([, t]) => t.enabled).length} / {toolEntries.length} 启用
                                 </span>
                               </div>
                               {toolEntries.length === 0 ? (
-                                <p className="text-[11px] text-[#8E795D]">
+                                <p className="text-[12px] text-[#8E795D]">
                                   当前预设未声明静态 ToolBindings（脚本仍可在请求终审阶段动态注入工具）。
                                 </p>
                               ) : (
@@ -3139,7 +3412,7 @@ export function TheaterCodexView({
                                     return (
                                       <div
                                         key={name}
-                                        className="rounded border border-[#EAE0CC] bg-[#FAF5EA]/80 px-2.5 py-1.5"
+                                        className="rounded border border-[#EAE0CC] bg-[#FAF5EA]/80 px-2.5 py-2"
                                       >
                                         <div className="flex items-center justify-between gap-2">
                                           <div className="flex items-center gap-2 min-w-0">
@@ -3155,18 +3428,18 @@ export function TheaterCodexView({
                                               }
                                               ariaLabel={`启用工具 ${name}`}
                                             />
-                                            <code className="truncate font-mono text-[11.5px] font-semibold text-[#38487E]">
+                                            <code className="truncate font-mono text-[12.5px] font-semibold text-[#38487E]">
                                               {tool.name || name}
                                             </code>
                                           </div>
                                           {paramObj.length > 0 && (
-                                            <span className="shrink-0 font-mono text-[10px] text-[#7D694D]">
+                                            <span className="shrink-0 font-mono text-[11.5px] text-[#7D694D]">
                                               {paramObj.length} 字段
                                             </span>
                                           )}
                                         </div>
                                         {paramObj.length > 0 && (
-                                          <div className="mt-1 truncate font-mono text-[10px] text-[#877155]">
+                                          <div className="mt-1 truncate font-mono text-[11.5px] text-[#877155]">
                                             参数：{paramObj.join(", ")}
                                           </div>
                                         )}
@@ -3178,7 +3451,7 @@ export function TheaterCodexView({
                             </div>
 
                             {/* 3. OutputPreprocessing */}
-                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3 space-y-2">
+                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3.5 space-y-2">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
                                   <GrimoireCheckbox
@@ -3193,16 +3466,16 @@ export function TheaterCodexView({
                                     }
                                     ariaLabel="启用 OutputPreprocessing"
                                   />
-                                  <span className="text-[12.5px] font-medium text-[#2F2317]">
+                                  <span className="text-[13px] font-medium text-[#2F2317]">
                                     输出预处理与工具流格式化 (OutputPreprocessing)
                                   </span>
                                 </div>
-                                <span className="rounded bg-[#F3E9D6] px-1.5 py-0.5 font-mono text-[10px] text-[#7A6347]">
+                                <span className="rounded bg-[#F3E9D6] px-2 py-0.5 font-mono text-[11.5px] text-[#7A6347]">
                                   {formatByteSize(sp.outputPreprocessing?.toolCallFormatter?.script)} /{" "}
                                   {formatByteSize(sp.outputPreprocessing?.script)}
                                 </span>
                               </div>
-                              <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#5C4934]">
+                              <div className="flex flex-wrap items-center gap-4 text-[12.5px] text-[#5C4934]">
                                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                                   <GrimoireCheckbox
                                     checked={Boolean(sp.outputPreprocessing?.consumeToolCalls)}
@@ -3240,7 +3513,7 @@ export function TheaterCodexView({
                                   <span>启用 toolCallFormatter</span>
                                 </label>
                               </div>
-                              <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                              <div className="flex flex-wrap items-center gap-3 text-[12px]">
                                 {sp.outputPreprocessing?.toolCallFormatter?.script?.trim() && (
                                   <button
                                     type="button"
@@ -3273,19 +3546,19 @@ export function TheaterCodexView({
                                 )}
                               </div>
                               {expandedSpresetScript === "toolFormatter" && (
-                                <pre className="max-h-56 overflow-auto rounded border border-[#E5D6B8] bg-[#FAF4E8] p-2 font-mono text-[10.5px] leading-relaxed text-[#3B2E20]">
+                                <pre className="max-h-56 overflow-auto rounded border border-[#E5D6B8] bg-[#FAF4E8] p-2.5 font-mono text-[12px] leading-relaxed text-[#3B2E20]">
                                   {sp.outputPreprocessing?.toolCallFormatter?.script}
                                 </pre>
                               )}
                               {expandedSpresetScript === "outputScript" && (
-                                <pre className="max-h-56 overflow-auto rounded border border-[#E5D6B8] bg-[#FAF4E8] p-2 font-mono text-[10.5px] leading-relaxed text-[#3B2E20]">
+                                <pre className="max-h-56 overflow-auto rounded border border-[#E5D6B8] bg-[#FAF4E8] p-2.5 font-mono text-[12px] leading-relaxed text-[#3B2E20]">
                                   {sp.outputPreprocessing?.script}
                                 </pre>
                               )}
                             </div>
 
                             {/* 4. ChatSquash */}
-                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3 space-y-2">
+                            <div className="rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] p-3.5 space-y-2">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
                                   <GrimoireCheckbox
@@ -3300,19 +3573,19 @@ export function TheaterCodexView({
                                     }
                                     ariaLabel="启用 ChatSquash"
                                   />
-                                  <span className="text-[12.5px] font-medium text-[#2F2317]">
+                                  <span className="text-[13px] font-medium text-[#2F2317]">
                                     消息压平 (ChatSquash)
                                   </span>
                                 </div>
-                                <span className="rounded bg-[#F3E9D6] px-1.5 py-0.5 font-mono text-[10px] text-[#7A6347]">
+                                <span className="rounded bg-[#F3E9D6] px-2 py-0.5 font-mono text-[11.5px] text-[#7A6347]">
                                   role={sp.chatSquash?.role || "user"}
                                 </span>
                               </div>
-                              <p className="text-[11px] leading-relaxed text-[#7A6448]">
+                              <p className="text-[12px] leading-relaxed text-[#7A6448]">
                                 将多轮历史对话按预设前缀/分隔符压平为单条消息；停用时保持原生消息数组，仅由请求终审脚本接管。
                               </p>
                               {sp.chatSquash?.stopString && (
-                                <div className="font-mono text-[10.5px] text-[#7D684A]">
+                                <div className="font-mono text-[12px] text-[#7D684A]">
                                   stopString: {JSON.stringify(sp.chatSquash.stopString)}
                                 </div>
                               )}
@@ -3326,7 +3599,7 @@ export function TheaterCodexView({
                                 <span>III</span>
                                 <span>预设隔离配置存储（presetStorage / localStorage 垫片）</span>
                               </div>
-                              <span className="text-[10.5px] font-normal text-[#826D4F]">
+                              <span className="text-[12px] font-normal text-[#826D4F]">
                                 {presetStorageLoading
                                   ? "载入中…"
                                   : presetStorageDirty
@@ -3336,33 +3609,36 @@ export function TheaterCodexView({
                             </div>
 
                             {hasCatGodConfig && (
-                              <div className="rounded-[8px] border border-[#D8C19A] bg-[#FFFDF8] p-3 space-y-2.5">
+                              <div className="rounded-[8px] border border-[#D8C19A] bg-[#FFFDF8] p-3.5 space-y-2.5">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="text-[12px] font-medium text-[#7A2A34]">
+                                  <span className="text-[13px] font-medium text-[#7A2A34]">
                                     ✦ 小猫之神预设快捷配置（CatGod_Oracle_State）
                                   </span>
-                                  <span className="text-[10px] text-[#8A7557]">
+                                  <span className="text-[12px] text-[#8A7557]">
                                     替代酒馆助手悬浮菜单，零 DOM 注入
                                   </span>
                                 </div>
-                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-[11.5px]">
+                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-[12.5px]">
                                   <div>
-                                    <label className="mb-1 block text-[10.5px] text-[#6E5940]">
+                                    <label className="mb-1 block text-[12.5px] font-medium text-[#6E5940]">
                                       运行模式
                                     </label>
-                                    <select
-                                      className={inputCls}
+                                    <Select
+                                      tone={selectTone}
+                                      size="sm"
+                                      aria-label="运行模式"
                                       value={catGodState.mode ?? "theater"}
-                                      onChange={(e) =>
+                                      onChange={(val) =>
                                         updateCatGodOracleState((prev) => ({
                                           ...prev,
-                                          mode: e.target.value,
+                                          mode: val,
                                         }))
                                       }
-                                    >
-                                      <option value="theater">剧场模式 (theater)</option>
-                                      <option value="chat">轻聊模式 (chat)</option>
-                                    </select>
+                                      options={[
+                                        { value: "theater", label: "剧场模式 (theater)" },
+                                        { value: "chat", label: "轻聊模式 (chat)" },
+                                      ]}
+                                    />
                                   </div>
                                   <div className="flex items-center gap-2 pt-4">
                                     <GrimoireCheckbox
@@ -3400,8 +3676,8 @@ export function TheaterCodexView({
                             )}
 
                             <div className="space-y-1.5">
-                              <label className="block text-[11px] text-[#6D5A42]">
-                                原始键值 JSON（与本预设一一绑定，存储在 <code className="font-mono text-[10.5px]">Data/Theater/preset_storage/</code>）
+                              <label className="block text-[12.5px] font-medium text-[#6D5A42]">
+                                原始键值 JSON（与本预设一一绑定，存储在 <code className="font-mono text-[12px]">Data/Theater/preset_storage/</code>）
                               </label>
                               <textarea
                                 rows={6}
@@ -3411,10 +3687,10 @@ export function TheaterCodexView({
                                   setPresetStorageRawError(null);
                                   setPresetStorageDirty(true);
                                 }}
-                                className="grimoire-ledger-area w-full font-mono !text-[11px] leading-relaxed resize-y"
+                                className="grimoire-ledger-area w-full font-mono !text-[12px] leading-relaxed resize-y"
                               />
                               {presetStorageRawError && (
-                                <div className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1 text-[11px] text-[#9A3535]">
+                                <div className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1 text-[12px] text-[#9A3535]">
                                   {presetStorageRawError}
                                 </div>
                               )}
@@ -3447,10 +3723,10 @@ export function TheaterCodexView({
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DECBA8] pb-2">
                       <div>
-                        <span className="text-[12.5px] font-semibold tracking-[0.04em] text-[#3A2C1D]">
+                        <span className="text-[13.5px] font-semibold tracking-[0.04em] text-[#3A2C1D]">
                           ※ 预设内置正则脚本
                         </span>
-                        <span className="ml-2 text-[11px] text-[#8B7658]">
+                        <span className="ml-2 text-[12px] text-[#8B7658]">
                           启用 {presetDraft.regexScripts.filter((r) => r.enabled).length}/
                           {presetDraft.regexScripts.length} 项 · 勾选或编辑后点底部「保存卷轴修改」生效
                         </span>
@@ -3460,12 +3736,12 @@ export function TheaterCodexView({
                         value={presetRegexSearch}
                         onChange={(e) => setPresetRegexSearch(e.target.value)}
                         placeholder="搜索正则名称或表达式…"
-                        className={`${inputCls} !w-52 !py-1 text-[11.5px]`}
+                        className={`${inputCls} !w-56 !py-1 text-[12.5px]`}
                       />
                     </div>
 
                     {presetDraft.regexScripts.length === 0 ? (
-                      <div className="rounded-[10px] border border-dashed border-[#D8C7A8] bg-[#FBF6EA]/70 p-6 text-center text-[12px] text-[#7A6448]">
+                      <div className="rounded-[10px] border border-dashed border-[#D8C7A8] bg-[#FBF6EA]/70 p-6 text-center text-[12.5px] text-[#7A6448]">
                         当前预设未绑定任何正则脚本。
                       </div>
                     ) : (() => {
@@ -3484,7 +3760,7 @@ export function TheaterCodexView({
                         : indexed;
                       if (filtered.length === 0) {
                         return (
-                          <div className="rounded-[10px] border border-dashed border-[#D8C7A8] p-4 text-center text-[12px] text-[#8B7659]">
+                          <div className="rounded-[10px] border border-dashed border-[#D8C7A8] p-4 text-center text-[12.5px] text-[#8B7659]">
                             未找到匹配「{presetRegexSearch.trim()}」的预设正则
                           </div>
                         );
@@ -3504,7 +3780,7 @@ export function TheaterCodexView({
                                   rx.enabled ? "" : "opacity-65"
                                 }`}
                               >
-                                <div className="flex items-center gap-2.5 px-3 py-2">
+                                <div className="flex items-center gap-2.5 px-3 py-2.5">
                                   <GrimoireCheckbox
                                     checked={rx.enabled}
                                     onChange={(checked) =>
@@ -3520,34 +3796,34 @@ export function TheaterCodexView({
                                     className="min-w-0 flex-1 text-left cursor-pointer"
                                   >
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                      <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
+                                      <span className="truncate text-[13px] font-medium text-[#2C2116]">
                                         {rx.name || rx.id || `正则 #${origIdx + 1}`}
                                       </span>
                                       {rx.markdownOnly && (
-                                        <span className="rounded bg-[#F3E9D6] px-1.5 py-[1px] text-[10px] text-[#7A6347]">
+                                        <span className="rounded bg-[#F3E9D6] px-2 py-0.5 text-[11.5px] text-[#7A6347]">
                                           仅展示
                                         </span>
                                       )}
                                       {rx.promptOnly && (
-                                        <span className="rounded bg-[#EEF1FA] px-1.5 py-[1px] text-[10px] text-[#38487E]">
+                                        <span className="rounded bg-[#EEF1FA] px-2 py-0.5 text-[11.5px] text-[#38487E]">
                                           仅提示词
                                         </span>
                                       )}
                                       {depthLabel && (
-                                        <span className="rounded bg-[#F8E9E4] px-1.5 py-[1px] font-mono text-[10px] text-[#862D3A]">
+                                        <span className="rounded bg-[#F8E9E4] px-2 py-0.5 font-mono text-[11.5px] text-[#862D3A]">
                                           {depthLabel}
                                         </span>
                                       )}
                                       {(rx.placement ?? []).map((pl) => (
                                         <span
                                           key={pl}
-                                          className="rounded border border-[#E4D5B8] px-1 py-[1px] font-mono text-[9.5px] text-[#8B7658]"
+                                          className="rounded border border-[#E4D5B8] px-1.5 py-0.5 font-mono text-[11.5px] text-[#8B7658]"
                                         >
                                           {pl}
                                         </span>
                                       ))}
                                     </div>
-                                    <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#8B7658]">
+                                    <div className="mt-1 truncate font-mono text-[12px] text-[#8B7658]">
                                       {rx.findRegex}
                                     </div>
                                   </button>
@@ -3556,20 +3832,20 @@ export function TheaterCodexView({
                                     onClick={() =>
                                       setExpandedPresetRegexId(expanded ? null : rowKey)
                                     }
-                                    className="shrink-0 text-[11px] text-[#6D5A42] hover:text-[#2C2116] cursor-pointer"
+                                    className="shrink-0 text-[12px] text-[#6D5A42] hover:text-[#2C2116] cursor-pointer"
                                   >
                                     {expanded ? "收起 ▴" : "详情 ▾"}
                                   </button>
                                 </div>
 
                                 {expanded && (
-                                  <div className="space-y-2.5 border-t border-[#EAE0CA] bg-[#FAF5EA]/70 px-3 py-2.5">
+                                  <div className="space-y-2.5 border-t border-[#EAE0CA] bg-[#FAF5EA]/70 px-3.5 py-3">
                                     <div>
-                                      <label className="mb-0.5 block text-[10.5px] text-[#6D5A42]">
+                                      <label className="mb-0.5 block text-[12.5px] font-medium text-[#6D5A42]">
                                         匹配正则（Find Regex）
                                       </label>
                                       <input
-                                        className={`${inputCls} font-mono !text-[11px]`}
+                                        className={`${inputCls} font-mono !text-[12.5px]`}
                                         value={rx.findRegex}
                                         onChange={(e) =>
                                           updatePresetRegexScriptAt(origIdx, {
@@ -3579,12 +3855,12 @@ export function TheaterCodexView({
                                       />
                                     </div>
                                     <div>
-                                      <label className="mb-0.5 block text-[10.5px] text-[#6D5A42]">
+                                      <label className="mb-0.5 block text-[12.5px] font-medium text-[#6D5A42]">
                                         替换文本（Replace String，留空即删除匹配项）
                                       </label>
                                       <textarea
                                         rows={4}
-                                        className="grimoire-ledger-area w-full font-mono !text-[11px] leading-relaxed resize-y"
+                                        className="grimoire-ledger-area w-full font-mono !text-[12.5px] leading-relaxed resize-y"
                                         value={rx.replaceString}
                                         onChange={(e) =>
                                           updatePresetRegexScriptAt(origIdx, {
@@ -3593,7 +3869,7 @@ export function TheaterCodexView({
                                         }
                                       />
                                     </div>
-                                    <div className="flex flex-wrap items-center gap-4 text-[11.5px] text-[#4C3B28]">
+                                    <div className="flex flex-wrap items-center gap-4 text-[12.5px] text-[#4C3B28]">
                                       <label className="inline-flex items-center gap-1 cursor-pointer">
                                         <input
                                           type="checkbox"
@@ -3621,12 +3897,12 @@ export function TheaterCodexView({
                                         仅影响提示词（promptOnly）
                                       </label>
                                       <div className="flex items-center gap-1.5">
-                                        <span className="text-[10.5px] text-[#7A664C]">minDepth</span>
+                                        <span className="text-[12px] text-[#7A664C]">minDepth</span>
                                         <input
                                           type="number"
                                           min="0"
                                           placeholder="无"
-                                          className={`${inputCls} !w-16 !py-0.5 font-mono text-[11px]`}
+                                          className={`${inputCls} !w-16 !py-0.5 font-mono text-[12px]`}
                                           value={rx.minDepth ?? ""}
                                           onChange={(e) =>
                                             updatePresetRegexScriptAt(origIdx, {
@@ -3634,12 +3910,12 @@ export function TheaterCodexView({
                                             })
                                           }
                                         />
-                                        <span className="text-[10.5px] text-[#7A664C]">maxDepth</span>
+                                        <span className="text-[12px] text-[#7A664C]">maxDepth</span>
                                         <input
                                           type="number"
                                           min="0"
                                           placeholder="无"
-                                          className={`${inputCls} !w-16 !py-0.5 font-mono text-[11px]`}
+                                          className={`${inputCls} !w-16 !py-0.5 font-mono text-[12px]`}
                                           value={rx.maxDepth ?? ""}
                                           onChange={(e) =>
                                             updatePresetRegexScriptAt(origIdx, {
@@ -3672,6 +3948,30 @@ export function TheaterCodexView({
                   >
                     设为全局默认
                   </GrimoireButton>
+                  {activeCard && presetDraft.id && (() => {
+                    const isBoundToCurrentCard = cardPresetPrefs[activeCard.id] === presetDraft.id;
+                    return (
+                      <GrimoireButton
+                        variant={isBoundToCurrentCard ? "seal" : "parchment"}
+                        size="sm"
+                        onClick={() =>
+                          void handleSetCardBoundPreset(
+                            activeCard.id,
+                            isBoundToCurrentCard ? null : presetDraft.id,
+                            activeCard.name,
+                          )
+                        }
+                        disabled={busy}
+                        title={
+                          isBoundToCurrentCard
+                            ? `取消「${activeCard.name}」的专属预设绑定`
+                            : `将此预设绑定给「${activeCard.name}」（以后新开篇章自动应用）`
+                        }
+                      >
+                        {isBoundToCurrentCard ? "🔗 取消绑卡" : "🔗 绑至当前卡"}
+                      </GrimoireButton>
+                    );
+                  })()}
                   {activeSession && (
                     <GrimoireButton
                       variant="parchment"
@@ -3693,6 +3993,15 @@ export function TheaterCodexView({
                       跟随全局默认
                     </GrimoireButton>
                   )}
+                  <GrimoireButton
+                    variant="parchment"
+                    size="sm"
+                    onClick={() => void handleExportPresetJson(presetDraft.id, presetDraft.name)}
+                    disabled={busy || !presetDraft.id}
+                    title="导出为 SillyTavern OpenAI/CC 兼容预设 JSON 文件"
+                  >
+                    导出预设 JSON
+                  </GrimoireButton>
                   {!presetDraft.builtin && (
                     <GrimoireButton
                       variant="danger"
@@ -3707,7 +4016,7 @@ export function TheaterCodexView({
                 <div className="flex items-center gap-2">
                   {presetDirty && savedSelectedPreset && (
                     <>
-                      <span className="rounded-full border border-[#C67B5C]/55 bg-[#FBF0EA] px-2 py-0.5 text-[11px] font-medium text-[#8C3726]">
+                      <span className="rounded-full border border-[#C67B5C]/55 bg-[#FBF0EA] px-2 py-0.5 text-[12px] font-medium text-[#8C3726]">
                         未保存
                       </span>
                       <GrimoireButton
@@ -3749,7 +4058,7 @@ export function TheaterCodexView({
 
       {/* ── SECTION 2: WORLDBOOKS (LOREBOOK) ───────────────────────────── */}
       {section === "worldbooks" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[240px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[268px_minmax(0,1fr)]">
           {/* Left worldbook shelf */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
             <div className="mb-2 flex items-center gap-2">
@@ -3773,23 +4082,23 @@ export function TheaterCodexView({
               </GrimoireButton>
             </div>
 
-            <div className="mb-1.5">
+            <div className="mb-2">
               <input
                 type="search"
                 value={wbFilterQuery}
                 onChange={(e) => setWbFilterQuery(e.target.value)}
                 placeholder="筛选世界书名称或专用标记…"
                 aria-label="筛选世界书"
-                className={`${inputCls} !py-1 text-[11.5px]`}
+                className={`${inputCls} !py-1.5 text-[12.5px]`}
               />
             </div>
 
-            <div className="mb-2 flex flex-wrap gap-1">
+            <div className="mb-2 flex flex-wrap gap-1.5">
               {(
                 [
                   ["all", "全部"],
+                  ["card_bound", "🔗 绑卡"],
                   ["general", "通用"],
-                  ["card_bound", "专卡"],
                   ["model_patch", "模型补丁"],
                   ["gvu_plugin", "GVU插件"],
                 ] as const
@@ -3798,7 +4107,7 @@ export function TheaterCodexView({
                   key={key}
                   type="button"
                   onClick={() => setWbCategoryFilter(key)}
-                  className={`rounded-full border px-1.5 py-[1px] text-[10px] transition-colors cursor-pointer ${
+                  className={`rounded-full border px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
                     wbCategoryFilter === key
                       ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#862D3A]"
                       : "border-[#DFCFAF] bg-[#FBF6EA]/70 text-[#7A6347] hover:border-[#C5A265]"
@@ -3813,34 +4122,54 @@ export function TheaterCodexView({
               {activeCard &&
                 (wbCategoryFilter === "all" || wbCategoryFilter === "card_bound") &&
                 (!wbFilterQuery.trim() ||
-                  `${activeCard.name} 内嵌世界书`
+                  `${activeCard.name} 内嵌世界书 随卡内置`
                     .toLowerCase()
-                    .includes(wbFilterQuery.trim().toLowerCase())) && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedWbKey(`card:${activeCard.id}`)}
-                  className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors ${
-                    selectedWbKey === `card:${activeCard.id}`
-                      ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
-                      : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
-                  }`}
-                >
-                  <div className="truncate text-[12.5px] font-medium text-[#2C2116]">
-                    {activeCard.name} · 内嵌世界书
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-between text-[10.5px] text-[#836F54]">
-                    <span>随角色卡自动激活</span>
-                    <span>{activeCard.lorebook.length} 条</span>
-                  </div>
-                </button>
-              )}
+                    .includes(wbFilterQuery.trim().toLowerCase())) && (() => {
+                  const embeddedPill = buildScopePillDescriptor("embedded");
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedWbKey(`card:${activeCard.id}`)}
+                      className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                        selectedWbKey === `card:${activeCard.id}`
+                          ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
+                          : "border-[#38487E]/30 bg-[#F7F9FD] hover:border-[#38487E]/55"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="truncate text-[13px] font-medium text-[#2C2116]">
+                          {activeCard.name}
+                        </span>
+                        <span className="shrink-0 text-[12px] text-[#836F54]">
+                          {activeCard.lorebook.length} 条
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
+                        <span
+                          title={embeddedPill.title}
+                          className={`rounded-full border px-2 py-0.5 text-[11.5px] font-medium ${assetBadgeToneClass(
+                            embeddedPill.tone,
+                          )}`}
+                        >
+                          {embeddedPill.label}
+                        </span>
+                        <span className="text-[11.5px] text-[#6E5C49]">随角色卡自动激活</span>
+                      </div>
+                    </button>
+                  );
+                })()}
 
               {(() => {
                 const q = wbFilterQuery.trim().toLowerCase();
+                const wbBindingCtx = { cards, cardWorldbookPrefs, sessions };
                 const visibleWbs = worldbooks.filter((wb) => {
-                  const wbCls = classifyTheaterWorldbook(wb, globalRegexScripts);
-                  if (wbCategoryFilter === "general" && wbCls.isDedicated) return false;
-                  if (
+                  const wbCls = classifyTheaterWorldbook(wb, globalRegexScripts, wbBindingCtx);
+                  if (wbCategoryFilter === "general" && (wbCls.isDedicated || wbCls.isCardBound)) {
+                    return false;
+                  }
+                  if (wbCategoryFilter === "card_bound") {
+                    if (!wbCls.isCardBound && wbCls.category !== "card_bound") return false;
+                  } else if (
                     wbCategoryFilter !== "all" &&
                     wbCategoryFilter !== "general" &&
                     wbCls.category !== wbCategoryFilter
@@ -3851,6 +4180,7 @@ export function TheaterCodexView({
                   const hay = [
                     wb.name,
                     wbCls.effectiveScopeTag,
+                    ...wbCls.cardBinding.boundCards.map((c) => c.name),
                     ...wbCls.badges.map((b) => b.label),
                   ]
                     .join(" ")
@@ -3859,7 +4189,7 @@ export function TheaterCodexView({
                 });
                 if (visibleWbs.length === 0 && (wbCategoryFilter !== "all" || (q && !activeCard?.name.toLowerCase().includes(q)))) {
                   return (
-                    <div className="rounded-[8px] border border-dashed border-[#D8C7A8] p-3 text-center text-[11.5px] text-[#8B7659]">
+                    <div className="rounded-[8px] border border-dashed border-[#D8C7A8] p-3 text-center text-[12.5px] text-[#8B7659]">
                       当前筛选条件下无匹配世界书
                     </div>
                   );
@@ -3867,11 +4197,22 @@ export function TheaterCodexView({
                 return visibleWbs.map((wb) => {
                   const selected = selectedWbKey === wb.id;
                   const mounted = Boolean(activeSession?.worldbookIds?.includes(wb.id));
-                  const wbCls = classifyTheaterWorldbook(wb, globalRegexScripts);
+                  const isLinkedToActiveCard = worldbookMatchesCardLinks(wb, activeCard);
+                  const wbCls = classifyTheaterWorldbook(wb, globalRegexScripts, wbBindingCtx);
                   return (
                     <div
                       key={wb.id}
-                      className={`rounded-[8px] border px-2.5 py-2 transition-colors ${
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedWbKey(wb.id)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedWbKey(wb.id);
+                        }
+                      }}
+                      className={`rounded-[8px] border px-2.5 py-2 transition-colors cursor-pointer ${
                         selected
                           ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
                           : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
@@ -3879,25 +4220,28 @@ export function TheaterCodexView({
                     >
                       <button
                         type="button"
-                        onClick={() => setSelectedWbKey(wb.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedWbKey(wb.id);
+                        }}
                         className="w-full text-left cursor-pointer"
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="truncate text-[13px] font-medium text-[#2C2116]">
                             {wb.name}
                           </span>
-                          <span className="shrink-0 text-[10.5px] text-[#8A7557]">
+                          <span className="shrink-0 text-[12px] text-[#8A7557]">
                             {wb.entries.length} 条
                           </span>
                         </div>
                       </button>
                       {wbCls.badges.length > 0 && (
-                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
                           {wbCls.badges.map((badge, idx) => (
                             <span
                               key={`${wb.id}_b_${idx}`}
                               title={badge.title}
-                              className={`rounded-full border px-1.5 py-[1px] text-[9.5px] ${assetBadgeToneClass(
+                              className={`rounded-full border px-2 py-0.5 text-[11.5px] ${assetBadgeToneClass(
                                 badge.tone,
                               )}`}
                             >
@@ -3906,28 +4250,46 @@ export function TheaterCodexView({
                           ))}
                         </div>
                       )}
-                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
-                        <div className="flex items-center gap-1">
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-[12px]">
+                        <div className="flex flex-wrap items-center gap-1">
                           {wb.enabledGlobally && (
-                            <span className="rounded bg-[#E5EAF5] px-1.5 py-0.5 text-[#334A78]">
-                              全局激活
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[11.5px] font-medium ${assetBadgeToneClass(
+                                "emerald",
+                              )}`}
+                            >
+                              ★ 全局常驻
+                            </span>
+                          )}
+                          {isLinkedToActiveCard && (
+                            <span
+                              title={`「${activeCard?.name}」卡内声明外挂，自动激活`}
+                              className={`rounded-full border px-2 py-0.5 text-[11.5px] font-medium ${assetBadgeToneClass(
+                                "crimson",
+                              )}`}
+                            >
+                              🔗 随当前卡生效
                             </span>
                           )}
                           {wb.useSemantic && (
-                            <span className="rounded bg-[#EEE4D1] px-1.5 py-0.5 text-[#665239]">
+                            <span className="rounded bg-[#EEE4D1] px-2 py-0.5 text-[11.5px] text-[#665239]">
                               语义召回
                             </span>
                           )}
                         </div>
-                        {activeSession && !wb.enabledGlobally && (
-                          <label className="inline-flex cursor-pointer items-center gap-1 text-[#7D2F2F]">
+                        {activeSession && !wb.enabledGlobally && !isLinkedToActiveCard && (
+                          <label
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex cursor-pointer items-center gap-1 text-[#7D2F2F]"
+                          >
                             <input
                               type="checkbox"
                               className={checkCls}
                               checked={mounted}
+                              onClick={(e) => e.stopPropagation()}
                               onChange={() => void handleToggleSessionWorldbook(wb.id)}
                             />
-                            本场挂载
+                            {mounted ? "📌 已挂载" : "本场挂载"}
                           </label>
                         )}
                       </div>
@@ -3937,7 +4299,7 @@ export function TheaterCodexView({
               })()}
 
               {worldbooks.length === 0 && !activeCard && (
-                <div className="rounded-[8px] border border-dashed border-[#D8C7A8] p-3 text-center text-[12px] text-[#8B7659]">
+                <div className="rounded-[8px] border border-dashed border-[#D8C7A8] p-3 text-center text-[12.5px] text-[#8B7659]">
                   尚未添加独立世界书，可点击上方新建或导入 SillyTavern JSON。
                 </div>
               )}
@@ -3958,7 +4320,7 @@ export function TheaterCodexView({
                         onChange={(e) => setWbDraft({ ...wbDraft, name: e.target.value })}
                         placeholder="世界书名称"
                       />
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#4C3B28]">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] text-[#4C3B28]">
                         <input
                           type="checkbox"
                           className={checkCls}
@@ -3970,7 +4332,7 @@ export function TheaterCodexView({
                         全局常驻激活
                       </label>
                       <label
-                        className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#4C3B28]"
+                        className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] text-[#4C3B28]"
                         title="默认关闭（推荐关键词/正则确定性匹配）。开启后使用本地 E5 语义召回，Rust 引擎有效相似度下限为 0.80。"
                       >
                         <input
@@ -3995,7 +4357,7 @@ export function TheaterCodexView({
                           type="button"
                           onClick={() => void handleDeleteWorldbook(wbDraft.id)}
                           disabled={busy}
-                          className="rounded-[7px] border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1.5 text-[12px] text-[#9A3535] hover:bg-[#F5E0DC]"
+                          className="rounded-[7px] border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1.5 text-[12.5px] text-[#9A3535] hover:bg-[#F5E0DC] cursor-pointer"
                         >
                           删除
                         </button>
@@ -4003,17 +4365,57 @@ export function TheaterCodexView({
                     </div>
 
                     {(() => {
-                      const draftWbCls = classifyTheaterWorldbook(wbDraft, globalRegexScripts);
+                      const draftWbCls = classifyTheaterWorldbook(wbDraft, globalRegexScripts, {
+                        cards,
+                        cardWorldbookPrefs,
+                        sessions,
+                      });
                       const linkedTotal = draftWbCls.linkedGlobalRegexIds.length;
                       const linkedEnabled = draftWbCls.linkedGlobalRegexEnabledCount;
+                      const boundCards = draftWbCls.cardBinding.boundCards;
                       return (
                         <>
+                          {boundCards.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-[#9E3B49]/28 bg-[#F8E9E4]/55 px-2.5 py-1.5 text-[12px]">
+                              <span className="font-medium text-[#7D2B36]">
+                                🔗 已绑定角色卡 ({boundCards.length})：
+                              </span>
+                              {boundCards.map((bc) => (
+                                <span
+                                  key={`${bc.id}_${bc.source}`}
+                                  title={
+                                    bc.source === "declared"
+                                      ? "由角色卡 PNG/CHARX 内声明自动外挂"
+                                      : bc.source === "pref"
+                                        ? "已记为该角色卡的常挂世界书（新开篇章自动挂载）"
+                                        : "已在当前角色卡的篇章中挂载"
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] ${
+                                    bc.source === "declared"
+                                      ? assetBadgeToneClass("crimson")
+                                      : bc.source === "pref"
+                                        ? assetBadgeToneClass("indigo")
+                                        : assetBadgeToneClass("amber")
+                                  }`}
+                                >
+                                  <span>{bc.name}</span>
+                                  <span className="text-[11.5px] opacity-75">
+                                    {bc.source === "declared"
+                                      ? "卡内声明"
+                                      : bc.source === "pref"
+                                        ? "卡绑记忆"
+                                        : "篇章挂载"}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[11px] font-medium text-[#6D5A42]">
+                            <span className="text-[12.5px] font-medium text-[#6D5A42]">
                               专用标记：
                             </span>
                             <input
-                              className={`${inputCls} !max-w-[200px] !py-1 text-[11.5px]`}
+                              className={`${inputCls} !max-w-[210px] !py-1 text-[12.5px]`}
                               placeholder={
                                 draftWbCls.effectiveScopeTag
                                   ? `留空自动识别：${draftWbCls.effectiveScopeTag}`
@@ -4036,7 +4438,7 @@ export function TheaterCodexView({
                                       scopeTag: active ? "" : opt,
                                     })
                                   }
-                                  className={`rounded-full border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                                  className={`rounded-full border px-2.5 py-0.5 text-[12px] transition-colors cursor-pointer ${
                                     active
                                       ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#862D3A]"
                                       : "border-[#DFCFAF] bg-[#FFFDF8] text-[#6E593F] hover:border-[#C5A265]"
@@ -4049,7 +4451,7 @@ export function TheaterCodexView({
                           </div>
 
                           {linkedTotal > 0 && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#9E3B49]/35 bg-[#F8E9E4]/75 px-2.5 py-1.5 text-[11.5px] text-[#7D2B36]">
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#9E3B49]/35 bg-[#F8E9E4]/75 px-3 py-2 text-[12px] text-[#7D2B36]">
                               <span>
                                 ✦ 检测到 GVU 系统包
                                 {draftWbCls.gvuNamespace ? `（${draftWbCls.gvuNamespace}）` : ""}
@@ -4071,7 +4473,7 @@ export function TheaterCodexView({
                                         true,
                                       )
                                     }
-                                    className="rounded border border-[#9E3B49]/50 bg-[#8E3535] px-2 py-0.5 text-[11px] font-medium text-[#FFFDF8] hover:bg-[#772A2A] cursor-pointer"
+                                    className="rounded border border-[#9E3B49]/50 bg-[#8E3535] px-2.5 py-0.5 text-[12px] font-medium text-[#FFFDF8] hover:bg-[#772A2A] cursor-pointer"
                                   >
                                     一键启用全部配套正则
                                   </button>
@@ -4085,7 +4487,7 @@ export function TheaterCodexView({
                                         false,
                                       )
                                     }
-                                    className="rounded border border-[#C5A265]/55 bg-[#FFFDF8] px-2 py-0.5 text-[11px] text-[#6D563B] hover:bg-[#F5EBD7] cursor-pointer"
+                                    className="rounded border border-[#C5A265]/55 bg-[#FFFDF8] px-2.5 py-0.5 text-[12px] text-[#6D563B] hover:bg-[#F5EBD7] cursor-pointer"
                                   >
                                     一键停用配套正则
                                   </button>
@@ -4096,7 +4498,7 @@ export function TheaterCodexView({
                                     setRegexScope("global");
                                     setSection("regex");
                                   }}
-                                  className="rounded border border-[#C5A265]/45 bg-[#FFFDF8] px-2 py-0.5 text-[11px] text-[#6D563B] hover:bg-[#F5EBD7] cursor-pointer"
+                                  className="rounded border border-[#C5A265]/45 bg-[#FFFDF8] px-2.5 py-0.5 text-[12px] text-[#6D563B] hover:bg-[#F5EBD7] cursor-pointer"
                                 >
                                   去正则页查看
                                 </button>
@@ -4108,7 +4510,7 @@ export function TheaterCodexView({
                     })()}
                   </div>
                 ) : (
-                  <div className="text-[12.5px] font-medium text-[#3A2C1D]">
+                  <div className="text-[13px] font-medium text-[#3A2C1D]">
                     {activeCard?.name} · 卡片内嵌世界书（编辑后直接写回该角色卡）
                   </div>
                 )}
@@ -4134,7 +4536,7 @@ export function TheaterCodexView({
                   </button>
                 </div>
                 {wbTestHits && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                     <span className="text-[#786348]">命中 {wbTestHits.length} 条：</span>
                     {wbTestHits.length === 0 ? (
                       <span className="text-[#9A8568]">无词条触发</span>
@@ -4144,7 +4546,12 @@ export function TheaterCodexView({
                           key={`${h.entryId}_${h.reason}`}
                           className="rounded border border-[#D4BD95] bg-[#FFFDF8] px-2 py-0.5 text-[#5A3428]"
                         >
-                          {h.entryName} · {h.reason} · {POS_LABEL[h.position]}
+                          {h.entryName} · {h.reason} · {POS_LABEL[h.position] ?? h.position}
+                          {h.position === "at_depth"
+                            ? `(${h.depth})`
+                            : h.position === "outlet" && h.outletName?.trim()
+                              ? `(${h.outletName.trim()})`
+                              : ""}
                         </span>
                       ))
                     )}
@@ -4153,7 +4560,7 @@ export function TheaterCodexView({
               </div>
 
               {/* Dual-pane entries list + entry editor */}
-              <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[220px_minmax(0,1fr)]">
+              <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[236px_minmax(0,1fr)]">
                 <div className="flex min-h-0 flex-col border-b border-[#E5D7BC] p-2.5 lg:border-b-0 lg:border-r">
                   <button type="button" onClick={addLoreEntry} className={`${btnInk} mb-2 w-full`}>
                     + 新增词条
@@ -4180,30 +4587,30 @@ export function TheaterCodexView({
                           key={e.id}
                           type="button"
                           onClick={() => setSelectedEntryId(e.id)}
-                          className={`w-full rounded-[7px] border px-2 py-1.5 text-left text-[12px] transition-colors ${
+                          className={`w-full rounded-[7px] border px-2.5 py-2 text-left text-[12.5px] transition-colors cursor-pointer ${
                             sel
                               ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
                               : "border-[#E8DAC0] bg-[#FFFDF8] hover:border-[#C5AE86]"
                           } ${e.enabled === false ? "opacity-55" : ""}`}
                         >
-                          <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center justify-between gap-1.5">
                             <span className="truncate font-medium text-[#2E2317]">
                               {displayTitle}
                             </span>
                             {e.constant && (
-                              <span className="shrink-0 rounded bg-[#E6ECF6] px-1 text-[9.5px] text-[#334A78]">
+                              <span className="shrink-0 rounded bg-[#E6ECF6] px-1.5 py-0.5 text-[11.5px] text-[#334A78]">
                                 常驻
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 truncate text-[10.5px] text-[#8B7658]">
+                          <div className="mt-0.5 truncate text-[12px] text-[#8B7658]">
                             {subline}
                           </div>
                         </button>
                       );
                     })}
                     {currentEntries.length === 0 && (
-                      <div className="p-3 text-center text-[11.5px] text-[#8E795C]">
+                      <div className="p-3 text-center text-[12.5px] text-[#8E795C]">
                         暂无词条，点击上方新增。
                       </div>
                     )}
@@ -4221,7 +4628,7 @@ export function TheaterCodexView({
                           placeholder="词条标题 / 备注"
                           onChange={(e) => updateActiveEntry({ name: e.target.value })}
                         />
-                        <div className="flex flex-wrap items-center gap-2.5 text-[11.5px] text-[#513F2B]">
+                        <div className="flex flex-wrap items-center gap-2.5 text-[12.5px] text-[#513F2B]">
                           <label className="inline-flex cursor-pointer items-center gap-1">
                             <input
                               type="checkbox"
@@ -4272,7 +4679,7 @@ export function TheaterCodexView({
                           <button
                             type="button"
                             onClick={() => deleteLoreEntry(activeEntry.id)}
-                            className="text-[11.5px] text-[#9A3535] hover:underline"
+                            className="text-[12.5px] text-[#9A3535] hover:underline cursor-pointer"
                           >
                             删除词条
                           </button>
@@ -4281,7 +4688,7 @@ export function TheaterCodexView({
 
                       <div className="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-2">
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">
                             主触发关键词（逗号分隔，支持 /regex/i）
                           </label>
                           <input
@@ -4298,7 +4705,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">
                             次级关键词（勾选「次级词过滤」时需同时命中）
                           </label>
                           <input
@@ -4316,25 +4723,24 @@ export function TheaterCodexView({
                         </div>
                       </div>
 
-                      <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-5">
+                      <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">注入位置</label>
-                          <select
-                            className={inputCls}
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">注入位置</label>
+                          <Select
+                            tone={selectTone}
+                            size="sm"
+                            aria-label="词条注入位置"
                             value={activeEntry.position ?? "after_char"}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               updateActiveEntry({
-                                position: e.target.value as TheaterLorebookPosition,
+                                position: val as TheaterLorebookPosition,
                               })
                             }
-                          >
-                            <option value="before_char">角色设定前</option>
-                            <option value="after_char">角色设定后</option>
-                            <option value="at_depth">对话深度 @D</option>
-                          </select>
+                            options={THEATER_LOREBOOK_POSITION_OPTIONS}
+                          />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">深度 @D</label>
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">深度 @D</label>
                           <input
                             type="number"
                             min="0"
@@ -4348,7 +4754,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">插入顺序 Order</label>
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">插入顺序 Order</label>
                           <input
                             type="number"
                             className={inputCls}
@@ -4359,7 +4765,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">预算优先级</label>
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">预算优先级</label>
                           <input
                             type="number"
                             className={inputCls}
@@ -4370,7 +4776,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">扫描轮深</label>
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">扫描轮深</label>
                           <input
                             type="number"
                             min="0"
@@ -4384,18 +4790,86 @@ export function TheaterCodexView({
                             }
                           />
                         </div>
+                        <div>
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">递归延迟</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={10}
+                            aria-label="递归延迟层级"
+                            placeholder="0 (不延迟)"
+                            className={inputCls}
+                            value={activeEntry.delayUntilRecursion ?? ""}
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
+                              if (!raw) {
+                                updateActiveEntry({ delayUntilRecursion: null });
+                                return;
+                              }
+                              const n = Math.min(10, Math.max(0, Math.floor(Number(raw) || 0)));
+                              updateActiveEntry({ delayUntilRecursion: n > 0 ? n : null });
+                            }}
+                          />
+                        </div>
                       </div>
 
+                      {(activeEntry.position ?? "after_char") === "outlet" && (
+                        <div className="shrink-0">
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">
+                            Outlet 名称（供模板 {"{{outlet::名称}}"} 占位引用）
+                          </label>
+                          <input
+                            aria-label="Outlet 出口名称"
+                            className={inputCls}
+                            placeholder="如：status_slot"
+                            value={activeEntry.outletName ?? ""}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              updateActiveEntry({
+                                outletName: val.trim() ? val : undefined,
+                              });
+                            }}
+                          />
+                        </div>
+                      )}
+
                       <div className="flex min-h-0 flex-1 flex-col">
-                        <div className="mb-1 flex items-center justify-between text-[10.5px] text-[#7A664C]">
-                          <label>
+                        <div className="mb-1 flex items-center justify-between gap-2 text-[12px] text-[#7A664C]">
+                          <label className="font-medium">
                             词条正文（支持 {"{{char}}"} / {"{{user}}"} / {"{{getvar::k}}"}）
                           </label>
-                          <span>{activeEntry.content.length} 字</span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span>{activeEntry.content.length} 字</span>
+                            <button
+                              type="button"
+                              onClick={() => setProseMonoMode((v) => !v)}
+                              title={proseMonoMode ? "切换为正文无衬线字体" : "切换为等宽字体（适合查看 EJS/模板语法）"}
+                              className={`rounded border px-2 py-0.5 text-[12px] transition-colors cursor-pointer ${
+                                proseMonoMode
+                                  ? isDarkCodex
+                                    ? "border-[#D8B986]/55 bg-[#D8B986]/16 text-[#F3DFB8]"
+                                    : "border-[#8E3535]/55 bg-[#F5E1DC] text-[#7D2828]"
+                                  : isDarkCodex
+                                    ? "border-white/15 bg-white/5 text-[#9CA3AF] hover:text-[#E5E7EB]"
+                                    : "border-[#D6C3A0] bg-[#FAF4E8] text-[#6E5C45] hover:text-[#3A2C1D]"
+                              }`}
+                            >
+                              {proseMonoMode ? "等宽" : "正文"}
+                            </button>
+                          </div>
                         </div>
                         <textarea
-                          className={`${inputCls} min-h-[180px] flex-1 resize-none leading-relaxed`}
+                          ref={wbTextareaRef}
+                          className={`${proseTextareaCls} min-h-[180px] flex-1 resize-none`}
                           value={activeEntry.content}
+                          onScroll={(e) => {
+                            if (activeWbEntryScrollKey) {
+                              wbScrollMapRef.current.set(
+                                activeWbEntryScrollKey,
+                                e.currentTarget.scrollTop,
+                              );
+                            }
+                          }}
                           onChange={(e) => updateActiveEntry({ content: e.target.value })}
                           placeholder="输入该世界书词条注入给模型的设定内容……"
                         />
@@ -4430,9 +4904,9 @@ export function TheaterCodexView({
 
       {/* ── SECTION 3: REGEX SCRIPTS ───────────────────────────────────── */}
       {section === "regex" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[260px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[268px_minmax(0,1fr)]">
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
-            <div className="mb-2 flex rounded-[7px] border border-[#DFCEAE] bg-[#F5ECDB] p-0.5 text-[11px]">
+            <div className="mb-2 flex rounded-[7px] border border-[#DFCEAE] bg-[#F5ECDB] p-0.5 text-[12.5px]">
               <button
                 type="button"
                 onClick={() => {
@@ -4482,21 +4956,21 @@ export function TheaterCodexView({
             </div>
 
             {regexScope === "preset" && presets.length > 0 && (
-              <select
+              <Select
+                tone={selectTone}
+                size="xs"
                 value={effectiveRegexPreset?.id ?? ""}
-                onChange={(e) => {
-                  setRegexPresetId(e.target.value);
+                onChange={(val) => {
+                  setRegexPresetId(val);
                   setEditingRegex(null);
                 }}
                 aria-label="选择要查看正则的叙事预设"
-                className={`${inputCls} mb-2 !py-1 !text-[11.5px]`}
-              >
-                {presets.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.regexScripts.length})
-                  </option>
-                ))}
-              </select>
+                className="mb-2"
+                options={presets.map((p) => ({
+                  value: p.id,
+                  label: `${p.name} (${p.regexScripts.length})`,
+                }))}
+              />
             )}
 
             <button
@@ -4536,12 +5010,12 @@ export function TheaterCodexView({
                         : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
                     } ${!rx.enabled ? "opacity-65" : ""}`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate text-[13px] font-medium text-[#2C2116]">
                         {rx.name || rx.id}
                       </span>
                       <span
-                        className={`shrink-0 text-[10px] ${
+                        className={`shrink-0 text-[11.5px] ${
                           rx.enabled ? "text-[#2E6B4E] font-medium" : "text-[#8A7557]"
                         }`}
                       >
@@ -4549,20 +5023,20 @@ export function TheaterCodexView({
                       </span>
                     </div>
                     {attr && (
-                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
                         <span
-                          className={`rounded-full border px-1.5 py-[1px] text-[9.5px] ${assetBadgeToneClass(
+                          className={`rounded-full border px-2 py-0.5 text-[11.5px] ${assetBadgeToneClass(
                             attr.tone,
                           )}`}
                         >
                           {attr.label}
                         </span>
-                        <span className="rounded-full border border-[#DFCFAF] bg-[#FBF6EA] px-1.5 py-[1px] text-[9.5px] text-[#7A6347]">
+                        <span className="rounded-full border border-[#DFCFAF] bg-[#FBF6EA] px-2 py-0.5 text-[11.5px] text-[#7A6347]">
                           {attr.directionLabel}
                         </span>
                       </div>
                     )}
-                    <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#8B7658]">
+                    <div className="mt-1 truncate font-mono text-[12px] text-[#8B7658]">
                       {rx.findRegex}
                     </div>
                   </button>
@@ -4586,7 +5060,7 @@ export function TheaterCodexView({
                     placeholder="脚本名称（例如：隐藏思维链）"
                     onChange={(e) => setEditingRegex({ ...editingRegex, name: e.target.value })}
                   />
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#4C3B28]">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] text-[#4C3B28]">
                     <input
                       type="checkbox"
                       className={checkCls}
@@ -4600,7 +5074,7 @@ export function TheaterCodexView({
                 </div>
 
                 <div>
-                  <label className="text-[11px] text-[#7A664C]">
+                  <label className="text-[12.5px] font-medium text-[#7A664C]">
                     匹配正则 Find Regex（支持 JS 风格 /pattern/gis 或普通正则）
                   </label>
                   <input
@@ -4614,7 +5088,7 @@ export function TheaterCodexView({
                 </div>
 
                 <div className="flex min-h-0 flex-1 flex-col">
-                  <label className="mb-1 text-[11px] text-[#7A664C]">
+                  <label className="mb-1 text-[12.5px] font-medium text-[#7A664C]">
                     替换文本 Replace String（支持 $1、$2、$& 捕获组，留空即删除匹配项）
                   </label>
                   <textarea
@@ -4626,7 +5100,7 @@ export function TheaterCodexView({
                   />
                 </div>
 
-                <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#4C3B28]">
+                <div className="flex flex-wrap items-center gap-4 text-[12.5px] text-[#4C3B28]">
                   <span className="text-[#7A664C]">作用时机：</span>
                   <label className="inline-flex cursor-pointer items-center gap-1">
                     <input
@@ -4734,14 +5208,17 @@ export function TheaterCodexView({
 
       {/* ── SECTION 4: CUSTOMIZABLE INK TYPOGRAPHY (`墨韵排版`) ────────── */}
       {section === "typography" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 lg:overflow-hidden lg:grid-cols-[minmax(0,1.2fr)_minmax(280px,0.8fr)]">
+        <div
+          ref={typographySectionRef}
+          className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 lg:overflow-hidden lg:grid-cols-[minmax(0,1.2fr)_minmax(280px,0.8fr)]"
+        >
           {/* Left: Reference Palettes + Global Size + Per-Role Ink Controls */}
           <div className={`${cardBg} flex min-h-0 flex-col overflow-hidden`}>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3.5">
               {/* Reference Palette Presets */}
               <div>
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="text-[12.5px] font-medium text-[#3A2C1D]">
+                  <span className="text-[13.5px] font-medium text-[#3A2C1D]">
                     参考色盘方案（一键切换，随时可微调任意单项）
                   </span>
                   <button
@@ -4764,30 +5241,35 @@ export function TheaterCodexView({
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {TYPOGRAPHY_PALETTE_PRESETS.map((p) => {
                     const active = typography.presetId === p.id;
+                    const dots = isDarkCodex
+                      ? (darkPresetPreviewDots[p.id] ?? p.previewDots)
+                      : p.previewDots;
                     return (
                       <button
                         key={p.id}
                         type="button"
                         onClick={() => updateTypography(applyPalettePreset(typography, p.id))}
-                        className={`rounded-[8px] border p-2 text-left transition-colors ${
+                        className={`rounded-[8px] border p-2.5 text-left transition-colors cursor-pointer ${
                           active
                             ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
                             : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1">
-                          <span className="text-[12.5px] font-medium text-[#2C2116]">{p.name}</span>
+                          <span className="text-[13px] font-medium text-[#2C2116]">{p.name}</span>
                           <span className="flex items-center gap-1">
-                            {p.previewDots.map((hex, i) => (
+                            {dots.map((hex, i) => (
                               <span
                                 key={i}
-                                className="h-2.5 w-2.5 rounded-full border border-black/15"
+                                className={`h-2.5 w-2.5 rounded-full border ${
+                                  isDarkCodex ? "border-white/25" : "border-black/15"
+                                }`}
                                 style={{ backgroundColor: hex }}
                               />
                             ))}
                           </span>
                         </div>
-                        <div className="mt-1 line-clamp-2 text-[10.5px] leading-snug text-[#7D694F]">
+                        <div className="mt-1 line-clamp-2 text-[12px] leading-snug text-[#7D694F]">
                           {p.hint}
                         </div>
                       </button>
@@ -4797,10 +5279,10 @@ export function TheaterCodexView({
               </div>
 
               {/* Global Reading Size, Line Height & Worldbook Gloss */}
-              <div className="rounded-[8px] border border-[#E5D7BC] bg-[#F7EFE0]/70 p-3">
+              <div className="rounded-[8px] border border-[#E5D7BC] bg-[#F7EFE0]/70 p-3.5">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <div className="mb-1 flex items-center justify-between text-[11.5px] text-[#5A4731]">
+                    <div className="mb-1 flex items-center justify-between text-[12.5px] text-[#5A4731]">
                       <span>正文字号</span>
                       <span className="font-mono">{typography.baseFontSize.toFixed(1)} px</span>
                     </div>
@@ -4820,7 +5302,7 @@ export function TheaterCodexView({
                     />
                   </div>
                   <div>
-                    <div className="mb-1 flex items-center justify-between text-[11.5px] text-[#5A4731]">
+                    <div className="mb-1 flex items-center justify-between text-[12.5px] text-[#5A4731]">
                       <span>行距疏密</span>
                       <span className="font-mono">{typography.lineHeight.toFixed(2)}</span>
                     </div>
@@ -4841,7 +5323,7 @@ export function TheaterCodexView({
                   </div>
                 </div>
 
-                <div className="mt-2.5 space-y-2 border-t border-[#E4D5B8] pt-2.5 text-[12px]">
+                <div className="mt-2.5 space-y-2 border-t border-[#E4D5B8] pt-2.5 text-[12.5px]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#4C3B28]">
                       <input
@@ -4875,7 +5357,7 @@ export function TheaterCodexView({
                       正文自动着色标注世界书与动态实体（物品 / 地点 / 人物 + 悬停查看注脚）
                     </label>
                     {typography.worldbookGlossEnabled && (
-                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[#6E5A42]">
+                      <label className="inline-flex items-center gap-1.5 text-[12px] text-[#6E5A42]">
                         <span>典籍注脚墨色</span>
                         <input
                           type="color"
@@ -4921,7 +5403,7 @@ export function TheaterCodexView({
                       />
                       向外部预设注入语义标点引导（提示模型用『』标关键物品/法术/专名、【】标场景抬头）
                     </label>
-                    <p className="pl-5 text-[10.5px] leading-relaxed text-[#836F54]">
+                    <p className="pl-5 text-[12px] leading-relaxed text-[#836F54]">
                       默认关闭；内置预设已自带该约定。使用 Meowssiah 等外部预设时可按需开启——注入位于静态系统前缀，首次开关会刷新一次云端 Prompt Cache，后续轮次保持高命中。
                     </p>
                   </div>
@@ -4932,7 +5414,7 @@ export function TheaterCodexView({
                       <span className="font-medium text-[#4C3B28]">
                         交互音效与可扩展音色包（物理声学 / 真实采样槽位）
                       </span>
-                      <div className="flex flex-wrap items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {(
                           [
                             ["click_primary", "试听轻点"],
@@ -4944,7 +5426,7 @@ export function TheaterCodexView({
                             key={cue}
                             type="button"
                             onClick={() => theaterFoley.playCue(cue, { forcePreview: true })}
-                            className="rounded border border-[#D4C09B] bg-[#FBF6EA] px-2 py-0.5 text-[10.5px] text-[#5B452E] hover:border-[#8E3535] hover:text-[#7D2828] cursor-pointer"
+                            className="rounded border border-[#D4C09B] bg-[#FBF6EA] px-2.5 py-0.5 text-[12px] text-[#5B452E] hover:border-[#8E3535] hover:text-[#7D2828] cursor-pointer"
                           >
                             {lbl}
                           </button>
@@ -4953,7 +5435,7 @@ export function TheaterCodexView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="inline-flex items-center gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[11px]">
+                      <div className="inline-flex items-center gap-1 rounded-[8px] border border-[#DFCEA9] bg-[#F4EAD6]/70 p-0.5 text-[12px]">
                         {BUILTIN_FOLEY_PROFILES.map((prof) => {
                           const active = typography.foleyProfile === prof.id;
                           return (
@@ -4984,7 +5466,7 @@ export function TheaterCodexView({
                       </div>
 
                       {typography.foleyProfile !== "silent" && (
-                        <label className="inline-flex items-center gap-2 text-[11px] text-[#6E5A42]">
+                        <label className="inline-flex items-center gap-2 text-[12px] text-[#6E5A42]">
                           <span>音量 {Math.round(typography.foleyVolume * 100)}%</span>
                           <input
                             type="range"
@@ -5006,7 +5488,7 @@ export function TheaterCodexView({
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[#7D6A50]">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[#7D6A50]">
                       <span>挂载真实音频采样（.wav/.ogg/.mp3）：</span>
                       {(
                         [
@@ -5017,7 +5499,7 @@ export function TheaterCodexView({
                       ).map(([cue, lbl]) => (
                         <label
                           key={`custom-sample-${cue}`}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#D4C09B] bg-[#FFFDF8] px-2 py-0.5 text-[#5B452E] hover:border-[#8E3535]"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#D4C09B] bg-[#FFFDF8] px-2.5 py-0.5 text-[#5B452E] hover:border-[#8E3535]"
                         >
                           <span>
                             {customFoleyNames[cue]
@@ -5092,59 +5574,83 @@ export function TheaterCodexView({
                       />
                       显示消耗 / TPS / 缓存 / 费用铭文
                     </label>
-                    <label className="inline-flex items-center gap-1 text-[11.5px] text-[#6E5A42]">
+                    <div className="inline-flex items-center gap-1.5 text-[12px] text-[#6E5A42]">
                       <span>计价币种</span>
-                      <select
-                        className="rounded border border-[#D4C2A2] bg-[#FFFDF8] px-1.5 py-0.5 text-[11px] text-[#3A2C1D]"
+                      <Select
+                        tone={selectTone}
+                        size="xs"
+                        aria-label="计价币种"
+                        className="w-auto min-w-[138px]"
                         value={typography.currencyUnit}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateTypography({
                             ...typography,
-                            currencyUnit: e.target.value === "USD" ? "USD" : "CNY",
+                            currencyUnit: val === "USD" ? "USD" : "CNY",
                           })
                         }
-                      >
-                        <option value="CNY">¥ 人民币 (按 {typography.cnyRate})</option>
-                        <option value="USD">$ 美元</option>
-                      </select>
-                    </label>
+                        options={[
+                          { value: "CNY", label: `¥ 人民币 (按 ${typography.cnyRate})` },
+                          { value: "USD", label: "$ 美元" },
+                        ]}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
 
               {/* Per-Semantic-Role Customizer */}
               <div className="space-y-2">
-                <div className="text-[12.5px] font-medium text-[#3A2C1D]">
-                  分项文本样式（颜色 / 粗体 / 斜体 / 下划线 / 微底纹 / 字号比例）
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[13.5px] font-medium text-[#3A2C1D]">
+                    分项文本样式（颜色 / 粗体 / 斜体 / 下划线 / 微底纹 / 字号比例）
+                  </span>
+                  {isDarkCodex && (
+                    <span className="text-[12px] text-[#8E7858]">
+                      当前为暗夜模式 · 墨色已自动按所选色相提亮适配
+                    </span>
+                  )}
                 </div>
                 {SEMANTIC_ROLE_META.map(({ key, label, tokenHint }) => {
                   const st = typography.roles[key];
+                  const displaySt = isDarkCodex ? darkAdaptedTypography.roles[key] : st;
                   return (
                     <div
                       key={key}
-                      className="rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8] p-2.5"
+                      className="rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8] p-3"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-baseline gap-2">
                           <span
-                            className="text-[13px]"
+                            data-testid={`typography-role-label-${key}`}
+                            className={
+                              displaySt.subtleBg
+                                ? "rounded-[4px] px-1.5 py-[1px] text-[13.5px]"
+                                : "text-[13.5px]"
+                            }
                             style={{
-                              color: st.color,
-                              fontWeight: st.bold ? 600 : 400,
-                              fontStyle: st.italic ? "italic" : "normal",
-                              textDecoration: st.underline ? "underline dotted" : "none",
+                              color: displaySt.color,
+                              fontWeight: displaySt.bold
+                                ? key === "dialogue"
+                                  ? 500
+                                  : 600
+                                : 400,
+                              fontStyle: displaySt.italic ? "italic" : "normal",
+                              textDecoration: displaySt.underline ? "underline dotted" : "none",
+                              backgroundColor: displaySt.subtleBg
+                                ? `${displaySt.color}18`
+                                : undefined,
                             }}
                           >
                             {label}
                           </span>
-                          <span className="text-[11px] text-[#8E7858]">{tokenHint}</span>
+                          <span className="text-[12px] text-[#8E7858]">{tokenHint}</span>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                           <button
                             type="button"
                             onClick={() => updateRoleStyle(key, { bold: !st.bold })}
-                            className={`rounded border px-2 py-0.5 font-semibold transition-colors ${
+                            className={`rounded border px-2 py-0.5 font-semibold transition-colors cursor-pointer ${
                               st.bold
                                 ? "border-[#8E3535] bg-[#F5E1DC] text-[#7D2828]"
                                 : "border-[#DDD0B6] bg-[#FAF4E8] text-[#6E5C45]"
@@ -5156,7 +5662,7 @@ export function TheaterCodexView({
                           <button
                             type="button"
                             onClick={() => updateRoleStyle(key, { italic: !st.italic })}
-                            className={`rounded border px-2 py-0.5 italic transition-colors ${
+                            className={`rounded border px-2 py-0.5 italic transition-colors cursor-pointer ${
                               st.italic
                                 ? "border-[#8E3535] bg-[#F5E1DC] text-[#7D2828]"
                                 : "border-[#DDD0B6] bg-[#FAF4E8] text-[#6E5C45]"
@@ -5168,7 +5674,7 @@ export function TheaterCodexView({
                           <button
                             type="button"
                             onClick={() => updateRoleStyle(key, { underline: !st.underline })}
-                            className={`rounded border px-2 py-0.5 underline transition-colors ${
+                            className={`rounded border px-2 py-0.5 underline transition-colors cursor-pointer ${
                               st.underline
                                 ? "border-[#8E3535] bg-[#F5E1DC] text-[#7D2828]"
                                 : "border-[#DDD0B6] bg-[#FAF4E8] text-[#6E5C45]"
@@ -5180,7 +5686,7 @@ export function TheaterCodexView({
                           <button
                             type="button"
                             onClick={() => updateRoleStyle(key, { subtleBg: !st.subtleBg })}
-                            className={`rounded border px-2 py-0.5 transition-colors ${
+                            className={`rounded border px-2 py-0.5 transition-colors cursor-pointer ${
                               st.subtleBg
                                 ? "border-[#8E3535] bg-[#F5E1DC] text-[#7D2828]"
                                 : "border-[#DDD0B6] bg-[#FAF4E8] text-[#6E5C45]"
@@ -5189,22 +5695,26 @@ export function TheaterCodexView({
                           >
                             微底纹
                           </button>
-                          <select
-                            className="rounded border border-[#DDD0B6] bg-[#FAF4E8] px-1.5 py-0.5 text-[11px] text-[#4C3B28]"
+                          <Select
+                            tone={selectTone}
+                            size="xs"
+                            aria-label={`${label} 相对正文字号缩放`}
+                            className="w-auto min-w-[72px]"
                             value={String(st.fontScale)}
-                            onChange={(e) =>
-                              updateRoleStyle(key, { fontScale: Number(e.target.value) })
+                            onChange={(val) =>
+                              updateRoleStyle(key, { fontScale: Number(val) })
                             }
                             title="相对正文字号缩放"
-                          >
-                            <option value="0.9">90%</option>
-                            <option value="0.95">95%</option>
-                            <option value="0.97">97%</option>
-                            <option value="1">100%</option>
-                            <option value="1.02">102%</option>
-                            <option value="1.05">105%</option>
-                            <option value="1.1">110%</option>
-                          </select>
+                            options={[
+                              { value: "0.9", label: "90%" },
+                              { value: "0.95", label: "95%" },
+                              { value: "0.97", label: "97%" },
+                              { value: "1", label: "100%" },
+                              { value: "1.02", label: "102%" },
+                              { value: "1.05", label: "105%" },
+                              { value: "1.1", label: "110%" },
+                            ]}
+                          />
                         </div>
                       </div>
 
@@ -5218,18 +5728,26 @@ export function TheaterCodexView({
                               type="button"
                               onClick={() => updateRoleStyle(key, { color: sw.hex })}
                               title={`${sw.name} (${sw.hex})`}
-                              className={`h-5 w-5 rounded-full border transition-transform ${
+                              className={`h-5 w-5 rounded-full border transition-transform cursor-pointer ${
                                 selected
-                                  ? "scale-110 border-[#2B1F16] ring-2 ring-[#C5A265]"
-                                  : "border-black/20 hover:scale-105"
+                                  ? isDarkCodex
+                                    ? "scale-110 border-white ring-2 ring-[#E2C287]"
+                                    : "scale-110 border-[#2B1F16] ring-2 ring-[#C5A265]"
+                                  : isDarkCodex
+                                    ? "border-white/30 hover:scale-105"
+                                    : "border-black/20 hover:scale-105"
                               }`}
                               style={{ backgroundColor: sw.hex }}
                             />
                           );
                         })}
                         <label
-                          className="ml-1 inline-flex cursor-pointer items-center gap-1 rounded border border-[#DDD0B6] bg-[#FAF4E8] px-1.5 py-0.5 text-[10.5px] text-[#6B5842]"
-                          title="自由取色"
+                          className="ml-1 inline-flex cursor-pointer items-center gap-1 rounded border border-[#DDD0B6] bg-[#FAF4E8] px-2 py-0.5 text-[12px] text-[#6B5842]"
+                          title={
+                            isDarkCodex
+                              ? `自由取色（原色 ${st.color.toUpperCase()} · 暗夜适配 ${displaySt.color.toUpperCase()}）`
+                              : "自由取色"
+                          }
                         >
                           <input
                             type="color"
@@ -5247,29 +5765,99 @@ export function TheaterCodexView({
             </div>
           </div>
 
-          {/* Right: Real-time Sunlit Parchment Sample Page Preview */}
+          {/* Right: Real-time Sample Page Preview (`暗夜实景` / `羊皮纸实景`) */}
           <div className={`${cardBg} flex min-h-0 flex-col overflow-hidden p-4`}>
-            <div className="mb-2.5 flex items-baseline justify-between border-b border-[#E3D3B3] pb-2">
-              <span className="text-[13px] font-semibold text-[#2E2317]">羊皮纸实景样张预览</span>
-              <span className="text-[10.5px] text-[#8A7557]">
-                实时同步至《妮可冒险谭》· 悬停虚线词可看世界书注脚
-              </span>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[#E3D3B3] pb-2">
+              <div className="flex flex-col">
+                <span className="text-[13.5px] font-semibold text-[#2E2317]">
+                  {previewIsDark ? "暗夜实景样张预览" : "羊皮纸实景样张预览"}
+                </span>
+                <span className="text-[12px] text-[#8A7557]">
+                  实时同步至《妮可冒险谭》· 悬停虚线词可看世界书注脚
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="预览底色切换"
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-[7px] border p-0.5 text-[12px]"
+                style={{
+                  backgroundColor: isDarkCodex ? "#17191E" : "rgba(244, 234, 214, 0.78)",
+                  borderColor: isDarkCodex ? "rgba(148, 163, 184, 0.28)" : "#DFCEA9",
+                }}
+              >
+                <button
+                  type="button"
+                  data-testid="typography-preview-toggle-dark"
+                  aria-pressed={previewIsDark}
+                  onClick={() => setPreviewSurfaceOverride("dark")}
+                  className="rounded-[5px] px-2 py-0.5 transition-colors cursor-pointer"
+                  style={
+                    previewIsDark
+                      ? {
+                          backgroundColor: isDarkCodex ? "#E2C287" : "#252932",
+                          color: isDarkCodex ? "#15171C" : "#F3F4F6",
+                          fontWeight: 600,
+                        }
+                      : {
+                          backgroundColor: "transparent",
+                          color: isDarkCodex ? "#9CA3AF" : "#6D5B47",
+                        }
+                  }
+                >
+                  暗夜实景
+                </button>
+                <button
+                  type="button"
+                  data-testid="typography-preview-toggle-parchment"
+                  aria-pressed={!previewIsDark}
+                  onClick={() => setPreviewSurfaceOverride("parchment")}
+                  className="rounded-[5px] px-2 py-0.5 transition-colors cursor-pointer"
+                  style={
+                    !previewIsDark
+                      ? {
+                          backgroundColor: isDarkCodex ? "#E2C287" : "#3B2E24",
+                          color: isDarkCodex ? "#15171C" : "#FBF5E8",
+                          fontWeight: 600,
+                        }
+                      : {
+                          backgroundColor: "transparent",
+                          color: isDarkCodex ? "#9CA3AF" : "#6D5B47",
+                        }
+                  }
+                >
+                  羊皮纸实景
+                </button>
+              </div>
             </div>
             <div
-              className="min-h-0 flex-1 overflow-y-auto rounded-[10px] border border-[#E2D2B2] bg-[#FAF5EA] p-4 whitespace-pre-wrap shadow-inner"
+              data-testid="typography-preview-box"
+              data-preview-surface={previewIsDark ? "dark" : "parchment"}
+              className="min-h-0 flex-1 overflow-y-auto rounded-[10px] border p-4 whitespace-pre-wrap shadow-inner"
               style={{
+                backgroundColor: previewIsDark ? "#1B1D22" : "#FBF7EE",
+                borderColor: previewIsDark ? "rgba(148, 163, 184, 0.26)" : "#E2D2B2",
+                color: previewTypography.roles.narration.color,
                 fontSize: `${typography.baseFontSize}px`,
                 lineHeight: typography.lineHeight,
               }}
             >
               {samplePreviewRuns.map((run, idx) =>
-                renderTheaterStyledRun(run, run.text, `tp-${idx}`, typography),
+                renderTheaterStyledRun(
+                  run,
+                  run.text,
+                  `tp-${idx}`,
+                  previewTypography,
+                  undefined,
+                  false,
+                  previewIsDark,
+                ),
               )}
             </div>
-            <div className="mt-2.5 text-[11px] leading-relaxed text-[#7D6950]">
-              注：角色卡若自带显式 <code className="font-mono">&lt;font color&gt;</code> 或{" "}
+            <div className="mt-2.5 text-[12px] leading-relaxed text-[#7D6950]">
+              注：暗夜与自适应舞台会自动按所选色相提升亮度以保证可读性；角色卡若自带显式{" "}
+              <code className="font-mono">&lt;font color&gt;</code> 或{" "}
               <code className="font-mono">&lt;span style=&quot;color&quot;&gt;</code>{" "}
-              标签，将自动优先保留卡片原色并适配羊皮纸对比度。
+              标签，将自动优先保留卡片原色并适配当前明暗对比度。
             </div>
           </div>
         </div>
@@ -5277,7 +5865,7 @@ export function TheaterCodexView({
 
       {/* ── SECTION 4.5: PER-MODEL DEDICATED PROFILES ────────────────────── */}
       {section === "models" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[260px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[268px_minmax(0,1fr)]">
           {/* Left: Saved Model Profiles + Quick-Add from Configured Models */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5 gap-2`}>
             <GrimoireButton
@@ -5299,11 +5887,11 @@ export function TheaterCodexView({
 
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
               <div>
-                <div className="mb-1 px-1 text-[10.5px] font-medium tracking-wider text-[#8C7554]">
+                <div className="mb-1 px-1 text-[12px] font-medium tracking-wider text-[#8C7554]">
                   已保存档案 ({modelProfiles.length})
                 </div>
                 {modelProfiles.length === 0 ? (
-                  <div className="rounded-[7px] border border-dashed border-[#D8C5A0] px-2.5 py-2 text-[11px] text-[#8B7658]">
+                  <div className="rounded-[7px] border border-dashed border-[#D8C5A0] px-2.5 py-2 text-[12px] text-[#8B7658]">
                     尚未创建模型专属档案；所有模型目前统一使用当前叙事预设参数。
                   </div>
                 ) : (
@@ -5334,11 +5922,11 @@ export function TheaterCodexView({
                               vendorOverride={prof.vendorLogo}
                               className="h-3.5 w-3.5 shrink-0 text-[#6B5439]"
                             />
-                            <span className="truncate text-[12px] font-medium text-[#2C2116]">
+                            <span className="truncate text-[13px] font-medium text-[#2C2116]">
                               {prof.displayName || formatShortModelName(prof.model)}
                             </span>
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[11.5px]">
                             <span className="truncate max-w-[140px] font-mono text-[#8A7557]">
                               {prof.provider || "任意渠道"}
                             </span>
@@ -5362,7 +5950,7 @@ export function TheaterCodexView({
 
               {configuredModelEntries.length > 0 && (
                 <div className="border-t border-[#E6D7BA] pt-2">
-                  <div className="mb-1 px-1 text-[10.5px] font-medium tracking-wider text-[#8C7554]">
+                  <div className="mb-1 px-1 text-[12px] font-medium tracking-wider text-[#8C7554]">
                     从已配置模型快速创建
                   </div>
                   <div className="space-y-1">
@@ -5387,17 +5975,18 @@ export function TheaterCodexView({
                               );
                             }
                           }}
-                          className="flex w-full items-center justify-between gap-1.5 rounded-[7px] border border-transparent px-2 py-1 text-left text-[11px] text-[#5B4935] hover:border-[#D9C7A3] hover:bg-[#FAF2E1] cursor-pointer"
+                          className="flex w-full items-center justify-between gap-1.5 rounded-[7px] border border-transparent px-2 py-1.5 text-left text-[12px] text-[#5B4935] hover:border-[#D9C7A3] hover:bg-[#FAF2E1] cursor-pointer"
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             <TheaterVendorLogo
                               provider={entry.provider}
                               model={entry.model}
-                              className="h-3 w-3 shrink-0 opacity-75"
+                              vendorOverride={existing?.vendorLogo}
+                              className="h-3.5 w-3.5 shrink-0 opacity-75"
                             />
                             <span className="truncate font-mono">{entry.model}</span>
                           </div>
-                          <span className="shrink-0 text-[9.5px] text-[#8E7654]">
+                          <span className="shrink-0 text-[11.5px] text-[#8E7654]">
                             {existing ? "已配置" : "+ 新建"}
                           </span>
                         </button>
@@ -5423,12 +6012,12 @@ export function TheaterCodexView({
                     />
                   </span>
                   <div className="min-w-0">
-                    <div className="truncate text-[13.5px] font-semibold text-[#2B2015]">
+                    <div className="truncate text-[14px] font-semibold text-[#2B2015]">
                       {modelProfileDraft.displayName ||
                         modelProfileDraft.model ||
                         "新建模型专属配置"}
                     </div>
-                    <div className="text-[10.5px] text-[#857054]">
+                    <div className="text-[12px] text-[#857054]">
                       仅填需要区别于当前预设的项；留空即自动跟随预设
                     </div>
                   </div>
@@ -5463,7 +6052,7 @@ export function TheaterCodexView({
                     onClick={() => setModelSubTab("core")}
                     className={`grimoire-subtab ${modelSubTab === "core" ? "active" : ""}`}
                   >
-                    <span className="text-[10px]">◆</span>
+                    <span className="text-[11.5px]">◆</span>
                     核心配置与单价
                   </button>
                   <button
@@ -5471,11 +6060,11 @@ export function TheaterCodexView({
                     onClick={() => setModelSubTab("overrides")}
                     className={`grimoire-subtab ${modelSubTab === "overrides" ? "active" : ""}`}
                   >
-                    <span className="text-[10px]">✦</span>
+                    <span className="text-[11.5px]">✦</span>
                     采样与协议覆盖
                   </button>
                 </div>
-                <span className="pb-1.5 text-[10.5px] text-[#846E50]">
+                <span className="pb-1.5 text-[12px] text-[#846E50]">
                   {(() => {
                     const count = [
                       modelProfileDraft.temperature,
@@ -5505,7 +6094,7 @@ export function TheaterCodexView({
                       </div>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">
                             渠道 Provider（留空=任意）
                           </label>
                           <input
@@ -5521,7 +6110,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">模型 ID（必填）</label>
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">模型 ID（必填）</label>
                           <input
                             className={`${inputCls} font-mono`}
                             value={modelProfileDraft.model}
@@ -5532,7 +6121,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">顶栏简称（可选）</label>
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">顶栏简称（可选）</label>
                           <input
                             className={inputCls}
                             value={modelProfileDraft.displayName ?? ""}
@@ -5546,27 +6135,26 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">厂商线稿 Logo</label>
-                          <select
-                            className={inputCls}
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">厂商线稿 Logo</label>
+                          <Select
+                            tone={selectTone}
+                            size="sm"
+                            aria-label="厂商线稿 Logo"
                             value={modelProfileDraft.vendorLogo ?? ""}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setModelProfileDraft({
                                 ...modelProfileDraft,
-                                vendorLogo: e.target.value || null,
+                                vendorLogo: val || null,
                               })
                             }
-                          >
-                            <option value="">自动识别</option>
-                            <option value="google">Google / Gemini</option>
-                            <option value="anthropic">Anthropic / Claude</option>
-                            <option value="deepseek">DeepSeek</option>
-                            <option value="openai">OpenAI / GPT</option>
-                            <option value="qwen">通义千问 Qwen</option>
-                            <option value="zhipu">智谱 GLM</option>
-                            <option value="ollama">Ollama 本地</option>
-                            <option value="generic">通用星芒</option>
-                          </select>
+                            options={[
+                              { value: "", label: "自动识别" },
+                              ...MODEL_VENDOR_OPTIONS.map((opt) => ({
+                                value: opt.id,
+                                label: opt.label,
+                              })),
+                            ]}
+                          />
                         </div>
                       </div>
                     </div>
@@ -5577,35 +6165,38 @@ export function TheaterCodexView({
                         <span>II</span>
                         <span>思考模式与输出篇幅覆盖</span>
                       </div>
-                      <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-[236px_minmax(0,1fr)]">
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             思考模式（Thinking）
                           </label>
-                          <select
-                            className={inputCls}
+                          <Select
+                            tone={selectTone}
+                            size="sm"
+                            aria-label="思考模式"
                             value={modelProfileDraft.thinkingMode ?? ""}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setModelProfileDraft({
                                 ...modelProfileDraft,
-                                thinkingMode: e.target.value || null,
+                                thinkingMode: val || null,
                               })
                             }
-                          >
-                            <option value="">跟随接口默认（推荐）</option>
-                            <option value="enabled">强制开启 (enabled)</option>
-                            <option value="disabled">强制关闭 (disabled)</option>
-                          </select>
-                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                            options={[
+                              { value: "", label: "跟随接口默认（推荐）" },
+                              { value: "enabled", label: "强制开启 (enabled)" },
+                              { value: "disabled", label: "强制关闭 (disabled)" },
+                            ]}
+                          />
+                          <div className="mt-0.5 text-[11.5px] text-[#8D7759]">
                             Gemini 3/4 建议保持跟随默认
                           </div>
                         </div>
                         <div>
                           <div className="mb-1 flex items-center justify-between gap-2">
-                            <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            <label className="text-[12.5px] font-medium text-[#6B573F]">
                               最大输出 Token 覆盖
                             </label>
-                            <span className="text-[10px] text-[#8D7759]">
+                            <span className="text-[12px] text-[#8D7759]">
                               {modelProfileDraft.maxTokens
                                 ? `已覆盖为 ${modelProfileDraft.maxTokens}`
                                 : "当前跟随叙事预设"}
@@ -5621,7 +6212,7 @@ export function TheaterCodexView({
                                   onClick={() =>
                                     setModelProfileDraft({ ...modelProfileDraft, maxTokens: val })
                                   }
-                                  className={`grimoire-choice-plate px-2.5 py-1 text-[11px] ${
+                                  className={`grimoire-choice-plate px-2.5 py-1 text-[12.5px] ${
                                     active ? "active text-[#7C2432] font-medium" : "text-[#584530]"
                                   }`}
                                 >
@@ -5654,23 +6245,26 @@ export function TheaterCodexView({
                       </div>
                       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">报价币种</label>
-                          <select
-                            className={inputCls}
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">报价币种</label>
+                          <Select
+                            tone={selectTone}
+                            size="sm"
+                            aria-label="报价币种"
                             value={modelProfileDraft.priceCurrency ?? "USD"}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setModelProfileDraft({
                                 ...modelProfileDraft,
-                                priceCurrency: e.target.value as "USD" | "CNY",
+                                priceCurrency: val as "USD" | "CNY",
                               })
                             }
-                          >
-                            <option value="USD">美元 (USD $)</option>
-                            <option value="CNY">人民币 (CNY ¥)</option>
-                          </select>
+                            options={[
+                              { value: "USD", label: "美元 (USD $)" },
+                              { value: "CNY", label: "人民币 (CNY ¥)" },
+                            ]}
+                          />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">输入单价 / 1M</label>
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">输入单价 / 1M</label>
                           <input
                             type="number"
                             step="0.01"
@@ -5686,7 +6280,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">缓存命中 / 1M</label>
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">缓存命中 / 1M</label>
                           <input
                             type="number"
                             step="0.01"
@@ -5702,7 +6296,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">输出单价 / 1M</label>
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">输出单价 / 1M</label>
                           <input
                             type="number"
                             step="0.01"
@@ -5719,7 +6313,7 @@ export function TheaterCodexView({
                         </div>
                       </div>
                       <div>
-                        <label className="text-[10.5px] text-[#7A664C]">模型手记</label>
+                        <label className="text-[12.5px] font-medium text-[#7A664C]">模型手记</label>
                         <input
                           className={inputCls}
                           value={modelProfileDraft.notes}
@@ -5741,7 +6335,7 @@ export function TheaterCodexView({
                       </div>
                       <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3">
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             上下文预算（字符）
                           </label>
                           <input
@@ -5758,7 +6352,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             上下文预算（Token）
                           </label>
                           <input
@@ -5777,7 +6371,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             Temperature
                           </label>
                           <input
@@ -5795,7 +6389,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">Top P</label>
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">Top P</label>
                           <input
                             type="number"
                             step="0.02"
@@ -5811,7 +6405,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">Top K</label>
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">Top K</label>
                           <input
                             type="number"
                             className={`${inputCls} font-mono`}
@@ -5826,7 +6420,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             Frequency Penalty
                           </label>
                           <input
@@ -5844,7 +6438,7 @@ export function TheaterCodexView({
                           />
                         </div>
                         <div>
-                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                          <label className="text-[12.5px] font-medium text-[#6B573F]">
                             Presence Penalty
                           </label>
                           <input
@@ -5871,50 +6465,60 @@ export function TheaterCodexView({
                       </div>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">消息角色合并策略</label>
-                          <select
-                            className={inputCls}
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">消息角色合并策略</label>
+                          <Select
+                            tone={selectTone}
+                            size="sm"
+                            aria-label="模型专属消息角色合并策略"
                             value={modelProfileDraft.roleMergeStrategy ?? ""}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setModelProfileDraft({
                                 ...modelProfileDraft,
-                                roleMergeStrategy: (e.target.value ||
-                                  null) as TheaterRoleMergeStrategy | null,
+                                roleMergeStrategy: (val || null) as TheaterRoleMergeStrategy | null,
                               })
                             }
-                          >
-                            <option value="">跟随叙事预设</option>
-                            <option value="native">保持原生多角色（保留尾部 system 破甲）</option>
-                            <option value="merge_consecutive">合并相邻同角色（降级尾部 system）</option>
-                            <option value="strict_alternating">严格 User/Assistant 交替</option>
-                          </select>
+                            options={[
+                              { value: "", label: "跟随叙事预设" },
+                              { value: "native", label: "保持原生多角色（保留尾部 system 破甲）" },
+                              {
+                                value: "merge_consecutive",
+                                label: "合并相邻同角色（降级尾部 system）",
+                              },
+                              { value: "strict_alternating", label: "严格 User/Assistant 交替" },
+                            ]}
+                          />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">
                             Assistant Prefill 策略
                           </label>
-                          <select
-                            className={inputCls}
+                          <Select
+                            tone={selectTone}
+                            size="sm"
+                            aria-label="模型专属 Assistant Prefill 策略"
                             value={modelProfileDraft.prefillMode ?? ""}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setModelProfileDraft({
                                 ...modelProfileDraft,
-                                prefillMode: (e.target.value || null) as TheaterPrefillMode | null,
+                                prefillMode: (val || null) as TheaterPrefillMode | null,
                               })
                             }
-                          >
-                            <option value="">跟随叙事预设</option>
-                            <option value="disabled">强制禁用 Prefill</option>
-                            <option value="assistant_message">尾部 Assistant 续写</option>
-                            <option value="fallback_user_hint">降级为 User 引导句</option>
-                          </select>
+                            options={[
+                              { value: "", label: "跟随叙事预设" },
+                              { value: "disabled", label: "强制禁用 Prefill" },
+                              { value: "assistant_message", label: "尾部 Assistant 续写" },
+                              { value: "fallback_user_hint", label: "降级为 User 引导句" },
+                            ]}
+                          />
                         </div>
                         <div>
-                          <label className="text-[10.5px] text-[#7A664C]">
+                          <label className="text-[12.5px] font-medium text-[#7A664C]">
                             流式 Usage 请求字段
                           </label>
-                          <select
-                            className={inputCls}
+                          <Select
+                            tone={selectTone}
+                            size="sm"
+                            aria-label="流式 Usage 请求字段"
                             value={
                               modelProfileDraft.includeStreamUsage === null ||
                               modelProfileDraft.includeStreamUsage === undefined
@@ -5923,18 +6527,18 @@ export function TheaterCodexView({
                                   ? "true"
                                   : "false"
                             }
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setModelProfileDraft({
                                 ...modelProfileDraft,
-                                includeStreamUsage:
-                                  e.target.value === "" ? null : e.target.value === "true",
+                                includeStreamUsage: val === "" ? null : val === "true",
                               })
                             }
-                          >
-                            <option value="">默认开启（失败自动降级）</option>
-                            <option value="true">始终附带 stream_options</option>
-                            <option value="false">禁用（老中转站防报错）</option>
-                          </select>
+                            options={[
+                              { value: "", label: "默认开启（失败自动降级）" },
+                              { value: "true", label: "始终附带 stream_options" },
+                              { value: "false", label: "禁用（老中转站防报错）" },
+                            ]}
+                          />
                         </div>
                       </div>
                     </div>
@@ -5952,7 +6556,7 @@ export function TheaterCodexView({
 
       {/* ── SECTION 5: USER PERSONAS ──────────────────────────────────── */}
       {section === "personas" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[240px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[268px_minmax(0,1fr)]">
           {/* Left persona list */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
             <GrimoireButton
@@ -5974,24 +6578,24 @@ export function TheaterCodexView({
                     key={p.id}
                     type="button"
                     onClick={() => setSelectedPersonaId(p.id)}
-                    className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors ${
+                    className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors cursor-pointer ${
                       selected
                         ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
                         : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
                     }`}
                   >
-                    <div className="truncate text-[12.5px] font-medium text-[#2C2116]">{p.name}</div>
-                    <div className="mt-0.5 line-clamp-2 text-[10.5px] text-[#7A674E]">
+                    <div className="truncate text-[13px] font-medium text-[#2C2116]">{p.name}</div>
+                    <div className="mt-0.5 line-clamp-2 text-[12px] text-[#7A674E]">
                       {p.description.trim() || "（尚未填写人设简介）"}
                     </div>
-                    <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
+                    <div className="mt-1.5 flex flex-wrap gap-1 text-[11.5px]">
                       {isDefault && (
-                        <span className="rounded bg-[#E5EAF5] px-1.5 py-0.5 text-[#334A78]">
+                        <span className="rounded bg-[#E5EAF5] px-2 py-0.5 text-[#334A78]">
                           全局默认
                         </span>
                       )}
                       {isBound && (
-                        <span className="rounded bg-[#F5E1DC] px-1.5 py-0.5 text-[#8A3030]">
+                        <span className="rounded bg-[#F5E1DC] px-2 py-0.5 text-[#8A3030]">
                           当前篇章
                         </span>
                       )}
@@ -6011,7 +6615,7 @@ export function TheaterCodexView({
                     <div className="text-[14px] font-semibold text-[#2E2318]">
                       {personaDraft.id ? `编辑人设 · ${personaDraft.name}` : "新建玩家人设档案"}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-[#7D6A50]">
+                    <div className="mt-0.5 text-[12px] text-[#7D6A50]">
                       名称将替换全部开场白与提示词中的 <code className="font-mono">{"{{user}}"}</code>，简介将自动注入酒馆 <code className="font-mono">personaDescription</code> 槽位。
                     </div>
                   </div>
@@ -6063,7 +6667,7 @@ export function TheaterCodexView({
 
                 <div className="space-y-3">
                   <div>
-                    <label className="mb-1 block text-[11.5px] font-medium text-[#5A4732]">
+                    <label className="mb-1 block text-[12.5px] font-medium text-[#5A4732]">
                       玩家称呼（对应 <code className="font-mono">{"{{user}}"}</code>）
                     </label>
                     <input
@@ -6076,7 +6680,7 @@ export function TheaterCodexView({
                   </div>
 
                   <div className="flex flex-1 flex-col">
-                    <label className="mb-1 block text-[11.5px] font-medium text-[#5A4732]">
+                    <label className="mb-1 block text-[12.5px] font-medium text-[#5A4732]">
                       人设背景、外貌、性格与能力描述（支持 {"{{char}}"} / {"{{user}}"} 宏）
                     </label>
                     <textarea
@@ -6086,7 +6690,9 @@ export function TheaterCodexView({
                         setPersonaDraft({ ...personaDraft, description: e.target.value })
                       }
                       placeholder="例如：{{user}} 是一名二十岁的魔导机械系二年级生，性格克制温和，随身携带一枚旧黄铜怀表……"
-                      className={`${inputCls} min-h-[220px] resize-y leading-relaxed`}
+                      className={`${inputCls} font-sans !px-3.5 !py-3 !text-[13.5px] !leading-[1.8] tracking-[0.015em] ${
+                        isDarkCodex ? "!text-[#D4DAE4]" : ""
+                      } min-h-[220px] resize-y`}
                     />
                   </div>
                 </div>
@@ -6126,8 +6732,8 @@ export function TheaterCodexView({
           {previewTrace ? (
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto lg:overflow-hidden lg:grid-cols-[300px_minmax(0,1fr)]">
               {/* Left: summary + lorebook hits */}
-              <div className={`${cardBg} flex min-h-0 flex-col gap-3 overflow-y-auto p-3`}>
-                <div className="space-y-1 text-[12px]">
+              <div className={`${cardBg} flex min-h-0 flex-col gap-3 overflow-y-auto p-3.5`}>
+                <div className="space-y-1 text-[12.5px]">
                   <div className="font-medium text-[#2E2317]">
                     预设：{previewTrace.presetName}
                   </div>
@@ -6139,14 +6745,14 @@ export function TheaterCodexView({
                     总字符 {previewTrace.totalChars} · 历史 {previewTrace.historyTurnsIncluded} 轮
                   </div>
                   {previewTrace.appliedRegexNames.length > 0 && (
-                    <div className="text-[11px] text-[#5B4631]">
+                    <div className="text-[12px] text-[#5B4631]">
                       生效正则：{previewTrace.appliedRegexNames.join("、")}
                     </div>
                   )}
                   {previewTrace.warnings.map((w, i) => (
                     <div
                       key={i}
-                      className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2 py-1 text-[11px] text-[#9A3535]"
+                      className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1 text-[12px] text-[#9A3535]"
                     >
                       {w}
                     </div>
@@ -6154,36 +6760,42 @@ export function TheaterCodexView({
                 </div>
 
                 <div>
-                  <div className="mb-1.5 text-[12px] font-medium text-[#3A2C1D]">
+                  <div className="mb-1.5 text-[13px] font-medium text-[#3A2C1D]">
                     命中世界书词条（{previewTrace.lorebookHits.length}）
                   </div>
                   <div className="space-y-1.5">
                     {previewTrace.lorebookHits.map((hit, i) => (
                       <div
                         key={`${hit.entryId}_${i}`}
-                        className="rounded-[7px] border border-[#E6D7BC] bg-[#FFFDF8] p-2 text-[11.5px]"
+                        className="rounded-[7px] border border-[#E6D7BC] bg-[#FFFDF8] p-2.5 text-[12.5px]"
                       >
                         <div className="flex items-center justify-between gap-1 font-medium text-[#2F2418]">
                           <span className="truncate">{hit.entryName}</span>
-                          <span className="shrink-0 rounded bg-[#F5E1DC] px-1.5 py-0.5 text-[10px] text-[#8A3030]">
+                          <span className="shrink-0 rounded bg-[#F5E1DC] px-2 py-0.5 text-[11.5px] text-[#8A3030]">
                             {hit.reason}
                           </span>
                         </div>
-                        <div className="mt-0.5 text-[10.5px] text-[#836F54]">
-                          {hit.worldbookName} · {POS_LABEL[hit.position]}
-                          {hit.position === "at_depth" ? `(${hit.depth})` : ""} · {hit.chars} 字
+                        <div className="mt-1 text-[12px] text-[#836F54]">
+                          {hit.worldbookName} ·{" "}
+                          {THEATER_LOREBOOK_POSITION_LABELS[hit.position] ?? hit.position}
+                          {hit.position === "at_depth"
+                            ? `(${hit.depth})`
+                            : hit.position === "outlet" && hit.outletName?.trim()
+                              ? `(${hit.outletName.trim()})`
+                              : ""}{" "}
+                          · {hit.chars} 字
                         </div>
                       </div>
                     ))}
                     {previewTrace.lorebookHits.length === 0 && (
-                      <div className="text-[11.5px] text-[#8D785B]">本轮未命中任何世界书词条。</div>
+                      <div className="text-[12.5px] text-[#8D785B]">本轮未命中任何世界书词条。</div>
                     )}
                   </div>
                 </div>
               </div>
 
               {/* Right: assembled messages[] stack (Dual View: Raw Slot Assembly vs SPreset Final Request) */}
-              <div className={`${cardBg} min-h-0 flex flex-col gap-2.5 overflow-hidden p-3`}>
+              <div className={`${cardBg} min-h-0 flex flex-col gap-2.5 overflow-hidden p-3.5`}>
                 {(() => {
                   const spReq = previewSPresetResult?.request as Record<string, unknown> | undefined;
                   const spMessages = Array.isArray(spReq?.messages)
@@ -6196,11 +6808,11 @@ export function TheaterCodexView({
                   return (
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4D5B8] pb-2">
-                        <div className="inline-flex items-center rounded-full border border-[#C5A265]/45 bg-[#F4E9D6]/85 p-0.5 text-[11px]">
+                        <div className="inline-flex items-center rounded-full border border-[#C5A265]/45 bg-[#F4E9D6]/85 p-0.5 text-[12.5px]">
                           <button
                             type="button"
                             onClick={() => setInspectorView("raw")}
-                            className={`rounded-full px-2.5 py-0.5 transition-colors cursor-pointer ${
+                            className={`rounded-full px-3 py-0.5 transition-colors cursor-pointer ${
                               !showingSPreset
                                 ? "bg-[#8E3535] text-[#FDF8EE] font-medium"
                                 : "text-[#6D5B47] hover:text-[#2B231E]"
@@ -6212,7 +6824,7 @@ export function TheaterCodexView({
                             <button
                               type="button"
                               onClick={() => setInspectorView("spreset")}
-                              className={`rounded-full px-2.5 py-0.5 transition-colors cursor-pointer ${
+                              className={`rounded-full px-3 py-0.5 transition-colors cursor-pointer ${
                                 showingSPreset
                                   ? "bg-[#38487E] text-[#FDF8EE] font-medium"
                                   : "text-[#6D5B47] hover:text-[#2B231E]"
@@ -6224,7 +6836,7 @@ export function TheaterCodexView({
                           )}
                         </div>
                         {previewPreparedMeta?.source && (
-                          <span className="font-mono text-[10.5px] text-[#7D684A]">
+                          <span className="font-mono text-[12px] text-[#7D684A]">
                             source={previewPreparedMeta.source}
                             {previewPreparedMeta.model ? ` · ${previewPreparedMeta.model}` : ""}
                           </span>
@@ -6235,25 +6847,25 @@ export function TheaterCodexView({
                         {showingSPreset && previewSPresetResult ? (
                           <>
                             {/* SPreset Request Metadata Strip */}
-                            <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-[#D8C5A0] bg-[#FAF4E8] px-2.5 py-2 text-[11px] text-[#4E3D2A]">
-                              <span className="rounded bg-[#EEF1FA] px-1.5 py-0.5 font-mono text-[10px] text-[#38487E]">
+                            <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-[#D8C5A0] bg-[#FAF4E8] px-3 py-2 text-[12px] text-[#4E3D2A]">
+                              <span className="rounded bg-[#EEF1FA] px-2 py-0.5 font-mono text-[11.5px] text-[#38487E]">
                                 messages: {spMessages.length}
                               </span>
-                              <span className="rounded bg-[#EEF1FA] px-1.5 py-0.5 font-mono text-[10px] text-[#38487E]">
+                              <span className="rounded bg-[#EEF1FA] px-2 py-0.5 font-mono text-[11.5px] text-[#38487E]">
                                 tools: {spTools.length}
                               </span>
                               {spReq?.tool_choice !== undefined && (
-                                <span className="rounded bg-[#F2E6D2] px-1.5 py-0.5 font-mono text-[10px]">
+                                <span className="rounded bg-[#F2E6D2] px-2 py-0.5 font-mono text-[11.5px]">
                                   tool_choice: {JSON.stringify(spReq.tool_choice)}
                                 </span>
                               )}
                               {spReq?.toolConfig !== undefined && (
-                                <span className="rounded bg-[#F2E6D2] px-1.5 py-0.5 font-mono text-[10px]">
+                                <span className="rounded bg-[#F2E6D2] px-2 py-0.5 font-mono text-[11.5px]">
                                   toolConfig: {JSON.stringify(spReq.toolConfig)}
                                 </span>
                               )}
                               {spReq?.reasoning_effort !== undefined && (
-                                <span className="rounded bg-[#F2E6D2] px-1.5 py-0.5 font-mono text-[10px]">
+                                <span className="rounded bg-[#F2E6D2] px-2 py-0.5 font-mono text-[11.5px]">
                                   reasoning_effort: {String(spReq.reasoning_effort)}
                                 </span>
                               )}
@@ -6264,7 +6876,7 @@ export function TheaterCodexView({
                                 {previewSPresetResult.warnings.map((w, wi) => (
                                   <div
                                     key={wi}
-                                    className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1 text-[11px] text-[#9A3535]"
+                                    className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1 text-[12px] text-[#9A3535]"
                                   >
                                     SPreset 提示：{w}
                                   </div>
@@ -6277,7 +6889,7 @@ export function TheaterCodexView({
                                 <button
                                   type="button"
                                   onClick={() => setExpandedSpresetTools((v) => !v)}
-                                  className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-[#38487E] cursor-pointer"
+                                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] text-[#38487E] cursor-pointer"
                                 >
                                   <span className="font-medium">
                                     已注入工具声明 ({spTools.length})：
@@ -6288,12 +6900,12 @@ export function TheaterCodexView({
                                       })
                                       .join(", ")}
                                   </span>
-                                  <span className="text-[10.5px]">
+                                  <span className="text-[12px]">
                                     {expandedSpresetTools ? "▲" : "▼"}
                                   </span>
                                 </button>
                                 {expandedSpresetTools && (
-                                  <pre className="max-h-60 overflow-auto whitespace-pre-wrap border-t border-[#DDE3F4] bg-[#FBFCFF] p-2.5 font-mono text-[10.5px] leading-relaxed text-[#2C3658]">
+                                  <pre className="max-h-60 overflow-auto whitespace-pre-wrap border-t border-[#DDE3F4] bg-[#FBFCFF] p-3 font-mono text-[12px] leading-relaxed text-[#2C3658]">
                                     {JSON.stringify(spTools, null, 2)}
                                   </pre>
                                 )}
@@ -6326,39 +6938,39 @@ export function TheaterCodexView({
                                   <button
                                     type="button"
                                     onClick={() => setExpandedSpresetMsgIdx(open ? null : idx)}
-                                    className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] cursor-pointer"
+                                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] cursor-pointer"
                                   >
                                     <div className="flex min-w-0 items-center gap-1.5">
-                                      <span className="rounded bg-[#EAE0CE] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#4B3926]">
+                                      <span className="rounded bg-[#EAE0CE] px-2 py-0.5 font-mono text-[11.5px] uppercase text-[#4B3926]">
                                         {role}
                                       </span>
                                       <span className="truncate font-medium text-[#2F2418]">
                                         {label}
                                       </span>
                                       {hasToolCalls && (
-                                        <span className="shrink-0 rounded bg-[#EEF1FA] px-1.5 py-0.5 font-mono text-[9.5px] text-[#38487E]">
+                                        <span className="shrink-0 rounded bg-[#EEF1FA] px-2 py-0.5 font-mono text-[11.5px] text-[#38487E]">
                                           tool_calls
                                         </span>
                                       )}
                                       {hasThoughtSig && (
-                                        <span className="shrink-0 rounded bg-[#F8E9E4] px-1.5 py-0.5 font-mono text-[9.5px] text-[#862D3A]">
+                                        <span className="shrink-0 rounded bg-[#F8E9E4] px-2 py-0.5 font-mono text-[11.5px] text-[#862D3A]">
                                           thoughtSig
                                         </span>
                                       )}
                                     </div>
-                                    <span className="shrink-0 text-[10.5px] text-[#8A7557]">
+                                    <span className="shrink-0 text-[12px] text-[#8A7557]">
                                       {contentStr.length} 字 {open ? "▲" : "▼"}
                                     </span>
                                   </button>
                                   {open && (
-                                    <div className="border-t border-[#ECE0C8] bg-[#FAF5EA] p-2.5 space-y-2">
+                                    <div className="border-t border-[#ECE0C8] bg-[#FAF5EA] p-3 space-y-2">
                                       {contentStr && (
-                                        <pre className="max-h-72 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#3A2D1F]">
+                                        <pre className="max-h-72 overflow-auto whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-[#3A2D1F]">
                                           {contentStr}
                                         </pre>
                                       )}
                                       {Boolean(hasToolCalls || hasThoughtSig || msg.tool_call_id) && (
-                                        <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded border border-[#E2D4B7] bg-[#FFFDF8] p-2 font-mono text-[10.5px] leading-relaxed text-[#38487E]">
+                                        <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded border border-[#E2D4B7] bg-[#FFFDF8] p-2.5 font-mono text-[12px] leading-relaxed text-[#38487E]">
                                           {JSON.stringify(
                                             {
                                               ...(msg.tool_calls ? { tool_calls: msg.tool_calls } : {}),
@@ -6389,22 +7001,22 @@ export function TheaterCodexView({
                                 <button
                                   type="button"
                                   onClick={() => setExpandedTraceMsgIdx(open ? null : idx)}
-                                  className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] cursor-pointer"
+                                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] cursor-pointer"
                                 >
                                   <div className="flex min-w-0 items-center gap-2">
-                                    <span className="rounded bg-[#EAE0CE] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#4B3926]">
+                                    <span className="rounded bg-[#EAE0CE] px-2 py-0.5 font-mono text-[11.5px] uppercase text-[#4B3926]">
                                       {msg.role}
                                     </span>
                                     <span className="truncate font-medium text-[#2F2418]">
                                       {msg.source}
                                     </span>
                                   </div>
-                                  <span className="shrink-0 text-[10.5px] text-[#8A7557]">
+                                  <span className="shrink-0 text-[12px] text-[#8A7557]">
                                     {msg.content.length} 字 {open ? "▲" : "▼"}
                                   </span>
                                 </button>
                                 {open && (
-                                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap border-t border-[#ECE0C8] bg-[#FAF5EA] p-2.5 font-mono text-[11px] leading-relaxed text-[#3A2D1F]">
+                                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap border-t border-[#ECE0C8] bg-[#FAF5EA] p-3 font-mono text-[12px] leading-relaxed text-[#3A2D1F]">
                                     {msg.content}
                                   </pre>
                                 )}

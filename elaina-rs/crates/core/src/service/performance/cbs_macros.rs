@@ -7,7 +7,7 @@
 //! local/global variables (`{{setvar::k::v}}`, `{{getvar::k}}`, `{{addvar::k::n}}`,
 //! `{{incvar::k}}`, `{{decvar::k}}`, `{{setglobalvar::k::v}}`, `{{getglobalvar::k}}`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
@@ -19,6 +19,20 @@ pub struct CbsContext<'a> {
     pub user_name: &'a str,
     pub session_id: &'a str,
     pub turn_index: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CbsMacroExtras<'a> {
+    pub last_message_id: Option<usize>,
+    pub user_avatar_path: &'a str,
+    pub outlets: Option<&'a HashMap<String, String>>,
+    pub idle_duration: &'a str,
+    pub char_description: &'a str,
+    pub char_personality: &'a str,
+    pub char_scenario: &'a str,
+    pub mes_examples: &'a str,
+    pub user_persona: &'a str,
+    pub original: &'a str,
 }
 
 pub struct CbsRuntimeState<'a> {
@@ -69,7 +83,21 @@ pub fn expand_cbs_macros_stateful_with_seq(
     state: &mut CbsRuntimeState<'_>,
     roll_seq: &mut usize,
 ) -> String {
-    let expanded = expand_cbs_macros_inner(input, ctx, state, roll_seq, 0);
+    let extras = CbsMacroExtras::default();
+    expand_cbs_macros_stateful_with_extras(input, ctx, state, &extras, roll_seq)
+}
+
+/// Stateful CBS expansion with full SillyTavern prompt context (`{{outlet::name}}`,
+/// `{{description}}`, `{{personality}}`, `{{scenario}}`, `{{mesExamples}}`, `{{persona}}`,
+/// `{{original}}`, `{{lastMessageId}}`, `{{userAvatarPath}}`, `{{idle_duration}}`, etc.).
+pub fn expand_cbs_macros_stateful_with_extras(
+    input: &str,
+    ctx: &CbsContext<'_>,
+    state: &mut CbsRuntimeState<'_>,
+    extras: &CbsMacroExtras<'_>,
+    roll_seq: &mut usize,
+) -> String {
+    let expanded = expand_cbs_macros_inner(input, ctx, state, extras, roll_seq, 0);
     expand_legacy_angle_macros(expanded, ctx)
 }
 
@@ -253,6 +281,7 @@ fn expand_cbs_macros_inner(
     input: &str,
     ctx: &CbsContext<'_>,
     state: &mut CbsRuntimeState<'_>,
+    extras: &CbsMacroExtras<'_>,
     roll_seq: &mut usize,
     depth: usize,
 ) -> String {
@@ -288,7 +317,7 @@ fn expand_cbs_macros_inner(
             continue;
         }
         let expanded_inner = if raw_inner.contains("{{") && depth < MAX_MACRO_NESTING_DEPTH {
-            expand_cbs_macros_inner(raw_inner, ctx, state, roll_seq, depth + 1)
+            expand_cbs_macros_inner(raw_inner, ctx, state, extras, roll_seq, depth + 1)
         } else {
             raw_inner.to_string()
         };
@@ -308,7 +337,7 @@ fn expand_cbs_macros_inner(
                 if let Some(branch) = chosen {
                     if depth < MAX_MACRO_NESTING_DEPTH {
                         let rendered =
-                            expand_cbs_macros_inner(branch, ctx, state, roll_seq, depth + 1);
+                            expand_cbs_macros_inner(branch, ctx, state, extras, roll_seq, depth + 1);
                         out.push_str(&rendered);
                     } else {
                         out.push_str(branch);
@@ -329,7 +358,7 @@ fn expand_cbs_macros_inner(
                 if let Some((body, after_close)) = find_matching_block_close(after_macro, block_tag)
                 {
                     let val = if depth < MAX_MACRO_NESTING_DEPTH {
-                        expand_cbs_macros_inner(body, ctx, state, roll_seq, depth + 1)
+                        expand_cbs_macros_inner(body, ctx, state, extras, roll_seq, depth + 1)
                     } else {
                         body.to_string()
                     };
@@ -361,7 +390,8 @@ fn expand_cbs_macros_inner(
             let trimmed_len = out.trim_end().len();
             out.truncate(trimmed_len);
             trim_next = true;
-        } else if let Some(replacement) = evaluate_macro_token(token, ctx, state, roll_seq) {
+        } else if let Some(replacement) = evaluate_macro_token(token, ctx, state, extras, roll_seq)
+        {
             out.push_str(&replacement);
         } else {
             out.push_str("{{");
@@ -382,6 +412,7 @@ fn evaluate_macro_token(
     token: &str,
     ctx: &CbsContext<'_>,
     state: &mut CbsRuntimeState<'_>,
+    extras: &CbsMacroExtras<'_>,
     roll_seq: &mut usize,
 ) -> Option<String> {
     if token.starts_with("//") {
@@ -406,11 +437,58 @@ fn evaluate_macro_token(
     if token.eq_ignore_ascii_case("time") {
         return Some(chrono::Local::now().format("%H:%M").to_string());
     }
-    if token.eq_ignore_ascii_case("date") {
+    if token.eq_ignore_ascii_case("isotime") {
+        return Some(chrono::Local::now().format("%H:%M:%S").to_string());
+    }
+    if token.eq_ignore_ascii_case("date") || token.eq_ignore_ascii_case("isodate") {
         return Some(chrono::Local::now().format("%Y-%m-%d").to_string());
     }
     if token.eq_ignore_ascii_case("weekday") {
         return Some(chrono::Local::now().format("%A").to_string());
+    }
+    if token.eq_ignore_ascii_case("lastMessageId") {
+        return Some(extras.last_message_id.unwrap_or(ctx.turn_index).to_string());
+    }
+    if token.eq_ignore_ascii_case("userAvatarPath") {
+        return Some(extras.user_avatar_path.to_string());
+    }
+    if token.eq_ignore_ascii_case("idle_duration") {
+        let dur = if extras.idle_duration.trim().is_empty() {
+            "0 seconds"
+        } else {
+            extras.idle_duration.trim()
+        };
+        return Some(dur.to_string());
+    }
+    if token.eq_ignore_ascii_case("description") {
+        return Some(extras.char_description.to_string());
+    }
+    if token.eq_ignore_ascii_case("personality") {
+        return Some(extras.char_personality.to_string());
+    }
+    if token.eq_ignore_ascii_case("scenario") {
+        return Some(extras.char_scenario.to_string());
+    }
+    if token.eq_ignore_ascii_case("mesExamples") || token.eq_ignore_ascii_case("mes_examples") {
+        return Some(extras.mes_examples.to_string());
+    }
+    if token.eq_ignore_ascii_case("persona") {
+        return Some(extras.user_persona.to_string());
+    }
+    if token.eq_ignore_ascii_case("original") {
+        return Some(extras.original.to_string());
+    }
+    if let Some(outlet_key) = strip_macro_prefix(token, "outlet::") {
+        let target = outlet_key.trim();
+        let val = extras.outlets.and_then(|map| {
+            map.get(target).cloned().or_else(|| {
+                let lower = target.to_ascii_lowercase();
+                map.iter()
+                    .find(|(k, _)| k.trim().to_ascii_lowercase() == lower)
+                    .map(|(_, v)| v.clone())
+            })
+        });
+        return Some(val.unwrap_or_default());
     }
     if token.eq_ignore_ascii_case("lastUserMessage") {
         return Some(state.last_user_message.to_string());
@@ -1262,5 +1340,61 @@ mod tests {
             expand_cbs_macros("前缀{{else}}中间{{/if}}后缀", &ctx),
             "前缀中间后缀"
         );
+    }
+
+    #[test]
+    fn expands_extended_st_macros_and_outlets() {
+        let ctx = CbsContext {
+            char_name: "Elaina",
+            user_name: "旅人",
+            session_id: "sess_ext",
+            turn_index: 5,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "hi",
+            last_char_message: "hello",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "gpt-4o",
+        };
+        let mut outlets = HashMap::new();
+        outlets.insert("InventorySlot".to_string(), "星尘胸针、法杖".to_string());
+        let extras = CbsMacroExtras {
+            last_message_id: Some(7),
+            user_avatar_path: "/avatars/traveler.png",
+            outlets: Some(&outlets),
+            idle_duration: "5 minutes",
+            char_description: "灰之魔女",
+            char_personality: "自信从容",
+            char_scenario: "黄昏港口",
+            mes_examples: "<START>\nElaina: 你好。",
+            user_persona: "游历四方的记录者",
+            original: "原始主指令",
+        };
+        let mut seq = 0;
+        let out = expand_cbs_macros_stateful_with_extras(
+            "id={{lastMessageId}}|av={{userAvatarPath}}|out={{outlet::inventoryslot}}|idle={{idle_duration}}|desc={{description}}|pers={{personality}}|sc={{scenario}}|ex={{mesExamples}}|p={{persona}}|orig={{original}}|t={{isotime}}|d={{isodate}}",
+            &ctx,
+            &mut state,
+            &extras,
+            &mut seq,
+        );
+        assert!(out.contains("id=7"));
+        assert!(out.contains("av=/avatars/traveler.png"));
+        assert!(out.contains("out=星尘胸针、法杖"));
+        assert!(out.contains("idle=5 minutes"));
+        assert!(out.contains("desc=灰之魔女"));
+        assert!(out.contains("pers=自信从容"));
+        assert!(out.contains("sc=黄昏港口"));
+        assert!(out.contains("ex=<START>\nElaina: 你好。"));
+        assert!(out.contains("p=游历四方的记录者"));
+        assert!(out.contains("orig=原始主指令"));
+        assert!(!out.contains("{{isotime}}"));
+        assert!(!out.contains("{{isodate}}"));
     }
 }

@@ -1,13 +1,27 @@
 import React, { useMemo, useState } from "react";
 import type {
+  TheaterCharacterCard,
   TheaterPreset,
   TheaterRoleMergeStrategy,
+  TheaterSession,
+  TheaterSessionSummary,
 } from "../../../Service/theaterApi";
+import {
+  assetBadgeToneClass,
+  buildScopePillDescriptor,
+  classifyTheaterPreset,
+} from "../theaterAssetBadges";
 import { theaterFoley } from "../theaterFoley";
 
 interface TheaterPresetTuningDrawerProps {
   open: boolean;
   preset: TheaterPreset | null;
+  activeCard?: TheaterCharacterCard | null;
+  activeSession?: TheaterSession | null;
+  activePresetId?: string | null;
+  cards?: TheaterCharacterCard[];
+  cardPresetPrefs?: Record<string, string>;
+  sessions?: TheaterSessionSummary[];
   saving?: boolean;
   onSavePreset: (nextPreset: TheaterPreset) => Promise<void>;
   onOpenFullCodex: () => void;
@@ -33,6 +47,12 @@ const ROLE_MERGE_OPTIONS: Array<{
 export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps> = ({
   open,
   preset,
+  activeCard = null,
+  activeSession = null,
+  activePresetId = null,
+  cards,
+  cardPresetPrefs,
+  sessions,
   saving = false,
   onSavePreset,
   onOpenFullCodex,
@@ -63,6 +83,24 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
 
   const enabledCount = preset.prompts.filter((p) => !p.marker && p.enabled).length;
   const totalNonMarker = preset.prompts.filter((p) => !p.marker).length;
+  const presetCls = classifyTheaterPreset(preset, {
+    cards,
+    cardPresetPrefs,
+    sessions,
+    activePresetId,
+  });
+  const isBoundToActiveCard = Boolean(
+    activeCard && cardPresetPrefs && cardPresetPrefs[activeCard.id] === preset.id,
+  );
+  const isPinnedToSession = Boolean(activeSession && activeSession.presetId === preset.id);
+  const isGlobalDefault = Boolean(activePresetId && preset.id === activePresetId);
+  const scopePill = isBoundToActiveCard
+    ? buildScopePillDescriptor("card_bound", activeCard?.name)
+    : isPinnedToSession
+      ? buildScopePillDescriptor("session", "📌 本场锁定")
+      : isGlobalDefault
+        ? buildScopePillDescriptor("global", "★ 全局默认")
+        : null;
 
   const handleTogglePrompt = (promptIdx: number) => {
     theaterFoley.playClick("soft");
@@ -86,28 +124,55 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`预设调优台 · ${preset.name}`}
+      aria-label="当前预设 · 预设条目开关"
       onClick={onClose}
-      className="fixed inset-0 z-[82] flex justify-end bg-[#1D1714]/45 backdrop-blur-[2px]"
+      className="absolute inset-0 z-40 flex justify-end bg-[#1D1714]/32 backdrop-blur-[1.5px]"
     >
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
-          paddingTop: "env(safe-area-inset-top, 0px)",
           paddingBottom: "env(safe-area-inset-bottom, 0px)",
         }}
-        className="theater-subpanel flex h-full w-full max-w-[460px] flex-col border-l border-[#C5A265]/55 bg-[#FBF6EB] text-[#2F2418] shadow-[-12px_0_32px_rgba(40,28,16,0.22)]"
+        className="theater-subpanel flex h-full w-full max-w-[480px] flex-col border-l border-[#C5A265]/55 bg-[#FBF6EB] text-[#2F2418] shadow-[-12px_0_32px_rgba(40,28,16,0.22)]"
       >
-        <div className="flex items-center justify-between gap-2 border-b border-[#DFCCA8] bg-[#F4EBD7]/90 px-4 py-3">
+        <div className="flex items-start justify-between gap-3 border-b border-[#DFCCA8] bg-[#F4EBD7]/90 px-4 py-3.5">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="text-[13.5px] font-semibold truncate">{preset.name}</span>
-              <span className="shrink-0 rounded bg-[#38487E]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#38487E]">
+              <span className="text-[15px] font-semibold shrink-0">当前预设</span>
+              <span className="truncate text-[13.5px] font-medium text-[#5D4A35]" title={preset.name}>
+                {preset.name}
+              </span>
+              <span className="shrink-0 rounded-full bg-[#38487E]/12 px-2 py-0.5 text-[12px] font-medium tabular-nums text-[#38487E]">
                 {enabledCount} / {totalNonMarker} 已启用
               </span>
             </div>
-            <div className="mt-0.5 text-[10.5px] text-[#7D6A50]">
-              预设调优台 · 拨动开关即刻生效并自动落盘
+            {(scopePill || presetCls.badges.length > 0) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {scopePill && (
+                  <span
+                    title={scopePill.title}
+                    className={`rounded-full border px-2 py-0.5 text-[12px] font-medium ${assetBadgeToneClass(
+                      scopePill.tone,
+                    )}`}
+                  >
+                    {scopePill.label}
+                  </span>
+                )}
+                {presetCls.badges.slice(0, 3).map((b, i) => (
+                  <span
+                    key={`tuning_badge_${i}`}
+                    title={b.title}
+                    className={`rounded-full border px-2 py-0.5 text-[12px] ${assetBadgeToneClass(
+                      b.tone,
+                    )}`}
+                  >
+                    {b.label}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="mt-1 text-[12px] text-[#7D6A50]">
+              预设条目开关 · 拨动即刻生效并自动落盘
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -117,27 +182,36 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
                 onClose();
                 onOpenFullCodex();
               }}
-              className="rounded-md border border-[#C5A265]/55 bg-[#FFFDF7] px-2 py-1 text-[11px] text-[#5C4426] hover:bg-[#EFE2C6] cursor-pointer"
+              className="rounded-md border border-[#C5A265]/55 bg-[#FFFDF7] px-2.5 py-1.5 text-[12.5px] font-medium text-[#5C4426] transition-colors hover:bg-[#EFE2C6] cursor-pointer"
             >
               高级编辑
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md border border-[#C5A265]/55 bg-[#FFFDF7] px-2 py-1 text-[11px] text-[#7A2A34] hover:bg-[#EFE2C6] cursor-pointer"
+              aria-label="关闭当前预设抽屉"
+              title="关闭"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#C5A265]/55 bg-[#FFFDF7] text-[#7A2A34] transition-colors hover:bg-[#EFE2C6] cursor-pointer"
             >
-              ✕
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" className="h-4 w-4">
+                <path
+                  d="M4 4L12 12M12 4L4 12"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+              </svg>
             </button>
           </div>
         </div>
 
         {/* Post-Processing + SPreset Quick Controls */}
-        <div className="space-y-2.5 border-b border-[#E4D3B3] bg-[#F7F0E0]/75 px-4 py-3 text-[11px]">
+        <div className="space-y-3 border-b border-[#E4D3B3] bg-[#F7F0E0]/75 px-4 py-3.5 text-[12.5px]">
           <div>
-            <div className="mb-1.5 font-semibold text-[#6E5434]">
+            <div className="mb-2 text-[12.5px] font-semibold text-[#6E5434]">
               Prompt 后处理（角色合并策略）
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-2">
               {ROLE_MERGE_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -145,7 +219,7 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
                   disabled={saving}
                   onClick={() => handleChangeRoleMerge(opt.value)}
                   title={opt.desc}
-                  className={`rounded-md border px-2 py-1 text-left transition-colors cursor-pointer ${
+                  className={`rounded-md border px-3 py-1.5 text-left text-[12.5px] transition-colors cursor-pointer ${
                     preset.roleMerge === opt.value
                       ? "border-[#38487E] bg-[#38487E] text-[#FBF7EE] font-semibold"
                       : "border-[#D5C2A0] bg-[#FFFDF8] text-[#5C4426] hover:bg-[#F3E8D0]"
@@ -158,10 +232,12 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
           </div>
 
           {preset.spreset && (
-            <div className="flex items-center justify-between rounded-lg border border-[#C5A265]/45 bg-[#FFFDF7] px-3 py-1.5">
-              <div>
-                <div className="font-semibold text-[#5C4426]">SPreset 扩展脚本管线</div>
-                <div className="text-[10px] text-[#85725C]">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-[#C5A265]/45 bg-[#FFFDF7] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold text-[#5C4426]">
+                  SPreset 扩展脚本管线
+                </div>
+                <div className="mt-0.5 text-[12px] leading-snug text-[#85725C]">
                   含真实对话上下文、持久化 chatMetadata 与虚拟工具流
                 </div>
               </div>
@@ -169,7 +245,7 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
                 type="button"
                 disabled={saving}
                 onClick={handleToggleSPreset}
-                className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                className={`shrink-0 rounded-full px-3 py-1 text-[12px] font-semibold cursor-pointer transition-colors ${
                   preset.spresetEnabled !== false
                     ? "bg-[#9E3B49] text-white"
                     : "bg-[#E7DAC1] text-[#6E5C49]"
@@ -182,22 +258,22 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
         </div>
 
         {/* Search + Filter */}
-        <div className="flex items-center gap-2 border-b border-[#E4D3B3] px-4 py-2 text-[11px]">
+        <div className="flex items-center gap-2 border-b border-[#E4D3B3] px-4 py-2.5 text-[12.5px]">
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="筛选条目名称 / 关键词（如 视角、文风、防抢话…）"
-            className="min-w-0 flex-1 rounded-md border border-[#D4C09B] bg-[#FFFDF8] px-2.5 py-1 text-[11.5px] text-[#2F2418] outline-none focus:border-[#38487E]"
+            className="min-w-0 flex-1 rounded-md border border-[#D4C09B] bg-[#FFFDF8] px-3 py-1.5 text-[12.5px] text-[#2F2418] outline-none focus:border-[#38487E]"
           />
-          <div className="inline-flex shrink-0 rounded-md border border-[#D4C09B] bg-[#FFFDF8] p-0.5 text-[10px]">
+          <div className="inline-flex shrink-0 rounded-md border border-[#D4C09B] bg-[#FFFDF8] p-0.5 text-[12px]">
             {(["all", "enabled", "disabled"] as const).map((m) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => setFilterMode(m)}
-                className={`rounded px-1.5 py-0.5 cursor-pointer ${
-                  filterMode === m ? "bg-[#38487E] text-white font-medium" : "text-[#7A6750]"
+                className={`rounded px-2.5 py-1 transition-colors cursor-pointer ${
+                  filterMode === m ? "bg-[#38487E] text-white font-medium" : "text-[#7A6750] hover:text-[#2F2418]"
                 }`}
               >
                 {m === "all" ? "全部" : m === "enabled" ? "开启" : "关闭"}
@@ -207,40 +283,58 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
         </div>
 
         {/* Prompt Toggle List */}
-        <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-1.5">
+        <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2">
           {toggleablePrompts.length === 0 ? (
-            <div className="py-10 text-center text-[11.5px] text-[#85725C]">
+            <div className="py-10 text-center text-[13px] text-[#85725C]">
               没有匹配的预设条目
             </div>
           ) : (
             toggleablePrompts.map(({ blk, idx }) => (
               <label
                 key={`${blk.id}_${idx}`}
-                className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 transition-colors cursor-pointer ${
+                className={`flex items-start gap-3 rounded-lg border px-3.5 py-2.5 transition-colors cursor-pointer ${
                   blk.enabled
-                    ? "border-[#C5A265]/55 bg-[#FFFDF8]"
-                    : "border-[#E5D7BD]/70 bg-[#F5EDE0]/55 opacity-75"
+                    ? "border-[#C5A265]/55 bg-[#FFFDF8] hover:border-[#A88652]"
+                    : "border-[#E5D7BD]/70 bg-[#F5EDE0]/55 opacity-80 hover:opacity-100"
                 }`}
               >
-                <input
-                  type="checkbox"
-                  checked={blk.enabled}
-                  disabled={saving}
-                  onChange={() => handleTogglePrompt(idx)}
-                  className="mt-0.5 h-3.5 w-3.5 accent-[#38487E] cursor-pointer"
-                />
+                <span className="relative mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center">
+                  <input
+                    type="checkbox"
+                    checked={blk.enabled}
+                    disabled={saving}
+                    onChange={() => handleTogglePrompt(idx)}
+                    className="peer h-5 w-5 appearance-none rounded-[5px] border border-[#B08A4E]/75 bg-[#FFFDF8] transition-colors checked:border-[#38487E] checked:bg-[#38487E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38487E]/45 cursor-pointer disabled:cursor-not-allowed"
+                  />
+                  {blk.enabled && (
+                    <svg
+                      viewBox="0 0 14 14"
+                      fill="none"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute h-3.5 w-3.5 text-[#FBF7EE]"
+                    >
+                      <path
+                        d="M2.8 7.3L5.7 10.2L11.2 4.1"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  )}
+                </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[12px] font-medium text-[#2F2418]">
+                    <span className="truncate text-[13px] font-medium text-[#2F2418]">
                       {blk.name || blk.identifier}
                     </span>
-                    <span className="shrink-0 rounded bg-[#EFE4CE] px-1.5 py-0.5 font-mono text-[9.5px] text-[#7A6243]">
+                    <span className="shrink-0 rounded bg-[#EFE4CE] px-2 py-0.5 font-mono text-[12px] text-[#7A6243]">
                       {blk.role}
                       {blk.injectionPosition === "in_chat" ? ` @D${blk.injectionDepth}` : ""}
                     </span>
                   </div>
                   {blk.content.trim() && (
-                    <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[#7B6A55]">
+                    <div className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-[#7B6A55]">
                       {blk.content.trim().slice(0, 140)}
                     </div>
                   )}

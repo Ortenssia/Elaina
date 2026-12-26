@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import MascotCanvas from "../../components/MascotCanvas";
 import { elainaLineartFace } from "../../assets/grimoireAssets";
 import type { MouthSignal } from "../../Service/mouthSignal";
@@ -22,6 +22,17 @@ import {
 } from "./TheaterStyledRun";
 import type { TheaterStatusBlock } from "./theaterRichText";
 import { cameraTransformClass, formatSceneLabel, toRomanNumeral } from "./theaterReadingHelpers";
+import { assetBadgeToneClass, worldbookMatchesCardLinks } from "./theaterAssetBadges";
+import {
+  CheckIcon,
+  ChevronsLeftIcon,
+  ExternalLinkIcon,
+  ImageIcon,
+  Maximize2Icon,
+  PlusIcon,
+  SettingsIcon,
+  SparklesIcon,
+} from "./TheaterIcons";
 
 const LEFT_FOLIO_PREFS_KEY = "elaina_theater_left_folio_prefs_v2";
 
@@ -180,6 +191,32 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [statusExpandedAll, setStatusExpandedAll] = useState(false);
   const [selectedHitKey, setSelectedHitKey] = useState<string | null>(null);
+  const customizeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const customizeDrawerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!customizeOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (customizeBtnRef.current?.contains(target)) return;
+      if (customizeDrawerRef.current?.contains(target)) return;
+      setCustomizeOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setCustomizeOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [customizeOpen]);
 
   const patchPrefs = (patch: Partial<LeftFolioPrefs>) => {
     setPrefs((prev) => {
@@ -195,10 +232,42 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
     setStatusExpandedAll(false);
   }, [activeSession?.id, activeCard?.id]);
 
-  const activePresetName = useMemo(() => {
+  const activePresetObj = useMemo(() => {
     const targetId = activeSession?.presetId ?? theaterSnapshot?.activePresetId;
-    return theaterSnapshot?.presets?.find((p) => p.id === targetId)?.name ?? "叙事卷轴";
+    return theaterSnapshot?.presets?.find((p) => p.id === targetId) ?? null;
   }, [activeSession?.presetId, theaterSnapshot?.activePresetId, theaterSnapshot?.presets]);
+  const activePresetName = activePresetObj?.name ?? "叙事卷轴";
+  const activePresetScopeTag = useMemo(() => {
+    if (!activePresetObj) return null;
+    if (activeCard && theaterSnapshot?.cardPresetPrefs?.[activeCard.id] === activePresetObj.id) {
+      return {
+        label: "绑卡",
+        tone: "crimson" as const,
+        title: `已绑定为「${activeCard.name}」的专属预设`,
+      };
+    }
+    if (activeSession?.presetId && activeSession.presetId === activePresetObj.id) {
+      return {
+        label: "本场",
+        tone: "amber" as const,
+        title: "本场篇章单独锁定该预设",
+      };
+    }
+    if (theaterSnapshot?.activePresetId === activePresetObj.id) {
+      return {
+        label: "默认",
+        tone: "emerald" as const,
+        title: "跟随全局默认预设",
+      };
+    }
+    return null;
+  }, [
+    activePresetObj,
+    activeCard,
+    activeSession?.presetId,
+    theaterSnapshot?.cardPresetPrefs,
+    theaterSnapshot?.activePresetId,
+  ]);
 
   // Resolve full content & Codex target key for each worldbook hit trace
   const resolvedLoreHits = useMemo(() => {
@@ -409,18 +478,42 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
   const cardBg = isDarkSurface
     ? "border-[rgba(205,174,122,0.22)] bg-[#24201C]/92 text-[#E5DED3]"
     : "border-[#C5A265]/42 bg-[#FBF6EB]/92 text-[#3B2E24]";
-  const mutedText = isDarkSurface ? "text-[#A79B8C]" : "text-[#7D6850]";
+  const mutedText = isDarkSurface ? "text-[#B5A99B]" : "text-[#7D6850]";
   const headingText = isDarkSurface ? "text-[#F2ECE2]" : "text-[#2B231E]";
   const dividerBorder = isDarkSurface ? "border-[rgba(205,174,122,0.20)]" : "border-[#C5A265]/34";
+  const accentLinkClass = isDarkSurface
+    ? "text-[#93B4F5] hover:text-[#BFD4FF]"
+    : "text-[#38487E] hover:text-[#233262]";
+  const crimsonLinkClass = isDarkSurface
+    ? "text-[#F6C8CE] hover:text-white"
+    : "text-[#8B2A38] hover:text-[#6B1C28]";
+  const crimsonActiveClass = isDarkSurface
+    ? "border-[#E08A95]/50 bg-[#9E3B49]/25 text-[#F6C8CE]"
+    : "border-[#9E3B49]/50 bg-[#9E3B49]/12 text-[#8B2A38]";
+  const amberActiveClass = isDarkSurface
+    ? "bg-[#C5A265]/25 font-medium text-[#E5C489]"
+    : "bg-[#C5A265]/25 font-medium text-[#7A5424]";
+  const guestChipClass = isDarkSurface
+    ? "border-[#93B4F5]/35 bg-[#93B4F5]/14 text-[#C4D8FF]"
+    : "border-[#38487E]/28 bg-[#38487E]/10 text-[#38487E]";
 
   const speakerDisplayName = currentBeat?.speakerId ?? activeCard?.name ?? "伊蕾娜";
+  const activeExternalWorldbooks = useMemo(() => {
+    return (theaterSnapshot?.worldbooks ?? []).filter(
+      (wb) =>
+        wb.enabledGlobally ||
+        (activeSession?.worldbookIds ?? []).includes(wb.id) ||
+        worldbookMatchesCardLinks(wb, activeCard),
+    );
+  }, [theaterSnapshot?.worldbooks, activeSession?.worldbookIds, activeCard]);
+  const linkedExternalWbCount = useMemo(() => {
+    return (theaterSnapshot?.worldbooks ?? []).filter((wb) =>
+      worldbookMatchesCardLinks(wb, activeCard),
+    ).length;
+  }, [theaterSnapshot?.worldbooks, activeCard]);
   const totalLoreCount =
     (activeCard?.lorebook?.length ?? 0) +
-    (theaterSnapshot?.worldbooks ?? [])
-      .filter(
-        (wb) => wb.enabledGlobally || (activeSession?.worldbookIds ?? []).includes(wb.id),
-      )
-      .reduce((acc, wb) => acc + (wb.entries?.length ?? 0), 0);
+    activeExternalWorldbooks.reduce((acc, wb) => acc + (wb.entries?.length ?? 0), 0);
 
   return (
     <section
@@ -430,25 +523,30 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
       <div
         className={`relative flex-1 min-h-0 flex flex-col rounded-[10px] border border-[#C5A265]/52 ${surfaceBg} shadow-[inset_0_0_0_1px_rgba(255,253,246,0.72),0_4px_14px_rgba(72,54,34,0.06)] overflow-hidden`}
       >
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-[4px] z-30 rounded-[7px] border border-[#C5A265]/30"
-        />
+        {!isDarkSurface && (
+          <div
+            aria-hidden="true"
+            className="theater-folio-inner-frame pointer-events-none absolute inset-[4px] z-30 rounded-[7px] border border-[#C5A265]/30"
+          />
+        )}
 
         {/* DEDICATED TOP HEADER BAR (above portrait — zero pixels covering artwork) */}
         <div className="relative z-20 flex shrink-0 items-center justify-between gap-1.5 px-2.5 pt-2 pb-1.5">
           <span
             title={formatSceneLabel(activeSession?.currentSceneTag, activeCard?.name)}
-            className={`min-w-0 truncate text-[10px] tracking-[0.12em] ${mutedText}`}
+            className={`inline-flex min-w-0 items-center gap-1 truncate text-[12px] tracking-[0.06em] ${mutedText}`}
           >
-            ✦ {formatSceneLabel(activeSession?.currentSceneTag, activeCard?.name)} ✦
+            <SparklesIcon className="h-3 w-3 shrink-0 opacity-75" />
+            <span className="truncate">
+              {formatSceneLabel(activeSession?.currentSceneTag, activeCard?.name)}
+            </span>
           </span>
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={togglePortraitFit}
               title={`切换立绘缩放（当前：${prefs.portraitFit === "contain" ? "原比例满宽" : "定高裁切"}）`}
-              className={`flex h-5 items-center justify-center rounded border px-1.5 text-[9.5px] transition cursor-pointer ${
+              className={`flex h-6 items-center justify-center rounded-md border px-2 text-[11.5px] font-medium transition cursor-pointer ${
                 isDarkSurface
                   ? "border-[rgba(205,174,122,0.28)] bg-[#2A2520] text-[#D8CFC2] hover:bg-[#352F28]"
                   : "border-[#C5A265]/45 bg-[#FFFDF8] text-[#6B543A] hover:bg-[#F3E9D6]"
@@ -466,13 +564,14 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     ? "舒展"
                     : "标准"
               }）`}
-              className={`flex h-5 w-5 items-center justify-center rounded border text-[10px] transition cursor-pointer ${
+              aria-label="切换立绘高度"
+              className={`flex h-6 w-6 items-center justify-center rounded-md border transition cursor-pointer ${
                 isDarkSurface
                   ? "border-[rgba(205,174,122,0.28)] bg-[#2A2520] text-[#D8CFC2] hover:bg-[#352F28]"
                   : "border-[#C5A265]/45 bg-[#FFFDF8] text-[#6B543A] hover:bg-[#F3E9D6]"
               }`}
             >
-              ↕
+              <Maximize2Icon className="h-3 w-3" />
             </button>
             {onCollapseLeftFolio && (
               <button
@@ -483,13 +582,13 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                 }}
                 title="收起左侧扉页（正文拉宽）"
                 aria-label="收起左侧扉页"
-                className={`flex h-5 w-5 items-center justify-center rounded border text-[11px] leading-none transition cursor-pointer ${
+                className={`flex h-6 w-6 items-center justify-center rounded-md border leading-none transition cursor-pointer ${
                   isDarkSurface
                     ? "border-[rgba(205,174,122,0.28)] bg-[#2A2520] text-[#D8CFC2] hover:bg-[#352F28]"
                     : "border-[#C5A265]/45 bg-[#FFFDF8] text-[#6B543A] hover:bg-[#F3E9D6]"
                 }`}
               >
-                «
+                <ChevronsLeftIcon className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -584,11 +683,11 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
             <div
               style={{ fontFamily: "var(--font-display)" }}
               title={speakerDisplayName}
-              className={`truncate text-[13.5px] font-bold tracking-[0.04em] ${headingText}`}
+              className={`truncate text-[14px] font-bold tracking-[0.03em] ${headingText}`}
             >
               {speakerDisplayName}
             </div>
-            <div title={sceneSubline} className={`truncate text-[10.5px] leading-tight ${mutedText}`}>
+            <div title={sceneSubline} className={`truncate text-[12px] leading-tight ${mutedText}`}>
               {sceneSubline}
             </div>
           </div>
@@ -605,7 +704,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
               {guestCards.slice(0, 3).map((guest) => (
                 <span
                   key={guest.id}
-                  className="flex h-5 w-5 items-center justify-center rounded-full border border-[#F7F1E5] bg-[#38487E] text-[9.5px] font-semibold text-[#FBF6EB] shadow-xs"
+                  className="flex h-6 w-6 items-center justify-center rounded-full border border-[#F7F1E5] bg-[#38487E] text-[11px] font-semibold text-[#FBF6EB] shadow-xs"
                 >
                   {guest.name.slice(0, 1)}
                 </span>
@@ -615,9 +714,9 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
         </div>
 
         {/* LOWER INTEL BOOKLET: 3-Tab Switcher + Customize Gear */}
-        <div className="relative z-20 flex flex-1 min-h-0 flex-col px-2 pb-2 pt-0.5">
+        <div className="relative z-20 flex flex-1 min-h-0 flex-col px-2.5 pb-2 pt-0.5">
           <div className={`flex shrink-0 items-center justify-between gap-1 border-b pb-1 ${dividerBorder}`}>
-            <div className="flex items-center gap-0.5 text-[11px]">
+            <div className="flex items-center gap-0.5 text-[12px]">
               {(
                 [
                   { id: "scene", label: "本幕" },
@@ -640,7 +739,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
                       active
                         ? isDarkSurface
-                          ? "bg-[#9E3B49]/28 font-semibold text-[#F2B8C0]"
+                          ? "bg-[#9E3B49]/28 font-semibold text-[#F6C8CE]"
                           : "bg-[#9E3B49]/12 font-semibold text-[#8B2A38]"
                         : `${mutedText} hover:bg-[#C5A265]/15`
                     }`}
@@ -651,25 +750,30 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
               })}
             </div>
             <button
+              ref={customizeBtnRef}
               type="button"
               onClick={() => {
                 theaterFoley.playClick("soft");
                 setCustomizeOpen((v) => !v);
               }}
+              aria-label="自定义扉页显示模块与立绘比例"
               title="自定义扉页显示模块与立绘比例"
-              className={`rounded px-1.5 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
                 customizeOpen
-                  ? "bg-[#C5A265]/25 font-medium text-[#7A5424]"
+                  ? amberActiveClass
                   : `${mutedText} hover:bg-[#C5A265]/15`
               }`}
             >
-              ⚙
+              <SettingsIcon className="h-3.5 w-3.5" />
             </button>
           </div>
 
           {/* Inline Flexible Customization Drawer */}
           {customizeOpen && (
-            <div className={`mt-1.5 shrink-0 rounded-lg border p-2 text-[10.5px] space-y-1.5 ${cardBg}`}>
+            <div
+              ref={customizeDrawerRef}
+              className={`mt-1.5 shrink-0 rounded-lg border p-2.5 text-[12px] space-y-2 ${cardBg}`}
+            >
               <div className="flex items-center justify-between gap-1">
                 <span className={mutedText}>立绘比例</span>
                 <div className="flex items-center gap-1">
@@ -684,10 +788,10 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                       key={val}
                       type="button"
                       onClick={() => patchPrefs({ portraitSize: val })}
-                      className={`rounded px-1.5 py-0.5 cursor-pointer ${
+                      className={`rounded px-2 py-0.5 text-[11.5px] cursor-pointer ${
                         prefs.portraitSize === val
-                          ? "bg-[#9E3B49] text-[#FDF8EE]"
-                          : "border border-[#C5A265]/40 opacity-80 hover:opacity-100"
+                          ? "bg-[#9E3B49] font-medium text-[#FDF8EE]"
+                          : "border border-[#C5A265]/40 opacity-85 hover:opacity-100"
                       }`}
                     >
                       {lbl}
@@ -698,14 +802,14 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     onClick={() =>
                       patchPrefs({ portraitFit: prefs.portraitFit === "cover" ? "contain" : "cover" })
                     }
-                    className="rounded border border-[#C5A265]/45 px-1.5 py-0.5 cursor-pointer hover:bg-[#C5A265]/15"
+                    className="rounded border border-[#C5A265]/45 px-2 py-0.5 text-[11.5px] cursor-pointer hover:bg-[#C5A265]/15"
                     title="切换满幅裁切或等比完整显示"
                   >
                     {prefs.portraitFit === "cover" ? "裁切" : "完整"}
                   </button>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-1 pt-0.5">
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
                 {(
                   [
                     ["showStatus", "状态速览"],
@@ -718,14 +822,18 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     key={key}
                     type="button"
                     onClick={() => patchPrefs({ [key]: !prefs[key] })}
-                    className={`rounded-full border px-2 py-0.5 text-[10px] transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] transition cursor-pointer ${
                       prefs[key]
-                        ? "border-[#9E3B49]/45 bg-[#9E3B49]/12 text-[#8B2A38] font-medium"
-                        : "border-[#C5A265]/35 opacity-55 hover:opacity-90"
+                        ? `${crimsonActiveClass} font-medium`
+                        : "border-[#C5A265]/35 opacity-65 hover:opacity-95"
                     }`}
                   >
-                    {prefs[key] ? "✓ " : "+ "}
-                    {label}
+                    {prefs[key] ? (
+                      <CheckIcon className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <PlusIcon className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>{label}</span>
                   </button>
                 ))}
               </div>
@@ -737,18 +845,19 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
             <div className="theater-scroll mt-1.5 flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
               {/* Block 1: Live Status Overview (expandable to all sections right inside folio) */}
               {prefs.showStatus && frontispieceStatusBlocks.length > 0 && (
-                <div className={`rounded-lg border p-2 space-y-1.5 ${cardBg}`}>
-                  <div className="flex items-center justify-between gap-1 text-[10.5px]">
-                    <span className="font-semibold">
-                      ✦ 状态速览
-                      <span className={`ml-1 font-normal ${mutedText}`}>({totalStatusFields})</span>
+                <div className={`rounded-lg border p-2.5 space-y-1.5 ${cardBg}`}>
+                  <div className="flex items-center justify-between gap-1 text-[12px]">
+                    <span className="inline-flex items-center gap-1 font-semibold">
+                      <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                      <span>状态速览</span>
+                      <span className={`font-normal ${mutedText}`}>({totalStatusFields})</span>
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-2">
                       {totalStatusFields > compactStatusFields.length && (
                         <button
                           type="button"
                           onClick={() => setStatusExpandedAll((v) => !v)}
-                          className={`text-[10px] hover:underline cursor-pointer ${mutedText}`}
+                          className={`text-[11.5px] hover:underline cursor-pointer ${mutedText}`}
                         >
                           {statusExpandedAll ? "收起" : "全部"}
                         </button>
@@ -760,10 +869,11 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                             theaterFoley.playClick("soft");
                             onOpenStatusDock();
                           }}
-                          className="text-[10px] text-[#38487E] hover:underline cursor-pointer"
+                          className={`inline-flex items-center gap-0.5 text-[11.5px] hover:underline cursor-pointer ${accentLinkClass}`}
                           title="展开完整侧栏状态档案"
                         >
-                          完整 ↗
+                          <span>完整</span>
+                          <ExternalLinkIcon className="h-3 w-3" />
                         </button>
                       )}
                     </div>
@@ -773,16 +883,16 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     <div className="space-y-2 pt-0.5">
                       {frontispieceStatusBlocks.map((block, bIdx) => (
                         <div key={`${block.title}-${bIdx}`} className="space-y-1">
-                          <div className={`text-[10px] font-semibold ${mutedText}`}>
-                            ◆ {block.title}
+                          <div className={`text-[11.5px] font-semibold ${mutedText}`}>
+                            {block.title}
                           </div>
                           {block.fields.map((f, fIdx) => (
-                            <div key={`${f.key}-${fIdx}`} className="text-[10.5px] leading-snug">
+                            <div key={`${f.key}-${fIdx}`} className="text-[12px] leading-snug">
                               {f.kind === "meter" && typeof f.percent === "number" ? (
                                 <div className="space-y-0.5">
                                   <div className="flex items-center justify-between gap-1">
                                     <span className="truncate opacity-85">{f.key}</span>
-                                    <span className="shrink-0 font-mono text-[10px] font-semibold tabular-nums">
+                                    <span className="shrink-0 font-mono text-[11.5px] font-semibold tabular-nums">
                                       {f.value}
                                     </span>
                                   </div>
@@ -815,14 +925,14 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                   ) : (
                     <div className="space-y-1.5">
                       {compactStatusFields.map((f, idx) => (
-                        <div key={`${f.blockTitle}-${f.key}-${idx}`} className="text-[10.5px]">
+                        <div key={`${f.blockTitle}-${f.key}-${idx}`} className="text-[12px]">
                           {f.kind === "meter" && typeof f.percent === "number" ? (
                             <div className="space-y-0.5">
                               <div className="flex items-center justify-between gap-1">
                                 <span className="truncate opacity-85" title={`${f.blockTitle} · ${f.key}`}>
                                   {f.key}
                                 </span>
-                                <span className="shrink-0 font-mono text-[10px] font-semibold tabular-nums">
+                                <span className="shrink-0 font-mono text-[11.5px] font-semibold tabular-nums">
                                   {f.value}
                                 </span>
                               </div>
@@ -844,7 +954,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                           ) : f.kind === "badge" ? (
                             <div className="flex items-center justify-between gap-1.5">
                               <span className={`truncate ${mutedText}`}>{f.key}</span>
-                              <span className="shrink-0 max-w-[125px] truncate rounded-full border border-[#C5A265]/45 bg-[#C5A265]/12 px-1.5 py-[1px] text-[10px] font-medium">
+                              <span className="shrink-0 max-w-[130px] truncate rounded-full border border-[#C5A265]/45 bg-[#C5A265]/12 px-2 py-0.5 text-[11.5px] font-medium">
                                 {f.value}
                               </span>
                             </div>
@@ -863,9 +973,12 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
 
               {/* Block 2: Memory Tables Snapshot (`剧场账本速览`) */}
               {prefs.showMemory && memorySnapshotRows.length > 0 && (
-                <div className={`rounded-lg border p-2 space-y-1 ${cardBg}`}>
-                  <div className="flex items-center justify-between text-[10.5px]">
-                    <span className="font-semibold">✦ 剧场账本速览</span>
+                <div className={`rounded-lg border p-2.5 space-y-1.5 ${cardBg}`}>
+                  <div className="flex items-center justify-between text-[12px]">
+                    <span className="inline-flex items-center gap-1 font-semibold">
+                      <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                      <span>剧场账本速览</span>
+                    </span>
                     {onOpenMemoryLedger && (
                       <button
                         type="button"
@@ -873,16 +986,17 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                           theaterFoley.playClick("soft");
                           onOpenMemoryLedger();
                         }}
-                        className="text-[10px] text-[#38487E] hover:underline cursor-pointer"
+                        className={`inline-flex items-center gap-0.5 text-[11.5px] hover:underline cursor-pointer ${accentLinkClass}`}
                       >
-                        账本 ↗
+                        <span>账本</span>
+                        <ExternalLinkIcon className="h-3 w-3" />
                       </button>
                     )}
                   </div>
                   <div className="space-y-1">
                     {memorySnapshotRows.map((row, idx) => (
-                      <div key={`${row.tableName}-${idx}`} className="text-[10.5px] leading-snug">
-                        <span className="mr-1 rounded bg-[#C5A265]/18 px-1 py-[0.5px] text-[9.5px] font-medium">
+                      <div key={`${row.tableName}-${idx}`} className="text-[12px] leading-snug">
+                        <span className="mr-1.5 rounded bg-[#C5A265]/18 px-1.5 py-0.5 text-[11px] font-medium">
                           {row.tableName}
                         </span>
                         <span className="opacity-90 break-words">{row.summary}</span>
@@ -894,12 +1008,15 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
 
               {/* Block 3: Live Hit Worldbook Chips + Inline Full-Text Preview & Codex Jump */}
               {prefs.showLoreHits && (
-                <div className={`rounded-lg border p-2 space-y-1.5 ${cardBg}`}>
-                  <div className="flex items-center justify-between gap-1 text-[10.5px]">
-                    <span className="font-semibold">
-                      {resolvedLoreHits.length > 0
-                        ? `✦ 本幕命中词条 (${resolvedLoreHits.length})`
-                        : `✦ 角色世界书 (${totalLoreCount})`}
+                <div className={`rounded-lg border p-2.5 space-y-1.5 ${cardBg}`}>
+                  <div className="flex items-center justify-between gap-1 text-[12px]">
+                    <span className="inline-flex items-center gap-1 font-semibold">
+                      <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                      <span>
+                        {resolvedLoreHits.length > 0
+                          ? `本幕命中词条 (${resolvedLoreHits.length})`
+                          : `角色世界书 (${totalLoreCount})`}
+                      </span>
                     </span>
                     <button
                       type="button"
@@ -907,15 +1024,16 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                         theaterFoley.playClick("soft");
                         onOpenWorldbookInspector();
                       }}
-                      className="text-[10px] text-[#38487E] hover:underline cursor-pointer"
+                      className={`inline-flex items-center gap-0.5 text-[11.5px] hover:underline cursor-pointer ${accentLinkClass}`}
                     >
-                      透视 ↗
+                      <span>透视</span>
+                      <ExternalLinkIcon className="h-3 w-3" />
                     </button>
                   </div>
 
                   {displayedLoreItems.length > 0 ? (
                     <>
-                      <div className="flex flex-wrap gap-1">
+                      <div className="flex flex-wrap gap-1.5">
                         {displayedLoreItems.map((item) => {
                           const selected = selectedHitKey === item.key;
                           return (
@@ -927,16 +1045,16 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                                 setSelectedHitKey(selected ? null : item.key);
                               }}
                               title={`${item.entryName}（${item.worldbookName} · ${formatHitReasonBadge(item.reason)} · ${item.chars} 字）`}
-                              className={`inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] transition cursor-pointer ${
+                              className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition cursor-pointer ${
                                 selected
-                                  ? "border-[#9E3B49]/60 bg-[#9E3B49]/16 font-medium text-[#8B2A38]"
+                                  ? `${crimsonActiveClass} font-medium`
                                   : isDarkSurface
                                     ? "border-[rgba(148,163,184,0.28)] bg-white/6 text-[#CBD5E1] hover:bg-white/12"
                                     : "border-[#38487E]/25 bg-[#38487E]/8 text-[#2F4073] hover:bg-[#38487E]/15"
                               }`}
                             >
                               <span className="truncate max-w-[140px]">{item.entryName}</span>
-                              <span className="shrink-0 text-[9px] opacity-65">
+                              <span className="shrink-0 text-[11px] opacity-70">
                                 {formatHitReasonBadge(item.reason)}
                               </span>
                             </button>
@@ -946,32 +1064,33 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
 
                       {activeSelectedLore && (
                         <div
-                          className={`mt-1 rounded-md border p-2 text-[11px] leading-relaxed space-y-1.5 ${
+                          className={`mt-1.5 rounded-md border p-2.5 text-[12px] leading-relaxed space-y-1.5 ${
                             isDarkSurface
                               ? "border-[rgba(205,174,122,0.28)] bg-[#171412] text-[#E5DED3]"
                               : "border-[#C5A265]/55 bg-[#FFFDF8] text-[#3C2F23]"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1 border-b border-[#C5A265]/28 pb-1">
-                            <span className="truncate font-semibold text-[#38487E]">
+                          <div className="flex items-center justify-between gap-1.5 border-b border-[#C5A265]/28 pb-1">
+                            <span className={`truncate font-semibold ${accentLinkClass}`}>
                               {activeSelectedLore.entryName}
                             </span>
                             <button
                               type="button"
                               onClick={() => dispatchJumpToLore(activeSelectedLore)}
-                              className="shrink-0 text-[10px] font-medium text-[#8B2A38] hover:underline cursor-pointer"
+                              className={`inline-flex shrink-0 items-center gap-0.5 text-[11.5px] font-medium hover:underline cursor-pointer ${crimsonLinkClass}`}
                             >
-                              跳藏书阁 ↗
+                              <span>跳藏书阁</span>
+                              <ExternalLinkIcon className="h-3 w-3" />
                             </button>
                           </div>
-                          <div className="max-h-[128px] overflow-y-auto whitespace-pre-line break-words select-text text-[10.5px] leading-[1.58] opacity-90">
+                          <div className="max-h-[128px] overflow-y-auto whitespace-pre-line break-words select-text text-[12px] leading-[1.6] opacity-90">
                             {activeSelectedLore.content || "（点击右上角「跳藏书阁」查看完整条目内容）"}
                           </div>
                         </div>
                       )}
                     </>
                   ) : (
-                    <div className={`text-[10.5px] leading-snug ${mutedText}`}>
+                    <div className={`text-[12px] leading-snug ${mutedText}`}>
                       本幕暂无触发词条；推进剧情或挂载世界书后将自动展示。
                     </div>
                   )}
@@ -982,18 +1101,22 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
               {frontispieceStatusBlocks.length === 0 &&
                 memorySnapshotRows.length === 0 &&
                 chapterIndexEntries.length > 1 && (
-                  <div className={`rounded-lg border p-2 space-y-1 ${cardBg}`}>
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="font-semibold">✦ 近期章回</span>
+                  <div className={`rounded-lg border p-2.5 space-y-1.5 ${cardBg}`}>
+                    <div className="flex items-center justify-between text-[12px]">
+                      <span className="inline-flex items-center gap-1 font-semibold">
+                        <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                        <span>近期章回</span>
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
                           theaterFoley.playClick("soft");
                           setActiveTab("chapters");
                         }}
-                        className="text-[10px] text-[#38487E] hover:underline cursor-pointer"
+                        className={`inline-flex items-center gap-0.5 text-[11.5px] hover:underline cursor-pointer ${accentLinkClass}`}
                       >
-                        全部 ({chapterIndexEntries.length}) ↗
+                        <span>全部 ({chapterIndexEntries.length})</span>
+                        <ExternalLinkIcon className="h-3 w-3" />
                       </button>
                     </div>
                     <div className="space-y-1">
@@ -1010,7 +1133,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                                 theaterFoley.playClick("soft");
                                 onSelectPage?.(entry.pageIndex);
                               }}
-                              className={`flex w-full items-center gap-1.5 rounded px-1.5 py-0.5 text-left text-[10.5px] transition cursor-pointer ${
+                              className={`flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-[12px] transition cursor-pointer ${
                                 isCurrent
                                   ? isDarkSurface
                                     ? "bg-[#9E3B49]/22 font-medium text-[#F5E8EA]"
@@ -1018,7 +1141,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                                   : "hover:bg-[#C5A265]/14"
                               }`}
                             >
-                              <span className="shrink-0 font-mono text-[9.5px] opacity-70">
+                              <span className="shrink-0 font-mono text-[11px] opacity-75">
                                 #{entry.pageNumber}
                               </span>
                               <span className="min-w-0 flex-1 truncate opacity-90">
@@ -1033,8 +1156,11 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
 
               {/* Block 5: Optional Character Bio Quick Note */}
               {prefs.showBioNote && (activeCard?.personality || activeCard?.description) && (
-                <div className={`rounded-lg border p-2 text-[10.5px] leading-relaxed ${cardBg}`}>
-                  <div className="mb-0.5 font-semibold">✦ 设定提要</div>
+                <div className={`rounded-lg border p-2.5 text-[12px] leading-relaxed ${cardBg}`}>
+                  <div className="mb-1 inline-flex items-center gap-1 font-semibold">
+                    <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                    <span>设定提要</span>
+                  </div>
                   <div className="line-clamp-4 opacity-85 whitespace-pre-line">
                     {activeCard.personality || activeCard.description}
                   </div>
@@ -1045,7 +1171,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
 
           {/* TAB 2: CHAPTERS (`章回`) */}
           {activeTab === "chapters" && (
-            <div className="theater-scroll mt-1.5 flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
+            <div className="theater-scroll mt-1.5 flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-0.5">
               {chapterIndexEntries.length > 0 ? (
                 [...chapterIndexEntries].reverse().map((entry) => {
                   const isCurrent = entry.pageIndex === activePageIndex;
@@ -1057,7 +1183,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                         theaterFoley.playClick("soft");
                         onSelectPage?.(entry.pageIndex);
                       }}
-                      className={`w-full rounded-lg border px-2 py-1.5 text-left transition cursor-pointer ${
+                      className={`w-full rounded-lg border px-2.5 py-1.5 text-left transition cursor-pointer ${
                         isCurrent
                           ? isDarkSurface
                             ? "border-[#D47A86]/55 bg-[#9E3B49]/22 text-[#F5E8EA]"
@@ -1065,25 +1191,25 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                           : `${cardBg} hover:border-[#C5A265]/75`
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                      <div className="flex items-center justify-between gap-1 text-[12px]">
                         <span className="font-semibold tracking-wide">
                           {toRomanNumeral(entry.pageNumber)} · 第 {entry.pageNumber} 幕
                         </span>
-                        <span className="flex items-center gap-1 text-[9.5px] opacity-75">
-                          {entry.hasCg ? "🖼" : ""}
-                          {entry.siblingCount > 1 ? `⎇${entry.siblingCount}` : ""}
+                        <span className="flex items-center gap-1 text-[11px] opacity-80">
+                          {entry.hasCg ? <ImageIcon className="h-3 w-3" /> : null}
+                          {entry.siblingCount > 1 ? `分支${entry.siblingCount}` : ""}
                           {entry.isArchived ? "封" : ""}
                           {isCurrent ? "当前" : ""}
                         </span>
                       </div>
-                      <div className={`mt-0.5 truncate text-[10.5px] ${isCurrent ? "opacity-90" : mutedText}`}>
+                      <div className={`mt-0.5 truncate text-[12px] ${isCurrent ? "opacity-90" : mutedText}`}>
                         {entry.userPrompt || entry.preview || "（开篇幕）"}
                       </div>
                     </button>
                   );
                 })
               ) : (
-                <div className={`rounded-lg border p-3 text-center text-[11px] ${cardBg} ${mutedText}`}>
+                <div className={`rounded-lg border p-3 text-center text-[12px] ${cardBg} ${mutedText}`}>
                   当前为旅途初章，发送回合后将在此生成可跳转章回目录。
                 </div>
               )}
@@ -1092,12 +1218,12 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
 
           {/* TAB 3: CHARACTER & CAST DOSSIER (`角色`) */}
           {activeTab === "character" && (
-            <div className="theater-scroll mt-1.5 flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5 text-[10.5px]">
-              <div className={`rounded-lg border p-2 space-y-1 ${cardBg}`}>
+            <div className="theater-scroll mt-1.5 flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5 text-[12px]">
+              <div className={`rounded-lg border p-2.5 space-y-1.5 ${cardBg}`}>
                 <div className="flex items-center justify-between gap-1">
                   <span className="font-semibold">{activeCard?.name ?? "伊蕾娜"}</span>
                   {(activeCard?.alternateGreetings?.length ?? 0) > 0 && (
-                    <span className={`text-[10px] ${mutedText}`}>
+                    <span className={`text-[11.5px] ${mutedText}`}>
                       {(activeCard?.alternateGreetings?.length ?? 0) + 1} 个开场
                     </span>
                   )}
@@ -1107,7 +1233,7 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                     {activeCard!.tags.slice(0, 8).map((tag) => (
                       <span
                         key={tag}
-                        className="rounded-full border border-[#C5A265]/38 bg-[#C5A265]/10 px-1.5 py-[0.5px] text-[9.5px]"
+                        className="rounded-full border border-[#C5A265]/38 bg-[#C5A265]/10 px-2 py-0.5 text-[11px]"
                       >
                         {tag}
                       </span>
@@ -1121,9 +1247,12 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                 )}
               </div>
 
-              <div className={`rounded-lg border p-2 space-y-1 ${cardBg}`}>
+              <div className={`rounded-lg border p-2.5 space-y-1.5 ${cardBg}`}>
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold">✦ 同场客串 ({guestCards.length}/3)</span>
+                  <span className="inline-flex items-center gap-1 font-semibold">
+                    <SparklesIcon className="h-3 w-3 text-[#C5A265]" />
+                    <span>同场客串 ({guestCards.length}/3)</span>
+                  </span>
                   {onOpenCastSettings && (
                     <button
                       type="button"
@@ -1131,18 +1260,19 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
                         theaterFoley.playClick("soft");
                         onOpenCastSettings();
                       }}
-                      className="text-[10px] text-[#38487E] hover:underline cursor-pointer"
+                      className={`inline-flex items-center gap-0.5 text-[11.5px] hover:underline cursor-pointer ${accentLinkClass}`}
                     >
-                      配置 ↗
+                      <span>配置</span>
+                      <ExternalLinkIcon className="h-3 w-3" />
                     </button>
                   )}
                 </div>
                 {guestCards.length > 0 ? (
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1.5">
                     {guestCards.map((g) => (
                       <span
                         key={g.id}
-                        className="rounded-md border border-[#38487E]/28 bg-[#38487E]/10 px-2 py-0.5 text-[10px] text-[#38487E]"
+                        className={`rounded-md border px-2 py-0.5 text-[11.5px] ${guestChipClass}`}
                       >
                         {g.name}
                       </span>
@@ -1155,22 +1285,40 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
             </div>
           )}
 
-          {/* Compact Footer Plate: Preset Name + Worldbook Count */}
+          {/* Compact Footer Plate: Preset Name + Scope Pill + Worldbook Count */}
           <div
-            className={`mt-1.5 flex shrink-0 items-center justify-between gap-1.5 border-t pt-1 text-[10px] ${dividerBorder}`}
+            className={`mt-1.5 flex shrink-0 items-center justify-between gap-1.5 border-t pt-1.5 text-[12px] ${dividerBorder}`}
           >
-            <span className={`truncate font-medium ${headingText}`} title={activePresetName}>
-              {activePresetName}
-            </span>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className={`truncate font-medium ${headingText}`} title={activePresetName}>
+                {activePresetName}
+              </span>
+              {activePresetScopeTag && (
+                <span
+                  title={activePresetScopeTag.title}
+                  className={`shrink-0 rounded-full border px-1.5 py-0 text-[11px] leading-tight ${assetBadgeToneClass(
+                    activePresetScopeTag.tone,
+                  )}`}
+                >
+                  {activePresetScopeTag.label}
+                </span>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => {
                 theaterFoley.playClick("soft");
                 onOpenWorldbookInspector();
               }}
-              className="shrink-0 text-[#38487E] hover:underline cursor-pointer"
+              title={
+                linkedExternalWbCount > 0
+                  ? `含本卡内嵌 + ${linkedExternalWbCount} 本卡绑外挂世界书`
+                  : "查看世界书与拼装透视"
+              }
+              className={`shrink-0 text-[12px] hover:underline cursor-pointer ${accentLinkClass}`}
             >
               世界书 {totalLoreCount}
+              {linkedExternalWbCount > 0 ? ` · 绑${linkedExternalWbCount}` : ""}
               {resolvedLoreHits.length > 0 ? ` · 命中 ${resolvedLoreHits.length}` : ""}
             </button>
           </div>

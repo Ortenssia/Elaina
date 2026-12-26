@@ -355,10 +355,16 @@ pub struct TheaterSession {
     pub persona_analyzer_config: Option<TheaterPersonaAnalyzerConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_persona_dossiers: BTreeMap<String, TheaterBranchPersonaState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub universal_status_config: Option<TheaterUniversalStatusConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_universal_states: BTreeMap<String, TheaterUniversalWorldState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guest_card_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub speaker_voice_map: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_injections: Vec<crate::service::performance::slash_engine::SlashPromptInjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_prompt_trace: Option<PromptAssemblyTrace>,
     pub updated_at: String,
@@ -530,10 +536,16 @@ pub(super) struct TheaterSessionDiskRef<'a> {
     pub persona_analyzer_config: Option<&'a TheaterPersonaAnalyzerConfig>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_persona_dossiers: &'a BTreeMap<String, TheaterBranchPersonaState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub universal_status_config: Option<&'a TheaterUniversalStatusConfig>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_universal_states: &'a BTreeMap<String, TheaterUniversalWorldState>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub guest_card_ids: &'a [String],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub speaker_voice_map: &'a BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub prompt_injections: &'a [crate::service::performance::slash_engine::SlashPromptInjection],
     pub updated_at: &'a str,
 }
 
@@ -590,8 +602,11 @@ impl<'a> TheaterSessionDiskRef<'a> {
             persona_analyzer_enabled: s.persona_analyzer_enabled,
             persona_analyzer_config: s.persona_analyzer_config.as_ref(),
             branch_persona_dossiers: &s.branch_persona_dossiers,
+            universal_status_config: s.universal_status_config.as_ref(),
+            branch_universal_states: &s.branch_universal_states,
             guest_card_ids: &s.guest_card_ids,
             speaker_voice_map: &s.speaker_voice_map,
+            prompt_injections: &s.prompt_injections,
             updated_at: &s.updated_at,
         }
     }
@@ -758,7 +773,8 @@ impl TheaterSession {
 
     /// Resolve the Stride Eviction history window anchor for the active branch path, ensuring
     /// the anchor node actually exists on `ordered_stage_node_ids` so divergent branches never
-    /// inherit a foreign anchor.
+    /// inherit a foreign anchor. An explicit empty-string Reset Sentinel (`""`) stops ancestor
+    /// traversal immediately so clearing an anchor never resurrects an older ancestor's anchor.
     pub fn resolve_history_window_anchor<'a>(
         &'a self,
         ordered_stage_node_ids: &[&str],
@@ -768,6 +784,9 @@ impl TheaterSession {
         }
         for nid in ordered_stage_node_ids.iter().rev() {
             if let Some(anchor) = self.branch_history_window_anchors.get(*nid) {
+                if anchor.trim().is_empty() {
+                    return None;
+                }
                 if ordered_stage_node_ids.contains(&anchor.as_str()) {
                     return Some(anchor.as_str());
                 }
@@ -779,15 +798,33 @@ impl TheaterSession {
     }
 
     /// Persist a newly computed Stride Eviction anchor for the active branch leaf.
+    /// Clearing (`None` / empty) records an empty-string Reset Sentinel when an ancestor or
+    /// branch anchor would otherwise resurrect on future lookups, keeping
+    /// `branch_history_window_anchors: BTreeMap<String, String>` 100% serde backward-compatible.
     pub fn set_branch_history_window_anchor(&mut self, anchor: Option<String>) {
-        self.history_window_anchor_node_id = anchor.clone();
+        let normalized = anchor
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
+        self.history_window_anchor_node_id = normalized.clone();
         if let Some(leaf_id) = self.active_leaf_id.clone() {
-            match anchor {
-                Some(a) if !a.trim().is_empty() => {
+            match normalized {
+                Some(a) => {
                     self.branch_history_window_anchors.insert(leaf_id, a);
                 }
-                _ => {
+                None => {
                     self.branch_history_window_anchors.remove(&leaf_id);
+                    let path_nodes = self.path_to_node(Some(leaf_id.as_str()));
+                    let ordered_ids: Vec<&str> =
+                        path_nodes.iter().map(|n| n.id.as_str()).collect();
+                    let needs_sentinel = if ordered_ids.is_empty() {
+                        !self.branch_history_window_anchors.is_empty()
+                    } else {
+                        self.resolve_history_window_anchor(&ordered_ids).is_some()
+                    };
+                    if needs_sentinel {
+                        self.branch_history_window_anchors
+                            .insert(leaf_id, String::new());
+                    }
                 }
             }
         }
@@ -885,6 +922,31 @@ impl TheaterSession {
     pub fn set_branch_persona_state(&mut self, node_id: &str, state: TheaterBranchPersonaState) {
         self.branch_persona_dossiers
             .insert(node_id.to_string(), state);
+    }
+
+    /// Resolve the active branch's universal world state by walking ancestry from `leaf_id`
+    /// back to root (nearest ancestor snapshot). Divergent branches never leak.
+    pub fn resolve_branch_universal_state(&self, leaf_id: Option<&str>) -> TheaterUniversalWorldState {
+        if self.branch_universal_states.is_empty() {
+            return TheaterUniversalWorldState::default();
+        }
+        for node in self.path_to_node(leaf_id).into_iter().rev() {
+            if let Some(state) = self.branch_universal_states.get(&node.id) {
+                return state.clone();
+            }
+        }
+        if let Some(lid) = leaf_id {
+            if let Some(state) = self.branch_universal_states.get(lid) {
+                return state.clone();
+            }
+        }
+        TheaterUniversalWorldState::default()
+    }
+
+    /// Persist a universal world state strictly on `leaf_id` (branch-isolated).
+    pub fn set_branch_universal_state(&mut self, leaf_id: &str, state: TheaterUniversalWorldState) {
+        self.branch_universal_states
+            .insert(leaf_id.to_string(), state);
     }
     pub fn effective_memory_table_mode(&self) -> TheaterMemoryTableUpdateMode {
         if !self.memory_table_auto_extract {
@@ -1056,6 +1118,14 @@ pub struct TheaterCardPersonaPref {
     pub user_name_override: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterCardConsciousnessPref {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<TheaterPersonaAnalyzerConfig>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TheaterRenderMode {
@@ -1134,7 +1204,13 @@ pub(crate) struct TheaterCatalog {
     #[serde(default)]
     pub card_worldbook_prefs: BTreeMap<String, Vec<String>>,
     #[serde(default)]
+    pub card_preset_prefs: BTreeMap<String, String>,
+    #[serde(default)]
     pub card_render_mode_prefs: BTreeMap<String, TheaterRenderMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_consciousness_prefs: BTreeMap<String, TheaterCardConsciousnessPref>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_universal_status_prefs: BTreeMap<String, TheaterUniversalStatusConfig>,
     #[serde(default)]
     pub card_gallery_dirs: BTreeMap<String, String>,
     #[serde(default)]
@@ -1362,7 +1438,12 @@ pub(super) struct TheaterCatalogMetaRef<'a> {
     pub(super) default_persona_id: &'a Option<String>,
     pub(super) card_persona_prefs: &'a BTreeMap<String, TheaterCardPersonaPref>,
     pub(super) card_worldbook_prefs: &'a BTreeMap<String, Vec<String>>,
+    pub(super) card_preset_prefs: &'a BTreeMap<String, String>,
     pub(super) card_render_mode_prefs: &'a BTreeMap<String, TheaterRenderMode>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) card_consciousness_prefs: &'a BTreeMap<String, TheaterCardConsciousnessPref>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) card_universal_status_prefs: &'a BTreeMap<String, TheaterUniversalStatusConfig>,
     pub(super) card_gallery_dirs: &'a BTreeMap<String, String>,
     pub(super) inject_typography_guide: bool,
     pub(super) card_vars: &'a BTreeMap<String, BTreeMap<String, String>>,
@@ -1385,7 +1466,10 @@ impl<'a> TheaterCatalogMetaRef<'a> {
             default_persona_id: &catalog.default_persona_id,
             card_persona_prefs: &catalog.card_persona_prefs,
             card_worldbook_prefs: &catalog.card_worldbook_prefs,
+            card_preset_prefs: &catalog.card_preset_prefs,
             card_render_mode_prefs: &catalog.card_render_mode_prefs,
+            card_consciousness_prefs: &catalog.card_consciousness_prefs,
+            card_universal_status_prefs: &catalog.card_universal_status_prefs,
             card_gallery_dirs: &catalog.card_gallery_dirs,
             inject_typography_guide: catalog.inject_typography_guide,
             card_vars: &catalog.card_vars,
@@ -1426,7 +1510,13 @@ pub(super) struct TheaterCatalogMetaOwned {
     #[serde(default)]
     pub(super) card_worldbook_prefs: BTreeMap<String, Vec<String>>,
     #[serde(default)]
+    pub(super) card_preset_prefs: BTreeMap<String, String>,
+    #[serde(default)]
     pub(super) card_render_mode_prefs: BTreeMap<String, TheaterRenderMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) card_consciousness_prefs: BTreeMap<String, TheaterCardConsciousnessPref>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) card_universal_status_prefs: BTreeMap<String, TheaterUniversalStatusConfig>,
     #[serde(default)]
     pub(super) card_gallery_dirs: BTreeMap<String, String>,
     #[serde(default)]
@@ -1455,7 +1545,10 @@ impl TheaterCatalogMetaOwned {
             default_persona_id: catalog.default_persona_id.clone(),
             card_persona_prefs: catalog.card_persona_prefs.clone(),
             card_worldbook_prefs: catalog.card_worldbook_prefs.clone(),
+            card_preset_prefs: catalog.card_preset_prefs.clone(),
             card_render_mode_prefs: catalog.card_render_mode_prefs.clone(),
+            card_consciousness_prefs: catalog.card_consciousness_prefs.clone(),
+            card_universal_status_prefs: catalog.card_universal_status_prefs.clone(),
             card_gallery_dirs: catalog.card_gallery_dirs.clone(),
             inject_typography_guide: catalog.inject_typography_guide,
             card_vars: catalog.card_vars.clone(),
@@ -1887,9 +1980,12 @@ pub struct TheaterPreparedRequestOverride {
 pub(super) struct CachedPreparedTurn {
     pub session_id: String,
     pub mode: String,
+    pub parent_id: Option<String>,
+    pub context_fingerprint: String,
     pub assembled: crate::service::performance::AssembledPrompt,
     pub initial_local_vars: BTreeMap<String, String>,
     pub local_vars: BTreeMap<String, String>,
+    pub initial_global_vars: BTreeMap<String, String>,
     pub global_vars: BTreeMap<String, String>,
     pub lorebook_state: LorebookTemporalState,
     pub created_at: std::time::Instant,
@@ -2284,8 +2380,11 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            universal_status_config: None,
+            branch_universal_states: BTreeMap::new(),
             guest_card_ids: vec!["guest_1".into()],
             speaker_voice_map: BTreeMap::from([("酒保".into(), "zm_yunxi".into())]),
+            prompt_injections: Vec::new(),
             last_prompt_trace: Some(PromptAssemblyTrace {
                 preset_id: "p1".into(),
                 preset_name: "P".into(),
@@ -2435,8 +2534,11 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            universal_status_config: None,
+            branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
+            prompt_injections: Vec::new(),
             last_prompt_trace: None,
             updated_at: now,
         };
@@ -2638,8 +2740,11 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            universal_status_config: None,
+            branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
+            prompt_injections: Vec::new(),
             last_prompt_trace: None,
             updated_at: now.clone(),
         };
@@ -2762,8 +2867,11 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            universal_status_config: None,
+            branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
+            prompt_injections: Vec::new(),
             last_prompt_trace: None,
             updated_at: now,
         };

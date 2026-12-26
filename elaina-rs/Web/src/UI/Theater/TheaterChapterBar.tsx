@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type {
   TheaterCharacterCard,
   TheaterSession,
@@ -8,9 +8,14 @@ import type {
 import type { ClassifiedOpeningGreeting } from "./openingGreetings";
 import { theaterFoley } from "./theaterFoley";
 import type { TheaterChapterIndexEntry } from "./TheaterInteractionOverlays";
+import { SparklesIcon } from "./TheaterIcons";
 import { ReaderWaveformIcon } from "./TheaterReaderBar";
 import type { TheaterReaderStatus } from "./hooks/useTheaterReader";
 import { toRomanNumeral } from "./theaterReadingHelpers";
+import {
+  sanitizePresetMetaLightHtml,
+  type TheaterPresetMetaNote,
+} from "./theaterRichText";
 
 export interface TheaterChapterBarProps {
   isZeroChromeCanvas: boolean;
@@ -27,6 +32,8 @@ export interface TheaterChapterBarProps {
   switchingGreeting: boolean;
   activeSession: TheaterSession | null;
   activeCard: TheaterCharacterCard | null;
+  activeWorldbookEntryCount?: number;
+  linkedWorldbookCount?: number;
   avatarSrc: string | null;
   spriteSrc: string | null;
   currentBeat: TheaterStageBeat | null;
@@ -53,6 +60,7 @@ export interface TheaterChapterBarProps {
   statusDockOpen?: boolean;
   hasCardStatusBar?: boolean;
   onToggleStatusDock?: () => void;
+  presetMetaNotes?: TheaterPresetMetaNote[];
   showExpandLeftFolio?: boolean;
   onExpandLeftFolio?: () => void;
 }
@@ -95,6 +103,8 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
   switchingGreeting,
   activeSession,
   activeCard,
+  activeWorldbookEntryCount,
+  linkedWorldbookCount,
   avatarSrc,
   spriteSrc,
   currentBeat,
@@ -121,9 +131,56 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
   statusDockOpen = false,
   hasCardStatusBar = false,
   onToggleStatusDock,
+  presetMetaNotes,
   showExpandLeftFolio = false,
   onExpandLeftFolio,
 }: TheaterChapterBarProps) {
+  const [metaPopoverOpen, setMetaPopoverOpen] = useState(false);
+  const [selectedMetaNoteId, setSelectedMetaNoteId] = useState<string | null>(null);
+  const metaPopoverContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const hasPresetMetaNotes = Boolean(presetMetaNotes && presetMetaNotes.length > 0);
+  const activeMetaNote =
+    hasPresetMetaNotes && presetMetaNotes
+      ? (presetMetaNotes.find((n) => n.id === selectedMetaNoteId) ?? presetMetaNotes[0] ?? null)
+      : null;
+
+  useEffect(() => {
+    setMetaPopoverOpen(false);
+    setSelectedMetaNoteId(null);
+  }, [activePageIndex, currentStoryNode?.id]);
+
+  useEffect(() => {
+    if (!hasPresetMetaNotes && metaPopoverOpen) {
+      setMetaPopoverOpen(false);
+    }
+  }, [hasPresetMetaNotes, metaPopoverOpen]);
+
+  useEffect(() => {
+    if (!metaPopoverOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        metaPopoverContainerRef.current &&
+        !metaPopoverContainerRef.current.contains(e.target as Node)
+      ) {
+        setMetaPopoverOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMetaPopoverOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [metaPopoverOpen]);
+
   return (
     <div
       className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 border-b pb-1.5 ${
@@ -337,9 +394,18 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                     ? "theater-modern-pill !py-[1px] !px-2 !text-[12px]"
                     : "shrink-0 rounded-full border border-[#C5A265]/45 bg-[#FBF6EA]/85 px-2 py-[1px] font-serif text-[12px] leading-tight text-[#38487E] hover:border-[#38487E]/50 cursor-pointer"
                 }
-                title="查看本卡世界书与拼装透视"
+                title={
+                  (linkedWorldbookCount ?? activeCard.linkedWorldbooks?.length ?? 0) > 0
+                    ? `查看本卡世界书与拼装透视（含 ${linkedWorldbookCount ?? activeCard.linkedWorldbooks?.length ?? 0} 本卡绑外挂世界书）`
+                    : "查看本卡世界书与拼装透视"
+                }
               >
-                世界书 {activeCard.lorebook?.length ?? 0}
+                世界书 {activeWorldbookEntryCount ?? activeCard.lorebook?.length ?? 0}
+                {(linkedWorldbookCount ?? activeCard.linkedWorldbooks?.length ?? 0) > 0 && (
+                  <span className="ml-1 text-[10.5px] opacity-80">
+                    🔗{linkedWorldbookCount ?? activeCard.linkedWorldbooks?.length ?? 0}
+                  </span>
+                )}
               </button>
             </div>
           </>
@@ -416,9 +482,11 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
 
           <div
             className={`flex items-center gap-1.5 transition-opacity ${
-              isModernTavernSurface
-                ? "opacity-85 group-hover/page:opacity-100 focus-within:opacity-100"
-                : "opacity-55 group-hover/page:opacity-100 focus-within:opacity-100"
+              metaPopoverOpen
+                ? "opacity-100"
+                : isModernTavernSurface
+                  ? "opacity-85 group-hover/page:opacity-100 focus-within:opacity-100"
+                  : "opacity-55 group-hover/page:opacity-100 focus-within:opacity-100"
             }`}
           >
             {onToggleStatusDock && (
@@ -461,6 +529,135 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                   />
                 )}
               </button>
+            )}
+            {hasPresetMetaNotes && presetMetaNotes && (
+              <div ref={metaPopoverContainerRef} className="relative">
+                <button
+                  type="button"
+                  data-testid="chapter-preset-meta-btn"
+                  aria-expanded={metaPopoverOpen}
+                  aria-haspopup="dialog"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    theaterFoley.playClick("soft");
+                    setMetaPopoverOpen((prev) => {
+                      const next = !prev;
+                      if (next && !selectedMetaNoteId && presetMetaNotes[0]) {
+                        setSelectedMetaNoteId(presetMetaNotes[0].id);
+                      }
+                      return next;
+                    });
+                  }}
+                  className={
+                    isModernTavernSurface
+                      ? `theater-modern-pill !py-[1px] !px-2.5 !text-[12.5px] inline-flex items-center gap-1 ${
+                          metaPopoverOpen ? "is-active" : ""
+                        }`
+                      : `theater-marginalia-btn inline-flex items-center gap-1 text-[13px] ${
+                          metaPopoverOpen ? "active" : ""
+                        }`
+                  }
+                  title={`查看本幕预设附注与小结（共 ${presetMetaNotes.length} 项）`}
+                >
+                  <SparklesIcon className="h-3 w-3" />
+                  <span>
+                    附注{presetMetaNotes.length > 1 ? ` (${presetMetaNotes.length})` : ""}
+                  </span>
+                </button>
+
+                {metaPopoverOpen && activeMetaNote && (
+                  <div
+                    data-testid="chapter-preset-meta-popover"
+                    role="dialog"
+                    aria-label="本幕附注"
+                    onClick={(e) => e.stopPropagation()}
+                    className={`absolute right-0 top-full mt-1.5 z-[65] w-[420px] max-w-[calc(100vw-32px)] overflow-hidden rounded-[11px] border font-sans tracking-normal ${
+                      isDarkResolvedSurface
+                        ? "border-white/15 bg-[#1B1E26]/98 text-[#E5E7EB] shadow-[0_14px_36px_rgba(0,0,0,0.5)] backdrop-blur-md"
+                        : isModernTavernSurface
+                          ? "border-black/12 bg-white/98 text-[#1F2937] shadow-[0_12px_32px_rgba(15,23,42,0.14)] backdrop-blur-md"
+                          : "border-[#C5A265]/65 bg-[#FBF6EA]/98 text-[#3B2C1E] shadow-[0_12px_32px_rgba(72,54,34,0.18)] backdrop-blur-md"
+                    }`}
+                  >
+                    <div
+                      className={`flex items-center justify-between gap-2 border-b px-2.5 py-2 ${
+                        isDarkResolvedSurface
+                          ? "border-white/10 bg-white/[0.03]"
+                          : isModernTavernSurface
+                            ? "border-black/8 bg-black/[0.02]"
+                            : "border-[#E3D2B2]/80 bg-[#F4EAD5]/85"
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                        {presetMetaNotes.map((note) => {
+                          const isSelected = activeMetaNote.id === note.id;
+                          return (
+                            <button
+                              key={note.id}
+                              type="button"
+                              data-testid="preset-meta-pill"
+                              data-meta-kind={note.kind}
+                              aria-pressed={isSelected}
+                              onClick={() => {
+                                theaterFoley.playClick("soft");
+                                setSelectedMetaNoteId(note.id);
+                              }}
+                              className={`inline-flex h-6 max-w-[160px] items-center gap-1 rounded-full border px-2.5 text-[12px] leading-none transition-colors cursor-pointer select-none ${
+                                isDarkResolvedSurface
+                                  ? isSelected
+                                    ? "border-[#D8B986]/50 bg-[#D8B986]/15 text-[#F9FAFB] font-medium"
+                                    : "border-white/10 bg-white/[0.04] text-[#9CA3AF] hover:border-white/20 hover:bg-white/[0.08] hover:text-[#E5E7EB]"
+                                  : isModernTavernSurface
+                                    ? isSelected
+                                      ? "border-[#9E3B49]/40 bg-[#9E3B49]/[0.08] text-[#1F2937] font-medium"
+                                      : "border-black/10 bg-black/[0.025] text-[#6B7280] hover:border-black/20 hover:bg-black/[0.05] hover:text-[#111827]"
+                                    : isSelected
+                                      ? "border-[#B08A4E]/80 bg-[#EFE0C2] text-[#3B2C1E] font-medium"
+                                      : "border-[#C5A265]/35 bg-[#FBF6EA]/70 text-[#7A664E] hover:border-[#C5A265]/65 hover:bg-[#F5EBD6] hover:text-[#3B2C1E]"
+                              }`}
+                            >
+                              <span className="truncate">{note.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          setMetaPopoverOpen(false);
+                        }}
+                        title="关闭 (Esc)"
+                        aria-label="关闭附注"
+                        className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[14px] leading-none transition-colors cursor-pointer ${
+                          isDarkResolvedSurface
+                            ? "text-[#9CA3AF] hover:bg-white/10 hover:text-[#F9FAFB]"
+                            : isModernTavernSurface
+                              ? "text-[#6B7280] hover:bg-black/6 hover:text-[#111827]"
+                              : "text-[#7A664E] hover:bg-[#E7D5B3]/70 hover:text-[#2A1F19]"
+                        }`}
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div
+                      data-testid="preset-meta-body"
+                      className="max-h-[340px] overflow-y-auto px-3.5 py-2.5 text-[12.5px] leading-[1.7] select-text break-words"
+                    >
+                      {activeMetaNote.isHtml ? (
+                        <div
+                          className="[&_p]:my-1 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_li]:my-0.5 [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-current/25 [&_blockquote]:pl-2.5 [&_blockquote]:opacity-85 [&_code]:rounded [&_code]:bg-current/10 [&_code]:px-1 [&_code]:text-[0.92em]"
+                          dangerouslySetInnerHTML={{
+                            __html: sanitizePresetMetaLightHtml(activeMetaNote.content),
+                          }}
+                        />
+                      ) : (
+                        <div className="whitespace-pre-line">{activeMetaNote.content}</div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
             {onToggleReadPage && (
               <button

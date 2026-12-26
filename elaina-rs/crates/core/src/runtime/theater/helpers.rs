@@ -82,6 +82,43 @@ pub(super) fn emit_theater_event(
     );
 }
 
+pub(super) const MIN_LOREBOOK_SCAN_WINDOW: usize = 24;
+pub(super) const MAX_LOREBOOK_SCAN_WINDOW: usize = 120;
+
+/// Compute the required history-message scan window across the preset default, active
+/// standalone worldbooks, and enabled per-entry `scan_depth` overrides, clamped to
+/// `[MIN_LOREBOOK_SCAN_WINDOW, MAX_LOREBOOK_SCAN_WINDOW]`.
+pub(super) fn compute_effective_lorebook_scan_window(
+    preset: &TheaterPreset,
+    card: &CharacterCard,
+    worldbooks: &[Worldbook],
+) -> usize {
+    let mut max_depth = preset.lorebook_scan_depth;
+    for entry in &card.lorebook {
+        if entry.enabled {
+            if let Some(depth) = entry.scan_depth {
+                max_depth = max_depth.max(depth);
+            }
+        }
+    }
+    for wb in worldbooks {
+        if wb.entries.is_empty() {
+            continue;
+        }
+        if wb.scan_depth > 0 {
+            max_depth = max_depth.max(wb.scan_depth);
+        }
+        for entry in &wb.entries {
+            if entry.enabled {
+                if let Some(depth) = entry.scan_depth {
+                    max_depth = max_depth.max(depth);
+                }
+            }
+        }
+    }
+    max_depth.clamp(MIN_LOREBOOK_SCAN_WINDOW, MAX_LOREBOOK_SCAN_WINDOW)
+}
+
 pub(super) fn build_turn_text_windows(turns: &[TheaterTurn], max_turns: usize) -> Vec<String> {
     turns
         .iter()
@@ -483,20 +520,74 @@ where
                     })
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| {
-                        turn.beats
+                        let joined = turn
+                            .beats
                             .iter()
                             .map(|b| b.display_text.trim())
                             .filter(|s| !s.is_empty())
                             .collect::<Vec<_>>()
-                            .join("\n\n")
+                            .join("\n\n");
+                        crate::service::performance::sanitize_output(
+                            &joined,
+                            crate::service::performance::SanitizeProfile::HistoryContext,
+                        )
+                        .clean_text
+                        .trim()
+                        .to_string()
                     })
             } else {
-                turn.beats
+                let joined = turn
+                    .beats
                     .iter()
                     .map(|b| b.display_text.trim())
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
-                    .join("\n\n")
+                    .join("\n\n");
+                let lower_joined = joined.to_ascii_lowercase();
+                let beats_have_thinking_leak = lower_joined.contains("end▁of▁thinking")
+                    || lower_joined.contains("end_of_thought")
+                    || lower_joined.contains("end_of_thinking")
+                    || lower_joined.contains("<think_nya")
+                    || lower_joined.contains("</think_nya")
+                    || lower_joined.contains("<think>")
+                    || lower_joined.contains("</think>")
+                    || lower_joined.contains("<thinking>")
+                    || lower_joined.contains("</thinking>")
+                    || lower_joined.contains("<thought>")
+                    || lower_joined.contains("</thought>")
+                    || lower_joined.contains("<report_nya")
+                    || lower_joined.contains("<recorder_thinking");
+                if beats_have_thinking_leak {
+                    turn.raw_output
+                        .as_deref()
+                        .map(|raw| {
+                            crate::service::performance::sanitize_output(
+                                raw,
+                                crate::service::performance::SanitizeProfile::HistoryContext,
+                            )
+                            .clean_text
+                            .trim()
+                            .to_string()
+                        })
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            crate::service::performance::sanitize_output(
+                                &joined,
+                                crate::service::performance::SanitizeProfile::HistoryContext,
+                            )
+                            .clean_text
+                            .trim()
+                            .to_string()
+                        })
+                } else {
+                    crate::service::performance::sanitize_output(
+                        &joined,
+                        crate::service::performance::SanitizeProfile::HistoryContext,
+                    )
+                    .clean_text
+                    .trim()
+                    .to_string()
+                }
             };
             raw_pairs.push((
                 HistoryTurnPair {
@@ -598,6 +689,9 @@ pub(super) fn build_continue_fallback_user_instruction(
     preset: &TheaterPreset,
     existing_prose: &str,
 ) -> String {
+    if !preset.continue_nudge_prompt.trim().is_empty() {
+        return preset.continue_nudge_prompt.trim().to_string();
+    }
     if !preset.effective_capabilities().inject_stage_protocol {
         return "请从中断处直接继续往下写，不要重复前文已写过的内容。".to_string();
     }
@@ -618,10 +712,11 @@ pub(super) fn build_continue_fallback_user_instruction(
 
 /// Build outgoing `messages[]` for `AssistantMessage` prefill continuation from a clean
 /// unmutated `AssembledPrompt`, replacing any preset trailing assistant prefill with the
-/// existing page prose (never mutating the cached `AssembledPrompt`).
+/// existing page prose (plus optional `continue_postfix`) without mutating the cached `AssembledPrompt`.
 pub(super) fn build_assistant_prefill_continue_messages(
     assembled: &crate::service::performance::AssembledPrompt,
     existing_prose: &str,
+    continue_postfix: &str,
 ) -> Vec<Value> {
     let mut messages = assembled.messages.clone();
     if !assembled.prefill_prefix.is_empty()
@@ -634,9 +729,14 @@ pub(super) fn build_assistant_prefill_continue_messages(
         messages.pop();
     }
     if !existing_prose.is_empty() {
+        let content = if continue_postfix.is_empty() {
+            existing_prose.to_string()
+        } else {
+            format!("{existing_prose}{continue_postfix}")
+        };
         messages.push(json!({
             "role": "assistant",
-            "content": existing_prose,
+            "content": content,
         }));
     }
     messages
@@ -1087,6 +1187,7 @@ pub(super) fn build_local_gallery_worldbook_hit(
             position: crate::domain::stage::LorebookPosition::AtDepth,
             depth: 1,
             role: PromptRole::System,
+            outlet_name: None,
             score: 1.0,
             matched_by_keyword: false,
             matched_by_semantic: false,
@@ -1281,7 +1382,8 @@ pub(super) async fn build_turn_assembly_with_extras(
                 .collect()
         };
 
-    let mut turn_texts = build_turn_text_windows(&visible_context_turns, 24);
+    let scan_window = compute_effective_lorebook_scan_window(preset, card, worldbooks);
+    let mut turn_texts = build_turn_text_windows(&visible_context_turns, scan_window);
     if let Some(seed_prose) = continue_seed_prose
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1328,17 +1430,21 @@ pub(super) async fn build_turn_assembly_with_extras(
                 cloned.scan_depth = Some(book_scan_depth);
             }
             let orig_id = cloned.id.clone();
-            let unified_id = if seen_unified_ids.insert(orig_id.clone()) {
-                orig_id.clone()
-            } else {
-                let mut candidate = format!("{book_key}::{orig_id}");
+            // Always namespace unified IDs by source book (`card::{orig_id}` or
+            // `{wb.id}::{orig_id}`) so toggling one worldbook on/off never shifts another
+            // book's unified ID or bleeds `LorebookTemporalState` across books.
+            let mut unified_id = format!("{book_key}::{orig_id}");
+            if !seen_unified_ids.insert(unified_id.clone()) {
                 let mut suffix = 2usize;
-                while !seen_unified_ids.insert(candidate.clone()) {
-                    candidate = format!("{book_key}::{orig_id}#{suffix}");
+                loop {
+                    let candidate = format!("{book_key}::{orig_id}#{suffix}");
+                    if seen_unified_ids.insert(candidate.clone()) {
+                        unified_id = candidate;
+                        break;
+                    }
                     suffix += 1;
                 }
-                candidate
-            };
+            }
             cloned.id = unified_id.clone();
             entry_origins.insert(
                 unified_id.clone(),
@@ -1349,6 +1455,15 @@ pub(super) async fn build_turn_assembly_with_extras(
         }
         orig_to_unified
     };
+
+    if !lorebook_state.entries.is_empty() && !card.lorebook.is_empty() {
+        let card_entry_ids: Vec<&str> = card.lorebook.iter().map(|e| e.id.as_str()).collect();
+        let standalone_entry_ids: std::collections::HashSet<&str> = worldbooks
+            .iter()
+            .flat_map(|wb| wb.entries.iter().map(|e| e.id.as_str()))
+            .collect();
+        lorebook_state.migrate_legacy_bare_card_keys(&card_entry_ids, &standalone_entry_ids);
+    }
 
     if !card.lorebook.is_empty() {
         let card_book_name = format!("{} · 内嵌世界书", card.name);
@@ -1419,6 +1534,13 @@ pub(super) async fn build_turn_assembly_with_extras(
         user_text,
     );
     final_lore_hits.extend(persona_dossier_hits);
+    let universal_state_hits = build_universal_state_lorebook_hits(
+        session,
+        card,
+        worldbooks,
+        ordered_stage_ids.last().copied(),
+    );
+    final_lore_hits.extend(universal_state_hits);
 
     let voice_lang = card
         .voice_binding
@@ -1549,6 +1671,24 @@ pub(super) async fn build_turn_assembly_with_extras(
     let card_owned = card.clone();
     let persona_name_owned = persona.name.clone();
     let persona_desc_owned = persona.description.clone();
+    let persona_avatar_owned = persona.avatar_path.clone().unwrap_or_default();
+    let session_prompt_injections_owned = session.prompt_injections.clone();
+    let idle_duration_owned = context_turns
+        .last()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t.created_at).ok())
+        .map(|prev| {
+            let secs = (Utc::now().signed_duration_since(prev.with_timezone(&Utc))).num_seconds().max(0);
+            if secs < 60 {
+                format!("{secs} seconds")
+            } else if secs < 3600 {
+                format!("{} minutes", secs / 60)
+            } else if secs < 86_400 {
+                format!("{} hours", secs / 3600)
+            } else {
+                format!("{} days", secs / 86_400)
+            }
+        })
+        .unwrap_or_else(|| "0 seconds".to_string());
     let session_id_owned = session.id.clone();
     let turn_index_val = context_turns.len();
     let user_text_owned = user_text.to_string();
@@ -1607,7 +1747,12 @@ pub(super) async fn build_turn_assembly_with_extras(
             generation_type: &generation_type_owned,
             model_name: &model_name_owned,
         };
-        let out = assemble_theater_prompt(
+        let prompt_extras = crate::service::performance::PromptAssemblyExtras {
+            slash_injections: &session_prompt_injections_owned,
+            user_avatar_path: &persona_avatar_owned,
+            idle_duration: &idle_duration_owned,
+        };
+        let out = crate::service::performance::assemble_theater_prompt_with_extras(
             PromptAssemblyInput {
                 preset: &preset_owned,
                 card: &card_owned,
@@ -1642,6 +1787,7 @@ pub(super) async fn build_turn_assembly_with_extras(
                 extra_d0_injections: &extra_d0_injections_owned,
                 guest_character_bios: &guest_character_bios_owned,
             },
+            &prompt_extras,
             &cbs_ctx,
             &mut cbs_state,
         );
@@ -1788,6 +1934,7 @@ pub(super) fn maybe_build_mvu_drift_reminder(
             position: crate::domain::stage::LorebookPosition::AtDepth,
             depth: 1,
             role: PromptRole::System,
+            outlet_name: None,
             score: 1.0,
             matched_by_keyword: false,
             matched_by_semantic: false,
@@ -2338,6 +2485,8 @@ mod tests {
             probability: 100,
             group: String::new(),
             group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
             extensions: None,
         }
     }
@@ -2414,6 +2563,473 @@ mod tests {
                 &mixed_entries
             ),
             "non-empty baseD0Chunks must not be flagged as stale"
+        );
+    }
+
+    fn minimal_test_card_and_session() -> (CharacterCard, TheaterSession) {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_helpers_test_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut session = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+            .expect("create minimal test session");
+        let mut card = mgr
+            .lock_catalog()
+            .cards
+            .iter()
+            .find(|c| c.id == BUILTIN_ELAINA_CARD_ID)
+            .cloned()
+            .expect("builtin elaina card present in catalog");
+        let _ = std::fs::remove_dir_all(&tmp);
+        card.id = "card_test_lore".into();
+        card.name = "测试角色".into();
+        card.description = "测试角色简介".into();
+        card.lorebook.clear();
+        card.linked_worldbooks.clear();
+        card.regex_scripts.clear();
+        session.card_id = card.id.clone();
+        session.memory_scope = MemoryScope::Isolated;
+        session.memory_table_enabled = false;
+        session.persona_analyzer_enabled = false;
+        session.compaction.history_rag_enabled = false;
+        session.turns.clear();
+        session.story_nodes.clear();
+        session.active_leaf_id = None;
+        (card, session)
+    }
+
+    fn mk_worldbook(id: &str, name: &str, scan_depth: usize, entries: Vec<LorebookEntry>) -> Worldbook {
+        Worldbook {
+            id: id.into(),
+            name: name.into(),
+            description: String::new(),
+            scope_tag: String::new(),
+            tags: Vec::new(),
+            enabled_globally: false,
+            use_semantic: false,
+            scan_depth,
+            max_entries: 32,
+            max_chars: 24_000,
+            entries,
+            updated_at: String::new(),
+        }
+    }
+
+    fn mk_user_turn(id: &str, text: &str) -> TheaterTurn {
+        TheaterTurn {
+            id: id.into(),
+            role: "user".into(),
+            user_input: Some(text.into()),
+            user_attachments: Vec::new(),
+            beats: Vec::new(),
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            cg_prompt: None,
+            inline_illustrations: Vec::new(),
+            thinking_text: None,
+            metrics: None,
+            stat_data: None,
+            raw_output: None,
+            extra: serde_json::Map::new(),
+            created_at: Utc::now().to_rfc3339(),
+        }
+    }
+
+    fn mk_stage_turn(id: &str, speaker: &str, text: &str) -> TheaterTurn {
+        TheaterTurn {
+            id: id.into(),
+            role: "stage".into(),
+            user_input: None,
+            user_attachments: Vec::new(),
+            beats: vec![StageBeat {
+                schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                sequence: 1,
+                surface: StageSurface::Theater,
+                speaker_id: speaker.into(),
+                display_text: text.into(),
+                speech_text: String::new(),
+                speech_language: "zh".into(),
+                emotion: "calm".into(),
+                motion: "none".into(),
+                posture: None,
+                pause_after_ms: 0,
+                presence_level: PresenceLevel::L3Dialogue,
+                camera: None,
+                scene_directive: None,
+                final_beat: true,
+            }],
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            cg_prompt: None,
+            inline_illustrations: Vec::new(),
+            thinking_text: None,
+            metrics: None,
+            stat_data: None,
+            raw_output: None,
+            extra: serde_json::Map::new(),
+            created_at: Utc::now().to_rfc3339(),
+        }
+    }
+
+    fn mk_kw_entry(
+        id: &str,
+        name: &str,
+        key: &str,
+        content: &str,
+        scan_depth: Option<usize>,
+        sticky: Option<usize>,
+        cooldown: Option<usize>,
+    ) -> LorebookEntry {
+        LorebookEntry {
+            id: id.into(),
+            name: name.into(),
+            keys: vec![key.into()],
+            secondary_keys: Vec::new(),
+            content: content.into(),
+            priority: 10,
+            order: 100,
+            position: LorebookPosition::AfterChar,
+            depth: 4,
+            role: PromptRole::System,
+            enabled: true,
+            constant: false,
+            selective: false,
+            use_regex: false,
+            recursive: false,
+            prevent_recursion: false,
+            case_sensitive: false,
+            match_whole_words: false,
+            scan_depth,
+            selective_logic: LorebookSelectiveLogic::AndAny,
+            exclude_recursion: false,
+            sticky,
+            cooldown,
+            delay: None,
+            use_probability: false,
+            probability: 100,
+            group: String::new(),
+            group_weight: 100,
+            outlet_name: None,
+            delay_until_recursion: None,
+            extensions: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn lorebook_scan_window_expands_beyond_24_and_matches_35_turns_back() {
+        let (mut card, session) = minimal_test_card_and_session();
+        let mut preset = default_direct_narrative_preset();
+        preset.lorebook_scan_depth = 4;
+
+        let deep_entry = mk_kw_entry(
+            "deep_50",
+            "远古星盘",
+            "翡翠星盘",
+            "DEEP_SCAN_50_LORE_SENTINEL",
+            Some(50),
+            None,
+            None,
+        );
+        let shallow_entry = mk_kw_entry(
+            "shallow_10",
+            "浅层扫描",
+            "翡翠星盘",
+            "SHALLOW_SCAN_10_SHOULD_MISS",
+            Some(10),
+            None,
+            None,
+        );
+        let mut disabled_huge = mk_kw_entry(
+            "disabled_huge",
+            "禁用超大扫描",
+            "无关词",
+            "DISABLED_ENTRY",
+            Some(999),
+            None,
+            None,
+        );
+        disabled_huge.enabled = false;
+        card.lorebook = vec![deep_entry, shallow_entry, disabled_huge];
+
+        assert_eq!(
+            compute_effective_lorebook_scan_window(&preset, &card, &[]),
+            50,
+            "effective scan window must expand to enabled entry scan_depth=50 and ignore disabled 999"
+        );
+
+        let mut huge_wb = mk_worldbook(
+            "wb_cap",
+            "CapWB",
+            500,
+            vec![mk_kw_entry("e1", "e1", "k", "v", None, None, None)],
+        );
+        assert_eq!(
+            compute_effective_lorebook_scan_window(&preset, &card, &[huge_wb.clone()]),
+            MAX_LOREBOOK_SCAN_WINDOW
+        );
+        huge_wb.entries.clear();
+        assert_eq!(
+            compute_effective_lorebook_scan_window(&preset, &card, &[huge_wb]),
+            50
+        );
+
+        // Build 40 visible history turns: place keyword at index 5 (35 turns back from end).
+        let mut context_turns = Vec::with_capacity(40);
+        for idx in 0..40usize {
+            if idx == 5 {
+                context_turns.push(mk_user_turn(
+                    &format!("u_{idx}"),
+                    "我们在遗迹深处拾起了翡翠星盘。",
+                ));
+            } else if idx % 2 == 0 {
+                context_turns.push(mk_user_turn(&format!("u_{idx}"), &format!("日常对话 #{idx}")));
+            } else {
+                context_turns.push(mk_stage_turn(
+                    &format!("s_{idx}"),
+                    &card.name,
+                    &format!("角色回应 #{idx}"),
+                ));
+            }
+        }
+
+        let persona = default_user_persona();
+        let config = RuntimeConfig::default();
+        let embedder = LocalE5Embedder::new();
+        let repo: Arc<dyn MemoryRepo> = Arc::new(
+            crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+        );
+        let mut local_vars = BTreeMap::new();
+        let mut global_vars = BTreeMap::new();
+        let mut lorebook_state = LorebookTemporalState::default();
+
+        let assembled = build_turn_assembly(
+            &session,
+            &card,
+            &preset,
+            &persona,
+            &[],
+            &[],
+            &context_turns,
+            &[],
+            "继续往前走吧",
+            None,
+            "normal",
+            false,
+            &[],
+            &config,
+            embedder,
+            &LorebookEmbeddingCache::new(),
+            &HistoryEmbeddingCache::new(),
+            &repo,
+            &mut local_vars,
+            &mut global_vars,
+            &mut lorebook_state,
+        )
+        .await;
+
+        let full_prompt: String = assembled
+            .messages
+            .iter()
+            .filter_map(|m| m.get("content").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            full_prompt.contains("DEEP_SCAN_50_LORE_SENTINEL"),
+            "entry with scan_depth=50 must match keyword 35 turns back (beyond old 24 cap)"
+        );
+        assert!(
+            !full_prompt.contains("SHALLOW_SCAN_10_SHOULD_MISS"),
+            "entry with scan_depth=10 must still respect its own narrower depth"
+        );
+    }
+
+    #[tokio::test]
+    async fn multi_worldbook_identical_entry_ids_do_not_bleed_temporal_state_when_toggled() {
+        let (mut card, session) = minimal_test_card_and_session();
+        let preset = default_direct_narrative_preset();
+        let persona = default_user_persona();
+        let config = RuntimeConfig::default();
+        let embedder = LocalE5Embedder::new();
+        let repo: Arc<dyn MemoryRepo> = Arc::new(
+            crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+        );
+
+        // Card has its own unique entry to verify legacy bare-key migration alongside multi-book isolation.
+        card.lorebook.push(mk_kw_entry(
+            "legacy_card_entry",
+            "旧档卡内条目",
+            "永远不会触发的词",
+            "LEGACY_CARD_STICKY_SENTINEL",
+            None,
+            Some(2),
+            Some(2),
+        ));
+
+        let wb_a = mk_worldbook(
+            "wb_a",
+            "世界书A",
+            4,
+            vec![mk_kw_entry(
+                "wb_entry_0",
+                "A的0号条目",
+                "赤月秘钥",
+                "BOOK_A_ENTRY_0_SENTINEL",
+                None,
+                Some(2),
+                Some(3),
+            )],
+        );
+        let wb_b = mk_worldbook(
+            "wb_b",
+            "世界书B",
+            4,
+            vec![mk_kw_entry(
+                "wb_entry_0",
+                "B的0号条目",
+                "苍星秘钥",
+                "BOOK_B_ENTRY_0_SENTINEL",
+                None,
+                Some(2),
+                Some(3),
+            )],
+        );
+
+        let mut local_vars = BTreeMap::new();
+        let mut global_vars = BTreeMap::new();
+        let mut lorebook_state = LorebookTemporalState::default();
+        // Seed a legacy bare key belonging uniquely to the embedded card (sticky through turn 2).
+        lorebook_state.entries.insert(
+            "legacy_card_entry".into(),
+            crate::domain::stage::LorebookEntryTemporal {
+                sticky_until_turn: 2,
+                cooldown_until_turn: 4,
+            },
+        );
+
+        // Turn 1 (`current_branch_turn = 1`): Both Book A and Book B active. Trigger Book A's `wb_entry_0`.
+        let t1 = build_turn_assembly(
+            &session,
+            &card,
+            &preset,
+            &persona,
+            &[wb_a.clone(), wb_b.clone()],
+            &[],
+            &[],
+            &[],
+            "启动赤月秘钥",
+            None,
+            "normal",
+            false,
+            &[],
+            &config,
+            embedder.clone(),
+            &LorebookEmbeddingCache::new(),
+            &HistoryEmbeddingCache::new(),
+            &repo,
+            &mut local_vars,
+            &mut global_vars,
+            &mut lorebook_state,
+        )
+        .await;
+        assert!(t1.trace.lorebook_hits.iter().any(|h| h.entry_name == "A的0号条目"));
+        assert!(!t1.trace.lorebook_hits.iter().any(|h| h.entry_name == "B的0号条目"));
+        assert!(
+            t1.trace
+                .lorebook_hits
+                .iter()
+                .any(|h| h.entry_name == "旧档卡内条目"),
+            "legacy bare key uniquely owned by card must migrate to card::legacy_card_entry and stay sticky"
+        );
+        assert!(
+            lorebook_state.entries.contains_key("card::legacy_card_entry")
+                && !lorebook_state.entries.contains_key("legacy_card_entry")
+        );
+        let a_temporal = lorebook_state
+            .entries
+            .get("wb_a::wb_entry_0")
+            .expect("Book A temporal state must be keyed under wb_a::wb_entry_0");
+        assert_eq!(a_temporal.sticky_until_turn, 3);
+        assert_eq!(a_temporal.cooldown_until_turn, 6);
+        assert!(!lorebook_state.entries.contains_key("wb_entry_0"));
+        assert!(!lorebook_state.entries.contains_key("wb_b::wb_entry_0"));
+
+        // Turn 2 (`current_branch_turn = 2`, inside Book A's sticky window):
+        // Disable Book A so only Book B is active. Book B's `wb_entry_0` MUST NOT inherit
+        // Book A's sticky state!
+        let t2_turns = vec![mk_stage_turn("s1", &card.name, "第一轮回应")];
+        let t2 = build_turn_assembly(
+            &session,
+            &card,
+            &preset,
+            &persona,
+            &[wb_b.clone()],
+            &[],
+            &t2_turns,
+            &[],
+            "无关的日常发言",
+            None,
+            "normal",
+            false,
+            &[],
+            &config,
+            embedder.clone(),
+            &LorebookEmbeddingCache::new(),
+            &HistoryEmbeddingCache::new(),
+            &repo,
+            &mut local_vars,
+            &mut global_vars,
+            &mut lorebook_state,
+        )
+        .await;
+        assert!(
+            !t2.trace.lorebook_hits.iter().any(|h| h.entry_name == "B的0号条目"),
+            "disabling Book A must NOT leak sticky state onto Book B's wb_entry_0"
+        );
+
+        // Turn 4 (`current_branch_turn = 4`, inside Book A's cooldown window [4..=6]):
+        // With Book A still disabled, triggering Book B's keyword MUST succeed (Book A's
+        // cooldown must NOT bleed onto Book B's wb_entry_0).
+        let t4_turns = vec![
+            mk_stage_turn("s1", &card.name, "第一轮回应"),
+            mk_stage_turn("s2", &card.name, "第二轮回应"),
+            mk_stage_turn("s3", &card.name, "第三轮回应"),
+        ];
+        let t4 = build_turn_assembly(
+            &session,
+            &card,
+            &preset,
+            &persona,
+            &[wb_b],
+            &[],
+            &t4_turns,
+            &[],
+            "请启用苍星秘钥",
+            None,
+            "normal",
+            false,
+            &[],
+            &config,
+            embedder,
+            &LorebookEmbeddingCache::new(),
+            &HistoryEmbeddingCache::new(),
+            &repo,
+            &mut local_vars,
+            &mut global_vars,
+            &mut lorebook_state,
+        )
+        .await;
+        assert!(
+            t4.trace.lorebook_hits.iter().any(|h| h.entry_name == "B的0号条目"),
+            "Book A's cooldown must NOT block Book B's wb_entry_0 when Book A is disabled"
+        );
+        assert!(
+            lorebook_state.entries.contains_key("wb_b::wb_entry_0"),
+            "Book B activation must record temporal state under wb_b::wb_entry_0"
         );
     }
 }

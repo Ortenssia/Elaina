@@ -15,8 +15,9 @@ use crate::domain::stage::{
     Worldbook,
 };
 use crate::service::performance::chara_card::{
-    extract_card_regex_scripts, parse_lore_position, parse_lore_role, parse_regex_script_value,
-    value_as_f64_lenient, value_as_i64_lenient, value_as_u64_lenient, value_as_usize_lenient,
+    extract_card_regex_scripts, parse_lore_delay_until_recursion, parse_lore_outlet_name,
+    parse_lore_position, parse_lore_role, parse_regex_script_value, value_as_f64_lenient,
+    value_as_i64_lenient, value_as_u64_lenient, value_as_usize_lenient,
 };
 use crate::{AppError, Result};
 
@@ -137,6 +138,18 @@ pub fn import_sillytavern_preset_json(
     let assistant_prefill = root
         .get("assistant_prefill")
         .or_else(|| root.get("continue_prefill"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let continue_nudge_prompt = root
+        .get("continue_nudge_prompt")
+        .or_else(|| root.get("continueNudgePrompt"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let continue_postfix = root
+        .get("continue_postfix")
+        .or_else(|| root.get("continuePostfix"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
@@ -300,6 +313,8 @@ pub fn import_sillytavern_preset_json(
         role_merge,
         prefill_mode,
         assistant_prefill,
+        continue_nudge_prompt,
+        continue_postfix,
         sampling: SamplingParams {
             temperature,
             top_p,
@@ -1173,6 +1188,8 @@ fn parse_sillytavern_worldbook_value(
                 .or_else(|| item.get("scan_depth"))
                 .and_then(value_as_usize_lenient)
                 .filter(|&v| v > 0);
+            let outlet_name = parse_lore_outlet_name(item);
+            let delay_until_recursion = parse_lore_delay_until_recursion(item);
 
             Some(LorebookEntry {
                 id,
@@ -1207,6 +1224,8 @@ fn parse_sillytavern_worldbook_value(
                 probability,
                 group,
                 group_weight,
+                outlet_name,
+                delay_until_recursion,
                 extensions: item.get("extensions").cloned(),
             })
         })
@@ -1239,7 +1258,12 @@ pub fn export_sillytavern_worldbook_json(wb: &Worldbook) -> String {
         let pos_num = match entry.position {
             LorebookPosition::BeforeChar => 0,
             LorebookPosition::AfterChar => 1,
+            LorebookPosition::ANTop => 2,
+            LorebookPosition::ANBottom => 3,
             LorebookPosition::AtDepth => 4,
+            LorebookPosition::EMTop => 5,
+            LorebookPosition::EMBottom => 6,
+            LorebookPosition::Outlet => 7,
         };
         let role_num = match entry.role {
             PromptRole::System => 0,
@@ -1252,37 +1276,43 @@ pub fn export_sillytavern_worldbook_json(wb: &Worldbook) -> String {
             crate::domain::stage::LorebookSelectiveLogic::NotAny => 2,
             crate::domain::stage::LorebookSelectiveLogic::AndAll => 3,
         };
-        map.insert(
-            idx.to_string(),
-            json!({
-                "uid": idx,
-                "key": entry.keys,
-                "keysecondary": entry.secondary_keys,
-                "comment": entry.name,
-                "content": entry.content,
-                "constant": entry.constant,
-                "selective": entry.selective,
-                "selectiveLogic": selective_logic_num,
-                "order": entry.order,
-                "priority": entry.priority,
-                "position": pos_num,
-                "depth": entry.depth,
-                "role": role_num,
-                "disable": !entry.enabled,
-                "preventRecursion": entry.prevent_recursion,
-                "excludeRecursion": entry.exclude_recursion,
-                "caseSensitive": entry.case_sensitive,
-                "matchWholeWords": entry.match_whole_words,
-                "scanDepth": entry.scan_depth,
-                "sticky": entry.sticky,
-                "cooldown": entry.cooldown,
-                "delay": entry.delay,
-                "useProbability": entry.use_probability,
-                "probability": entry.probability,
-                "group": entry.group,
-                "groupWeight": entry.group_weight,
-            }),
-        );
+        let mut entry_obj = json!({
+            "uid": idx,
+            "key": entry.keys,
+            "keysecondary": entry.secondary_keys,
+            "comment": entry.name,
+            "content": entry.content,
+            "constant": entry.constant,
+            "selective": entry.selective,
+            "selectiveLogic": selective_logic_num,
+            "order": entry.order,
+            "priority": entry.priority,
+            "position": pos_num,
+            "depth": entry.depth,
+            "role": role_num,
+            "disable": !entry.enabled,
+            "preventRecursion": entry.prevent_recursion,
+            "excludeRecursion": entry.exclude_recursion,
+            "caseSensitive": entry.case_sensitive,
+            "matchWholeWords": entry.match_whole_words,
+            "scanDepth": entry.scan_depth,
+            "sticky": entry.sticky,
+            "cooldown": entry.cooldown,
+            "delay": entry.delay,
+            "useProbability": entry.use_probability,
+            "probability": entry.probability,
+            "group": entry.group,
+            "groupWeight": entry.group_weight,
+        });
+        if let Some(ref outlet) = entry.outlet_name {
+            if !outlet.trim().is_empty() {
+                entry_obj["outletName"] = json!(outlet);
+            }
+        }
+        if let Some(dur) = entry.delay_until_recursion {
+            entry_obj["delayUntilRecursion"] = json!(dur);
+        }
+        map.insert(idx.to_string(), entry_obj);
     }
     let doc = json!({
         "name": wb.name,
@@ -1290,6 +1320,252 @@ pub fn export_sillytavern_worldbook_json(wb: &Worldbook) -> String {
         "entries": map,
     });
     serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into())
+}
+
+/// Export a `TheaterPreset` into standard SillyTavern OpenAI / Chat Completion Preset JSON.
+pub fn export_preset_to_st_json(preset: &TheaterPreset) -> String {
+    let mut doc = serde_json::Map::new();
+    doc.insert("name".into(), json!(preset.name));
+    if let Some(v) = preset.sampling.temperature {
+        doc.insert("temperature".into(), json!(v));
+    }
+    if let Some(v) = preset.sampling.top_p {
+        doc.insert("top_p".into(), json!(v));
+    }
+    if let Some(v) = preset.sampling.top_k {
+        doc.insert("top_k".into(), json!(v));
+    }
+    if let Some(v) = preset.sampling.frequency_penalty {
+        doc.insert("frequency_penalty".into(), json!(v));
+    }
+    if let Some(v) = preset.sampling.presence_penalty {
+        doc.insert("presence_penalty".into(), json!(v));
+    }
+    if let Some(v) = preset.sampling.repetition_penalty {
+        doc.insert("repetition_penalty".into(), json!(v));
+    }
+    if let Some(v) = preset.sampling.min_p {
+        doc.insert("min_p".into(), json!(v));
+    }
+    if let Some(v) = preset.sampling.max_tokens {
+        doc.insert("openai_max_tokens".into(), json!(v));
+    }
+    let max_context = preset
+        .sampling
+        .context_budget_tokens
+        .unwrap_or_else(|| (preset.sampling.context_budget_chars / 3).max(4_096));
+    doc.insert("openai_max_context".into(), json!(max_context));
+    if !preset.sampling.stop.is_empty() {
+        doc.insert("stop".into(), json!(preset.sampling.stop));
+    }
+    if let Some(ref effort) = preset.sampling.reasoning_effort {
+        if !effort.trim().is_empty() {
+            doc.insert("reasoning_effort".into(), json!(effort));
+        }
+    }
+    if !preset.assistant_prefill.is_empty() {
+        doc.insert("assistant_prefill".into(), json!(preset.assistant_prefill));
+    }
+    doc.insert(
+        "continue_nudge_prompt".into(),
+        json!(preset.continue_nudge_prompt),
+    );
+    doc.insert("continue_postfix".into(), json!(preset.continue_postfix));
+
+    let (post_proc, squash_sys) = match preset.role_merge {
+        RoleMergeStrategy::Native => ("", false),
+        RoleMergeStrategy::MergeConsecutive => ("semi", false),
+        RoleMergeStrategy::StrictAlternating => ("strict", true),
+        RoleMergeStrategy::SingleUser => ("single", false),
+    };
+    doc.insert("prompt_post_processing".into(), json!(post_proc));
+    doc.insert("squash_system_messages".into(), json!(squash_sys));
+
+    let prompts: Vec<Value> = preset
+        .prompts
+        .iter()
+        .map(|p| {
+            let inj_pos = match p.injection_position {
+                InjectionPosition::Relative => 0,
+                InjectionPosition::InChat => 1,
+            };
+            json!({
+                "identifier": p.identifier,
+                "name": p.name,
+                "role": p.role.as_api_str(),
+                "content": p.content,
+                "enabled": p.enabled,
+                "marker": p.marker,
+                "system_prompt": p.role == PromptRole::System,
+                "injection_position": inj_pos,
+                "injection_depth": p.injection_depth,
+                "injection_order": p.injection_order,
+                "forbid_overrides": p.forbid_overrides,
+            })
+        })
+        .collect();
+    let order: Vec<Value> = preset
+        .prompts
+        .iter()
+        .map(|p| {
+            json!({
+                "identifier": p.identifier,
+                "enabled": p.enabled,
+            })
+        })
+        .collect();
+    doc.insert("prompts".into(), Value::Array(prompts));
+    doc.insert(
+        "prompt_order".into(),
+        json!([
+            {
+                "character_id": 100001,
+                "order": order,
+            }
+        ]),
+    );
+
+    let mut extensions = serde_json::Map::new();
+    if !preset.regex_scripts.is_empty() {
+        let rx_list: Vec<Value> = preset
+            .regex_scripts
+            .iter()
+            .map(|r| {
+                let placements: Vec<u8> = r
+                    .placement
+                    .iter()
+                    .map(|p| match p {
+                        crate::domain::stage::RegexPlacement::UserInput => 1,
+                        crate::domain::stage::RegexPlacement::AiOutput => 2,
+                        crate::domain::stage::RegexPlacement::SlashCommand => 3,
+                        crate::domain::stage::RegexPlacement::WorldInfo => 5,
+                        crate::domain::stage::RegexPlacement::Reasoning
+                        | crate::domain::stage::RegexPlacement::PromptOnly => 6,
+                    })
+                    .collect();
+                json!({
+                    "id": r.id,
+                    "scriptName": r.name,
+                    "findRegex": r.find_regex,
+                    "replaceString": r.replace_string,
+                    "trimStrings": r.trim_strings,
+                    "placement": placements,
+                    "disabled": !r.enabled,
+                    "markdownOnly": r.markdown_only,
+                    "promptOnly": r.prompt_only,
+                    "runOnEdit": r.run_on_edit,
+                    "substituteRegex": r.substitute_regex,
+                    "minDepth": r.min_depth,
+                    "maxDepth": r.max_depth,
+                })
+            })
+            .collect();
+        extensions.insert("regex_scripts".into(), Value::Array(rx_list));
+    }
+
+    if let Some(ref sp) = preset.spreset {
+        let mut tool_bindings = serde_json::Map::new();
+        for (slot_id, tb) in &sp.tool_bindings {
+            tool_bindings.insert(
+                slot_id.clone(),
+                json!({
+                    "enabled": tb.enabled,
+                    "resolvedName": tb.name,
+                    "code": tb.code,
+                    "form": {
+                        "name": tb.name,
+                        "description": tb.description,
+                        "parameters": tb.parameters,
+                        "stealth": tb.stealth,
+                    }
+                }),
+            );
+        }
+        extensions.insert(
+            "SPreset".into(),
+            json!({
+                "ChatSquash": {
+                    "enabled": sp.chat_squash.enabled,
+                    "role": sp.chat_squash.role,
+                    "user_prefix": sp.chat_squash.user_prefix,
+                    "user_suffix": sp.chat_squash.user_suffix,
+                    "char_prefix": sp.chat_squash.char_prefix,
+                    "char_suffix": sp.chat_squash.char_suffix,
+                    "enable_stop_string": sp.chat_squash.enable_stop_string,
+                    "stop_string": sp.chat_squash.stop_string,
+                    "enable_squashed_separator": sp.chat_squash.enable_squashed_separator,
+                    "squashed_separator_string": sp.chat_squash.squashed_separator_string,
+                    "separate_chat_history": sp.chat_squash.separate_chat_history,
+                    "user_role_system": sp.chat_squash.user_role_system,
+                    "prefix_system": sp.chat_squash.prefix_system,
+                    "suffix_system": sp.chat_squash.suffix_system,
+                    "conditional_enabled": sp.chat_squash.conditional_enabled,
+                    "conditional_tag": sp.chat_squash.conditional_tag,
+                    "squashed_post_script_enable": sp.chat_squash.squashed_post_script_enable,
+                    "squashed_post_script": sp.chat_squash.squashed_post_script,
+                },
+                "ToolBindings": Value::Object(tool_bindings),
+                "FinalRequestProcessing": {
+                    "enabled": sp.final_request_processing.enabled,
+                    "script": sp.final_request_processing.script,
+                },
+                "OutputPreprocessing": {
+                    "enabled": sp.output_preprocessing.enabled,
+                    "script": sp.output_preprocessing.script,
+                    "consumeToolCalls": sp.output_preprocessing.consume_tool_calls,
+                    "toolCallFormatter": {
+                        "enabled": sp.output_preprocessing.tool_call_formatter.enabled,
+                        "script": sp.output_preprocessing.tool_call_formatter.script,
+                    },
+                },
+                "ForcedPostProcessing": {
+                    "enabled": sp.forced_post_processing.enabled,
+                    "mode": sp.forced_post_processing.mode,
+                },
+            }),
+        );
+    }
+
+    if !preset.tavern_helper_scripts.is_empty() {
+        let th_scripts: Vec<Value> = preset
+            .tavern_helper_scripts
+            .iter()
+            .map(|s| {
+                let mut obj = serde_json::Map::new();
+                obj.insert("type".into(), json!("script"));
+                obj.insert("id".into(), json!(s.id));
+                obj.insert("name".into(), json!(s.name));
+                obj.insert("content".into(), json!(s.content));
+                obj.insert("info".into(), json!(s.info));
+                obj.insert("enabled".into(), json!(s.enabled));
+                if !s.buttons.is_empty() {
+                    obj.insert(
+                        "button".into(),
+                        json!({
+                            "enabled": true,
+                            "buttons": s.buttons.iter().map(|b| json!({
+                                "name": b.name,
+                                "visible": b.visible,
+                            })).collect::<Vec<_>>()
+                        }),
+                    );
+                }
+                if let Some(ref dj) = s.data_json {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(dj) {
+                        obj.insert("data".into(), parsed);
+                    }
+                }
+                Value::Object(obj)
+            })
+            .collect();
+        extensions.insert("tavern_helper".into(), json!({ "scripts": th_scripts }));
+    }
+
+    if !extensions.is_empty() {
+        doc.insert("extensions".into(), Value::Object(extensions));
+    }
+
+    serde_json::to_string_pretty(&Value::Object(doc)).unwrap_or_else(|_| "{}".into())
 }
 
 fn parse_stop_strings(val: Option<&Value>) -> Vec<String> {
@@ -1801,5 +2077,88 @@ mod tests {
         assert_eq!(extract_version_from_name("Ny-Gemini-1.4.6_SogonSigon"), "1.4.6");
         assert_eq!(extract_version_from_name("starlight-preset-v1.1"), "1.1");
         assert_eq!(extract_version_from_name("酒馆叙事直出（默认）"), "");
+    }
+
+    #[test]
+    fn export_preset_to_st_json_roundtrips_prompts_samplers_continue_nudge_regex_spreset_and_scripts() {
+        let mut preset = crate::domain::stage::default_direct_narrative_preset();
+        preset.name = "Roundtrip ST Preset".into();
+        preset.builtin = false;
+        preset.role_merge = RoleMergeStrategy::StrictAlternating;
+        preset.assistant_prefill = "（夜风拂过）".into();
+        preset.prefill_mode = PrefillMode::AssistantMessage;
+        preset.continue_nudge_prompt = "[Continue smoothly from the last word.]".into();
+        preset.continue_postfix = "\n".into();
+        preset.sampling.temperature = Some(1.05);
+        preset.sampling.top_p = Some(0.92);
+        preset.sampling.top_k = Some(40);
+        preset.sampling.min_p = Some(0.05);
+        preset.sampling.repetition_penalty = Some(1.08);
+        preset.sampling.max_tokens = Some(4096);
+        preset.sampling.reasoning_effort = Some("high".into());
+        preset.regex_scripts.push(RegexScript {
+            id: "rx_slash_1".into(),
+            name: "Slash Clean".into(),
+            enabled: true,
+            find_regex: "/foo/g".into(),
+            replace_string: "bar".into(),
+            placement: vec![
+                crate::domain::stage::RegexPlacement::SlashCommand,
+                crate::domain::stage::RegexPlacement::AiOutput,
+            ],
+            markdown_only: false,
+            prompt_only: false,
+            run_on_edit: true,
+            min_depth: Some(0),
+            max_depth: Some(5),
+            trim_strings: vec!["trim_me".into()],
+            substitute_regex: 1,
+        });
+        preset.spreset = Some(TheaterSPresetConfig {
+            final_request_processing: SPresetScriptHook {
+                enabled: true,
+                script: "({ request }) => request".into(),
+            },
+            ..Default::default()
+        });
+        preset.tavern_helper_scripts.push(TavernHelperScript {
+            id: "th_1".into(),
+            name: "Kernel".into(),
+            content: "console.log('ok');".into(),
+            info: String::new(),
+            enabled: true,
+            buttons: Vec::new(),
+            data_json: None,
+        });
+
+        let exported = export_preset_to_st_json(&preset);
+        let parsed_val: Value = serde_json::from_str(&exported).expect("valid exported JSON");
+        assert_eq!(parsed_val["squash_system_messages"], json!(true));
+        assert_eq!(
+            parsed_val["continue_nudge_prompt"],
+            json!("[Continue smoothly from the last word.]")
+        );
+        assert_eq!(parsed_val["continue_postfix"], json!("\n"));
+        assert_eq!(parsed_val["extensions"]["regex_scripts"][0]["placement"], json!([3, 2]));
+        assert_eq!(parsed_val["extensions"]["regex_scripts"][0]["runOnEdit"], json!(true));
+
+        let reimported = import_sillytavern_preset_json(&exported, None).expect("reimport");
+        assert_eq!(reimported.name, "Roundtrip ST Preset");
+        assert_eq!(reimported.role_merge, RoleMergeStrategy::StrictAlternating);
+        assert_eq!(
+            reimported.continue_nudge_prompt,
+            "[Continue smoothly from the last word.]"
+        );
+        assert_eq!(reimported.continue_postfix, "\n");
+        assert_eq!(reimported.sampling.top_k, Some(40));
+        assert_eq!(reimported.sampling.min_p, Some(0.05));
+        assert_eq!(reimported.sampling.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(reimported.regex_scripts.len(), 1);
+        assert!(reimported.regex_scripts[0]
+            .placement
+            .contains(&crate::domain::stage::RegexPlacement::SlashCommand));
+        assert!(reimported.regex_scripts[0].run_on_edit);
+        assert!(reimported.spreset.is_some());
+        assert_eq!(reimported.tavern_helper_scripts.len(), 1);
     }
 }

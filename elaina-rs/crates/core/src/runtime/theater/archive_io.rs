@@ -403,6 +403,9 @@ impl TheaterManager {
         forked
             .branch_persona_dossiers
             .retain(|k, _| kept_node_ids.contains(k));
+        forked
+            .branch_universal_states
+            .retain(|k, _| kept_node_ids.contains(k));
 
         // Drop chronicles whose `covered_node_ids` includes any pruned node or is empty.
         forked.chronicles.retain(|c| {
@@ -964,8 +967,11 @@ impl TheaterManager {
                 .is_some_and(|cfg| cfg.enabled_by_default || !cfg.tasks.is_empty()),
             persona_analyzer_config: card.ruby_analyzer_config.clone(),
             branch_persona_dossiers: BTreeMap::new(),
+            universal_status_config: catalog.card_universal_status_prefs.get(&card.id).cloned(),
+            branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
+            prompt_injections: Vec::new(),
             last_prompt_trace: None,
             updated_at: now,
         };

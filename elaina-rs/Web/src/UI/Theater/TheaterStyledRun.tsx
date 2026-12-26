@@ -5,11 +5,17 @@ import type { TheaterTypographyConfig } from "./theaterTypography";
 import {
   dispatchAutoCacheGalleryImage,
   dispatchOpenTheaterLightbox,
+  getActiveLocalGalleryCardId,
   getLocalGalleryVersion,
   isGalleryAutoCacheEnabled,
   resolveLocalGalleryOverride,
   subscribeLocalGalleryChanges,
 } from "./cardGallery";
+import {
+  isTheaterProxyUrl,
+  resolveTheaterImageUrl,
+  stripInternalRetryParams,
+} from "../../Service/theaterMediaProxy";
 import {
   getActiveScriptCgGallery,
   getScriptCgGalleryVersion,
@@ -23,22 +29,27 @@ const TheaterInlineImagePlate: React.FC<{
   isDarkSurface?: boolean;
 }> = ({ url, alt, isDarkSurface = false }) => {
   const [retryNonce, setRetryNonce] = useState(0);
+  const [fallbackToDirect, setFallbackToDirect] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [, setGalleryRev] = useState(getLocalGalleryVersion);
+  const [galleryRev, setGalleryRev] = useState(getLocalGalleryVersion);
 
   useEffect(() => subscribeLocalGalleryChanges(() => setGalleryRev(getLocalGalleryVersion())), []);
 
-  const localOverride = resolveLocalGalleryOverride(url);
-  const baseSrc = localOverride || url;
-  const effectiveSrc =
-    retryNonce > 0 && /^https?:\/\//i.test(baseSrc)
-      ? `${baseSrc}${baseSrc.includes("?") ? "&" : "?"}_r=${retryNonce}`
-      : baseSrc;
+  const cleanRawUrl = stripInternalRetryParams(url);
+  const localOverride = resolveLocalGalleryOverride(url) || resolveLocalGalleryOverride(cleanRawUrl);
+  const primarySrc = resolveTheaterImageUrl(cleanRawUrl, {
+    bypassCache: retryNonce > 0,
+    retryNonce: retryNonce > 0 ? retryNonce : undefined,
+    cardId: getActiveLocalGalleryCardId() ?? undefined,
+  });
+  const primaryIsProxy = isTheaterProxyUrl(primarySrc);
+  const effectiveSrc = fallbackToDirect && primaryIsProxy ? cleanRawUrl : primarySrc;
 
   useEffect(() => {
     setFailed(false);
+    setFallbackToDirect(false);
     setRetryNonce(0);
-  }, [baseSrc]);
+  }, [cleanRawUrl, galleryRev]);
 
   return (
     <span
@@ -63,7 +74,8 @@ const TheaterInlineImagePlate: React.FC<{
               type="button"
               onClick={() => {
                 setFailed(false);
-                setRetryNonce((n) => n + 1);
+                setFallbackToDirect(false);
+                setRetryNonce(Date.now());
               }}
               className={`rounded border px-2 py-0.5 text-[10.5px] cursor-pointer ${
                 isDarkSurface
@@ -77,7 +89,7 @@ const TheaterInlineImagePlate: React.FC<{
               type="button"
               onClick={() => {
                 try {
-                  void navigator.clipboard?.writeText(url);
+                  void navigator.clipboard?.writeText(cleanRawUrl);
                 } catch {
                   // ignore
                 }
@@ -87,7 +99,7 @@ const TheaterInlineImagePlate: React.FC<{
                   ? "border-white/15 bg-white/5 text-[#D1D5DB] hover:text-white"
                   : "border-[#C5A265]/50 bg-[#F4EAD6] text-[#6B5439] hover:text-[#2B1F16]"
               }`}
-              title={url}
+              title={cleanRawUrl}
             >
               复制链接
             </button>
@@ -98,8 +110,8 @@ const TheaterInlineImagePlate: React.FC<{
           type="button"
           onClick={() =>
             dispatchOpenTheaterLightbox({
-              src: effectiveSrc,
-              rawUrl: url,
+              src: localOverride || cleanRawUrl,
+              rawUrl: cleanRawUrl,
               title: alt || "正文插图",
             })
           }
@@ -115,11 +127,17 @@ const TheaterInlineImagePlate: React.FC<{
             loading="lazy"
             decoding="async"
             onLoad={() => {
-              if (!localOverride && /^https?:\/\//i.test(url) && isGalleryAutoCacheEnabled()) {
-                dispatchAutoCacheGalleryImage(url);
+              if (!localOverride && /^https?:\/\//i.test(cleanRawUrl) && isGalleryAutoCacheEnabled()) {
+                dispatchAutoCacheGalleryImage(cleanRawUrl);
               }
             }}
-            onError={() => setFailed(true)}
+            onError={() => {
+              if (!fallbackToDirect && primaryIsProxy && /^https?:\/\//i.test(cleanRawUrl)) {
+                setFallbackToDirect(true);
+                return;
+              }
+              setFailed(true);
+            }}
             className="mx-auto max-h-[460px] max-w-full rounded-[6px] object-contain transition-transform duration-300 group-hover:scale-[1.01]"
           />
           <span className="select-none pointer-events-none absolute right-2 bottom-2 rounded-full border border-[#E5C98E]/70 bg-[#231B16]/72 px-2 py-0.5 text-[10px] text-[#F9F2E4] opacity-0 transition-opacity group-hover:opacity-100">
@@ -146,19 +164,27 @@ const ScriptCgImageSlot: React.FC<{
   compact?: boolean;
 }> = ({ url, title, compact = false }) => {
   const [retryNonce, setRetryNonce] = useState(0);
+  const [fallbackToDirect, setFallbackToDirect] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [galleryRev, setGalleryRev] = useState(getLocalGalleryVersion);
 
-  const localOverride = resolveLocalGalleryOverride(url);
-  const baseSrc = localOverride || url;
-  const effectiveSrc =
-    retryNonce > 0 && /^https?:\/\//i.test(baseSrc)
-      ? `${baseSrc}${baseSrc.includes("?") ? "&" : "?"}_r=${retryNonce}`
-      : baseSrc;
+  useEffect(() => subscribeLocalGalleryChanges(() => setGalleryRev(getLocalGalleryVersion())), []);
+
+  const cleanRawUrl = stripInternalRetryParams(url);
+  const localOverride = resolveLocalGalleryOverride(url) || resolveLocalGalleryOverride(cleanRawUrl);
+  const primarySrc = resolveTheaterImageUrl(cleanRawUrl, {
+    bypassCache: retryNonce > 0,
+    retryNonce: retryNonce > 0 ? retryNonce : undefined,
+    cardId: getActiveLocalGalleryCardId() ?? undefined,
+  });
+  const primaryIsProxy = isTheaterProxyUrl(primarySrc);
+  const effectiveSrc = fallbackToDirect && primaryIsProxy ? cleanRawUrl : primarySrc;
 
   useEffect(() => {
     setFailed(false);
+    setFallbackToDirect(false);
     setRetryNonce(0);
-  }, [baseSrc]);
+  }, [cleanRawUrl, galleryRev]);
 
   if (failed) {
     return (
@@ -169,7 +195,8 @@ const ScriptCgImageSlot: React.FC<{
             type="button"
             onClick={() => {
               setFailed(false);
-              setRetryNonce((n) => n + 1);
+              setFallbackToDirect(false);
+              setRetryNonce(Date.now());
             }}
             className="rounded border border-current/25 bg-black/20 px-2 py-0.5 text-[10.5px] hover:border-current/50 cursor-pointer"
           >
@@ -179,13 +206,13 @@ const ScriptCgImageSlot: React.FC<{
             type="button"
             onClick={() => {
               try {
-                void navigator.clipboard?.writeText(url);
+                void navigator.clipboard?.writeText(cleanRawUrl);
               } catch {
                 // ignore
               }
             }}
             className="rounded border border-current/20 bg-black/10 px-2 py-0.5 text-[10.5px] opacity-85 hover:opacity-100 cursor-pointer"
-            title={url}
+            title={cleanRawUrl}
           >
             复制链接
           </button>
@@ -199,8 +226,8 @@ const ScriptCgImageSlot: React.FC<{
       type="button"
       onClick={() =>
         dispatchOpenTheaterLightbox({
-          src: effectiveSrc,
-          rawUrl: url,
+          src: localOverride || cleanRawUrl,
+          rawUrl: cleanRawUrl,
           title,
         })
       }
@@ -214,11 +241,17 @@ const ScriptCgImageSlot: React.FC<{
         loading="lazy"
         decoding="async"
         onLoad={() => {
-          if (!localOverride && /^https?:\/\//i.test(url) && isGalleryAutoCacheEnabled()) {
-            dispatchAutoCacheGalleryImage(url);
+          if (!localOverride && /^https?:\/\//i.test(cleanRawUrl) && isGalleryAutoCacheEnabled()) {
+            dispatchAutoCacheGalleryImage(cleanRawUrl);
           }
         }}
-        onError={() => setFailed(true)}
+        onError={() => {
+          if (!fallbackToDirect && primaryIsProxy && /^https?:\/\//i.test(cleanRawUrl)) {
+            setFallbackToDirect(true);
+            return;
+          }
+          setFailed(true);
+        }}
         className={`mx-auto w-full object-contain transition-transform duration-300 group-hover:scale-[1.01] ${
           compact ? "max-h-[340px]" : "max-h-[460px]"
         }`}
@@ -882,8 +915,8 @@ export function renderTheaterStyledRun(
     );
   }
 
-  // Standalone `【...】` scene / location header banner
-  if (run.isHeadingLine) {
+  // Standalone `【...】` scene / location header banner (suppressed inside blockquotes)
+  if (run.isHeadingLine && !run.isBlockquoteLine) {
     return (
       <span
         key={keyPrefix}
@@ -964,4 +997,57 @@ export function renderTheaterStyledRun(
       {children}
     </span>
   );
+}
+
+export interface RenderedTheaterRunEntry {
+  run: TheaterTextRun;
+  index: number;
+  node: React.ReactNode;
+}
+
+/**
+ * Groups consecutive runs carrying `isBlockquoteLine: true` into a single styled Markdown
+ * blockquote container (`role="blockquote"`, `.theater-md-blockquote`) while keeping stable
+ * React keys across both static rendering and live `TheaterInkBleedText` streaming.
+ */
+export function groupTheaterStyledRunNodes(
+  entries: RenderedTheaterRunEntry[],
+  keyPrefix: string,
+  isDarkSurface = false,
+): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  let i = 0;
+  while (i < entries.length) {
+    const entry = entries[i];
+    if (!entry.run.isBlockquoteLine) {
+      out.push(entry.node);
+      i += 1;
+      continue;
+    }
+    const startIdx = entry.index;
+    const groupNodes: React.ReactNode[] = [];
+    while (i < entries.length && entries[i].run.isBlockquoteLine) {
+      groupNodes.push(entries[i].node);
+      i += 1;
+    }
+    out.push(
+      <span
+        key={`${keyPrefix}-bq-${startIdx}`}
+        role="blockquote"
+        className={`theater-md-blockquote my-2 block rounded-r-[7px] border-l-[3px] px-3 py-1.5 ${
+          isDarkSurface
+            ? "bg-[rgba(148,163,184,0.08)]"
+            : "bg-[rgba(197,162,101,0.10)]"
+        }`}
+        style={{
+          borderLeftColor: isDarkSurface
+            ? "color-mix(in srgb, var(--SmartThemeQuoteColor, #F2A8B0) 55%, transparent)"
+            : "color-mix(in srgb, var(--SmartThemeQuoteColor, #9E3B49) 55%, transparent)",
+        }}
+      >
+        {groupNodes}
+      </span>,
+    );
+  }
+  return out;
 }

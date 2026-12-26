@@ -6,11 +6,15 @@
  * preserves its zero-iframe bundle & static-check invariant.
  */
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import type { TheaterInlineIllustration } from "../../../Service/theaterApi";
 import { theaterFoley } from "../theaterFoley";
 import { ReaderWaveformIcon } from "../TheaterReaderBar";
-import type { TheaterStatusBlock } from "../theaterRichText";
+import {
+  sanitizePresetMetaLightHtml,
+  type TheaterPresetMetaNote,
+  type TheaterStatusBlock,
+} from "../theaterRichText";
 import { TheaterInlineIllustrationCard } from "./TheaterInlineIllustrationCard";
 import { TheaterStatusCard } from "./theaterRenderPrimitives";
 
@@ -610,3 +614,163 @@ export const TheaterReaderParagraphShell: React.FC<TheaterReaderParagraphShellPr
     />
   </>
 );
+
+// ── 4. TheaterPresetMetaRail ────────────────────────────────────────────────────────────────
+
+export interface TheaterPresetMetaRailProps {
+  notes: TheaterPresetMetaNote[];
+  turnId: string;
+  isDarkSurface: boolean;
+  /** True when rendering on a modern light/dark surface (`vellum` / `nocturne` / `adaptive`). */
+  isModernSurface?: boolean;
+  /** Optional outer container class (e.g. `"tavern-prose-column"`). */
+  className?: string;
+}
+
+/**
+ * Quiet single-row micro-pill bar for cross-preset auxiliary notes (`本幕小结`, `作者附注`,
+ * `摘要`, `Previous events`, `背景剧情`, `内心`, `创作简报`, `简短存档`, `当时的选项`, etc.).
+ *
+ * Clicking a pill opens a single clean expandable card directly underneath; clicking the active
+ * pill again collapses it, clicking another pill swaps content in place (never stacks multiple
+ * open boxes), and pressing `Esc` collapses the card cleanly.
+ */
+export const TheaterPresetMetaRail: React.FC<TheaterPresetMetaRailProps> = ({
+  notes,
+  turnId,
+  isDarkSurface,
+  isModernSurface = false,
+  className,
+}) => {
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveNoteId(null);
+  }, [turnId]);
+
+  const activeNote =
+    activeNoteId !== null ? (notes.find((n) => n.id === activeNoteId) ?? null) : null;
+
+  useEffect(() => {
+    if (!activeNote) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setActiveNoteId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeNote]);
+
+  if (!notes || notes.length === 0) return null;
+
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className={`${className ? `${className} ` : ""}mt-2 mb-1 font-sans tracking-normal`}
+    >
+      <div
+        data-testid="preset-meta-rail"
+        className="flex flex-wrap items-center justify-end gap-1.5"
+      >
+        {notes.map((note) => {
+          const isOpen = activeNote?.id === note.id;
+          return (
+            <button
+              key={note.id}
+              type="button"
+              data-testid="preset-meta-pill"
+              data-meta-kind={note.kind}
+              aria-expanded={isOpen}
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                setActiveNoteId((prev) => (prev === note.id ? null : note.id));
+              }}
+              className={`inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[12px] leading-none transition-colors cursor-pointer select-none ${
+                isDarkSurface
+                  ? isOpen
+                    ? "border-[#D8B986]/45 bg-[#D8B986]/12 text-[#F3F4F6]"
+                    : "border-white/10 bg-white/[0.03] text-[#9CA3AF] hover:border-white/20 hover:bg-white/[0.07] hover:text-[#E5E7EB]"
+                  : isModernSurface
+                    ? isOpen
+                      ? "border-[#9E3B49]/40 bg-[#9E3B49]/[0.07] text-[#2A1F19] font-medium"
+                      : "border-black/10 bg-black/[0.025] text-[#6B7280] hover:border-black/20 hover:bg-black/[0.05] hover:text-[#1F2937]"
+                    : isOpen
+                      ? "border-[#B08A4E]/75 bg-[#F4E8D0]/95 text-[#3B2C1E] font-medium"
+                      : "border-[#C5A265]/30 bg-[#FBF6EA]/60 text-[#7A664E] hover:border-[#C5A265]/60 hover:bg-[#F5EBD6]/75 hover:text-[#3B2C1E]"
+              }`}
+            >
+              <span aria-hidden="true" className="text-[10px] opacity-70">
+                ✦
+              </span>
+              <span className="max-w-[160px] truncate">{note.label}</span>
+              <span aria-hidden="true" className="text-[9.5px] opacity-65">
+                {isOpen ? "▴" : "▾"}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeNote && (
+        <div
+          data-testid="preset-meta-body"
+          role="region"
+          aria-label={activeNote.label}
+          className={`mt-1.5 overflow-hidden rounded-[9px] border ${
+            isDarkSurface
+              ? "border-white/12 bg-[#1A1D24]/92 text-[#D8DDE6] shadow-[0_2px_10px_rgba(0,0,0,0.28)]"
+              : isModernSurface
+                ? "border-black/10 bg-white/95 text-[#374151] shadow-[0_1px_6px_rgba(15,23,42,0.06)]"
+                : "border-[#C5A265]/42 bg-[#FBF6EA]/92 text-[#463626] shadow-[0_2px_8px_rgba(72,54,34,0.06)]"
+          }`}
+        >
+          <div
+            className={`flex items-center justify-between gap-2 border-b px-3 py-1 text-[11.5px] ${
+              isDarkSurface
+                ? "border-white/10 bg-white/[0.03] text-[#C8CFD9]"
+                : isModernSurface
+                  ? "border-black/8 bg-black/[0.02] text-[#4B5563]"
+                  : "border-[#E3D2B2]/75 bg-[#F5ECD9]/75 text-[#664F33]"
+            }`}
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+              <span aria-hidden="true" className="text-[10px] opacity-75">
+                ✦
+              </span>
+              <span className="truncate">{activeNote.label}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                setActiveNoteId(null);
+              }}
+              title="收起 (Esc)"
+              aria-label="收起附注"
+              className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[13px] leading-none transition-colors cursor-pointer ${
+                isDarkSurface
+                  ? "text-[#9CA3AF] hover:bg-white/10 hover:text-[#F3F4F6]"
+                  : "text-[#7A664E] hover:bg-black/5 hover:text-[#2A1F19]"
+              }`}
+            >
+              ×
+            </button>
+          </div>
+          <div className="max-h-[340px] overflow-y-auto px-3 py-2 text-[12.5px] leading-[1.7] select-text break-words">
+            {activeNote.isHtml ? (
+              <div
+                className="[&_p]:my-1 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_li]:my-0.5 [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-current/25 [&_blockquote]:pl-2.5 [&_blockquote]:opacity-85 [&_code]:rounded [&_code]:bg-current/10 [&_code]:px-1 [&_code]:text-[0.92em]"
+                dangerouslySetInnerHTML={{
+                  __html: sanitizePresetMetaLightHtml(activeNote.content),
+                }}
+              />
+            ) : (
+              <div className="whitespace-pre-wrap">{activeNote.content}</div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

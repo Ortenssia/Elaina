@@ -14,6 +14,7 @@ import type {
   TheaterTurn,
   TheaterWorldbook,
 } from "../../Service/theaterApi";
+import type { SandboxSessionHydrationCapability } from "../../Sandbox/types";
 import type { CardAccentPalette, TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
 import { theaterFoley } from "./theaterFoley";
@@ -29,6 +30,7 @@ import { useTheaterStreamSnapshot } from "./hooks/theaterStreamStore";
 import type { TheaterHtmlWidgetSeedContext } from "./TheaterHtmlWidget";
 import {
   TheaterSessionScriptHost,
+  type TheaterFragmentHydrator,
   type TheaterScriptShortcutItem,
 } from "./TheaterSessionScriptHost";
 import {
@@ -41,6 +43,7 @@ import {
 } from "./renderers/GrimoirePageRenderer";
 import { TavernCompatRenderer } from "./renderers/TavernCompatRenderer";
 import type { TavernCompatPreparedPage } from "./renderers/tavernCompatPipeline";
+import type { TheaterUniversalStatusBarHostProps } from "./renderers/TheaterUniversalStatusBar";
 import type { ClassifiedOpeningGreeting } from "./openingGreetings";
 import { toRomanNumeral } from "./theaterReadingHelpers";
 
@@ -71,6 +74,13 @@ export interface TheaterManuscriptStageProps {
     buttons: TheaterScriptShortcutItem[];
     hasHostWidget: boolean;
   }) => void;
+  sessionInjectedStyles?: string[];
+  sessionHydrationCapability?: SandboxSessionHydrationCapability;
+  sessionHydrationRevision?: number;
+  onSessionInjectedStylesChange?: (styles: string[]) => void;
+  onSessionHydrationCapabilityChange?: (cap: SandboxSessionHydrationCapability) => void;
+  onSessionFragmentHydratorReady?: (hydrator: TheaterFragmentHydrator | null) => void;
+  onHydrateLightHtmlFragments?: TheaterFragmentHydrator | null;
   widgetSeedContext: TheaterHtmlWidgetSeedContext;
   tavernStreamMode: boolean;
   isViewingHistory: boolean;
@@ -145,6 +155,8 @@ export interface TheaterManuscriptStageProps {
   activeReaderParagraphIndex?: number | null;
   readerPlaying?: boolean;
   onStartReadFromParagraph?: (paragraphIndex: number) => void;
+  universalStatusBar?: TheaterUniversalStatusBarHostProps | null;
+  showUniversalStatusBar?: boolean;
 }
 
 interface TheaterRendererErrorBoundaryProps {
@@ -518,6 +530,11 @@ const TheaterLiveStreamSection: React.FC<{
             floorDepth={p.activeFloorDepth}
             precomputedPage={null}
             dockedStatusIframeActive={p.dockedStatusIframeActive}
+            sessionInjectedStyles={p.sessionInjectedStyles}
+            sessionHydrationCapability={p.sessionHydrationCapability}
+            sessionHydrationRevision={p.sessionHydrationRevision}
+            sessionHelperScripts={p.sessionHelperScripts}
+            onHydrateLightHtmlFragments={p.onHydrateLightHtmlFragments}
             onToggleStatusExpanded={p.onToggleStatusExpanded}
             onChangeDossierView={p.onChangeDossierView}
             onOpenWideStatusModal={p.onOpenWideStatusModal}
@@ -535,6 +552,8 @@ const TheaterLiveStreamSection: React.FC<{
             onCardUpdated={p.onCardUpdated}
             onGlobalRegexUpdated={p.onGlobalRegexUpdated}
             onTriggerContinue={p.onTriggerContinue}
+            universalStatusBar={p.universalStatusBar}
+            showUniversalStatusBar={false}
           />
         </TheaterRendererErrorBoundary>
       ) : (
@@ -560,6 +579,8 @@ const TheaterLiveStreamSection: React.FC<{
             onToggleStatusExpanded={p.onToggleStatusExpanded}
             onOpenWideStatusModal={p.onOpenWideStatusModal}
             stageTheme={p.activeStageTheme}
+            universalStatusBar={p.universalStatusBar}
+            showUniversalStatusBar={false}
           />
         </TheaterRendererErrorBoundary>
       )}
@@ -582,13 +603,22 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
     return extractTheaterNativeSparks(p.activeTurnRawSource);
   }, [p.effectiveRenderPipeline, p.canonicalNativeSparks, p.activeTurnRawSource]);
 
+  const isPureInteractiveWidgetPage =
+    p.effectiveRenderPipeline === "tavern_compat" &&
+    !p.tavernStreamMode &&
+    Boolean(p.preparedActiveTavernPage) &&
+    p.preparedActiveTavernPage!.prose.trim().length === 0 &&
+    p.preparedActiveTavernPage!.inlineWidgets.length > 0;
+
   return (
     <>
       <div
         className={`min-w-0 break-words font-serif tracking-[0.02em] ${
           p.editingNodeId && p.currentStoryNode?.id === p.editingNodeId
             ? "flex-1 min-h-0 flex flex-col"
-            : ""
+            : isPureInteractiveWidgetPage
+              ? "grow shrink-0 flex flex-col"
+              : ""
         }`}
         style={{
           fontSize: `${p.typography.baseFontSize}px`,
@@ -688,6 +718,9 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                 panelExpanded={p.scriptViewportExpanded}
                 onSetPanelExpanded={p.onSetScriptViewportExpanded}
                 onScriptShortcutsChange={p.onScriptShortcutsChange}
+                onInjectedStylesChange={p.onSessionInjectedStylesChange}
+                onHydrationCapabilityChange={p.onSessionHydrationCapabilityChange}
+                onFragmentHydratorReady={p.onSessionFragmentHydratorReady}
                 onUpdateStatData={p.onUpdateStatData}
                 onSetMessage={p.onSetMessage}
                 onCreateMessages={p.onCreateMessages}
@@ -865,6 +898,11 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                       floorDepth={p.activeFloorDepth}
                       precomputedPage={p.preparedActiveTavernPage}
                       dockedStatusIframeActive={p.dockedStatusIframeActive}
+                      sessionInjectedStyles={p.sessionInjectedStyles}
+                      sessionHydrationCapability={p.sessionHydrationCapability}
+                      sessionHydrationRevision={p.sessionHydrationRevision}
+                      sessionHelperScripts={p.sessionHelperScripts}
+                      onHydrateLightHtmlFragments={p.onHydrateLightHtmlFragments}
                       onToggleStatusExpanded={p.onToggleStatusExpanded}
                       onChangeDossierView={p.onChangeDossierView}
                       onOpenWideStatusModal={p.onOpenWideStatusModal}
@@ -890,6 +928,8 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                       onOpenCgOverlay={p.onOpenCgOverlay}
                       onRenderInlineIllustration={p.onRenderInlineIllustration}
                       onDeleteInlineIllustration={p.onDeleteInlineIllustration}
+                      universalStatusBar={p.universalStatusBar}
+                      showUniversalStatusBar={p.showUniversalStatusBar}
                       unsupportedPlaceholderBanner={
                         p.displayedPageNumber === 1 &&
                         (p.currentClassifiedOpening?.kind === "unsupported_placeholder" ||
@@ -940,6 +980,8 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                       onSendOption={!p.isViewingHistory ? p.onSendText : undefined}
                       fallbackNativeOptions={grimoireFallbackNativeOptions}
                       stageTheme={p.activeStageTheme}
+                      universalStatusBar={p.universalStatusBar}
+                      showUniversalStatusBar={p.showUniversalStatusBar}
                       emptyPlaceholderGuard={
                         p.displayedPageNumber === 1 &&
                         p.currentClassifiedOpening &&

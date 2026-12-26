@@ -9,6 +9,7 @@ export type SandboxRpcMethod =
   | "slash.exec"
   | "generate.raw"
   | "preset.update"
+  | "preset.load"
   | "regex.update";
 
 export type TavernHostEventName =
@@ -38,12 +39,35 @@ export interface SandboxLocalGalleryMap {
   byFileName: Record<string, string>;
 }
 
+export interface SandboxQuickReplyEntry {
+  label: string;
+  message: string;
+  title?: string;
+  preventAutoExecute?: boolean;
+}
+
+export interface SandboxQuickReplySet {
+  name: string;
+  entries: SandboxQuickReplyEntry[];
+}
+
+export interface SandboxPromptInjectionRecord {
+  id: string;
+  content: string;
+  position?: string;
+  depth?: number;
+  role?: string;
+  should_scan?: boolean;
+  ephemeral?: boolean;
+}
+
 export interface SandboxSeedContext {
   sessionId?: string | null;
   statData: Record<string, unknown>;
+  previousStatData?: Record<string, unknown>;
   variables: Record<string, string>;
   globalVars?: Record<string, string>;
-  charVars?: Record<string, string>;
+  charVars?: Record<string, unknown>;
   chatMessages: SandboxSeedChatMessage[];
   currentMessageId: number;
   lastMessageId: number;
@@ -55,6 +79,9 @@ export interface SandboxSeedContext {
     additional: string[];
   };
   worldbookNames?: string[];
+  globalWorldbookNames?: string[];
+  memoryTables?: unknown;
+  quickReplySets?: SandboxQuickReplySet[];
   charData: {
     name: string;
     description: string;
@@ -86,8 +113,14 @@ export interface SandboxSeedContext {
     find_regex: string;
     replace_string: string;
     enabled: boolean;
+    disabled?: boolean;
     markdown_only?: boolean;
     prompt_only?: boolean;
+    placement?: Array<string | number>;
+    min_depth?: number | null;
+    max_depth?: number | null;
+    trim_strings?: string[];
+    substitute_regex?: number;
   }>;
   lorebookEntries?: Array<{
     book: string;
@@ -103,6 +136,12 @@ export interface SandboxDiagnosticsSnapshot {
   scriptErrors: string[];
   loadedVendors: string[];
   tauriLeakDetected: boolean;
+}
+
+export interface SandboxSessionHydrationCapability {
+  hasDomObserver: boolean;
+  hasRenderListener: boolean;
+  injectedStyleCount: number;
 }
 
 export interface SandboxHealthReport {
@@ -186,6 +225,14 @@ export type HostToSandboxMessage =
         chat: Array<Record<string, unknown>>;
         dryRun?: boolean;
       };
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_session_hydrate_request";
+      requestId: string;
+      fragments: Record<string, string>;
+      messageId?: number;
     };
 
 export type SandboxToHostMessage =
@@ -199,12 +246,14 @@ export type SandboxToHostMessage =
       channel: typeof SANDBOX_CHANNEL;
       instanceId: string;
       type: "elaina_sandbox_scripts_ready";
+      sessionHydrationCapability?: SandboxSessionHydrationCapability;
     }
   | {
       channel: typeof SANDBOX_CHANNEL;
       instanceId: string;
       type: "elaina_iframe_height";
       height: number;
+      contentInsetRight?: number;
     }
   | {
       channel: typeof SANDBOX_CHANNEL;
@@ -301,4 +350,31 @@ export type SandboxToHostMessage =
       type: "elaina_sandbox_prompt_ready_response";
       requestId: string;
       chat: Array<Record<string, unknown>>;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_prompt_injections_updated";
+      sessionId?: string | null;
+      widgetId: string;
+      injections: SandboxPromptInjectionRecord[];
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_session_injected_styles";
+      styles: string[];
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_session_hydrate_response";
+      requestId: string;
+      fragments: Record<string, string>;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_session_hydration_capability";
+      capability: SandboxSessionHydrationCapability;
     };

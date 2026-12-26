@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { theaterFoley } from "./theaterFoley";
 import { useTheaterStreamSnapshot } from "./hooks/theaterStreamStore";
+import {
+  ChevronDownIcon,
+  DiceIcon,
+  ImageIcon,
+  PencilIcon,
+  SparklesIcon,
+  XIcon,
+} from "./TheaterIcons";
 
 const DRAFT_KEY_PREFIX = "elaina:theater:draft:";
 const DRAFT_DEBOUNCE_MS = 250;
@@ -697,8 +705,8 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
       <div
         className={
           modernStage
-            ? "relative z-20 flex items-center justify-between gap-2 rounded-[10px] border px-2.5 py-0.5 font-serif text-[12.5px]"
-            : "relative z-20 flex items-center justify-between gap-2 rounded-[8px] border border-[#C5A265]/42 bg-[#F8F1E3]/92 px-2.5 py-0.5 font-serif text-[12.5px] text-[#6B5742]"
+            ? "relative z-20 flex items-center justify-between gap-2 rounded-[10px] border px-2.5 py-1 font-sans text-[12.5px]"
+            : "relative z-20 flex items-center justify-between gap-2 rounded-[8px] border border-[#C5A265]/42 bg-[#F8F1E3]/92 px-2.5 py-1 font-sans text-[12.5px] text-[#6B5742]"
         }
         style={
           modernStage
@@ -721,12 +729,13 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
           className={
             modernStage
               ? "theater-modern-pill shrink-0"
-              : "shrink-0 inline-flex items-center gap-1 rounded-md border border-[#C5A265]/50 bg-[#FFFBF2] px-2 py-0.5 text-[11px] font-medium text-[#6B3B28] hover:border-[#9E3B49] hover:text-[#8E2A38] cursor-pointer"
+              : "shrink-0 inline-flex items-center gap-1.5 rounded-md border border-[#C5A265]/50 bg-[#FFFBF2] px-2.5 py-1 text-[12px] font-medium text-[#6B3B28] hover:border-[#9E3B49] hover:text-[#8E2A38] cursor-pointer"
           }
           title={modernStage ? "展开底部输入框（快捷键 / 或 I）" : "展开底部书写框（快捷键 / 或 I）"}
         >
-          <span>{modernStage ? "展开输入" : "✎ 展开书写栏"}</span>
-          <span className="text-[9.5px]">▴</span>
+          {!modernStage && <PencilIcon className="h-3.5 w-3.5" />}
+          <span>{modernStage ? "展开输入" : "展开书写栏"}</span>
+          <ChevronDownIcon className="h-3.5 w-3.5 rotate-180 opacity-80" />
         </button>
       </div>
     );
@@ -789,24 +798,18 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
           aria-label={autocomplete.mode === "slash" ? "斜杠指令补全" : "常用宏补全"}
           className={
             modernStage
-              ? "absolute bottom-full left-0 z-50 mb-1.5 max-h-[228px] w-[360px] max-w-[92vw] overflow-y-auto rounded-[10px] border p-1.5 shadow-lg backdrop-blur-md"
-              : "grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-1.5 max-h-[228px] w-[360px] max-w-[92vw] overflow-y-auto p-1.5 text-[#2F2418]"
-          }
-          style={
-            modernStage
-              ? {
-                  borderColor: "var(--card-border, rgba(148, 163, 184, 0.35))",
-                  backgroundColor: "var(--card-bg, rgba(24, 24, 27, 0.94))",
-                  color: "var(--ink, inherit)",
-                }
-              : undefined
+              ? "theater-subpanel absolute bottom-full left-0 z-50 mb-1.5 max-h-[248px] w-[380px] max-w-[92vw] overflow-y-auto rounded-[11px] border p-1.5 font-sans shadow-xl"
+              : "grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-1.5 max-h-[248px] w-[380px] max-w-[92vw] overflow-y-auto p-1.5 font-sans text-[#2F2418]"
           }
         >
-          <div className="mb-1 flex items-center justify-between px-2 py-0.5 text-[10px] opacity-70">
-            <span>
-              {autocomplete.mode === "slash"
-                ? "✦ 斜杠指令（↑/↓ 选择 · Tab/Enter 补全）"
-                : "✦ 常用宏变量（↑/↓ 选择 · Tab/Enter 补全）"}
+          <div className="mb-1 flex items-center justify-between px-2 py-1 text-[11.5px] opacity-75">
+            <span className="inline-flex items-center gap-1">
+              <SparklesIcon className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {autocomplete.mode === "slash"
+                  ? "斜杠指令（↑/↓ 选择 · Tab/Enter 补全）"
+                  : "常用宏变量（↑/↓ 选择 · Tab/Enter 补全）"}
+              </span>
             </span>
             <span>Esc 关闭</span>
           </div>
@@ -824,11 +827,11 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                     e.preventDefault();
                     applyAutocompleteItem(item);
                   }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11.5px] transition-colors cursor-pointer ${
+                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] transition-colors cursor-pointer ${
                     modernStage
                       ? isActive
-                        ? "bg-white/15 font-medium"
-                        : "hover:bg-white/10"
+                        ? "bg-current/[0.10] font-medium"
+                        : "hover:bg-current/[0.06]"
                       : isActive
                         ? "bg-[#EFE1C3] text-[#3B2216] font-medium"
                         : "text-[#4D3B28] hover:bg-[#F4EAD4]"
@@ -836,14 +839,20 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11.5px] font-semibold text-[#8E2A38]">
+                      <span
+                        className={`font-mono text-[12.5px] font-semibold ${
+                          modernStage
+                            ? "text-[var(--card-accent-ink,#F3DFB8)]"
+                            : "text-[#8E2A38]"
+                        }`}
+                      >
                         {item.label}
                       </span>
-                      <span className="truncate font-mono text-[10px] opacity-65">
+                      <span className="truncate font-mono text-[11.5px] opacity-70">
                         {item.syntax}
                       </span>
                     </div>
-                    <div className="truncate text-[10.5px] opacity-80">{item.desc}</div>
+                    <div className="truncate text-[12px] opacity-80">{item.desc}</div>
                   </div>
                 </button>
               );
@@ -857,27 +866,35 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
         <div
           className={
             modernStage
-              ? "mb-1.5 flex items-center justify-between gap-2 rounded-[9px] border px-2.5 py-1 text-[11.5px]"
-              : "mb-1.5 flex items-center justify-between gap-2 rounded-[8px] border border-[#C5A265]/75 bg-[#FBF3E1]/95 px-2.5 py-1 text-[11.5px] text-[#4A331E] shadow-[0_2px_8px_rgba(74,51,30,0.10)]"
+              ? "mb-1.5 flex items-center justify-between gap-2 rounded-[9px] border px-3 py-1.5 font-sans text-[12.5px]"
+              : "mb-1.5 flex items-center justify-between gap-2 rounded-[8px] border border-[#C5A265]/75 bg-[#FBF3E1]/95 px-3 py-1.5 font-sans text-[12.5px] text-[#4A331E] shadow-[0_2px_8px_rgba(74,51,30,0.10)]"
           }
           style={
             modernStage
               ? {
-                  borderColor: "var(--card-border, rgba(197, 162, 101, 0.45))",
-                  backgroundColor: "var(--card-tint, rgba(197, 162, 101, 0.12))",
+                  borderColor: "var(--card-border, rgba(148, 163, 184, 0.35))",
+                  backgroundColor: "var(--card-tint, rgba(148, 163, 184, 0.10))",
                 }
               : undefined
           }
         >
           <div className="flex min-w-0 items-center gap-2">
-            <span aria-hidden="true" className="shrink-0 text-[13px]">
-              🎲
-            </span>
-            <span className="shrink-0 rounded border border-[#B08A4E]/55 bg-[#F4E6C8]/85 px-1.5 py-0.2 font-mono text-[10.5px] font-semibold text-[#7A2A34]">
+            <DiceIcon className="h-4 w-4 shrink-0 opacity-85" />
+            <span
+              className={
+                modernStage
+                  ? "shrink-0 rounded border border-current/25 bg-current/[0.08] px-1.5 py-0.5 font-mono text-[12px] font-semibold"
+                  : "shrink-0 rounded border border-[#B08A4E]/55 bg-[#F4E6C8]/85 px-1.5 py-0.5 font-mono text-[12px] font-semibold text-[#7A2A34]"
+              }
+            >
               {pendingRollBadge.expr}
             </span>
             <span className="truncate font-serif">{pendingRollBadge.text}</span>
-            <span className="hidden shrink-0 rounded-full border border-[#B08A4E]/45 px-1.5 text-[9.5px] opacity-75 sm:inline">
+            <span
+              className={`hidden shrink-0 rounded-full border px-2 py-0.5 text-[11.5px] opacity-80 sm:inline ${
+                modernStage ? "border-current/25" : "border-[#B08A4E]/45"
+              }`}
+            >
               下轮 @D0 注入
             </span>
           </div>
@@ -890,9 +907,9 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
               }}
               aria-label="清除待注入掷骰结果"
               title="移除本次掷骰检定（不再注入下轮 @D0）"
-              className="shrink-0 rounded px-1 text-[11px] opacity-70 hover:opacity-100 cursor-pointer"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-70 hover:bg-current/[0.08] hover:opacity-100 cursor-pointer"
             >
-              ✕
+              <XIcon className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
@@ -945,14 +962,14 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                   onClick={() => removeAttachment(att.id)}
                   aria-label={`移除附图 ${idx + 1}`}
                   title="移除此图片"
-                  className="absolute top-0.5 right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/70 text-[10px] leading-none text-white opacity-85 hover:bg-[#9E3B49] hover:opacity-100 cursor-pointer"
+                  className="absolute top-0.5 right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white opacity-90 hover:bg-[#9E3B49] hover:opacity-100 cursor-pointer"
                 >
-                  ×
+                  <XIcon className="h-3 w-3" />
                 </button>
               </div>
             ))}
             {attachmentNotice && (
-              <span className="text-[10.5px] text-[#9E3B49]">{attachmentNotice}</span>
+              <span className="font-sans text-[12px] text-[#9E3B49]">{attachmentNotice}</span>
             )}
           </div>
         )}
@@ -1117,7 +1134,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
           }
         >
           <div
-            className={`flex min-w-0 flex-1 items-center gap-2 font-serif text-[12.5px] leading-tight ${
+            className={`flex min-w-0 flex-1 items-center gap-2 font-sans text-[12.5px] leading-tight ${
               modernStage ? "" : "text-[#8A7662]"
             }`}
           >
@@ -1142,8 +1159,8 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                   title="包裹为动作描写 *动作*（快捷键 Alt+1）"
                   className={
                     modernStage
-                      ? "rounded px-1 py-0.5 font-serif text-[11px] opacity-65 hover:opacity-100 disabled:opacity-35 cursor-pointer"
-                      : "rounded px-1 py-0.5 font-serif text-[11px] text-[#7D684E] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
+                      ? "rounded-md px-1.5 py-0.5 font-sans text-[12px] opacity-75 hover:bg-current/[0.06] hover:opacity-100 disabled:opacity-35 cursor-pointer"
+                      : "rounded-md px-1.5 py-0.5 font-sans text-[12px] text-[#6E5A42] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
                   }
                 >
                   *动作*
@@ -1156,8 +1173,8 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                   title="包裹为角色台词 “台词”（快捷键 Alt+2）"
                   className={
                     modernStage
-                      ? "rounded px-1 py-0.5 font-serif text-[11px] opacity-65 hover:opacity-100 disabled:opacity-35 cursor-pointer"
-                      : "rounded px-1 py-0.5 font-serif text-[11px] text-[#7D684E] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
+                      ? "rounded-md px-1.5 py-0.5 font-sans text-[12px] opacity-75 hover:bg-current/[0.06] hover:opacity-100 disabled:opacity-35 cursor-pointer"
+                      : "rounded-md px-1.5 py-0.5 font-sans text-[12px] text-[#6E5A42] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
                   }
                 >
                   “台词”
@@ -1170,8 +1187,8 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                   title="包裹为场外注释 （OOC：）（快捷键 Alt+3）"
                   className={
                     modernStage
-                      ? "rounded px-1 py-0.5 font-serif text-[11px] opacity-65 hover:opacity-100 disabled:opacity-35 cursor-pointer"
-                      : "rounded px-1 py-0.5 font-serif text-[11px] text-[#7D684E] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
+                      ? "rounded-md px-1.5 py-0.5 font-sans text-[12px] opacity-75 hover:bg-current/[0.06] hover:opacity-100 disabled:opacity-35 cursor-pointer"
+                      : "rounded-md px-1.5 py-0.5 font-sans text-[12px] text-[#6E5A42] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
                   }
                 >
                   OOC
@@ -1190,26 +1207,13 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                 title={`添加图片附件（最多 ${MAX_ATTACHMENTS} 张，支持 Ctrl+V 粘贴或拖拽，单张 < 6 MiB）`}
                 className={
                   modernStage
-                    ? "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] opacity-75 hover:opacity-100 disabled:opacity-35 cursor-pointer"
-                    : "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] text-[#6E5A42] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
+                    ? "inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-sans text-[12px] opacity-80 hover:bg-current/[0.06] hover:opacity-100 disabled:opacity-35 cursor-pointer"
+                    : "inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-sans text-[12px] text-[#6E5A42] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
                 }
               >
-                <svg
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.35"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="h-3.5 w-3.5"
-                  aria-hidden="true"
-                >
-                  <rect x="2" y="3" width="12" height="10" rx="1.6" />
-                  <circle cx="5.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
-                  <path d="M2.5 11.5 L6 8.2 L8.8 10.6 L10.8 8.8 L13.5 11.5" />
-                </svg>
+                <ImageIcon className="h-4 w-4" />
                 {attachments.length > 0 && (
-                  <span className="font-mono text-[10px] font-semibold text-[#9E3B49]">
+                  <span className="font-mono text-[11.5px] font-semibold text-[#9E3B49]">
                     {attachments.length}
                   </span>
                 )}
@@ -1224,12 +1228,13 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                 }}
                 className={
                   modernStage
-                    ? "rounded px-1.5 py-0.5 font-serif text-[12.5px] leading-tight opacity-80 hover:opacity-100 cursor-pointer"
-                    : "rounded px-1.5 py-0.5 font-serif text-[12.5px] leading-tight text-[#6E5A42] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] cursor-pointer"
+                    ? "inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 font-sans text-[12.5px] leading-tight opacity-80 hover:bg-current/[0.06] hover:opacity-100 cursor-pointer"
+                    : "inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 font-sans text-[12.5px] leading-tight text-[#6E5A42] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] cursor-pointer"
                 }
                 title="收起底部输入栏，释放更多浏览空间"
               >
-                收起 ▾
+                <span>收起</span>
+                <ChevronDownIcon className="h-3.5 w-3.5 opacity-80" />
               </button>
             )}
             {sending ? (
