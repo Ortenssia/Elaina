@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { commandBus, type ModelCatalogSnapshot } from "../../Service/commandBus";
+import { commandBus } from "../../Service/commandBus";
 import {
   broadcastTheaterHostEvent,
   purgeSandboxProxyCache,
@@ -31,7 +31,6 @@ import {
   type TheaterStageBeat,
   type TheaterStateSnapshot,
   type TheaterStoryNode,
-  type TheaterTurn,
   type TheaterTurnMetrics,
   type TheaterUniversalResolvedTheme,
   type TheaterUniversalStatusConfig,
@@ -47,7 +46,7 @@ import {
   THEATER_OPEN_GLOSS_TARGET_EVENT,
   type TheaterOpenGlossTargetDetail,
 } from "./TheaterStyledRun";
-import type { CodexSection, TheaterCodexWorldbookJump } from "./TheaterCodexView";
+import type { CodexSection } from "./TheaterCodexView";
 import {
   classifyCardOpenings,
   findMatchingHostOpeningScript,
@@ -103,7 +102,6 @@ import {
   subscribeQuickReplySets,
   TheaterQuickReplyBar,
   type QuickReplyEntry,
-  type QuickReplySet,
 } from "./TheaterQuickReplyBar";
 import { TheaterStatusDockWing } from "./TheaterStatusDockWing";
 import { TheaterManuscriptStage } from "./TheaterManuscriptStage";
@@ -125,10 +123,7 @@ import {
   useTheaterSessionController,
   type TheaterWarmModuleCache,
 } from "./hooks/useTheaterSessionController";
-import {
-  useTheaterTurnRunner,
-  type TheaterSpresetPhase,
-} from "./hooks/useTheaterTurnRunner";
+import { useTheaterTurnRunner } from "./hooks/useTheaterTurnRunner";
 import { useTheaterDrawingController } from "./hooks/useTheaterDrawingController";
 import { useTheaterReader } from "./hooks/useTheaterReader";
 import { useTheaterContextMenus } from "./hooks/useTheaterContextMenus";
@@ -137,17 +132,34 @@ import { useTheaterKeyboardShortcuts } from "./hooks/useTheaterKeyboardShortcuts
 import {
   TheaterSessionSearchBar,
   type TheaterChapterIndexEntry,
-  type TheaterContextMenuState,
   type TheaterSearchMatch,
   type TheaterSelectionAnchor,
 } from "./TheaterInteractionOverlays";
 import {
-  loadTheaterTypographyConfig,
   resolveTurnCostUsd,
   saveTheaterTypographyConfig,
   subscribeTheaterTypography,
   type TheaterTypographyConfig,
 } from "./theaterTypography";
+import {
+  shallowEqual,
+  theaterCatalogStore,
+  theaterMemoryStore,
+  theaterOverlayStore,
+  theaterReaderStore,
+  theaterSessionStore,
+  theaterVisualStore,
+  useSyncTheaterCatalogBridge,
+  useSyncTheaterMemoryBridge,
+  useSyncTheaterReaderDossier,
+  useSyncTheaterSessionBridge,
+  useSyncTheaterVisualBridge,
+  useTheaterCatalogStore,
+  useTheaterMemoryStore,
+  useTheaterOverlayWindowState,
+  useTheaterReaderWindowState,
+  useTheaterSessionWindowState,
+} from "./stores";
 import {
   isTheaterMobileRuntime,
   useIsCompactViewport,
@@ -181,7 +193,194 @@ const EMPTY_HYDRATION_CAPABILITY: SandboxSessionHydrationCapability = {
 export default function TheaterWindow() {
   const isMobileRuntime = useMemo(() => isTheaterMobileRuntime(), []);
   const isCompactViewport = useIsCompactViewport();
-  const [streamingTurn, setStreamingTurn] = useState<TheaterTurn | null>(null);
+
+  // Domain 1: Session & turn-lifecycle external store
+  const {
+    streamingTurn,
+    liveAtmosphere,
+    sending,
+    stopping,
+    spresetPhase,
+    universalStatusRunning,
+    universalStatusSaving,
+    runtimeConfig,
+    modelCatalog,
+    isWindowMaximized,
+  } = useTheaterSessionWindowState();
+  const {
+    setStreamingTurn,
+    setLiveAtmosphere,
+    setSending,
+    setStopping,
+    setSpresetPhase,
+    setUniversalStatusRunning,
+    setUniversalStatusSaving,
+    setRuntimeConfig,
+    setModelCatalog,
+    setIsWindowMaximized,
+  } = theaterSessionStore;
+
+  // Domain 2: Overlay/drawer/modal visibility, popovers, search & toast store
+  const {
+    drawerOpen,
+    backlogOpen,
+    consciousnessOpen,
+    notesOpen,
+    notesTab,
+    workshopOpen,
+    codexOpen,
+    codexInitialSection,
+    codexInitialPresetSubTab,
+    wideWidgetModalOpen,
+    chapterJumpOpen,
+    shortcutsHelpOpen,
+    presetTuningOpen,
+    syncOpen,
+    openingPickerState,
+    selectionAnchor,
+    contextMenu,
+    modelMenuOpen,
+    viewMenuOpen,
+    directorPopoverOpen,
+    sparksPopoverOpen,
+    toolkitMenuOpen,
+    metricsPopoverOpen,
+    closeLocalPopoversNonce,
+    searchOpen,
+    searchQuery,
+    searchMatchIdx,
+    notice,
+    dragOver,
+  } = useTheaterOverlayWindowState();
+  const {
+    setDrawerOpen,
+    setBacklogOpen,
+    setConsciousnessOpen,
+    setNotesOpen,
+    setNotesTab,
+    setWorkshopOpen,
+    setCodexOpen,
+    setCodexInitialSection,
+    setCodexInitialPresetSubTab,
+    setCodexInitialWorldbookSeed,
+    setCodexInitialWorldbookJump,
+    setCodexInitialModelTarget,
+    setWideWidgetModalOpen,
+    setChapterJumpOpen,
+    setShortcutsHelpOpen,
+    setPresetTuningOpen,
+    setSyncOpen,
+    setOpeningPickerState,
+    setSelectionAnchor,
+    setContextMenu,
+    setModelMenuOpen,
+    setViewMenuOpen,
+    setDirectorPopoverOpen,
+    setSparksPopoverOpen,
+    setToolkitMenuOpen,
+    setMetricsPopoverOpen,
+    setCloseLocalPopoversNonce,
+    setSearchOpen,
+    setSearchQuery,
+    setSearchMatchIdx,
+    setDragOver,
+  } = theaterOverlayStore;
+
+  // Domain 3: Memory / Notes / Chronicles / Consciousness store
+  // (Draft inputs stay isolated in NotesDrawerSlot so typing never re-renders TheaterWindow.)
+  const {
+    consciousnessSavingLocal,
+    savingMemoryTables,
+    refreshingMemoryTables,
+    compactionKeepRecent,
+    compactionBatchSize,
+  } = useTheaterMemoryStore(
+    (s) => ({
+      consciousnessSavingLocal: s.consciousnessSavingLocal,
+      savingMemoryTables: s.savingMemoryTables,
+      refreshingMemoryTables: s.refreshingMemoryTables,
+      compactionKeepRecent: s.compactionDraft.keepRecentRawChapters,
+      compactionBatchSize: s.compactionDraft.archiveBatchSize,
+    }),
+    shallowEqual,
+  );
+  const {
+    setConsciousnessSavingLocal,
+    setSavingMemoryTables,
+    setRefreshingMemoryTables,
+    setNoteAuthorDraft,
+    setNoteDepthDraft,
+    setNoteRoleDraft,
+    setNoteSummaryDraft,
+    setCompactionDraft,
+    setArchivingBatch,
+    setConsolidatingChronicles,
+    setEditingChronicleId,
+    setSavingNotes,
+    setSummarizingSession,
+  } = theaterMemoryStore;
+
+  // Domain 4: Reader pagination, audio/foley, typography & stage layout preferences store
+  const {
+    typography,
+    tavernStreamMode,
+    tavernShowLeftFolio,
+    grimoireLeftFolioCollapsed,
+    composerCollapsed,
+    presetHtmlSkinMode,
+    cardStageThemes,
+    statusDockOpenByCard,
+    dockWidthByCard,
+    multiSpeakerEnabled,
+    quickReplySets,
+    quickReplyBarOpen,
+    viewingPageIndex,
+    beatIndex,
+    beatRevealDone,
+    revealNonce,
+    pageFlipMode,
+    autoPlay,
+    voiceOn,
+    audioPlaying,
+    zenMode,
+    zenComposerExpanded,
+    dockPanelTab,
+    dockReloadCount,
+    leftStatusExpanded,
+    dossierViewOverride,
+    thinkingExpanded,
+  } = useTheaterReaderWindowState();
+  const {
+    setTypography,
+    setTavernStreamMode,
+    setTavernShowLeftFolio,
+    setGrimoireLeftFolioCollapsed,
+    setComposerCollapsed,
+    setMultiSpeakerEnabled,
+    setQuickReplySets,
+    setQuickReplyBarOpen,
+    setViewingPageIndex,
+    setBeatIndex,
+    setBeatRevealDone,
+    setRevealNonce,
+    setPageFlipMode,
+    setAutoPlay,
+    setVoiceOn,
+    setAudioPlaying,
+    setZenMode,
+    setZenComposerExpanded,
+    setDockPanelTab,
+    setDockReloadCount,
+    setLeftStatusExpanded,
+    setDossierViewOverride,
+    setThinkingExpanded,
+    setLeftDossierView,
+  } = theaterReaderStore;
+
+  // Domain 5: Catalog Bookcase Drawer search slice
+  const drawerSearch = useTheaterCatalogStore((s) => s.drawerSearch);
+
+  // Local DOM/composer/sparks/sandbox micro-states scoped strictly to TheaterWindow
   const [restoreComposerDraft, setRestoreComposerDraft] = useState<{
     id: number;
     text: string;
@@ -189,87 +388,10 @@ export default function TheaterWindow() {
   } | null>(null);
   const composerDraftSeqRef = useRef(0);
   const [composerFocusNonce, setComposerFocusNonce] = useState(0);
-  const [selectionAnchor, setSelectionAnchor] = useState<TheaterSelectionAnchor | null>(null);
-  const [contextMenu, setContextMenu] = useState<TheaterContextMenuState | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchMatchIdx, setSearchMatchIdx] = useState(0);
-  const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
-  const [chapterJumpOpen, setChapterJumpOpen] = useState(false);
-  const [syncOpen, setSyncOpen] = useState(false);
-  const [quickReplySets, setQuickReplySets] = useState<QuickReplySet[]>(() =>
-    loadQuickReplySets(),
-  );
-  const [quickReplyBarOpen, setQuickReplyBarOpen] = useState<boolean>(
-    () => quickReplySets.length > 0,
-  );
   const [charVarsOverridesByCardId, setCharVarsOverridesByCardId] = useState<
     Record<string, Record<string, string>>
   >({});
-  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
-  const [liveAtmosphere, setLiveAtmosphere] = useState<{
-    lighting?: string | null;
-    bgmMood?: string | null;
-    weather?: TheaterWeatherKind;
-  } | null>(null);
-
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [consciousnessOpen, setConsciousnessOpen] = useState(false);
-  const [consciousnessSavingLocal, setConsciousnessSavingLocal] = useState(false);
-  const [universalStatusRunning, setUniversalStatusRunning] = useState(false);
-  const [universalStatusSaving, setUniversalStatusSaving] = useState(false);
-  const [backlogOpen, setBacklogOpen] = useState(false);
-  const [notesOpen, setNotesOpen] = useState(false);
-  const [notesTab, setNotesTab] = useState<"persona" | "chronicles" | "tables">("chronicles");
-  const [savingMemoryTables, setSavingMemoryTables] = useState(false);
-  const [refreshingMemoryTables, setRefreshingMemoryTables] = useState(false);
-  const [directorPopoverOpen, setDirectorPopoverOpen] = useState(false);
-  const [noteAuthorDraft, setNoteAuthorDraft] = useState("");
-  const [noteDepthDraft, setNoteDepthDraft] = useState(4);
-  const [noteRoleDraft, setNoteRoleDraft] = useState<"system" | "user" | "assistant">("system");
-  const [noteSummaryDraft, setNoteSummaryDraft] = useState("");
-  const [compactionDraft, setCompactionDraft] = useState<TheaterCompactionSettings>({
-    pruneOldStatusBlocks: true,
-    keepRecentStatusTurns: 2,
-    keepRecentRawChapters: 6,
-    archiveBatchSize: 10,
-    summaryProvider: null,
-    summaryModel: null,
-    autoArchiveEnabled: false,
-    autoConsolidateThreshold: 4,
-    historyRagEnabled: true,
-    customSummaryPrompt: null,
-  });
-  const [archivingBatch, setArchivingBatch] = useState(false);
-  const [consolidatingChronicles, setConsolidatingChronicles] = useState(false);
-  const [editingChronicleId, setEditingChronicleId] = useState<string | null>(null);
-  const [editingChronicleTitle, setEditingChronicleTitle] = useState("");
-  const [editingChronicleContent, setEditingChronicleContent] = useState("");
-  const [savingNotes, setSavingNotes] = useState(false);
-  const [summarizingSession, setSummarizingSession] = useState(false);
-  const [codexOpen, setCodexOpen] = useState(false);
-  const [workshopOpen, setWorkshopOpen] = useState(false);
   const workshopDirtyRef = useRef(false);
-  const [codexInitialSection, setCodexInitialSection] = useState<CodexSection>("presets");
-  const [codexInitialPresetSubTab, setCodexInitialPresetSubTab] = useState<
-    "basic" | "tuning" | "spreset" | undefined
-  >(undefined);
-  const [codexInitialWorldbookSeed, setCodexInitialWorldbookSeed] = useState<{
-    id: number;
-    name: string;
-    content: string;
-  } | null>(null);
-  const [codexInitialWorldbookJump, setCodexInitialWorldbookJump] =
-    useState<TheaterCodexWorldbookJump | null>(null);
-  const [codexInitialModelTarget, setCodexInitialModelTarget] = useState<{
-    provider: string;
-    model: string;
-  } | null>(null);
-  const [toolkitMenuOpen, setToolkitMenuOpen] = useState(false);
-  const [closeLocalPopoversNonce, setCloseLocalPopoversNonce] = useState(0);
-  const [typography, setTypography] = useState<TheaterTypographyConfig>(() =>
-    loadTheaterTypographyConfig(),
-  );
 
   // Sync persisted tactile foley profile & master volume into the acoustic engine live
   useEffect(() => {
@@ -278,29 +400,9 @@ export default function TheaterWindow() {
       volume: typography.foleyVolume,
     });
   }, [typography.foleyProfile, typography.foleyVolume]);
-  const [runtimeConfig, setRuntimeConfig] = useState<
-    Awaited<ReturnType<typeof commandBus.getRuntimeConfig>> | null
-  >(null);
-  const [modelCatalog, setModelCatalog] = useState<ModelCatalogSnapshot | null>(null);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [viewMenuOpen, setViewMenuOpen] = useState(false);
-  const [metricsPopoverOpen, setMetricsPopoverOpen] = useState(false);
-  const [openingPickerState, setOpeningPickerState] = useState<{
-    card: TheaterCharacterCard;
-    mode: "switch_current" | "pick_for_new";
-  } | null>(null);
-  const [presetTuningOpen, setPresetTuningOpen] = useState(false);
-  const [savingPresetTuning, setSavingPresetTuning] = useState(false);
-  const [tavernStreamMode, setTavernStreamMode] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("elaina_theater_tavern_stream_mode") === "1";
-    } catch {
-      return false;
-    }
-  });
+
   const activeCardIdRef = useRef<string | null>(null);
   const [switchingGreeting, setSwitchingGreeting] = useState(false);
-  const [sparksPopoverOpen, setSparksPopoverOpen] = useState(false);
   const [sparksStyleHint, setSparksStyleHint] = useState<string>("综合");
   const [generatingSparksKey, setGeneratingSparksKey] = useState<string | null>(null);
   const [expandingSparkIdx, setExpandingSparkIdx] = useState<number | null>(null);
@@ -312,19 +414,7 @@ export default function TheaterWindow() {
   const latestStageTurnIdRef = useRef<string | null>(null);
   const sparksCacheRef = useRef(sparksCacheByKey);
   sparksCacheRef.current = sparksCacheByKey;
-  const [thinkingExpanded, setThinkingExpanded] = useState<boolean | null>(null);
-  const [leftStatusExpanded, setLeftStatusExpanded] = useState(false);
-  const [dossierViewOverride, setDossierViewOverride] = useState<"grimoire" | "card_html" | null>(
-    null,
-  );
-  const setLeftDossierView = useCallback(
-    (action: React.SetStateAction<"grimoire" | "card_html">) => {
-      setDossierViewOverride((prev) =>
-        typeof action === "function" ? action(prev ?? "grimoire") : action,
-      );
-    },
-    [],
-  );
+
   const handleChangeLeftDossierView = useCallback(
     (view: "grimoire" | "card_html") => {
       setLeftDossierView(view);
@@ -332,59 +422,9 @@ export default function TheaterWindow() {
         setLeftStatusExpanded(true);
       }
     },
-    [setLeftDossierView],
+    [setLeftDossierView, setLeftStatusExpanded],
   );
-  const [dockPanelTab, setDockPanelTab] = useState<"auto" | "ledger" | "grimoire" | "card_html">(
-    "auto",
-  );
-  const [wideWidgetModalOpen, setWideWidgetModalOpen] = useState(false);
-  const [cardStageThemes, setCardStageThemes] = useState<Record<string, TheaterStageSurfaceTheme>>(() => {
-    try {
-      const raw = localStorage.getItem("elaina_theater_card_stage_themes");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") return parsed as Record<string, TheaterStageSurfaceTheme>;
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return {};
-  });
-  const [statusDockOpenByCard, setStatusDockOpenByCard] = useState<Record<string, boolean>>(() => {
-    try {
-      const raw = localStorage.getItem("elaina_theater_status_dock_open_by_card");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") return parsed as Record<string, boolean>;
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return {};
-  });
-  const [tavernShowLeftFolio, setTavernShowLeftFolio] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("elaina_theater_tavern_show_left_folio") === "1";
-    } catch {
-      return false;
-    }
-  });
-  const [grimoireLeftFolioCollapsed, setGrimoireLeftFolioCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("elaina_theater_grimoire_left_folio_collapsed") === "1";
-    } catch {
-      return false;
-    }
-  });
-  const [composerCollapsed, setComposerCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("elaina_theater_composer_collapsed") === "1";
-    } catch {
-      return false;
-    }
-  });
-  const [zenMode, setZenMode] = useState<boolean>(false);
-  const [zenComposerExpanded, setZenComposerExpanded] = useState<boolean>(false);
+
   const [spreadWidthPx, setSpreadWidthPx] = useState<number>(0);
   const spreadContainerRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -399,23 +439,13 @@ export default function TheaterWindow() {
       setComposerCollapsed(false);
       setZenComposerExpanded(true);
     }
-  }, [restoreComposerDraft]);
+  }, [restoreComposerDraft, setComposerCollapsed, setZenComposerExpanded]);
   useEffect(() => {
     if (composerFocusNonce > 0 && zenMode) {
       setZenComposerExpanded(true);
     }
-  }, [composerFocusNonce, zenMode]);
-  const [dockReloadCount, setDockReloadCount] = useState(0);
-  const [dockWidthByCard, setDockWidthByCard] = useState<Record<string, number>>(() => {
-    try {
-      const raw = window.localStorage.getItem("elaina.theater.dockWidthByCard");
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-      return {};
-    }
-  });
+  }, [composerFocusNonce, zenMode, setZenComposerExpanded]);
+
   const [scriptShortcutsState, setScriptShortcutsState] = useState<{
     buttons: TheaterScriptShortcutItem[];
     hasHostWidget: boolean;
@@ -498,30 +528,7 @@ export default function TheaterWindow() {
   const handleToggleScriptViewport = useCallback(() => {
     setScriptViewportExpanded((v) => !v);
   }, []);
-  const [presetHtmlSkinMode, setPresetHtmlSkinMode] = useState<"auto" | "show" | "hide">(() => {
-    try {
-      const saved = localStorage.getItem("elaina_theater_preset_html_skin_mode");
-      if (saved === "show" || saved === "hide" || saved === "auto") return saved;
-    } catch {
-      // ignore storage errors
-    }
-    return "auto";
-  });
 
-  // Direct turn-by-turn book page navigation (null = pinned to latest page)
-  const [viewingPageIndex, setViewingPageIndex] = useState<number | null>(null);
-  const [beatIndex, setBeatIndex] = useState(0);
-  const [beatRevealDone, setBeatRevealDone] = useState(true);
-  const [revealNonce, setRevealNonce] = useState(0);
-  const [autoPlay, setAutoPlay] = useState(false);
-  const [voiceOn, setVoiceOn] = useState(() => !isTheaterMobileRuntime());
-  const [multiSpeakerEnabled, setMultiSpeakerEnabled] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("elaina:theater:multi-speaker") === "1";
-    } catch {
-      return false;
-    }
-  });
   const lastNonSilentFoleyProfileRef = useRef<string>(
     typography.foleyProfile !== "silent" ? typography.foleyProfile : "study",
   );
@@ -542,18 +549,8 @@ export default function TheaterWindow() {
         return next;
       });
     },
-    [],
+    [setTypography],
   );
-  const [audioPlaying, setAudioPlaying] = useState(false);
-
-  const [sending, setSending] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [spresetPhase, setSpresetPhase] = useState<TheaterSpresetPhase>("idle");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [dragOver, setDragOver] = useState(false);
-
-  const [pageFlipMode, setPageFlipMode] = useState<"none" | "chapter" | "chapter-back" | "leaf">("none");
-  const [drawerSearch, setDrawerSearch] = useState("");
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -666,13 +663,16 @@ export default function TheaterWindow() {
     theaterFoley.dispose();
     if (pageFlipTimerRef.current !== null) window.clearTimeout(pageFlipTimerRef.current);
     if (wheelResetTimerRef.current !== null) window.clearTimeout(wheelResetTimerRef.current);
+    theaterOverlayStore.reset();
+    theaterMemoryStore.reset();
+    theaterVisualStore.reset();
+    theaterCatalogStore.reset();
+    theaterReaderStore.resetVolatile();
+    theaterSessionStore.resetVolatile();
   }, [stopAudioAndLease]);
 
   const showNotice = useCallback((msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => {
-      setNotice((prev) => (prev === msg ? null : prev));
-    }, 3600);
+    theaterOverlayStore.showNotice(msg);
   }, []);
 
   const handleBeforeSessionSwitch = useCallback(() => {
@@ -1750,15 +1750,7 @@ export default function TheaterWindow() {
     (nextTheme: TheaterStageSurfaceTheme) => {
       if (!activeCard?.id) return;
       theaterFoley.playClick("soft");
-      setCardStageThemes((prev) => {
-        const updated = { ...prev, [activeCard.id]: nextTheme };
-        try {
-          localStorage.setItem("elaina_theater_card_stage_themes", JSON.stringify(updated));
-        } catch {
-          // ignore storage errors
-        }
-        return updated;
-      });
+      theaterReaderStore.persistCardStageTheme(activeCard.id, nextTheme);
       const label =
         nextTheme === "adaptive"
           ? "自适应（随卡变色，零复古干扰）"
@@ -1778,21 +1770,7 @@ export default function TheaterWindow() {
     (nextOrUpdater: boolean | ((prev: boolean) => boolean)) => {
       const cardId = activeCard?.id;
       if (!cardId) return;
-      setStatusDockOpenByCard((prev) => {
-        const cur = Boolean(prev[cardId]);
-        const nextVal =
-          typeof nextOrUpdater === "function" ? nextOrUpdater(cur) : nextOrUpdater;
-        const updated = { ...prev, [cardId]: nextVal };
-        try {
-          localStorage.setItem(
-            "elaina_theater_status_dock_open_by_card",
-            JSON.stringify(updated),
-          );
-        } catch {
-          // ignore storage errors
-        }
-        return updated;
-      });
+      theaterReaderStore.persistStatusDockOpenForCard(cardId, nextOrUpdater);
     },
     [activeCard?.id],
   );
@@ -2040,20 +2018,7 @@ export default function TheaterWindow() {
     (nextWidthPx: number | null) => {
       const cardId = activeCard?.id;
       if (!cardId) return;
-      setDockWidthByCard((prev) => {
-        const next = { ...prev };
-        if (nextWidthPx === null) {
-          delete next[cardId];
-        } else {
-          next[cardId] = nextWidthPx;
-        }
-        try {
-          window.localStorage.setItem("elaina.theater.dockWidthByCard", JSON.stringify(next));
-        } catch {
-          // ignore storage quota errors
-        }
-        return next;
-      });
+      theaterReaderStore.persistDockWidthForCard(cardId, nextWidthPx);
     },
     [activeCard?.id],
   );
@@ -3080,8 +3045,8 @@ export default function TheaterWindow() {
       }
     }
     const unarchivedCount = pathNodeIds.filter((id) => !hiddenIds.has(id)).length;
-    const keepRecent = Math.max(1, compactionDraft.keepRecentRawChapters || 6);
-    const batchSize = Math.max(2, compactionDraft.archiveBatchSize || 10);
+    const keepRecent = Math.max(1, compactionKeepRecent || 6);
+    const batchSize = Math.max(2, compactionBatchSize || 10);
     const eligibleCount = Math.max(0, unarchivedCount - keepRecent);
     const nextBatchCount = Math.min(eligibleCount, batchSize);
     const activeSmallCount = onBranch.filter((c) => c.enabled && c.tier === "small").length;
@@ -3096,7 +3061,7 @@ export default function TheaterWindow() {
       activeSmallCount,
       archiveRecommended,
     };
-  }, [stagePages, activeSession?.chronicles, compactionDraft.keepRecentRawChapters, compactionDraft.archiveBatchSize]);
+  }, [stagePages, activeSession?.chronicles, compactionKeepRecent, compactionBatchSize]);
 
   const chapterIndexEntries = useMemo<TheaterChapterIndexEntry[]>(() => {
     const bookmarkRailHidden =
@@ -3169,7 +3134,8 @@ export default function TheaterWindow() {
   ]);
 
   const handleSaveStoryNotes = useCallback(async () => {
-    if (!activeSession || savingNotes) return;
+    const mem = theaterMemoryStore.getState();
+    if (!activeSession || mem.savingNotes) return;
     const capturedSessionId = activeSession.id;
     setSavingNotes(true);
     try {
@@ -3178,11 +3144,11 @@ export default function TheaterWindow() {
         userNameOverride: noteUserNameOverrideDraft.trim()
           ? noteUserNameOverrideDraft.trim()
           : null,
-        authorNote: noteAuthorDraft,
-        authorNoteDepth: Math.max(0, Math.min(24, Math.round(noteDepthDraft || 0))),
-        authorNoteRole: noteRoleDraft,
-        storySummary: noteSummaryDraft,
-        compaction: compactionDraft,
+        authorNote: mem.noteAuthorDraft,
+        authorNoteDepth: Math.max(0, Math.min(24, Math.round(mem.noteDepthDraft || 0))),
+        authorNoteRole: mem.noteRoleDraft,
+        storySummary: mem.noteSummaryDraft,
+        compaction: mem.compactionDraft,
       });
       if (activeSessionIdRef.current === capturedSessionId) {
         theaterFoley.playWaxSeal();
@@ -3201,29 +3167,26 @@ export default function TheaterWindow() {
     }
   }, [
     activeSession,
-    savingNotes,
     notePersonaDraft,
     noteUserNameOverrideDraft,
-    noteAuthorDraft,
-    noteDepthDraft,
-    noteRoleDraft,
-    noteSummaryDraft,
-    compactionDraft,
     refreshTheaterCatalog,
+    setActiveSession,
+    setSavingNotes,
     showNotice,
   ]);
 
   const handleArchiveBatch = useCallback(async () => {
-    if (!activeSession || archivingBatch || sending) return;
+    const mem = theaterMemoryStore.getState();
+    if (!activeSession || mem.archivingBatch || sending) return;
     const capturedSessionId = activeSession.id;
     setArchivingBatch(true);
     try {
       // Persist any edited compaction strategy (e.g. dedicated summary model) first
-      await theaterApi.updateSettings(capturedSessionId, { compaction: compactionDraft });
+      await theaterApi.updateSettings(capturedSessionId, { compaction: mem.compactionDraft });
       if (activeSessionIdRef.current !== capturedSessionId) return;
       const res = await theaterApi.archiveBatch(capturedSessionId, {
-        batchSize: compactionDraft.archiveBatchSize,
-        keepRecent: compactionDraft.keepRecentRawChapters,
+        batchSize: mem.compactionDraft.archiveBatchSize,
+        keepRecent: mem.compactionDraft.keepRecentRawChapters,
       });
       if (activeSessionIdRef.current !== capturedSessionId) return;
       theaterFoley.playWaxSeal();
@@ -3236,14 +3199,15 @@ export default function TheaterWindow() {
     } finally {
       setArchivingBatch(false);
     }
-  }, [activeSession, archivingBatch, sending, compactionDraft, showNotice]);
+  }, [activeSession, sending, setActiveSession, setArchivingBatch, showNotice]);
 
   const handleConsolidateChronicles = useCallback(async () => {
-    if (!activeSession || consolidatingChronicles || sending) return;
+    const mem = theaterMemoryStore.getState();
+    if (!activeSession || mem.consolidatingChronicles || sending) return;
     const capturedSessionId = activeSession.id;
     setConsolidatingChronicles(true);
     try {
-      await theaterApi.updateSettings(capturedSessionId, { compaction: compactionDraft });
+      await theaterApi.updateSettings(capturedSessionId, { compaction: mem.compactionDraft });
       if (activeSessionIdRef.current !== capturedSessionId) return;
       const res = await theaterApi.consolidateChronicles(capturedSessionId);
       if (activeSessionIdRef.current !== capturedSessionId) return;
@@ -3257,7 +3221,7 @@ export default function TheaterWindow() {
     } finally {
       setConsolidatingChronicles(false);
     }
-  }, [activeSession, consolidatingChronicles, sending, compactionDraft, showNotice]);
+  }, [activeSession, sending, setActiveSession, setConsolidatingChronicles, showNotice]);
 
   const handleToggleChronicleHide = useCallback(
     async (entry: TheaterChronicleEntry) => {
@@ -3280,16 +3244,17 @@ export default function TheaterWindow() {
         }
       }
     },
-    [activeSession, showNotice],
+    [activeSession, setActiveSession, showNotice],
   );
 
   const handleSaveChronicleEdit = useCallback(async () => {
-    if (!activeSession || !editingChronicleId) return;
+    const mem = theaterMemoryStore.getState();
+    if (!activeSession || !mem.editingChronicleId) return;
     const capturedSessionId = activeSession.id;
     try {
-      const updated = await theaterApi.updateChronicle(capturedSessionId, editingChronicleId, {
-        title: editingChronicleTitle,
-        content: editingChronicleContent,
+      const updated = await theaterApi.updateChronicle(capturedSessionId, mem.editingChronicleId, {
+        title: mem.editingChronicleTitle,
+        content: mem.editingChronicleContent,
       });
       if (activeSessionIdRef.current !== capturedSessionId) return;
       theaterFoley.playWaxSeal();
@@ -3301,7 +3266,7 @@ export default function TheaterWindow() {
         showNotice(`保存卷宗失败：${String(err)}`);
       }
     }
-  }, [activeSession, editingChronicleId, editingChronicleTitle, editingChronicleContent, showNotice]);
+  }, [activeSession, setActiveSession, setEditingChronicleId, showNotice]);
 
   const handleDeleteChronicle = useCallback(
     async (entry: TheaterChronicleEntry) => {
@@ -3311,7 +3276,9 @@ export default function TheaterWindow() {
         const updated = await theaterApi.deleteChronicle(capturedSessionId, entry.id);
         if (activeSessionIdRef.current !== capturedSessionId) return;
         setActiveSession(updated);
-        if (editingChronicleId === entry.id) setEditingChronicleId(null);
+        if (theaterMemoryStore.getState().editingChronicleId === entry.id) {
+          setEditingChronicleId(null);
+        }
         showNotice(`已移除「${entry.title}」（对应旧幕原文已恢复可见）`);
       } catch (err) {
         if (activeSessionIdRef.current === capturedSessionId) {
@@ -3319,7 +3286,7 @@ export default function TheaterWindow() {
         }
       }
     },
-    [activeSession, editingChronicleId, showNotice],
+    [activeSession, setActiveSession, setEditingChronicleId, showNotice],
   );
 
   const handlePromoteChronicle = useCallback(
@@ -3342,11 +3309,11 @@ export default function TheaterWindow() {
         }
       }
     },
-    [activeSession, refreshTheaterCatalog, showNotice],
+    [activeSession, refreshTheaterCatalog, setActiveSession, showNotice],
   );
 
   const handleSummarizeCurrentSession = useCallback(async () => {
-    if (!activeSession || summarizingSession || sending) return;
+    if (!activeSession || theaterMemoryStore.getState().summarizingSession || sending) return;
     const capturedSessionId = activeSession.id;
     theaterFoley.playClick("brass");
     setSummarizingSession(true);
@@ -3363,7 +3330,7 @@ export default function TheaterWindow() {
     } finally {
       setSummarizingSession(false);
     }
-  }, [activeSession, summarizingSession, sending, showNotice]);
+  }, [activeSession, sending, setActiveSession, setNoteSummaryDraft, setSummarizingSession, showNotice]);
 
   // ── Stable memoized collections & callbacks so 31 FPS streaming never breaks React.memo ──
   const streamHistoryPages = useMemo(
@@ -5121,6 +5088,198 @@ export default function TheaterWindow() {
     ],
   );
 
+  const handleFallbackToGrimoire = useCallback(() => {
+    void handleSetCardRenderMode("grimoire");
+  }, [handleSetCardRenderMode]);
+
+  const handleSyncCompleted = useCallback(() => {
+    void loadState();
+  }, [loadState]);
+
+  const inlineIllustrationCount = displayedStageTurn?.inlineIllustrations?.length ?? 0;
+  const inlinePendingCount = useMemo(
+    () =>
+      (displayedStageTurn?.inlineIllustrations ?? []).filter(
+        (i) => i.status !== "ready" || !i.imagePath,
+      ).length,
+    [displayedStageTurn?.inlineIllustrations],
+  );
+
+  // Publish hook-managed projections & latest handlers into each domain-scoped external store.
+  useSyncTheaterSessionBridge(
+    {
+      theaterSnapshot,
+      cards,
+      sessions,
+      activeSession,
+      activeCard,
+      activePreset,
+      displayedStageTurn,
+      currentStoryNode,
+      storyNodes,
+      totalPages,
+      activePageIndex,
+      displayedPageNumber,
+      effectiveProvider,
+      effectiveModel,
+      availableModelGroups,
+      effectiveRenderPipeline,
+      isMobileRuntime,
+    },
+    {
+      setTheaterSnapshot,
+      setActiveSession,
+      onUpdateStatData: handleWidgetUpdateStatDataStable,
+      onSetMessage: handleWidgetSetMessageStable,
+      onCreateMessages: handleWidgetCreateMessages,
+      onSendText: handleWidgetSendText,
+      onSetInput: handleWidgetSetInputStable,
+      onNotice: handleWidgetNoticeStable,
+      onFallbackToGrimoire: handleFallbackToGrimoire,
+      onSessionUpdated: handleWidgetSessionUpdatedStable,
+      onWorldbooksUpdated: handleWidgetWorldbooksUpdatedStable,
+      onGlobalVarsUpdated: handleWidgetGlobalVarsUpdatedStable,
+      onPresetUpdated: handleWidgetPresetUpdatedStable,
+      onCardUpdated: handleWidgetCardUpdatedStable,
+      onGlobalRegexUpdated: handleWidgetGlobalRegexUpdatedStable,
+      onTriggerContinue: handleWidgetTriggerContinueStable,
+    },
+  );
+
+  useSyncTheaterCatalogBridge(
+    {
+      bookcaseData,
+      expandedCardIds,
+      greetingSelections,
+      editingVoiceCardId,
+      voiceDraftMode,
+      voiceDraftModel,
+      voiceDraftLang,
+      voiceDraftRefAudio,
+      confirmDeleteSessionId,
+      renamingSessionId,
+      renameSessionDraft,
+      confirmDeleteCardId,
+    },
+    {
+      fileInputRef,
+      setExpandedCardIds,
+      setGreetingSelections,
+      setEditingVoiceCardId,
+      setVoiceDraftMode,
+      setVoiceDraftModel,
+      setVoiceDraftLang,
+      setVoiceDraftRefAudio,
+      setConfirmDeleteSessionId,
+      setRenamingSessionId,
+      setRenameSessionDraft,
+      setConfirmDeleteCardId,
+      onImportFiles: handleImportFiles,
+      onToggleMemoryScope: handleToggleMemoryScope,
+      onToggleFlowback: handleToggleFlowback,
+      onRefreshCatalog: refreshTheaterCatalog,
+      onSelectSession: handleSelectSession,
+      onCreateSessionForCard: handleCreateSessionForCard,
+      onHotPlaytestCard: handleHotPlaytestCard,
+      onEnsureFullCard: ensureFullCard,
+      onRenameSession: handleRenameSession,
+      onDeleteSession: handleDeleteSession,
+      onDeleteCard: handleDeleteCard,
+      onSaveCardVoice: handleSaveCardVoice,
+      onImportJsonlForCard: handleImportJsonlForCard,
+      onExportSessionJsonl: handleExportSessionJsonl,
+      onExportSessionLightNovel: handleExportSessionLightNovel,
+    },
+  );
+
+  useSyncTheaterMemoryBridge(
+    {
+      notePersonaDraft,
+      noteUserNameOverrideDraft,
+      personaAnalyzerRunning,
+      personaAnalyzerSaving: effectiveConsciousnessSaving,
+      branchChronicleStats,
+      availableGuestCards,
+      guestCardIds: activeSession?.guestCardIds,
+      speakerVoiceMap: activeSession?.speakerVoiceMap,
+    },
+    {
+      setNotePersonaDraft,
+      setNoteUserNameOverrideDraft,
+      onUpdateMemoryTables: handleUpdateMemoryTables,
+      onRefreshMemoryTables: handleRefreshMemoryTables,
+      onArchiveBatch: handleArchiveBatch,
+      onConsolidateChronicles: handleConsolidateChronicles,
+      onToggleChronicleHide: handleToggleChronicleHide,
+      onSaveChronicleEdit: handleSaveChronicleEdit,
+      onPromoteChronicle: handlePromoteChronicle,
+      onDeleteChronicle: handleDeleteChronicle,
+      onSummarizeCurrentSession: handleSummarizeCurrentSession,
+      onSaveStoryNotes: handleSaveStoryNotes,
+      onUpdatePersonaAnalyzer: handleUpdateConsciousnessAnalyzer,
+      onRunPersonaAnalyzer: handleRunPersonaAnalyzer,
+      onUpdatePersonaDossierEntry: handleUpdatePersonaDossierEntry,
+      onUpdateSessionCast: handleUpdateSessionCast,
+      onOpenStatusDockFromNotes: handleOpenStatusDockFromNotes,
+    },
+  );
+
+  useSyncTheaterVisualBridge(
+    {
+      cgStudioOpen,
+      cgOverlayPath,
+      drawingDraft,
+      compatibleDrawingProviders,
+      globalImagePrimary: runtimeConfig?.image_primary,
+      cgPromptDraft,
+      cgPromptUsedLlm,
+      cgPromptWarning: cgPromptWarning ?? null,
+      cgDraftingPrompt,
+      cgGenerating,
+      savingDrawingCfg,
+      extractingVisualDna: Boolean(extractingVisualDna),
+      inlinePlanning: inlineCgPlanning,
+      inlineRenderingAll: inlineCgBusyId === "*",
+      inlineIllustrationCount,
+      inlinePendingCount,
+      galleryOpen,
+      cardGalleryItems,
+      localGalleryScan,
+      loadingLocalGallery,
+      galleryAutoCacheOn,
+      galleryDownloadProgress,
+      lightboxState,
+    },
+    {
+      setCgStudioOpen,
+      setCgOverlayPath,
+      setDrawingDraft,
+      setCgPromptDraft,
+      onDraftCgPrompt: handleDraftCgPrompt,
+      onSaveDrawingConfig: handleSaveDrawingConfig,
+      onExtractVisualDna: handleExtractVisualDna,
+      onGenerateCg: handleGenerateCg,
+      onPlanInlineIllustrations: handlePlanInlineIllustrations,
+      onRenderAllInlineIllustrations: handleRenderAllInlineIllustrations,
+      setGalleryOpen,
+      setLocalGalleryScan,
+      setGalleryAutoCacheOn,
+      galleryDownloadCancelRef,
+      onDownloadGalleryUrls: handleDownloadGalleryUrls,
+      onRefreshLocalGallery: refreshLocalGallery,
+      setLightboxState,
+    },
+  );
+
+  useSyncTheaterReaderDossier({
+    hasStatusDossierContent,
+    leftDossierView,
+    totalFrontispieceStatusFields,
+    frontispieceStatusBlocks,
+    statusWidgets: cardHtmlWidgets.statusWidgets,
+    widgetSeedContext,
+  });
+
   return (
     <div
       data-stage-theme={activeStageTheme}
@@ -5250,12 +5409,7 @@ export default function TheaterWindow() {
         onSetCardRenderMode={(mode) => void handleSetCardRenderMode(mode)}
         onSetCardStageTheme={handleSetCardStageTheme}
         onSetPresetHtmlSkinMode={(mode) => {
-          setPresetHtmlSkinMode(mode);
-          try {
-            localStorage.setItem("elaina_theater_preset_html_skin_mode", mode);
-          } catch {
-            // ignore
-          }
+          theaterReaderStore.persistPresetHtmlSkinMode(mode);
         }}
         onPatchTypography={patchTypography}
         onAdjustFontSize={handleAdjustFontSize}
@@ -5942,209 +6096,10 @@ export default function TheaterWindow() {
 
       <TheaterSharedStylesContext.Provider value={preparedActiveTavernPage?.sharedStyles}>
       <TheaterStageOverlays
-        theaterSnapshot={theaterSnapshot}
-        setTheaterSnapshot={setTheaterSnapshot}
-        cards={cards}
-        sessions={sessions}
-        activeSession={activeSession}
-        setActiveSession={setActiveSession}
-        activeCard={activeCard}
-        activePreset={activePreset}
-        displayedStageTurn={displayedStageTurn}
-        currentStoryNode={currentStoryNode}
-        storyNodes={storyNodes}
-        totalPages={totalPages}
-        activePageIndex={activePageIndex}
-        displayedPageNumber={displayedPageNumber}
-        sending={sending}
-        effectiveProvider={effectiveProvider}
-        effectiveModel={effectiveModel}
-        availableModelGroups={availableModelGroups}
-        effectiveRenderPipeline={effectiveRenderPipeline}
-        drawerOpen={drawerOpen}
-        setDrawerOpen={setDrawerOpen}
-        fileInputRef={fileInputRef}
-        drawerSearch={drawerSearch}
-        setDrawerSearch={setDrawerSearch}
-        bookcaseData={bookcaseData}
-        expandedCardIds={expandedCardIds}
-        setExpandedCardIds={setExpandedCardIds}
-        greetingSelections={greetingSelections}
-        setGreetingSelections={setGreetingSelections}
-        editingVoiceCardId={editingVoiceCardId}
-        setEditingVoiceCardId={setEditingVoiceCardId}
-        voiceDraftMode={voiceDraftMode}
-        setVoiceDraftMode={setVoiceDraftMode}
-        voiceDraftModel={voiceDraftModel}
-        setVoiceDraftModel={setVoiceDraftModel}
-        voiceDraftLang={voiceDraftLang}
-        setVoiceDraftLang={setVoiceDraftLang}
-        voiceDraftRefAudio={voiceDraftRefAudio}
-        setVoiceDraftRefAudio={setVoiceDraftRefAudio}
-        confirmDeleteSessionId={confirmDeleteSessionId}
-        setConfirmDeleteSessionId={setConfirmDeleteSessionId}
-        renamingSessionId={renamingSessionId}
-        setRenamingSessionId={setRenamingSessionId}
-        renameSessionDraft={renameSessionDraft}
-        setRenameSessionDraft={setRenameSessionDraft}
-        confirmDeleteCardId={confirmDeleteCardId}
-        setConfirmDeleteCardId={setConfirmDeleteCardId}
-        onImportFiles={handleImportFiles}
-        onToggleMemoryScope={handleToggleMemoryScope}
-        onToggleFlowback={handleToggleFlowback}
-        onRefreshCatalog={refreshTheaterCatalog}
-        onSelectSession={handleSelectSession}
-        onCreateSessionForCard={handleCreateSessionForCard}
-        onHotPlaytestCard={handleHotPlaytestCard}
-        onEnsureFullCard={ensureFullCard}
-        onRenameSession={handleRenameSession}
-        onDeleteSession={handleDeleteSession}
-        onDeleteCard={handleDeleteCard}
-        onSaveCardVoice={handleSaveCardVoice}
-        onImportJsonlForCard={handleImportJsonlForCard}
-        onExportSessionJsonl={handleExportSessionJsonl}
-        onExportSessionLightNovel={handleExportSessionLightNovel}
-        backlogOpen={backlogOpen}
-        setBacklogOpen={setBacklogOpen}
+        workshopDirtyRef={workshopDirtyRef}
         onBranchTreeSelect={handleBranchTreeSelect}
         onBranchTreeDelete={handleBranchTreeDelete}
         onForkNode={handleForkNode}
-        availableGuestCards={availableGuestCards}
-        guestCardIds={activeSession?.guestCardIds}
-        speakerVoiceMap={activeSession?.speakerVoiceMap}
-        onUpdateSessionCast={handleUpdateSessionCast}
-        consciousnessOpen={consciousnessOpen}
-        setConsciousnessOpen={setConsciousnessOpen}
-        notesOpen={notesOpen}
-        setNotesOpen={setNotesOpen}
-        notesTab={notesTab}
-        setNotesTab={setNotesTab}
-        branchChronicleStats={branchChronicleStats}
-        compactionDraft={compactionDraft}
-        setCompactionDraft={setCompactionDraft}
-        archivingBatch={archivingBatch}
-        consolidatingChronicles={consolidatingChronicles}
-        editingChronicleId={editingChronicleId}
-        setEditingChronicleId={setEditingChronicleId}
-        editingChronicleTitle={editingChronicleTitle}
-        setEditingChronicleTitle={setEditingChronicleTitle}
-        editingChronicleContent={editingChronicleContent}
-        setEditingChronicleContent={setEditingChronicleContent}
-        savingMemoryTables={savingMemoryTables}
-        refreshingMemoryTables={refreshingMemoryTables}
-        savingNotes={savingNotes}
-        summarizingSession={summarizingSession}
-        notePersonaDraft={notePersonaDraft}
-        setNotePersonaDraft={setNotePersonaDraft}
-        noteUserNameOverrideDraft={noteUserNameOverrideDraft}
-        setNoteUserNameOverrideDraft={setNoteUserNameOverrideDraft}
-        noteDepthDraft={noteDepthDraft}
-        setNoteDepthDraft={setNoteDepthDraft}
-        noteRoleDraft={noteRoleDraft}
-        setNoteRoleDraft={setNoteRoleDraft}
-        noteAuthorDraft={noteAuthorDraft}
-        setNoteAuthorDraft={setNoteAuthorDraft}
-        noteSummaryDraft={noteSummaryDraft}
-        setNoteSummaryDraft={setNoteSummaryDraft}
-        onUpdateMemoryTables={handleUpdateMemoryTables}
-        onRefreshMemoryTables={handleRefreshMemoryTables}
-        onArchiveBatch={handleArchiveBatch}
-        onConsolidateChronicles={handleConsolidateChronicles}
-        onToggleChronicleHide={handleToggleChronicleHide}
-        onSaveChronicleEdit={handleSaveChronicleEdit}
-        onPromoteChronicle={handlePromoteChronicle}
-        onDeleteChronicle={handleDeleteChronicle}
-        onSummarizeCurrentSession={handleSummarizeCurrentSession}
-        onSaveStoryNotes={handleSaveStoryNotes}
-        personaAnalyzerRunning={personaAnalyzerRunning}
-        personaAnalyzerSaving={effectiveConsciousnessSaving}
-        onUpdatePersonaAnalyzer={handleUpdateConsciousnessAnalyzer}
-        onRunPersonaAnalyzer={handleRunPersonaAnalyzer}
-        onUpdatePersonaDossierEntry={handleUpdatePersonaDossierEntry}
-        workshopOpen={workshopOpen}
-        setWorkshopOpen={setWorkshopOpen}
-        workshopDirtyRef={workshopDirtyRef}
-        setStreamingTurn={setStreamingTurn}
-        setLiveAtmosphere={setLiveAtmosphere}
-        setViewingPageIndex={setViewingPageIndex}
-        setBeatIndex={setBeatIndex}
-        triggerPageFlip={triggerPageFlip}
-        codexOpen={codexOpen}
-        setCodexOpen={setCodexOpen}
-        codexInitialSection={codexInitialSection}
-        setCodexInitialSection={setCodexInitialSection}
-        codexInitialPresetSubTab={codexInitialPresetSubTab}
-        setCodexInitialPresetSubTab={setCodexInitialPresetSubTab}
-        codexInitialWorldbookSeed={codexInitialWorldbookSeed}
-        setCodexInitialWorldbookSeed={setCodexInitialWorldbookSeed}
-        codexInitialWorldbookJump={codexInitialWorldbookJump}
-        setCodexInitialWorldbookJump={setCodexInitialWorldbookJump}
-        codexInitialModelTarget={codexInitialModelTarget}
-        setCodexInitialModelTarget={setCodexInitialModelTarget}
-        cgStudioOpen={cgStudioOpen}
-        setCgStudioOpen={setCgStudioOpen}
-        drawingDraft={drawingDraft}
-        setDrawingDraft={setDrawingDraft}
-        compatibleDrawingProviders={compatibleDrawingProviders}
-        globalImagePrimary={runtimeConfig?.image_primary}
-        cgPromptDraft={cgPromptDraft}
-        setCgPromptDraft={setCgPromptDraft}
-        cgPromptUsedLlm={cgPromptUsedLlm}
-        cgPromptWarning={cgPromptWarning}
-        cgDraftingPrompt={cgDraftingPrompt}
-        cgGenerating={cgGenerating}
-        savingDrawingCfg={savingDrawingCfg}
-        extractingVisualDna={extractingVisualDna}
-        inlinePlanning={inlineCgPlanning}
-        inlineRenderingAll={inlineCgBusyId === "*"}
-        inlineIllustrationCount={displayedStageTurn?.inlineIllustrations?.length ?? 0}
-        inlinePendingCount={
-          (displayedStageTurn?.inlineIllustrations ?? []).filter(
-            (i) => i.status !== "ready" || !i.imagePath,
-          ).length
-        }
-        onDraftCgPrompt={handleDraftCgPrompt}
-        onSaveDrawingConfig={handleSaveDrawingConfig}
-        onExtractVisualDna={handleExtractVisualDna}
-        onGenerateCg={handleGenerateCg}
-        onPlanInlineIllustrations={handlePlanInlineIllustrations}
-        onRenderAllInlineIllustrations={handleRenderAllInlineIllustrations}
-        wideWidgetModalOpen={wideWidgetModalOpen}
-        setWideWidgetModalOpen={setWideWidgetModalOpen}
-        hasStatusDossierContent={hasStatusDossierContent}
-        leftDossierView={leftDossierView}
-        setLeftDossierView={setLeftDossierView}
-        totalFrontispieceStatusFields={totalFrontispieceStatusFields}
-        frontispieceStatusBlocks={frontispieceStatusBlocks}
-        statusWidgets={cardHtmlWidgets.statusWidgets}
-        widgetSeedContext={widgetSeedContext}
-        onUpdateStatData={handleWidgetUpdateStatDataStable}
-        onSetMessage={handleWidgetSetMessageStable}
-        onCreateMessages={handleWidgetCreateMessages}
-        onSendText={handleWidgetSendText}
-        onSetInput={handleWidgetSetInputStable}
-        onNotice={handleWidgetNoticeStable}
-        onFallbackToGrimoire={() => void handleSetCardRenderMode("grimoire")}
-        onSessionUpdated={handleWidgetSessionUpdatedStable}
-        onWorldbooksUpdated={handleWidgetWorldbooksUpdatedStable}
-        onGlobalVarsUpdated={handleWidgetGlobalVarsUpdatedStable}
-        onPresetUpdated={handleWidgetPresetUpdatedStable}
-        onCardUpdated={handleWidgetCardUpdatedStable}
-        onGlobalRegexUpdated={handleWidgetGlobalRegexUpdatedStable}
-        onTriggerContinue={handleWidgetTriggerContinueStable}
-        selectionAnchor={selectionAnchor}
-        setSelectionAnchor={setSelectionAnchor}
-        snippetSpeaking={isSelectionReaderActive}
-        onCopyText={copyTextToClipboard}
-        onQuoteSelectionToComposer={handleQuoteSelectionToComposer}
-        onRewriteSelectionWithDirector={handleRewriteSelectionWithDirector}
-        onAppendSelectionToNotes={handleAppendSelectionToNotes}
-        onAddSelectionToWorldbook={handleAddSelectionToWorldbook}
-        onSpeakSelectionSnippet={handleSpeakSelectionSnippet}
-        contextMenu={contextMenu}
-        setContextMenu={setContextMenu}
-        chapterJumpOpen={chapterJumpOpen}
-        setChapterJumpOpen={setChapterJumpOpen}
         chapterIndexEntries={chapterIndexEntries}
         deletingChapter={deletingChapter}
         onJumpToPage={jumpToPage}
@@ -6152,42 +6107,18 @@ export default function TheaterWindow() {
         pendingDeleteChapter={pendingDeleteChapter}
         setPendingDeleteChapter={setPendingDeleteChapter}
         onDeleteTreeNode={handleDeleteTreeNode}
-        shortcutsHelpOpen={shortcutsHelpOpen}
-        setShortcutsHelpOpen={setShortcutsHelpOpen}
-        openingPickerState={openingPickerState}
-        setOpeningPickerState={setOpeningPickerState}
         classifiedActiveOpenings={classifiedActiveOpenings}
         currentOpeningGreetingIndex={currentOpeningGreetingIndex}
         switchingGreeting={switchingGreeting}
         onSwitchOpeningGreeting={handleSwitchOpeningGreeting}
-        galleryOpen={galleryOpen}
-        setGalleryOpen={setGalleryOpen}
-        cardGalleryItems={cardGalleryItems}
-        localGalleryScan={localGalleryScan}
-        setLocalGalleryScan={setLocalGalleryScan}
-        loadingLocalGallery={loadingLocalGallery}
-        galleryAutoCacheOn={galleryAutoCacheOn}
-        setGalleryAutoCacheOn={setGalleryAutoCacheOn}
-        galleryDownloadProgress={galleryDownloadProgress}
-        galleryDownloadCancelRef={galleryDownloadCancelRef}
-        onDownloadGalleryUrls={handleDownloadGalleryUrls}
-        onRefreshLocalGallery={refreshLocalGallery}
-        lightboxState={lightboxState}
-        setLightboxState={setLightboxState}
-        presetTuningOpen={presetTuningOpen}
-        setPresetTuningOpen={setPresetTuningOpen}
-        savingPresetTuning={savingPresetTuning}
-        setSavingPresetTuning={setSavingPresetTuning}
-        syncOpen={syncOpen}
-        setSyncOpen={setSyncOpen}
-        isMobileRuntime={isMobileRuntime}
-        onSyncCompleted={() => {
-          void loadState();
-        }}
-        cgOverlayPath={cgOverlayPath}
-        setCgOverlayPath={setCgOverlayPath}
-        onOpenStatusDockFromNotes={handleOpenStatusDockFromNotes}
-        showNotice={showNotice}
+        snippetSpeaking={isSelectionReaderActive}
+        onCopyText={copyTextToClipboard}
+        onQuoteSelectionToComposer={handleQuoteSelectionToComposer}
+        onRewriteSelectionWithDirector={handleRewriteSelectionWithDirector}
+        onAppendSelectionToNotes={handleAppendSelectionToNotes}
+        onAddSelectionToWorldbook={handleAddSelectionToWorldbook}
+        onSpeakSelectionSnippet={handleSpeakSelectionSnippet}
+        onSyncCompleted={handleSyncCompleted}
       />
       </TheaterSharedStylesContext.Provider>
       </div>

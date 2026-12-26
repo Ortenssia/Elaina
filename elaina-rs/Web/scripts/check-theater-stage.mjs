@@ -76,7 +76,20 @@ try {
   assert.match(backdropSrc, /preload\s*\.\s*decode\(\)/, "BackdropStage must pre-decode images before cross-fade");
   assert.match(backdropSrc, /fadingPrevSrc/, "BackdropStage must keep dual-buffer previous backdrop");
 
-  const windowSrc = readFileSync(theaterWindowPath, "utf8");
+  const theaterStoresDir = join(webRoot, "src", "UI", "Theater", "stores");
+  const theaterStoreFiles = existsSync(theaterStoresDir)
+    ? readdirSync(theaterStoresDir)
+        .filter((name) => /\.(ts|tsx)$/.test(name))
+        .sort()
+        .map((name) => [
+          `stores/${name}`,
+          readFileSync(join(theaterStoresDir, name), "utf8"),
+        ])
+    : [];
+  const windowSrc = [
+    readFileSync(theaterWindowPath, "utf8"),
+    ...theaterStoreFiles.map(([, src]) => src),
+  ].join("\n");
   const leftFolioSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterLeftFolio.tsx"), "utf8");
   const eventStreamSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterEventStream.ts"), "utf8");
   const manuscriptStageSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterManuscriptStage.tsx"), "utf8");
@@ -88,6 +101,7 @@ try {
   const composerToolbarSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterComposerToolbar.tsx"), "utf8");
   for (const [label, src] of [
     ["TheaterWindow", windowSrc],
+    ...theaterStoreFiles,
     ["TheaterLeftFolio", leftFolioSrc],
     ["useTheaterEventStream", eventStreamSrc],
     ["TheaterManuscriptStage", manuscriptStageSrc],
