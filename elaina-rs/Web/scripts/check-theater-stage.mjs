@@ -680,7 +680,16 @@ try {
   // and Codex contextual guide strip + quick-search filters.
   const busSrc = readFileSync(join(webRoot, "src", "Service", "commandBus.ts"), "utf8");
   const apiSrc = readFileSync(join(webRoot, "src", "Service", "theaterApi.ts"), "utf8");
-  const codexSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterCodexView.tsx"), "utf8");
+  const codexDir = join(webRoot, "src", "UI", "Theater", "Codex");
+  const codexSrc = [
+    readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterCodexView.tsx"), "utf8"),
+    ...(existsSync(codexDir)
+      ? readdirSync(codexDir)
+          .filter((name) => /\.(ts|tsx)$/.test(name))
+          .sort()
+          .map((name) => readFileSync(join(codexDir, name), "utf8"))
+      : []),
+  ].join("\n");
   assert.match(busSrc, /theater_generate_sparks/, "commandBus must dispatch theater_generate_sparks");
   assert.match(apiSrc, /generateSparks/, "theaterApi must expose generateSparks");
   assert.match(windowSrc, /viewMenuOpen/, "TheaterWindow must consolidate top-bar view controls into viewMenuOpen popover");
