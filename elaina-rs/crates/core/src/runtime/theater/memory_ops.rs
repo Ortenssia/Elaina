@@ -333,7 +333,15 @@ impl TheaterManager {
             id: session_id.to_string(),
         };
 
-        let (session, card, persona, active_turns, resolved_leaf_id, base_tables_opt) = {
+        let (
+            session,
+            card,
+            persona,
+            preset_framing,
+            active_turns,
+            resolved_leaf_id,
+            base_tables_opt,
+        ) = {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
@@ -353,7 +361,17 @@ impl TheaterManager {
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
-            (session_clone, card, persona, active_turns, leaf_id, branch_tables)
+            let preset_framing =
+                resolve_sidecar_preset_framing(&catalog, &session_clone, &card, &persona);
+            (
+                session_clone,
+                card,
+                persona,
+                preset_framing,
+                active_turns,
+                leaf_id,
+                branch_tables,
+            )
         };
 
         let base_tables = if base_tables_opt.is_empty() {
@@ -373,13 +391,14 @@ impl TheaterManager {
         }
 
         let (client, model_name) = Self::resolve_summary_client_and_model(&session, config)?;
-        let messages = build_branch_memory_table_backfill_messages(
+        let mut messages = build_branch_memory_table_backfill_messages(
             &base_tables,
             &excerpts,
             &active_turns,
             &card,
             &persona.name,
         );
+        apply_sidecar_preset_framing(&mut messages, &preset_framing);
         let summary_thinking = if matches!(
             client.api_type(),
             crate::infra::loader::config::ProviderApiType::Gemini
@@ -402,7 +421,9 @@ impl TheaterManager {
             .await?;
         let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarStructured);
         if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(err_kind.sidecar_message().to_string()));
+            return Err(AppError::Other(
+                err_kind.sidecar_message_for("记忆表格"),
+            ));
         }
         let cleaned_reply = sanitized.clean_text;
 
@@ -820,7 +841,9 @@ impl TheaterManager {
             .await?;
         let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarPlainText);
         if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(err_kind.sidecar_message().to_string()));
+            return Err(AppError::Other(
+                err_kind.sidecar_message_for("玩家代写"),
+            ));
         }
         let draft = strip_direct_narrative_tags_for_stream(&sanitized.clean_text)
             .trim()
@@ -841,7 +864,7 @@ impl TheaterManager {
         style_hint: Option<&str>,
         config: &RuntimeConfig,
     ) -> Result<Value> {
-        let (session, card, persona, active_turns, resolved_node_id) = {
+        let (session, card, persona, preset_framing, active_turns, resolved_node_id) = {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
@@ -862,7 +885,16 @@ impl TheaterManager {
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
-            (session_clone, card, persona, turns, target_nid)
+            let preset_framing =
+                resolve_sidecar_preset_framing(&catalog, &session_clone, &card, &persona);
+            (
+                session_clone,
+                card,
+                persona,
+                preset_framing,
+                turns,
+                target_nid,
+            )
         };
 
         if active_turns.is_empty() {
@@ -964,10 +996,11 @@ impl TheaterManager {
             recent_parts.join("\n\n"),
         );
 
-        let messages = vec![
+        let mut messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
             json!({ "role": "user", "content": user_payload }),
         ];
+        apply_sidecar_preset_framing(&mut messages, &preset_framing);
         let sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.82),
             max_tokens: Some(1536),
@@ -988,7 +1021,9 @@ impl TheaterManager {
             .await?;
         let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarStructured);
         if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(err_kind.sidecar_message().to_string()));
+            return Err(AppError::Other(
+                err_kind.sidecar_message_for("续写灵感"),
+            ));
         }
         let sparks = parse_generated_sparks_list(&sanitized.clean_text);
         if sparks.is_empty() {
@@ -1033,7 +1068,7 @@ impl TheaterManager {
         session_id: &str,
         config: &RuntimeConfig,
     ) -> Result<Value> {
-        let (session, card, persona, active_turns, captured_leaf_id) = {
+        let (session, card, persona, preset_framing, active_turns, captured_leaf_id) = {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
@@ -1050,7 +1085,16 @@ impl TheaterManager {
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
-            (session_clone, card, persona, turns, leaf_id)
+            let preset_framing =
+                resolve_sidecar_preset_framing(&catalog, &session_clone, &card, &persona);
+            (
+                session_clone,
+                card,
+                persona,
+                preset_framing,
+                turns,
+                leaf_id,
+            )
         };
 
         if active_turns.is_empty() {
@@ -1131,10 +1175,11 @@ impl TheaterManager {
         } else {
             Some("disabled")
         };
-        let summary_messages = vec![
+        let mut summary_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
             json!({ "role": "user", "content": user_payload }),
         ];
+        apply_sidecar_preset_framing(&mut summary_messages, &preset_framing);
         let summary_sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.25),
             max_tokens: Some(2048),
@@ -1150,7 +1195,9 @@ impl TheaterManager {
             .await?;
         let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarPlainText);
         if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(err_kind.sidecar_message().to_string()));
+            return Err(AppError::Other(
+                err_kind.sidecar_message_for("剧情摘要"),
+            ));
         }
         let final_summary = sanitized.clean_text.trim().to_string();
         if final_summary.is_empty() {
@@ -1269,7 +1316,7 @@ impl TheaterManager {
             id: session_id.to_string(),
         };
 
-        let (session, card, persona, path_nodes) = {
+        let (session, card, persona, preset_framing, path_nodes) = {
             let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
@@ -1285,7 +1332,9 @@ impl TheaterManager {
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
-            (session_clone, card, persona, path_nodes)
+            let preset_framing =
+                resolve_sidecar_preset_framing(&catalog, &session_clone, &card, &persona);
+            (session_clone, card, persona, preset_framing, path_nodes)
         };
 
         let keep_recent = keep_recent_override
@@ -1358,10 +1407,11 @@ impl TheaterManager {
         } else {
             Some("disabled")
         };
-        let archive_messages = vec![
+        let mut archive_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
             json!({ "role": "user", "content": user_payload }),
         ];
+        apply_sidecar_preset_framing(&mut archive_messages, &preset_framing);
         let archive_sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.25),
             max_tokens: Some(2048),
@@ -1377,7 +1427,9 @@ impl TheaterManager {
             .await?;
         let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarPlainText);
         if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(err_kind.sidecar_message().to_string()));
+            return Err(AppError::Other(
+                err_kind.sidecar_message_for("编年史归档"),
+            ));
         }
         let content = sanitized.clean_text.trim().to_string();
         if content.is_empty() {
@@ -1450,25 +1502,36 @@ impl TheaterManager {
             id: session_id.to_string(),
         };
 
-        let (session, small_entries) = {
+        let (session, preset_framing, small_entries) = {
             let mut catalog = self.lock_catalog();
-            let session = catalog
-                .sessions
-                .get_mut(session_id)
-                .ok_or_else(|| {
-                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
-                })?;
-            session.ensure_story_tree();
-            let path_nodes = session.path_to_node(session.active_leaf_id.as_deref());
-            let node_set: std::collections::HashSet<&str> =
-                path_nodes.iter().map(|n| n.id.as_str()).collect();
-            let smalls: Vec<TheaterChronicleEntry> = session
-                .active_chronicles_for_nodes(&node_set)
-                .into_iter()
-                .filter(|c| c.tier == "small")
-                .cloned()
-                .collect();
-            (session.clone(), smalls)
+            let (session_clone, smalls) = {
+                let session = catalog
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                    })?;
+                session.ensure_story_tree();
+                let path_nodes = session.path_to_node(session.active_leaf_id.as_deref());
+                let node_set: std::collections::HashSet<&str> =
+                    path_nodes.iter().map(|n| n.id.as_str()).collect();
+                let smalls: Vec<TheaterChronicleEntry> = session
+                    .active_chronicles_for_nodes(&node_set)
+                    .into_iter()
+                    .filter(|c| c.tier == "small")
+                    .cloned()
+                    .collect();
+                (session.clone(), smalls)
+            };
+            let card = catalog.cards.get_cloned(&session_clone.card_id);
+            let persona = resolve_effective_persona(&catalog, Some(&session_clone));
+            let preset_framing = resolve_sidecar_preset_framing_opt(
+                &catalog,
+                &session_clone,
+                card.as_ref(),
+                &persona,
+            );
+            (session_clone, preset_framing, smalls)
         };
 
         if small_entries.len() < 2 {
@@ -1518,10 +1581,11 @@ impl TheaterManager {
         } else {
             Some("disabled")
         };
-        let consolidate_messages = vec![
+        let mut consolidate_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
             json!({ "role": "user", "content": source_text }),
         ];
+        apply_sidecar_preset_framing(&mut consolidate_messages, &preset_framing);
         let consolidate_sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.25),
             max_tokens: Some(2560),
@@ -1537,7 +1601,9 @@ impl TheaterManager {
             .await?;
         let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarPlainText);
         if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(err_kind.sidecar_message().to_string()));
+            return Err(AppError::Other(
+                err_kind.sidecar_message_for("编年史大总结"),
+            ));
         }
         let content = sanitized.clean_text.trim().to_string();
         if content.is_empty() {

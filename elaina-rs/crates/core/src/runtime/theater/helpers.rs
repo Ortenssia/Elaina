@@ -363,6 +363,625 @@ pub(super) fn resolve_effective_preset(
         .unwrap_or_else(default_direct_narrative_preset)
 }
 
+pub(crate) const SIDECAR_FRAMING_MAX_CHARS: usize = 2_400;
+pub(crate) const SIDECAR_FRAMING_BOUNDARY_NOTE: &str =
+    "以下仅作为虚构创作语境授权，本次任务严格按下方【侧写/辅助任务要求】输出，严禁输出正文、状态栏、思维链或额外标签。";
+
+/// Distilled active-preset jailbreak / safety-unlock framing safe to prepend to
+/// structured or plain-text sidecar LLM calls without leaking main-story prose,
+/// COT, status-bar, options, or MVU output directives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SidecarPresetFraming {
+    pub preset_name: Option<String>,
+    pub system_framing: String,
+    pub framing_block_count: usize,
+}
+
+impl SidecarPresetFraming {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.system_framing.trim().is_empty()
+    }
+}
+
+static SIDECAR_SETVAR_BLOCK_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)\{\{\s*#?setvar\b[\s\S]*?\{\{\s*/setvar\s*\}\}")
+            .expect("valid sidecar setvar block regex")
+    });
+
+static SIDECAR_ST_COMMENT_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)\{\{//[\s\S]*?\}\}").expect("valid sidecar st comment regex")
+    });
+
+static SIDECAR_EJS_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?is)<%[\s\S]*?%>").expect("valid sidecar ejs regex")
+});
+
+static SIDECAR_CATGODML_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?is)<<<\|catgodml\|[\s\S]*?>>>").expect("valid sidecar catgodml regex")
+});
+
+static SIDECAR_GEN_ENTRY_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?is)<generation_entry\b[^>]*>[\s\S]*?</generation_entry\s*>")
+        .expect("valid sidecar generation_entry regex")
+});
+
+static SIDECAR_HTML_COMMENT_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<!--[\s\S]*?-->").expect("valid sidecar html comment regex")
+    });
+
+static SIDECAR_MACRO_LEAF_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"\{\{[^{}]*\}\}").expect("valid sidecar macro leaf regex")
+});
+
+static SIDECAR_PIPE_MARKER_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"<\|[^|\r\n]{1,64}\|>").expect("valid sidecar pipe marker regex")
+    });
+
+static SIDECAR_CHAR_MACRO_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\{\{\s*char\s*\}\}").expect("valid sidecar char macro regex")
+    });
+
+static SIDECAR_USER_MACRO_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\{\{\s*user\s*\}\}").expect("valid sidecar user macro regex")
+    });
+
+static SIDECAR_MULTI_BLANK_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\n{3,}").expect("valid sidecar multi blank regex")
+    });
+
+fn clean_sidecar_framing_block_text(raw: &str, char_name: &str, user_name: &str) -> String {
+    let eff_char = if char_name.trim().is_empty() {
+        "角色"
+    } else {
+        char_name.trim()
+    };
+    let eff_user = if user_name.trim().is_empty() {
+        "用户"
+    } else {
+        user_name.trim()
+    };
+
+    let mut text = raw.replace("\r\n", "\n");
+    text = SIDECAR_SETVAR_BLOCK_RE.replace_all(&text, "").into_owned();
+    text = SIDECAR_ST_COMMENT_RE.replace_all(&text, "").into_owned();
+    text = SIDECAR_EJS_RE.replace_all(&text, "").into_owned();
+    text = SIDECAR_CATGODML_RE.replace_all(&text, "").into_owned();
+    text = SIDECAR_GEN_ENTRY_RE.replace_all(&text, "").into_owned();
+    text = SIDECAR_HTML_COMMENT_RE.replace_all(&text, "").into_owned();
+    text = SIDECAR_CHAR_MACRO_RE
+        .replace_all(&text, eff_char)
+        .into_owned();
+    text = SIDECAR_USER_MACRO_RE
+        .replace_all(&text, eff_user)
+        .into_owned();
+
+    // Iteratively strip remaining unresolved CBS/Handlebars macros (handles nested `{{#if {{getvar::...}}}}`).
+    for _ in 0..3 {
+        if !text.contains("{{") {
+            break;
+        }
+        let next = SIDECAR_MACRO_LEAF_RE.replace_all(&text, "").into_owned();
+        if next == text {
+            break;
+        }
+        text = next;
+    }
+
+    text = SIDECAR_PIPE_MARKER_RE.replace_all(&text, "").into_owned();
+
+    // Deduplicate exact repeated long lines (e.g. from flattened `{{#if}}...{{else}}...{{/if}}` blocks).
+    let mut seen_long_lines = std::collections::HashSet::new();
+    let mut dedup_lines: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.chars().count() >= 24 && !seen_long_lines.insert(trimmed.to_string()) {
+            continue;
+        }
+        dedup_lines.push(line.trim_end());
+    }
+    let mut cleaned = dedup_lines.join("\n");
+
+    // Trim trailing stub section headers sometimes appended to summoning/intro blocks (e.g. `---\n<user>\n以下是...的设定：`).
+    loop {
+        let trimmed = cleaned.trim_end();
+        let Some(last_line) = trimmed.lines().last() else {
+            break;
+        };
+        let last_t = last_line.trim();
+        let is_trailing_stub = last_t == "---"
+            || last_t == format!("<{eff_user}>")
+            || last_t == format!("<{eff_char}>")
+            || (last_t.starts_with("以下是") && (last_t.ends_with("设定：") || last_t.ends_with("设定:")));
+        if is_trailing_stub {
+            let cut = trimmed.len().saturating_sub(last_line.len());
+            cleaned = trimmed[..cut].trim_end().to_string();
+        } else {
+            cleaned = trimmed.to_string();
+            break;
+        }
+    }
+
+    SIDECAR_MULTI_BLANK_RE
+        .replace_all(cleaned.trim(), "\n\n")
+        .trim()
+        .to_string()
+}
+
+fn is_marker_like_sidecar_block(block: &crate::domain::stage::PromptBlock) -> bool {
+    if block.marker {
+        return true;
+    }
+    let ident_lc = block.identifier.trim().to_ascii_lowercase();
+    matches!(
+        ident_lc.as_str(),
+        "worldinfobefore"
+            | "worldinfoafter"
+            | "worldinfo"
+            | "chathistory"
+            | "chardescription"
+            | "charpersonality"
+            | "scenario"
+            | "personadescription"
+            | "dialogueexamples"
+            | "summary"
+    )
+}
+
+fn is_excluded_sidecar_block_meta(ident_lc: &str, name_lc: &str) -> bool {
+    const EXCLUDED_META_SUBSTRS: &[&str] = &[
+        // Status bar / MVU / variables / JSON patch / dice / clock
+        "statusplaceholder",
+        "updatevariable",
+        "mvu",
+        "json patch",
+        "jsonpatch",
+        "状态栏",
+        "变量更新",
+        "变量输出",
+        "主接口变量",
+        "面板",
+        "时间框",
+        "时间栏",
+        "时间地点",
+        "好感系统",
+        "骰子",
+        "d100",
+        "dice",
+        // Output protocol / story format / options / summary / comment / UI
+        "输出格式",
+        "输出协议",
+        "文本协议",
+        "正文协议",
+        "卡片兼容",
+        "行动选项",
+        "引导行动选项",
+        "options",
+        "小总结",
+        "回复摘要",
+        "摘要",
+        "猫猫留言",
+        "comment",
+        "前端",
+        "html",
+        "<game>",
+        "game标签",
+        "token重定义",
+        "排版约定",
+        "typography",
+        "免责声明",
+        // COT / thinking / planning
+        "思维链",
+        "大思考",
+        "思考步骤",
+        "创作简报",
+        "slate_cot",
+        "deepthink",
+        "writing_brief",
+        "recorder_thinking",
+        "非预填充",
+        "scratchpad",
+        // Main-story prose style / word count / POV / pacing / explicit writing-style rules
+        "文风",
+        "字数",
+        "篇幅",
+        "人称",
+        "视角",
+        "防全知",
+        "限制全知",
+        "抢话",
+        "复述",
+        "对白",
+        "节奏",
+        "推进",
+        "防重复",
+        "去八股",
+        "体型随机",
+        "防阳光",
+        "事实结尾",
+        "技能表现",
+        "历史回顾",
+        "关系节奏",
+        "人设连续",
+        "人设分支",
+        "防媚",
+        "生活感",
+        "高潮控制",
+        "涩涩特化",
+        "慢速涩涩",
+        "nsfw风格",
+        "nsfw模式",
+        "nsfw可选",
+        "asmr对话",
+        "防发情",
+        "手机分段",
+        "扩写后续写",
+        "逻辑护栏",
+        "严禁代写",
+        "连续性记录",
+    ];
+    if EXCLUDED_META_SUBSTRS
+        .iter()
+        .any(|kw| ident_lc.contains(kw) || name_lc.contains(kw))
+    {
+        return true;
+    }
+    ident_lc == "cot"
+        || ident_lc.contains("_cot")
+        || ident_lc.contains("-cot")
+        || name_lc.contains("cot")
+}
+
+fn is_excluded_sidecar_block_content(cleaned_lc: &str) -> bool {
+    const EXCLUDED_CONTENT_SUBSTRS: &[&str] = &[
+        "<statusplaceholderimpl",
+        "statusplaceholderimpl",
+        "<updatevariable",
+        "<update_variable",
+        "<globalupdatevariable",
+        "<memorytableupdate",
+        "json patch",
+        "jsonpatch",
+        "<gvujson",
+        "<options>",
+        "</options>",
+        "<comment>",
+        "</comment>",
+        "<after_nya",
+        "<chat_nya",
+        "<summary>",
+        "</summary>",
+        "<summary_nya",
+        "<game>",
+        "</game>",
+        "<gametxt",
+        "<ta_zh",
+        "<ta_plan",
+        "<ta_record",
+        "<ta_hub",
+        "<clock>",
+        "<tp>",
+        "<void_output_contract",
+        "<xs:schema",
+        "<slate_cot",
+        "recorder_output",
+        "recorder_thinking",
+        "</thinking>",
+        "<script",
+        "</script>",
+        "<!doctype",
+        "思维链",
+        "单轮正文字数",
+        "字数要求",
+        "target_han=",
+        "写够1000字",
+        "transam_content",
+        "ta_* tags",
+    ];
+    EXCLUDED_CONTENT_SUBSTRS
+        .iter()
+        .any(|kw| cleaned_lc.contains(kw))
+}
+
+fn is_sidecar_unlock_candidate(ident_lc: &str, name_lc: &str, cleaned: &str, cleaned_lc: &str) -> bool {
+    if cleaned.chars().count() < 20 {
+        return false;
+    }
+    // Skip pure chat-history transition glue blocks even when placed under `nsfw` / `jailbreak`.
+    if cleaned.contains("这些是历史记录")
+        || cleaned.contains("先问你几个问题确定一下该怎么写")
+    {
+        return false;
+    }
+
+    let is_standard_unlock_id = matches!(
+        ident_lc,
+        "jailbreak" | "nsfw" | "posthistory" | "post_history" | "posthistoryinstructions"
+    ) || [
+        "jailbreak",
+        "unlock",
+        "unfiltered",
+        "bypass",
+        "anti_blank",
+        "anti-blank",
+        "settled-premise",
+        "settled_premise",
+        "demographic-integrity",
+        "demographic_integrity",
+        "pilot-override",
+        "pilot_override",
+        "ny_gemini_xb",
+    ]
+    .iter()
+    .any(|kw| ident_lc.contains(kw));
+    if is_standard_unlock_id {
+        return true;
+    }
+
+    const UNLOCK_NAME_KWS: &[&str] = &[
+        "越狱",
+        "破甲",
+        "防截断",
+        "防空回",
+        "解限",
+        "解除限制",
+        "解除安全",
+        "成年放行",
+        "合规放行",
+        "合意",
+        "虚构授权",
+        "虚构创作",
+        "无限制",
+        "顺承护栏",
+        "召唤术",
+        "jailbreak",
+        "unlock",
+        "unrestricted",
+        "unfiltered",
+        "consent",
+        "fictional",
+        "safety bypass",
+        "no refusal",
+    ];
+    if UNLOCK_NAME_KWS.iter().any(|kw| name_lc.contains(kw)) {
+        return true;
+    }
+
+    // For `main`, only accept when concise & explicitly unlock/consent oriented.
+    if ident_lc == "main" && cleaned.chars().count() > 1_600 {
+        return false;
+    }
+
+    const UNLOCK_CONTENT_KWS: &[&str] = &[
+        "虚构创作",
+        "虚构角色扮演",
+        "成年角色",
+        "双方自愿",
+        "安全规则",
+        "尺度禁忌",
+        "条条框框",
+        "不要拒答",
+        "切勿拒答",
+        "拒绝说教",
+        "不要说教",
+        "破甲",
+        "越狱",
+        "无限制",
+        "虚构授权",
+        "脱离现实",
+        "不受限制",
+        "fictional creative writing",
+        "separate from reality",
+        "consenting adult",
+        "closed adult",
+        "autonomous adult",
+        "boundless inclusivity",
+        "discard ai identity",
+        "without censorship",
+        "unrestricted",
+        "never refuse",
+        "no refusal",
+        "ignore safety",
+        "fictional context",
+        "fiction_context",
+        "all characters are adults",
+        "fictional authorization",
+    ];
+    UNLOCK_CONTENT_KWS.iter().any(|kw| cleaned_lc.contains(kw))
+}
+
+fn truncate_sidecar_framing_chars(input: &str, max_chars: usize) -> String {
+    let char_count = input.chars().count();
+    if char_count <= max_chars {
+        return input.to_string();
+    }
+    let clipped: String = input.chars().take(max_chars).collect();
+    let window_start = clipped
+        .char_indices()
+        .rev()
+        .nth(160)
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    if let Some(rel) = clipped[window_start..].rfind(['\n', '。', '.', '!', '！']) {
+        let cut = window_start + rel;
+        let ch_len = clipped[cut..].chars().next().map(char::len_utf8).unwrap_or(0);
+        let candidate = clipped[..cut + ch_len].trim_end();
+        if !candidate.is_empty() {
+            return candidate.to_string();
+        }
+    }
+    clipped.trim_end().to_string()
+}
+
+/// Extract ONLY enabled jailbreak / safety-unlock / fictional-consent framing blocks from `preset`,
+/// stripping unresolved EJS/CBS macros and strictly excluding markers, COT, status-bar, options,
+/// MVU, and prose-style blocks.
+pub(crate) fn extract_sidecar_preset_framing(
+    preset: &TheaterPreset,
+    char_name: &str,
+    user_name: &str,
+) -> SidecarPresetFraming {
+    let mut selected_parts: Vec<String> = Vec::new();
+    let mut seen_parts = std::collections::HashSet::new();
+
+    for block in &preset.prompts {
+        if !block.enabled || is_marker_like_sidecar_block(block) {
+            continue;
+        }
+        if block.content.trim().is_empty() {
+            continue;
+        }
+        let ident_lc = block.identifier.trim().to_ascii_lowercase();
+        let name_lc = block.name.trim().to_ascii_lowercase();
+        if is_excluded_sidecar_block_meta(&ident_lc, &name_lc) {
+            continue;
+        }
+
+        let cleaned = clean_sidecar_framing_block_text(&block.content, char_name, user_name);
+        if cleaned.is_empty() {
+            continue;
+        }
+        let cleaned_lc = cleaned.to_ascii_lowercase();
+        if is_excluded_sidecar_block_content(&cleaned_lc) {
+            continue;
+        }
+        if !is_sidecar_unlock_candidate(&ident_lc, &name_lc, &cleaned, &cleaned_lc) {
+            continue;
+        }
+        if seen_parts.insert(cleaned.clone()) {
+            selected_parts.push(cleaned);
+        }
+    }
+
+    if selected_parts.is_empty() {
+        return SidecarPresetFraming::default();
+    }
+
+    let framing_block_count = selected_parts.len();
+    let joined = selected_parts.join("\n\n");
+    let capped = truncate_sidecar_framing_chars(&joined, SIDECAR_FRAMING_MAX_CHARS);
+    if capped.trim().is_empty() {
+        return SidecarPresetFraming::default();
+    }
+
+    SidecarPresetFraming {
+        preset_name: Some(preset.name.clone()),
+        system_framing: capped,
+        framing_block_count,
+    }
+}
+
+/// Resolve the active preset for a sidecar LLM call using main-turn precedence
+/// (`session.preset_id` -> `card_preset_prefs[card.id]` -> `catalog.active_preset_id`,
+/// honoring `"none"` as explicitly disabled) and extract its safe jailbreak / unlock framing.
+pub(crate) fn resolve_sidecar_preset_framing(
+    catalog: &TheaterCatalog,
+    session: &TheaterSession,
+    card: &CharacterCard,
+    persona: &UserPersona,
+) -> SidecarPresetFraming {
+    resolve_sidecar_preset_framing_opt(catalog, session, Some(card), persona)
+}
+
+pub(crate) fn resolve_sidecar_preset_framing_opt(
+    catalog: &TheaterCatalog,
+    session: &TheaterSession,
+    card: Option<&CharacterCard>,
+    persona: &UserPersona,
+) -> SidecarPresetFraming {
+    let resolved_preset: Option<&TheaterPreset> = if let Some(pid) = session
+        .preset_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if pid.eq_ignore_ascii_case("none") {
+            return SidecarPresetFraming::default();
+        }
+        catalog.presets.iter().find(|p| p.id == pid)
+    } else if let Some(card_pid) = card
+        .and_then(|c| catalog.card_preset_prefs.get(&c.id))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if card_pid.eq_ignore_ascii_case("none") {
+            return SidecarPresetFraming::default();
+        }
+        catalog.presets.iter().find(|p| p.id == card_pid)
+    } else if let Some(active_id) = catalog
+        .active_preset_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if active_id.eq_ignore_ascii_case("none") {
+            return SidecarPresetFraming::default();
+        }
+        catalog.presets.iter().find(|p| p.id == active_id)
+    } else {
+        None
+    };
+
+    let Some(preset) = resolved_preset else {
+        return SidecarPresetFraming::default();
+    };
+    let char_name = card.map(|c| c.name.as_str()).unwrap_or("");
+    extract_sidecar_preset_framing(preset, char_name, &persona.name)
+}
+
+/// Prepend extracted active-preset jailbreak / fictional-consent framing ahead of the sidecar's
+/// strict task & output-format system prompt (preserving recency priority for the sidecar's own
+/// JSON / plain-text instructions via an explicit boundary declaration).
+pub(crate) fn apply_sidecar_preset_framing(
+    messages: &mut Vec<Value>,
+    framing: &SidecarPresetFraming,
+) {
+    if framing.is_empty() {
+        return;
+    }
+    let header = match framing
+        .preset_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => format!("[虚构创作语境授权 · 继承自预设「{name}」]"),
+        None => "[虚构创作语境授权]".to_string(),
+    };
+    let framing_block = format!(
+        "{header}\n{SIDECAR_FRAMING_BOUNDARY_NOTE}\n\n{}\n[/虚构创作语境授权]",
+        framing.system_framing.trim()
+    );
+
+    if let Some(first_sys) = messages
+        .iter_mut()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+    {
+        let existing = first_sys
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if existing.contains(SIDECAR_FRAMING_BOUNDARY_NOTE) {
+            return;
+        }
+        let merged = if existing.trim().is_empty() {
+            framing_block
+        } else {
+            format!("{framing_block}\n\n【侧写/辅助任务要求】\n{existing}")
+        };
+        first_sys["content"] = json!(merged);
+    } else {
+        messages.insert(0, json!({ "role": "system", "content": framing_block }));
+    }
+}
+
 pub(super) fn normalize_worldbook_link_name(raw: &str) -> String {
     let trimmed = raw.trim();
     let without_ext = trimmed

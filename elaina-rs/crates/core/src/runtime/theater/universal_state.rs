@@ -362,7 +362,7 @@ async fn call_universal_llm_streaming_with_timeout(
 fn validate_universal_sidecar_output(raw: &str) -> Result<String> {
     let sanitized = sanitize_output(raw, SanitizeProfile::SidecarStructured);
     if let Some(err_kind) = sanitized.proxy_error {
-        return Err(AppError::Other(err_kind.sidecar_message().to_string()));
+        return Err(AppError::Other(err_kind.sidecar_message_for("通用状态栏")));
     }
     if sanitized.clean_text.trim().is_empty() {
         return Err(AppError::Other("通用世界状态旁路模型返回空内容。".into()));
@@ -749,7 +749,16 @@ impl TheaterManager {
             id: session_id.to_string(),
         };
 
-        let (session, card, persona, worldbooks, leaf_id, status_cfg, current_state) = {
+        let (
+            session,
+            card,
+            persona,
+            preset_framing,
+            worldbooks,
+            leaf_id,
+            status_cfg,
+            current_state,
+        ) = {
             let mut catalog = self.lock_catalog();
             let (leaf_id, current_state, status_cfg, session_clone) = {
                 let session = catalog
@@ -776,11 +785,14 @@ impl TheaterManager {
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
+            let preset_framing =
+                resolve_sidecar_preset_framing(&catalog, &session_clone, &card, &persona);
             let worldbooks = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
             (
                 session_clone,
                 card,
                 persona,
+                preset_framing,
                 worldbooks,
                 leaf_id,
                 status_cfg,
@@ -852,13 +864,14 @@ impl TheaterManager {
         );
 
         let resolved_theme = resolve_card_theme(&status_cfg, &card, &worldbooks);
-        let messages = build_universal_state_messages(
+        let mut messages = build_universal_state_messages(
             resolved_theme,
             &card,
             &persona,
             &current_state,
             &incremental_turns,
         );
+        apply_sidecar_preset_framing(&mut messages, &preset_framing);
         let mut sampling = crate::domain::stage::SamplingParams::default();
         sampling.temperature = Some(0.25);
         sampling.max_tokens = Some(2400);

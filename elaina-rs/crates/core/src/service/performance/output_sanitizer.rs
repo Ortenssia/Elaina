@@ -76,6 +76,22 @@ impl ProxyErrorKind {
             }
         }
     }
+
+    pub fn sidecar_message_for(self, task_label: &str) -> String {
+        let label = task_label.trim();
+        let label = if label.is_empty() { "旁路任务" } else { label };
+        match self {
+            Self::RelayEmptyCard => format!(
+                "「{label}」未获取到有效结果：上游模型返回空响应（中转站返回了空响应提示卡片），已自动拦截。建议重试或在设置中切换不易空回的副模型。"
+            ),
+            Self::HtmlErrorPage => format!(
+                "「{label}」未获取到有效结果：上游模型返回了原始 HTML/CSS 片段（常见于中转站错误页或安全拦截提示），已自动拦截。请重试或在设置中切换不易拦截的副模型。"
+            ),
+            Self::JsonErrorEnvelope => format!(
+                "「{label}」未获取到有效结果：上游中转站返回了原始 JSON 错误响应，已自动拦截。请检查 API 额度、重试或切换模型。"
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1165,5 +1181,34 @@ mod tests {
         let tick2 = format!("{tick1}第二句正文。");
         let (p2, _) = s2.extract(&tick2, true);
         assert_eq!(p2, "第一句正文。第二句正文。");
+    }
+
+    #[test]
+    fn sidecar_message_for_parameterizes_task_label_without_persona_archive_copy() {
+        for kind in [
+            ProxyErrorKind::RelayEmptyCard,
+            ProxyErrorKind::HtmlErrorPage,
+            ProxyErrorKind::JsonErrorEnvelope,
+        ] {
+            let sparks_msg = kind.sidecar_message_for("续写灵感");
+            assert!(
+                sparks_msg.contains("续写灵感"),
+                "expected task label in message: {sparks_msg}"
+            );
+            assert!(
+                !sparks_msg.contains("人设档案"),
+                "non-archive task must not mention 人设档案: {sparks_msg}"
+            );
+            assert!(
+                !sparks_msg.contains("保留原有档案"),
+                "non-archive task must not mention 保留原有档案: {sparks_msg}"
+            );
+
+            let fallback_msg = kind.sidecar_message_for("   ");
+            assert!(fallback_msg.contains("旁路任务"));
+        }
+
+        // Legacy `sidecar_message()` stays intact for backward compatibility.
+        assert!(!ProxyErrorKind::HtmlErrorPage.sidecar_message().is_empty());
     }
 }

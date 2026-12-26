@@ -212,4 +212,25 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
   - Real-run plan: Include in Step 9 full Release build (`Startup/elaina-tauri.exe`) + hidden 4s smoke; foreground live-relay re-test on `女神堕落系统` 续写灵感 pending user confirmation.
   - Startup sync plan: Included in Step 9 explicit Release deploy (`Startup/elaina-tauri.exe`).
   - Rollback/follow-up risks: Guard against overly long or format-polluting preset blocks breaking JSON parsing in `generate_sparks` / `update_memory_tables` / `universal_state` by keeping an explicit formatting-instruction filter + character budget cap + placing the sidecar's own strict output-format instruction LAST (highest recency priority).
+  - Result:
+    - Changed: (1) `output_sanitizer.rs`: added `ProxyErrorKind::sidecar_message_for(task_label)` + unit test ensuring non-archive tasks like `"续写灵感"` never show `"人设档案"` copy. (2) `runtime/theater/helpers.rs`: added `SidecarPresetFraming`, `extract_sidecar_preset_framing`, `resolve_sidecar_preset_framing`, and `apply_sidecar_preset_framing` (respects `session -> card -> global` precedence and `"none"`, strips EJS/CatGod/unresolved macros, excludes story-format/COT/status-bar/options/MVU blocks, caps at 2,400 chars, and places the sidecar's own strict format instruction last). (3) Wired framing + accurate `sidecar_message_for` labels across `memory_ops.rs` (`记忆表格`, `玩家代写`, `续写灵感`, `剧情摘要`, `编年史归档`, `编年史大总结`), `persona_analyzer.rs` (`意识档案`), `universal_state.rs` (`通用状态栏`), and `visual_ops.rs` (`多图分镜规划`, `外观 DNA 提取`) + regression test in `tests.rs`.
+    - Verified: `cargo test -p elaina-core output_sanitizer` (13/13), `runtime::theater` (132/132), `theater_perf_baseline` (5/5), and `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace --all-targets` all PASS.
+    - Real-run result: Executable unit tests verify real jailbreak extraction & formatting exclusion; foreground live-relay re-test on `女神堕落系统` 续写灵感 pending user confirmation on Release binary.
+    - Startup sync result: Included in Step 9 Release deploy below.
+    - Problems encountered: None.
+    - Remaining risks/follow-up: Proceed directly to Step 9 final baseline comparison, full regression sweep, and explicit Release build/deploy.
+    - Commit: `feat(theater): apply active-preset jailbreak framing to sidecars and fix per-task proxy errors`.
+- **2026-12-27 (Step 9 — Final Baseline Comparison, Full Verification & Explicit Release Deploy)**:
+  - Scope: Re-run the full repeatable baseline (`theater_perf_baseline`), full Rust Theater/Stage/Performance/Sandbox/Provider tests, full Web build (14 gates + `check:release-gate` + `check:docs`), `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs`, and `check-theater-corpus-compat.mjs`, then build `cargo build -p elaina-tauri --release` and deploy the SHA-256-verified release executable to `Startup/elaina-tauri.exe` (explicitly requested by user) with a hidden 4s `--low-memory-sleep` lifecycle smoke.
+  - Affected surfaces: `elaina-rs/Docs/programs/THEATER_GOVERNANCE_AND_LIGHTWEIGHT_PLAN.md`, `elaina-rs/target/release/elaina-tauri.exe`, `Startup/elaina-tauri.exe` (backup at `Startup/.backup/elaina-tauri.previous.exe`).
+  - Path/OS compatibility check: Windows Startup release deploy using relative repo root; `check:linux-compat` and `check:core-boundaries` verified.
+  - Implementation steps:
+    1. Run full Rust test sweep + repeatable baseline (`theater_perf_baseline -- --nocapture`) and full Web build + stage + Playwright + 104-card corpus suites.
+    2. Build `cargo build -p elaina-tauri --release` (with up-to-date `Web/dist/`).
+    3. Back up existing `Startup/elaina-tauri.exe` to `Startup/.backup/elaina-tauri.previous.exe`, atomically copy `target/release/elaina-tauri.exe` to `Startup/elaina-tauri.exe`, verify SHA-256 parity, and run hidden 4s `--low-memory-sleep` lifecycle smoke.
+    4. Record final baseline vs after metrics, SHA-256, smoke PID, and commit Step 9 verification record.
+  - Verification: `cargo test -p elaina-core --test theater_perf_baseline -- --nocapture`, `cargo test -p elaina-core runtime::theater`, `cargo test -p elaina-core service::performance`, `cargo test -p elaina-core domain::stage`, `cargo test -p elaina-core sandbox_protocol`, `cargo test -p elaina-core openai_compat_client`, `Web npm run build`, `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs`, `check-theater-corpus-compat.mjs`, `cargo build -p elaina-tauri --release`, SHA-256 verify + hidden 4s smoke.
+  - Real-run plan: Execute hidden 4s `--low-memory-sleep` smoke on exact `Startup/elaina-tauri.exe` release artifact and confirm alive at 4s before clean termination.
+  - Startup sync plan: Explicit user-authorized release sync to `Startup/elaina-tauri.exe` (keeping previous release in `Startup/.backup/elaina-tauri.previous.exe`).
+  - Rollback/follow-up risks: Previous release preserved in `Startup/.backup/elaina-tauri.previous.exe`; foreground visual/live-relay acceptance remains pending user testing.
   - Result: In progress.

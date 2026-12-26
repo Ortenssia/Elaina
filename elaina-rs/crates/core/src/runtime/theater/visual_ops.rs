@@ -1260,11 +1260,12 @@ impl TheaterManager {
         let reply = client
             .chat_raw_messages_once(&llm_model, &compiled.messages, Some(&sampling), None)
             .await?;
-        if let Some(reason) = super::persona_analyzer::detect_proxy_empty_or_html_error(
-            &reply.content,
-        ) {
+        if let Some(err_kind) =
+            detect_proxy_error(&reply.content, SanitizeProfile::SidecarStructured)
+        {
             return Err(AppError::Other(format!(
-                "多图分镜规划模型「{llm_model}」返回异常：{reason}"
+                "多图分镜规划模型「{llm_model}」返回异常：{}",
+                err_kind.sidecar_message_for("多图分镜规划")
             )));
         }
 
@@ -1793,11 +1794,12 @@ impl TheaterManager {
         let reply = client
             .chat_raw_messages_once(&llm_model, &messages, Some(&sampling), None)
             .await?;
-        if let Some(reason) = super::persona_analyzer::detect_proxy_empty_or_html_error(
-            &reply.content,
-        ) {
+        if let Some(err_kind) =
+            detect_proxy_error(&reply.content, SanitizeProfile::SidecarStructured)
+        {
             return Err(AppError::Other(format!(
-                "外观 DNA 提取模型「{llm_model}」返回异常：{reason}"
+                "外观 DNA 提取模型「{llm_model}」返回异常：{}",
+                err_kind.sidecar_message_for("外观 DNA 提取")
             )));
         }
 

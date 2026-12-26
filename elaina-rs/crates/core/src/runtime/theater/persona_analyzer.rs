@@ -761,7 +761,7 @@ async fn call_llm_streaming_with_timeout(
 fn validate_sidecar_output(raw: &str) -> Result<String> {
     let sanitized = sanitize_output(raw, SanitizeProfile::SidecarPlainText);
     if let Some(err_kind) = sanitized.proxy_error {
-        return Err(AppError::Other(err_kind.sidecar_message().to_string()));
+        return Err(AppError::Other(err_kind.sidecar_message_for("意识档案")));
     }
     if sanitized.clean_text.trim().is_empty() {
         return Err(AppError::Other("旁路模型返回空内容。".into()));
@@ -771,6 +771,7 @@ fn validate_sidecar_output(raw: &str) -> Result<String> {
 
 /// Detect third-party API proxy empty-response / HTML error banners (e.g. `<!-- 响应内容为空... --><div><style>...`)
 /// so poisoned relay pages are never saved into a branch's Persona Dossier or injected at `@D2`.
+#[cfg(test)]
 pub(crate) fn detect_proxy_empty_or_html_error(raw: &str) -> Option<&'static str> {
     detect_proxy_error(raw, SanitizeProfile::SidecarPlainText).map(ProxyErrorKind::sidecar_message)
 }
@@ -1453,7 +1454,16 @@ impl TheaterManager {
             id: session_id.to_string(),
         };
 
-        let (session, card, persona, worldbooks, leaf_id, analyzer_cfg, mut branch_state) = {
+        let (
+            session,
+            card,
+            persona,
+            preset_framing,
+            worldbooks,
+            leaf_id,
+            analyzer_cfg,
+            mut branch_state,
+        ) = {
             let mut catalog = self.lock_catalog();
             let (leaf_id, branch_state, session_cfg, session_clone) = {
                 let session = catalog
@@ -1478,11 +1488,14 @@ impl TheaterManager {
                 .or_else(|| card.ruby_analyzer_config.clone())
                 .unwrap_or_else(default_universal_persona_analyzer_config);
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
+            let preset_framing =
+                resolve_sidecar_preset_framing(&catalog, &session_clone, &card, &persona);
             let worldbooks = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
             (
                 session_clone,
                 card,
                 persona,
+                preset_framing,
                 worldbooks,
                 leaf_id,
                 cfg,
@@ -1674,7 +1687,7 @@ impl TheaterManager {
                         Some("深度博弈 · 三卡联合推演"),
                         None,
                     );
-                    let combined_messages = build_combined_deep_analyzer_messages(
+                    let mut combined_messages = build_combined_deep_analyzer_messages(
                         &analyzer_cfg,
                         &deep_tasks,
                         &card,
@@ -1684,6 +1697,7 @@ impl TheaterManager {
                         latest_stat_data,
                         &incremental_turns,
                     );
+                    apply_sidecar_preset_framing(&mut combined_messages, &preset_framing);
                     let mut sampling = crate::domain::stage::SamplingParams::default();
                     sampling.temperature = Some(0.35);
                     sampling.max_tokens = Some(4096);
@@ -1782,7 +1796,7 @@ impl TheaterManager {
                 continue;
             }
 
-            let messages = build_persona_analyzer_messages(
+            let mut messages = build_persona_analyzer_messages(
                 &analyzer_cfg,
                 task,
                 &card,
@@ -1792,6 +1806,7 @@ impl TheaterManager {
                 latest_stat_data,
                 &incremental_turns,
             );
+            apply_sidecar_preset_framing(&mut messages, &preset_framing);
             let mut sampling = crate::domain::stage::SamplingParams::default();
             sampling.temperature = Some(0.35);
             sampling.max_tokens = Some(4096);
