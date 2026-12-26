@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { commandBus, type HitZoneDescriptor } from "../Service/commandBus";
+import { commandBus, type HitZoneDescriptor, type NativeMascotStageSyncReply } from "../Service/commandBus";
 import { safeListen } from "../Service/eventBus";
 import {
   MascotLayout,
@@ -30,6 +30,9 @@ import { MANAGED_WINDOWS } from "../Service/managedWindows";
 import { elainaPropHat } from "../assets/grimoireAssets";
 
 const CLOSED_MOUTH_SIGNAL: MouthSignal = Object.freeze({ read: () => 0 });
+const NATIVE_RECOVERY_RESYNC_MS = 900;
+const NATIVE_CONFIRM_PROBE_MS = 1800;
+const NATIVE_FIRST_FRAME_DEADLINE_MS = 2200;
 let activeNativeStageMountToken = 0;
 
 interface MascotCanvasProps {
@@ -214,6 +217,16 @@ export function prewarmMascotStage(): Promise<PrewarmedMascotState | null> {
             hitRects: reply.hit_rects,
             partRects: Array.isArray(reply.hit_part_rects) ? reply.hit_part_rects : undefined,
           };
+        } else if (reply && reply.status === "degraded") {
+          console.warn(
+            "[MascotCanvas] Prewarm native D3D11 stage reported degraded; using Canvas 2D fallback",
+            {
+              status: reply.status,
+              presented_frames: reply.presented_frames,
+              native_visible: reply.native_visible,
+              error: reply.error ?? undefined,
+            },
+          );
         }
       } catch {
         nativeMode = "fallback";
@@ -265,6 +278,25 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     initialNativeReady && initialPrewarm ? resolveModelLayoutPath(initialPrewarm.layout.cache_dir) : null,
   );
   const mountEpochRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+  const layoutRef = useRef<MascotLayout | null>(layout);
+  layoutRef.current = layout;
+  const nativeStageModeRef = useRef<"probing" | "active" | "fallback">(nativeStageMode);
+  const nativeModalSuppressedRef = useRef<boolean>(false);
+  const lastPresentedFramesRef = useRef<number | undefined>(undefined);
+  const lastNativeVisibleRef = useRef<boolean | undefined>(undefined);
+  const lastHostTopmostAllowedRef = useRef<boolean | undefined>(undefined);
+  const firstFrameWatchdogRef = useRef<{
+    active: boolean;
+    recoveryTimer: number | null;
+    confirmTimer: number | null;
+    deadlineTimer: number | null;
+  }>({
+    active: false,
+    recoveryTimer: null,
+    confirmTimer: null,
+    deadlineTimer: null,
+  });
   const nativeLastRectRef = useRef<{ left: number; top: number; width: number; height: number; dpr: number } | null>(null);
   const nativeMouthRef = useRef<{ open: number; form: number; active: boolean; nonce: number }>({
     open: 0,
@@ -273,6 +305,213 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     nonce: 0,
   });
   const nativeLastSpeechRef = useRef<string>("");
+
+  const cancelFirstFrameWatchdog = () => {
+    const wd = firstFrameWatchdogRef.current;
+    if (wd.recoveryTimer !== null) {
+      window.clearTimeout(wd.recoveryTimer);
+      wd.recoveryTimer = null;
+    }
+    if (wd.confirmTimer !== null) {
+      window.clearTimeout(wd.confirmTimer);
+      wd.confirmTimer = null;
+    }
+    if (wd.deadlineTimer !== null) {
+      window.clearTimeout(wd.deadlineTimer);
+      wd.deadlineTimer = null;
+    }
+    wd.active = false;
+  };
+
+  const isMascotExpectedVisible = (): boolean => {
+    if (!mountedRef.current || !syncRender || nativeStageModeRef.current !== "active") {
+      return false;
+    }
+    if (document.hidden || nativeModalSuppressedRef.current) {
+      return false;
+    }
+    const target = canvasRef.current;
+    if (!target) return false;
+    const rect = target.getBoundingClientRect();
+    return rect.width > 4 && rect.height > 4;
+  };
+
+  const degradeNativeStageToFallback = (reason: string, reply?: NativeMascotStageSyncReply | null) => {
+    if (nativeStageModeRef.current === "fallback") return;
+    nativeStageModeRef.current = "fallback";
+    cancelFirstFrameWatchdog();
+    const lastRevision = nativeMaskRef.current?.revision ?? 0;
+    const epoch = mountEpochRef.current > 0 ? mountEpochRef.current : undefined;
+    nativeMaskRef.current = null;
+    nativeSyncedLayoutPathRef.current = null;
+    nativeLastRectRef.current = null;
+    invalidateMascotPrewarmCache();
+
+    console.warn(
+      `[MascotCanvas] Native D3D11 stage degraded to Canvas 2D fallback (${reason})`,
+      {
+        status: reply?.status,
+        presented_frames: reply?.presented_frames ?? lastPresentedFramesRef.current,
+        native_visible: reply?.native_visible ?? lastNativeVisibleRef.current,
+        host_topmost_allowed: reply?.host_topmost_allowed ?? lastHostTopmostAllowedRef.current,
+        error: reply?.error ?? undefined,
+      },
+    );
+
+    const rect = canvasRef.current?.getBoundingClientRect();
+    void commandBus.hideNativeMascotStage(epoch);
+    void commandBus
+      .syncNativeMascotStage({
+        visible: false,
+        css_left: rect?.left ?? 0,
+        css_top: rect?.top ?? 0,
+        css_width: rect && rect.width > 4 ? rect.width : 330,
+        css_height: rect && rect.height > 4 ? rect.height : 500,
+        css_pixel_ratio: window.devicePixelRatio || 1,
+        client_known_revision: lastRevision,
+        ...(epoch !== undefined ? { mount_epoch: epoch } : {}),
+      })
+      .catch(() => {});
+
+    setNativeStageMode("fallback");
+  };
+
+  const armFirstFrameWatchdog = () => {
+    const wd = firstFrameWatchdogRef.current;
+    if (wd.active) return;
+    if (!isMascotExpectedVisible()) return;
+    wd.active = true;
+
+    const sendWatchdogSync = (includeLayoutPath: boolean, source: string) => {
+      if (!isMascotExpectedVisible()) {
+        cancelFirstFrameWatchdog();
+        return;
+      }
+      const target = canvasRef.current;
+      const mask = nativeMaskRef.current;
+      if (!target || !mask) return;
+      const rect = target.getBoundingClientRect();
+      if (rect.width <= 4 || rect.height <= 4) {
+        cancelFirstFrameWatchdog();
+        return;
+      }
+      const dpr = window.devicePixelRatio || 1;
+      nativeLastRectRef.current = {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+        dpr,
+      };
+      const currentLayoutPath =
+        includeLayoutPath && layoutRef.current
+          ? resolveModelLayoutPath(layoutRef.current.cache_dir)
+          : undefined;
+      void commandBus
+        .syncNativeMascotStage({
+          visible: true,
+          css_left: rect.left,
+          css_top: rect.top,
+          css_width: rect.width,
+          css_height: rect.height,
+          css_pixel_ratio: dpr,
+          ...(currentLayoutPath ? { layout_path: currentLayoutPath } : {}),
+          client_known_revision: mask.revision,
+          ...(mountEpochRef.current > 0 ? { mount_epoch: mountEpochRef.current } : {}),
+        })
+        .then((reply) => {
+          if (!mountedRef.current) return;
+          handleNativeVisibleSyncReply(reply, source);
+        })
+        .catch(() => {});
+    };
+
+    // One bounded recovery re-sync (~900ms) passing current layout & rect with visible: true.
+    wd.recoveryTimer = window.setTimeout(() => {
+      wd.recoveryTimer = null;
+      if (!wd.active) return;
+      sendWatchdogSync(true, "first-frame-recovery");
+    }, NATIVE_RECOVERY_RESYNC_MS);
+
+    // Final confirmation read (~1800ms) before the 2200ms hard deadline so a post-recovery
+    // frame presentation is observed without triggering a false-positive Canvas 2D fallback.
+    wd.confirmTimer = window.setTimeout(() => {
+      wd.confirmTimer = null;
+      if (!wd.active) return;
+      sendWatchdogSync(false, "first-frame-confirm");
+    }, NATIVE_CONFIRM_PROBE_MS);
+
+    // Hard deadline (~2200ms total): degrade automatically if still unpresented or invisible.
+    wd.deadlineTimer = window.setTimeout(() => {
+      wd.deadlineTimer = null;
+      if (!wd.active) return;
+      wd.active = false;
+      if (!isMascotExpectedVisible()) return;
+      const stillZeroFrames =
+        typeof lastPresentedFramesRef.current === "number"
+        && lastPresentedFramesRef.current === 0;
+      const stillNotVisible =
+        typeof lastNativeVisibleRef.current === "boolean"
+        && lastNativeVisibleRef.current === false;
+      if (stillZeroFrames || stillNotVisible) {
+        const reasons: string[] = [];
+        if (stillZeroFrames) reasons.push("presented_frames=0");
+        if (stillNotVisible) reasons.push("native_visible=false");
+        degradeNativeStageToFallback(`first-frame-watchdog-timeout:${reasons.join(",")}`);
+      }
+    }, NATIVE_FIRST_FRAME_DEADLINE_MS);
+  };
+
+  const handleNativeVisibleSyncReply = (
+    reply: NativeMascotStageSyncReply | null | undefined,
+    source: string,
+  ) => {
+    if (!mountedRef.current || nativeStageModeRef.current !== "active" || !reply) return;
+
+    if (typeof reply.presented_frames === "number") {
+      lastPresentedFramesRef.current = reply.presented_frames;
+    }
+    if (typeof reply.native_visible === "boolean") {
+      lastNativeVisibleRef.current = reply.native_visible;
+    }
+    if (typeof reply.host_topmost_allowed === "boolean") {
+      lastHostTopmostAllowedRef.current = reply.host_topmost_allowed;
+    }
+
+    if (reply.status !== "supported") {
+      degradeNativeStageToFallback(`${source}:status=${reply.status}`, reply);
+      return;
+    }
+
+    const reportedZeroFrames =
+      typeof reply.presented_frames === "number" && reply.presented_frames === 0;
+    const reportedNotVisible =
+      typeof reply.native_visible === "boolean" && reply.native_visible === false;
+
+    if (!reportedZeroFrames && !reportedNotVisible) {
+      cancelFirstFrameWatchdog();
+      return;
+    }
+
+    if (!isMascotExpectedVisible()) {
+      cancelFirstFrameWatchdog();
+      return;
+    }
+
+    armFirstFrameWatchdog();
+  };
+
+  useEffect(() => {
+    nativeStageModeRef.current = nativeStageMode;
+  }, [nativeStageMode]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelFirstFrameWatchdog();
+    };
+  }, []);
 
   const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup, ambientPosture, speechText, cameraCue);
 
@@ -302,6 +541,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           if (syncRender && warmed.nativeMode === "active" && warmed.nativeMask) {
             nativeMaskRef.current = warmed.nativeMask;
             nativeSyncedLayoutPathRef.current = resolveModelLayoutPath(warmed.layout.cache_dir);
+            nativeStageModeRef.current = "active";
             setNativeStageMode("active");
             setLoading(false);
             setError(null);
@@ -404,15 +644,33 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
             partRects: Array.isArray(reply.hit_part_rects) ? reply.hit_part_rects : undefined,
           };
           nativeSyncedLayoutPathRef.current = layoutPath;
+          nativeStageModeRef.current = "active";
           setNativeStageMode("active");
           setLoading(false);
           setError(null);
         } else {
+          invalidateMascotPrewarmCache();
+          if (reply && reply.status !== "supported") {
+            console.warn(
+              "[MascotCanvas] Native D3D11 stage probe returned non-supported; using Canvas 2D fallback",
+              {
+                status: reply.status,
+                presented_frames: reply.presented_frames,
+                native_visible: reply.native_visible,
+                error: reply.error ?? undefined,
+              },
+            );
+          }
+          nativeStageModeRef.current = "fallback";
           setNativeStageMode("fallback");
         }
       })
       .catch(() => {
-        if (!disposed) setNativeStageMode("fallback");
+        if (!disposed) {
+          invalidateMascotPrewarmCache();
+          nativeStageModeRef.current = "fallback";
+          setNativeStageMode("fallback");
+        }
       });
 
     return () => {
@@ -1316,8 +1574,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           ...(mountEpochRef.current > 0 ? { mount_epoch: mountEpochRef.current } : {}),
         })
         .then((reply) => {
-          if (!disposed && reply && reply.status !== "supported") {
-            setNativeStageMode("fallback");
+          if (!disposed) {
+            handleNativeVisibleSyncReply(reply, "geometry-sync");
           }
         })
         .catch(() => {});
@@ -1340,13 +1598,21 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     let unlistenModal: (() => void) | undefined;
     let unlistenScale: (() => void) | undefined;
     void safeListen("companion-restored", () => {
-      if (!disposed) scheduleRestoreSync();
+      if (!disposed) {
+        nativeModalSuppressedRef.current = false;
+        scheduleRestoreSync();
+      }
     }).then((cleanup) => {
       if (disposed) cleanup();
       else unlistenRestored = cleanup;
     }).catch(() => {});
     void safeListen<{ open?: boolean }>("in-place-modal-changed", (event) => {
-      if (!disposed && event.payload?.open === false) {
+      if (disposed) return;
+      if (event.payload?.open === true) {
+        nativeModalSuppressedRef.current = true;
+        cancelFirstFrameWatchdog();
+      } else if (event.payload?.open === false) {
+        nativeModalSuppressedRef.current = false;
         scheduleRestoreSync();
       }
     }).then((cleanup) => {
@@ -1387,7 +1653,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       pushNativeGeometry(true);
     };
     const onVisibilityChange = () => {
-      if (disposed || document.hidden) return;
+      if (disposed) return;
+      if (document.hidden) {
+        cancelFirstFrameWatchdog();
+        return;
+      }
       zeroRectRetries = 0;
       nativeLastRectRef.current = null;
       pushNativeGeometry(true);
@@ -1407,6 +1677,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     return () => {
       disposed = true;
       cancelZeroRectRetry();
+      cancelFirstFrameWatchdog();
       window.clearInterval(timer);
       timers.forEach((id) => window.clearTimeout(id));
       window.removeEventListener("resize", onResize);
@@ -1432,6 +1703,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   // behind maximized desktop windows while speech bubbles remain visible.
   useEffect(() => {
     if (nativeStageMode !== "active" || !syncRender) return;
+    let disposed = false;
     const rect = canvasRef.current?.getBoundingClientRect();
     const mask = nativeMaskRef.current;
     const nextSpeech = speechText && speechText !== nativeLastSpeechRef.current ? speechText : undefined;
@@ -1453,7 +1725,15 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         client_known_revision: mask?.revision ?? 0,
         ...(mountEpochRef.current > 0 ? { mount_epoch: mountEpochRef.current } : {}),
       })
+      .then((reply) => {
+        if (!disposed) {
+          handleNativeVisibleSyncReply(reply, "state-sync");
+        }
+      })
       .catch(() => {});
+    return () => {
+      disposed = true;
+    };
   }, [nativeStageMode, syncRender, mood, motionGroup, ambientPosture, speechText]);
 
   // Forward real-time TTS audio lip-sync to native D3D11 stage:
@@ -1462,6 +1742,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   useEffect(() => {
     if (nativeStageMode !== "active" || !syncRender) return;
 
+    let disposed = false;
     let rafId = 0;
     const isLocalWavPath = (wavPath: string | null): wavPath is string =>
       Boolean(wavPath && /\.wav$/i.test(wavPath) && !/^https?:/i.test(wavPath));
@@ -1486,6 +1767,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           ...patch,
           client_known_revision: mask?.revision ?? 0,
           ...(mountEpochRef.current > 0 ? { mount_epoch: mountEpochRef.current } : {}),
+        })
+        .then((reply) => {
+          if (!disposed) {
+            handleNativeVisibleSyncReply(reply, "lipsync");
+          }
         })
         .catch(() => {});
     };
@@ -1564,6 +1850,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     if (mouthSignal.subscribe) {
       const unsubscribe = mouthSignal.subscribe(scheduleFlush);
       return () => {
+        disposed = true;
         unsubscribe();
         if (rafId !== 0) cancelAnimationFrame(rafId);
       };
@@ -1577,6 +1864,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     };
     fallbackRaf = requestAnimationFrame(poll);
     return () => {
+      disposed = true;
       cancelAnimationFrame(fallbackRaf);
       if (rafId !== 0) cancelAnimationFrame(rafId);
     };
@@ -1848,6 +2136,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
               css_pixel_ratio: dpr,
               client_known_revision: mask.revision,
               ...(mountEpochRef.current > 0 ? { mount_epoch: mountEpochRef.current } : {}),
+            })
+            .then((reply) => {
+              if (mountedRef.current) {
+                handleNativeVisibleSyncReply(reply, "drag-sync");
+              }
             })
             .catch(() => {});
         });

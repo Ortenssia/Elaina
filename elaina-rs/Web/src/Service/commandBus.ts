@@ -123,6 +123,9 @@ export interface NativeMascotStageSyncReply {
   hit_rects?: [number, number, number, number][] | null;
   hit_part_rects?: [number, number, number, number, number][] | null;
   error?: string | null;
+  presented_frames?: number;
+  native_visible?: boolean;
+  host_topmost_allowed?: boolean;
 }
 
 export interface MemoryCounts {

@@ -150,7 +150,13 @@ fn wake_companion_stage_if_idle(app_handle: &tauri::AppHandle) {
             (state.low_memory_sleeping, modal_open)
         })
         .unwrap_or((false, false));
-    if low_memory_sleeping || in_place_modal_open {
+    if low_memory_sleeping {
+        return;
+    }
+    if in_place_modal_open {
+        if let Some(main) = app_handle.get_webview_window("main") {
+            let _ = window_manager::enforce_main_non_topmost_if_needed(app_handle, &main);
+        }
         return;
     }
     app_handle.state::<native_stage::NativeStageBridge>().wake();
@@ -219,6 +225,7 @@ fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.set_shadow(false);
         let _ = window.set_ignore_cursor_events(true);
+        window_manager::apply_main_topmost_policy(app_handle, &window, always_on_top);
     }
     set_tray_tooltip(app_handle, "Elaina");
 
@@ -1211,11 +1218,19 @@ pub fn run() {
                                 tracing::info!("Applying window properties for mode: {}", mode);
                                 if mode == "normal_window" || mode == "diagnostic_safe" {
                                     let _ = window.set_decorations(true);
-                                    let _ = window.set_always_on_top(false);
+                                    window_manager::apply_main_topmost_policy(
+                                        &app_handle,
+                                        &window,
+                                        false,
+                                    );
                                     let _ = window.set_shadow(true);
                                 } else {
                                     let _ = window.set_decorations(false);
-                                    let _ = window.set_always_on_top(config.companion.always_on_top);
+                                    window_manager::apply_main_topmost_policy(
+                                        &app_handle,
+                                        &window,
+                                        config.companion.always_on_top,
+                                    );
                                     let _ = window.set_shadow(false);
                                 }
                             }
@@ -1319,9 +1334,10 @@ pub fn run() {
                                             let _ = window.set_ignore_cursor_events(false);
                                             last_ignore = Some(false);
                                         }
-                                        if window.is_always_on_top().unwrap_or(false) {
-                                            let _ = window.set_always_on_top(false);
-                                        }
+                                        let _ = crate::window_manager::enforce_main_non_topmost_if_needed(
+                                            &app_handle_for_loop,
+                                            &window,
+                                        );
                                         last_cursor_pos = None;
                                         last_rel_point = None;
                                         capture = pointer_capture::PointerCaptureLatch::default();

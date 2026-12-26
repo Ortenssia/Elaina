@@ -10,6 +10,8 @@ use tauri::Manager;
 #[cfg(target_os = "windows")]
 use std::path::PathBuf;
 #[cfg(target_os = "windows")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "windows")]
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -49,11 +51,16 @@ pub struct NativeMascotStageSyncReply {
     pub hit_rects: Option<Vec<[f32; 4]>>,
     pub hit_part_rects: Option<Vec<[f32; 5]>>,
     pub error: Option<String>,
+    pub presented_frames: u64,
+    pub native_visible: bool,
+    pub host_topmost_allowed: bool,
 }
 
 pub struct NativeStageBridge {
     #[cfg(target_os = "windows")]
     stage: Mutex<Option<Arc<elaina_companion_stage::embedded::EmbeddedNativeStage>>>,
+    #[cfg(target_os = "windows")]
+    host_topmost_allowed: AtomicBool,
 }
 
 impl NativeStageBridge {
@@ -61,6 +68,8 @@ impl NativeStageBridge {
         Self {
             #[cfg(target_os = "windows")]
             stage: Mutex::new(None),
+            #[cfg(target_os = "windows")]
+            host_topmost_allowed: AtomicBool::new(true),
         }
     }
 
@@ -88,6 +97,30 @@ impl NativeStageBridge {
         }
         #[cfg(not(target_os = "windows"))]
         let _ = suppressed;
+    }
+
+    pub fn set_host_topmost_allowed(&self, allowed: bool) {
+        #[cfg(target_os = "windows")]
+        {
+            self.host_topmost_allowed.store(allowed, Ordering::SeqCst);
+            let stage = self.stage.lock().ok().and_then(|g| g.clone());
+            if let Some(stage) = stage {
+                stage.set_host_topmost_allowed(allowed);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = allowed;
+    }
+
+    pub fn is_host_topmost_allowed(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.host_topmost_allowed.load(Ordering::Acquire)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
     }
 
     pub fn wake(&self) {
@@ -146,6 +179,9 @@ pub async fn native_mascot_stage_sync(
             hit_rects: None,
             hit_part_rects: None,
             error: Some("Disabled by ELAINA_DISABLE_NATIVE_STAGE".into()),
+            presented_frames: 0,
+            native_visible: false,
+            host_topmost_allowed: false,
         });
     }
 
@@ -163,6 +199,9 @@ pub async fn native_mascot_stage_sync(
             hit_rects: None,
             hit_part_rects: None,
             error: None,
+            presented_frames: 0,
+            native_visible: false,
+            host_topmost_allowed: false,
         });
     }
 
@@ -179,6 +218,9 @@ pub async fn native_mascot_stage_sync(
                     hit_rects: None,
                     hit_part_rects: None,
                     error: Some(format!("Unable to resolve owner HWND: {err}")),
+                    presented_frames: 0,
+                    native_visible: false,
+                    host_topmost_allowed: bridge.is_host_topmost_allowed(),
                 });
             }
         };
@@ -195,15 +237,17 @@ pub async fn native_mascot_stage_sync(
                         hit_rects: None,
                         hit_part_rects: None,
                         error: Some("Native stage mutex poisoned".into()),
+                        presented_frames: 0,
+                        native_visible: false,
+                        host_topmost_allowed: bridge.is_host_topmost_allowed(),
                     });
                 }
             };
             if guard.is_none() {
-                // Re-check sleep & initial modal suppression under `bridge.stage` lock so
-                // neither `enter_low_memory_sleep` nor `WindowManager` modal transitions can race
-                // with initial stage creation. Subsequent `modal_suppressed` transitions are owned
-                // exclusively by `WindowManager`.
-                let (sleeping_now, initial_suppressed) = window
+                // Re-check sleep, initial modal suppression, and host topmost authority under
+                // `bridge.stage` lock so `WindowManager` transitions cannot race with initial
+                // stage creation. Subsequent transitions are owned exclusively by `WindowManager`.
+                let (sleeping_now, initial_suppressed, wm_topmost_allowed) = window
                     .app_handle()
                     .try_state::<crate::ManagedAppState>()
                     .and_then(|state| {
@@ -212,10 +256,15 @@ pub async fn native_mascot_stage_sync(
                                 .window_manager
                                 .as_ref()
                                 .is_some_and(|wm| wm.is_native_stage_modal_suppressed());
-                            (s.low_memory_sleeping, suppressed)
+                            let topmost_allowed = s
+                                .window_manager
+                                .as_ref()
+                                .map(|wm| wm.is_host_topmost_allowed())
+                                .unwrap_or(true);
+                            (s.low_memory_sleeping, suppressed, topmost_allowed)
                         })
                     })
-                    .unwrap_or((false, false));
+                    .unwrap_or((false, false, true));
                 if sleeping_now {
                     return Ok(NativeMascotStageSyncReply {
                         status: "supported".into(),
@@ -225,12 +274,18 @@ pub async fn native_mascot_stage_sync(
                         hit_rects: None,
                         hit_part_rects: None,
                         error: None,
+                        presented_frames: 0,
+                        native_visible: false,
+                        host_topmost_allowed: false,
                     });
                 }
                 tracing::info!("Starting embedded native D3D11 companion character stage");
                 let started = Arc::new(
                     elaina_companion_stage::embedded::EmbeddedNativeStage::start(),
                 );
+                let initial_topmost_allowed =
+                    bridge.is_host_topmost_allowed() && wm_topmost_allowed;
+                started.set_host_topmost_allowed(initial_topmost_allowed);
                 if initial_suppressed {
                     started.set_modal_suppressed(true);
                 }
@@ -247,6 +302,9 @@ pub async fn native_mascot_stage_sync(
                         hit_rects: None,
                         hit_part_rects: None,
                         error: Some("Failed to initialize embedded stage".into()),
+                        presented_frames: 0,
+                        native_visible: false,
+                        host_topmost_allowed: bridge.is_host_topmost_allowed(),
                     });
                 }
             }
@@ -293,6 +351,9 @@ pub async fn native_mascot_stage_sync(
                     hit_rects: None,
                     hit_part_rects: None,
                     error: Some(format!("Native stage sync task failed: {err}")),
+                    presented_frames: 0,
+                    native_visible: false,
+                    host_topmost_allowed: bridge.is_host_topmost_allowed(),
                 });
             }
         };
@@ -304,6 +365,9 @@ pub async fn native_mascot_stage_sync(
             hit_rects: reply.hit_rects,
             hit_part_rects: reply.hit_part_rects,
             error: reply.error,
+            presented_frames: reply.presented_frames,
+            native_visible: reply.native_visible,
+            host_topmost_allowed: reply.host_topmost_allowed,
         })
     }
 
@@ -318,6 +382,9 @@ pub async fn native_mascot_stage_sync(
             hit_rects: None,
             hit_part_rects: None,
             error: Some("Native Direct3D 11 stage is Windows-only; using Canvas 2D fallback".into()),
+            presented_frames: 0,
+            native_visible: false,
+            host_topmost_allowed: false,
         })
     }
 }
@@ -366,11 +433,38 @@ mod tests {
     #[test]
     fn bridge_modal_suppression_wake_and_hide_are_safe_before_stage_start() {
         let bridge = NativeStageBridge::new();
+        bridge.set_host_topmost_allowed(false);
+        assert!(!bridge.is_host_topmost_allowed());
+        bridge.set_host_topmost_allowed(true);
+        #[cfg(target_os = "windows")]
+        assert!(bridge.is_host_topmost_allowed());
+        #[cfg(not(target_os = "windows"))]
+        assert!(!bridge.is_host_topmost_allowed());
         bridge.set_modal_suppressed(true);
         bridge.set_modal_suppressed(false);
         bridge.wake();
         bridge.hide();
         bridge.hide_with_epoch(Some(1));
         assert!(!bridge.hit_test_screen_point(100, 100));
+    }
+
+    #[test]
+    fn sync_reply_serializes_governance_telemetry_fields() {
+        let reply = NativeMascotStageSyncReply {
+            status: "supported".into(),
+            adapter_name: "Test GPU".into(),
+            outfit_revision: 2,
+            mask_aspect: 0.66,
+            hit_rects: None,
+            hit_part_rects: None,
+            error: None,
+            presented_frames: 42,
+            native_visible: true,
+            host_topmost_allowed: false,
+        };
+        let value = serde_json::to_value(&reply).expect("serialize reply");
+        assert_eq!(value["presented_frames"], 42);
+        assert_eq!(value["native_visible"], true);
+        assert_eq!(value["host_topmost_allowed"], false);
     }
 }

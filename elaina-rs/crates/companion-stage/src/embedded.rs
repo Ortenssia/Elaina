@@ -12,12 +12,12 @@ use crate::layout::{load_outfit, LoadedOutfit};
 use crate::mask::AlphaMask;
 use crate::motion::{AmbientPosture, MouthShapeFrame, StageMotion};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
@@ -26,13 +26,18 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+#[cfg(target_pointer_width = "64")]
+use windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
+#[cfg(target_pointer_width = "32")]
+use windows::Win32::UI::WindowsAndMessaging::GetWindowLongW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindow,
-    GetWindowLongW, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, RegisterClassExW,
+    GetWindowRect, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, RegisterClassExW,
     SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GW_HWNDNEXT,
-    HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[derive(Debug, Clone)]
@@ -66,9 +71,15 @@ pub struct EmbeddedStageReply {
     pub hit_rects: Option<Vec<[f32; 4]>>,
     pub hit_part_rects: Option<Vec<[f32; 5]>>,
     pub error: Option<String>,
+    pub presented_frames: u64,
+    pub native_visible: bool,
+    pub host_topmost_allowed: bool,
 }
 
+#[cfg(test)]
 const MAX_D3D11_RECOVERY_ATTEMPTS: u32 = 3;
+const MAX_CONSECUTIVE_PRESENT_FAILURES: u32 = 3;
+const MAX_VISIBILITY_RESTORE_RETRIES: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecoveryAction {
@@ -83,6 +94,7 @@ pub(crate) struct D3D11RecoveryTracker {
 }
 
 impl D3D11RecoveryTracker {
+    #[cfg(test)]
     pub(crate) fn record_failure(&mut self, max_attempts: u32) -> RecoveryAction {
         let limit = max_attempts.max(1);
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
@@ -98,6 +110,23 @@ impl D3D11RecoveryTracker {
         }
     }
 
+    /// Record a D3D11 Present / DirectComposition Commit failure.
+    /// Transitions to `GiveUpDegraded` as soon as `consecutive_failures >= degrade_threshold` (default 3).
+    pub(crate) fn record_present_failure(&mut self, degrade_threshold: u32) -> RecoveryAction {
+        let threshold = degrade_threshold.max(1);
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        if self.consecutive_failures >= threshold {
+            self.degraded_unrecoverable = true;
+            RecoveryAction::GiveUpDegraded
+        } else {
+            let backoff_ms = 120u64.saturating_mul(1u64 << (self.consecutive_failures - 1).min(4));
+            RecoveryAction::Retry {
+                attempt: self.consecutive_failures,
+                backoff_ms,
+            }
+        }
+    }
+
     pub(crate) fn record_success(&mut self) {
         self.consecutive_failures = 0;
         self.degraded_unrecoverable = false;
@@ -107,6 +136,59 @@ impl D3D11RecoveryTracker {
         self.consecutive_failures = 0;
         self.degraded_unrecoverable = false;
     }
+}
+
+pub(crate) fn compute_stage_status(
+    degraded_unrecoverable: bool,
+    consecutive_present_failures: u32,
+    has_degraded_reason: bool,
+    has_last_error: bool,
+    outfit_revision: u64,
+) -> &'static str {
+    if degraded_unrecoverable
+        || has_degraded_reason
+        || consecutive_present_failures >= MAX_CONSECUTIVE_PRESENT_FAILURES
+        || (has_last_error && outfit_revision == 0)
+    {
+        "degraded"
+    } else {
+        "supported"
+    }
+}
+
+/// Unified topmost authority gate: strictly forbids promoting `stage_hwnd` or `owner_hwnd`
+/// to `HWND_TOPMOST` whenever `host_topmost_allowed` is `false` (e.g. Theater/Settings open
+/// or user disabled companion always-on-top) or `modal_suppressed` is `true`.
+pub(crate) fn can_promote_host_topmost(
+    owner_topmost: bool,
+    host_topmost_allowed: bool,
+    modal_suppressed: bool,
+) -> bool {
+    owner_topmost && host_topmost_allowed && !modal_suppressed
+}
+
+pub(crate) fn choose_z_order_action_with_policy(
+    owner_topmost: bool,
+    host_topmost_allowed: bool,
+    modal_suppressed: bool,
+    stage_topmost: bool,
+    stage_visible: bool,
+    geom_changed: bool,
+    z_drifted: bool,
+    need_reassert: bool,
+    topmost_cooldown_active: bool,
+) -> ZOrderAction {
+    let effective_owner_topmost =
+        can_promote_host_topmost(owner_topmost, host_topmost_allowed, modal_suppressed);
+    choose_z_order_action(
+        effective_owner_topmost,
+        stage_topmost,
+        stage_visible,
+        geom_changed,
+        z_drifted,
+        need_reassert,
+        topmost_cooldown_active,
+    )
 }
 
 const TOPMOST_REASSERT_COOLDOWN: Duration = Duration::from_millis(150);
@@ -278,9 +360,23 @@ impl SharedControl {
     }
 }
 
+struct StageTelemetry {
+    modal_suppressed: Arc<AtomicBool>,
+    host_topmost_allowed: Arc<AtomicBool>,
+    presented_frames: Arc<AtomicU64>,
+    native_visible: Arc<AtomicBool>,
+    consecutive_present_failures: Arc<AtomicU32>,
+    degraded_reason: Arc<Mutex<Option<String>>>,
+}
+
 pub struct EmbeddedNativeStage {
     shared: Arc<Mutex<SharedControl>>,
     modal_suppressed: Arc<AtomicBool>,
+    host_topmost_allowed: Arc<AtomicBool>,
+    presented_frames: Arc<AtomicU64>,
+    native_visible: Arc<AtomicBool>,
+    consecutive_present_failures: Arc<AtomicU32>,
+    degraded_reason: Arc<Mutex<Option<String>>>,
     outfit_ready_cv: Arc<Condvar>,
     stop: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -290,21 +386,39 @@ impl EmbeddedNativeStage {
     pub fn start() -> Self {
         let shared = Arc::new(Mutex::new(SharedControl::default()));
         let modal_suppressed = Arc::new(AtomicBool::new(false));
+        let host_topmost_allowed = Arc::new(AtomicBool::new(true));
+        let presented_frames = Arc::new(AtomicU64::new(0));
+        let native_visible = Arc::new(AtomicBool::new(false));
+        let consecutive_present_failures = Arc::new(AtomicU32::new(0));
+        let degraded_reason = Arc::new(Mutex::new(None));
         let outfit_ready_cv = Arc::new(Condvar::new());
         let stop = Arc::new(AtomicBool::new(false));
+
         let shared_bg = Arc::clone(&shared);
-        let modal_bg = Arc::clone(&modal_suppressed);
+        let telemetry_bg = StageTelemetry {
+            modal_suppressed: Arc::clone(&modal_suppressed),
+            host_topmost_allowed: Arc::clone(&host_topmost_allowed),
+            presented_frames: Arc::clone(&presented_frames),
+            native_visible: Arc::clone(&native_visible),
+            consecutive_present_failures: Arc::clone(&consecutive_present_failures),
+            degraded_reason: Arc::clone(&degraded_reason),
+        };
         let cv_bg = Arc::clone(&outfit_ready_cv);
         let stop_bg = Arc::clone(&stop);
 
         let worker = thread::Builder::new()
             .name("elaina-d3d11-stage".into())
-            .spawn(move || run_embedded_stage_thread(shared_bg, modal_bg, cv_bg, stop_bg))
+            .spawn(move || run_embedded_stage_thread(shared_bg, telemetry_bg, cv_bg, stop_bg))
             .ok();
 
         Self {
             shared,
             modal_suppressed,
+            host_topmost_allowed,
+            presented_frames,
+            native_visible,
+            consecutive_present_failures,
+            degraded_reason,
             outfit_ready_cv,
             stop,
             worker: Mutex::new(worker),
@@ -328,6 +442,9 @@ impl EmbeddedNativeStage {
             }
             if update.owner_hwnd != 0 {
                 guard.owner_hwnd = update.owner_hwnd;
+            }
+            if !guard.visible && update.visible {
+                guard.force_reassert_visibility = true;
             }
             guard.visible = update.visible;
             if update.css_width.is_finite() && update.css_width > 4.0 {
@@ -416,17 +533,24 @@ impl EmbeddedNativeStage {
     }
 
     fn current_reply(&self, client_known_revision: u64) -> EmbeddedStageReply {
+        let presented_frames = self.presented_frames.load(Ordering::Acquire);
+        let native_visible = self.native_visible.load(Ordering::Acquire);
+        let host_topmost_allowed = self.host_topmost_allowed.load(Ordering::Acquire);
+        let consecutive_failures = self.consecutive_present_failures.load(Ordering::Acquire);
+        let degraded_reason = self.degraded_reason.lock().ok().and_then(|g| g.clone());
+
         match self.shared.lock() {
             Ok(guard) => {
                 let include_rects = guard.outfit_revision != 0
                     && guard.outfit_revision != client_known_revision;
-                let status = if guard.degraded_unrecoverable
-                    || (guard.last_error.is_some() && guard.outfit_revision == 0)
-                {
-                    "degraded"
-                } else {
-                    "supported"
-                };
+                let status = compute_stage_status(
+                    guard.degraded_unrecoverable,
+                    consecutive_failures,
+                    degraded_reason.is_some(),
+                    guard.last_error.is_some(),
+                    guard.outfit_revision,
+                );
+                let error = degraded_reason.or_else(|| guard.last_error.clone());
                 EmbeddedStageReply {
                     status,
                     adapter_name: guard.adapter_name.clone(),
@@ -442,7 +566,10 @@ impl EmbeddedNativeStage {
                     } else {
                         None
                     },
-                    error: guard.last_error.clone(),
+                    error,
+                    presented_frames,
+                    native_visible,
+                    host_topmost_allowed,
                 }
             }
             Err(_) => EmbeddedStageReply {
@@ -453,8 +580,34 @@ impl EmbeddedNativeStage {
                 hit_rects: None,
                 hit_part_rects: None,
                 error: Some("native stage lock poisoned".into()),
+                presented_frames,
+                native_visible: false,
+                host_topmost_allowed,
             },
         }
+    }
+
+    pub fn set_host_topmost_allowed(&self, allowed: bool) {
+        let prev = self.host_topmost_allowed.swap(allowed, Ordering::SeqCst);
+        if prev != allowed {
+            if let Ok(mut guard) = self.shared.lock() {
+                guard.force_reassert_visibility = true;
+                guard.control_version = guard.control_version.wrapping_add(1);
+            }
+            self.outfit_ready_cv.notify_all();
+        }
+    }
+
+    pub fn is_host_topmost_allowed(&self) -> bool {
+        self.host_topmost_allowed.load(Ordering::Acquire)
+    }
+
+    pub fn presented_frames(&self) -> u64 {
+        self.presented_frames.load(Ordering::Acquire)
+    }
+
+    pub fn is_native_visible(&self) -> bool {
+        self.native_visible.load(Ordering::Acquire)
     }
 
     pub fn hide(&self) {
@@ -503,6 +656,10 @@ impl EmbeddedNativeStage {
     /// previously degraded.
     pub fn wake(&self) {
         self.modal_suppressed.store(false, Ordering::SeqCst);
+        self.consecutive_present_failures.store(0, Ordering::SeqCst);
+        if let Ok(mut reason) = self.degraded_reason.lock() {
+            *reason = None;
+        }
         if let Ok(mut guard) = self.shared.lock() {
             guard.force_reassert_visibility = true;
             if guard.degraded_unrecoverable {
@@ -637,9 +794,67 @@ fn create_dcomp_pipeline(
     Ok((dcomp_device, dcomp_target, dcomp_visual))
 }
 
+unsafe fn read_window_ex_style(hwnd: HWND) -> u32 {
+    #[cfg(target_pointer_width = "64")]
+    {
+        GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
+    }
+    #[cfg(target_pointer_width = "32")]
+    {
+        GetWindowLongW(hwnd, GWL_EXSTYLE) as u32
+    }
+}
+
+unsafe fn hide_stage_window_checked(stage_hwnd: HWND, native_visible: &AtomicBool) {
+    let _ = ShowWindow(stage_hwnd, SW_HIDE);
+    if IsWindowVisible(stage_hwnd).as_bool() {
+        let err = GetLastError();
+        eprintln!(
+            "[Elaina Native Stage] ShowWindow(SW_HIDE) left stage_hwnd visible (GetLastError={err:?}); retrying SWP_HIDEWINDOW"
+        );
+        if let Err(swp_err) = SetWindowPos(
+            stage_hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        ) {
+            let swp_gle = GetLastError();
+            eprintln!(
+                "[Elaina Native Stage] SetWindowPos(SWP_HIDEWINDOW) failed: {swp_err} (GetLastError={swp_gle:?})"
+            );
+        }
+    }
+    let still_visible = IsWindowVisible(stage_hwnd).as_bool();
+    native_visible.store(still_visible, Ordering::SeqCst);
+}
+
+fn mark_stage_degraded(
+    stage_hwnd: HWND,
+    shared: &Arc<Mutex<SharedControl>>,
+    telemetry: &StageTelemetry,
+    outfit_ready_cv: &Arc<Condvar>,
+    reason: String,
+) {
+    unsafe {
+        hide_stage_window_checked(stage_hwnd, &telemetry.native_visible);
+    }
+    if let Ok(mut dr) = telemetry.degraded_reason.lock() {
+        *dr = Some(reason.clone());
+    }
+    if let Ok(mut g) = shared.lock() {
+        g.degraded_unrecoverable = true;
+        g.stage_screen_rect = None;
+        g.last_error = Some(reason);
+    }
+    outfit_ready_cv.notify_all();
+}
+
 fn run_embedded_stage_thread(
     shared: Arc<Mutex<SharedControl>>,
-    modal_suppressed: Arc<AtomicBool>,
+    telemetry: StageTelemetry,
     outfit_ready_cv: Arc<Condvar>,
     stop: Arc<AtomicBool>,
 ) {
@@ -647,7 +862,11 @@ fn run_embedded_stage_thread(
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    if let Err(err) = run_embedded_stage_loop(&shared, &modal_suppressed, &outfit_ready_cv, &stop) {
+    if let Err(err) = run_embedded_stage_loop(&shared, &telemetry, &outfit_ready_cv, &stop) {
+        telemetry.native_visible.store(false, Ordering::SeqCst);
+        if let Ok(mut dr) = telemetry.degraded_reason.lock() {
+            *dr = Some(err.clone());
+        }
         if let Ok(mut g) = shared.lock() {
             g.degraded_unrecoverable = true;
             g.last_error = Some(err);
@@ -662,12 +881,15 @@ fn run_embedded_stage_thread(
 
 fn run_embedded_stage_loop(
     shared: &Arc<Mutex<SharedControl>>,
-    modal_suppressed: &Arc<AtomicBool>,
+    telemetry: &StageTelemetry,
     outfit_ready_cv: &Arc<Condvar>,
     stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let stage_hwnd = create_overlay_stage_window()?;
     let (mut dcomp_device, mut dcomp_target, mut dcomp_visual) = create_dcomp_pipeline(stage_hwnd)?;
+    telemetry
+        .native_visible
+        .store(unsafe { IsWindowVisible(stage_hwnd).as_bool() }, Ordering::SeqCst);
 
     let mut renderer: Option<D3D11StageRenderer> = None;
     let mut active_outfit: Option<LoadedOutfit> = None;
@@ -786,9 +1008,24 @@ fn run_embedded_stage_loop(
                                     false,
                                 ) {
                                     Ok(ren) => {
-                                        let _ = unsafe { dcomp_device.Commit() };
-                                        renderer = Some(ren);
-                                        Ok(())
+                                        let commit_res = unsafe {
+                                            dcomp_device.Commit().map_err(|e| {
+                                                format!(
+                                                    "DCompositionCommit after renderer init failed: {e} (hresult=0x{:08X})",
+                                                    e.code().0 as u32
+                                                )
+                                            })
+                                        };
+                                        match commit_res {
+                                            Ok(()) => {
+                                                renderer = Some(ren);
+                                                Ok(())
+                                            }
+                                            Err(err) => {
+                                                eprintln!("[Elaina Native Stage] {err}");
+                                                Err(err)
+                                            }
+                                        }
                                     }
                                     Err(err) => Err(err),
                                 }
@@ -798,6 +1035,12 @@ fn run_embedded_stage_loop(
                                 Ok(()) => {
                                     loaded.release_cpu_textures();
                                     recovery.record_success();
+                                    telemetry
+                                        .consecutive_present_failures
+                                        .store(0, Ordering::SeqCst);
+                                    if let Ok(mut dr) = telemetry.degraded_reason.lock() {
+                                        *dr = None;
+                                    }
                                     let adapter = renderer
                                         .as_ref()
                                         .map(|r| r.adapter_name().to_string())
@@ -817,23 +1060,33 @@ fn run_embedded_stage_loop(
                                     outfit_ready_cv.notify_all();
                                 }
                                 Err(err) => {
-                                    let action = recovery.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS);
+                                    let fail_count = telemetry
+                                        .consecutive_present_failures
+                                        .fetch_add(1, Ordering::SeqCst)
+                                        .saturating_add(1);
+                                    eprintln!(
+                                        "[Elaina Native Stage] GPU outfit init/reload error (consecutive={fail_count}): {err}"
+                                    );
+                                    let action = recovery
+                                        .record_present_failure(MAX_CONSECUTIVE_PRESENT_FAILURES);
                                     if matches!(action, RecoveryAction::GiveUpDegraded) {
-                                        unsafe {
-                                            let _ = ShowWindow(stage_hwnd, SW_HIDE);
-                                        }
                                         stage_visible = false;
-                                    }
-                                    if let Ok(mut g) = shared.lock() {
-                                        if matches!(action, RecoveryAction::GiveUpDegraded) {
-                                            g.degraded_unrecoverable = true;
-                                            g.stage_screen_rect = None;
+                                        last_topmost_reassert = None;
+                                        mark_stage_degraded(
+                                            stage_hwnd,
+                                            shared,
+                                            telemetry,
+                                            outfit_ready_cv,
+                                            err,
+                                        );
+                                    } else {
+                                        if let Ok(mut g) = shared.lock() {
+                                            g.last_error = Some(err);
                                         }
-                                        g.last_error = Some(err);
-                                    }
-                                    outfit_ready_cv.notify_all();
-                                    if let RecoveryAction::Retry { backoff_ms, .. } = action {
-                                        thread::sleep(Duration::from_millis(backoff_ms));
+                                        outfit_ready_cv.notify_all();
+                                        if let RecoveryAction::Retry { backoff_ms, .. } = action {
+                                            thread::sleep(Duration::from_millis(backoff_ms));
+                                        }
                                     }
                                 }
                             }
@@ -912,22 +1165,42 @@ fn run_embedded_stage_loop(
                     && !IsIconic(owner_hwnd).as_bool()
             };
 
-        let suppressed = modal_suppressed.load(Ordering::Acquire);
+        let suppressed = telemetry.modal_suppressed.load(Ordering::Acquire);
         let should_show = compute_effective_visibility(want_visible, suppressed)
             && !recovery.degraded_unrecoverable
             && owner_live
             && renderer.is_some()
             && active_outfit.is_some();
         if !should_show {
-            if stage_visible {
+            let actually_visible = unsafe { IsWindowVisible(stage_hwnd).as_bool() };
+            if stage_visible || actually_visible {
                 unsafe {
-                    let _ = ShowWindow(stage_hwnd, SW_HIDE);
+                    hide_stage_window_checked(stage_hwnd, &telemetry.native_visible);
+                    // Ensure hidden/suppressed stage never lingers in the topmost Z-band.
+                    if (read_window_ex_style(stage_hwnd) & WS_EX_TOPMOST.0) != 0 {
+                        if let Err(err) = SetWindowPos(
+                            stage_hwnd,
+                            Some(HWND_NOTOPMOST),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        ) {
+                            let gle = GetLastError();
+                            eprintln!(
+                                "[Elaina Native Stage] demote hidden stage_hwnd failed: {err} (GetLastError={gle:?})"
+                            );
+                        }
+                    }
                 }
                 stage_visible = false;
                 last_topmost_reassert = None;
                 if let Ok(mut g) = shared.lock() {
                     g.stage_screen_rect = None;
                 }
+            } else {
+                telemetry.native_visible.store(false, Ordering::SeqCst);
             }
             last_frame = Instant::now();
             if let Ok(g) = shared.lock() {
@@ -944,6 +1217,10 @@ fn run_embedded_stage_loop(
         let mut client_origin = POINT { x: 0, y: 0 };
         let client_ok = unsafe { ClientToScreen(owner_hwnd, &mut client_origin).as_bool() };
         if !client_ok {
+            let gle = unsafe { GetLastError() };
+            eprintln!(
+                "[Elaina Native Stage] ClientToScreen(owner_hwnd={owner_raw}) failed (GetLastError={gle:?})"
+            );
             thread::sleep(Duration::from_millis(32));
             continue;
         }
@@ -955,114 +1232,298 @@ fn run_embedded_stage_loop(
         let target_w = (css_width * scale).round().clamp(32.0, 3200.0) as u32;
         let target_h = (css_height * scale).round().clamp(32.0, 3200.0) as u32;
 
-        // Keep stage_hwnd glued immediately beneath owner_hwnd in Z-order (matching topmost status).
+        // Keep stage_hwnd glued immediately beneath owner_hwnd in Z-order (strictly respecting
+        // unified host_topmost_allowed & modal_suppressed authority so Theater/Settings are never
+        // promoted to HWND_TOPMOST by the stage thread).
         unsafe {
-            let owner_topmost = (GetWindowLongW(owner_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
-            let stage_topmost = (GetWindowLongW(stage_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
-            let next_after_owner = GetWindow(owner_hwnd, GW_HWNDNEXT).ok();
-            let z_drifted = next_after_owner != Some(stage_hwnd);
-            let geom_changed = last_pos != Some((target_x, target_y, target_w, target_h));
-            let need_reassert = force_reassert_visibility;
-            force_reassert_visibility = false;
-            let topmost_cooldown_active = last_topmost_reassert
-                .is_some_and(|t| t.elapsed() < TOPMOST_REASSERT_COOLDOWN);
-            let action = choose_z_order_action(
-                owner_topmost,
-                stage_topmost,
-                stage_visible,
-                geom_changed,
-                z_drifted,
-                need_reassert,
-                topmost_cooldown_active,
-            );
-            let mut resize_err: Option<String> = None;
+            let actual_visible_before = IsWindowVisible(stage_hwnd).as_bool();
+            if stage_visible && !actual_visible_before {
+                eprintln!(
+                    "[Elaina Native Stage] stage_hwnd unexpectedly hidden by OS; scheduling visibility restore"
+                );
+                stage_visible = false;
+                force_reassert_visibility = true;
+            }
 
-            if action != ZOrderAction::NoOp {
-                let was_hidden = !stage_visible;
-                match action {
-                    ZOrderAction::NoOp => {}
-                    ZOrderAction::MoveNoZOrder => {
-                        let _ = SetWindowPos(
-                            stage_hwnd,
-                            None,
-                            target_x,
-                            target_y,
-                            target_w as i32,
-                            target_h as i32,
-                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        );
+            let mut resize_err: Option<String> = None;
+            let mut z_sync_failed = false;
+
+            for attempt in 0..=MAX_VISIBILITY_RESTORE_RETRIES {
+                let host_allowed = telemetry.host_topmost_allowed.load(Ordering::Acquire);
+                let suppressed_now = telemetry.modal_suppressed.load(Ordering::Acquire);
+                if suppressed_now {
+                    hide_stage_window_checked(stage_hwnd, &telemetry.native_visible);
+                    stage_visible = false;
+                    last_topmost_reassert = None;
+                    if let Ok(mut g) = shared.lock() {
+                        g.stage_screen_rect = None;
                     }
-                    ZOrderAction::PromotePairTopmost => {
-                        // NEVER call SetWindowPos(stage_hwnd, Some(owner_hwnd), ...) when owner is
-                        // topmost: when owner_hwnd is the last window in the TOPMOST band, user32
-                        // inserts stage_hwnd into the non-topmost band and strips WS_EX_TOPMOST!
-                        // Instead promote stage_hwnd to HWND_TOPMOST, then asynchronously raise
-                        // owner_hwnd above it on its own UI thread.
-                        let _ = SetWindowPos(
-                            stage_hwnd,
-                            Some(HWND_TOPMOST),
-                            target_x,
-                            target_y,
-                            target_w as i32,
-                            target_h as i32,
-                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        );
-                        let _ = SetWindowPos(
-                            owner_hwnd,
-                            Some(HWND_TOPMOST),
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-                        );
-                        last_topmost_reassert = Some(Instant::now());
-                    }
-                    ZOrderAction::InsertAfterOwner { demote_first } => {
-                        last_topmost_reassert = None;
-                        if demote_first {
-                            let _ = SetWindowPos(
+                    z_sync_failed = true;
+                    break;
+                }
+
+                let owner_topmost = (read_window_ex_style(owner_hwnd) & WS_EX_TOPMOST.0) != 0;
+                let stage_topmost = (read_window_ex_style(stage_hwnd) & WS_EX_TOPMOST.0) != 0;
+                let next_after_owner = GetWindow(owner_hwnd, GW_HWNDNEXT).ok();
+                let z_drifted = next_after_owner != Some(stage_hwnd);
+                let geom_changed = last_pos != Some((target_x, target_y, target_w, target_h));
+                let need_reassert = force_reassert_visibility || attempt > 0;
+                force_reassert_visibility = false;
+                let topmost_cooldown_active = last_topmost_reassert
+                    .is_some_and(|t| t.elapsed() < TOPMOST_REASSERT_COOLDOWN);
+                let action = choose_z_order_action_with_policy(
+                    owner_topmost,
+                    host_allowed,
+                    suppressed_now,
+                    stage_topmost,
+                    stage_visible && IsWindowVisible(stage_hwnd).as_bool(),
+                    geom_changed,
+                    z_drifted,
+                    need_reassert,
+                    topmost_cooldown_active,
+                );
+
+                let mut swp_ok = true;
+                if action != ZOrderAction::NoOp {
+                    let was_hidden = !stage_visible;
+                    match action {
+                        ZOrderAction::NoOp => {}
+                        ZOrderAction::MoveNoZOrder => {
+                            if let Err(err) = SetWindowPos(
                                 stage_hwnd,
-                                Some(HWND_NOTOPMOST),
-                                0,
-                                0,
-                                0,
-                                0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                            );
+                                None,
+                                target_x,
+                                target_y,
+                                target_w as i32,
+                                target_h as i32,
+                                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            ) {
+                                let gle = GetLastError();
+                                eprintln!(
+                                    "[Elaina Native Stage] SetWindowPos(MoveNoZOrder, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
+                                );
+                                swp_ok = false;
+                            }
                         }
-                        let _ = SetWindowPos(
+                        ZOrderAction::PromotePairTopmost => {
+                            // Double-check authority right before touching HWND_TOPMOST.
+                            if can_promote_host_topmost(
+                                owner_topmost,
+                                telemetry.host_topmost_allowed.load(Ordering::Acquire),
+                                telemetry.modal_suppressed.load(Ordering::Acquire),
+                            ) {
+                                // NEVER call SetWindowPos(stage_hwnd, Some(owner_hwnd), ...) when
+                                // owner is topmost: user32 strips WS_EX_TOPMOST if owner is last
+                                // in the TOPMOST band. Promote stage_hwnd, then asynchronously
+                                // raise owner_hwnd above it on its own UI thread.
+                                if let Err(err) = SetWindowPos(
+                                    stage_hwnd,
+                                    Some(HWND_TOPMOST),
+                                    target_x,
+                                    target_y,
+                                    target_w as i32,
+                                    target_h as i32,
+                                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                                ) {
+                                    let gle = GetLastError();
+                                    eprintln!(
+                                        "[Elaina Native Stage] SetWindowPos(stage HWND_TOPMOST, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
+                                    );
+                                    swp_ok = false;
+                                } else if telemetry.host_topmost_allowed.load(Ordering::Acquire)
+                                    && !telemetry.modal_suppressed.load(Ordering::Acquire)
+                                {
+                                    if let Err(err) = SetWindowPos(
+                                        owner_hwnd,
+                                        Some(HWND_TOPMOST),
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                                    ) {
+                                        let gle = GetLastError();
+                                        eprintln!(
+                                            "[Elaina Native Stage] SetWindowPos(owner HWND_TOPMOST, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
+                                        );
+                                        swp_ok = false;
+                                    } else {
+                                        last_topmost_reassert = Some(Instant::now());
+                                    }
+                                }
+                            } else {
+                                // Policy flipped to non-topmost concurrently: demote stage safely.
+                                last_topmost_reassert = None;
+                                if stage_topmost {
+                                    let _ = SetWindowPos(
+                                        stage_hwnd,
+                                        Some(HWND_NOTOPMOST),
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                                    );
+                                }
+                                if let Err(err) = SetWindowPos(
+                                    stage_hwnd,
+                                    Some(owner_hwnd),
+                                    target_x,
+                                    target_y,
+                                    target_w as i32,
+                                    target_h as i32,
+                                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                                ) {
+                                    let gle = GetLastError();
+                                    eprintln!(
+                                        "[Elaina Native Stage] SetWindowPos(demote fallback, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
+                                    );
+                                    swp_ok = false;
+                                }
+                            }
+                        }
+                        ZOrderAction::InsertAfterOwner { demote_first } => {
+                            last_topmost_reassert = None;
+                            if demote_first {
+                                if let Err(err) = SetWindowPos(
+                                    stage_hwnd,
+                                    Some(HWND_NOTOPMOST),
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                                ) {
+                                    let gle = GetLastError();
+                                    eprintln!(
+                                        "[Elaina Native Stage] SetWindowPos(stage HWND_NOTOPMOST, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
+                                    );
+                                    swp_ok = false;
+                                }
+                            }
+                            if let Err(err) = SetWindowPos(
+                                stage_hwnd,
+                                Some(owner_hwnd),
+                                target_x,
+                                target_y,
+                                target_w as i32,
+                                target_h as i32,
+                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            ) {
+                                let gle = GetLastError();
+                                eprintln!(
+                                    "[Elaina Native Stage] SetWindowPos(InsertAfterOwner, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
+                                );
+                                swp_ok = false;
+                            }
+                        }
+                    }
+
+                    let mut verify_rect = RECT::default();
+                    if let Err(err) = GetWindowRect(stage_hwnd, &mut verify_rect) {
+                        let gle = GetLastError();
+                        eprintln!(
+                            "[Elaina Native Stage] GetWindowRect(stage_hwnd, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
+                        );
+                        swp_ok = false;
+                    }
+
+                    let mut is_vis_now = IsWindowVisible(stage_hwnd).as_bool();
+                    if !is_vis_now {
+                        let _ = ShowWindow(stage_hwnd, SW_SHOWNOACTIVATE);
+                        is_vis_now = IsWindowVisible(stage_hwnd).as_bool();
+                        if !is_vis_now {
+                            let gle = GetLastError();
+                            eprintln!(
+                                "[Elaina Native Stage] ShowWindow(SW_SHOWNOACTIVATE, attempt={attempt}) failed to make stage_hwnd visible (GetLastError={gle:?})"
+                            );
+                            swp_ok = false;
+                        }
+                    }
+                    telemetry.native_visible.store(is_vis_now, Ordering::SeqCst);
+
+                    if !swp_ok || !is_vis_now {
+                        stage_visible = false;
+                        if attempt < MAX_VISIBILITY_RESTORE_RETRIES {
+                            thread::sleep(Duration::from_millis(12));
+                            continue;
+                        }
+                        z_sync_failed = true;
+                        break;
+                    }
+
+                    if let Some(ref mut ren) = renderer {
+                        if last_pos.map(|p| (p.2, p.3)) != Some((target_w, target_h)) {
+                            if let Err(err) = ren.try_resize(target_w, target_h) {
+                                resize_err = Some(err);
+                            } else if let Err(err) = dcomp_device.Commit() {
+                                resize_err = Some(format!(
+                                    "DCompositionCommit after resize failed: {err} (hresult=0x{:08X})",
+                                    err.code().0 as u32
+                                ));
+                            }
+                        } else if was_hidden || need_reassert {
+                            if let Err(err) = dcomp_device.Commit() {
+                                resize_err = Some(format!(
+                                    "DCompositionCommit on show/reassert failed: {err} (hresult=0x{:08X})",
+                                    err.code().0 as u32
+                                ));
+                            }
+                        }
+                    }
+                    stage_visible = true;
+                    last_pos = Some((target_x, target_y, target_w, target_h));
+                    if let Ok(mut g) = shared.lock() {
+                        g.stage_screen_rect = Some((target_x, target_y, target_w, target_h));
+                    }
+                } else {
+                    telemetry
+                        .native_visible
+                        .store(IsWindowVisible(stage_hwnd).as_bool(), Ordering::SeqCst);
+                }
+                break;
+            }
+
+            if z_sync_failed {
+                if !telemetry.modal_suppressed.load(Ordering::Acquire) {
+                    let fail_count = telemetry
+                        .consecutive_present_failures
+                        .fetch_add(1, Ordering::SeqCst)
+                        .saturating_add(1);
+                    let err_msg = format!(
+                        "Native stage visibility/Z-order sync failed after {} retries",
+                        MAX_VISIBILITY_RESTORE_RETRIES
+                    );
+                    eprintln!(
+                        "[Elaina Native Stage] {err_msg} (consecutive={fail_count})"
+                    );
+                    let action =
+                        recovery.record_present_failure(MAX_CONSECUTIVE_PRESENT_FAILURES);
+                    if matches!(action, RecoveryAction::GiveUpDegraded) {
+                        stage_visible = false;
+                        last_topmost_reassert = None;
+                        mark_stage_degraded(
                             stage_hwnd,
-                            Some(owner_hwnd),
-                            target_x,
-                            target_y,
-                            target_w as i32,
-                            target_h as i32,
-                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            shared,
+                            telemetry,
+                            outfit_ready_cv,
+                            err_msg,
                         );
                     }
                 }
-                if let Some(ref mut ren) = renderer {
-                    if last_pos.map(|p| (p.2, p.3)) != Some((target_w, target_h)) {
-                        if let Err(err) = ren.try_resize(target_w, target_h) {
-                            resize_err = Some(err);
-                        } else {
-                            let _ = dcomp_device.Commit();
-                        }
-                    } else if was_hidden || need_reassert {
-                        let _ = dcomp_device.Commit();
-                    }
-                }
-                stage_visible = true;
-                last_pos = Some((target_x, target_y, target_w, target_h));
-                if let Ok(mut g) = shared.lock() {
-                    g.stage_screen_rect = Some((target_x, target_y, target_w, target_h));
-                }
+                thread::sleep(Duration::from_millis(24));
+                continue;
             }
 
             if let Some(err) = resize_err {
-                eprintln!("[Elaina Native Stage] D3D11 resize error, triggering recovery: {err}");
-                let action = recovery.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS);
+                let fail_count = telemetry
+                    .consecutive_present_failures
+                    .fetch_add(1, Ordering::SeqCst)
+                    .saturating_add(1);
+                eprintln!(
+                    "[Elaina Native Stage] D3D11 resize/commit error (consecutive={fail_count}), triggering recovery: {err}"
+                );
+                let action = recovery.record_present_failure(MAX_CONSECUTIVE_PRESENT_FAILURES);
                 renderer = None;
                 match action {
                     RecoveryAction::Retry { attempt, backoff_ms } => {
@@ -1080,10 +1541,15 @@ fn run_embedded_stage_loop(
                                         scale,
                                         false,
                                     )?;
+                                    new_dev.Commit().map_err(|e| {
+                                        format!(
+                                            "DCompositionCommit during resize recovery failed: {e} (hresult=0x{:08X})",
+                                            e.code().0 as u32
+                                        )
+                                    })?;
                                     dcomp_device = new_dev;
                                     dcomp_target = new_target;
                                     dcomp_visual = new_visual;
-                                    let _ = dcomp_device.Commit();
                                     reloaded.release_cpu_textures();
                                     Ok((new_ren, reloaded))
                                 },
@@ -1096,6 +1562,12 @@ fn run_embedded_stage_loop(
                                     renderer = Some(new_ren);
                                     active_outfit = Some(reloaded);
                                     recovery.record_success();
+                                    telemetry
+                                        .consecutive_present_failures
+                                        .store(0, Ordering::SeqCst);
+                                    if let Ok(mut dr) = telemetry.degraded_reason.lock() {
+                                        *dr = None;
+                                    }
                                     force_reassert_visibility = true;
                                     if let Ok(mut g) = shared.lock() {
                                         g.degraded_unrecoverable = false;
@@ -1114,14 +1586,12 @@ fn run_embedded_stage_loop(
                         }
                     }
                     RecoveryAction::GiveUpDegraded => {
-                        eprintln!("[Elaina Native Stage] D3D11 unrecoverable after resize failures; degrading to Canvas 2D: {err}");
-                        let _ = ShowWindow(stage_hwnd, SW_HIDE);
+                        eprintln!(
+                            "[Elaina Native Stage] D3D11 unrecoverable after resize/commit failures; degrading to Canvas 2D: {err}"
+                        );
                         stage_visible = false;
-                        if let Ok(mut g) = shared.lock() {
-                            g.degraded_unrecoverable = true;
-                            g.stage_screen_rect = None;
-                            g.last_error = Some(err);
-                        }
+                        last_topmost_reassert = None;
+                        mark_stage_degraded(stage_hwnd, shared, telemetry, outfit_ready_cv, err);
                     }
                 }
                 continue;
@@ -1190,15 +1660,31 @@ fn run_embedded_stage_loop(
 
         let frame = motion.step_with_audio_state(dt, frame_mouth, effective_audio_active);
 
-        let render_result = if let (Some(ref mut ren), Some(ref outfit)) = (&mut renderer, &active_outfit) {
-            ren.render_frame(outfit, &frame, None)
-        } else {
-            Ok(())
-        };
+        let render_result: Result<(), String> =
+            if let (Some(ref mut ren), Some(ref outfit)) = (&mut renderer, &active_outfit) {
+                ren.render_frame(outfit, &frame, None).and_then(|()| {
+                    unsafe {
+                        dcomp_device.Commit().map_err(|e| {
+                            format!(
+                                "DCompositionCommit after Present failed: {e} (hresult=0x{:08X})",
+                                e.code().0 as u32
+                            )
+                        })
+                    }
+                })
+            } else {
+                Err("D3D11 renderer or outfit unavailable".into())
+            };
 
         if let Err(err) = render_result {
-            eprintln!("[Elaina Native Stage] D3D11 render_frame error, attempting recovery: {err}");
-            let action = recovery.record_failure(MAX_D3D11_RECOVERY_ATTEMPTS);
+            let fail_count = telemetry
+                .consecutive_present_failures
+                .fetch_add(1, Ordering::SeqCst)
+                .saturating_add(1);
+            eprintln!(
+                "[Elaina Native Stage] D3D11 render_frame/DCompositionCommit error (consecutive={fail_count}), attempting recovery: {err}"
+            );
+            let action = recovery.record_present_failure(MAX_CONSECUTIVE_PRESENT_FAILURES);
             renderer = None;
             match action {
                 RecoveryAction::Retry { attempt, backoff_ms } => {
@@ -1216,10 +1702,17 @@ fn run_embedded_stage_loop(
                                     scale,
                                     false,
                                 )?;
+                                unsafe {
+                                    new_dev.Commit().map_err(|e| {
+                                        format!(
+                                            "DCompositionCommit during device recovery failed: {e} (hresult=0x{:08X})",
+                                            e.code().0 as u32
+                                        )
+                                    })?;
+                                }
                                 dcomp_device = new_dev;
                                 dcomp_target = new_target;
                                 dcomp_visual = new_visual;
-                                let _ = unsafe { dcomp_device.Commit() };
                                 reloaded.release_cpu_textures();
                                 Ok((new_ren, reloaded))
                             },
@@ -1232,6 +1725,12 @@ fn run_embedded_stage_loop(
                                 renderer = Some(new_ren);
                                 active_outfit = Some(reloaded);
                                 recovery.record_success();
+                                telemetry
+                                    .consecutive_present_failures
+                                    .store(0, Ordering::SeqCst);
+                                if let Ok(mut dr) = telemetry.degraded_reason.lock() {
+                                    *dr = None;
+                                }
                                 force_reassert_visibility = true;
                                 if let Ok(mut g) = shared.lock() {
                                     g.degraded_unrecoverable = false;
@@ -1250,21 +1749,38 @@ fn run_embedded_stage_loop(
                     }
                 }
                 RecoveryAction::GiveUpDegraded => {
-                    eprintln!("[Elaina Native Stage] D3D11 recovery exhausted; surfacing degraded for Canvas 2D fallback: {err}");
-                    unsafe {
-                        let _ = ShowWindow(stage_hwnd, SW_HIDE);
-                    }
+                    eprintln!(
+                        "[Elaina Native Stage] D3D11 recovery exhausted after {fail_count} consecutive failures; surfacing degraded for Canvas 2D fallback: {err}"
+                    );
                     stage_visible = false;
-                    if let Ok(mut g) = shared.lock() {
-                        g.degraded_unrecoverable = true;
-                        g.stage_screen_rect = None;
-                        g.last_error = Some(err);
-                    }
+                    last_topmost_reassert = None;
+                    mark_stage_degraded(stage_hwnd, shared, telemetry, outfit_ready_cv, err);
                 }
             }
             continue;
-        } else if recovery.consecutive_failures > 0 {
-            recovery.record_success();
+        } else {
+            let visible_after_present = unsafe { IsWindowVisible(stage_hwnd).as_bool() };
+            telemetry
+                .native_visible
+                .store(visible_after_present, Ordering::SeqCst);
+            if visible_after_present {
+                telemetry.presented_frames.fetch_add(1, Ordering::SeqCst);
+                telemetry
+                    .consecutive_present_failures
+                    .store(0, Ordering::SeqCst);
+                if recovery.consecutive_failures > 0 {
+                    recovery.record_success();
+                }
+                if let Ok(mut dr) = telemetry.degraded_reason.lock() {
+                    if dr.is_some() {
+                        *dr = None;
+                    }
+                }
+            } else {
+                // Stage window unexpectedly vanished right after present: force reassert next tick.
+                stage_visible = false;
+                force_reassert_visibility = true;
+            }
         }
 
         // Adaptive frame pacing:
@@ -1341,9 +1857,10 @@ pub(crate) fn hit_test_normalized_letterbox(
 #[cfg(test)]
 mod tests {
     use super::{
-        choose_z_order_action, compute_effective_visibility, hit_test_normalized_letterbox,
+        can_promote_host_topmost, choose_z_order_action, choose_z_order_action_with_policy,
+        compute_effective_visibility, compute_stage_status, hit_test_normalized_letterbox,
         resolve_effective_stage_scale, D3D11RecoveryTracker, RecoveryAction, SharedControl,
-        ZOrderAction, MAX_D3D11_RECOVERY_ATTEMPTS,
+        ZOrderAction, MAX_CONSECUTIVE_PRESENT_FAILURES, MAX_D3D11_RECOVERY_ATTEMPTS,
     };
 
     #[test]
@@ -1516,5 +2033,94 @@ mod tests {
         assert!(ctrl.update_desired_layout_path(&valid));
         assert_eq!(ctrl.desired_layout_path.as_ref(), Some(&valid));
         assert!(ctrl.last_error.is_none());
+    }
+
+    #[test]
+    fn topmost_policy_strictly_forbids_hwnd_topmost_when_disallowed_or_modal_suppressed() {
+        // Allowed + non-suppressed + owner topmost -> may promote pair.
+        assert!(can_promote_host_topmost(true, true, false));
+        assert_eq!(
+            choose_z_order_action_with_policy(
+                true, true, false, false, true, false, false, false, false
+            ),
+            ZOrderAction::PromotePairTopmost
+        );
+
+        // Theater/Settings active (host_topmost_allowed == false): EVEN IF Win32 owner_topmost
+        // still transiently reads true, NEVER return PromotePairTopmost; demote stage_hwnd instead!
+        assert!(!can_promote_host_topmost(true, false, false));
+        assert_eq!(
+            choose_z_order_action_with_policy(
+                true, false, false, true, true, false, false, false, false
+            ),
+            ZOrderAction::InsertAfterOwner { demote_first: true }
+        );
+        assert_eq!(
+            choose_z_order_action_with_policy(
+                true, false, false, false, false, false, false, true, false
+            ),
+            ZOrderAction::InsertAfterOwner {
+                demote_first: false
+            }
+        );
+
+        // modal_suppressed == true also strictly forbids PromotePairTopmost.
+        assert!(!can_promote_host_topmost(true, true, true));
+        assert_eq!(
+            choose_z_order_action_with_policy(
+                true, true, true, true, true, false, false, false, false
+            ),
+            ZOrderAction::InsertAfterOwner { demote_first: true }
+        );
+    }
+
+    #[test]
+    fn consecutive_present_failures_transition_to_degraded_at_three() {
+        let mut tracker = D3D11RecoveryTracker::default();
+        assert_eq!(
+            compute_stage_status(false, 0, false, false, 1),
+            "supported"
+        );
+
+        assert_eq!(
+            tracker.record_present_failure(MAX_CONSECUTIVE_PRESENT_FAILURES),
+            RecoveryAction::Retry {
+                attempt: 1,
+                backoff_ms: 120,
+            }
+        );
+        assert!(!tracker.degraded_unrecoverable);
+        assert_eq!(
+            compute_stage_status(tracker.degraded_unrecoverable, 1, false, true, 1),
+            "supported"
+        );
+
+        assert_eq!(
+            tracker.record_present_failure(MAX_CONSECUTIVE_PRESENT_FAILURES),
+            RecoveryAction::Retry {
+                attempt: 2,
+                backoff_ms: 240,
+            }
+        );
+        assert!(!tracker.degraded_unrecoverable);
+        assert_eq!(
+            compute_stage_status(tracker.degraded_unrecoverable, 2, false, true, 1),
+            "supported"
+        );
+
+        // 3rd consecutive failure transitions immediately to GiveUpDegraded -> "degraded".
+        assert_eq!(
+            tracker.record_present_failure(MAX_CONSECUTIVE_PRESENT_FAILURES),
+            RecoveryAction::GiveUpDegraded
+        );
+        assert!(tracker.degraded_unrecoverable);
+        assert_eq!(
+            compute_stage_status(tracker.degraded_unrecoverable, 3, true, true, 1),
+            "degraded"
+        );
+        assert_eq!(
+            compute_stage_status(false, 3, false, false, 1),
+            "degraded"
+        );
     }
 }

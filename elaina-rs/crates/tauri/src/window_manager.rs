@@ -296,6 +296,155 @@ fn is_low_memory_sleeping(app_handle: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 #[cfg(target_os = "windows")]
+pub(crate) fn is_win32_topmost(window: &tauri::WebviewWindow) -> Option<bool> {
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOPMOST: isize = 0x0000_0008;
+    #[cfg(target_pointer_width = "64")]
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
+    }
+    #[cfg(target_pointer_width = "32")]
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongW(hwnd: isize, n_index: i32) -> i32;
+    }
+
+    let hwnd = window.hwnd().ok()?.0 as isize;
+    if hwnd == 0 {
+        return None;
+    }
+    let ex_style: isize = unsafe {
+        #[cfg(target_pointer_width = "64")]
+        {
+            GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            GetWindowLongW(hwnd, GWL_EXSTYLE) as isize
+        }
+    };
+    Some((ex_style & WS_EX_TOPMOST) != 0)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn is_win32_topmost(_window: &tauri::WebviewWindow) -> Option<bool> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn force_win32_topmost(window: &tauri::WebviewWindow, topmost: bool) -> bool {
+    const HWND_TOPMOST: isize = -1;
+    const HWND_NOTOPMOST: isize = -2;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLastError() -> u32;
+    }
+
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    let raw_hwnd = hwnd.0 as isize;
+    if raw_hwnd == 0 {
+        return false;
+    }
+    let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let ok = unsafe {
+        SetWindowPos(
+            raw_hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        ) != 0
+    };
+    if !ok {
+        let last_error = unsafe { GetLastError() };
+        tracing::warn!(
+            hwnd = raw_hwnd,
+            topmost,
+            last_error,
+            "force_win32_topmost SetWindowPos failed"
+        );
+    }
+    ok
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn force_win32_topmost(_window: &tauri::WebviewWindow, _topmost: bool) -> bool {
+    false
+}
+
+/// Pure decision helper: returns `true` when either Tao's cached topmost bool OR the real
+/// Win32 `WS_EX_TOPMOST` style bit disagrees with `desired_topmost`.
+pub(crate) fn needs_topmost_enforcement(
+    desired_topmost: bool,
+    tao_cached_topmost: bool,
+    win32_actual_topmost: Option<bool>,
+) -> bool {
+    tao_cached_topmost != desired_topmost
+        || win32_actual_topmost.is_some_and(|actual| actual != desired_topmost)
+}
+
+/// Unified single-source-of-truth topmost setter for `main`:
+/// syncs `NativeStageBridge::set_host_topmost_allowed`, updates Tauri/Tao, and verifies the
+/// real Win32 `WS_EX_TOPMOST` bit (forcing `SetWindowPos(..., SWP_NOACTIVATE)` on mismatch).
+pub(crate) fn apply_main_topmost_policy(
+    app_handle: &AppHandle,
+    window: &tauri::WebviewWindow,
+    desired_topmost: bool,
+) {
+    let bridge = app_handle.state::<crate::native_stage::NativeStageBridge>();
+    if !desired_topmost {
+        bridge.set_host_topmost_allowed(false);
+    }
+    let _ = window.set_always_on_top(desired_topmost);
+    if is_win32_topmost(window).is_some_and(|actual| actual != desired_topmost) {
+        let _ = force_win32_topmost(window, desired_topmost);
+    }
+    if desired_topmost {
+        bridge.set_host_topmost_allowed(true);
+    }
+}
+
+/// Enforces non-topmost state for Theater/Settings by checking BOTH Tao's cached bool AND the
+/// real Win32 `WS_EX_TOPMOST` bit, preventing stale Tao cache from leaving Theater stuck on top.
+pub(crate) fn enforce_main_non_topmost_if_needed(
+    app_handle: &AppHandle,
+    window: &tauri::WebviewWindow,
+) -> bool {
+    let bridge = app_handle.state::<crate::native_stage::NativeStageBridge>();
+    bridge.set_host_topmost_allowed(false);
+    let tao_topmost = window.is_always_on_top().unwrap_or(false);
+    let win32_topmost = is_win32_topmost(window);
+    if needs_topmost_enforcement(false, tao_topmost, win32_topmost) {
+        let _ = window.set_always_on_top(false);
+        if win32_topmost == Some(true) || is_win32_topmost(window).unwrap_or(false) {
+            let _ = force_win32_topmost(window, false);
+        }
+        return true;
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
 fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
@@ -393,6 +542,23 @@ impl WindowManager {
             .unwrap_or(false)
     }
 
+    /// Authoritative host topmost policy for `EmbeddedNativeStage`:
+    /// strictly `false` while any in-place modal (Theater/Settings) or separate modal is active.
+    pub fn is_host_topmost_allowed(&self) -> bool {
+        if self.is_in_place_modal_open() {
+            return false;
+        }
+        let hidden_for_modal = self
+            .companion_hidden_for_modal
+            .lock()
+            .map(|flag| *flag)
+            .unwrap_or(false);
+        if hidden_for_modal {
+            return false;
+        }
+        configured_companion_always_on_top(&self.app_handle)
+    }
+
     /// Authoritative native D3D11 stage modal-suppression state for initial stage
     /// creation: respects in-place Theater, in-place Settings + Wardrobe preview,
     /// and legacy separate modal windows.
@@ -462,15 +628,19 @@ impl WindowManager {
                 wardrobe_preview,
             ) {
                 InPlaceWardrobeStageAction::LiftStageSuppression => {
-                    self.app_handle
-                        .state::<crate::native_stage::NativeStageBridge>()
-                        .set_modal_suppressed(false);
+                    let bridge = self
+                        .app_handle
+                        .state::<crate::native_stage::NativeStageBridge>();
+                    bridge.set_host_topmost_allowed(false);
+                    bridge.set_modal_suppressed(false);
                     return;
                 }
                 InPlaceWardrobeStageAction::RestoreStageSuppression => {
-                    self.app_handle
-                        .state::<crate::native_stage::NativeStageBridge>()
-                        .set_modal_suppressed(true);
+                    let bridge = self
+                        .app_handle
+                        .state::<crate::native_stage::NativeStageBridge>();
+                    bridge.set_host_topmost_allowed(false);
+                    bridge.set_modal_suppressed(true);
                     return;
                 }
                 InPlaceWardrobeStageAction::NotInPlaceSettings => {}
@@ -494,9 +664,11 @@ impl WindowManager {
         };
 
         if should_hide_companion_for_state(settings_open, theater_open, wardrobe_preview) {
-            self.app_handle
-                .state::<crate::native_stage::NativeStageBridge>()
-                .set_modal_suppressed(true);
+            let bridge = self
+                .app_handle
+                .state::<crate::native_stage::NativeStageBridge>();
+            bridge.set_host_topmost_allowed(false);
+            bridge.set_modal_suppressed(true);
             let currently_visible = main.is_visible().unwrap_or(false);
             if currently_visible {
                 if let Ok(mut hidden) = self.companion_hidden_for_modal.lock() {
@@ -516,7 +688,7 @@ impl WindowManager {
             if was_hidden_by_us {
                 // Demote before showing so Settings stays firmly above the companion
                 // while the user previews outfits in the Wardrobe tab.
-                let _ = main.set_always_on_top(false);
+                apply_main_topmost_policy(&self.app_handle, &main, false);
                 let _ = main.show();
                 self.app_handle
                     .state::<crate::native_stage::NativeStageBridge>()
@@ -543,7 +715,7 @@ impl WindowManager {
             .unwrap_or(false);
         if should_restore {
             let preferred_topmost = configured_companion_always_on_top(&self.app_handle);
-            let _ = main.set_always_on_top(preferred_topmost);
+            apply_main_topmost_policy(&self.app_handle, &main, preferred_topmost);
             let _ = main.show();
             self.app_handle
                 .state::<crate::native_stage::NativeStageBridge>()
@@ -623,10 +795,12 @@ impl WindowManager {
                 }
 
                 if needs_morph {
-                    self.app_handle
-                        .state::<crate::native_stage::NativeStageBridge>()
-                        .set_modal_suppressed(true);
-                    let _ = main.set_always_on_top(false);
+                    let bridge = self
+                        .app_handle
+                        .state::<crate::native_stage::NativeStageBridge>();
+                    bridge.set_host_topmost_allowed(false);
+                    bridge.set_modal_suppressed(true);
+                    apply_main_topmost_policy(&self.app_handle, &main, false);
                     let _ = main.set_ignore_cursor_events(false);
                     let _ = main.set_shadow(true);
                     let min_w = descriptor.min_width.unwrap_or(960.0);
@@ -690,9 +864,10 @@ impl WindowManager {
                         let _ = main.center();
                     }
                 }
-                let _ = main.set_always_on_top(false);
+                apply_main_topmost_policy(&self.app_handle, &main, false);
                 let _ = main.show();
                 let _ = main.unminimize();
+                let _ = enforce_main_non_topmost_if_needed(&self.app_handle, &main);
                 let _ = main.set_focus();
                 let _ = self.app_handle.emit_to(
                     "main",
@@ -881,7 +1056,7 @@ impl WindowManager {
                     let _ = main.set_min_size(Some(tauri::LogicalSize::new(480.0, 360.0)));
                     restore_saved_main_geometry(&main, &state.saved);
                     let preferred_topmost = configured_companion_always_on_top(&self.app_handle);
-                    let _ = main.set_always_on_top(preferred_topmost);
+                    apply_main_topmost_policy(&self.app_handle, &main, preferred_topmost);
                 }
                 self.app_handle
                     .state::<crate::native_stage::NativeStageBridge>()
@@ -935,6 +1110,9 @@ impl WindowManager {
     }
 
     pub fn close_all_windows(&self) {
+        self.app_handle
+            .state::<crate::native_stage::NativeStageBridge>()
+            .set_host_topmost_allowed(false);
         if let Ok(mut slot) = self.in_place_modal.lock() {
             *slot = None;
         }
@@ -1358,5 +1536,21 @@ mod tests {
         let serialized = serde_json::to_string(&maximized).unwrap();
         let deserialized: SavedTheaterGeometry = serde_json::from_str(&serialized).unwrap();
         assert_eq!(deserialized, maximized);
+    }
+
+    #[test]
+    fn topmost_enforcement_catches_stale_tao_cache_when_win32_ex_topmost_drifts() {
+        // Exact live PID 10268 regression: desired=false, Tao cached=false, real Win32=Some(true).
+        assert!(needs_topmost_enforcement(false, false, Some(true)));
+        // Both Tao and Win32 agree non-topmost -> no-op.
+        assert!(!needs_topmost_enforcement(false, false, Some(false)));
+        // Tao cached=true while Win32 already false -> still reconcile Tao cache.
+        assert!(needs_topmost_enforcement(false, true, Some(false)));
+        // Non-Windows (`None`) falls back cleanly to Tao cached state.
+        assert!(!needs_topmost_enforcement(false, false, None));
+        assert!(needs_topmost_enforcement(false, true, None));
+        // Desired topmost=true with Win32=Some(false) -> enforce promotion.
+        assert!(needs_topmost_enforcement(true, true, Some(false)));
+        assert!(!needs_topmost_enforcement(true, true, Some(true)));
     }
 }
