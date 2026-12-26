@@ -31,7 +31,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: elaina-rs/Web/package-lock.json
 
@@ -46,7 +46,7 @@ jobs:
           workspaces: elaina-rs -> target
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -73,16 +73,8 @@ jobs:
           echo "${SDK_ROOT}/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "${SDK_ROOT}/platform-tools" >> "$GITHUB_PATH"
 
-      - name: Cache & install tauri-cli (^2)
-        uses: actions/cache@v4
-        id: tauri-cli-cache
-        with:
-          path: ~/.cargo/bin/cargo-tauri
-          key: ${{ runner.os }}-tauri-cli-v2-latest
-
-      - name: Install cargo-tauri if not cached
-        if: steps.tauri-cli-cache.outputs.cache-hit != 'true'
-        run: cargo install tauri-cli --version "^2" --locked
+      - name: Install prebuilt Tauri CLI v2
+        run: npm install -g @tauri-apps/cli@^2
 
       - name: Ensure ripgrep for frontend gates
         run: |
@@ -98,7 +90,7 @@ jobs:
       - name: Initialize Tauri Android project
         working-directory: elaina-rs/crates/theater-android
         run: |
-          cargo tauri android init --ci
+          tauri android init --ci
 
       - name: Build ARM64 APK
         working-directory: elaina-rs/crates/theater-android
@@ -125,7 +117,7 @@ jobs:
 
           if [[ "${USE_RELEASE}" == "1" ]]; then
             echo "Building release ARM64 APK..."
-            cargo tauri android build --apk true --target aarch64
+            tauri android build --apk true --target aarch64
             RAW_APK="$(find gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
             if [[ -z "${RAW_APK}" ]]; then
               echo "No APK found under gen/android/app/build/outputs/apk" >&2
@@ -150,13 +142,13 @@ jobs:
               "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${OUT_APK}"
             else
               echo "Release keystore secrets not configured; falling back to debug-signed installable APK..."
-              cargo tauri android build --apk true --debug --target aarch64
+              tauri android build --apk true --debug --target aarch64
               DEBUG_APK="$(find gen/android/app/build/outputs/apk -type f -name '*debug*.apk' | sort | head -n 1)"
               cp "${DEBUG_APK}" "${OUT_APK}"
             fi
           else
             echo "Building debug-signed installable ARM64 APK..."
-            cargo tauri android build --apk true --debug --target aarch64
+            tauri android build --apk true --debug --target aarch64
             DEBUG_APK="$(find gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
             if [[ -z "${DEBUG_APK}" ]]; then
               echo "No debug APK found under gen/android/app/build/outputs/apk" >&2
