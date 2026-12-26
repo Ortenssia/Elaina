@@ -18,14 +18,14 @@ use serde_json::{json, Value};
 
 use crate::domain::stage::{
     apply_model_profile_to_preset, build_theater_turn_metrics, can_read_companion_memory,
-    default_direct_narrative_preset, default_director_ndjson_preset, default_user_persona,
-    resolve_memory_write_target, CharacterCard, CharacterVisualKind,
+    compute_prompt_prefix_diff, default_direct_narrative_preset, default_director_ndjson_preset,
+    default_user_persona, resolve_memory_write_target, CharacterCard, CharacterVisualKind,
     LorebookBudget, LorebookEntry, LorebookHitTrace, LorebookMatchOptions, LorebookSelectiveLogic,
     LorebookTemporalState, MemoryScope, MemoryWriteTarget, OutputProtocolMode, PrefillMode,
-    PresenceLevel, PromptAssemblyTrace, PromptRole, RegexScript, SceneCacheKey, SceneVisualKind,
-    StageBeat, StageSurface, TheaterModelProfile, TheaterPreset, TheaterTurnMetrics, UserPersona,
-    VoiceBinding, Worldbook, BUILTIN_PRESET_DIRECT_ID, BUILTIN_PRESET_DIRECTOR_ID,
-    STAGE_BEAT_SCHEMA_ID,
+    PresenceLevel, PromptAssemblyTrace, PromptDispatchedMeta, PromptRole,
+    PromptTraceMessage, RegexScript, SceneCacheKey, SceneVisualKind, StageBeat, StageSurface,
+    TheaterModelProfile, TheaterPreset, TheaterTurnMetrics, UserPersona, VoiceBinding, Worldbook,
+    BUILTIN_PRESET_DIRECT_ID, BUILTIN_PRESET_DIRECTOR_ID, STAGE_BEAT_SCHEMA_ID,
 };
 use crate::infra::database::MemoryRepo;
 use crate::infra::embedding::local_e5::LocalE5Embedder;

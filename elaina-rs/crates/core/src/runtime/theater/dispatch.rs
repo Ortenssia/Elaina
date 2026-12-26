@@ -1296,11 +1296,17 @@ impl crate::runtime::AppRuntime {
                     .get("storage_mutations")
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default();
+                let extra_script_ms = command
+                    .payload
+                    .get("script_ms")
+                    .or_else(|| command.payload.get("scriptMs"))
+                    .and_then(Value::as_u64);
                 let config = self.current_runtime_config();
-                Some(self.theater.finalize_pending_turn(
+                Some(self.theater.finalize_pending_turn_with_script_ms(
                     pending_token,
                     processed_text,
                     &storage_mutations,
+                    extra_script_ms,
                     &config,
                     &self.repo,
                     &self.event_bus,

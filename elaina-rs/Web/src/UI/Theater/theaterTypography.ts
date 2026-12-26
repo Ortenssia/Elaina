@@ -357,7 +357,7 @@ export function resolveTurnCostUsd(
   metrics: {
     model: string;
     promptTokens: number;
-    cachedTokens: number;
+    cachedTokens?: number | null;
     completionTokens: number;
     estimatedCostUsd?: number | null;
   },
@@ -369,6 +369,10 @@ export function resolveTurnCostUsd(
     priceCurrency?: string | null;
   } | null,
 ): number | null {
+  const cachedTokens =
+    typeof metrics.cachedTokens === "number" && Number.isFinite(metrics.cachedTokens)
+      ? Math.max(0, metrics.cachedTokens)
+      : 0;
   if (
     profile &&
     (typeof profile.priceInputPerM === "number" ||
@@ -378,19 +382,19 @@ export function resolveTurnCostUsd(
     const inP = Math.max(0, profile.priceInputPerM ?? 0);
     const cacheP = Math.max(0, profile.priceCachedInputPerM ?? inP * 0.25);
     const outP = Math.max(0, profile.priceOutputPerM ?? 0);
-    const uncached = Math.max(0, metrics.promptTokens - metrics.cachedTokens);
+    const uncached = Math.max(0, metrics.promptTokens - cachedTokens);
     const raw =
-      (uncached * inP + metrics.cachedTokens * cacheP + metrics.completionTokens * outP) /
+      (uncached * inP + cachedTokens * cacheP + metrics.completionTokens * outP) /
       1_000_000;
     const isCny = (profile.priceCurrency ?? "USD").toUpperCase() === "CNY";
     return isCny ? raw / (config.cnyRate || 7.25) : raw;
   }
   const custom = config.customPricing[metrics.model];
   if (custom) {
-    const uncached = Math.max(0, metrics.promptTokens - metrics.cachedTokens);
+    const uncached = Math.max(0, metrics.promptTokens - cachedTokens);
     return (
       (uncached * custom.inputPerM +
-        metrics.cachedTokens * custom.cachedPerM +
+        cachedTokens * custom.cachedPerM +
         metrics.completionTokens * custom.outputPerM) /
       1_000_000
     );

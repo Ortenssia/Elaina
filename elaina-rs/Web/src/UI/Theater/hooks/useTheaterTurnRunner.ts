@@ -10,6 +10,7 @@ import {
   isSPresetRequestActive,
   theaterApi,
   type TheaterCharacterCard,
+  type TheaterPreparedRequestOverride,
   type TheaterPreset,
   type TheaterSendTurnResponse,
   type TheaterSession,
@@ -35,6 +36,69 @@ export type TheaterSpresetPhase =
 export interface TheaterPendingRollBadge {
   expr: string;
   text: string;
+}
+
+function compactPromptContentForTrace(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const part of content) {
+      if (typeof part === "string") {
+        parts.push(part);
+      } else if (part && typeof part === "object") {
+        const obj = part as Record<string, unknown>;
+        if (typeof obj.text === "string") {
+          parts.push(obj.text);
+        } else if (obj.type === "image_url" && obj.image_url && typeof obj.image_url === "object") {
+          const url = String((obj.image_url as Record<string, unknown>).url ?? "");
+          if (url.startsWith("data:image/")) {
+            const commaIdx = url.indexOf(",");
+            const payloadLen = commaIdx >= 0 ? url.length - commaIdx - 1 : url.length;
+            const approxBytes = Math.floor((payloadLen * 3) / 4);
+            parts.push(`[image_url: ${approxBytes} bytes]`);
+          } else {
+            parts.push("[image_url: redacted]");
+          }
+        } else {
+          try {
+            parts.push(JSON.stringify(obj));
+          } catch {
+            // ignore non-serializable part
+          }
+        }
+      }
+    }
+    return parts.join("\n");
+  }
+  if (content == null) return "";
+  try {
+    return JSON.stringify(content);
+  } catch {
+    return String(content);
+  }
+}
+
+function snapshotSPresetMessagesForTrace(
+  messages: unknown,
+): Array<{ role: string; content: string; source?: string }> | undefined {
+  if (!Array.isArray(messages) || messages.length === 0) return undefined;
+  const out: Array<{ role: string; content: string; source?: string }> = [];
+  for (const item of messages) {
+    if (!item || typeof item !== "object") continue;
+    const msg = item as Record<string, unknown>;
+    const role = typeof msg.role === "string" && msg.role.trim() ? msg.role.trim() : "user";
+    const source =
+      typeof msg.source === "string" && msg.source.trim()
+        ? msg.source.trim()
+        : typeof msg.name === "string" && msg.name.trim()
+          ? `spreset:${msg.name.trim()}`
+          : "spreset";
+    const content = compactPromptContentForTrace(msg.content);
+    out.push({ role, content, source });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function extractRollBadgeExpr(slashCommand: string, fallbackText: string): string {
@@ -341,13 +405,7 @@ export function useTheaterTurnRunner({
         attachments?: string[];
         extraD0Injections?: string[];
       },
-      execute: (opts?: {
-        preparedRequest?: Record<string, unknown> | null;
-        storageMutations?: Record<string, string | null>;
-        chatMetadata?: Record<string, unknown>;
-        deferOutputPreprocess?: boolean;
-        prepareToken?: string;
-      }) => Promise<TheaterSendTurnResponse>,
+      execute: (opts?: TheaterPreparedRequestOverride) => Promise<TheaterSendTurnResponse>,
     ): Promise<TheaterSendTurnResponse> => {
       const turnEpoch = turnCancelEpochRef.current;
       const abortSignal = turnAbortControllerRef.current?.signal;
@@ -403,6 +461,9 @@ export function useTheaterTurnRunner({
       let storageMutations: Record<string, string | null> | undefined;
       let chatMetadata: Record<string, unknown> | undefined;
       let prepareToken: string | undefined;
+      let scriptMsAcc = 0;
+      let measuredScriptRun = false;
+      let spresetMessages: Array<{ role: string; content: string; source?: string }> | undefined;
 
       if (reqActive || hasSessionScripts || hasPromptInjections) {
         turnPhaseRef.current = "preparing";
@@ -432,6 +493,7 @@ export function useTheaterTurnRunner({
         prepareToken = prepared.prepareToken;
 
         if (reqActive && preset?.spreset) {
+          const spStart = performance.now();
           const sandboxRes = await raceWithAbort(
             theaterPresetRuntimeHost.prepareRequest({
               spreset: prepared.spreset ?? preset.spreset,
@@ -440,12 +502,17 @@ export function useTheaterTurnRunner({
               context: prepared.context,
             }),
           );
+          scriptMsAcc += Math.max(0, performance.now() - spStart);
+          measuredScriptRun = true;
           if (!sandboxRes || (isTurnCancelled() && activeSession)) {
             setSpresetPhase("idle");
             turnPhaseRef.current = "idle";
             return makeCancelledRes();
           }
           preparedRequest = sandboxRes.request;
+          spresetMessages = snapshotSPresetMessagesForTrace(
+            (sandboxRes.request as { messages?: unknown })?.messages,
+          );
           if (
             sandboxRes.storageMutations &&
             Object.keys(sandboxRes.storageMutations).length > 0
@@ -468,9 +535,12 @@ export function useTheaterTurnRunner({
           const currentMessages = (
             preparedRequest as { messages: Array<Record<string, unknown>> }
           ).messages;
+          const hookStart = performance.now();
           const intercepted = await raceWithAbort(
             dispatchSessionPromptReady(currentMessages, 2500, prepParams.sessionId),
           );
+          scriptMsAcc += Math.max(0, performance.now() - hookStart);
+          measuredScriptRun = true;
           if (!intercepted || (isTurnCancelled() && activeSession)) {
             setSpresetPhase("idle");
             turnPhaseRef.current = "idle";
@@ -490,6 +560,8 @@ export function useTheaterTurnRunner({
         return makeCancelledRes();
       }
 
+      const preExecuteScriptMs = measuredScriptRun ? Math.max(0, Math.round(scriptMsAcc)) : undefined;
+
       setSpresetPhase("idle");
       turnPhaseRef.current = "executing";
       let res = await execute({
@@ -498,6 +570,8 @@ export function useTheaterTurnRunner({
         ...(chatMetadata ? { chatMetadata } : {}),
         ...(outActive ? { deferOutputPreprocess: true } : {}),
         ...(prepareToken ? { prepareToken } : {}),
+        ...(preExecuteScriptMs !== undefined ? { scriptMs: preExecuteScriptMs } : {}),
+        ...(spresetMessages ? { spresetMessages } : {}),
       });
 
       if (res.needsOutputPreprocess && res.pendingToken && preset?.spreset) {
@@ -516,6 +590,8 @@ export function useTheaterTurnRunner({
         setSpresetPhase("finalizing");
         let processedText = res.rawText ?? "";
         let outputStorageMutations: Record<string, string | null> | undefined;
+        let finalizeScriptMs: number | undefined;
+        const fmtStart = performance.now();
         try {
           const formatted = await raceWithAbort(
             theaterPresetRuntimeHost.formatOutput({
@@ -526,6 +602,7 @@ export function useTheaterTurnRunner({
               resetState: true,
             }),
           );
+          finalizeScriptMs = Math.max(0, Math.round(performance.now() - fmtStart));
           if (!formatted || isTurnCancelled()) {
             return abortPendingFinalization();
           }
@@ -540,6 +617,7 @@ export function useTheaterTurnRunner({
             showNotice(`SPreset 输出提示：${formatted.warnings[0]}`);
           }
         } catch (err) {
+          finalizeScriptMs = Math.max(0, Math.round(performance.now() - fmtStart));
           if (isTurnCancelled()) {
             return abortPendingFinalization();
           }
@@ -552,6 +630,7 @@ export function useTheaterTurnRunner({
           pendingToken: res.pendingToken,
           processedText,
           ...(outputStorageMutations ? { storageMutations: outputStorageMutations } : {}),
+          ...(finalizeScriptMs !== undefined ? { scriptMs: finalizeScriptMs } : {}),
         });
       }
       setSpresetPhase("idle");

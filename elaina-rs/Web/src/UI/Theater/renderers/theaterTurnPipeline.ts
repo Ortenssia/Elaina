@@ -1098,13 +1098,15 @@ export function normalizeDeclaredFullwidthBracketTags(
   specs: DeclaredDisplayBracketTagSpec[],
 ): string {
   if (!source || specs.length === 0) return source;
-  if (!/[【】｜／<>]/.test(source)) return source;
+  if (!/[【】｜／<>]/.test(source) && !source.includes("[/")) return source;
 
   const specByLower = new Map<string, DeclaredDisplayBracketTagSpec>();
   const singleLineNames: string[] = [];
   const multiLineNames: string[] = [];
+  const allNames: string[] = [];
   for (const spec of specs) {
     specByLower.set(spec.lowerName, spec);
+    allNames.push(spec.tagName);
     if (spec.expectedPipes !== null) {
       singleLineNames.push(spec.tagName);
     } else {
@@ -1173,14 +1175,85 @@ export function normalizeDeclaredFullwidthBracketTags(
   normalizeGroup(singleLineNames, false);
   normalizeGroup(multiLineNames, true);
 
+  // Duplicate-slash opening tag typo (`[/TAG]body[/TAG]` -> `[TAG]body[/TAG]`):
+  // strictly for declared bracket tags, with non-empty body containing no nested
+  // `[TAG]`/`[/TAG]`, and NOT immediately preceded by an unclosed `[TAG]`.
+  if (allNames.length > 0 && /(?:[\[【][/／])/.test(working)) {
+    const allAlt = [...allNames]
+      .sort((a, b) => b.length - a.length)
+      .map(escapeRegExpLiteral)
+      .join("|");
+    const dupSlashRe = new RegExp(
+      `(\\[|【)[/／](${allAlt})(\\]|】)([\\s\\S]+?)(\\[|【)[/／]\\2(\\]|】)`,
+      "gi",
+    );
+    let cursor = 0;
+    let rebuilt = "";
+    let changed = false;
+    let m: RegExpExecArray | null;
+    while ((m = dupSlashRe.exec(working)) !== null) {
+      const matchStart = m.index;
+      const openBr = m[1];
+      const rawTag = m[2];
+      const openEndBr = m[3];
+      const body = m[4];
+      const openTokenLen = openBr.length + 1 + rawTag.length + openEndBr.length;
+      const spec = specByLower.get(rawTag.toLowerCase());
+      if (!spec || !body.trim()) {
+        dupSlashRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+
+      const tagEsc = escapeRegExpLiteral(spec.tagName);
+      const nestedRe = new RegExp(`(?:\\[|【)[/／]?${tagEsc}(?:\\]|】)`, "i");
+      if (nestedRe.test(body)) {
+        dupSlashRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+
+      // Guard: if an unclosed opening `[TAG]`/`【TAG】` precedes this `[/TAG]`,
+      // the first `[/TAG]` is closing that earlier block, NOT a duplicate-slash opener.
+      const prefix = working.slice(0, matchStart);
+      const openCloseScanRe = new RegExp(
+        `(?:\\[|【)([/／]?)${tagEsc}(?:\\]|】)`,
+        "gi",
+      );
+      let lastKind: "open" | "close" | null = null;
+      let pm: RegExpExecArray | null;
+      while ((pm = openCloseScanRe.exec(prefix)) !== null) {
+        lastKind = pm[1] ? "close" : "open";
+      }
+      if (lastKind === "open") {
+        dupSlashRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+
+      const normalizedBody = body.includes("\uFF5C")
+        ? body.replace(/\uFF5C/g, "|")
+        : body;
+      rebuilt +=
+        working.slice(cursor, matchStart) +
+        `[${spec.tagName}]${normalizedBody}[/${spec.tagName}]`;
+      cursor = matchStart + m[0].length;
+      changed = true;
+    }
+    if (changed) {
+      working = rebuilt + working.slice(cursor);
+    }
+  }
+
   return restore(working);
 }
 
 /**
  * Post-regex fallback for declared single-line pipe-delimited `[TAG]body[/TAG]` rules:
- * scans unconsumed single-line occurrences (skipping fenced code blocks, inline code spans,
- * and already-rendered `<style>`/`<script>`/`<html>`/`<div>` blocks) and pads a neutral
- * trailing `|—` ONLY when `actualPipes === expectedPipes - 1` (off by exactly 1 field).
+ * scans unconsumed occurrences (skipping fenced code blocks, inline code spans, and
+ * already-rendered `<style>`/`<script>`/`<html>`/`<div>` blocks):
+ * - Single-line: pads a neutral trailing `|—` ONLY when `actualPipes === expectedPipes - 1`.
+ * - Multi-line accidental newlines (`body.length <= 2000`, no nested `[TAG]`/`[/TAG]`, and
+ *   `actualPipes === expectedPipes || actualPipes === expectedPipes - 1`): collapses trimmed
+ *   internal `\r?\n` into `<br>` (and pads `|—` if off by 1) so single-line card regexes
+ *   match cleanly while preserving list line breaks.
  */
 export function repairUnconsumedSingleLineBracketTags(
   text: string,
@@ -1211,38 +1284,85 @@ export function repairUnconsumedSingleLineBracketTags(
     protectHtmlBlocks: true,
   });
 
-  const tagRe = new RegExp(`\\[(${alt})\\]([^\\r\\n]+?)\\[/\\1\\]`, "gi");
+  const tagRe = new RegExp(`\\[(${alt})\\]([\\s\\S]+?)\\[/\\1\\]`, "gi");
   let repairedCount = 0;
   const replacements: Array<{ original: string; repaired: string }> = [];
+  let cursor = 0;
+  let rebuilt = "";
+  let m: RegExpExecArray | null;
 
-  const repairedMasked = masked.replace(
-    tagRe,
-    (full, rawTag: string, body: string) => {
-      const spec = specByLower.get(rawTag.toLowerCase());
-      if (!spec || spec.expectedPipes === null || spec.expectedPipes < 1) {
-        return full;
+  while ((m = tagRe.exec(masked)) !== null) {
+    const matchStart = m.index;
+    const full = m[0];
+    const rawTag = m[1];
+    const body = m[2];
+    const openTokenLen = rawTag.length + 2;
+    const spec = specByLower.get(rawTag.toLowerCase());
+    if (!spec || spec.expectedPipes === null || spec.expectedPipes < 1) {
+      continue;
+    }
+
+    const tagEsc = escapeRegExpLiteral(spec.tagName);
+    const nestedRe = new RegExp(`\\[/\?${tagEsc}\\]`, "i");
+    if (nestedRe.test(body)) {
+      tagRe.lastIndex = matchStart + openTokenLen;
+      continue;
+    }
+
+    const restoredBody = restore(body);
+    if (!restoredBody.trim() || nestedRe.test(restoredBody)) {
+      continue;
+    }
+
+    let actualPipes = 0;
+    for (let i = 0; i < restoredBody.length; i++) {
+      if (restoredBody.charCodeAt(i) === 124) actualPipes += 1;
+    }
+
+    const hasNewline = /[\r\n]/.test(restoredBody);
+    if (hasNewline) {
+      if (
+        restoredBody.length > 2000 ||
+        /```/.test(restoredBody) ||
+        /<(?:div|style|script|html)\b/i.test(restoredBody)
+      ) {
+        continue;
       }
-      const restoredBody = restore(body);
-      if (!restoredBody.trim() || /[\r\n]/.test(restoredBody)) {
-        return full;
+      if (
+        actualPipes !== spec.expectedPipes &&
+        actualPipes !== spec.expectedPipes - 1
+      ) {
+        continue;
       }
-      let actualPipes = 0;
-      for (let i = 0; i < restoredBody.length; i++) {
-        if (restoredBody.charCodeAt(i) === 124) actualPipes += 1;
-      }
-      if (actualPipes !== spec.expectedPipes - 1) {
-        return full;
-      }
+      const collapsed = restoredBody
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+        .join("<br>");
+      if (!collapsed) continue;
+      const needsPad = actualPipes === spec.expectedPipes - 1;
       const originalRestored = restore(full);
-      const repairedStr = `[${spec.tagName}]${restoredBody.trimEnd()}|—[/${spec.tagName}]`;
+      const repairedStr = `[${spec.tagName}]${collapsed}${needsPad ? "|—" : ""}[/${spec.tagName}]`;
+      rebuilt += masked.slice(cursor, matchStart) + repairedStr;
+      cursor = matchStart + full.length;
       repairedCount += 1;
       replacements.push({ original: originalRestored, repaired: repairedStr });
-      return repairedStr;
-    },
-  );
+      continue;
+    }
+
+    if (actualPipes !== spec.expectedPipes - 1) {
+      continue;
+    }
+    const originalRestored = restore(full);
+    const repairedStr = `[${spec.tagName}]${restoredBody.trimEnd()}|—[/${spec.tagName}]`;
+    rebuilt += masked.slice(cursor, matchStart) + repairedStr;
+    cursor = matchStart + full.length;
+    repairedCount += 1;
+    replacements.push({ original: originalRestored, repaired: repairedStr });
+  }
 
   return {
-    text: repairedCount > 0 ? restore(repairedMasked) : text,
+    text: repairedCount > 0 ? restore(rebuilt + masked.slice(cursor)) : text,
     repairedCount,
     replacements,
   };

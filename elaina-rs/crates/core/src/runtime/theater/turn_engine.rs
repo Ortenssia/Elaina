@@ -475,6 +475,7 @@ impl TheaterManager {
             .filter(|s| !s.is_empty())
             .collect();
 
+        let assemble_started = std::time::Instant::now();
         let assembled = build_turn_assembly_with_extras(
             &session,
             &card,
@@ -507,6 +508,7 @@ impl TheaterManager {
             &mut lorebook_state,
         )
         .await;
+        let prompt_assemble_ms = assemble_started.elapsed().as_millis() as u64;
 
         // Build outgoing `request.messages` without mutating `assembled` so `CachedPreparedTurn`
         // keeps intact multimodal `image_url` blocks and never causes `continue_node_with_override`
@@ -808,6 +810,7 @@ impl TheaterManager {
             parent_id: state_seed_node_id.map(ToOwned::to_owned),
             context_fingerprint,
             assembled: assembled.clone(),
+            prompt_assemble_ms,
             initial_local_vars,
             local_vars: local_vars.clone(),
             initial_global_vars,
@@ -818,6 +821,7 @@ impl TheaterManager {
 
         Ok(json!({
             "prepareToken": prepare_token,
+            "promptAssembleMs": prompt_assemble_ms,
             "presetId": preset.id,
             "presetName": preset.name,
             "spresetEnabled": preset.spreset_enabled,
@@ -1945,65 +1949,69 @@ impl TheaterManager {
             });
         let branch_memory_tables =
             session.resolve_branch_memory_tables(effective_parent_id.as_deref());
-        let (assembled, initial_local_vars, local_vars, lorebook_state) = if let Some(cached) = cached_prepared {
-            merge_var_delta(
-                &mut global_vars,
-                &cached.initial_global_vars,
-                &cached.global_vars,
-            );
-            (
-                cached.assembled,
-                cached.initial_local_vars,
-                cached.local_vars,
-                cached.lorebook_state,
-            )
-        } else {
-            let mut lv = session.resolve_branch_variables(effective_parent_id.as_deref());
-            let init_lv = lv.clone();
-            let mut ls = session.resolve_branch_lorebook_state(effective_parent_id.as_deref());
-            let local_gallery_files = if card_has_native_image_rules(&card) {
-                Vec::new()
+        let (assembled, prompt_assemble_ms, initial_local_vars, local_vars, lorebook_state) =
+            if let Some(cached) = cached_prepared {
+                merge_var_delta(
+                    &mut global_vars,
+                    &cached.initial_global_vars,
+                    &cached.global_vars,
+                );
+                (
+                    cached.assembled,
+                    Some(cached.prompt_assemble_ms),
+                    cached.initial_local_vars,
+                    cached.local_vars,
+                    cached.lorebook_state,
+                )
             } else {
-                self.scan_card_local_gallery_filenames(&card.id, 24)
+                let mut lv = session.resolve_branch_variables(effective_parent_id.as_deref());
+                let init_lv = lv.clone();
+                let mut ls = session.resolve_branch_lorebook_state(effective_parent_id.as_deref());
+                let local_gallery_files = if card_has_native_image_rules(&card) {
+                    Vec::new()
+                } else {
+                    self.scan_card_local_gallery_filenames(&card.id, 24)
+                };
+                let current_attachment_data_urls: Vec<String> = saved_attachment_rel_paths
+                    .iter()
+                    .filter_map(|p| self.load_attachment_data_url(p))
+                    .collect();
+                let assemble_started = std::time::Instant::now();
+                let asm = build_turn_assembly_with_extras(
+                    &session,
+                    &card,
+                    &preset,
+                    &persona,
+                    &worldbooks,
+                    &global_regex,
+                    &context_turns,
+                    &branch_memory_tables,
+                    user_text,
+                    guided_instruction,
+                    generation_type,
+                    None,
+                    inject_typography_guide,
+                    &local_gallery_files,
+                    TurnAssemblyExtras {
+                        current_user_attachments: &current_attachment_data_urls,
+                        extra_d0_injections: &normalized_extra_d0,
+                        guest_character_bios: &guest_character_bios,
+                        card_vars: card_vars.as_ref(),
+                        attachment_manager: Some(self.as_ref()),
+                    },
+                    config,
+                    local_e5,
+                    &self.lorebook_embedding_cache,
+                    &self.history_embedding_cache,
+                    repo,
+                    &mut lv,
+                    &mut global_vars,
+                    &mut ls,
+                )
+                .await;
+                let assemble_ms = assemble_started.elapsed().as_millis() as u64;
+                (asm, Some(assemble_ms), init_lv, lv, ls)
             };
-            let current_attachment_data_urls: Vec<String> = saved_attachment_rel_paths
-                .iter()
-                .filter_map(|p| self.load_attachment_data_url(p))
-                .collect();
-            let asm = build_turn_assembly_with_extras(
-                &session,
-                &card,
-                &preset,
-                &persona,
-                &worldbooks,
-                &global_regex,
-                &context_turns,
-                &branch_memory_tables,
-                user_text,
-                guided_instruction,
-                generation_type,
-                None,
-                inject_typography_guide,
-                &local_gallery_files,
-                TurnAssemblyExtras {
-                    current_user_attachments: &current_attachment_data_urls,
-                    extra_d0_injections: &normalized_extra_d0,
-                    guest_character_bios: &guest_character_bios,
-                    card_vars: card_vars.as_ref(),
-                    attachment_manager: Some(self.as_ref()),
-                },
-                config,
-                local_e5,
-                &self.lorebook_embedding_cache,
-                &self.history_embedding_cache,
-                repo,
-                &mut lv,
-                &mut global_vars,
-                &mut ls,
-            )
-            .await;
-            (asm, init_lv, lv, ls)
-        };
         let lore_matched_count = assembled.trace.lorebook_hits.len();
         let mut merged_regex = Vec::new();
         merged_regex.extend(global_regex.iter().cloned());
@@ -2051,28 +2059,43 @@ impl TheaterManager {
 
         let inherited_thinking =
             resolve_inherited_thinking_mode(config, &effective_provider, &effective_model);
-        let (request_messages, request_extras, defer_output_preprocess, pending_storage_mutations) =
-            match request_override {
-                Some(ov) => {
-                    let had_override_messages = ov.messages.is_some();
-                    let mut msgs = ov.messages.unwrap_or_else(|| assembled.messages.clone());
-                    // Re-attach multimodal `image_url` blocks that were stripped before SPreset JS
-                    // or session-script preprocessing so the LLM receives both text edits and images.
-                    if had_override_messages {
-                        crate::service::performance::prompt_assembler::reattach_multimodal_images_after_spreset(
-                            &mut msgs,
-                            &assembled.messages,
-                        );
-                    }
-                    (
-                        msgs,
-                        ov.extras,
-                        ov.defer_output_preprocess,
-                        ov.storage_mutations,
-                    )
+        let (
+            request_messages,
+            request_extras,
+            defer_output_preprocess,
+            pending_storage_mutations,
+            script_ms,
+            spreset_messages,
+        ) = match request_override {
+            Some(ov) => {
+                let had_override_messages = ov.messages.is_some();
+                let mut msgs = ov.messages.unwrap_or_else(|| assembled.messages.clone());
+                // Re-attach multimodal `image_url` blocks that were stripped before SPreset JS
+                // or session-script preprocessing so the LLM receives both text edits and images.
+                if had_override_messages {
+                    crate::service::performance::prompt_assembler::reattach_multimodal_images_after_spreset(
+                        &mut msgs,
+                        &assembled.messages,
+                    );
                 }
-                None => (assembled.messages.clone(), None, false, BTreeMap::new()),
-            };
+                (
+                    msgs,
+                    ov.extras,
+                    ov.defer_output_preprocess,
+                    ov.storage_mutations,
+                    ov.script_ms,
+                    ov.spreset_messages,
+                )
+            }
+            None => (
+                assembled.messages.clone(),
+                None,
+                false,
+                BTreeMap::new(),
+                None,
+                None,
+            ),
+        };
         let mut user_cancelled = cancel_token.is_cancelled();
         let stream_res = if user_cancelled {
             None
@@ -2106,21 +2129,54 @@ impl TheaterManager {
         let mut streamed_tool_calls: Vec<StreamedToolCallAcc> = Vec::new();
         let mut stream_preview_state = crate::service::performance::StreamPreviewState::default();
         let mut oneshot_tool_calls: Vec<Value> = Vec::new();
+        let mut first_prose_at: Option<std::time::Instant> = None;
+        let mut fallback_retried = false;
+        let mut used_oneshot = false;
 
         if !user_cancelled {
             if let Some(Ok(mut stream)) = stream_res {
-                let mut last_prose_emit = std::time::Instant::now()
+                let mut last_tool_emit = std::time::Instant::now()
                     .checked_sub(std::time::Duration::from_millis(200))
                     .unwrap_or_else(std::time::Instant::now);
-                let mut last_tool_emit = last_prose_emit;
-                let mut last_emitted_preview = String::new();
-                let mut last_emitted_thinking: Option<String> = None;
+                let mut prose_flusher = ProseStreamFlusher::new();
+                let prefill_preview = if assembled.prefill_prefix.is_empty() {
+                    String::new()
+                } else {
+                    let mut init_preview = crate::service::performance::StreamPreviewState::default();
+                    init_preview
+                        .extract(
+                            &assembled.prefill_prefix,
+                            preset.output_mode == OutputProtocolMode::DirectNarrative,
+                        )
+                        .0
+                };
+                let mut cached_preview = prefill_preview.clone();
+                let mut cached_inline_think: Option<String> = None;
+                let mut last_extracted_raw_len: usize = usize::MAX;
+                let flush_sleep = tokio::time::sleep(std::time::Duration::from_secs(3600));
+                tokio::pin!(flush_sleep);
                 loop {
                     let ev_opt = tokio::select! {
                         biased;
                         _ = cancel_token.cancelled() => {
                             user_cancelled = true;
                             break;
+                        }
+                        _ = &mut flush_sleep, if prose_flusher.is_dirty() => {
+                            if let Some(payload) = prose_flusher.flush_now(
+                                std::time::Instant::now(),
+                                &session.id,
+                                &turn_id,
+                                &card.name,
+                            ) {
+                                emit_theater_event(
+                                    event_bus,
+                                    EventKind::OutputDelta,
+                                    OperationStatus::Delta,
+                                    payload,
+                                );
+                            }
+                            continue;
                         }
                         next_ev = stream.next() => next_ev,
                     };
@@ -2204,35 +2260,38 @@ impl TheaterManager {
                         full_raw.push_str(&chunk);
                     }
                     if preset.output_mode == OutputProtocolMode::DirectNarrative || is_reasoning_chunk {
-                        if last_prose_emit.elapsed() >= std::time::Duration::from_millis(32) {
-                            last_prose_emit = std::time::Instant::now();
-                            let include_preview =
-                                preset.output_mode == OutputProtocolMode::DirectNarrative;
+                        let include_preview =
+                            preset.output_mode == OutputProtocolMode::DirectNarrative;
+                        if !is_reasoning_chunk || last_extracted_raw_len != full_raw.len() {
                             let (preview, inline_think) =
                                 stream_preview_state.extract(&full_raw, include_preview);
-                            let raw_thinking =
-                                combine_thinking_texts(&reasoning_raw, inline_think.as_deref());
-                            let combined_thinking = apply_reasoning_regex_opt(
-                                raw_thinking,
-                                &merged_regex,
-                                None,
-                            );
-                            if preview != last_emitted_preview
-                                || combined_thinking != last_emitted_thinking
-                            {
-                                let payload = build_prose_delta_payload(
-                                    &session.id,
-                                    &turn_id,
-                                    &card.name,
-                                    last_emitted_preview.is_empty()
-                                        && last_emitted_thinking.is_none(),
-                                    &last_emitted_preview,
-                                    &preview,
-                                    last_emitted_thinking.as_deref(),
-                                    combined_thinking.as_deref(),
-                                );
-                                last_emitted_preview = preview;
-                                last_emitted_thinking = combined_thinking;
+                            cached_preview = preview;
+                            cached_inline_think = inline_think;
+                            last_extracted_raw_len = full_raw.len();
+                        }
+                        let raw_thinking = combine_thinking_texts(
+                            &reasoning_raw,
+                            cached_inline_think.as_deref(),
+                        );
+                        let combined_thinking = apply_reasoning_regex_opt(
+                            raw_thinking,
+                            &merged_regex,
+                            None,
+                        );
+                        let has_new_visible_prose = include_preview
+                            && !is_reasoning_chunk
+                            && !cached_preview.is_empty()
+                            && cached_preview != prefill_preview;
+                        match prose_flusher.on_update(
+                            std::time::Instant::now(),
+                            &session.id,
+                            &turn_id,
+                            &card.name,
+                            cached_preview.clone(),
+                            has_new_visible_prose,
+                            combined_thinking,
+                        ) {
+                            ProseFlushOutcome::Emit(payload) => {
                                 emit_theater_event(
                                     event_bus,
                                     EventKind::OutputDelta,
@@ -2240,6 +2299,12 @@ impl TheaterManager {
                                     payload,
                                 );
                             }
+                            ProseFlushOutcome::Schedule(deadline) => {
+                                flush_sleep
+                                    .as_mut()
+                                    .reset(tokio::time::Instant::from_std(deadline));
+                            }
+                            ProseFlushOutcome::Buffered | ProseFlushOutcome::Noop => {}
                         }
                         if preset.output_mode == OutputProtocolMode::DirectNarrative || is_reasoning_chunk {
                             continue;
@@ -2256,6 +2321,10 @@ impl TheaterManager {
                         }
                         if let Ok(new_beats) = parser.push(&item) {
                             for beat in new_beats {
+                                if !beat.display_text.trim().is_empty() {
+                                    prose_flusher
+                                        .mark_first_prose_at_if_unset(std::time::Instant::now());
+                                }
                                 emit_theater_event(
                                     event_bus,
                                     EventKind::OutputDelta,
@@ -2298,10 +2367,29 @@ impl TheaterManager {
                         }
                     }
                 }
+                // Trailing EOF flush for buffered tail chunks (never emit stale updates on cancel).
+                if !user_cancelled && prose_flusher.is_dirty() {
+                    if let Some(payload) = prose_flusher.flush_now(
+                        std::time::Instant::now(),
+                        &session.id,
+                        &turn_id,
+                        &card.name,
+                    ) {
+                        emit_theater_event(
+                            event_bus,
+                            EventKind::OutputDelta,
+                            OperationStatus::Delta,
+                            payload,
+                        );
+                    }
+                }
+                first_prose_at = prose_flusher.first_prose_at();
             } else if let Some(Err(stream_err)) = stream_res {
                 if !should_fallback_to_non_streaming(&stream_err) {
                     return Err(stream_err);
                 }
+                fallback_retried = true;
+                used_oneshot = true;
                 tracing::warn!("Streaming theater call fell back to non-streaming: {stream_err}");
                 let reply_opt = tokio::select! {
                     biased;
@@ -2336,6 +2424,7 @@ impl TheaterManager {
                 }
             } else {
                 // Explicit one-shot (non-streaming) mode configured on session.
+                used_oneshot = true;
                 let reply_opt = tokio::select! {
                     biased;
                     _ = cancel_token.cancelled() => {
@@ -2414,6 +2503,18 @@ impl TheaterManager {
         let ttft_ms = first_token_at
             .map(|t| t.duration_since(req_started).as_millis() as u64)
             .unwrap_or(total_ms);
+        let first_prose_ms = if let Some(t) = first_prose_at {
+            Some(t.duration_since(req_started).as_millis() as u64)
+        } else if used_oneshot && !user_cancelled {
+            let clean = sanitize_output(&full_raw, SanitizeProfile::MainTurnStream).clean_text;
+            if !clean.trim().is_empty() && clean != assembled.prefill_prefix {
+                Some(total_ms)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let raw_gen_ms = first_token_at
             .map(|t| finished_at.duration_since(t).as_millis() as u64)
             .unwrap_or(total_ms);
@@ -2441,10 +2542,27 @@ impl TheaterManager {
                 .is_some_and(crate::domain::stage::TheaterSPresetConfig::is_output_hook_active);
         let preset_id_for_pending = preset.id.clone();
 
+        let mut final_trace = assembled.trace;
+        final_trace.spreset_messages = spreset_messages;
+        final_trace.dispatched_messages = Some(build_dispatched_trace_messages(
+            &request_messages,
+            &final_trace.messages,
+            None,
+        ));
+        final_trace.dispatched_meta = Some(build_prompt_dispatched_meta(
+            &effective_provider,
+            &effective_model,
+            session.stream_output && !fallback_retried,
+            &preset.sampling,
+            request_extras.as_ref(),
+            fallback_retried,
+        ));
+
         let voice_lang_owned = voice_lang.to_string();
         let pending_state = PendingSendFinalization {
             session_id: session_id.to_string(),
             preset_id: preset.id.clone(),
+            generation_type: generation_type.to_string(),
             user_text: user_text.to_string(),
             user_attachments: saved_attachment_rel_paths,
             turn_id: turn_id.clone(),
@@ -2468,12 +2586,15 @@ impl TheaterManager {
             next_history_window_anchor_node_id: assembled.next_history_window_anchor_node_id,
             lorebook_state,
             merged_regex,
-            final_trace: assembled.trace,
+            final_trace,
             lore_matched_count,
             prompt_chars,
             reasoning_raw: reasoning_raw.clone(),
             latest_usage,
             ttft_ms,
+            first_prose_ms,
+            prompt_assemble_ms,
+            script_ms,
             total_ms,
             gen_ms,
             stream_warning,
@@ -2609,6 +2730,11 @@ impl TheaterManager {
             state.total_ms,
             state.gen_ms,
             state.model_profile.as_ref(),
+        )
+        .with_stage_timings(
+            state.first_prose_ms,
+            state.prompt_assemble_ms,
+            state.script_ms,
         );
 
         let base_stat_data = resolve_branch_stat_data(&state.context_turns, &state.card);
@@ -2918,8 +3044,22 @@ impl TheaterManager {
             }
             if !state.user_cancelled {
                 target.prompt_injections.retain(|inj| !inj.ephemeral);
+                let comparison_kind = if target.last_prompt_trace.is_none() {
+                    "initial"
+                } else if state.generation_type == "regenerate" {
+                    "regenerate"
+                } else if target.active_leaf_id != story_node_parent_id {
+                    "branch_switch"
+                } else {
+                    "append"
+                };
+                state.final_trace.prefix_diff = Some(compute_prompt_prefix_diff(
+                    target.last_prompt_trace.as_ref(),
+                    &state.final_trace,
+                    comparison_kind,
+                ));
+                target.last_prompt_trace = Some(state.final_trace.clone());
             }
-            target.last_prompt_trace = Some(state.final_trace.clone());
             target.story_nodes.push(story_node);
             target.active_leaf_id = Some(state.turn_id.clone());
             if state.next_history_window_anchor_node_id != target.history_window_anchor_node_id {
@@ -3179,73 +3319,81 @@ impl TheaterManager {
             });
         let branch_memory_tables =
             session.resolve_branch_memory_tables(Some(target_node.id.as_str()));
-        let (assembled, initial_local_vars_continue, local_vars, lorebook_state) =
-            if let Some(cached) = cached_prepared {
-                merge_var_delta(
-                    &mut global_vars,
-                    &cached.initial_global_vars,
-                    &cached.global_vars,
-                );
-                (
-                    cached.assembled,
-                    cached.initial_local_vars,
-                    cached.local_vars,
-                    cached.lorebook_state,
-                )
+        let (
+            assembled,
+            mut prompt_assemble_ms,
+            initial_local_vars_continue,
+            local_vars,
+            lorebook_state,
+        ) = if let Some(cached) = cached_prepared {
+            merge_var_delta(
+                &mut global_vars,
+                &cached.initial_global_vars,
+                &cached.global_vars,
+            );
+            (
+                cached.assembled,
+                Some(cached.prompt_assemble_ms),
+                cached.initial_local_vars,
+                cached.local_vars,
+                cached.lorebook_state,
+            )
+        } else {
+            let mut lv = session.resolve_branch_variables(Some(target_node.id.as_str()));
+            let init_lv = lv.clone();
+            let mut ls = session.resolve_branch_lorebook_state(Some(target_node.id.as_str()));
+            let assembly_turns: &[TheaterTurn] = if use_continue_in_history {
+                &full_continue_turns
             } else {
-                let mut lv = session.resolve_branch_variables(Some(target_node.id.as_str()));
-                let init_lv = lv.clone();
-                let mut ls = session.resolve_branch_lorebook_state(Some(target_node.id.as_str()));
-                let assembly_turns: &[TheaterTurn] = if use_continue_in_history {
-                    &full_continue_turns
-                } else {
-                    &context_turns
-                };
-                let assembly_user: &str = if use_continue_in_history {
-                    &continue_nudge
-                } else {
-                    anchor_user_text
-                };
-                let continue_seed = use_assistant_prefill.then_some(existing_prose.as_str());
-                let local_gallery_files = if card_has_native_image_rules(&card) {
-                    Vec::new()
-                } else {
-                    self.scan_card_local_gallery_filenames(&card.id, 24)
-                };
-                let asm = build_turn_assembly_with_extras(
-                    &session,
-                    &card,
-                    &preset,
-                    &persona,
-                    &worldbooks,
-                    &global_regex,
-                    assembly_turns,
-                    &branch_memory_tables,
-                    assembly_user,
-                    None,
-                    "continue",
-                    continue_seed,
-                    inject_typography_guide,
-                    &local_gallery_files,
-                    TurnAssemblyExtras {
-                        current_user_attachments: &[],
-                        extra_d0_injections: &[],
-                        guest_character_bios: &guest_character_bios,
-                        card_vars: card_vars.as_ref(),
-                        attachment_manager: Some(self.as_ref()),
-                    },
-                    config,
-                    local_e5.clone(),
-                    &self.lorebook_embedding_cache,
-                    &self.history_embedding_cache,
-                    repo,
-                    &mut lv,
-                    &mut global_vars,
-                    &mut ls,
-                )
-                .await;
-                (asm, init_lv, lv, ls)
+                &context_turns
             };
+            let assembly_user: &str = if use_continue_in_history {
+                &continue_nudge
+            } else {
+                anchor_user_text
+            };
+            let continue_seed = use_assistant_prefill.then_some(existing_prose.as_str());
+            let local_gallery_files = if card_has_native_image_rules(&card) {
+                Vec::new()
+            } else {
+                self.scan_card_local_gallery_filenames(&card.id, 24)
+            };
+            let assemble_started = std::time::Instant::now();
+            let asm = build_turn_assembly_with_extras(
+                &session,
+                &card,
+                &preset,
+                &persona,
+                &worldbooks,
+                &global_regex,
+                assembly_turns,
+                &branch_memory_tables,
+                assembly_user,
+                None,
+                "continue",
+                continue_seed,
+                inject_typography_guide,
+                &local_gallery_files,
+                TurnAssemblyExtras {
+                    current_user_attachments: &[],
+                    extra_d0_injections: &[],
+                    guest_character_bios: &guest_character_bios,
+                    card_vars: card_vars.as_ref(),
+                    attachment_manager: Some(self.as_ref()),
+                },
+                config,
+                local_e5.clone(),
+                &self.lorebook_embedding_cache,
+                &self.history_embedding_cache,
+                repo,
+                &mut lv,
+                &mut global_vars,
+                &mut ls,
+            )
+            .await;
+            let assemble_ms = assemble_started.elapsed().as_millis() as u64;
+            (asm, Some(assemble_ms), init_lv, lv, ls)
+        };
 
         let primary_messages_owned: Vec<Value> = if use_assistant_prefill {
             build_assistant_prefill_continue_messages(
@@ -3281,7 +3429,8 @@ impl TheaterManager {
             .clone()
             .with_pre_budgeted_messages(true);
 
-        let prompt_chars = assembled.trace.total_chars
+        let mut active_trace = assembled.trace;
+        let mut prompt_chars = active_trace.total_chars
             + if use_assistant_prefill {
                 existing_prose.chars().count()
             } else {
@@ -3302,14 +3451,18 @@ impl TheaterManager {
             request_extras,
             defer_output_preprocess,
             pending_storage_mutations_continue,
+            script_ms,
+            spreset_messages,
         ) = match request_override {
             Some(ov) => (
                 ov.messages,
                 ov.extras,
                 ov.defer_output_preprocess,
                 ov.storage_mutations,
+                ov.script_ms,
+                ov.spreset_messages,
             ),
-            None => (None, None, false, BTreeMap::new()),
+            None => (None, None, false, BTreeMap::new(), None, None),
         };
         if let Some(ref mut msgs) = override_messages {
             crate::service::performance::prompt_assembler::reattach_multimodal_images_after_spreset(
@@ -3320,6 +3473,9 @@ impl TheaterManager {
         let effective_primary_messages: &[Value] = override_messages
             .as_deref()
             .unwrap_or(primary_messages);
+        let mut dispatched_raw_messages: Vec<Value> = effective_primary_messages.to_vec();
+        let mut fallback_retried = false;
+        let used_oneshot = !session.stream_output;
         let mut continue_abort_err: Option<AppError> = None;
         let mut user_cancelled = cancel_token.is_cancelled();
         let mut content_delta_chunks: usize = 0;
@@ -3364,7 +3520,8 @@ impl TheaterManager {
                     } else {
                         self.scan_card_local_gallery_filenames(&card.id, 24)
                     };
-                    let fallback_messages = build_turn_assembly_with_extras(
+                    let fb_started = std::time::Instant::now();
+                    let fallback_assembled = build_turn_assembly_with_extras(
                         &session,
                         &card,
                         &preset,
@@ -3395,8 +3552,17 @@ impl TheaterManager {
                         &mut fb_gv,
                         &mut fb_ls,
                     )
-                    .await
-                    .messages;
+                    .await;
+                    prompt_assemble_ms = Some(
+                        prompt_assemble_ms
+                            .unwrap_or(0)
+                            .saturating_add(fb_started.elapsed().as_millis() as u64),
+                    );
+                    let fallback_messages = fallback_assembled.messages;
+                    active_trace = fallback_assembled.trace;
+                    prompt_chars = active_trace.total_chars;
+                    dispatched_raw_messages = fallback_messages.clone();
+                    fallback_retried = true;
                     stream_res_opt = tokio::select! {
                         biased;
                         _ = cancel_token.cancelled() => {
@@ -3447,7 +3613,8 @@ impl TheaterManager {
                     } else {
                         self.scan_card_local_gallery_filenames(&card.id, 24)
                     };
-                    let fallback_messages = build_turn_assembly_with_extras(
+                    let fb_started = std::time::Instant::now();
+                    let fallback_assembled = build_turn_assembly_with_extras(
                         &session,
                         &card,
                         &preset,
@@ -3478,8 +3645,17 @@ impl TheaterManager {
                         &mut fb_gv,
                         &mut fb_ls,
                     )
-                    .await
-                    .messages;
+                    .await;
+                    prompt_assemble_ms = Some(
+                        prompt_assemble_ms
+                            .unwrap_or(0)
+                            .saturating_add(fb_started.elapsed().as_millis() as u64),
+                    );
+                    let fallback_messages = fallback_assembled.messages;
+                    active_trace = fallback_assembled.trace;
+                    prompt_chars = active_trace.total_chars;
+                    dispatched_raw_messages = fallback_messages.clone();
+                    fallback_retried = true;
                     once_res_opt = tokio::select! {
                         biased;
                         _ = cancel_token.cancelled() => {
@@ -3513,22 +3689,42 @@ impl TheaterManager {
             None
         };
 
-        let mut last_prose_emit = std::time::Instant::now()
+        let mut last_tool_emit = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_millis(200))
             .unwrap_or_else(std::time::Instant::now);
-        let mut last_tool_emit = last_prose_emit;
-        let mut last_emitted_preview = String::new();
-        let mut last_emitted_thinking: Option<String> = None;
+        let mut prose_flusher = ProseStreamFlusher::new();
         let mut continue_preview_state = crate::service::performance::StreamPreviewState::default();
+        let mut cached_delta_preview = String::new();
+        let mut cached_inline_think: Option<String> = None;
+        let mut last_extracted_raw_len: usize = usize::MAX;
+        let mut first_prose_at: Option<std::time::Instant> = None;
 
         if !user_cancelled {
             if let Some(mut stream) = continue_stream {
+                let flush_sleep = tokio::time::sleep(std::time::Duration::from_secs(3600));
+                tokio::pin!(flush_sleep);
                 loop {
                     let ev_opt = tokio::select! {
                         biased;
                         _ = cancel_token.cancelled() => {
                             user_cancelled = true;
                             break;
+                        }
+                        _ = &mut flush_sleep, if prose_flusher.is_dirty() => {
+                            if let Some(payload) = prose_flusher.flush_now(
+                                std::time::Instant::now(),
+                                &session.id,
+                                &turn_id,
+                                &card.name,
+                            ) {
+                                emit_theater_event(
+                                    event_bus,
+                                    EventKind::OutputDelta,
+                                    OperationStatus::Delta,
+                                    payload,
+                                );
+                            }
+                            continue;
                         }
                         next_ev = stream.next() => next_ev,
                     };
@@ -3611,38 +3807,42 @@ impl TheaterManager {
                         content_delta_chunks = content_delta_chunks.saturating_add(1);
                         new_raw.push_str(&chunk);
                     }
-                    let _ = is_reasoning_chunk;
-                    if last_prose_emit.elapsed() >= std::time::Duration::from_millis(32) {
-                        last_prose_emit = std::time::Instant::now();
+                    if !is_reasoning_chunk || last_extracted_raw_len != new_raw.len() {
                         let (delta_preview, inline_think) =
                             continue_preview_state.extract(&new_raw, true);
-                        let new_thinking = combine_thinking_texts(&reasoning_raw, inline_think.as_deref());
-                        let raw_combined_thinking = combine_thinking_texts(
-                            existing_thinking.as_deref().unwrap_or(""),
-                            new_thinking.as_deref(),
-                        );
-                        let combined_thinking = apply_reasoning_regex_opt(
-                            raw_combined_thinking,
-                            &merged_regex,
-                            None,
-                        );
-                        let merged_preview =
-                            merge_continued_prose(&existing_display_prose, &delta_preview);
-                        if merged_preview != last_emitted_preview
-                            || combined_thinking != last_emitted_thinking
-                        {
-                            let payload = build_prose_delta_payload(
-                                &session.id,
-                                &turn_id,
-                                &card.name,
-                                last_emitted_preview.is_empty() && last_emitted_thinking.is_none(),
-                                &last_emitted_preview,
-                                &merged_preview,
-                                last_emitted_thinking.as_deref(),
-                                combined_thinking.as_deref(),
-                            );
-                            last_emitted_preview = merged_preview;
-                            last_emitted_thinking = combined_thinking;
+                        cached_delta_preview = delta_preview;
+                        cached_inline_think = inline_think;
+                        last_extracted_raw_len = new_raw.len();
+                    }
+                    let new_thinking = combine_thinking_texts(
+                        &reasoning_raw,
+                        cached_inline_think.as_deref(),
+                    );
+                    let raw_combined_thinking = combine_thinking_texts(
+                        existing_thinking.as_deref().unwrap_or(""),
+                        new_thinking.as_deref(),
+                    );
+                    let combined_thinking = apply_reasoning_regex_opt(
+                        raw_combined_thinking,
+                        &merged_regex,
+                        None,
+                    );
+                    let merged_preview =
+                        merge_continued_prose(&existing_display_prose, &cached_delta_preview);
+                    // Only NEW sanitized visible delta triggers first-prose bypass — never
+                    // pre-existing continued prose, thinking chunks, empty tags, or tool args.
+                    let has_new_visible_prose =
+                        !is_reasoning_chunk && !cached_delta_preview.is_empty();
+                    match prose_flusher.on_update(
+                        std::time::Instant::now(),
+                        &session.id,
+                        &turn_id,
+                        &card.name,
+                        merged_preview,
+                        has_new_visible_prose,
+                        combined_thinking,
+                    ) {
+                        ProseFlushOutcome::Emit(payload) => {
                             emit_theater_event(
                                 event_bus,
                                 EventKind::OutputDelta,
@@ -3650,8 +3850,30 @@ impl TheaterManager {
                                 payload,
                             );
                         }
+                        ProseFlushOutcome::Schedule(deadline) => {
+                            flush_sleep
+                                .as_mut()
+                                .reset(tokio::time::Instant::from_std(deadline));
+                        }
+                        ProseFlushOutcome::Buffered | ProseFlushOutcome::Noop => {}
                     }
                 }
+                if !user_cancelled && prose_flusher.is_dirty() {
+                    if let Some(payload) = prose_flusher.flush_now(
+                        std::time::Instant::now(),
+                        &session.id,
+                        &turn_id,
+                        &card.name,
+                    ) {
+                        emit_theater_event(
+                            event_bus,
+                            EventKind::OutputDelta,
+                            OperationStatus::Delta,
+                            payload,
+                        );
+                    }
+                }
+                first_prose_at = prose_flusher.first_prose_at();
             }
         }
 
@@ -3698,6 +3920,18 @@ impl TheaterManager {
         let ttft_ms = first_token_at
             .map(|t| t.duration_since(req_started).as_millis() as u64)
             .unwrap_or(total_ms);
+        let first_prose_ms = if let Some(t) = first_prose_at {
+            Some(t.duration_since(req_started).as_millis() as u64)
+        } else if used_oneshot && !user_cancelled {
+            let clean = sanitize_output(&new_raw, SanitizeProfile::MainTurnStream).clean_text;
+            if !clean.trim().is_empty() {
+                Some(total_ms)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let raw_gen_ms = first_token_at
             .map(|t| finished_at.duration_since(t).as_millis() as u64)
             .unwrap_or(total_ms);
@@ -3726,6 +3960,24 @@ impl TheaterManager {
                 .is_some_and(crate::domain::stage::TheaterSPresetConfig::is_output_hook_active);
         let preset_id_for_pending = preset.id.clone();
 
+        let extra_tail_source =
+            (use_assistant_prefill && !fallback_retried && override_messages.is_none())
+                .then_some("assistant_prefill");
+        active_trace.spreset_messages = spreset_messages;
+        active_trace.dispatched_messages = Some(build_dispatched_trace_messages(
+            &dispatched_raw_messages,
+            &active_trace.messages,
+            extra_tail_source,
+        ));
+        active_trace.dispatched_meta = Some(build_prompt_dispatched_meta(
+            &effective_provider,
+            &effective_model,
+            session.stream_output,
+            &preset.sampling,
+            request_extras.as_ref(),
+            fallback_retried,
+        ));
+
         let voice_lang_owned = voice_lang.to_string();
         let pending_state = PendingContinueFinalization {
             session_id: session_id.to_string(),
@@ -3752,11 +4004,14 @@ impl TheaterManager {
             next_history_window_anchor_node_id: assembled.next_history_window_anchor_node_id,
             lorebook_state,
             merged_regex,
-            final_trace: assembled.trace,
+            final_trace: active_trace,
             prompt_chars,
             reasoning_raw: reasoning_raw.clone(),
             latest_usage,
             ttft_ms,
+            first_prose_ms,
+            prompt_assemble_ms,
+            script_ms,
             total_ms,
             gen_ms,
             continue_warning,
@@ -3875,6 +4130,11 @@ impl TheaterManager {
             state.total_ms,
             state.gen_ms,
             state.model_profile.as_ref(),
+        )
+        .with_stage_timings(
+            state.first_prose_ms,
+            state.prompt_assemble_ms,
+            state.script_ms,
         );
         let merged_metrics = merge_turn_metrics(state.target_node.stage_turn.metrics.as_ref(), delta_metrics);
 
@@ -4097,6 +4357,19 @@ impl TheaterManager {
             if state.next_history_window_anchor_node_id != target.history_window_anchor_node_id {
                 target.set_branch_history_window_anchor(state.next_history_window_anchor_node_id);
             }
+            if !state.user_cancelled {
+                let comparison_kind = if target.last_prompt_trace.is_none() {
+                    "initial"
+                } else {
+                    "continue"
+                };
+                state.final_trace.prefix_diff = Some(compute_prompt_prefix_diff(
+                    target.last_prompt_trace.as_ref(),
+                    &state.final_trace,
+                    comparison_kind,
+                ));
+                target.last_prompt_trace = Some(state.final_trace.clone());
+            }
             target.rebuild_active_turns();
             target.updated_at = now;
             let cloned = target.clone();
@@ -4165,6 +4438,28 @@ impl TheaterManager {
         repo: &Arc<dyn MemoryRepo>,
         event_bus: &EventBus,
     ) -> Result<Value> {
+        self.finalize_pending_turn_with_script_ms(
+            pending_token,
+            processed_text,
+            storage_mutations,
+            None,
+            config,
+            repo,
+            event_bus,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finalize_pending_turn_with_script_ms(
+        self: &Arc<Self>,
+        pending_token: &str,
+        processed_text: String,
+        storage_mutations: &BTreeMap<String, Option<String>>,
+        extra_script_ms: Option<u64>,
+        config: &RuntimeConfig,
+        repo: &Arc<dyn MemoryRepo>,
+        event_bus: &EventBus,
+    ) -> Result<Value> {
         self.evict_expired_pending_finalizations();
         let entry = self
             .pending_finalizations
@@ -4186,6 +4481,9 @@ impl TheaterManager {
                 for (k, v) in storage_mutations {
                     state.pending_storage_mutations.insert(k.clone(), v.clone());
                 }
+                if let Some(extra_ms) = extra_script_ms {
+                    state.script_ms = Some(state.script_ms.unwrap_or(0).saturating_add(extra_ms));
+                }
                 let final_text = if processed_text.trim().is_empty() {
                     if !state.fallback_tool_calls.is_empty() {
                         fallback_extract_tool_call_text(&state.fallback_tool_calls)
@@ -4202,6 +4500,9 @@ impl TheaterManager {
             PendingTurnFinalization::Continue(mut state) => {
                 for (k, v) in storage_mutations {
                     state.pending_storage_mutations.insert(k.clone(), v.clone());
+                }
+                if let Some(extra_ms) = extra_script_ms {
+                    state.script_ms = Some(state.script_ms.unwrap_or(0).saturating_add(extra_ms));
                 }
                 let final_text = if processed_text.trim().is_empty() {
                     if !state.fallback_tool_calls.is_empty() {

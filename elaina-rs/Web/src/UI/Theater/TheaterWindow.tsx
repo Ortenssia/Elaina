@@ -2217,6 +2217,8 @@ export default function TheaterWindow() {
     let promptTokens = 0;
     let completionTokens = 0;
     let cachedTokens = 0;
+    let cacheReportedTurns = 0;
+    let cacheReportedPromptTokens = 0;
     let totalCostUsd = 0;
     let hasKnownCost = false;
     for (const page of stagePages) {
@@ -2225,7 +2227,11 @@ export default function TheaterWindow() {
       turns += 1;
       promptTokens += m.promptTokens;
       completionTokens += m.completionTokens;
-      cachedTokens += m.cachedTokens;
+      if (typeof m.cachedTokens === "number" && Number.isFinite(m.cachedTokens)) {
+        cacheReportedTurns += 1;
+        cachedTokens += m.cachedTokens;
+        cacheReportedPromptTokens += m.promptTokens;
+      }
       const prof = findMatchingModelProfile(
         theaterSnapshot?.modelProfiles,
         m.provider,
@@ -2239,10 +2245,18 @@ export default function TheaterWindow() {
     }
     return {
       turns,
+      totalTurnsWithMetrics: turns,
       promptTokens,
       completionTokens,
       cachedTokens,
-      cacheRatio: promptTokens > 0 ? cachedTokens / promptTokens : 0,
+      cacheReportedTurns,
+      cacheReportedPromptTokens,
+      cacheRatio:
+        cacheReportedTurns > 0
+          ? cacheReportedPromptTokens > 0
+            ? cachedTokens / cacheReportedPromptTokens
+            : 0
+          : null,
       totalCostUsd: hasKnownCost ? totalCostUsd : null,
     };
   }, [stagePages, typography, theaterSnapshot?.modelProfiles]);

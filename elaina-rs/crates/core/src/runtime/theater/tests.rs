@@ -381,8 +381,8 @@ fn codex_presets_worldbooks_and_session_bindings_persist() {
         Some(&saved_prof),
     );
     assert!(!metrics.usage_estimated);
-    assert_eq!(metrics.cached_tokens, 1500);
-    assert!((metrics.cache_hit_ratio - 0.75).abs() < 0.01);
+    assert_eq!(metrics.cached_tokens, Some(1500));
+    assert!((metrics.cache_hit_ratio.unwrap() - 0.75).abs() < 0.01);
     assert!((metrics.tps - 50.0).abs() < 0.5);
     assert!(metrics.estimated_cost_usd.unwrap_or(0.0) > 0.0);
 
@@ -6284,4 +6284,225 @@ fn serialize_session_for_ipc_dedups_repeated_metadata_and_extra_blobs_losslessly
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn prose_stream_flusher_bypasses_throttle_on_first_prose_and_coalesces_subsequent_updates() {
+    let mut flusher = ProseStreamFlusher::new();
+    let t0 = std::time::Instant::now();
+
+    // 1. First thinking chunk emits immediately, but MUST NOT consume first-prose bypass.
+    let out1 = flusher.on_update(
+        t0,
+        "sess_1",
+        "turn_1",
+        "Elaina",
+        String::new(),
+        false,
+        Some("正在构思".into()),
+    );
+    match out1 {
+        ProseFlushOutcome::Emit(v) => {
+            assert_eq!(v["thinkingText"], json!("正在构思"));
+            assert_eq!(v["displayText"], json!(""));
+        }
+        other => panic!("expected immediate Emit for first thinking chunk, got {other:?}"),
+    }
+    assert!(!flusher.first_prose_emitted);
+    assert_eq!(flusher.first_prose_at(), None);
+    assert!(!flusher.is_dirty());
+
+    // 2. Second thinking chunk 4ms later is coalesced and schedules trailing timer at t0 + 32ms.
+    let t4 = t0 + std::time::Duration::from_millis(4);
+    let out2 = flusher.on_update(
+        t4,
+        "sess_1",
+        "turn_1",
+        "Elaina",
+        String::new(),
+        false,
+        Some("正在构思细节".into()),
+    );
+    assert_eq!(
+        out2,
+        ProseFlushOutcome::Schedule(t0 + std::time::Duration::from_millis(PROSE_STREAM_THROTTLE_MS))
+    );
+    assert!(!flusher.first_prose_emitted);
+    assert!(flusher.is_dirty());
+
+    // 3. First non-empty visible prose 6ms after t0 bypasses 32ms gate IMMEDIATELY!
+    let t6 = t0 + std::time::Duration::from_millis(6);
+    let out3 = flusher.on_update(
+        t6,
+        "sess_1",
+        "turn_1",
+        "Elaina",
+        "夜风拂过".into(),
+        true,
+        Some("正在构思细节".into()),
+    );
+    match out3 {
+        ProseFlushOutcome::Emit(v) => {
+            assert_eq!(v["incremental"], json!(true));
+            assert_eq!(v["deltaText"], json!("夜风拂过"));
+            assert_eq!(v["thinkingDelta"], json!("细节"));
+        }
+        other => panic!("expected immediate Emit bypassing 32ms on first prose, got {other:?}"),
+    }
+    assert!(flusher.first_prose_emitted);
+    assert_eq!(flusher.first_prose_at(), Some(t6));
+    assert!(!flusher.is_dirty());
+
+    // 4. Subsequent prose chunk 5ms later sets dirty and schedules trailing timer at t6 + 32ms.
+    let t11 = t0 + std::time::Duration::from_millis(11);
+    let out4 = flusher.on_update(
+        t11,
+        "sess_1",
+        "turn_1",
+        "Elaina",
+        "夜风拂过石桥".into(),
+        true,
+        Some("正在构思细节".into()),
+    );
+    assert_eq!(
+        out4,
+        ProseFlushOutcome::Schedule(t6 + std::time::Duration::from_millis(PROSE_STREAM_THROTTLE_MS))
+    );
+    assert!(flusher.is_dirty());
+
+    // 5. Another prose chunk while already dirty updates pending_prose without churning timer.
+    let t15 = t0 + std::time::Duration::from_millis(15);
+    let out5 = flusher.on_update(
+        t15,
+        "sess_1",
+        "turn_1",
+        "Elaina",
+        "夜风拂过石桥与灯塔。".into(),
+        true,
+        Some("正在构思细节".into()),
+    );
+    assert_eq!(out5, ProseFlushOutcome::Buffered);
+    assert!(flusher.is_dirty());
+    assert_eq!(flusher.pending_prose, "夜风拂过石桥与灯塔。");
+
+    // 6. Timer fires at t6 + 32ms -> flush_now emits coalesced delta and clears dirty.
+    let t38 = t6 + std::time::Duration::from_millis(PROSE_STREAM_THROTTLE_MS);
+    let flushed = flusher
+        .flush_now(t38, "sess_1", "turn_1", "Elaina")
+        .expect("dirty flusher must emit payload on timer fire");
+    assert_eq!(flushed["incremental"], json!(true));
+    assert_eq!(flushed["deltaText"], json!("石桥与灯塔。"));
+    assert!(!flusher.is_dirty());
+    assert_eq!(flusher.flush_now(t38, "sess_1", "turn_1", "Elaina"), None);
+}
+
+#[test]
+fn merge_turn_metrics_preserves_optional_cache_and_stage_timings() {
+    let prev_unreported = build_theater_turn_metrics(
+        Some(&json!({ "prompt_tokens": 10_000, "completion_tokens": 300 })),
+        20_000,
+        600,
+        "relay",
+        "deepseek-chat",
+        400,
+        3000,
+        2600,
+        None,
+    )
+    .with_stage_timings(Some(520), Some(15), Some(20));
+    let delta_unreported = build_theater_turn_metrics(
+        Some(&json!({ "prompt_tokens": 11_000, "completion_tokens": 200 })),
+        22_000,
+        400,
+        "relay",
+        "deepseek-chat",
+        350,
+        2000,
+        1650,
+        None,
+    )
+    .with_stage_timings(Some(410), Some(12), Some(30));
+
+    let merged_unreported = merge_turn_metrics(Some(&prev_unreported), delta_unreported);
+    assert_eq!(merged_unreported.cached_tokens, None);
+    assert_eq!(merged_unreported.cache_hit_ratio, None);
+    assert_eq!(merged_unreported.completion_tokens, 500);
+    assert_eq!(merged_unreported.first_prose_ms, Some(410));
+    assert_eq!(merged_unreported.prompt_assemble_ms, Some(27));
+    assert_eq!(merged_unreported.script_ms, Some(50));
+
+    let prev_cached = build_theater_turn_metrics(
+        Some(&json!({
+            "prompt_tokens": 10_000,
+            "completion_tokens": 300,
+            "prompt_tokens_details": { "cached_tokens": 8_000 }
+        })),
+        20_000,
+        600,
+        "deepseek",
+        "deepseek-chat",
+        400,
+        3000,
+        2600,
+        None,
+    );
+    let delta_cached = build_theater_turn_metrics(
+        Some(&json!({
+            "prompt_tokens": 10_000,
+            "completion_tokens": 200,
+            "prompt_tokens_details": { "cached_tokens": 6_000 }
+        })),
+        20_000,
+        400,
+        "deepseek",
+        "deepseek-chat",
+        300,
+        2000,
+        1700,
+        None,
+    );
+    let merged_cached = merge_turn_metrics(Some(&prev_cached), delta_cached);
+    assert_eq!(merged_cached.cached_tokens, Some(14_000));
+    assert!((merged_cached.cache_hit_ratio.unwrap() - 0.7).abs() < 1e-4);
+}
+
+#[test]
+fn dispatched_trace_messages_elides_data_images_and_redacts_remote_urls() {
+    let data_uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let raw_messages = vec![
+        json!({ "role": "system", "content": "You are Elaina." }),
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "看看这两张图" },
+                { "type": "image_url", "image_url": { "url": data_uri } },
+                { "type": "image_url", "image_url": { "url": "https://private.example/secret.png?sig=TOPSECRET" } }
+            ]
+        }),
+        json!({ "role": "assistant", "content": "已续写前缀" }),
+    ];
+    let refs = vec![
+        PromptTraceMessage {
+            role: "system".into(),
+            source: "main".into(),
+            content: "You are Elaina.".into(),
+        },
+        PromptTraceMessage {
+            role: "user".into(),
+            source: "current_input".into(),
+            content: "看看这两张图".into(),
+        },
+    ];
+    let dispatched =
+        build_dispatched_trace_messages(&raw_messages, &refs, Some("assistant_prefill"));
+    assert_eq!(dispatched.len(), 3);
+    assert_eq!(dispatched[0].source, "main");
+    assert_eq!(dispatched[1].source, "current_input");
+    assert_eq!(dispatched[2].source, "assistant_prefill");
+    assert!(dispatched[1]
+        .content
+        .contains(&format!("[image_url: {} bytes]", data_uri.len())));
+    assert!(dispatched[1].content.contains("[image_url: redacted]"));
+    assert!(!dispatched[1].content.contains("iVBORw0KGgo"));
+    assert!(!dispatched[1].content.contains("TOPSECRET"));
 }

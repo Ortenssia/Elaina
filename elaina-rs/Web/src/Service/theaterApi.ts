@@ -348,6 +348,40 @@ export interface TheaterPromptTraceMessage {
   content: string;
 }
 
+export type PromptTraceMessage = TheaterPromptTraceMessage;
+
+export interface PromptDispatchedMeta {
+  provider: string;
+  model: string;
+  stream: boolean;
+  toolsCount: number;
+  toolChoice?: string;
+  reasoningEffort?: string;
+  fallbackRetried: boolean;
+}
+
+export type PromptPrefixDiffComparisonKind =
+  | "append"
+  | "continue"
+  | "regenerate"
+  | "branch_switch"
+  | "initial";
+
+export interface PromptPrefixDiff {
+  comparisonKind: PromptPrefixDiffComparisonKind;
+  prevMessageCount: number;
+  currMessageCount: number;
+  stablePrefixMessages: number;
+  stablePrefixChars: number;
+  prevTotalChars: number;
+  prefixReuseRatio: number;
+  firstDiffIndex?: number;
+  firstDiffRole?: string;
+  firstDiffSource?: string;
+  prevSnippet?: string;
+  currSnippet?: string;
+}
+
 export interface TheaterPromptAssemblyTrace {
   presetId: string;
   presetName: string;
@@ -360,7 +394,13 @@ export interface TheaterPromptAssemblyTrace {
   appliedRegexNames: string[];
   warnings: string[];
   messages: TheaterPromptTraceMessage[];
+  spresetMessages?: PromptTraceMessage[];
+  dispatchedMessages?: PromptTraceMessage[];
+  dispatchedMeta?: PromptDispatchedMeta;
+  prefixDiff?: PromptPrefixDiff;
 }
+
+export type PromptAssemblyTrace = TheaterPromptAssemblyTrace;
 
 export interface TheaterCharacterCard {
   id: string;
@@ -405,10 +445,13 @@ export interface TheaterTurnMetrics {
   model: string;
   promptTokens: number;
   completionTokens: number;
-  cachedTokens: number;
+  cachedTokens?: number | null;
   totalTokens: number;
-  cacheHitRatio: number;
+  cacheHitRatio?: number | null;
   ttftMs: number;
+  firstProseMs?: number;
+  promptAssembleMs?: number;
+  scriptMs?: number;
   totalMs: number;
   tps: number;
   estimatedCostUsd?: number | null;
@@ -1332,8 +1375,19 @@ export interface TheaterStateSnapshot {
   activeAudioSurface?: string | null;
 }
 
+export interface TheaterPreparedRequestOverride {
+  preparedRequest?: Record<string, unknown> | null;
+  storageMutations?: Record<string, string | null>;
+  chatMetadata?: Record<string, unknown>;
+  deferOutputPreprocess?: boolean;
+  prepareToken?: string;
+  scriptMs?: number;
+  spresetMessages?: Array<{ role: string; content: string; source?: string }>;
+}
+
 export interface TheaterPreparedTurnResponse {
   prepareToken?: string;
+  promptAssembleMs?: number;
   presetId: string;
   presetName: string;
   spresetEnabled: boolean;
@@ -2090,6 +2144,22 @@ function hydrateSlashResponse(res: TheaterSlashExecuteResponse): TheaterSlashExe
   };
 }
 
+function attachOverrideTelemetryToPreparedRequest(
+  opts?: TheaterPreparedRequestOverride,
+): Record<string, unknown> | null | undefined {
+  if (!opts) return undefined;
+  const hasScriptMs = typeof opts.scriptMs === "number" && Number.isFinite(opts.scriptMs);
+  const hasSpresetMsgs = Array.isArray(opts.spresetMessages) && opts.spresetMessages.length > 0;
+  if (!hasScriptMs && !hasSpresetMsgs) {
+    return opts.preparedRequest;
+  }
+  return {
+    ...(opts.preparedRequest ?? {}),
+    ...(hasScriptMs ? { scriptMs: Math.max(0, Math.round(opts.scriptMs!)) } : {}),
+    ...(hasSpresetMsgs ? { spresetMessages: opts.spresetMessages } : {}),
+  };
+}
+
 export const theaterApi = {
   getState: (opts?: { slim?: boolean; activeCardId?: string | null }) =>
     commandBus.getTheaterState<TheaterStateSnapshot>(opts),
@@ -2357,21 +2427,26 @@ export const theaterApi = {
     pendingToken: string;
     processedText: string;
     storageMutations?: Record<string, string | null>;
+    scriptMs?: number;
   }) =>
-    commandBus
-      .finalizeTheaterTurn<TheaterSendTurnResponse>(params)
-      .then(hydrateSessionEnvelope),
+    (typeof params.scriptMs === "number" && Number.isFinite(params.scriptMs)
+      ? dispatchProtocolPayload<TheaterSendTurnResponse>("runtime.elaina", "settings_write", {
+          action: "theater_finalize_turn",
+          pending_token: params.pendingToken,
+          processed_text: params.processedText,
+          ...(params.storageMutations && Object.keys(params.storageMutations).length > 0
+            ? { storage_mutations: params.storageMutations }
+            : {}),
+          script_ms: Math.max(0, Math.round(params.scriptMs)),
+        })
+      : commandBus.finalizeTheaterTurn<TheaterSendTurnResponse>(params)
+    ).then(hydrateSessionEnvelope),
   sendTurn: (
     sessionId: string,
     text: string,
     parentNodeId?: string | null,
     guidedInstruction?: string | null,
-    opts?: {
-      preparedRequest?: Record<string, unknown> | null;
-      storageMutations?: Record<string, string | null>;
-      chatMetadata?: Record<string, unknown>;
-      deferOutputPreprocess?: boolean;
-      prepareToken?: string;
+    opts?: TheaterPreparedRequestOverride & {
       attachments?: string[];
       extraD0Injections?: string[];
     },
@@ -2382,7 +2457,12 @@ export const theaterApi = {
         text,
         parentNodeId,
         guidedInstruction,
-        opts,
+        opts
+          ? {
+              ...opts,
+              preparedRequest: attachOverrideTelemetryToPreparedRequest(opts),
+            }
+          : undefined,
       )
       .then(hydrateSessionEnvelope),
   impersonate: (sessionId: string, hint?: string | null) =>
@@ -2618,30 +2698,36 @@ export const theaterApi = {
   regenerateNode: (
     sessionId: string,
     nodeId: string,
-    opts?: {
-      preparedRequest?: Record<string, unknown> | null;
-      storageMutations?: Record<string, string | null>;
-      chatMetadata?: Record<string, unknown>;
-      deferOutputPreprocess?: boolean;
-      prepareToken?: string;
-    },
+    opts?: TheaterPreparedRequestOverride,
   ) =>
     commandBus
-      .regenerateTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId, opts)
+      .regenerateTheaterNode<TheaterSendTurnResponse>(
+        sessionId,
+        nodeId,
+        opts
+          ? {
+              ...opts,
+              preparedRequest: attachOverrideTelemetryToPreparedRequest(opts),
+            }
+          : undefined,
+      )
       .then(hydrateSessionEnvelope),
   continueNode: (
     sessionId: string,
     nodeId: string,
-    opts?: {
-      preparedRequest?: Record<string, unknown> | null;
-      storageMutations?: Record<string, string | null>;
-      chatMetadata?: Record<string, unknown>;
-      deferOutputPreprocess?: boolean;
-      prepareToken?: string;
-    },
+    opts?: TheaterPreparedRequestOverride,
   ) =>
     commandBus
-      .continueTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId, opts)
+      .continueTheaterNode<TheaterSendTurnResponse>(
+        sessionId,
+        nodeId,
+        opts
+          ? {
+              ...opts,
+              preparedRequest: attachOverrideTelemetryToPreparedRequest(opts),
+            }
+          : undefined,
+      )
       .then(hydrateSessionEnvelope),
   cancelTurn: (sessionId: string) =>
     commandBus.cancelTheaterTurn(sessionId),

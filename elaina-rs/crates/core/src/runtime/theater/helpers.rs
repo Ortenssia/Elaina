@@ -2988,6 +2988,407 @@ pub(super) fn merge_continued_prose(existing: &str, addition: &str) -> String {
     }
 }
 
+pub(super) const PROSE_STREAM_THROTTLE_MS: u64 = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ProseFlushOutcome {
+    /// Emit this `prose_delta` payload immediately (bypasses timer).
+    Emit(Value),
+    /// Buffered into `pending_*`; caller should arm/reset trailing-edge sleep to this deadline.
+    Schedule(std::time::Instant),
+    /// Buffered into `pending_*`; trailing-edge timer is already armed.
+    Buffered,
+    /// No visible change relative to the last emitted snapshot.
+    Noop,
+}
+
+/// Shared streaming throttle for both `send` and `continue` loops:
+/// - Immediately bypasses the 32ms gate on the FIRST non-empty sanitized visible prose chunk
+///   (thinking deltas, empty tags, tool args, and pre-existing continued prose never consume it).
+/// - Coalesces subsequent updates within 32ms into `pending_*` and arms a trailing-edge deadline
+///   so stalled or slow-cadence providers still flush within `<= 32ms`.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ProseStreamFlusher {
+    pub(super) first_prose_emitted: bool,
+    pub(super) first_prose_at: Option<std::time::Instant>,
+    pub(super) last_emit_at: Option<std::time::Instant>,
+    pub(super) dirty: bool,
+    pub(super) pending_prose: String,
+    pub(super) pending_thinking: Option<String>,
+    last_emitted_prose: String,
+    last_emitted_thinking: Option<String>,
+    has_emitted_any: bool,
+}
+
+impl ProseStreamFlusher {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub(super) fn first_prose_at(&self) -> Option<std::time::Instant> {
+        self.first_prose_at
+    }
+
+    pub(super) fn mark_first_prose_at_if_unset(&mut self, at: std::time::Instant) {
+        if !self.first_prose_emitted {
+            self.first_prose_emitted = true;
+            self.first_prose_at = Some(at);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn on_update(
+        &mut self,
+        now: std::time::Instant,
+        session_id: &str,
+        turn_id: &str,
+        speaker_id: &str,
+        display_prose: String,
+        has_new_visible_prose: bool,
+        thinking: Option<String>,
+    ) -> ProseFlushOutcome {
+        if !self.first_prose_emitted && has_new_visible_prose {
+            self.first_prose_emitted = true;
+            self.first_prose_at = Some(now);
+            return ProseFlushOutcome::Emit(self.emit_internal(
+                now,
+                session_id,
+                turn_id,
+                speaker_id,
+                display_prose,
+                thinking,
+            ));
+        }
+
+        if display_prose == self.last_emitted_prose && thinking == self.last_emitted_thinking {
+            self.dirty = false;
+            self.pending_prose.clear();
+            self.pending_thinking = None;
+            return ProseFlushOutcome::Noop;
+        }
+
+        let throttle = std::time::Duration::from_millis(PROSE_STREAM_THROTTLE_MS);
+        let gate_open = self
+            .last_emit_at
+            .is_none_or(|last| now.saturating_duration_since(last) >= throttle);
+        if gate_open {
+            return ProseFlushOutcome::Emit(self.emit_internal(
+                now,
+                session_id,
+                turn_id,
+                speaker_id,
+                display_prose,
+                thinking,
+            ));
+        }
+
+        let was_dirty = self.dirty;
+        self.pending_prose = display_prose;
+        self.pending_thinking = thinking;
+        self.dirty = true;
+        if !was_dirty {
+            let deadline = self
+                .last_emit_at
+                .map(|last| last + throttle)
+                .unwrap_or(now + throttle);
+            ProseFlushOutcome::Schedule(deadline)
+        } else {
+            ProseFlushOutcome::Buffered
+        }
+    }
+
+    pub(super) fn flush_now(
+        &mut self,
+        now: std::time::Instant,
+        session_id: &str,
+        turn_id: &str,
+        speaker_id: &str,
+    ) -> Option<Value> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        let prose = std::mem::take(&mut self.pending_prose);
+        let thinking = self.pending_thinking.take();
+        if prose == self.last_emitted_prose && thinking == self.last_emitted_thinking {
+            return None;
+        }
+        Some(self.emit_internal(now, session_id, turn_id, speaker_id, prose, thinking))
+    }
+
+    fn emit_internal(
+        &mut self,
+        now: std::time::Instant,
+        session_id: &str,
+        turn_id: &str,
+        speaker_id: &str,
+        prose: String,
+        thinking: Option<String>,
+    ) -> Value {
+        let payload = super::turn_engine::build_prose_delta_payload(
+            session_id,
+            turn_id,
+            speaker_id,
+            !self.has_emitted_any,
+            &self.last_emitted_prose,
+            &prose,
+            self.last_emitted_thinking.as_deref(),
+            thinking.as_deref(),
+        );
+        self.last_emitted_prose = prose;
+        self.last_emitted_thinking = thinking;
+        self.has_emitted_any = true;
+        self.last_emit_at = Some(now);
+        self.dirty = false;
+        self.pending_prose.clear();
+        self.pending_thinking = None;
+        payload
+    }
+}
+
+fn elide_inline_data_image_uris(text: &str) -> String {
+    if !text.contains("data:image/") {
+        return text.to_string();
+    }
+    static DATA_IMG_URI_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=_-]+")
+            .expect("valid data image uri regex")
+    });
+    DATA_IMG_URI_RE
+        .replace_all(text, |caps: &regex::Captures| {
+            let matched = caps.get(0).map(|m| m.as_str()).unwrap_or("");
+            format!("[image_url: {} bytes]", matched.len())
+        })
+        .into_owned()
+}
+
+fn elide_image_url_str(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.starts_with("data:") {
+        format!("[image_url: {} bytes]", trimmed.len())
+    } else {
+        "[image_url: redacted]".to_string()
+    }
+}
+
+fn extract_sanitized_message_content(msg: &Value) -> String {
+    let content = match msg.get("content") {
+        Some(Value::String(s)) => elide_inline_data_image_uris(s),
+        Some(Value::Array(parts)) => {
+            let mut segments = Vec::with_capacity(parts.len());
+            for part in parts {
+                if let Some(s) = part.as_str() {
+                    let cleaned = elide_inline_data_image_uris(s);
+                    if !cleaned.is_empty() {
+                        segments.push(cleaned);
+                    }
+                    continue;
+                }
+                let ptype = part.get("type").and_then(Value::as_str).unwrap_or("");
+                if matches!(ptype, "text" | "input_text") {
+                    if let Some(t) = part.get("text").and_then(Value::as_str) {
+                        let cleaned = elide_inline_data_image_uris(t);
+                        if !cleaned.is_empty() {
+                            segments.push(cleaned);
+                        }
+                    }
+                } else if matches!(ptype, "image_url" | "input_image")
+                    || part.get("image_url").is_some()
+                {
+                    let url = part
+                        .get("image_url")
+                        .and_then(|iu| {
+                            iu.as_str()
+                                .or_else(|| iu.get("url").and_then(Value::as_str))
+                        })
+                        .or_else(|| part.get("url").and_then(Value::as_str))
+                        .unwrap_or("");
+                    segments.push(elide_image_url_str(url));
+                } else if let Some(t) = part.get("text").and_then(Value::as_str) {
+                    let cleaned = elide_inline_data_image_uris(t);
+                    if !cleaned.is_empty() {
+                        segments.push(cleaned);
+                    }
+                }
+            }
+            segments.join("\n")
+        }
+        _ => String::new(),
+    };
+
+    if content.is_empty() {
+        if let Some(tc) = msg.get("tool_calls").and_then(Value::as_array) {
+            if !tc.is_empty() {
+                return format!("[tool_calls: {}]", tc.len());
+            }
+        }
+    }
+    content
+}
+
+/// Parse an array of `PromptTraceMessage` or OpenAI-style `{role, content}` JSON objects
+/// into sanitized `PromptTraceMessage` entries (never retaining raw base64 images or secrets).
+pub(super) fn parse_trace_messages_from_value(
+    arr: &[Value],
+    default_source: &str,
+) -> Vec<PromptTraceMessage> {
+    arr.iter()
+        .filter_map(|item| {
+            let role = item
+                .get("role")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let source = item
+                .get("source")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_source)
+                .to_string();
+            let content = extract_sanitized_message_content(item);
+            Some(PromptTraceMessage {
+                role,
+                source,
+                content,
+            })
+        })
+        .collect()
+}
+
+/// Convert the exact final OpenAI-compat `messages[]` slice passed to `client.chat_raw_messages_*`
+/// into sanitized `PromptTraceMessage` entries, preserving slot `source` labels from
+/// `reference_trace_messages` when aligned and eliding any `data:image/...` base64 payloads.
+pub(super) fn build_dispatched_trace_messages(
+    raw_messages: &[Value],
+    reference_trace_messages: &[PromptTraceMessage],
+    extra_tail_source: Option<&str>,
+) -> Vec<PromptTraceMessage> {
+    let total = raw_messages.len();
+    raw_messages
+        .iter()
+        .enumerate()
+        .map(|(idx, msg)| {
+            let role = msg
+                .get("role")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("user")
+                .to_string();
+            let content = extract_sanitized_message_content(msg);
+            let explicit_source = msg
+                .get("source")
+                .or_else(|| msg.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let source = explicit_source
+                .or_else(|| {
+                    reference_trace_messages
+                        .get(idx)
+                        .filter(|r| r.role == role)
+                        .map(|r| r.source.clone())
+                })
+                .or_else(|| {
+                    reference_trace_messages
+                        .iter()
+                        .find(|r| r.role == role && r.content == content)
+                        .map(|r| r.source.clone())
+                })
+                .or_else(|| {
+                    if idx + 1 == total && idx >= reference_trace_messages.len() {
+                        extra_tail_source.map(ToOwned::to_owned)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| "dispatched".to_string());
+            PromptTraceMessage {
+                role,
+                source,
+                content,
+            }
+        })
+        .collect()
+}
+
+fn summarize_tool_choice_for_trace(choice: &Value) -> Option<String> {
+    if let Some(s) = choice.as_str() {
+        let t = s.trim();
+        return (!t.is_empty()).then(|| t.to_string());
+    }
+    if let Some(obj) = choice.as_object() {
+        if let Some(fn_name) = choice
+            .pointer("/function/name")
+            .or_else(|| obj.get("name"))
+            .and_then(Value::as_str)
+        {
+            return Some(format!("function:{fn_name}"));
+        }
+        if let Some(kind) = obj.get("type").and_then(Value::as_str) {
+            return Some(kind.to_string());
+        }
+    }
+    None
+}
+
+pub(super) fn build_prompt_dispatched_meta(
+    provider: &str,
+    model: &str,
+    stream: bool,
+    preset_sampling: &crate::domain::stage::SamplingParams,
+    request_extras: Option<&TheaterRequestExtras>,
+    fallback_retried: bool,
+) -> PromptDispatchedMeta {
+    let tools_count = request_extras
+        .and_then(|e| e.tools.as_ref())
+        .map(Vec::len)
+        .unwrap_or(0);
+    let tool_choice = request_extras
+        .and_then(|e| e.tool_choice.as_ref())
+        .and_then(summarize_tool_choice_for_trace);
+    let reasoning_effort = match request_extras {
+        Some(extras) if extras.reasoning_effort.is_some() => extras.reasoning_effort.clone(),
+        Some(extras) if extras.reasoning_effort_cleared => None,
+        _ => preset_sampling
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && !s.eq_ignore_ascii_case("auto")
+                    && !s.eq_ignore_ascii_case("default")
+            })
+            .map(|s| s.to_ascii_lowercase()),
+    };
+    PromptDispatchedMeta {
+        provider: provider.to_string(),
+        model: model.to_string(),
+        stream,
+        tools_count,
+        tool_choice,
+        reasoning_effort,
+        fallback_retried,
+    }
+}
+
+fn merge_opt_sum_u64(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.saturating_add(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
 pub(super) fn merge_turn_metrics(
     prev: Option<&TheaterTurnMetrics>,
     delta: TheaterTurnMetrics,
@@ -2997,6 +3398,20 @@ pub(super) fn merge_turn_metrics(
     };
     let completion_tokens = p.completion_tokens.saturating_add(delta.completion_tokens);
     let total_tokens = delta.prompt_tokens.saturating_add(completion_tokens);
+    let cached_tokens = merge_opt_sum_u64(p.cached_tokens, delta.cached_tokens);
+    let cache_hit_ratio = match (p.cached_tokens, delta.cached_tokens) {
+        (Some(a), Some(b)) => {
+            let denom = p.prompt_tokens.saturating_add(delta.prompt_tokens);
+            if denom > 0 {
+                Some(((a.saturating_add(b)) as f32 / denom as f32).clamp(0.0, 1.0))
+            } else {
+                None
+            }
+        }
+        (Some(_), None) => p.cache_hit_ratio,
+        (None, Some(_)) => delta.cache_hit_ratio,
+        (None, None) => None,
+    };
     let estimated_cost_usd = match (p.estimated_cost_usd, delta.estimated_cost_usd) {
         (Some(a), Some(b)) => Some(((a + b) * 1_000_000.0).round() / 1_000_000.0),
         (Some(a), None) => Some(a),
@@ -3007,9 +3422,12 @@ pub(super) fn merge_turn_metrics(
         prompt_tokens: delta.prompt_tokens,
         completion_tokens,
         total_tokens,
-        cached_tokens: delta.cached_tokens,
-        cache_hit_ratio: delta.cache_hit_ratio,
+        cached_tokens,
+        cache_hit_ratio,
         ttft_ms: delta.ttft_ms,
+        first_prose_ms: delta.first_prose_ms.or(p.first_prose_ms),
+        prompt_assemble_ms: merge_opt_sum_u64(p.prompt_assemble_ms, delta.prompt_assemble_ms),
+        script_ms: merge_opt_sum_u64(p.script_ms, delta.script_ms),
         total_ms: p.total_ms.saturating_add(delta.total_ms),
         tps: delta.tps,
         estimated_cost_usd,

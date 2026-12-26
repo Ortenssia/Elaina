@@ -78,8 +78,13 @@ export interface TheaterComposerToolbarProps {
   currentTurnModelProfile: TheaterModelProfile | null;
   sessionLedgerTotals: {
     turns: number;
+    totalTurnsWithMetrics?: number;
     promptTokens: number;
     completionTokens: number;
+    cachedTokens?: number;
+    cacheReportedTurns?: number;
+    cacheReportedPromptTokens?: number;
+    cacheRatio?: number | null;
     totalCostUsd: number | null;
   };
   sparksStyleHint: string;
@@ -1847,233 +1852,299 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
           </GrimoireButton>
         ))}
 
-      {typography.showMetricsFooter && currentTurnMetrics && (
-        <div className="relative min-w-0">
-          <button
-            type="button"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              onCloseTopBarPopovers?.();
-              setToolkitMenuOpen(false);
-              setDirectorPopoverOpen(false);
-              setScriptPopoverOpen(false);
-              setAmbientPopoverOpen(false);
-              setSparksPopoverOpen(false);
-              setMetricsPopoverOpen((v) => !v);
-            }}
-            title="点击查看本轮与整篇 Token / 缓存 / 速率 / 费用账簿"
-            style={{ fontVariantNumeric: "tabular-nums" }}
-            className={`flex items-center gap-1.5 truncate font-sans tabular-nums text-[12px] transition-colors cursor-pointer ${
-              isDarkResolvedSurface
-                ? "text-[#D1D5DB] hover:text-[#F9FAFB]"
-                : isModernTavernSurface || activeStageTheme === "vellum"
-                  ? "text-[#374151] hover:text-[#111827]"
-                  : "text-[#5C4936] hover:text-[#2F231D]"
-            }`}
-          >
-            <span>
-              {currentTurnMetrics.usageEstimated ? "~" : ""}
-              {formatCompactTokens(currentTurnMetrics.promptTokens)}↑{" "}
-              {formatCompactTokens(currentTurnMetrics.completionTokens)}↓
-            </span>
-            {currentTurnMetrics.cachedTokens > 0 && (
-              <span
-                className={
-                  isDarkResolvedSurface
-                    ? "font-medium text-[#6EE7B7]"
-                    : isModernTavernSurface || activeStageTheme === "vellum"
-                      ? "font-medium text-[#166534]"
-                      : "font-medium text-[#244B37]"
-                }
-              >
-                缓存{Math.round(currentTurnMetrics.cacheHitRatio * 100)}%
-              </span>
-            )}
-            <span>{currentTurnMetrics.tps.toFixed(1)}t/s</span>
-            <span>
-              {formatTurnCost(
-                resolveTurnCostUsd(currentTurnMetrics, typography, currentTurnModelProfile),
-                typography,
-              )}
-            </span>
-          </button>
+      {typography.showMetricsFooter && currentTurnMetrics && (() => {
+        const formatMsCompact = (ms: number): string =>
+          ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;
+        const turnCached =
+          typeof currentTurnMetrics.cachedTokens === "number" &&
+          Number.isFinite(currentTurnMetrics.cachedTokens)
+            ? Math.max(0, currentTurnMetrics.cachedTokens)
+            : null;
+        const turnCacheRatio =
+          turnCached === null
+            ? null
+            : typeof currentTurnMetrics.cacheHitRatio === "number" &&
+                Number.isFinite(currentTurnMetrics.cacheHitRatio)
+              ? currentTurnMetrics.cacheHitRatio
+              : currentTurnMetrics.promptTokens > 0
+                ? turnCached / currentTurnMetrics.promptTokens
+                : 0;
+        const turnCachePct =
+          turnCacheRatio === null ? null : Math.round(turnCacheRatio * 100);
+        const totalMetricTurns =
+          sessionLedgerTotals.totalTurnsWithMetrics ?? sessionLedgerTotals.turns;
+        const cacheReportedTurns = sessionLedgerTotals.cacheReportedTurns ?? 0;
 
-          {metricsPopoverOpen && (
-            <div className="theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[320px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3.5 text-left text-[12.5px] text-[#2F2418] shadow-[0_12px_32px_rgba(68,50,30,0.24)]">
-              <div className="mb-2 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
-                <div className="flex items-center gap-1.5 text-[13px] font-semibold">
-                  {typography.showModelLogo && (
-                    <TheaterVendorLogo
-                      provider={currentTurnMetrics.provider}
-                      model={currentTurnMetrics.model}
-                      vendorOverride={currentTurnModelProfile?.vendorLogo}
-                    />
-                  )}
-                  <span className="truncate max-w-[200px]">
-                    {currentTurnModelProfile?.displayName || currentTurnMetrics.model}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setMetricsPopoverOpen(false)}
-                  aria-label="关闭用量账本"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
+        return (
+          <div className="relative min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                onCloseTopBarPopovers?.();
+                setToolkitMenuOpen(false);
+                setDirectorPopoverOpen(false);
+                setScriptPopoverOpen(false);
+                setAmbientPopoverOpen(false);
+                setSparksPopoverOpen(false);
+                setMetricsPopoverOpen((v) => !v);
+              }}
+              title="点击查看本轮与整篇 Token / 缓存 / 速率 / 费用账簿"
+              style={{ fontVariantNumeric: "tabular-nums" }}
+              className={`flex items-center gap-1.5 truncate font-sans tabular-nums text-[12px] transition-colors cursor-pointer ${
+                isDarkResolvedSurface
+                  ? "text-[#D1D5DB] hover:text-[#F9FAFB]"
+                  : isModernTavernSurface || activeStageTheme === "vellum"
+                    ? "text-[#374151] hover:text-[#111827]"
+                    : "text-[#5C4936] hover:text-[#2F231D]"
+              }`}
+            >
+              <span>
+                {currentTurnMetrics.usageEstimated ? "~" : ""}
+                {formatCompactTokens(currentTurnMetrics.promptTokens)}↑{" "}
+                {formatCompactTokens(currentTurnMetrics.completionTokens)}↓
+              </span>
+              {turnCached !== null && turnCached > 0 && turnCachePct !== null && (
+                <span
+                  className={
+                    isDarkResolvedSurface
+                      ? "font-medium text-[#6EE7B7]"
+                      : isModernTavernSurface || activeStageTheme === "vellum"
+                        ? "font-medium text-[#166534]"
+                        : "font-medium text-[#244B37]"
+                  }
                 >
-                  <XIcon className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[12px]">
-                <span className="text-[#7B674E]">本轮输入 Token</span>
-                <span className="text-right font-mono">
-                  {currentTurnMetrics.usageEstimated ? "~" : ""}
-                  {currentTurnMetrics.promptTokens.toLocaleString()}
+                  缓存{turnCachePct}%
                 </span>
-                <span className="text-[#7B674E]">缓存命中 (Cache)</span>
-                <span className="text-right font-mono text-[#2E5641]">
-                  {currentTurnMetrics.cachedTokens.toLocaleString()} (
-                  {Math.round(currentTurnMetrics.cacheHitRatio * 100)}%)
-                </span>
-                <span className="text-[#7B674E]">本轮输出 Token</span>
-                <span className="text-right font-mono">
-                  {currentTurnMetrics.completionTokens.toLocaleString()}
-                </span>
-                <span className="text-[#7B674E]">首字延迟 (TTFT)</span>
-                <span className="text-right font-mono">
-                  {currentTurnMetrics.ttftMs >= 1000
-                    ? `${(currentTurnMetrics.ttftMs / 1000).toFixed(2)}s`
-                    : `${currentTurnMetrics.ttftMs}ms`}
-                </span>
-                <span className="text-[#7B674E]">生成速率 (TPS)</span>
-                <span className="text-right font-mono">
-                  {currentTurnMetrics.tps.toFixed(1)} tok/s ·{" "}
-                  {(currentTurnMetrics.totalMs / 1000).toFixed(1)}s
-                </span>
-                <span className="text-[#7B674E]">本轮参考费用</span>
-                <span className="text-right font-mono font-semibold text-[#7A2A34]">
-                  {formatTurnCost(
-                    resolveTurnCostUsd(currentTurnMetrics, typography, currentTurnModelProfile),
-                    typography,
-                  )}
-                </span>
-              </div>
-              {typeof contextBudgetTokens === "number" && contextBudgetTokens > 0 && (() => {
-                const promptTok = Math.max(0, currentTurnMetrics.promptTokens);
-                const cachedTok = Math.min(promptTok, Math.max(0, currentTurnMetrics.cachedTokens));
-                const uncachedTok = Math.max(0, promptTok - cachedTok);
-                const remainingTok = Math.max(0, contextBudgetTokens - promptTok);
-                const ratio = promptTok / contextBudgetTokens;
-                const cachedPct = Math.min(100, (cachedTok / contextBudgetTokens) * 100);
-                const uncachedPct = Math.min(
-                  Math.max(0, 100 - cachedPct),
-                  (uncachedTok / contextBudgetTokens) * 100,
-                );
-                const uncachedBarColor =
-                  ratio >= 0.9 ? "#9E3B49" : ratio >= 0.75 ? "#C27D2C" : "#B08A4E";
-                return (
-                  <div className="mt-2.5 border-t border-[#E3D3B3] pt-2 space-y-1.5">
-                    <div className="flex items-center justify-between text-[12px]">
-                      <span className="text-[#7B674E]">上下文 Token 预算</span>
-                      <span
-                        className={`font-mono ${
-                          ratio >= 0.9
-                            ? "font-semibold text-[#9E3B49]"
-                            : "text-[#4E3E2E]"
-                        }`}
-                      >
-                        {formatCompactTokens(promptTok)} / {formatCompactTokens(contextBudgetTokens)}{" "}
-                        ({Math.round(ratio * 100)}%)
-                      </span>
-                    </div>
-                    <div
-                      className="flex h-2 w-full overflow-hidden rounded-full bg-[#E8DCC3]"
-                      role="progressbar"
-                      aria-valuenow={promptTok}
-                      aria-valuemin={0}
-                      aria-valuemax={contextBudgetTokens}
-                      aria-label="上下文 Token 预算占用"
-                    >
-                      {cachedPct > 0 && (
-                        <div
-                          style={{ width: `${cachedPct}%`, backgroundColor: "#3E7C59" }}
-                          title={`缓存命中：${cachedTok.toLocaleString()} tok`}
-                        />
-                      )}
-                      {uncachedPct > 0 && (
-                        <div
-                          style={{ width: `${uncachedPct}%`, backgroundColor: uncachedBarColor }}
-                          title={`未缓存提示：${uncachedTok.toLocaleString()} tok`}
-                        />
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between text-[11.5px] text-[#7D6A50]">
-                      <span className="inline-flex items-center gap-1">
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#3E7C59]" />
-                        缓存 {formatCompactTokens(cachedTok)}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span
-                          className="h-1.5 w-1.5 rounded-full"
-                          style={{ backgroundColor: uncachedBarColor }}
-                        />
-                        提示 {formatCompactTokens(uncachedTok)}
-                      </span>
-                      <span>
-                        {promptTok > contextBudgetTokens
-                          ? `超出 ${formatCompactTokens(promptTok - contextBudgetTokens)}`
-                          : `余量 ${formatCompactTokens(remainingTok)}`}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })()}
-              {sessionLedgerTotals.turns > 1 && (
-                <div className="mt-2 border-t border-[#E3D3B3] pt-2 text-[12px] text-[#6E5B45]">
-                  <div className="flex justify-between">
-                    <span>本篇累计（{sessionLedgerTotals.turns} 轮）</span>
-                    <span className="font-mono">
-                      {formatCompactTokens(sessionLedgerTotals.promptTokens)}↑ /{" "}
-                      {formatCompactTokens(sessionLedgerTotals.completionTokens)}↓ ·{" "}
-                      {formatTurnCost(sessionLedgerTotals.totalCostUsd, typography)}
+              )}
+              <span>{currentTurnMetrics.tps.toFixed(1)}t/s</span>
+              <span>
+                {formatTurnCost(
+                  resolveTurnCostUsd(currentTurnMetrics, typography, currentTurnModelProfile),
+                  typography,
+                )}
+              </span>
+            </button>
+
+            {metricsPopoverOpen && (
+              <div className="theater-subpanel absolute bottom-full left-0 z-50 mb-2 w-[328px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3.5 text-left text-[12.5px] text-[#2F2418] shadow-[0_12px_32px_rgba(68,50,30,0.24)]">
+                <div className="mb-2 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
+                  <div className="flex items-center gap-1.5 text-[13px] font-semibold">
+                    {typography.showModelLogo && (
+                      <TheaterVendorLogo
+                        provider={currentTurnMetrics.provider}
+                        model={currentTurnMetrics.model}
+                        vendorOverride={currentTurnModelProfile?.vendorLogo}
+                      />
+                    )}
+                    <span className="truncate max-w-[200px]">
+                      {currentTurnModelProfile?.displayName || currentTurnMetrics.model}
                     </span>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setMetricsPopoverOpen(false)}
+                    aria-label="关闭用量账本"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7D6A50] hover:bg-black/5 hover:text-[#2F2418] cursor-pointer"
+                  >
+                    <XIcon className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-              )}
-              <div className="mt-2 flex items-center justify-between border-t border-[#E3D3B3] pt-2 text-[12px]">
-                <span className="text-[#8E7757]">
-                  {currentTurnMetrics.usageEstimated
-                    ? "接口未返回 usage，按字符估算"
-                    : "来自模型接口真实 usage"}
-                </span>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMetricsPopoverOpen(false);
-                      onOpenCodex("models", {
-                        provider: currentTurnMetrics.provider,
-                        model: currentTurnMetrics.model,
-                      });
-                    }}
-                    className="text-[#7A2A34] hover:underline cursor-pointer"
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[12px]">
+                  <span className="text-[#7B674E]">本轮输入 Token</span>
+                  <span className="text-right font-mono">
+                    {currentTurnMetrics.usageEstimated ? "~" : ""}
+                    {currentTurnMetrics.promptTokens.toLocaleString()}
+                  </span>
+                  <span className="text-[#7B674E]">缓存命中 (Cache)</span>
+                  <span
+                    className={`text-right font-mono ${
+                      turnCached === null
+                        ? "text-[#8E7757]"
+                        : turnCached > 0
+                          ? "text-[#2E5641]"
+                          : "text-[#6E5B45]"
+                    }`}
                   >
-                    定制单价
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMetricsPopoverOpen(false);
-                      onOpenCodex("typography", null);
-                    }}
-                    className="text-[#38487E] hover:underline cursor-pointer"
-                  >
-                    显示设置
-                  </button>
+                    {turnCached === null
+                      ? "未报告"
+                      : `${turnCached.toLocaleString()} (${turnCachePct ?? 0}%)`}
+                  </span>
+                  <span className="text-[#7B674E]">本轮输出 Token</span>
+                  <span className="text-right font-mono">
+                    {currentTurnMetrics.completionTokens.toLocaleString()}
+                  </span>
+                  <span className="text-[#7B674E]">首字(TTFT)</span>
+                  <span className="text-right font-mono">
+                    {formatMsCompact(currentTurnMetrics.ttftMs)}
+                  </span>
+                  {typeof currentTurnMetrics.firstProseMs === "number" && (
+                    <>
+                      <span className="text-[#7B674E]">首正文</span>
+                      <span className="text-right font-mono">
+                        {formatMsCompact(currentTurnMetrics.firstProseMs)}
+                      </span>
+                    </>
+                  )}
+                  {typeof currentTurnMetrics.promptAssembleMs === "number" && (
+                    <>
+                      <span className="text-[#7B674E]">组装</span>
+                      <span className="text-right font-mono">
+                        {formatMsCompact(currentTurnMetrics.promptAssembleMs)}
+                      </span>
+                    </>
+                  )}
+                  {typeof currentTurnMetrics.scriptMs === "number" && (
+                    <>
+                      <span className="text-[#7B674E]">脚本</span>
+                      <span className="text-right font-mono">
+                        {formatMsCompact(currentTurnMetrics.scriptMs)}
+                      </span>
+                    </>
+                  )}
+                  <span className="text-[#7B674E]">总耗时</span>
+                  <span className="text-right font-mono">
+                    {formatMsCompact(currentTurnMetrics.totalMs)}
+                  </span>
+                  <span className="text-[#7B674E]">生成速率 (TPS)</span>
+                  <span className="text-right font-mono">
+                    {currentTurnMetrics.tps.toFixed(1)} tok/s
+                  </span>
+                  <span className="text-[#7B674E]">本轮参考费用</span>
+                  <span className="text-right font-mono font-semibold text-[#7A2A34]">
+                    {formatTurnCost(
+                      resolveTurnCostUsd(currentTurnMetrics, typography, currentTurnModelProfile),
+                      typography,
+                    )}
+                  </span>
+                </div>
+                {typeof contextBudgetTokens === "number" && contextBudgetTokens > 0 && (() => {
+                  const promptTok = Math.max(0, currentTurnMetrics.promptTokens);
+                  const cachedTok = turnCached !== null ? Math.min(promptTok, turnCached) : 0;
+                  const uncachedTok = Math.max(0, promptTok - cachedTok);
+                  const remainingTok = Math.max(0, contextBudgetTokens - promptTok);
+                  const ratio = promptTok / contextBudgetTokens;
+                  const cachedPct = Math.min(100, (cachedTok / contextBudgetTokens) * 100);
+                  const uncachedPct = Math.min(
+                    Math.max(0, 100 - cachedPct),
+                    (uncachedTok / contextBudgetTokens) * 100,
+                  );
+                  const uncachedBarColor =
+                    ratio >= 0.9 ? "#9E3B49" : ratio >= 0.75 ? "#C27D2C" : "#B08A4E";
+                  return (
+                    <div className="mt-2.5 border-t border-[#E3D3B3] pt-2 space-y-1.5">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="text-[#7B674E]">上下文 Token 预算</span>
+                        <span
+                          className={`font-mono ${
+                            ratio >= 0.9
+                              ? "font-semibold text-[#9E3B49]"
+                              : "text-[#4E3E2E]"
+                          }`}
+                        >
+                          {formatCompactTokens(promptTok)} / {formatCompactTokens(contextBudgetTokens)}{" "}
+                          ({Math.round(ratio * 100)}%)
+                        </span>
+                      </div>
+                      <div
+                        className="flex h-2 w-full overflow-hidden rounded-full bg-[#E8DCC3]"
+                        role="progressbar"
+                        aria-valuenow={promptTok}
+                        aria-valuemin={0}
+                        aria-valuemax={contextBudgetTokens}
+                        aria-label="上下文 Token 预算占用"
+                      >
+                        {cachedPct > 0 && (
+                          <div
+                            style={{ width: `${cachedPct}%`, backgroundColor: "#3E7C59" }}
+                            title={`缓存命中：${cachedTok.toLocaleString()} tok`}
+                          />
+                        )}
+                        {uncachedPct > 0 && (
+                          <div
+                            style={{ width: `${uncachedPct}%`, backgroundColor: uncachedBarColor }}
+                            title={`未缓存提示：${uncachedTok.toLocaleString()} tok`}
+                          />
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between text-[11.5px] text-[#7D6A50]">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#3E7C59]" />
+                          缓存 {turnCached === null ? "未报告" : formatCompactTokens(cachedTok)}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: uncachedBarColor }}
+                          />
+                          提示 {formatCompactTokens(uncachedTok)}
+                        </span>
+                        <span>
+                          {promptTok > contextBudgetTokens
+                            ? `超出 ${formatCompactTokens(promptTok - contextBudgetTokens)}`
+                            : `余量 ${formatCompactTokens(remainingTok)}`}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+                {sessionLedgerTotals.turns > 1 && (
+                  <div className="mt-2 border-t border-[#E3D3B3] pt-2 text-[12px] text-[#6E5B45] space-y-1">
+                    <div className="flex justify-between gap-2">
+                      <span>本篇累计（{sessionLedgerTotals.turns} 轮）</span>
+                      <span className="font-mono">
+                        {formatCompactTokens(sessionLedgerTotals.promptTokens)}↑ /{" "}
+                        {formatCompactTokens(sessionLedgerTotals.completionTokens)}↓ ·{" "}
+                        {formatTurnCost(sessionLedgerTotals.totalCostUsd, typography)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-[11.5px] text-[#7D6A50]">
+                      <span>本篇缓存覆盖</span>
+                      <span className="font-mono">
+                        {cacheReportedTurns === 0
+                          ? `未报告 (0/${totalMetricTurns} 幕)`
+                          : `${formatCompactTokens(sessionLedgerTotals.cachedTokens ?? 0)} (${Math.round((sessionLedgerTotals.cacheRatio ?? 0) * 100)}%) · 已上报 ${cacheReportedTurns}/${totalMetricTurns} 幕`}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                <div className="mt-2 flex items-center justify-between border-t border-[#E3D3B3] pt-2 text-[12px]">
+                  <span className="text-[#8E7757]">
+                    {currentTurnMetrics.usageEstimated
+                      ? "接口未返回 usage，按字符估算"
+                      : "来自模型接口真实 usage"}
+                  </span>
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMetricsPopoverOpen(false);
+                        onOpenCodex("models", {
+                          provider: currentTurnMetrics.provider,
+                          model: currentTurnMetrics.model,
+                        });
+                      }}
+                      className="text-[#7A2A34] hover:underline cursor-pointer"
+                    >
+                      定制单价
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMetricsPopoverOpen(false);
+                        onOpenCodex("typography", null);
+                      }}
+                      className="text-[#38487E] hover:underline cursor-pointer"
+                    >
+                      显示设置
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 });

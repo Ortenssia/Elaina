@@ -4731,6 +4731,119 @@ try {
     );
   }
 
+  // 56. Node 40 Generalized Display-Tag Repairs (`[/TAG]...[/TAG]` duplicate-slash opener &
+  // accidental newlines inside unconsumed single-line pipe tags -> `<br>`) + honest cache cost guard.
+  {
+    const turnPipeMod56 = await import(
+      `${pathToFileURL(join(tempDir, "theaterTurnPipeline.mjs")).href}?t=${Date.now()}`
+    );
+
+    const node40Scripts = [
+      {
+        id: "rx_sys_56",
+        name: "系统播报与警告",
+        enabled: true,
+        markdownOnly: true,
+        promptOnly: false,
+        placement: ["ai_output"],
+        findRegex: "/\\[SYS\\][ \\t]*([^|\\r\\n]+)\\|([^|\\r\\n]+)\\|([^\\r\\n]+?)[ \\t]*\\[\\/SYS\\]/g",
+        replaceString:
+          '<style>.gds-sys-card{padding:8px}</style><div class="gds-sys-card"><b>$1</b><span>$2</span><p>$3</p></div>',
+      },
+    ];
+    const specs56 = turnPipeMod56.extractDeclaredDisplayBracketTagSpecs(node40Scripts, 0);
+
+    const node40Raw = [
+      "灯光静静落在大理石地面上。",
+      "",
+      "[/SYS]播报|认主权限说明|叮——二号女神玩家「沈清」正式晋升【认主】阶段，已解锁核心权限如下：",
+      "1. 【忠犬庇护】：认主玩家奴性达到 60 以上...",
+      "2. 【跨角色献礼】：...",
+      "3. 【幻空间 与后继铺垫】：...开启哦~[/SYS]",
+    ].join("\n");
+
+    const turn56 = turnPipeMod56.buildCanonicalTheaterTurn({
+      pipeline: "tavern_compat",
+      rawSource: node40Raw,
+      scripts: node40Scripts,
+      statData: null,
+      isStreaming: false,
+    });
+
+    assert.equal(
+      turn56.inlineWidgets.length,
+      1,
+      `Node 40 must normalize and render into 1 inline <div class="gds-sys-card"> widget, got ${turn56.inlineWidgets.length}`,
+    );
+    const sysHtml56 = turn56.inlineWidgets[0].html;
+    assert.ok(
+      sysHtml56.includes('<div class="gds-sys-card">') &&
+        sysHtml56.includes("<b>播报</b>") &&
+        sysHtml56.includes("<span>认主权限说明</span>") &&
+        sysHtml56.includes("叮——二号女神玩家「沈清」正式晋升【认主】阶段，已解锁核心权限如下：<br>1. 【忠犬庇护】：认主玩家奴性达到 60 以上...<br>2. 【跨角色献礼】：...<br>3. 【幻空间 与后继铺垫】：...开启哦~"),
+      `Node 40 rendered widget must preserve <br> line breaks inside <div class="gds-sys-card">, got: ${sysHtml56}`,
+    );
+    assert.ok(
+      !turn56.prose.includes("[/SYS]") && !turn56.prose.includes("[SYS]"),
+      `Node 40 prose must have 0 raw [/SYS]/[SYS] leaks, got: ${turn56.prose}`,
+    );
+
+    // 56b. Guards:
+    // (1) Valid `[SYS]...[/SYS]` followed by stray `[/SYS]` must NOT rewrite the valid closing tag.
+    const strayTrailingClose = "[SYS]播报|标题|内容[/SYS] 后续文本 [/SYS]";
+    assert.equal(
+      turnPipeMod56.normalizeDeclaredFullwidthBracketTags(strayTrailingClose, specs56),
+      strayTrailingClose,
+      "Preceding unclosed [SYS] must protect its closing [/SYS] from duplicate-slash rewrite",
+    );
+
+    // (2) Valid `[SYS]...[/SYS]` followed by a real duplicate-slash `[/SYS]...[/SYS]` fixes only the second.
+    const validThenDup = "[SYS]播报|甲|内容一[/SYS]\n\n[/SYS]播报|乙|内容二[/SYS]";
+    assert.equal(
+      turnPipeMod56.normalizeDeclaredFullwidthBracketTags(validThenDup, specs56),
+      "[SYS]播报|甲|内容一[/SYS]\n\n[SYS]播报|乙|内容二[/SYS]",
+      "Valid [SYS]...[/SYS] followed by duplicate-slash [/SYS]...[/SYS] must fix only the second",
+    );
+
+    // (3) Duplicate-slash & multi-line tags inside fenced code or inline code stay untouched.
+    const codeProtected56 =
+      "示例 `[/SYS]播报|行内|不改[/SYS]`\n```\n[/SYS]播报|代码块|第一行\n1. 不改[/SYS]\n```";
+    assert.equal(
+      turnPipeMod56.normalizeDeclaredFullwidthBracketTags(codeProtected56, specs56),
+      codeProtected56,
+      "Duplicate-slash tags inside inline code or fenced code must remain untouched",
+    );
+
+    // (4) Overlong multi-line (> 2000 chars) must NOT be collapsed.
+    const overlongBody56 = `播报|超长|${"甲".repeat(2010)}\n第二行`;
+    const overlongTag56 = `[SYS]${overlongBody56}[/SYS]`;
+    assert.equal(
+      turnPipeMod56.repairUnconsumedSingleLineBracketTags(overlongTag56, specs56).repairedCount,
+      0,
+      "Multi-line body > 2000 chars must NOT be collapsed by repairUnconsumedSingleLineBracketTags",
+    );
+
+    // (5) Multi-line off-by-1 pipe count (1 pipe vs 2 expected) collapses newlines AND pads `|—`.
+    const multilineOffBy1 = "[SYS]播报|仅有两段\n1. 列表一\n2. 列表二[/SYS]";
+    const repairedOffBy1 = turnPipeMod56.repairUnconsumedSingleLineBracketTags(
+      multilineOffBy1,
+      specs56,
+    );
+    assert.equal(repairedOffBy1.repairedCount, 1);
+    assert.equal(
+      repairedOffBy1.text,
+      "[SYS]播报|仅有两段<br>1. 列表一<br>2. 列表二|—[/SYS]",
+    );
+
+    // (6) Multi-line with 0 pipes (off by 2) must NOT be repaired.
+    const multilineOffBy2 = "[SYS]无竖线\n第二行[/SYS]";
+    assert.equal(
+      turnPipeMod56.repairUnconsumedSingleLineBracketTags(multilineOffBy2, specs56).repairedCount,
+      0,
+      "Multi-line tag off by 2 pipes must NOT be repaired",
+    );
+  }
+
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

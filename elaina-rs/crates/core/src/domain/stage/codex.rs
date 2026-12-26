@@ -895,10 +895,18 @@ pub struct TheaterTurnMetrics {
     pub model: String,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
-    pub cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u64>,
     pub total_tokens: u64,
-    pub cache_hit_ratio: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hit_ratio: Option<f32>,
     pub ttft_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prose_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_assemble_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_ms: Option<u64>,
     pub total_ms: u64,
     pub tps: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -907,8 +915,23 @@ pub struct TheaterTurnMetrics {
     pub usage_estimated: bool,
 }
 
+impl TheaterTurnMetrics {
+    pub fn with_stage_timings(
+        mut self,
+        first_prose_ms: Option<u64>,
+        prompt_assemble_ms: Option<u64>,
+        script_ms: Option<u64>,
+    ) -> Self {
+        self.first_prose_ms = first_prose_ms;
+        self.prompt_assemble_ms = prompt_assemble_ms;
+        self.script_ms = script_ms;
+        self
+    }
+}
+
 /// Normalize provider usage payloads (OpenAI / DeepSeek / Anthropic / Gemini) into unified
-/// metrics with cache hit ratio, TTFT, TPS, and reference USD cost estimation.
+/// metrics with honest cache accounting (`None` when unreported vs `Some(0)` when reported zero),
+/// TTFT, TPS, and reference USD cost estimation.
 #[allow(clippy::too_many_arguments)]
 pub fn build_theater_turn_metrics(
     raw_usage: Option<&serde_json::Value>,
@@ -923,7 +946,7 @@ pub fn build_theater_turn_metrics(
 ) -> TheaterTurnMetrics {
     let mut prompt_tokens = 0u64;
     let mut completion_tokens = 0u64;
-    let mut cached_tokens = 0u64;
+    let mut cached_tokens: Option<u64> = None;
     let mut usage_estimated = true;
 
     if let Some(u) = raw_usage {
@@ -949,7 +972,7 @@ pub fn build_theater_turn_metrics(
             .get("cache_creation_input_tokens")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        let cached = u
+        let raw_cached = u
             .get("prompt_tokens_details")
             .and_then(|d| d.get("cached_tokens"))
             .or_else(|| {
@@ -959,8 +982,7 @@ pub fn build_theater_turn_metrics(
             .or_else(|| u.get("prompt_cache_hit_tokens"))
             .or_else(|| u.get("cache_read_input_tokens"))
             .or_else(|| u.get("cachedContentTokenCount"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+            .and_then(|v| v.as_u64());
 
         if raw_p.is_some() || raw_c.is_some() {
             usage_estimated = false;
@@ -973,12 +995,16 @@ pub fn build_theater_turn_metrics(
                     .unwrap_or(0)
                     .saturating_add(anthropic_cache_read.unwrap_or(0))
                     .saturating_add(anthropic_cache_create)
+            } else if let Some(p) = raw_p {
+                p
             } else {
-                raw_p.unwrap_or(0)
+                // Provider reported completion tokens without prompt tokens: estimate prompt
+                // tokens from prompt_chars rather than fabricating 0.
+                ((prompt_chars as f64) / 2.1).ceil() as u64
             };
             prompt_tokens = total_in;
             completion_tokens = raw_c.unwrap_or(0).saturating_add(gemini_thoughts);
-            cached_tokens = cached.min(prompt_tokens);
+            cached_tokens = raw_cached.map(|val| val.min(prompt_tokens));
         }
     }
 
@@ -986,13 +1012,14 @@ pub fn build_theater_turn_metrics(
         // Approximate CJK-heavy token count (~2.1 chars per token)
         prompt_tokens = ((prompt_chars as f64) / 2.1).ceil() as u64;
         completion_tokens = ((output_chars as f64) / 2.1).ceil().max(1.0) as u64;
+        cached_tokens = None;
     }
 
     let total_tokens = prompt_tokens.saturating_add(completion_tokens);
-    let cache_hit_ratio = if prompt_tokens > 0 {
-        (cached_tokens as f32 / prompt_tokens as f32).clamp(0.0, 1.0)
+    let cache_hit_ratio = if !usage_estimated && prompt_tokens > 0 {
+        cached_tokens.map(|ct| (ct as f32 / prompt_tokens as f32).clamp(0.0, 1.0))
     } else {
-        0.0
+        None
     };
     let effective_gen_ms = if gen_ms > 0 { gen_ms } else { total_ms.max(1) };
     let tps = if completion_tokens > 0 {
@@ -1019,6 +1046,9 @@ pub fn build_theater_turn_metrics(
         total_tokens,
         cache_hit_ratio,
         ttft_ms,
+        first_prose_ms: None,
+        prompt_assemble_ms: None,
+        script_ms: None,
         total_ms,
         tps,
         estimated_cost_usd,
@@ -1030,7 +1060,7 @@ pub fn build_theater_turn_metrics(
 fn estimate_profile_cost_usd(
     profile: Option<&TheaterModelProfile>,
     prompt_tokens: u64,
-    cached_tokens: u64,
+    cached_tokens: Option<u64>,
     completion_tokens: u64,
 ) -> Option<f64> {
     let p = profile?;
@@ -1040,15 +1070,16 @@ fn estimate_profile_cost_usd(
     {
         return None;
     }
+    let cached = cached_tokens.unwrap_or(0);
     let in_p = p.price_input_per_m.unwrap_or(0.0).max(0.0);
     let cache_p = p
         .price_cached_input_per_m
         .unwrap_or(in_p * 0.25)
         .max(0.0);
     let out_p = p.price_output_per_m.unwrap_or(0.0).max(0.0);
-    let uncached_in = prompt_tokens.saturating_sub(cached_tokens) as f64;
+    let uncached_in = prompt_tokens.saturating_sub(cached) as f64;
     let raw_cost = (uncached_in * in_p
-        + (cached_tokens as f64) * cache_p
+        + (cached as f64) * cache_p
         + (completion_tokens as f64) * out_p)
         / 1_000_000.0;
     let is_cny = p
@@ -1064,7 +1095,7 @@ fn estimate_profile_cost_usd(
 fn estimate_reference_cost_usd(
     model: &str,
     prompt_tokens: u64,
-    cached_tokens: u64,
+    cached_tokens: Option<u64>,
     completion_tokens: u64,
 ) -> Option<f64> {
     let m = model.trim().to_ascii_lowercase();
@@ -1096,10 +1127,49 @@ fn estimate_reference_cost_usd(
         return None;
     };
 
-    let uncached_in = prompt_tokens.saturating_sub(cached_tokens) as f64;
-    let cost = (uncached_in * in_p + (cached_tokens as f64) * cache_p + (completion_tokens as f64) * out_p)
+    let cached = cached_tokens.unwrap_or(0);
+    let uncached_in = prompt_tokens.saturating_sub(cached) as f64;
+    let cost = (uncached_in * in_p + (cached as f64) * cache_p + (completion_tokens as f64) * out_p)
         / 1_000_000.0;
     Some(cost)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptDispatchedMeta {
+    pub provider: String,
+    pub model: String,
+    pub stream: bool,
+    pub tools_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub fallback_retried: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptPrefixDiff {
+    /// `"append" | "continue" | "regenerate" | "branch_switch" | "initial"`
+    pub comparison_kind: String,
+    pub prev_message_count: usize,
+    pub curr_message_count: usize,
+    pub stable_prefix_messages: usize,
+    pub stable_prefix_chars: usize,
+    pub prev_total_chars: usize,
+    pub prefix_reuse_ratio: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_diff_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_diff_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_diff_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_snippet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curr_snippet: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1122,6 +1192,184 @@ pub struct PromptAssemblyTrace {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub messages: Vec<PromptTraceMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spreset_messages: Option<Vec<PromptTraceMessage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatched_messages: Option<Vec<PromptTraceMessage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatched_meta: Option<PromptDispatchedMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_diff: Option<PromptPrefixDiff>,
+}
+
+const PREFIX_DIFF_SNIPPET_MAX_CHARS: usize = 160;
+
+fn trace_effective_messages(trace: &PromptAssemblyTrace) -> &[PromptTraceMessage] {
+    trace
+        .dispatched_messages
+        .as_deref()
+        .filter(|msgs| !msgs.is_empty())
+        .unwrap_or(&trace.messages)
+}
+
+fn build_diff_snippet(text: &str, diff_char_offset: usize, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    let start = if diff_char_offset > 24 && chars.len() > max_chars {
+        diff_char_offset
+            .saturating_sub(24)
+            .min(chars.len().saturating_sub(max_chars))
+    } else {
+        0
+    };
+    let end = (start + max_chars).min(chars.len());
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    for &ch in &chars[start..end] {
+        out.push(ch);
+    }
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// Compare the previous turn's effective prompt messages (preferring `dispatched_messages`,
+/// falling back to raw `messages`) against the current turn to report KV-cache prefix reuse
+/// and pinpoint the first diverging slot & snippets.
+pub fn compute_prompt_prefix_diff(
+    prev: Option<&PromptAssemblyTrace>,
+    curr: &PromptAssemblyTrace,
+    comparison_kind: &str,
+) -> PromptPrefixDiff {
+    let curr_msgs = trace_effective_messages(curr);
+    let Some(prev_trace) = prev else {
+        return PromptPrefixDiff {
+            comparison_kind: "initial".to_string(),
+            prev_message_count: 0,
+            curr_message_count: curr_msgs.len(),
+            stable_prefix_messages: 0,
+            stable_prefix_chars: 0,
+            prev_total_chars: 0,
+            prefix_reuse_ratio: 0.0,
+            first_diff_index: None,
+            first_diff_role: None,
+            first_diff_source: None,
+            prev_snippet: None,
+            curr_snippet: None,
+        };
+    };
+
+    let prev_msgs = trace_effective_messages(prev_trace);
+    let prev_total_chars: usize = prev_msgs.iter().map(|m| m.content.chars().count()).sum();
+    let min_len = prev_msgs.len().min(curr_msgs.len());
+
+    let mut stable_prefix_messages = 0usize;
+    let mut stable_prefix_chars = 0usize;
+    while stable_prefix_messages < min_len {
+        let pm = &prev_msgs[stable_prefix_messages];
+        let cm = &curr_msgs[stable_prefix_messages];
+        if pm.role == cm.role && pm.content == cm.content {
+            stable_prefix_chars = stable_prefix_chars.saturating_add(pm.content.chars().count());
+            stable_prefix_messages += 1;
+        } else {
+            break;
+        }
+    }
+
+    let (first_diff_index, first_diff_role, first_diff_source, prev_snippet, curr_snippet) =
+        if stable_prefix_messages < min_len {
+            let pm = &prev_msgs[stable_prefix_messages];
+            let cm = &curr_msgs[stable_prefix_messages];
+            let common_chars = if pm.role == cm.role {
+                pm.content
+                    .chars()
+                    .zip(cm.content.chars())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            } else {
+                0
+            };
+            stable_prefix_chars = stable_prefix_chars.saturating_add(common_chars);
+            let source = if !cm.source.trim().is_empty() {
+                cm.source.clone()
+            } else {
+                pm.source.clone()
+            };
+            (
+                Some(stable_prefix_messages),
+                Some(cm.role.clone()),
+                (!source.trim().is_empty()).then_some(source),
+                Some(build_diff_snippet(
+                    &pm.content,
+                    common_chars,
+                    PREFIX_DIFF_SNIPPET_MAX_CHARS,
+                )),
+                Some(build_diff_snippet(
+                    &cm.content,
+                    common_chars,
+                    PREFIX_DIFF_SNIPPET_MAX_CHARS,
+                )),
+            )
+        } else if prev_msgs.len() != curr_msgs.len() {
+            let idx = stable_prefix_messages;
+            if let Some(cm) = curr_msgs.get(idx) {
+                (
+                    Some(idx),
+                    Some(cm.role.clone()),
+                    (!cm.source.trim().is_empty()).then_some(cm.source.clone()),
+                    None,
+                    Some(build_diff_snippet(
+                        &cm.content,
+                        0,
+                        PREFIX_DIFF_SNIPPET_MAX_CHARS,
+                    )),
+                )
+            } else if let Some(pm) = prev_msgs.get(idx) {
+                (
+                    Some(idx),
+                    Some(pm.role.clone()),
+                    (!pm.source.trim().is_empty()).then_some(pm.source.clone()),
+                    Some(build_diff_snippet(
+                        &pm.content,
+                        0,
+                        PREFIX_DIFF_SNIPPET_MAX_CHARS,
+                    )),
+                    None,
+                )
+            } else {
+                (None, None, None, None, None)
+            }
+        } else {
+            (None, None, None, None, None)
+        };
+
+    let prefix_reuse_ratio = if prev_total_chars > 0 {
+        (stable_prefix_chars as f32 / prev_total_chars as f32).clamp(0.0, 1.0)
+    } else if prev_msgs.is_empty() && curr_msgs.is_empty() {
+        1.0
+    } else {
+        0.0
+    };
+
+    PromptPrefixDiff {
+        comparison_kind: comparison_kind.to_string(),
+        prev_message_count: prev_msgs.len(),
+        curr_message_count: curr_msgs.len(),
+        stable_prefix_messages,
+        stable_prefix_chars,
+        prev_total_chars,
+        prefix_reuse_ratio,
+        first_diff_index,
+        first_diff_role,
+        first_diff_source,
+        prev_snippet,
+        curr_snippet,
+    }
 }
 
 pub const BUILTIN_PRESET_DIRECT_ID: &str = "preset_builtin_tavern_direct";
@@ -1625,5 +1873,217 @@ mod tests {
         let decoded: TheaterPreset = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded.version, "1.1.5");
         assert_eq!(decoded.source_update_url, with_meta.source_update_url);
+    }
+
+    #[test]
+    fn turn_metrics_honest_cache_accounting_and_legacy_serde() {
+        // 1. Omitted cache field -> None (unreported), never fabricated 0%
+        let unreported = build_theater_turn_metrics(
+            Some(&serde_json::json!({
+                "prompt_tokens": 12_000,
+                "completion_tokens": 350
+            })),
+            24_000,
+            700,
+            "relay",
+            "deepseek-chat",
+            400,
+            3000,
+            2600,
+            None,
+        );
+        assert!(!unreported.usage_estimated);
+        assert_eq!(unreported.cached_tokens, None);
+        assert_eq!(unreported.cache_hit_ratio, None);
+        let serialized_unreported = serde_json::to_value(&unreported).unwrap();
+        assert!(serialized_unreported.get("cachedTokens").is_none());
+        assert!(serialized_unreported.get("cacheHitRatio").is_none());
+
+        // 2. Estimated usage (raw_usage = None) -> None cache metrics
+        let estimated = build_theater_turn_metrics(
+            None,
+            4200,
+            420,
+            "ollama",
+            "local-model",
+            300,
+            1500,
+            1200,
+            None,
+        );
+        assert!(estimated.usage_estimated);
+        assert_eq!(estimated.cached_tokens, None);
+        assert_eq!(estimated.cache_hit_ratio, None);
+
+        // 3. Explicit 0 cache hit -> Some(0) and Some(0.0)
+        let explicit_zero = build_theater_turn_metrics(
+            Some(&serde_json::json!({
+                "prompt_tokens": 10_000,
+                "completion_tokens": 200,
+                "prompt_tokens_details": { "cached_tokens": 0 }
+            })),
+            20_000,
+            400,
+            "openai",
+            "gpt-4o",
+            350,
+            2000,
+            1650,
+            None,
+        );
+        assert_eq!(explicit_zero.cached_tokens, Some(0));
+        assert_eq!(explicit_zero.cache_hit_ratio, Some(0.0));
+
+        // 4. Explicit 40000 / 50000 cache hit -> Some(40000) and Some(0.8)
+        let cached = build_theater_turn_metrics(
+            Some(&serde_json::json!({
+                "prompt_tokens": 50_000,
+                "completion_tokens": 1000,
+                "prompt_tokens_details": { "cached_tokens": 40_000 }
+            })),
+            100_000,
+            2000,
+            "deepseek",
+            "deepseek-chat",
+            500,
+            5000,
+            4500,
+            None,
+        )
+        .with_stage_timings(Some(620), Some(18), Some(45));
+        assert_eq!(cached.cached_tokens, Some(40_000));
+        assert!((cached.cache_hit_ratio.unwrap() - 0.8).abs() < 1e-4);
+        assert_eq!(cached.first_prose_ms, Some(620));
+        assert_eq!(cached.prompt_assemble_ms, Some(18));
+        assert_eq!(cached.script_ms, Some(45));
+        let encoded_cached = serde_json::to_value(&cached).unwrap();
+        assert_eq!(encoded_cached["cachedTokens"], serde_json::json!(40_000));
+        assert_eq!(encoded_cached["firstProseMs"], serde_json::json!(620));
+        assert_eq!(encoded_cached["promptAssembleMs"], serde_json::json!(18));
+        assert_eq!(encoded_cached["scriptMs"], serde_json::json!(45));
+
+        // 5. Completion-only usage without prompt_tokens does not fabricate 0 prompt_tokens
+        let comp_only = build_theater_turn_metrics(
+            Some(&serde_json::json!({ "completion_tokens": 250 })),
+            2100,
+            500,
+            "relay",
+            "deepseek-chat",
+            300,
+            2000,
+            1700,
+            None,
+        );
+        assert_eq!(comp_only.prompt_tokens, 1000);
+        assert_eq!(comp_only.completion_tokens, 250);
+        assert_eq!(comp_only.cached_tokens, None);
+        assert_eq!(comp_only.cache_hit_ratio, None);
+
+        // 6. Legacy saved JSON with numeric `cachedTokens: 0` deserializes seamlessly to Some(0)
+        let legacy: TheaterTurnMetrics = serde_json::from_value(serde_json::json!({
+            "provider": "openai",
+            "model": "gpt-4o",
+            "promptTokens": 5000,
+            "completionTokens": 300,
+            "cachedTokens": 0,
+            "totalTokens": 5300,
+            "cacheHitRatio": 0.0,
+            "ttftMs": 500,
+            "totalMs": 3200,
+            "tps": 90.0,
+            "usageEstimated": false
+        }))
+        .expect("deserialize legacy TheaterTurnMetrics");
+        assert_eq!(legacy.cached_tokens, Some(0));
+        assert_eq!(legacy.cache_hit_ratio, Some(0.0));
+        assert_eq!(legacy.first_prose_ms, None);
+        assert_eq!(legacy.prompt_assemble_ms, None);
+        assert_eq!(legacy.script_ms, None);
+    }
+
+    #[test]
+    fn compute_prompt_prefix_diff_tracks_append_and_mid_prefix_mutation() {
+        let mk_trace = |msgs: Vec<(&str, &str, &str)>| PromptAssemblyTrace {
+            preset_id: "p1".into(),
+            preset_name: "P1".into(),
+            output_mode: OutputProtocolMode::DirectNarrative,
+            total_chars: msgs.iter().map(|(_, _, c)| c.chars().count()).sum(),
+            estimated_tokens: 100,
+            context_budget_tokens: 8000,
+            history_turns_included: 2,
+            lorebook_hits: Vec::new(),
+            applied_regex_names: Vec::new(),
+            warnings: Vec::new(),
+            messages: Vec::new(),
+            spreset_messages: None,
+            dispatched_messages: Some(
+                msgs.into_iter()
+                    .map(|(role, source, content)| PromptTraceMessage {
+                        role: role.into(),
+                        source: source.into(),
+                        content: content.into(),
+                    })
+                    .collect(),
+            ),
+            dispatched_meta: None,
+            prefix_diff: None,
+        };
+
+        let turn1 = mk_trace(vec![
+            ("system", "main", "System prompt header"),
+            ("system", "charDescription", "Elaina is a wandering witch."),
+            ("system", "worldInfoAfter", "Kingdom of Magic: stable rule v1."),
+            ("user", "current_input", "Turn 1 hello"),
+        ]);
+
+        // 0. Initial turn (no prev)
+        let init_diff = compute_prompt_prefix_diff(None, &turn1, "append");
+        assert_eq!(init_diff.comparison_kind, "initial");
+        assert_eq!(init_diff.prev_message_count, 0);
+        assert_eq!(init_diff.curr_message_count, 4);
+        assert_eq!(init_diff.first_diff_index, None);
+
+        // 1. Identical prefix + appended message -> 100% reuse of prev_total_chars
+        let turn2_append = mk_trace(vec![
+            ("system", "main", "System prompt header"),
+            ("system", "charDescription", "Elaina is a wandering witch."),
+            ("system", "worldInfoAfter", "Kingdom of Magic: stable rule v1."),
+            ("user", "current_input", "Turn 1 hello"),
+            ("assistant", "history", "Turn 1 reply"),
+            ("user", "current_input", "Turn 2 follow-up"),
+        ]);
+        let append_diff = compute_prompt_prefix_diff(Some(&turn1), &turn2_append, "append");
+        assert_eq!(append_diff.comparison_kind, "append");
+        assert_eq!(append_diff.stable_prefix_messages, 4);
+        assert_eq!(append_diff.stable_prefix_chars, append_diff.prev_total_chars);
+        assert!((append_diff.prefix_reuse_ratio - 1.0).abs() < 1e-6);
+        assert_eq!(append_diff.first_diff_index, Some(4));
+        assert_eq!(append_diff.first_diff_role.as_deref(), Some("assistant"));
+        assert_eq!(append_diff.prev_snippet, None);
+        assert_eq!(append_diff.curr_snippet.as_deref(), Some("Turn 1 reply"));
+
+        // 2. Mid-prefix worldbook mutation at index 2 -> reports index 2, exact source & snippets
+        let turn2_mutated = mk_trace(vec![
+            ("system", "main", "System prompt header"),
+            ("system", "charDescription", "Elaina is a wandering witch."),
+            ("system", "worldInfoAfter", "Kingdom of Magic: UPDATED rule v2 with new secret."),
+            ("user", "current_input", "Turn 1 hello"),
+        ]);
+        let mut_diff = compute_prompt_prefix_diff(Some(&turn1), &turn2_mutated, "append");
+        assert_eq!(mut_diff.stable_prefix_messages, 2);
+        assert_eq!(mut_diff.first_diff_index, Some(2));
+        assert_eq!(mut_diff.first_diff_role.as_deref(), Some("system"));
+        assert_eq!(mut_diff.first_diff_source.as_deref(), Some("worldInfoAfter"));
+        assert!(mut_diff.prefix_reuse_ratio < 1.0 && mut_diff.prefix_reuse_ratio > 0.5);
+        assert!(mut_diff
+            .prev_snippet
+            .as_deref()
+            .unwrap()
+            .contains("stable rule v1"));
+        assert!(mut_diff
+            .curr_snippet
+            .as_deref()
+            .unwrap()
+            .contains("UPDATED rule v2"));
     }
 }

@@ -611,9 +611,9 @@ fn native_stream_decoders_emit_usage_and_cache_hit_metadata() {
     );
     assert!(!m.usage_estimated);
     assert_eq!(m.prompt_tokens, 11_000);
-    assert_eq!(m.cached_tokens, 8_800);
+    assert_eq!(m.cached_tokens, Some(8_800));
     assert_eq!(m.completion_tokens, 720);
-    assert!((m.cache_hit_ratio - 0.8).abs() < 0.001);
+    assert!((m.cache_hit_ratio.unwrap() - 0.8).abs() < 0.001);
 
     // 2. Anthropic SSE split message_start + message_delta usage
     let mut claude_dec = streaming::Decoder::new(Api::Anthropic);
@@ -642,9 +642,9 @@ fn native_stream_decoders_emit_usage_and_cache_hit_metadata() {
     );
     assert!(!cm.usage_estimated);
     assert_eq!(cm.prompt_tokens, 10_000);
-    assert_eq!(cm.cached_tokens, 9_000);
+    assert_eq!(cm.cached_tokens, Some(9_000));
     assert_eq!(cm.completion_tokens, 450);
-    assert!((cm.cache_hit_ratio - 0.9).abs() < 0.001);
+    assert!((cm.cache_hit_ratio.unwrap() - 0.9).abs() < 0.001);
 
     // 3. Gemini safetySettings attached & explicit blockReason/finishReason surfaced
     let (_, req_body) = request(

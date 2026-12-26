@@ -2501,6 +2501,10 @@ pub fn assemble_theater_prompt_with_extras(
         applied_regex_names,
         warnings,
         messages: trace_messages,
+        spreset_messages: None,
+        dispatched_messages: None,
+        dispatched_meta: None,
+        prefix_diff: None,
     };
 
     AssembledPrompt {

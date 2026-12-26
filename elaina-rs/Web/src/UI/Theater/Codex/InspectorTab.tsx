@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   THEATER_LOREBOOK_POSITION_LABELS,
   theaterApi,
+  type PromptPrefixDiffComparisonKind,
   type TheaterPromptAssemblyTrace,
+  type TheaterPromptTraceMessage,
   type TheaterSession,
 } from "../../../Service/theaterApi";
 import {
@@ -15,6 +17,56 @@ export interface InspectorTabProps extends CodexSharedTabProps {
   activeSession: TheaterSession;
 }
 
+const PREFIX_DIFF_KIND_LABELS: Record<PromptPrefixDiffComparisonKind, string> = {
+  append: "顺序追加",
+  continue: "续写",
+  regenerate: "重演",
+  branch_switch: "切换分支",
+  initial: "首轮",
+};
+
+function renderTraceMessageList(
+  messages: TheaterPromptTraceMessage[],
+  expandedIdx: number | null,
+  setExpandedIdx: (idx: number | null) => void,
+) {
+  return messages.map((msg, idx) => {
+    const open = expandedIdx === idx;
+    return (
+      <div
+        key={idx}
+        className="rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8]"
+      >
+        <button
+          type="button"
+          onClick={() => setExpandedIdx(open ? null : idx)}
+          className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] cursor-pointer"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0 font-mono text-[11px] text-[#8E7757]">
+              #{idx}
+            </span>
+            <span className="shrink-0 rounded bg-[#EAE0CE] px-2 py-0.5 font-mono text-[11.5px] uppercase text-[#4B3926]">
+              {msg.role}
+            </span>
+            <span className="truncate font-medium text-[#2F2418]">
+              {msg.source || "unknown"}
+            </span>
+          </div>
+          <span className="shrink-0 text-[12px] text-[#8A7557]">
+            {msg.content.length} 字 {open ? "▲" : "▼"}
+          </span>
+        </button>
+        {open && (
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap border-t border-[#ECE0C8] bg-[#FAF5EA] p-3 font-mono text-[12px] leading-relaxed text-[#3A2D1F]">
+            {msg.content}
+          </pre>
+        )}
+      </div>
+    );
+  });
+}
+
 export default function InspectorTab({
   ui,
   busy,
@@ -24,26 +76,87 @@ export default function InspectorTab({
 }: InspectorTabProps) {
   const { cardBg, inputCls, btnPrimary } = ui;
   const [previewInput, setPreviewInput] = useState("");
-  const [previewTrace, setPreviewTrace] = useState<TheaterPromptAssemblyTrace | null>(
-    () => activeSession.lastPromptTrace ?? null,
-  );
-  const [expandedTraceMsgIdx, setExpandedTraceMsgIdx] = useState<number | null>(null);
-  const [previewSPresetResult, setPreviewSPresetResult] = useState<SPresetPrepareResult | null>(
+  const [previewMode, setPreviewMode] = useState<"last_turn" | "live_preview">("last_turn");
+  const [livePreviewTrace, setLivePreviewTrace] = useState<TheaterPromptAssemblyTrace | null>(
     null,
   );
-  const [previewPreparedMeta, setPreviewPreparedMeta] = useState<{
+  const [livePreviewSPresetResult, setLivePreviewSPresetResult] =
+    useState<SPresetPrepareResult | null>(null);
+  const [livePreviewPreparedMeta, setLivePreviewPreparedMeta] = useState<{
     source: string;
     model: string;
   } | null>(null);
-  const [inspectorView, setInspectorView] = useState<"raw" | "spreset">("raw");
+  const [inspectorView, setInspectorView] = useState<"raw" | "spreset" | "dispatched">("raw");
+  const [expandedTraceMsgIdx, setExpandedTraceMsgIdx] = useState<number | null>(null);
   const [expandedSpresetMsgIdx, setExpandedSpresetMsgIdx] = useState<number | null>(null);
+  const [expandedDispatchedMsgIdx, setExpandedDispatchedMsgIdx] = useState<number | null>(null);
   const [expandedSpresetTools, setExpandedSpresetTools] = useState(false);
 
+  const prevSessionIdRef = useRef<string | null>(activeSession?.id ?? null);
+  const prevLastTraceRef = useRef<TheaterPromptAssemblyTrace | null>(
+    activeSession?.lastPromptTrace ?? null,
+  );
+
+  // Sync automatically on session switch or when a new real turn trace arrives
+  // (send, continue, regenerate), while preserving manual live preview for the current turn.
   useEffect(() => {
-    if (activeSession.lastPromptTrace && !previewTrace) {
-      setPreviewTrace(activeSession.lastPromptTrace);
+    const sessionId = activeSession?.id ?? null;
+    const latestTrace = activeSession?.lastPromptTrace ?? null;
+    const sessionChanged = sessionId !== prevSessionIdRef.current;
+    const traceChanged = latestTrace !== prevLastTraceRef.current;
+
+    if (sessionChanged) {
+      prevSessionIdRef.current = sessionId;
+      prevLastTraceRef.current = latestTrace;
+      setPreviewMode("last_turn");
+      setLivePreviewTrace(null);
+      setLivePreviewSPresetResult(null);
+      setLivePreviewPreparedMeta(null);
+      setExpandedTraceMsgIdx(null);
+      setExpandedSpresetMsgIdx(null);
+      setExpandedDispatchedMsgIdx(null);
+      setExpandedSpresetTools(false);
+      setInspectorView(
+        latestTrace?.dispatchedMessages && latestTrace.dispatchedMessages.length > 0
+          ? "dispatched"
+          : "raw",
+      );
+      return;
     }
-  }, [activeSession.id, activeSession.lastPromptTrace]);
+
+    if (traceChanged) {
+      prevLastTraceRef.current = latestTrace;
+      if (latestTrace) {
+        setPreviewMode("last_turn");
+        setExpandedTraceMsgIdx(null);
+        setExpandedSpresetMsgIdx(null);
+        setExpandedDispatchedMsgIdx(null);
+      }
+    }
+  }, [activeSession?.id, activeSession?.lastPromptTrace]);
+
+  const activeTrace: TheaterPromptAssemblyTrace | null =
+    previewMode === "live_preview"
+      ? livePreviewTrace
+      : (activeSession?.lastPromptTrace ?? null);
+
+  const handleReturnToLastTurn = () => {
+    setPreviewMode("last_turn");
+    setExpandedTraceMsgIdx(null);
+    setExpandedSpresetMsgIdx(null);
+    setExpandedDispatchedMsgIdx(null);
+    const latest = activeSession?.lastPromptTrace;
+    if (
+      inspectorView === "spreset" &&
+      !(latest?.spresetMessages && latest.spresetMessages.length > 0)
+    ) {
+      setInspectorView(
+        latest?.dispatchedMessages && latest.dispatchedMessages.length > 0
+          ? "dispatched"
+          : "raw",
+      );
+    }
+  };
 
   const handleRunPromptPreview = async () => {
     setBusy(true);
@@ -54,13 +167,16 @@ export default function InspectorTab({
         mode: "normal",
         text: sampleText,
       });
-      setPreviewTrace(prep.trace);
-      setPreviewPreparedMeta({
+      setLivePreviewTrace(prep.trace);
+      setLivePreviewPreparedMeta({
         source: String(prep.request?.chat_completion_source ?? ""),
         model: String(prep.request?.model ?? ""),
       });
+      setPreviewMode("live_preview");
       setExpandedTraceMsgIdx(null);
       setExpandedSpresetMsgIdx(null);
+      setExpandedDispatchedMsgIdx(null);
+      setExpandedSpresetTools(false);
 
       const sp = prep.spreset;
       const shouldRunSPreset = Boolean(
@@ -78,15 +194,15 @@ export default function InspectorTab({
             storage: prep.storage ?? {},
             context: prep.context,
           });
-          setPreviewSPresetResult(spRes);
+          setLivePreviewSPresetResult(spRes);
           setInspectorView("spreset");
         } catch (err) {
-          setPreviewSPresetResult(null);
+          setLivePreviewSPresetResult(null);
           setInspectorView("raw");
           showFlash(`SPreset 沙盒预览失败（已回退原始视图）：${String(err)}`);
         }
       } else {
-        setPreviewSPresetResult(null);
+        setLivePreviewSPresetResult(null);
         setInspectorView("raw");
       }
     } catch (err) {
@@ -96,12 +212,43 @@ export default function InspectorTab({
     }
   };
 
+  const spReq =
+    previewMode === "live_preview"
+      ? (livePreviewSPresetResult?.request as Record<string, unknown> | undefined)
+      : undefined;
+  const liveSpMessages = Array.isArray(spReq?.messages)
+    ? (spReq.messages as Array<Record<string, unknown>>)
+    : [];
+  const liveSpTools = Array.isArray(spReq?.tools)
+    ? (spReq.tools as Array<Record<string, unknown>>)
+    : [];
+  const recordedSpresetMessages =
+    previewMode === "last_turn" ? (activeTrace?.spresetMessages ?? []) : [];
+  const dispatchedMessages =
+    previewMode === "last_turn" ? (activeTrace?.dispatchedMessages ?? []) : [];
+  const dispatchedMeta =
+    previewMode === "last_turn" ? activeTrace?.dispatchedMeta : undefined;
+  const prefixDiff =
+    previewMode === "last_turn" ? activeTrace?.prefixDiff : undefined;
+
+  const spresetCountLabel =
+    previewMode === "live_preview"
+      ? livePreviewSPresetResult
+        ? `${liveSpMessages.length} 条${liveSpTools.length > 0 ? ` · 工具 ${liveSpTools.length}` : ""}`
+        : "—"
+      : recordedSpresetMessages.length > 0
+        ? `${recordedSpresetMessages.length} 条`
+        : "—";
+
+  const dispatchedCountLabel =
+    dispatchedMessages.length > 0 ? `${dispatchedMessages.length} 条` : "—";
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3.5">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <input
-          className={inputCls}
-          placeholder="输入模拟的下一句玩家台词，预览最终发给模型的完整消息栈与命中的世界书……"
+          className={`${inputCls} min-w-[220px] flex-1`}
+          placeholder="输入模拟的下一句玩家台词，预览当前上下文拼装与命中的世界书……"
           value={previewInput}
           onChange={(e) => setPreviewInput(e.target.value)}
           onKeyDown={(e) => {
@@ -116,27 +263,49 @@ export default function InspectorTab({
         >
           实时拼装预览
         </button>
+        {previewMode === "live_preview" && activeSession?.lastPromptTrace && (
+          <button
+            type="button"
+            onClick={handleReturnToLastTurn}
+            className="shrink-0 rounded-[7px] border border-[#C7B089] bg-[#FBF4E5] px-3 py-1.5 text-[12.5px] font-medium text-[#5A4228] hover:bg-[#F3E6CD] cursor-pointer"
+          >
+            返回最近一轮实录
+          </button>
+        )}
       </div>
 
-      {previewTrace ? (
+      {activeTrace ? (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto lg:overflow-hidden lg:grid-cols-[300px_minmax(0,1fr)]">
           {/* Left: summary + lorebook hits */}
           <div className={`${cardBg} flex min-h-0 flex-col gap-3 overflow-y-auto p-3.5`}>
-            <div className="space-y-1 text-[12.5px]">
-              <div className="font-medium text-[#2E2317]">预设：{previewTrace.presetName}</div>
-              <div className="text-[#6F5C43]">
-                模式：{previewTrace.outputMode === "direct_narrative" ? "叙事直出" : "导演 NDJSON"} ·
-                {typeof previewTrace.estimatedTokens === "number" && previewTrace.estimatedTokens > 0
-                  ? ` ${previewTrace.estimatedTokens}${previewTrace.contextBudgetTokens ? ` / ${previewTrace.contextBudgetTokens}` : ""} tok ·`
-                  : ""}{" "}
-                总字符 {previewTrace.totalChars} · 历史 {previewTrace.historyTurnsIncluded} 轮
+            <div className="space-y-1.5 text-[12.5px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-medium text-[#2E2317]">
+                  预设：{activeTrace.presetName}
+                </span>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    previewMode === "live_preview"
+                      ? "bg-[#EEF1FA] text-[#38487E]"
+                      : "bg-[#E9F3EC] text-[#26593C]"
+                  }`}
+                >
+                  {previewMode === "live_preview" ? "实时预览" : "最近一轮实录"}
+                </span>
               </div>
-              {previewTrace.appliedRegexNames.length > 0 && (
+              <div className="text-[#6F5C43]">
+                模式：{activeTrace.outputMode === "direct_narrative" ? "叙事直出" : "导演 NDJSON"} ·
+                {typeof activeTrace.estimatedTokens === "number" && activeTrace.estimatedTokens > 0
+                  ? ` ${activeTrace.estimatedTokens}${activeTrace.contextBudgetTokens ? ` / ${activeTrace.contextBudgetTokens}` : ""} tok ·`
+                  : ""}{" "}
+                总字符 {activeTrace.totalChars} · 历史 {activeTrace.historyTurnsIncluded} 轮
+              </div>
+              {activeTrace.appliedRegexNames.length > 0 && (
                 <div className="text-[12px] text-[#5B4631]">
-                  生效正则：{previewTrace.appliedRegexNames.join("、")}
+                  生效正则：{activeTrace.appliedRegexNames.join("、")}
                 </div>
               )}
-              {previewTrace.warnings.map((w, i) => (
+              {activeTrace.warnings.map((w, i) => (
                 <div
                   key={i}
                   className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1 text-[12px] text-[#9A3535]"
@@ -148,10 +317,10 @@ export default function InspectorTab({
 
             <div>
               <div className="mb-1.5 text-[13px] font-medium text-[#3A2C1D]">
-                命中世界书词条（{previewTrace.lorebookHits.length}）
+                命中世界书词条（{activeTrace.lorebookHits.length}）
               </div>
               <div className="space-y-1.5">
-                {previewTrace.lorebookHits.map((hit, i) => (
+                {activeTrace.lorebookHits.map((hit, i) => (
                   <div
                     key={`${hit.entryId}_${i}`}
                     className="rounded-[7px] border border-[#E6D7BC] bg-[#FFFDF8] p-2.5 text-[12.5px]"
@@ -174,214 +343,218 @@ export default function InspectorTab({
                     </div>
                   </div>
                 ))}
-                {previewTrace.lorebookHits.length === 0 && (
+                {activeTrace.lorebookHits.length === 0 && (
                   <div className="text-[12.5px] text-[#8D785B]">本轮未命中任何世界书词条。</div>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Right: assembled messages[] stack (Dual View: Raw Slot Assembly vs SPreset Final Request) */}
+          {/* Right: 3-View Message Stack (原始组装 / SPreset 预览 / 实际发包) + Prefix Diff */}
           <div className={`${cardBg} min-h-0 flex flex-col gap-2.5 overflow-hidden p-3.5`}>
-            {(() => {
-              const spReq = previewSPresetResult?.request as Record<string, unknown> | undefined;
-              const spMessages = Array.isArray(spReq?.messages)
-                ? (spReq.messages as Array<Record<string, unknown>>)
-                : [];
-              const spTools = Array.isArray(spReq?.tools)
-                ? (spReq.tools as Array<Record<string, unknown>>)
-                : [];
-              const showingSPreset = inspectorView === "spreset" && Boolean(previewSPresetResult);
-              return (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4D5B8] pb-2">
-                    <div className="inline-flex items-center rounded-full border border-[#C5A265]/45 bg-[#F4E9D6]/85 p-0.5 text-[12.5px]">
-                      <button
-                        type="button"
-                        onClick={() => setInspectorView("raw")}
-                        className={`rounded-full px-3 py-0.5 transition-colors cursor-pointer ${
-                          !showingSPreset
-                            ? "bg-[#8E3535] text-[#FDF8EE] font-medium"
-                            : "text-[#6D5B47] hover:text-[#2B231E]"
-                        }`}
-                      >
-                        原始槽位装配 ({previewTrace.messages.length} 条)
-                      </button>
-                      {previewSPresetResult && (
-                        <button
-                          type="button"
-                          onClick={() => setInspectorView("spreset")}
-                          className={`rounded-full px-3 py-0.5 transition-colors cursor-pointer ${
-                            showingSPreset
-                              ? "bg-[#38487E] text-[#FDF8EE] font-medium"
-                              : "text-[#6D5B47] hover:text-[#2B231E]"
-                          }`}
-                        >
-                          ✦ SPreset 最终发包 ({spMessages.length} 条
-                          {spTools.length > 0 ? ` · 工具 ${spTools.length}` : ""})
-                        </button>
-                      )}
-                    </div>
-                    {previewPreparedMeta?.source && (
-                      <span className="font-mono text-[12px] text-[#7D684A]">
-                        source={previewPreparedMeta.source}
-                        {previewPreparedMeta.model ? ` · ${previewPreparedMeta.model}` : ""}
+            {/* Cross-turn Prefix Diff Banner */}
+            {prefixDiff && (
+              <div className="rounded-[8px] border border-[#D8C7A6] bg-[#FAF4E7] px-3 py-2 text-[12px] text-[#3F3122] space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-[#2E2317]">跨轮前缀 Diff</span>
+                    <span className="rounded-full bg-[#EAE0CE] px-2 py-0.5 text-[11px] font-medium text-[#4B3926]">
+                      {PREFIX_DIFF_KIND_LABELS[prefixDiff.comparisonKind] ??
+                        prefixDiff.comparisonKind}
+                    </span>
+                    <span className="font-mono text-[11.5px] text-[#2E5641]">
+                      稳定前缀 {prefixDiff.stablePrefixMessages}/{prefixDiff.prevMessageCount} 条 (
+                      {Math.round(prefixDiff.prefixReuseRatio * 100)}%)
+                    </span>
+                    {prefixDiff.prevTotalChars > 0 && (
+                      <span className="font-mono text-[11px] text-[#7D684A]">
+                        {prefixDiff.stablePrefixChars.toLocaleString()}/
+                        {prefixDiff.prevTotalChars.toLocaleString()} 字
                       </span>
                     )}
                   </div>
+                  <span className="font-mono text-[11px] text-[#7D684A]">
+                    本轮共 {prefixDiff.currMessageCount} 条
+                  </span>
+                </div>
+                {prefixDiff.firstDiffIndex != null && (
+                  <div className="space-y-1 border-t border-[#E6D7BC] pt-1.5">
+                    <div className="text-[11.5px] text-[#6B5439]">
+                      首个分歧槽位：
+                      <span className="font-mono font-medium text-[#8A3030]">
+                        #{prefixDiff.firstDiffIndex} · {prefixDiff.firstDiffRole ?? "unknown"} ·{" "}
+                        {prefixDiff.firstDiffSource || "脚本/未知来源"}
+                      </span>
+                    </div>
+                    {(prefixDiff.prevSnippet || prefixDiff.currSnippet) && (
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 font-mono text-[11px] leading-snug">
+                        <div className="rounded border border-[#E5C5C0] bg-[#FDF2F0] px-2 py-1 text-[#7D2B2B] break-all">
+                          <span className="mr-1 font-semibold select-none">- 上轮</span>
+                          {prefixDiff.prevSnippet || "（无此槽位）"}
+                        </div>
+                        <div className="rounded border border-[#BDD8C6] bg-[#EFF8F2] px-2 py-1 text-[#215137] break-all">
+                          <span className="mr-1 font-semibold select-none">+ 本轮</span>
+                          {prefixDiff.currSnippet || "（无此槽位）"}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
-                  <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
-                    {showingSPreset && previewSPresetResult ? (
-                      <>
-                        {/* SPreset Request Metadata Strip */}
-                        <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-[#D8C5A0] bg-[#FAF4E8] px-3 py-2 text-[12px] text-[#4E3D2A]">
-                          <span className="rounded bg-[#EEF1FA] px-2 py-0.5 font-mono text-[11.5px] text-[#38487E]">
-                            messages: {spMessages.length}
+            {/* 3-View Tabs Header */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4D5B8] pb-2">
+              <div className="inline-flex flex-wrap items-center rounded-full border border-[#C5A265]/45 bg-[#F4E9D6]/85 p-0.5 text-[12.5px]">
+                <button
+                  type="button"
+                  onClick={() => setInspectorView("raw")}
+                  className={`rounded-full px-3 py-0.5 transition-colors cursor-pointer ${
+                    inspectorView === "raw"
+                      ? "bg-[#8E3535] text-[#FDF8EE] font-medium"
+                      : "text-[#6D5B47] hover:text-[#2B231E]"
+                  }`}
+                >
+                  原始组装 ({activeTrace.messages.length} 条)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectorView("spreset")}
+                  className={`rounded-full px-3 py-0.5 transition-colors cursor-pointer ${
+                    inspectorView === "spreset"
+                      ? "bg-[#38487E] text-[#FDF8EE] font-medium"
+                      : "text-[#6D5B47] hover:text-[#2B231E]"
+                  }`}
+                >
+                  SPreset 预览 ({spresetCountLabel})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectorView("dispatched")}
+                  className={`rounded-full px-3 py-0.5 transition-colors cursor-pointer ${
+                    inspectorView === "dispatched"
+                      ? "bg-[#2E5641] text-[#FDF8EE] font-medium"
+                      : "text-[#6D5B47] hover:text-[#2B231E]"
+                  }`}
+                >
+                  实际发包 ({dispatchedCountLabel})
+                </button>
+              </div>
+              {previewMode === "live_preview" && livePreviewPreparedMeta?.source && (
+                <span className="font-mono text-[11.5px] text-[#7D684A]">
+                  preview={livePreviewPreparedMeta.source}
+                  {livePreviewPreparedMeta.model ? ` · ${livePreviewPreparedMeta.model}` : ""}
+                </span>
+              )}
+              {previewMode === "last_turn" && dispatchedMeta && (
+                <span className="font-mono text-[11.5px] text-[#5B4935]">
+                  {dispatchedMeta.provider} / {dispatchedMeta.model} ·{" "}
+                  {dispatchedMeta.stream ? "stream" : "one-shot"} · tools:{dispatchedMeta.toolsCount}
+                  {dispatchedMeta.fallbackRetried ? " · fallbackRetried" : ""}
+                </span>
+              )}
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+              {/* View 1: Raw Assembly */}
+              {inspectorView === "raw" &&
+                renderTraceMessageList(
+                  activeTrace.messages,
+                  expandedTraceMsgIdx,
+                  setExpandedTraceMsgIdx,
+                )}
+
+              {/* View 2: SPreset Preview */}
+              {inspectorView === "spreset" && (
+                previewMode === "live_preview" ? (
+                  livePreviewSPresetResult ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-[#D8C5A0] bg-[#FAF4E8] px-3 py-2 text-[12px] text-[#4E3D2A]">
+                        <span className="rounded bg-[#EEF1FA] px-2 py-0.5 font-medium text-[11.5px] text-[#38487E]">
+                          SPreset 沙盒预览（未含后续会话脚本与实际网络发包）
+                        </span>
+                        <span className="rounded bg-[#EEF1FA] px-2 py-0.5 font-mono text-[11.5px] text-[#38487E]">
+                          messages: {liveSpMessages.length}
+                        </span>
+                        <span className="rounded bg-[#EEF1FA] px-2 py-0.5 font-mono text-[11.5px] text-[#38487E]">
+                          tools: {liveSpTools.length}
+                        </span>
+                        {spReq?.tool_choice !== undefined && (
+                          <span className="rounded bg-[#F2E6D2] px-2 py-0.5 font-mono text-[11.5px]">
+                            tool_choice: {JSON.stringify(spReq.tool_choice)}
                           </span>
-                          <span className="rounded bg-[#EEF1FA] px-2 py-0.5 font-mono text-[11.5px] text-[#38487E]">
-                            tools: {spTools.length}
+                        )}
+                        {spReq?.toolConfig !== undefined && (
+                          <span className="rounded bg-[#F2E6D2] px-2 py-0.5 font-mono text-[11.5px]">
+                            toolConfig: {JSON.stringify(spReq.toolConfig)}
                           </span>
-                          {spReq?.tool_choice !== undefined && (
-                            <span className="rounded bg-[#F2E6D2] px-2 py-0.5 font-mono text-[11.5px]">
-                              tool_choice: {JSON.stringify(spReq.tool_choice)}
+                        )}
+                        {spReq?.reasoning_effort !== undefined && (
+                          <span className="rounded bg-[#F2E6D2] px-2 py-0.5 font-mono text-[11.5px]">
+                            reasoning_effort: {String(spReq.reasoning_effort)}
+                          </span>
+                        )}
+                      </div>
+
+                      {livePreviewSPresetResult.warnings.length > 0 && (
+                        <div className="space-y-1">
+                          {livePreviewSPresetResult.warnings.map((w, wi) => (
+                            <div
+                              key={wi}
+                              className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1 text-[12px] text-[#9A3535]"
+                            >
+                              SPreset 提示：{w}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {liveSpTools.length > 0 && (
+                        <div className="rounded-[8px] border border-[#D0D7EE] bg-[#F7F9FE]">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedSpresetTools((v) => !v)}
+                            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] text-[#38487E] cursor-pointer"
+                          >
+                            <span className="font-medium">
+                              已注入工具声明 ({liveSpTools.length})：
+                              {liveSpTools
+                                .map((t) => {
+                                  const fn = t.function as Record<string, unknown> | undefined;
+                                  return String(fn?.name ?? t.name ?? "tool");
+                                })
+                                .join(", ")}
                             </span>
-                          )}
-                          {spReq?.toolConfig !== undefined && (
-                            <span className="rounded bg-[#F2E6D2] px-2 py-0.5 font-mono text-[11.5px]">
-                              toolConfig: {JSON.stringify(spReq.toolConfig)}
+                            <span className="text-[12px]">
+                              {expandedSpresetTools ? "▲" : "▼"}
                             </span>
-                          )}
-                          {spReq?.reasoning_effort !== undefined && (
-                            <span className="rounded bg-[#F2E6D2] px-2 py-0.5 font-mono text-[11.5px]">
-                              reasoning_effort: {String(spReq.reasoning_effort)}
-                            </span>
+                          </button>
+                          {expandedSpresetTools && (
+                            <pre className="max-h-60 overflow-auto whitespace-pre-wrap border-t border-[#DDE3F4] bg-[#FBFCFF] p-3 font-mono text-[12px] leading-relaxed text-[#2C3658]">
+                              {JSON.stringify(liveSpTools, null, 2)}
+                            </pre>
                           )}
                         </div>
+                      )}
 
-                        {previewSPresetResult.warnings.length > 0 && (
-                          <div className="space-y-1">
-                            {previewSPresetResult.warnings.map((w, wi) => (
-                              <div
-                                key={wi}
-                                className="rounded border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1 text-[12px] text-[#9A3535]"
-                              >
-                                SPreset 提示：{w}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
-                        {spTools.length > 0 && (
-                          <div className="rounded-[8px] border border-[#D0D7EE] bg-[#F7F9FE]">
-                            <button
-                              type="button"
-                              onClick={() => setExpandedSpresetTools((v) => !v)}
-                              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] text-[#38487E] cursor-pointer"
-                            >
-                              <span className="font-medium">
-                                已注入工具声明 ({spTools.length})：
-                                {spTools
-                                  .map((t) => {
-                                    const fn = t.function as Record<string, unknown> | undefined;
-                                    return String(fn?.name ?? t.name ?? "tool");
-                                  })
-                                  .join(", ")}
-                              </span>
-                              <span className="text-[12px]">
-                                {expandedSpresetTools ? "▲" : "▼"}
-                              </span>
-                            </button>
-                            {expandedSpresetTools && (
-                              <pre className="max-h-60 overflow-auto whitespace-pre-wrap border-t border-[#DDE3F4] bg-[#FBFCFF] p-3 font-mono text-[12px] leading-relaxed text-[#2C3658]">
-                                {JSON.stringify(spTools, null, 2)}
-                              </pre>
-                            )}
-                          </div>
-                        )}
-
-                        {spMessages.map((msg, idx) => {
-                          const open = expandedSpresetMsgIdx === idx;
-                          const role = String(msg.role ?? "user");
-                          const contentStr =
-                            typeof msg.content === "string"
-                              ? msg.content
-                              : msg.content != null
-                                ? JSON.stringify(msg.content, null, 2)
-                                : "";
-                          const hasToolCalls =
-                            Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
-                          const hasThoughtSig = Boolean(msg.thoughtSignature);
-                          const label =
-                            typeof msg.name === "string" && msg.name
-                              ? `${msg.name}`
-                              : hasToolCalls
-                                ? `tool_calls × ${(msg.tool_calls as unknown[]).length}`
-                                : `msg #${idx + 1}`;
-                          return (
-                            <div
-                              key={idx}
-                              className="rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8]"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => setExpandedSpresetMsgIdx(open ? null : idx)}
-                                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] cursor-pointer"
-                              >
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  <span className="rounded bg-[#EAE0CE] px-2 py-0.5 font-mono text-[11.5px] uppercase text-[#4B3926]">
-                                    {role}
-                                  </span>
-                                  <span className="truncate font-medium text-[#2F2418]">
-                                    {label}
-                                  </span>
-                                  {hasToolCalls && (
-                                    <span className="shrink-0 rounded bg-[#EEF1FA] px-2 py-0.5 font-mono text-[11.5px] text-[#38487E]">
-                                      tool_calls
-                                    </span>
-                                  )}
-                                  {hasThoughtSig && (
-                                    <span className="shrink-0 rounded bg-[#F8E9E4] px-2 py-0.5 font-mono text-[11.5px] text-[#862D3A]">
-                                      thoughtSig
-                                    </span>
-                                  )}
-                                </div>
-                                <span className="shrink-0 text-[12px] text-[#8A7557]">
-                                  {contentStr.length} 字 {open ? "▲" : "▼"}
-                                </span>
-                              </button>
-                              {open && (
-                                <div className="border-t border-[#ECE0C8] bg-[#FAF5EA] p-3 space-y-2">
-                                  {contentStr && (
-                                    <pre className="max-h-72 overflow-auto whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-[#3A2D1F]">
-                                      {contentStr}
-                                    </pre>
-                                  )}
-                                  {Boolean(hasToolCalls || hasThoughtSig || msg.tool_call_id) && (
-                                    <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded border border-[#E2D4B7] bg-[#FFFDF8] p-2.5 font-mono text-[12px] leading-relaxed text-[#38487E]">
-                                      {JSON.stringify(
-                                        {
-                                          ...(msg.tool_calls ? { tool_calls: msg.tool_calls } : {}),
-                                          ...(msg.tool_call_id
-                                            ? { tool_call_id: msg.tool_call_id }
-                                            : {}),
-                                          ...(msg.thoughtSignature
-                                            ? { thoughtSignature: msg.thoughtSignature }
-                                            : {}),
-                                        },
-                                        null,
-                                        2,
-                                      )}
-                                    </pre>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </>
-                    ) : (
-                      previewTrace.messages.map((msg, idx) => {
-                        const open = expandedTraceMsgIdx === idx;
+                      {liveSpMessages.map((msg, idx) => {
+                        const open = expandedSpresetMsgIdx === idx;
+                        const role = String(msg.role ?? "user");
+                        const contentStr =
+                          typeof msg.content === "string"
+                            ? msg.content
+                            : msg.content != null
+                              ? JSON.stringify(msg.content, null, 2)
+                              : "";
+                        const hasToolCalls =
+                          Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
+                        const hasThoughtSig = Boolean(msg.thoughtSignature);
+                        const label =
+                          typeof msg.name === "string" && msg.name
+                            ? `${msg.name}`
+                            : hasToolCalls
+                              ? `tool_calls × ${(msg.tool_calls as unknown[]).length}`
+                              : `msg #${idx}`;
                         return (
                           <div
                             key={idx}
@@ -389,34 +562,138 @@ export default function InspectorTab({
                           >
                             <button
                               type="button"
-                              onClick={() => setExpandedTraceMsgIdx(open ? null : idx)}
+                              onClick={() => setExpandedSpresetMsgIdx(open ? null : idx)}
                               className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] cursor-pointer"
                             >
-                              <div className="flex min-w-0 items-center gap-2">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="shrink-0 font-mono text-[11px] text-[#8E7757]">
+                                  #{idx}
+                                </span>
                                 <span className="rounded bg-[#EAE0CE] px-2 py-0.5 font-mono text-[11.5px] uppercase text-[#4B3926]">
-                                  {msg.role}
+                                  {role}
                                 </span>
                                 <span className="truncate font-medium text-[#2F2418]">
-                                  {msg.source}
+                                  {label}
                                 </span>
+                                {hasToolCalls && (
+                                  <span className="shrink-0 rounded bg-[#EEF1FA] px-2 py-0.5 font-mono text-[11.5px] text-[#38487E]">
+                                    tool_calls
+                                  </span>
+                                )}
+                                {hasThoughtSig && (
+                                  <span className="shrink-0 rounded bg-[#F8E9E4] px-2 py-0.5 font-mono text-[11.5px] text-[#862D3A]">
+                                    thoughtSig
+                                  </span>
+                                )}
                               </div>
                               <span className="shrink-0 text-[12px] text-[#8A7557]">
-                                {msg.content.length} 字 {open ? "▲" : "▼"}
+                                {contentStr.length} 字 {open ? "▲" : "▼"}
                               </span>
                             </button>
                             {open && (
-                              <pre className="max-h-72 overflow-auto whitespace-pre-wrap border-t border-[#ECE0C8] bg-[#FAF5EA] p-3 font-mono text-[12px] leading-relaxed text-[#3A2D1F]">
-                                {msg.content}
-                              </pre>
+                              <div className="border-t border-[#ECE0C8] bg-[#FAF5EA] p-3 space-y-2">
+                                {contentStr && (
+                                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-[#3A2D1F]">
+                                    {contentStr}
+                                  </pre>
+                                )}
+                                {Boolean(hasToolCalls || hasThoughtSig || msg.tool_call_id) && (
+                                  <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded border border-[#E2D4B7] bg-[#FFFDF8] p-2.5 font-mono text-[12px] leading-relaxed text-[#38487E]">
+                                    {JSON.stringify(
+                                      {
+                                        ...(msg.tool_calls ? { tool_calls: msg.tool_calls } : {}),
+                                        ...(msg.tool_call_id
+                                          ? { tool_call_id: msg.tool_call_id }
+                                          : {}),
+                                        ...(msg.thoughtSignature
+                                          ? { thoughtSignature: msg.thoughtSignature }
+                                          : {}),
+                                      },
+                                      null,
+                                      2,
+                                    )}
+                                  </pre>
+                                )}
+                              </div>
                             )}
                           </div>
                         );
-                      })
-                    )}
+                      })}
+                    </>
+                  ) : (
+                    <div className="rounded-[8px] border border-[#E4D5B8] bg-[#FAF5EA] p-4 text-[12.5px] text-[#7D6A50]">
+                      当前预设未启用 SPreset 请求改写，预览栈与「原始组装」一致。
+                    </div>
+                  )
+                ) : recordedSpresetMessages.length > 0 ? (
+                  renderTraceMessageList(
+                    recordedSpresetMessages,
+                    expandedSpresetMsgIdx,
+                    setExpandedSpresetMsgIdx,
+                  )
+                ) : (
+                  <div className="rounded-[8px] border border-[#E4D5B8] bg-[#FAF5EA] p-4 text-[12.5px] text-[#7D6A50]">
+                    本轮未触发 SPreset 请求改写，消息直接进入会话脚本与发包阶段。
                   </div>
-                </>
-              );
-            })()}
+                )
+              )}
+
+              {/* View 3: Actual Dispatched Messages + Metadata */}
+              {inspectorView === "dispatched" && (
+                previewMode === "live_preview" ? (
+                  <div className="rounded-[8px] border border-[#E4D5B8] bg-[#FAF5EA] p-4 text-[12.5px] text-[#7D6A50]">
+                    当前处于「实时拼装预览」模式，尚未真实发包。请发送 / 续写 / 重演一轮，或点击上方「返回最近一轮实录」查看实际发包内容。
+                  </div>
+                ) : dispatchedMessages.length > 0 ? (
+                  <>
+                    {dispatchedMeta && (
+                      <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-[#C6DBC9] bg-[#F2F8F4] px-3 py-2 text-[11.5px] text-[#284E3A]">
+                        <span className="rounded bg-[#E2EFE6] px-2 py-0.5 font-mono">
+                          provider: {dispatchedMeta.provider}
+                        </span>
+                        <span className="rounded bg-[#E2EFE6] px-2 py-0.5 font-mono">
+                          model: {dispatchedMeta.model}
+                        </span>
+                        <span className="rounded bg-[#E2EFE6] px-2 py-0.5 font-mono">
+                          stream: {dispatchedMeta.stream ? "true" : "false"}
+                        </span>
+                        <span className="rounded bg-[#E2EFE6] px-2 py-0.5 font-mono">
+                          toolsCount: {dispatchedMeta.toolsCount}
+                        </span>
+                        {dispatchedMeta.toolChoice && (
+                          <span className="rounded bg-[#EAF2ED] px-2 py-0.5 font-mono">
+                            toolChoice: {dispatchedMeta.toolChoice}
+                          </span>
+                        )}
+                        {dispatchedMeta.reasoningEffort && (
+                          <span className="rounded bg-[#EAF2ED] px-2 py-0.5 font-mono">
+                            reasoning: {dispatchedMeta.reasoningEffort}
+                          </span>
+                        )}
+                        <span
+                          className={`rounded px-2 py-0.5 font-mono ${
+                            dispatchedMeta.fallbackRetried
+                              ? "bg-[#FCE8D5] font-semibold text-[#9A4B14]"
+                              : "bg-[#E2EFE6] text-[#284E3A]"
+                          }`}
+                        >
+                          fallbackRetried: {dispatchedMeta.fallbackRetried ? "true" : "false"}
+                        </span>
+                      </div>
+                    )}
+                    {renderTraceMessageList(
+                      dispatchedMessages,
+                      expandedDispatchedMsgIdx,
+                      setExpandedDispatchedMsgIdx,
+                    )}
+                  </>
+                ) : (
+                  <div className="rounded-[8px] border border-[#E4D5B8] bg-[#FAF5EA] p-4 text-[12.5px] text-[#7D6A50]">
+                    本轮尚未记录实际发包快照（旧版记录或未完成发送）。发送、续写或重演新的一轮后将自动记录完整发包栈。
+                  </div>
+                )
+              )}
+            </div>
           </div>
         </div>
       ) : (

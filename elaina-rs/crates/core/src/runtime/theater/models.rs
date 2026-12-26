@@ -2736,6 +2736,8 @@ pub struct TheaterPreparedRequestOverride {
     pub chat_extra_updates: BTreeMap<String, serde_json::Map<String, Value>>,
     pub defer_output_preprocess: bool,
     pub prepare_token: Option<String>,
+    pub script_ms: Option<u64>,
+    pub spreset_messages: Option<Vec<PromptTraceMessage>>,
 }
 
 pub(super) struct CachedPreparedTurn {
@@ -2744,6 +2746,7 @@ pub(super) struct CachedPreparedTurn {
     pub parent_id: Option<String>,
     pub context_fingerprint: String,
     pub assembled: crate::service::performance::AssembledPrompt,
+    pub prompt_assemble_ms: u64,
     pub initial_local_vars: BTreeMap<String, String>,
     pub local_vars: BTreeMap<String, String>,
     pub initial_global_vars: BTreeMap<String, String>,
@@ -2800,6 +2803,25 @@ pub(super) fn parse_prepared_request_override(payload: &Value) -> Option<Theater
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
+    let script_ms = payload
+        .get("script_ms")
+        .or_else(|| payload.get("scriptMs"))
+        .or_else(|| {
+            prep.and_then(|p| p.get("script_ms").or_else(|| p.get("scriptMs")))
+        })
+        .and_then(Value::as_u64);
+    let spreset_messages = payload
+        .get("spreset_messages")
+        .or_else(|| payload.get("spresetMessages"))
+        .or_else(|| {
+            prep.and_then(|p| {
+                p.get("spreset_messages")
+                    .or_else(|| p.get("spresetMessages"))
+            })
+        })
+        .and_then(Value::as_array)
+        .map(|arr| parse_trace_messages_from_value(arr, "spreset"))
+        .filter(|v| !v.is_empty());
 
     if prep.is_none()
         && !defer
@@ -2807,6 +2829,8 @@ pub(super) fn parse_prepared_request_override(payload: &Value) -> Option<Theater
         && chat_metadata_update.is_none()
         && chat_extra_updates.is_empty()
         && prepare_token.is_none()
+        && script_ms.is_none()
+        && spreset_messages.is_none()
     {
         return None;
     }
@@ -2819,6 +2843,8 @@ pub(super) fn parse_prepared_request_override(payload: &Value) -> Option<Theater
         chat_extra_updates,
         defer_output_preprocess: defer,
         prepare_token,
+        script_ms,
+        spreset_messages,
     };
     if let Some(obj) = prep {
         if let Some(arr) = obj.get("messages").and_then(Value::as_array) {
@@ -2950,6 +2976,7 @@ pub(super) fn parse_prepared_request_override(payload: &Value) -> Option<Theater
 pub(super) struct PendingSendFinalization {
     pub(super) session_id: String,
     pub(super) preset_id: String,
+    pub(super) generation_type: String,
     pub(super) user_text: String,
     pub(super) user_attachments: Vec<String>,
     pub(super) turn_id: String,
@@ -2979,6 +3006,9 @@ pub(super) struct PendingSendFinalization {
     pub(super) reasoning_raw: String,
     pub(super) latest_usage: Option<Value>,
     pub(super) ttft_ms: u64,
+    pub(super) first_prose_ms: Option<u64>,
+    pub(super) prompt_assemble_ms: Option<u64>,
+    pub(super) script_ms: Option<u64>,
     pub(super) total_ms: u64,
     pub(super) gen_ms: u64,
     pub(super) stream_warning: Option<String>,
@@ -3026,6 +3056,9 @@ pub(super) struct PendingContinueFinalization {
     pub(super) reasoning_raw: String,
     pub(super) latest_usage: Option<Value>,
     pub(super) ttft_ms: u64,
+    pub(super) first_prose_ms: Option<u64>,
+    pub(super) prompt_assemble_ms: Option<u64>,
+    pub(super) script_ms: Option<u64>,
     pub(super) total_ms: u64,
     pub(super) gen_ms: u64,
     pub(super) continue_warning: Option<String>,
@@ -3158,6 +3191,14 @@ mod disk_persistence_tests {
                 applied_regex_names: Vec::new(),
                 warnings: Vec::new(),
                 messages: Vec::new(),
+                spreset_messages: None,
+                dispatched_messages: Some(vec![PromptTraceMessage {
+                    role: "user".into(),
+                    source: "current_input".into(),
+                    content: "你好".into(),
+                }]),
+                dispatched_meta: None,
+                prefix_diff: None,
             }),
             updated_at: now,
         };
