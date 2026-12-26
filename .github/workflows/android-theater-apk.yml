@@ -87,10 +87,37 @@ jobs:
           npm --prefix elaina-rs/Web ci
           npm --prefix elaina-rs/Web run build
 
-      - name: Initialize Tauri Android project
+      - name: Initialize Tauri Android project & apply WindowInsets safe-area
         working-directory: elaina-rs/crates/theater-android
         run: |
+          set -euo pipefail
           tauri android init --ci
+          MAIN_KT="gen/android/app/src/main/java/com/elaina/theater/MainActivity.kt"
+          cat <<'EOF' > "${MAIN_KT}"
+          package com.elaina.theater
+
+          import android.os.Bundle
+          import android.view.View
+          import androidx.core.view.ViewCompat
+          import androidx.core.view.WindowInsetsCompat
+
+          class MainActivity : TauriActivity() {
+            override fun onCreate(savedInstanceState: Bundle?) {
+              super.onCreate(savedInstanceState)
+              val root = findViewById<View>(android.R.id.content)
+              ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+                val bars = insets.getInsets(
+                  WindowInsetsCompat.Type.systemBars()
+                    or WindowInsetsCompat.Type.displayCutout()
+                    or WindowInsetsCompat.Type.ime()
+                )
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                WindowInsetsCompat.CONSUMED
+              }
+            }
+          }
+          EOF
+          cat "${MAIN_KT}"
 
       - name: Build ARM64 APK
         working-directory: elaina-rs/crates/theater-android

@@ -1594,18 +1594,27 @@ export function TheaterCodexView({
       />
 
       {/* Codex Ledger Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCCAA8] bg-[#F3E8D3]/80 px-4 py-2.5">
-        <div className="flex items-center gap-4">
-          <div className="flex items-baseline gap-2">
-            <span className="text-[15px] font-semibold tracking-[0.06em] text-[#2B2015]">
-              藏书阁
-            </span>
-            <span className="text-[11px] tracking-[0.12em] text-[#8E7858]">
-              典籍卷轴 · 预设 / 世界书 / 正则 / 模型 / 墨韵
-            </span>
+      <div className="flex flex-col gap-2 border-b border-[#DCCAA8] bg-[#F3E8D3]/80 px-3 sm:px-4 py-2.5 md:flex-row md:flex-wrap md:items-center md:justify-between">
+        <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-center md:gap-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-baseline gap-2">
+              <span className="shrink-0 whitespace-nowrap text-[15px] font-semibold tracking-[0.06em] text-[#2B2015]">
+                藏书阁
+              </span>
+              <span className="hidden sm:inline truncate text-[11px] tracking-[0.12em] text-[#8E7858]">
+                典籍卷轴 · 预设 / 世界书 / 正则 / 模型 / 墨韵
+              </span>
+            </div>
+            {onClose && (
+              <div className="shrink-0 md:hidden">
+                <GrimoireButton variant="parchment" size="sm" onClick={onClose}>
+                  返回正页
+                </GrimoireButton>
+              </div>
+            )}
           </div>
 
-          <nav className="flex items-center gap-1 text-[12.5px]">
+          <nav className="flex w-full flex-nowrap items-center gap-1 overflow-x-auto pb-0.5 text-[12.5px] md:w-auto md:pb-0 [scrollbar-width:none]">
             {(
               [
                 ["presets", `叙事预设 (${presets.length})`],
@@ -1631,7 +1640,7 @@ export function TheaterCodexView({
                   key={key}
                   type="button"
                   onClick={() => setSection(key)}
-                  className={`border-b-2 px-2.5 py-1 transition-colors ${
+                  className={`shrink-0 whitespace-nowrap border-b-2 px-2.5 py-1 transition-colors cursor-pointer ${
                     active
                       ? "border-[#8E3535] font-medium text-[#7F2A2A]"
                       : "border-transparent text-[#6A5740] hover:text-[#2F2418]"
@@ -1644,16 +1653,18 @@ export function TheaterCodexView({
           </nav>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 empty:hidden">
           {notice && (
             <span className="rounded-[6px] border border-[#D4B98C] bg-[#FDF6E7] px-2.5 py-0.5 text-[11.5px] text-[#7A3528]">
               {notice}
             </span>
           )}
           {onClose && (
-            <GrimoireButton variant="parchment" size="sm" onClick={onClose}>
-              返回正页
-            </GrimoireButton>
+            <div className="hidden md:block">
+              <GrimoireButton variant="parchment" size="sm" onClick={onClose}>
+                返回正页
+              </GrimoireButton>
+            </div>
           )}
         </div>
       </div>
@@ -1686,7 +1697,7 @@ export function TheaterCodexView({
 
       {/* ── SECTION 1: PRESETS & PROMPT STACK ──────────────────────────── */}
       {section === "presets" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[240px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[240px_minmax(0,1fr)]">
           {/* Left preset index */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
             <div className="mb-2 flex items-center gap-2">
@@ -3738,7 +3749,7 @@ export function TheaterCodexView({
 
       {/* ── SECTION 2: WORLDBOOKS (LOREBOOK) ───────────────────────────── */}
       {section === "worldbooks" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[240px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[240px_minmax(0,1fr)]">
           {/* Left worldbook shelf */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
             <div className="mb-2 flex items-center gap-2">
@@ -4419,7 +4430,7 @@ export function TheaterCodexView({
 
       {/* ── SECTION 3: REGEX SCRIPTS ───────────────────────────────────── */}
       {section === "regex" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[260px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[260px_minmax(0,1fr)]">
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
             <div className="mb-2 flex rounded-[7px] border border-[#DFCEAE] bg-[#F5ECDB] p-0.5 text-[11px]">
               <button
@@ -4723,7 +4734,7 @@ export function TheaterCodexView({
 
       {/* ── SECTION 4: CUSTOMIZABLE INK TYPOGRAPHY (`墨韵排版`) ────────── */}
       {section === "typography" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 lg:grid-cols-[minmax(0,1.2fr)_minmax(280px,0.8fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 lg:overflow-hidden lg:grid-cols-[minmax(0,1.2fr)_minmax(280px,0.8fr)]">
           {/* Left: Reference Palettes + Global Size + Per-Role Ink Controls */}
           <div className={`${cardBg} flex min-h-0 flex-col overflow-hidden`}>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3.5">
@@ -5266,7 +5277,7 @@ export function TheaterCodexView({
 
       {/* ── SECTION 4.5: PER-MODEL DEDICATED PROFILES ────────────────────── */}
       {section === "models" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[260px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[260px_minmax(0,1fr)]">
           {/* Left: Saved Model Profiles + Quick-Add from Configured Models */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5 gap-2`}>
             <GrimoireButton
@@ -5941,7 +5952,7 @@ export function TheaterCodexView({
 
       {/* ── SECTION 5: USER PERSONAS ──────────────────────────────────── */}
       {section === "personas" && (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[240px_minmax(0,1fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[240px_minmax(0,1fr)]">
           {/* Left persona list */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
             <GrimoireButton
@@ -6113,7 +6124,7 @@ export function TheaterCodexView({
           </div>
 
           {previewTrace ? (
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-[300px_minmax(0,1fr)]">
+            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto lg:overflow-hidden lg:grid-cols-[300px_minmax(0,1fr)]">
               {/* Left: summary + lorebook hits */}
               <div className={`${cardBg} flex min-h-0 flex-col gap-3 overflow-y-auto p-3`}>
                 <div className="space-y-1 text-[12px]">

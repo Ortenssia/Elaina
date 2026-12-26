@@ -84,6 +84,16 @@
   border-radius: 10px;
 }
 
+.theater-book-spread.is-maximized-stage {
+  border-width: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+.theater-book-spread.is-maximized-stage .theater-folio-right {
+  border-radius: 0 !important;
+}
+
 .theater-folio-right.tavern-compat-surface {
   background-color: #faf9f7;
   background-image: none;
@@ -841,15 +851,26 @@
 .grimoire-subtab-bar {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 18px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
   border-bottom: 1px solid rgba(184, 150, 94, 0.42);
   padding-bottom: 1px;
+}
+
+.grimoire-subtab-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .grimoire-subtab {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   gap: 6px;
   padding: 5px 2px 7px;
   border: none;
@@ -1237,13 +1258,94 @@
   .theater-book-spread.has-status-dock {
     grid-template-columns: clamp(200px, 24%, 250px) minmax(0, 1fr);
   }
+  .theater-book-spread.no-left-folio.has-status-dock {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .theater-folio-dock {
     position: absolute;
-    inset: 0 0 0 auto;
+    inset: 42px 0 0 auto;
     width: min(390px, 88%);
+    border-top: 1px solid rgba(197, 162, 101, 0.36);
+    border-top-left-radius: 10px;
     z-index: 38;
     box-shadow: -14px 0 36px rgba(42, 28, 16, 0.24);
   }
+}
+
+/* Dynamic overlay dock mode when side-by-side docking would shrink the main stage below 880px */
+.theater-book-spread.has-status-dock.dock-overlay-mode {
+  grid-template-columns: clamp(224px, 26%, 295px) minmax(0, 1fr);
+}
+.theater-book-spread.no-left-folio.has-status-dock.dock-overlay-mode {
+  grid-template-columns: minmax(0, 1fr);
+}
+.theater-book-spread.has-status-dock.dock-overlay-mode .theater-folio-right {
+  border-radius: 0 11px 11px 0;
+}
+.theater-book-spread.no-left-folio.has-status-dock.dock-overlay-mode .theater-folio-right {
+  border-radius: 11px;
+}
+.theater-book-spread.has-status-dock.dock-overlay-mode .theater-folio-dock {
+  position: absolute;
+  inset: 42px 0 0 auto;
+  width: var(--theater-dock-width, min(420px, 86%));
+  max-width: 86%;
+  border-top: 1px solid rgba(197, 162, 101, 0.36);
+  border-top-left-radius: 10px;
+  z-index: 38;
+  box-shadow: -14px 0 36px rgba(42, 28, 16, 0.24);
+}
+
+/* ============================================================================
+ * Immersive Zen Full-Canvas Mode (`data-zen-mode="1"`)
+ * ============================================================================ */
+
+.theater-stage-root[data-zen-mode="1"] .theater-book-spread {
+  border-width: 0;
+  border-radius: 6px;
+}
+
+.theater-stage-root[data-zen-mode="1"] .theater-folio-right {
+  border-radius: 6px;
+}
+
+.theater-zen-corner-bar {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 46;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 9999px;
+  border: 1px solid rgba(197, 162, 101, 0.45);
+  background: rgba(251, 247, 238, 0.88);
+  color: #3b2c1d;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 16px rgba(48, 34, 18, 0.14);
+  opacity: 0.48;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.theater-zen-corner-bar:hover,
+.theater-zen-corner-bar:focus-within {
+  opacity: 1;
+}
+
+.theater-stage-root[data-modern-chrome="1"] .theater-zen-corner-bar {
+  border-color: var(--card-border, rgba(148, 163, 184, 0.34));
+  background: rgba(255, 255, 255, 0.88);
+  color: #1f2328;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+}
+
+.theater-stage-root[data-adaptive-dark="1"] .theater-zen-corner-bar,
+.theater-stage-root[data-stage-theme="nocturne"] .theater-zen-corner-bar {
+  border-color: var(--card-border, rgba(148, 163, 184, 0.28));
+  background: rgba(27, 29, 34, 0.88);
+  color: #e5e7eb;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.44);
 }
 
 /* ============================================================================
@@ -2752,13 +2854,21 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] [class*="text-[#8E7757]
     padding-right: 4px !important;
   }
 
-  .theater-stage-root aside.theater-subpanel {
+  .theater-stage-root aside.theater-subpanel,
+  .theater-stage-root .theater-mobile-fullscreen-overlay {
+    top: 0 !important;
+    bottom: 0 !important;
     left: 0 !important;
     right: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
+    z-index: 60 !important;
+    border-radius: 0 !important;
+    border-top-width: 0 !important;
     border-left-width: 0 !important;
     border-right-width: 0 !important;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   .theater-stage-root .theater-modern-send-btn,

@@ -343,6 +343,9 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        style={{
+          paddingBottom: "env(safe-area-inset-bottom, 0px)",
+        }}
         className="grimoire-sheet theater-subpanel flex max-h-[92dvh] w-full max-w-full sm:max-w-[548px] flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[#C5A265]/70 bg-[#FAF4E8] text-[#2F2418] shadow-[0_22px_54px_rgba(32,20,10,0.34)]"
       >
         {/* Header */}

@@ -611,7 +611,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
 
       {/* Integrated Character Card Authoring Workbench (`写卡工坊`) */}
       {p.workshopOpen && (
-        <div className="absolute inset-x-3 bottom-3 top-[52px] z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
+        <div className="theater-mobile-fullscreen-overlay absolute inset-x-3 bottom-3 top-[52px] z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
           <React.Suspense
             fallback={
               <div className="parchment-page theater-subpanel flex h-full w-full items-center justify-center rounded-2xl border border-[#C5A265]/45 text-xs text-[#7D6E5F]">
@@ -647,7 +647,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
 
       {/* Sunlit Parchment Codex Overlay (`藏书阁`: Presets / Worldbooks / Regex / Prompt Inspector) */}
       {p.codexOpen && (
-        <div className="absolute inset-x-3 bottom-3 top-[52px] z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
+        <div className="theater-mobile-fullscreen-overlay absolute inset-x-3 bottom-3 top-[52px] z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
           <React.Suspense
             fallback={
               <div className="parchment-page theater-subpanel flex h-full w-full items-center justify-center rounded-2xl border border-[#C5A265]/45 text-xs text-[#7D6E5F]">

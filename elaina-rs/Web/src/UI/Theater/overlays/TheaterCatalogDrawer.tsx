@@ -12,6 +12,7 @@ import { GrimoireButton } from "../../Grimoire/GrimoireControls";
 import { theaterFoley } from "../theaterFoley";
 import { analyzeCardCompatibility } from "../cardCompatibility";
 import { classifyTheaterPreset, classifyTheaterWorldbook } from "../theaterAssetBadges";
+import { isTheaterMobileRuntime } from "../utils/mobileRuntime";
 
 export interface TheaterBookcaseEntry {
   card: TheaterCharacterCard;
@@ -669,11 +670,11 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
       )}
 
       {/* Main Split Body: Left Bookshelf Wall + Right Reading Desk */}
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row overflow-hidden">
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row overflow-y-auto md:overflow-hidden">
         {/* LEFT PANE: Physical Bookshelf Wall / Compact Spine List */}
         <section
           ref={shelfWallRef}
-          className="theater-bookshelf-wall flex min-h-0 min-w-0 flex-1 flex-col border-b md:border-b-0 md:border-r border-[#C5A265]/35"
+          className="theater-bookshelf-wall flex min-h-0 min-w-0 max-h-[38dvh] md:max-h-none shrink-0 md:shrink md:flex-1 flex-col border-b md:border-b-0 md:border-r border-[#C5A265]/35"
         >
           <div className="flex shrink-0 items-center justify-between px-4 py-1.5 text-[11px] text-[#7D6C5C]">
             <span>
@@ -1005,7 +1006,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
         {/* RIGHT PANE: Open Book Reading Desk (Selected Card Details & Conversations) */}
         <section
           data-testid="bookshelf-desk"
-          className="theater-bookshelf-desk flex min-h-0 w-full md:w-[370px] lg:w-[420px] shrink-0 flex-col overflow-hidden"
+          className="theater-bookshelf-desk flex min-h-0 w-full md:w-[370px] lg:w-[420px] shrink-0 flex-col overflow-visible md:overflow-hidden"
         >
           {selectedCard && selectedEntry ? (
             <>
@@ -1151,28 +1152,30 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                     </GrimoireButton>
                   )}
 
-                  <GrimoireButton
-                    variant="parchment"
-                    size="xs"
-                    onClick={() => {
-                      theaterFoley.playClick("soft");
-                      if (isEditingSelectedVoice) {
-                        setEditingVoiceCardId(null);
-                      } else {
-                        setEditingVoiceCardId(selectedCard.id);
-                        setVoiceDraftMode(
-                          selectedCard.voiceBinding?.provider === "gpt-sovits-v5turbo"
-                            ? "gpt-sovits-v5turbo"
-                            : "default",
-                        );
-                        setVoiceDraftModel(selectedCard.voiceBinding?.model ?? "");
-                        setVoiceDraftLang(selectedCard.voiceBinding?.language ?? "ja");
-                        setVoiceDraftRefAudio(selectedCard.voiceBinding?.refAudioPath ?? "");
-                      }
-                    }}
-                  >
-                    声线
-                  </GrimoireButton>
+                  {!isTheaterMobileRuntime() && (
+                    <GrimoireButton
+                      variant="parchment"
+                      size="xs"
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        if (isEditingSelectedVoice) {
+                          setEditingVoiceCardId(null);
+                        } else {
+                          setEditingVoiceCardId(selectedCard.id);
+                          setVoiceDraftMode(
+                            selectedCard.voiceBinding?.provider === "gpt-sovits-v5turbo"
+                              ? "gpt-sovits-v5turbo"
+                              : "default",
+                          );
+                          setVoiceDraftModel(selectedCard.voiceBinding?.model ?? "");
+                          setVoiceDraftLang(selectedCard.voiceBinding?.language ?? "ja");
+                          setVoiceDraftRefAudio(selectedCard.voiceBinding?.refAudioPath ?? "");
+                        }
+                      }}
+                    >
+                      声线
+                    </GrimoireButton>
+                  )}
 
                   {selectedCard.id !== "companion.elaina" &&
                     (confirmDeleteCardId === selectedCard.id ? (
@@ -1207,7 +1210,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                 </div>
 
                 {/* Inline Voice Binding Editor */}
-                {isEditingSelectedVoice && (
+                {!isTheaterMobileRuntime() && isEditingSelectedVoice && (
                   <div className="grimoire-folio-pane flex flex-col gap-1.5 p-2.5 text-[11.5px]">
                     <div className="flex items-center gap-1.5">
                       <select
