@@ -6186,7 +6186,7 @@ fn serialize_session_for_ipc_dedups_repeated_metadata_and_extra_blobs_losslessly
     });
 
     sess.chat_metadata
-        .insert("catgod_oracle".into(), shared_oracle.clone());
+        .insert("custom_plugin_state".into(), shared_oracle.clone());
 
     let template_node = sess.story_nodes[0].clone();
     sess.story_nodes.clear();
@@ -6199,14 +6199,14 @@ fn serialize_session_for_ipc_dedups_repeated_metadata_and_extra_blobs_losslessly
         node.stage_turn.id = nid.clone();
         node.user_input = (i > 0).then(|| format!("回合 {i}"));
 
-        // First 12 nodes share identical `chat_metadata.catgod_oracle` (Pass 1 dedup).
+        // First 12 nodes share identical `chat_metadata.custom_plugin_state` (Pass 1 dedup).
         // Last 4 nodes vary `updatedAt` while sharing identical `ledger` (Pass 2 nested dedup).
         let mut cm = serde_json::Map::new();
         if i < 12 {
-            cm.insert("catgod_oracle".into(), shared_oracle.clone());
+            cm.insert("custom_plugin_state".into(), shared_oracle.clone());
         } else {
             cm.insert(
-                "catgod_oracle".into(),
+                "custom_plugin_state".into(),
                 json!({
                     "schema": 1,
                     "updatedAt": 1700000000 + i,
@@ -6216,11 +6216,11 @@ fn serialize_session_for_ipc_dedups_repeated_metadata_and_extra_blobs_losslessly
         }
         node.chat_metadata = Some(cm);
 
-        // Every node has unique `extra.catgod_oracle.updatedAt` while sharing identical nested
+        // Every node has unique `extra.custom_plugin_state.updatedAt` while sharing identical nested
         // `activePostHistBlocks` (Pass 2 nested dedup on `extra`).
         let mut ex = serde_json::Map::new();
         ex.insert(
-            "catgod_oracle".into(),
+            "custom_plugin_state".into(),
             json!({
                 "schema": 1,
                 "updatedAt": 1800000000 + i,
@@ -6255,38 +6255,41 @@ fn serialize_session_for_ipc_dedups_repeated_metadata_and_extra_blobs_losslessly
 
     // Rehydrate like frontend `hydrateDerivedSessionTurns` and verify 100% lossless equality!
     let top_cm = resolve_refs_like_frontend(ipc_val.get("chatMetadata").unwrap(), blobs);
-    assert_eq!(top_cm.get("catgod_oracle"), Some(&shared_oracle));
+    assert_eq!(top_cm.get("custom_plugin_state"), Some(&shared_oracle));
 
     let ipc_nodes = ipc_val.get("storyNodes").and_then(Value::as_array).unwrap();
     assert_eq!(ipc_nodes.len(), 16);
     for (i, node_val) in ipc_nodes.iter().enumerate() {
         let cm = resolve_refs_like_frontend(node_val.get("chatMetadata").unwrap(), blobs);
         if i < 12 {
-            assert_eq!(cm.get("catgod_oracle"), Some(&shared_oracle));
+            assert_eq!(cm.get("custom_plugin_state"), Some(&shared_oracle));
         } else {
             assert_eq!(
-                cm.get("catgod_oracle").and_then(|v| v.get("updatedAt")),
+                cm.get("custom_plugin_state").and_then(|v| v.get("updatedAt")),
                 Some(&json!(1700000000 + i))
             );
             assert_eq!(
-                cm.get("catgod_oracle").and_then(|v| v.get("ledger")),
+                cm.get("custom_plugin_state").and_then(|v| v.get("ledger")),
                 Some(&shared_ledger)
             );
         }
         let ex = resolve_refs_like_frontend(node_val.get("extra").unwrap(), blobs);
         assert_eq!(
-            ex.get("catgod_oracle").and_then(|v| v.get("updatedAt")),
+            ex.get("custom_plugin_state").and_then(|v| v.get("updatedAt")),
             Some(&json!(1800000000 + i))
         );
         assert_eq!(
-            ex.get("catgod_oracle")
+            ex.get("custom_plugin_state")
                 .and_then(|v| v.get("activePostHistBlocks")),
             Some(&shared_extra_post_hist)
         );
     }
 
     // In-memory `TheaterSession` and disk serialization must remain completely un-deduplicated!
-    assert_eq!(sess.chat_metadata.get("catgod_oracle"), Some(&shared_oracle));
+    assert_eq!(
+        sess.chat_metadata.get("custom_plugin_state"),
+        Some(&shared_oracle)
+    );
     let disk_val = serde_json::to_value(TheaterSessionDiskRef::from_session(&sess)).unwrap();
     assert!(
         disk_val.get("ipcDedupBlobs").is_none(),

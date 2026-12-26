@@ -119,6 +119,13 @@ export default function PresetsTab({
 
   const presetImportRef = useRef<HTMLInputElement | null>(null);
   const presetBlockTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const presetEditorScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (presetEditorScrollRef.current) {
+      presetEditorScrollRef.current.scrollTop = 0;
+    }
+  }, [selectedPresetId, presetSubTab]);
 
   useEffect(() => {
     if (initialPresetSubTab) {
@@ -909,7 +916,10 @@ export default function PresetsTab({
             </div>
           )}
 
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+          <div
+            ref={presetEditorScrollRef}
+            className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4"
+          >
             {presetSubTab === "basic" ? (
               <>
                 {/* Row 1: Preset Name + Output Length Stamps */}
@@ -1207,37 +1217,6 @@ export default function PresetsTab({
                     </div>
                   </div>
 
-                  {/* Search & Enabled-Only Filter Bar */}
-                  <div className="mb-2 flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      className={`${inputCls} !w-56 flex-1 min-w-[160px]`}
-                      placeholder="搜索槽位名称 / 文本 / 角色…"
-                      value={promptSearch}
-                      onChange={(e) => setPromptSearch(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setPromptEnabledOnly((v) => !v)}
-                      className={`grimoire-choice-plate px-2.5 py-1 text-[12.5px] cursor-pointer ${
-                        promptEnabledOnly ? "active text-[#7C2432] font-medium" : "text-[#584530]"
-                      }`}
-                    >
-                      {promptEnabledOnly ? "● 仅看已启用" : "○ 仅看已启用"}
-                    </button>
-                    {(() => {
-                      const enabledList = presetDraft.prompts.filter((p) => p.enabled);
-                      const sysCnt = enabledList.filter((p) => p.role === "system").length;
-                      const usrCnt = enabledList.filter((p) => p.role === "user").length;
-                      const astCnt = enabledList.filter((p) => p.role === "assistant").length;
-                      return (
-                        <span className="text-[12px] font-mono text-[#7D684A]">
-                          sys {sysCnt} · usr {usrCnt} · ast {astCnt}
-                        </span>
-                      );
-                    })()}
-                  </div>
-
                   {(() => {
                     const isDividerBlock = (blk: TheaterPromptBlock): boolean => {
                       if (blk.marker) return false;
@@ -1282,6 +1261,15 @@ export default function PresetsTab({
                       groups.push(current);
                     }
                     const useGrouped = groups.length > 1;
+                    const matchesFilter = (blk: TheaterPromptBlock): boolean => {
+                      if (promptEnabledOnly && !blk.enabled) return false;
+                      if (!query) return true;
+                      return (
+                        blk.name.toLowerCase().includes(query) ||
+                        blk.role.toLowerCase().includes(query) ||
+                        blk.content.toLowerCase().includes(query)
+                      );
+                    };
                     const toggleGroupEnabled = (entries: PromptEntry[], enableAll: boolean) => {
                       const idSet = new Set(entries.map((e) => e.blk.id));
                       setPresetDraft((prev) =>
@@ -1295,19 +1283,75 @@ export default function PresetsTab({
                           : prev,
                       );
                     };
+                    const visibleToggleableEntries = groups
+                      .flatMap((grp) => grp.items)
+                      .filter(({ blk }) => !blk.marker && matchesFilter(blk));
+                    const showBatchFilterButtons =
+                      (Boolean(query) || promptEnabledOnly || !useGrouped) &&
+                      visibleToggleableEntries.length > 0;
+                    const enabledList = presetDraft.prompts.filter((p) => p.enabled);
+                    const sysCnt = enabledList.filter((p) => p.role === "system").length;
+                    const usrCnt = enabledList.filter((p) => p.role === "user").length;
+                    const astCnt = enabledList.filter((p) => p.role === "assistant").length;
 
                     return (
-                      <div className="space-y-2">
-                        {groups.map((grp) => {
-                          const visibleItems = grp.items.filter(({ blk }) => {
-                            if (promptEnabledOnly && !blk.enabled) return false;
-                            if (!query) return true;
-                            return (
-                              blk.name.toLowerCase().includes(query) ||
-                              blk.role.toLowerCase().includes(query) ||
-                              blk.content.toLowerCase().includes(query)
-                            );
-                          });
+                      <>
+                        {/* Search & Enabled-Only Filter Bar */}
+                        <div className="mb-2 flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            className={`${inputCls} !w-56 flex-1 min-w-[160px]`}
+                            placeholder="搜索槽位名称 / 文本 / 角色…"
+                            value={promptSearch}
+                            onChange={(e) => setPromptSearch(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape" && promptSearch) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setPromptSearch("");
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setPromptEnabledOnly((v) => !v)}
+                            className={`grimoire-choice-plate px-2.5 py-1 text-[12.5px] cursor-pointer ${
+                              promptEnabledOnly
+                                ? "active text-[#7C2432] font-medium"
+                                : "text-[#584530]"
+                            }`}
+                          >
+                            {promptEnabledOnly ? "● 仅看已启用" : "○ 仅看已启用"}
+                          </button>
+                          {showBatchFilterButtons && (
+                            <div className="flex items-center gap-1.5 text-[12px]">
+                              <button
+                                type="button"
+                                disabled={visibleToggleableEntries.every((e) => e.blk.enabled)}
+                                onClick={() => toggleGroupEnabled(visibleToggleableEntries, true)}
+                                className="text-[#38487E] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                筛选全开
+                              </button>
+                              <span className="text-[#C5A265]/60">·</span>
+                              <button
+                                type="button"
+                                disabled={visibleToggleableEntries.every((e) => !e.blk.enabled)}
+                                onClick={() => toggleGroupEnabled(visibleToggleableEntries, false)}
+                                className="text-[#8A4A36] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                筛选全关
+                              </button>
+                            </div>
+                          )}
+                          <span className="text-[12px] font-mono text-[#7D684A]">
+                            sys {sysCnt} · usr {usrCnt} · ast {astCnt}
+                          </span>
+                        </div>
+
+                        <div className="space-y-2">
+                          {groups.map((grp) => {
+                            const visibleItems = grp.items.filter(({ blk }) => matchesFilter(blk));
                           if (query && visibleItems.length === 0) return null;
                           if (promptEnabledOnly && visibleItems.length === 0) return null;
                           const enabledInGroup = grp.items.filter((e) => e.blk.enabled).length;
@@ -1623,7 +1667,8 @@ export default function PresetsTab({
                             </div>
                           );
                         })}
-                      </div>
+                        </div>
+                      </>
                     );
                   })()}
                 </div>

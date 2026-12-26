@@ -172,6 +172,7 @@ fn resolve_kokoro_voice_expr(params: Option<&Value>, configured_model: &str) -> 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_tts_cache_seed(
     provider_name: &str,
     model_identity: &str,
@@ -184,6 +185,8 @@ fn build_tts_cache_seed(
     outfit_identity: Option<&str>,
     assist_text: Option<&str>,
     prosody_anchor: Option<&str>,
+    voice_override: Option<&str>,
+    ref_audio_override: Option<&Path>,
 ) -> String {
     let mut cache_seed = format!(
         "tts-v3|{}|{}|{}|{}|{}|{:.4}|{:.2}|{:.2}|{:.2}|{:.2}{}",
@@ -204,6 +207,15 @@ fn build_tts_cache_seed(
     }
     if let Some(anchor) = prosody_anchor {
         cache_seed.push_str(&format!("|anchor={anchor}"));
+    }
+    if let Some(voice) = voice_override.map(str::trim).filter(|s| !s.is_empty()) {
+        cache_seed.push_str(&format!("|voice={voice}"));
+    }
+    if let Some(ref_path) = ref_audio_override {
+        let ref_str = ref_path.to_string_lossy().replace('\\', "/");
+        if !ref_str.trim().is_empty() {
+            cache_seed.push_str(&format!("|ref={ref_str}"));
+        }
     }
     cache_seed
 }
@@ -626,6 +638,13 @@ impl TtsService {
             None
         };
 
+        let voice_override = params
+            .as_ref()
+            .and_then(|p| p.get("voice"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ref_audio_cache_override = explicit_ref_audio.map(|_| ref_audio.as_path());
         let cache_tuning = outfit_style_bert_tuning.unwrap_or_default();
         let mut cache_seed = build_tts_cache_seed(
             &provider_name,
@@ -639,6 +658,8 @@ impl TtsService {
             outfit_identity.as_deref(),
             assist_text.as_deref(),
             prosody_anchor.as_deref(),
+            voice_override,
+            ref_audio_cache_override,
         );
         if is_indextts25 {
             cache_seed.push_str(&build_indextts25_cache_suffix(
@@ -786,7 +807,7 @@ impl TtsService {
                 &model_identity,
                 &clean,
                 synthesis_speed.unwrap_or(1.0),
-                params.as_ref().and_then(|p| p.get("voice")).and_then(Value::as_str),
+                voice_override,
             )
             .await?
         };
@@ -1629,6 +1650,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         );
         let seed_b = build_tts_cache_seed(
             KOKORO_ZH_PROVIDER_ID,
@@ -1639,6 +1662,8 @@ mod tests {
             Some(1.0),
             None,
             &tuning,
+            None,
+            None,
             None,
             None,
             None,
@@ -1655,9 +1680,159 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         );
         assert_ne!(fnv1a_64(seed_a.as_bytes()), fnv1a_64(seed_b.as_bytes()));
         assert_ne!(fnv1a_64(seed_a.as_bytes()), fnv1a_64(seed_c.as_bytes()));
+    }
+
+    #[test]
+    fn tts_cache_seed_distinguishes_voice_override_and_ref_audio_path() {
+        let tuning = StyleBertVoiceTuning::default();
+
+        // Remote OpenAI-compatible TTS: distinct `voice` overrides must not collide on identical text.
+        let remote_default = build_tts_cache_seed(
+            "OpenAI",
+            "tts-1",
+            "zh",
+            "同一句台词",
+            "Normal",
+            Some(1.0),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let remote_blank_voice = build_tts_cache_seed(
+            "OpenAI",
+            "tts-1",
+            "zh",
+            "同一句台词",
+            "Normal",
+            Some(1.0),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+            Some("   "),
+            None,
+        );
+        let remote_alloy = build_tts_cache_seed(
+            "OpenAI",
+            "tts-1",
+            "zh",
+            "同一句台词",
+            "Normal",
+            Some(1.0),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+            Some("alloy"),
+            None,
+        );
+        let remote_nova = build_tts_cache_seed(
+            "OpenAI",
+            "tts-1",
+            "zh",
+            "同一句台词",
+            "Normal",
+            Some(1.0),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+            Some("nova"),
+            None,
+        );
+        assert_eq!(remote_default, remote_blank_voice);
+        assert!(remote_alloy.ends_with("|voice=alloy"));
+        assert!(remote_nova.ends_with("|voice=nova"));
+        assert_ne!(remote_alloy, remote_nova);
+        assert_ne!(remote_default, remote_alloy);
+        assert_ne!(fnv1a_64(remote_alloy.as_bytes()), fnv1a_64(remote_nova.as_bytes()));
+
+        // Native/generic TTS: distinct explicit `ref_audio_path` values must not collide,
+        // and Windows/POSIX path separators normalize identically.
+        let ref_a = Path::new("Characters/Elaina/Voice/Normal.wav");
+        let ref_a_win = Path::new(r"Characters\Elaina\Voice\Normal.wav");
+        let ref_b = Path::new("Characters/Elaina/Voice/Sweet.wav");
+        let native_no_ref = build_tts_cache_seed(
+            NATIVE_TTS_PROVIDER_ID,
+            "elaina-native",
+            "ja",
+            "こんにちは。",
+            "Normal",
+            Some(1.0),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let native_ref_a = build_tts_cache_seed(
+            NATIVE_TTS_PROVIDER_ID,
+            "elaina-native",
+            "ja",
+            "こんにちは。",
+            "Normal",
+            Some(1.0),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+            None,
+            Some(ref_a),
+        );
+        let native_ref_a_win = build_tts_cache_seed(
+            NATIVE_TTS_PROVIDER_ID,
+            "elaina-native",
+            "ja",
+            "こんにちは。",
+            "Normal",
+            Some(1.0),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+            None,
+            Some(ref_a_win),
+        );
+        let native_ref_b = build_tts_cache_seed(
+            NATIVE_TTS_PROVIDER_ID,
+            "elaina-native",
+            "ja",
+            "こんにちは。",
+            "Normal",
+            Some(1.0),
+            None,
+            &tuning,
+            None,
+            None,
+            None,
+            None,
+            Some(ref_b),
+        );
+        assert_eq!(native_ref_a, native_ref_a_win);
+        assert!(native_ref_a.ends_with("|ref=Characters/Elaina/Voice/Normal.wav"));
+        assert!(native_ref_b.ends_with("|ref=Characters/Elaina/Voice/Sweet.wav"));
+        assert_ne!(native_no_ref, native_ref_a);
+        assert_ne!(native_ref_a, native_ref_b);
+        assert_ne!(
+            fnv1a_64(native_ref_a.as_bytes()),
+            fnv1a_64(native_ref_b.as_bytes())
+        );
     }
 
     #[test]

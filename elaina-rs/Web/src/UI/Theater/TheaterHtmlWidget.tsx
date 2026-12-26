@@ -370,6 +370,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   // owner element's. The sandbox document stays `normal` (light) until the mount handshake applies
   // the stage theme, so the owner only adopts the stage scheme after that handshake.
   const [themeHandshakeDone, setThemeHandshakeDone] = useState(false);
+  const [scriptsReady, setScriptsReady] = useState(false);
 
   useEffect(() => {
     if (!lazyMount || isVisibleToMount) return;
@@ -616,6 +617,17 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     setHealth(null);
     setDiagExpanded(false);
     setThemeHandshakeDone(false);
+    setScriptsReady(false);
+    // StrictMode / remount safety: restore `hostUrl` if a prior cleanup reset `src` to `about:blank`
+    // on the same reused iframe element.
+    const existingFrame = iframeRef.current;
+    if (existingFrame && existingFrame.getAttribute("src") === "about:blank" && hostUrl) {
+      try {
+        existingFrame.src = hostUrl;
+      } catch {
+        // ignore
+      }
+    }
 
     const reportHydrationCapability = (cap: SandboxSessionHydrationCapability | undefined) => {
       if (!isSessionScriptHostRef.current || !cap || typeof cap !== "object") return;
@@ -739,6 +751,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           break;
         }
         case "elaina_sandbox_scripts_ready": {
+          setScriptsReady(true);
           if (isSessionScriptHostRef.current) {
             reportHydrationCapability(msg.sessionHydrationCapability);
             if (sessionIdRef.current) {
@@ -922,6 +935,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           break;
         }
         case "elaina_sandbox_health": {
+          setScriptsReady(true);
           setHealth(msg.health);
           break;
         }
@@ -1149,6 +1163,30 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     window.addEventListener("message", onMessage);
     return () => {
       window.removeEventListener("message", onMessage);
+      // Clean teardown: signal sandbox observers/audio to dispose and reset iframe to `about:blank`
+      // so WebView2/Chromium releases decoded media/WebGL buffers promptly on unmount or reload.
+      const teardownFrame = iframeRef.current;
+      if (teardownFrame) {
+        const targetOrigin =
+          sandboxEnv.isIsolatedOrigin && sandboxEnv.origin ? sandboxEnv.origin : "*";
+        try {
+          teardownFrame.contentWindow?.postMessage(
+            {
+              channel: SANDBOX_CHANNEL,
+              instanceId,
+              type: "elaina_sandbox_teardown",
+            },
+            targetOrigin,
+          );
+        } catch {
+          // ignore if frame already unloaded
+        }
+        try {
+          teardownFrame.src = "about:blank";
+        } catch {
+          // ignore
+        }
+      }
       for (const pending of pendingPromptReadyRef.current.values()) {
         window.clearTimeout(pending.timerId);
         pending.resolve([]);
@@ -1402,23 +1440,54 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           </div>
         </div>
       ) : isVisibleToMount ? (
-        <iframe
-          key={instanceId}
-          ref={iframeRef}
-          title={widget.name}
-          scrolling="no"
-          allow="autoplay"
-          sandbox={sandboxEnv.isIsolatedOrigin ? "allow-scripts allow-same-origin" : "allow-scripts"}
-          src={hostUrl}
-          style={{
-            height: `${frameHeight}px`,
-            colorScheme: themeHandshakeDone
-              ? resolveSmartThemeTokens(seed.stageTheme, seed.cardAccent).colorScheme
-              : "light",
-          }}
-          data-sandbox-theme-ready={themeHandshakeDone ? "1" : "0"}
-          className={`block w-full border-0 bg-transparent overflow-hidden ${className}`}
-        />
+        <div className="relative w-full">
+          <iframe
+            key={instanceId}
+            ref={iframeRef}
+            title={widget.name}
+            scrolling="no"
+            allow="autoplay"
+            sandbox={sandboxEnv.isIsolatedOrigin ? "allow-scripts allow-same-origin" : "allow-scripts"}
+            src={hostUrl}
+            style={{
+              height: `${frameHeight}px`,
+              colorScheme: themeHandshakeDone
+                ? resolveSmartThemeTokens(seed.stageTheme, seed.cardAccent).colorScheme
+                : "light",
+            }}
+            data-sandbox-theme-ready={themeHandshakeDone ? "1" : "0"}
+            className={`block w-full border-0 bg-transparent overflow-hidden ${className}`}
+          />
+          {!scriptsReady && !isSessionScriptHost && (
+            <div
+              aria-hidden="true"
+              data-elaina-sandbox-loading="1"
+              className={`pointer-events-none absolute inset-0 flex flex-col justify-center gap-2 rounded-lg px-4 py-3 ${
+                isDarkDiagSurface
+                  ? "bg-[#1A1D24]/70"
+                  : isModernDiagSurface
+                    ? "bg-[#F8FAFC]/75"
+                    : "bg-[#FAF3E4]/75"
+              }`}
+            >
+              <div
+                className={`h-3 w-1/3 animate-pulse rounded ${
+                  isDarkDiagSurface ? "bg-white/12" : "bg-[#C8AE82]/35"
+                }`}
+              />
+              <div
+                className={`h-2.5 w-3/4 animate-pulse rounded ${
+                  isDarkDiagSurface ? "bg-white/8" : "bg-[#C8AE82]/25"
+                }`}
+              />
+              <div
+                className={`h-2.5 w-1/2 animate-pulse rounded ${
+                  isDarkDiagSurface ? "bg-white/8" : "bg-[#C8AE82]/20"
+                }`}
+              />
+            </div>
+          )}
+        </div>
       ) : (
         <div
           style={{ height: `${Math.max(minHeight, 120)}px` }}

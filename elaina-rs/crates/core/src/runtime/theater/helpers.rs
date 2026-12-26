@@ -119,6 +119,28 @@ pub(super) fn compute_effective_lorebook_scan_window(
     max_depth.clamp(MIN_LOREBOOK_SCAN_WINDOW, MAX_LOREBOOK_SCAN_WINDOW)
 }
 
+fn clean_text_for_lorebook_scan(raw: &str) -> String {
+    static STYLE_SCRIPT_BLOCK_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?is)<(?:style|script)\b[^>]*>[\s\S]*?</(?:style|script)\s*>")
+                .expect("valid lorebook style/script strip regex")
+        });
+    static HTML_TAG_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<[^>]+>").expect("valid lorebook html strip regex")
+    });
+
+    let mut text = if raw.contains('<') {
+        STYLE_SCRIPT_BLOCK_RE.replace_all(raw, "").into_owned()
+    } else {
+        raw.to_string()
+    };
+    text = strip_status_blocks_for_prompt(&text);
+    if text.contains('<') {
+        text = HTML_TAG_RE.replace_all(&text, "").into_owned();
+    }
+    text.trim().to_string()
+}
+
 pub(super) fn build_turn_text_windows(turns: &[TheaterTurn], max_turns: usize) -> Vec<String> {
     turns
         .iter()
@@ -127,11 +149,12 @@ pub(super) fn build_turn_text_windows(turns: &[TheaterTurn], max_turns: usize) -
         .rev()
         .map(|turn| {
             if let Some(input) = &turn.user_input {
-                format!("玩家: {input}")
+                clean_text_for_lorebook_scan(input)
             } else {
                 turn.beats
                     .iter()
-                    .map(|b| format!("{}: {}", b.speaker_id, b.display_text))
+                    .map(|b| clean_text_for_lorebook_scan(&b.display_text))
+                    .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n")
             }
@@ -2012,7 +2035,10 @@ pub(super) async fn build_turn_assembly_with_extras(
         .filter(|s| !s.is_empty())
     {
         if turn_texts.is_empty() {
-            turn_texts.push(format!("{}: {seed_prose}", card.name));
+            let cleaned_seed = clean_text_for_lorebook_scan(seed_prose);
+            if !cleaned_seed.is_empty() {
+                turn_texts.push(cleaned_seed);
+            }
         }
     }
     let e5_retriever =
@@ -2157,13 +2183,49 @@ pub(super) async fn build_turn_assembly_with_extras(
         user_text,
     );
     final_lore_hits.extend(persona_dossier_hits);
-    let universal_state_hits = build_universal_state_lorebook_hits(
+    let universal_state_hits = build_universal_state_lorebook_hits_with_player(
         session,
         card,
         worldbooks,
         ordered_stage_ids.last().copied(),
+        Some(&persona.name),
     );
     final_lore_hits.extend(universal_state_hits);
+
+    let memory_table_perspective_scope_owned = session
+        .universal_status_config
+        .as_ref()
+        .filter(|cfg| {
+            cfg.enabled
+                && cfg.perspective_mode
+                    == crate::domain::stage::universal_state::TheaterNarrativePerspectiveMode::RestrictedPresent
+        })
+        .map(|_| {
+            let univ_state =
+                session.resolve_branch_universal_state(ordered_stage_ids.last().copied());
+            crate::service::performance::memory_table::MemoryTablePerspectiveScope {
+                present_non_player_actors:
+                    crate::domain::stage::universal_state::present_non_player_actors(
+                        &univ_state,
+                        Some(&persona.name),
+                    ),
+                offscreen_actors:
+                    crate::domain::stage::universal_state::offscreen_character_names(
+                        &univ_state,
+                        Some(&persona.name),
+                    ),
+                concealed_tokens:
+                    crate::domain::stage::universal_state::collect_concealed_detail_tokens(
+                        &univ_state,
+                        Some(&persona.name),
+                    ),
+                unaware_commitment_tokens:
+                    crate::domain::stage::universal_state::collect_unaware_commitment_tokens(
+                        &univ_state,
+                        Some(&persona.name),
+                    ),
+            }
+        });
 
     let voice_lang = card
         .voice_binding
@@ -2198,11 +2260,12 @@ pub(super) async fn build_turn_assembly_with_extras(
     // AND excludes user-hidden turns (`session.hidden_turn_ids`) so explicitly hidden turns
     // never resurrect via RAG, while chronicle-archived `hidden_node_ids` stay RAG-searchable.
     let recalled_memories = if session.compaction.history_rag_enabled {
-        let rag_candidates = collect_history_rag_candidates(
+        let rag_candidates = collect_history_rag_candidates_with_player(
             session,
             context_turns,
             &visible_context_turns,
             history_window_anchor,
+            Some(&persona.name),
         );
         if rag_candidates.is_empty() {
             Vec::new()
@@ -2374,6 +2437,7 @@ pub(super) async fn build_turn_assembly_with_extras(
             slash_injections: &session_prompt_injections_owned,
             user_avatar_path: &persona_avatar_owned,
             idle_duration: &idle_duration_owned,
+            memory_table_perspective_scope: memory_table_perspective_scope_owned.as_ref(),
         };
         let out = crate::service::performance::assemble_theater_prompt_with_extras(
             PromptAssemblyInput {
@@ -2423,11 +2487,28 @@ pub(super) async fn build_turn_assembly_with_extras(
     assembled
 }
 
+#[allow(dead_code)]
 pub(super) fn collect_history_rag_candidates(
     session: &TheaterSession,
     context_turns: &[TheaterTurn],
     visible_context_turns: &[TheaterTurn],
     history_window_anchor: Option<&str>,
+) -> Vec<HistoryRagCandidate> {
+    collect_history_rag_candidates_with_player(
+        session,
+        context_turns,
+        visible_context_turns,
+        history_window_anchor,
+        session.user_name_override.as_deref(),
+    )
+}
+
+pub(super) fn collect_history_rag_candidates_with_player(
+    session: &TheaterSession,
+    context_turns: &[TheaterTurn],
+    visible_context_turns: &[TheaterTurn],
+    history_window_anchor: Option<&str>,
+    player_name: Option<&str>,
 ) -> Vec<HistoryRagCandidate> {
     let visible_stage_ids: Vec<&str> = visible_context_turns
         .iter()
@@ -2447,6 +2528,30 @@ pub(super) fn collect_history_rag_candidates(
         .iter()
         .map(String::as_str)
         .collect();
+    let unaware_origin_ids: std::collections::HashSet<String> = session
+        .universal_status_config
+        .as_ref()
+        .filter(|cfg| {
+            cfg.enabled
+                && cfg.perspective_mode
+                    == crate::domain::stage::universal_state::TheaterNarrativePerspectiveMode::RestrictedPresent
+        })
+        .map(|_| {
+            let leaf_id = context_turns
+                .iter()
+                .rev()
+                .find(|t| t.role == "stage")
+                .map(|t| t.id.as_str())
+                .or(session.active_leaf_id.as_deref());
+            let univ_state = session.resolve_branch_universal_state(leaf_id);
+            crate::domain::stage::universal_state::unaware_commitment_origin_node_ids(
+                &univ_state,
+                player_name,
+            )
+            .into_iter()
+            .collect()
+        })
+        .unwrap_or_default();
 
     let mut rag_candidates: Vec<HistoryRagCandidate> = Vec::new();
     let mut pending_user_text: Option<String> = None;
@@ -2464,6 +2569,7 @@ pub(super) fn collect_history_rag_candidates(
         let u_text = pending_user_text.take().unwrap_or_default();
         if active_window_stage_ids.contains(turn.id.as_str())
             || user_hidden_ids.contains(turn.id.as_str())
+            || unaware_origin_ids.contains(turn.id.as_str())
         {
             continue;
         }
@@ -4070,6 +4176,79 @@ mod tests {
             lorebook_state.entries.contains_key("wb_b::wb_entry_0"),
             "Book B activation must record temporal state under wb_b::wb_entry_0"
         );
+    }
+
+    #[test]
+    fn build_turn_text_windows_drops_synthetic_prefixes_and_strips_html_and_status() {
+        let user_turn = TheaterTurn {
+            id: "u1".into(),
+            role: "user".into(),
+            user_input: Some("我推开了酒馆的木门。".into()),
+            user_attachments: Vec::new(),
+            beats: Vec::new(),
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            cg_prompt: None,
+            inline_illustrations: Vec::new(),
+            thinking_text: None,
+            metrics: None,
+            stat_data: None,
+            raw_output: None,
+            extra: serde_json::Map::new(),
+            created_at: String::new(),
+        };
+        let ai_turn = TheaterTurn {
+            id: "s1".into(),
+            role: "stage".into(),
+            user_input: None,
+            user_attachments: Vec::new(),
+            beats: vec![StageBeat {
+                schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                sequence: 1,
+                surface: StageSurface::Theater,
+                speaker_id: "Elaina".into(),
+                display_text: concat!(
+                    "<style>.crimson_sigil{color:red}</style>",
+                    "<script>window.secret_token = 1;</script>",
+                    "<div class=\"panel\">她微微颔首，递来一杯红茶。</div>\n",
+                    "[STATUS]\n隐藏秘钥: 苍蓝徽章\nHP: 100\n[/STATUS]"
+                )
+                .into(),
+                speech_text: String::new(),
+                speech_language: "zh".into(),
+                emotion: "calm".into(),
+                motion: "none".into(),
+                posture: None,
+                pause_after_ms: 0,
+                presence_level: PresenceLevel::L3Dialogue,
+                camera: None,
+                scene_directive: None,
+                final_beat: true,
+            }],
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            cg_prompt: None,
+            inline_illustrations: Vec::new(),
+            thinking_text: None,
+            metrics: None,
+            stat_data: None,
+            raw_output: None,
+            extra: serde_json::Map::new(),
+            created_at: String::new(),
+        };
+
+        let windows = build_turn_text_windows(&[user_turn, ai_turn], 8);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0], "我推开了酒馆的木门。");
+        assert!(!windows[0].contains("玩家:"));
+        assert_eq!(windows[1], "她微微颔首，递来一杯红茶。");
+        assert!(!windows[1].contains("Elaina:"));
+        assert!(!windows[1].contains("crimson_sigil"));
+        assert!(!windows[1].contains("secret_token"));
+        assert!(!windows[1].contains("苍蓝徽章"));
+        assert!(!windows[1].contains("<div"));
     }
 }
 

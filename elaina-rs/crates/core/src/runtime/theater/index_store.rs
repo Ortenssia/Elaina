@@ -12,6 +12,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::RwLock;
 use std::time::UNIX_EPOCH;
 
 use rusqlite::{params, Connection};
@@ -21,14 +23,16 @@ use serde_json::{json, Value};
 use crate::domain::stage::{
     CharacterCard, CharacterVisualKind, MemoryScope, VoiceBinding,
 };
+use crate::service::performance::{extract_thinking_blocks, strip_status_blocks_for_prompt};
 
 use super::helpers::{
     build_card_summary_preview, card_has_tavern_frontend, extract_session_opening_preview,
     infer_session_greeting_index, invalidate_session_catgod_oracle_ledger,
+    normalize_greeting_fingerprint,
 };
 use super::models::{
     heal_lorebook_entries_at_depth, write_atomic_compact_json, TheaterSession,
-    TheaterSessionDiskRef, CATALOG_CARDS_DIR, CATALOG_SESSIONS_DIR,
+    TheaterSessionDiskRef, TheaterTurn, CATALOG_CARDS_DIR, CATALOG_SESSIONS_DIR,
 };
 use super::sync::{canonical_card_sha256, sha256_json};
 
@@ -218,6 +222,20 @@ impl SessionSummary {
         resolved_greeting_index: Option<usize>,
         opening_preview: Option<String>,
     ) -> Self {
+        Self::from_session_with_turn_count(
+            session,
+            resolved_greeting_index,
+            opening_preview,
+            session.turns.len(),
+        )
+    }
+
+    pub(super) fn from_session_with_turn_count(
+        session: &TheaterSession,
+        resolved_greeting_index: Option<usize>,
+        opening_preview: Option<String>,
+        turn_count: usize,
+    ) -> Self {
         let disk_view = TheaterSessionDiskRef::from_session(session);
         Self {
             id: session.id.clone(),
@@ -233,7 +251,7 @@ impl SessionSummary {
             provider_override: session.provider_override.clone(),
             model_override: session.model_override.clone(),
             worldbook_ids: session.worldbook_ids.clone(),
-            turn_count: session.turns.len(),
+            turn_count,
             current_scene_tag: session.current_scene_tag.clone(),
             current_background_path: session.current_background_path.clone(),
             guest_card_ids: session.guest_card_ids.clone(),
@@ -1188,11 +1206,12 @@ pub(super) fn persist_pending_catgod_invalidations(theater_dir: &Path, session_i
     let Ok(tx) = conn.transaction() else {
         return;
     };
-    for sid in session_ids {
-        let _ = tx.execute(
-            "INSERT OR IGNORE INTO pending_catgod_invalidations (session_id) VALUES (?1)",
-            params![sid],
-        );
+    if let Ok(mut stmt) = tx.prepare_cached(
+        "INSERT OR IGNORE INTO pending_catgod_invalidations (session_id) VALUES (?1)",
+    ) {
+        for sid in session_ids {
+            let _ = stmt.execute(params![sid]);
+        }
     }
     let _ = tx.commit();
 }
@@ -1266,6 +1285,303 @@ pub(super) struct ReconciledCatalogStores {
     pub healed_lore_entries: usize,
 }
 
+fn cold_index_worker_count(task_count: usize) -> usize {
+    if task_count <= 1 {
+        return task_count;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8)
+        .min(task_count)
+}
+
+/// Computes `turn_count` and borrows the opening stage turn directly from `story_nodes`
+/// (`path_node_refs`) when `session.turns` is omitted on disk, avoiding the full active-branch
+/// `TheaterTurn` / `stat_data` cloning of `session.ensure_story_tree()`.
+fn cold_session_turn_count_and_opening<'a>(
+    session: &'a TheaterSession,
+) -> (usize, Option<&'a TheaterTurn>) {
+    if !session.turns.is_empty() {
+        return (
+            session.turns.len(),
+            session.turns.iter().find(|t| t.role == "stage"),
+        );
+    }
+    if session.story_nodes.is_empty() {
+        return (0, None);
+    }
+    let path_refs = session.path_node_refs(session.active_leaf_id.as_deref());
+    let turn_count: usize = path_refs
+        .iter()
+        .map(|node| {
+            if node.user_input.is_some() || !node.user_attachments.is_empty() {
+                2
+            } else {
+                1
+            }
+        })
+        .sum();
+    let opening_turn = path_refs
+        .iter()
+        .map(|node| &node.stage_turn)
+        .find(|t| t.role == "stage");
+    (turn_count, opening_turn)
+}
+
+fn extract_opening_preview_from_turn(opening_turn: &TheaterTurn) -> Option<String> {
+    let raw = opening_turn.beats.first()?.display_text.as_str();
+    let (no_think, _) = extract_thinking_blocks(raw);
+    let cleaned = strip_status_blocks_for_prompt(&no_think);
+    let mut plain = String::with_capacity(64);
+    let mut in_tag = false;
+    let mut prev_ws = false;
+    for ch in cleaned.chars() {
+        if ch == '<' {
+            in_tag = true;
+            continue;
+        }
+        if ch == '>' {
+            in_tag = false;
+            continue;
+        }
+        if in_tag || matches!(ch, '*' | '`' | '#' | '~' | '_') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !plain.is_empty() && !prev_ws {
+                plain.push(' ');
+                prev_ws = true;
+            }
+            continue;
+        }
+        prev_ws = false;
+        plain.push(ch);
+        if plain.chars().count() >= 30 {
+            plain.push('…');
+            break;
+        }
+    }
+    let trimmed = plain.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn infer_greeting_index_from_turn(
+    opening_turn: Option<&TheaterTurn>,
+    first_mes: &str,
+    alternate_greetings: &[String],
+) -> Option<usize> {
+    if !alternate_greetings.iter().any(|g| !g.trim().is_empty()) {
+        return None;
+    }
+    let opening_turn = opening_turn?;
+    let opening_text = opening_turn
+        .raw_output
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| opening_turn.beats.first().map(|b| b.display_text.as_str()))
+        .unwrap_or("");
+    let norm_opening = normalize_greeting_fingerprint(opening_text);
+    if norm_opening.is_empty() {
+        return Some(0);
+    }
+
+    let mut candidates: Vec<(usize, &str)> = Vec::new();
+    candidates.push((0, first_mes));
+    for (idx, alt) in alternate_greetings.iter().enumerate() {
+        if !alt.trim().is_empty() {
+            candidates.push((idx + 1, alt.as_str()));
+        }
+    }
+
+    let mut best: Option<(usize, usize)> = None;
+    for (idx, raw) in candidates {
+        let anchors: Vec<String> = raw
+            .split("{{")
+            .map(|part| {
+                let after = part.split_once("}}").map(|(_, rest)| rest).unwrap_or(part);
+                normalize_greeting_fingerprint(after)
+            })
+            .filter(|s| s.chars().count() >= 6)
+            .collect();
+        let score: usize = anchors
+            .iter()
+            .take(4)
+            .map(|a| {
+                let probe: String = a.chars().take(24).collect();
+                if norm_opening.contains(&probe) {
+                    probe.chars().count()
+                } else {
+                    0
+                }
+            })
+            .sum();
+        if score > 0 && best.map(|(_, bs)| score > bs).unwrap_or(true) {
+            best = Some((idx, score));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+type CardGreetingPair = (String, Vec<String>);
+
+struct ParsedCardMiss {
+    file_name: String,
+    final_size: u64,
+    final_secs: i64,
+    final_nanos: u32,
+    summary: CardSummary,
+    summary_json: Option<String>,
+    healed_lore_entries: usize,
+    greeting_pair: Option<CardGreetingPair>,
+}
+
+fn process_card_miss(
+    path: &Path,
+    file_name: String,
+    size: u64,
+    mtime_secs: i64,
+    mtime_nanos: u32,
+) -> Option<ParsedCardMiss> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut card = serde_json::from_slice::<CharacterCard>(&bytes).ok()?;
+    let healed = heal_lorebook_entries_at_depth(&mut card.lorebook);
+    let (final_size, final_secs, final_nanos) = if healed > 0 {
+        if write_atomic_compact_json(path, &card).is_ok() {
+            file_stat_signature(path).unwrap_or((size, mtime_secs, mtime_nanos))
+        } else {
+            (size, mtime_secs, mtime_nanos)
+        }
+    } else {
+        (size, mtime_secs, mtime_nanos)
+    };
+
+    let summary = CardSummary::from_card(&card);
+    let summary_json = serde_json::to_string(&summary).ok();
+    let greeting_pair = if summary.alternate_greeting_count > 0 {
+        Some((
+            std::mem::take(&mut card.first_mes),
+            std::mem::take(&mut card.alternate_greetings),
+        ))
+    } else {
+        None
+    };
+    // `card` dropped immediately here so resident RAM stays minimal even on cold build!
+    Some(ParsedCardMiss {
+        file_name,
+        final_size,
+        final_secs,
+        final_nanos,
+        summary,
+        summary_json,
+        healed_lore_entries: healed,
+        greeting_pair,
+    })
+}
+
+struct ParsedSessionMiss {
+    file_name: String,
+    final_size: u64,
+    final_secs: i64,
+    final_nanos: u32,
+    summary: SessionSummary,
+    summary_json: Option<String>,
+}
+
+fn summarize_cold_session_without_hydrating_turns(
+    session: &mut TheaterSession,
+    card_store: &CardStore,
+    greeting_cache: &RwLock<HashMap<String, Option<CardGreetingPair>>>,
+) -> SessionSummary {
+    if session.story_nodes.is_empty() {
+        session.active_leaf_id = None;
+    } else if session.active_leaf_id.is_none() {
+        session.active_leaf_id = session.story_nodes.last().map(|n| n.id.clone());
+    }
+
+    let (turn_count, opening_stage_turn) = cold_session_turn_count_and_opening(session);
+
+    let resolved_greeting = if session.greeting_index.is_some() {
+        session.greeting_index
+    } else if card_store
+        .summary(&session.card_id)
+        .is_some_and(|cs| cs.alternate_greeting_count > 0)
+    {
+        let cached_lookup = greeting_cache
+            .read()
+            .ok()
+            .and_then(|map| {
+                map.get(&session.card_id).map(|opt| {
+                    opt.as_ref().and_then(|(fm, alts)| {
+                        infer_greeting_index_from_turn(opening_stage_turn, fm, alts)
+                    })
+                })
+            });
+        match cached_lookup {
+            Some(result) => result,
+            None => {
+                let loaded = card_store
+                    .read_transient(&session.card_id)
+                    .map(|c| (c.first_mes, c.alternate_greetings));
+                let result = loaded.as_ref().and_then(|(fm, alts)| {
+                    infer_greeting_index_from_turn(opening_stage_turn, fm, alts)
+                });
+                if let Ok(mut guard) = greeting_cache.write() {
+                    guard.entry(session.card_id.clone()).or_insert(loaded);
+                }
+                result
+            }
+        }
+    } else {
+        None
+    };
+
+    let preview = opening_stage_turn.and_then(extract_opening_preview_from_turn);
+    SessionSummary::from_session_with_turn_count(session, resolved_greeting, preview, turn_count)
+}
+
+fn process_session_miss(
+    path: &Path,
+    file_name: String,
+    size: u64,
+    mtime_secs: i64,
+    mtime_nanos: u32,
+    card_store: &CardStore,
+    greeting_cache: &RwLock<HashMap<String, Option<CardGreetingPair>>>,
+) -> Option<ParsedSessionMiss> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut session = serde_json::from_slice::<TheaterSession>(&bytes).ok()?;
+    let needs_tree_migration = session.story_nodes.is_empty() && !session.turns.is_empty();
+    let (final_size, final_secs, final_nanos) = if needs_tree_migration {
+        session.ensure_story_tree();
+        let disk_view = TheaterSessionDiskRef::from_session(&session);
+        if write_atomic_compact_json(path, &disk_view).is_ok() {
+            file_stat_signature(path).unwrap_or((size, mtime_secs, mtime_nanos))
+        } else {
+            (size, mtime_secs, mtime_nanos)
+        }
+    } else {
+        (size, mtime_secs, mtime_nanos)
+    };
+
+    let summary =
+        summarize_cold_session_without_hydrating_turns(&mut session, card_store, greeting_cache);
+    let summary_json = serde_json::to_string(&summary).ok();
+    // `session` dropped immediately!
+    Some(ParsedSessionMiss {
+        file_name,
+        final_size,
+        final_secs,
+        final_nanos,
+        summary,
+        summary_json,
+    })
+}
+
 /// Reconciles `Data/Theater/cards/*.json` and `Data/Theater/sessions/*.json` against
 /// `Data/Theater/theater_index.db`. Unchanged files matching `(file_size, mtime_secs, mtime_nanos)`
 /// are loaded purely from the SQLite summary cache with zero JSON parsing of full cards/sessions.
@@ -1290,6 +1606,8 @@ pub(super) fn reconcile_split_stores(
     let mut card_upserts: Vec<(String, String, u64, i64, u32, String)> = Vec::new();
     let mut healed_card_ids: Vec<String> = Vec::new();
     let mut healed_lore_entries = 0usize;
+    let mut card_greetings_seed: HashMap<String, Option<CardGreetingPair>> = HashMap::new();
+    let mut card_misses: Vec<(PathBuf, String, u64, i64, u32)> = Vec::new();
 
     if let Ok(entries) = std::fs::read_dir(&cards_dir) {
         for entry in entries.flatten() {
@@ -1321,40 +1639,75 @@ pub(super) fn reconcile_split_stores(
                 }
             }
 
-            // Cache miss (new or modified file): parse full card, heal if needed, summarize, drop.
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            let Ok(mut card) = serde_json::from_slice::<CharacterCard>(&bytes) else {
-                continue;
-            };
-            let healed = heal_lorebook_entries_at_depth(&mut card.lorebook);
-            let (final_size, final_secs, final_nanos) = if healed > 0 {
-                healed_lore_entries += healed;
-                healed_card_ids.push(card.id.clone());
-                if write_atomic_compact_json(&path, &card).is_ok() {
-                    file_stat_signature(&path).unwrap_or((size, mtime_secs, mtime_nanos))
-                } else {
-                    (size, mtime_secs, mtime_nanos)
-                }
-            } else {
-                (size, mtime_secs, mtime_nanos)
-            };
+            card_misses.push((path, file_name, size, mtime_secs, mtime_nanos));
+        }
+    }
 
-            let summary = CardSummary::from_card(&card);
-            if let Ok(summary_json) = serde_json::to_string(&summary) {
+    if !card_misses.is_empty() {
+        // Largest-first LPT scheduling prevents multi-MB cards from trailing on a single worker.
+        card_misses.sort_by(|a, b| b.2.cmp(&a.2));
+        let workers = cold_index_worker_count(card_misses.len());
+        let parsed_cards: Vec<ParsedCardMiss> = if workers <= 1 {
+            card_misses
+                .into_iter()
+                .filter_map(|(path, fname, size, secs, nanos)| {
+                    process_card_miss(&path, fname, size, secs, nanos)
+                })
+                .collect()
+        } else {
+            let next_idx = AtomicUsize::new(0);
+            let misses_ref = &card_misses;
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(workers);
+                for _ in 0..workers {
+                    handles.push(s.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            if idx >= misses_ref.len() {
+                                break;
+                            }
+                            let (ref path, ref fname, size, secs, nanos) = misses_ref[idx];
+                            if let Some(parsed) =
+                                process_card_miss(path, fname.clone(), size, secs, nanos)
+                            {
+                                local.push(parsed);
+                            }
+                        }
+                        local
+                    }));
+                }
+                let mut merged = Vec::with_capacity(misses_ref.len());
+                for handle in handles {
+                    if let Ok(mut batch) = handle.join() {
+                        merged.append(&mut batch);
+                    }
+                }
+                merged
+            })
+        };
+
+        for parsed in parsed_cards {
+            if parsed.healed_lore_entries > 0 {
+                healed_lore_entries += parsed.healed_lore_entries;
+                healed_card_ids.push(parsed.summary.id.clone());
+            }
+            if let Some(pair) = parsed.greeting_pair {
+                card_greetings_seed.insert(parsed.summary.id.clone(), Some(pair));
+            }
+            if let Some(summary_json) = parsed.summary_json {
                 card_upserts.push((
-                    summary.id.clone(),
-                    file_name.clone(),
-                    final_size,
-                    final_secs,
-                    final_nanos,
+                    parsed.summary.id.clone(),
+                    parsed.file_name.clone(),
+                    parsed.final_size,
+                    parsed.final_secs,
+                    parsed.final_nanos,
                     summary_json,
                 ));
             }
-            cards_by_id.insert(summary.id.clone(), (file_name, summary));
-            // `card` dropped immediately here so resident RAM stays minimal even on cold build!
+            cards_by_id.insert(parsed.summary.id.clone(), (parsed.file_name, parsed.summary));
         }
+        healed_card_ids.sort();
     }
 
     let stale_card_ids: Vec<String> = existing_card_rows
@@ -1397,6 +1750,7 @@ pub(super) fn reconcile_split_stores(
     let mut sessions_by_id: HashMap<String, (String, SessionSummary)> = HashMap::new();
     let mut seen_session_files: HashSet<String> = HashSet::new();
     let mut session_upserts: Vec<(String, String, u64, i64, u32, String)> = Vec::new();
+    let mut session_misses: Vec<(PathBuf, String, u64, i64, u32)> = Vec::new();
 
     if let Ok(entries) = std::fs::read_dir(&sessions_dir) {
         for entry in entries.flatten() {
@@ -1430,52 +1784,82 @@ pub(super) fn reconcile_split_stores(
                 }
             }
 
-            // Cache miss: parse full session, ensure story tree, summarize, drop immediately.
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            let Ok(mut session) = serde_json::from_slice::<TheaterSession>(&bytes) else {
-                continue;
-            };
-            let needs_tree_migration =
-                session.story_nodes.is_empty() && !session.turns.is_empty();
-            session.ensure_story_tree();
-            let (final_size, final_secs, final_nanos) = if needs_tree_migration {
-                let disk_view = TheaterSessionDiskRef::from_session(&session);
-                if write_atomic_compact_json(&path, &disk_view).is_ok() {
-                    file_stat_signature(&path).unwrap_or((size, mtime_secs, mtime_nanos))
-                } else {
-                    (size, mtime_secs, mtime_nanos)
-                }
-            } else {
-                (size, mtime_secs, mtime_nanos)
-            };
+            session_misses.push((path, file_name, size, mtime_secs, mtime_nanos));
+        }
+    }
 
-            let resolved_greeting = if session.greeting_index.is_some() {
-                session.greeting_index
-            } else if card_store
-                .summary(&session.card_id)
-                .is_some_and(|cs| cs.alternate_greeting_count > 0)
-            {
-                let transient_card = card_store.read_transient(&session.card_id);
-                infer_session_greeting_index(&session, transient_card.as_ref())
-            } else {
-                None
-            };
-            let preview = extract_session_opening_preview(&session);
-            let summary = SessionSummary::from_session(&session, resolved_greeting, preview);
-            if let Ok(summary_json) = serde_json::to_string(&summary) {
+    if !session_misses.is_empty() {
+        session_misses.sort_by(|a, b| b.2.cmp(&a.2));
+        let workers = cold_index_worker_count(session_misses.len());
+        let greeting_cache = RwLock::new(card_greetings_seed);
+        let parsed_sessions: Vec<ParsedSessionMiss> = if workers <= 1 {
+            session_misses
+                .into_iter()
+                .filter_map(|(path, fname, size, secs, nanos)| {
+                    process_session_miss(
+                        &path,
+                        fname,
+                        size,
+                        secs,
+                        nanos,
+                        &card_store,
+                        &greeting_cache,
+                    )
+                })
+                .collect()
+        } else {
+            let next_idx = AtomicUsize::new(0);
+            let misses_ref = &session_misses;
+            let card_store_ref = &card_store;
+            let greeting_cache_ref = &greeting_cache;
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(workers);
+                for _ in 0..workers {
+                    handles.push(s.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            if idx >= misses_ref.len() {
+                                break;
+                            }
+                            let (ref path, ref fname, size, secs, nanos) = misses_ref[idx];
+                            if let Some(parsed) = process_session_miss(
+                                path,
+                                fname.clone(),
+                                size,
+                                secs,
+                                nanos,
+                                card_store_ref,
+                                greeting_cache_ref,
+                            ) {
+                                local.push(parsed);
+                            }
+                        }
+                        local
+                    }));
+                }
+                let mut merged = Vec::with_capacity(misses_ref.len());
+                for handle in handles {
+                    if let Ok(mut batch) = handle.join() {
+                        merged.append(&mut batch);
+                    }
+                }
+                merged
+            })
+        };
+
+        for parsed in parsed_sessions {
+            if let Some(summary_json) = parsed.summary_json {
                 session_upserts.push((
-                    summary.id.clone(),
-                    file_name.clone(),
-                    final_size,
-                    final_secs,
-                    final_nanos,
+                    parsed.summary.id.clone(),
+                    parsed.file_name.clone(),
+                    parsed.final_size,
+                    parsed.final_secs,
+                    parsed.final_nanos,
                     summary_json,
                 ));
             }
-            sessions_by_id.insert(summary.id.clone(), (file_name, summary));
-            // `session` dropped immediately!
+            sessions_by_id.insert(parsed.summary.id.clone(), (parsed.file_name, parsed.summary));
         }
     }
 
@@ -1534,31 +1918,65 @@ pub(super) fn reconcile_split_stores(
             || !stale_pending_catgod.is_empty()
         {
             if let Ok(tx) = conn.transaction() {
-                for id in &stale_card_ids {
-                    let _ = tx.execute("DELETE FROM card_index WHERE id = ?1", params![id]);
+                if !stale_card_ids.is_empty() {
+                    if let Ok(mut stmt) = tx.prepare_cached("DELETE FROM card_index WHERE id = ?1")
+                    {
+                        for id in &stale_card_ids {
+                            let _ = stmt.execute(params![id]);
+                        }
+                    }
                 }
-                for (id, fname, size, secs, nanos, summary_json) in &card_upserts {
-                    let _ = tx.execute(
+                if !card_upserts.is_empty() {
+                    if let Ok(mut stmt) = tx.prepare_cached(
                         "INSERT OR REPLACE INTO card_index (id, file_name, file_size, mtime_secs, mtime_nanos, summary_json)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![id, fname, *size as i64, secs, *nanos as i64, summary_json],
-                    );
+                    ) {
+                        for (id, fname, size, secs, nanos, summary_json) in &card_upserts {
+                            let _ = stmt.execute(params![
+                                id,
+                                fname,
+                                *size as i64,
+                                secs,
+                                *nanos as i64,
+                                summary_json
+                            ]);
+                        }
+                    }
                 }
-                for id in &stale_session_ids {
-                    let _ = tx.execute("DELETE FROM session_index WHERE id = ?1", params![id]);
+                if !stale_session_ids.is_empty() {
+                    if let Ok(mut stmt) =
+                        tx.prepare_cached("DELETE FROM session_index WHERE id = ?1")
+                    {
+                        for id in &stale_session_ids {
+                            let _ = stmt.execute(params![id]);
+                        }
+                    }
                 }
-                for (id, fname, size, secs, nanos, summary_json) in &session_upserts {
-                    let _ = tx.execute(
+                if !session_upserts.is_empty() {
+                    if let Ok(mut stmt) = tx.prepare_cached(
                         "INSERT OR REPLACE INTO session_index (id, file_name, file_size, mtime_secs, mtime_nanos, summary_json)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![id, fname, *size as i64, secs, *nanos as i64, summary_json],
-                    );
+                    ) {
+                        for (id, fname, size, secs, nanos, summary_json) in &session_upserts {
+                            let _ = stmt.execute(params![
+                                id,
+                                fname,
+                                *size as i64,
+                                secs,
+                                *nanos as i64,
+                                summary_json
+                            ]);
+                        }
+                    }
                 }
-                for sid in &stale_pending_catgod {
-                    let _ = tx.execute(
+                if !stale_pending_catgod.is_empty() {
+                    if let Ok(mut stmt) = tx.prepare_cached(
                         "DELETE FROM pending_catgod_invalidations WHERE session_id = ?1",
-                        params![sid],
-                    );
+                    ) {
+                        for sid in &stale_pending_catgod {
+                            let _ = stmt.execute(params![sid]);
+                        }
+                    }
                 }
                 let _ = tx.commit();
             }
@@ -1613,43 +2031,73 @@ pub(super) fn apply_index_batch(theater_dir: &Path, batch: &IndexBatchUpdate) {
     let Ok(tx) = conn.transaction() else {
         return;
     };
-    for id in &batch.card_deletes {
-        let _ = tx.execute("DELETE FROM card_index WHERE id = ?1", params![id]);
-    }
-    for (id, file_name, summary) in &batch.card_upserts {
-        let Some((size, secs, nanos)) = file_stat_signature(&cards_dir.join(file_name)) else {
-            continue;
-        };
-        if let Ok(summary_json) = serde_json::to_string(summary) {
-            let _ = tx.execute(
-                "INSERT OR REPLACE INTO card_index (id, file_name, file_size, mtime_secs, mtime_nanos, summary_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, file_name, size as i64, secs, nanos as i64, summary_json],
-            );
+    if !batch.card_deletes.is_empty() {
+        if let Ok(mut stmt) = tx.prepare_cached("DELETE FROM card_index WHERE id = ?1") {
+            for id in &batch.card_deletes {
+                let _ = stmt.execute(params![id]);
+            }
         }
     }
-    for id in &batch.session_deletes {
-        let _ = tx.execute("DELETE FROM session_index WHERE id = ?1", params![id]);
-        let _ = tx.execute(
-            "DELETE FROM pending_catgod_invalidations WHERE session_id = ?1",
-            params![id],
-        );
+    if !batch.card_upserts.is_empty() {
+        if let Ok(mut stmt) = tx.prepare_cached(
+            "INSERT OR REPLACE INTO card_index (id, file_name, file_size, mtime_secs, mtime_nanos, summary_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        ) {
+            for (id, file_name, summary) in &batch.card_upserts {
+                let Some((size, secs, nanos)) = file_stat_signature(&cards_dir.join(file_name))
+                else {
+                    continue;
+                };
+                if let Ok(summary_json) = serde_json::to_string(summary) {
+                    let _ = stmt.execute(params![
+                        id,
+                        file_name,
+                        size as i64,
+                        secs,
+                        nanos as i64,
+                        summary_json
+                    ]);
+                }
+            }
+        }
     }
-    for (id, file_name, summary) in &batch.session_upserts {
-        let Some((size, secs, nanos)) = file_stat_signature(&sessions_dir.join(file_name)) else {
-            continue;
-        };
-        if let Ok(summary_json) = serde_json::to_string(summary) {
-            let _ = tx.execute(
+    if !batch.session_deletes.is_empty() {
+        if let (Ok(mut del_sess), Ok(mut del_pending)) = (
+            tx.prepare_cached("DELETE FROM session_index WHERE id = ?1"),
+            tx.prepare_cached("DELETE FROM pending_catgod_invalidations WHERE session_id = ?1"),
+        ) {
+            for id in &batch.session_deletes {
+                let _ = del_sess.execute(params![id]);
+                let _ = del_pending.execute(params![id]);
+            }
+        }
+    }
+    if !batch.session_upserts.is_empty() {
+        if let (Ok(mut upsert_sess), Ok(mut del_pending)) = (
+            tx.prepare_cached(
                 "INSERT OR REPLACE INTO session_index (id, file_name, file_size, mtime_secs, mtime_nanos, summary_json)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, file_name, size as i64, secs, nanos as i64, summary_json],
-            );
+            ),
+            tx.prepare_cached("DELETE FROM pending_catgod_invalidations WHERE session_id = ?1"),
+        ) {
+            for (id, file_name, summary) in &batch.session_upserts {
+                let Some((size, secs, nanos)) = file_stat_signature(&sessions_dir.join(file_name))
+                else {
+                    continue;
+                };
+                if let Ok(summary_json) = serde_json::to_string(summary) {
+                    let _ = upsert_sess.execute(params![
+                        id,
+                        file_name,
+                        size as i64,
+                        secs,
+                        nanos as i64,
+                        summary_json
+                    ]);
+                }
+                let _ = del_pending.execute(params![id]);
+            }
         }
-        let _ = tx.execute(
-            "DELETE FROM pending_catgod_invalidations WHERE session_id = ?1",
-            params![id],
-        );
     }
     let _ = tx.commit();
 }
@@ -1903,5 +2351,207 @@ mod tests {
         drop(reopened);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cold_session_summary_without_hydrating_turns_matches_ensure_story_tree() {
+        use crate::domain::stage::{StageBeat, StageSurface, STAGE_BEAT_SCHEMA_ID};
+        use crate::runtime::theater::{
+            TheaterCompactionSettings, TheaterDrawingConfig, TheaterMemoryTableUpdateMode,
+            TheaterStoryNode,
+        };
+
+        let card = CharacterCard {
+            id: "card_cold_parity".into(),
+            name: "Parity".into(),
+            first_mes: "这是第一段开场白，描写雨夜的旅店大厅与炉火。".into(),
+            alternate_greetings: vec![
+                "这是第二段开场白，描写晨雾中的港镇码头与钟声。".into(),
+            ],
+            ..Default::default()
+        };
+        let mut card_store = CardStore::new(PathBuf::new(), MAX_HOT_CARDS);
+        card_store.insert_cold_indexed(
+            card.id.clone(),
+            "card_cold_parity.json".into(),
+            CardSummary::from_card(&card),
+        );
+
+        let mut greeting_seed = HashMap::new();
+        greeting_seed.insert(
+            card.id.clone(),
+            Some((card.first_mes.clone(), card.alternate_greetings.clone())),
+        );
+        let greeting_cache = RwLock::new(greeting_seed);
+
+        let make_beat = |seq: u64, text: &str| StageBeat {
+            schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+            sequence: seq,
+            surface: StageSurface::Theater,
+            speaker_id: "elaina".into(),
+            display_text: text.into(),
+            speech_text: String::new(),
+            speech_language: "zh".into(),
+            emotion: "calm".into(),
+            motion: "none".into(),
+            posture: None,
+            pause_after_ms: 0,
+            presence_level: Default::default(),
+            camera: None,
+            scene_directive: None,
+            final_beat: true,
+        };
+
+        let root_node = TheaterStoryNode {
+            id: "node_0".into(),
+            parent_id: None,
+            user_input: None,
+            user_attachments: Vec::new(),
+            stage_turn: TheaterTurn {
+                id: "node_0".into(),
+                role: "stage".into(),
+                user_input: None,
+                user_attachments: Vec::new(),
+                beats: vec![make_beat(
+                    1,
+                    "<think>internal</think>这是第二段开场白，描写晨雾中的港镇码头与钟声。",
+                )],
+                suggested_actions: Vec::new(),
+                background_path: None,
+                cg_path: None,
+                cg_prompt: None,
+                inline_illustrations: Vec::new(),
+                thinking_text: None,
+                metrics: None,
+                stat_data: Some(json!({ "hp": 99 })),
+                raw_output: Some("这是第二段开场白，描写晨雾中的港镇码头与钟声。".into()),
+                extra: serde_json::Map::new(),
+                created_at: "2026-12-26T00:00:00Z".into(),
+            },
+            stat_data: None,
+            memory_tables: None,
+            variables: None,
+            lorebook_state: None,
+            chat_metadata: None,
+            extra: serde_json::Map::new(),
+            created_at: "2026-12-26T00:00:00Z".into(),
+        };
+
+        let child_node = TheaterStoryNode {
+            id: "node_1".into(),
+            parent_id: Some("node_0".into()),
+            user_input: Some("走向码头".into()),
+            user_attachments: Vec::new(),
+            stage_turn: TheaterTurn {
+                id: "node_1".into(),
+                role: "stage".into(),
+                user_input: None,
+                user_attachments: Vec::new(),
+                beats: vec![make_beat(2, "海风吹过木栈道。")],
+                suggested_actions: Vec::new(),
+                background_path: None,
+                cg_path: None,
+                cg_prompt: None,
+                inline_illustrations: Vec::new(),
+                thinking_text: None,
+                metrics: None,
+                stat_data: None,
+                raw_output: Some("海风吹过木栈道。".into()),
+                extra: serde_json::Map::new(),
+                created_at: "2026-12-26T00:01:00Z".into(),
+            },
+            stat_data: Some(json!({ "hp": 95 })),
+            memory_tables: None,
+            variables: None,
+            lorebook_state: None,
+            chat_metadata: None,
+            extra: serde_json::Map::new(),
+            created_at: "2026-12-26T00:01:00Z".into(),
+        };
+
+        // Branch sibling not on active path to verify turn_count walks active path only.
+        let side_branch = TheaterStoryNode {
+            id: "node_side".into(),
+            parent_id: Some("node_0".into()),
+            user_input: Some("留在旅店".into()),
+            ..child_node.clone()
+        };
+
+        let disk_session = TheaterSession {
+            id: "sess_cold_parity".into(),
+            title: "Cold Parity".into(),
+            card_id: card.id.clone(),
+            greeting_index: None,
+            memory_scope: MemoryScope::Isolated,
+            flowback_opt_in: false,
+            current_scene_tag: None,
+            current_lighting: None,
+            current_bgm_mood: None,
+            current_background_path: None,
+            turns: Vec::new(), // Omitted on disk!
+            story_nodes: vec![root_node, side_branch, child_node],
+            active_leaf_id: None, // Also verify active_leaf_id fallback matches ensure_story_tree!
+            preset_id: None,
+            persona_id: None,
+            user_name_override: None,
+            author_note: String::new(),
+            author_note_depth: 4,
+            author_note_role: Default::default(),
+            story_summary: String::new(),
+            branch_summaries: BTreeMap::new(),
+            chronicles: Vec::new(),
+            memory_tables: Vec::new(),
+            memory_table_enabled: false,
+            memory_table_auto_extract: true,
+            memory_table_update_mode: TheaterMemoryTableUpdateMode::Sidecar,
+            compaction: TheaterCompactionSettings::default(),
+            stream_output: true,
+            drawing: TheaterDrawingConfig::default(),
+            provider_override: None,
+            model_override: None,
+            worldbook_ids: Vec::new(),
+            variables: BTreeMap::new(),
+            chat_metadata: serde_json::Map::new(),
+            hidden_turn_ids: Vec::new(),
+            history_window_anchor_node_id: None,
+            branch_history_window_anchors: BTreeMap::new(),
+            persona_analyzer_enabled: false,
+            persona_analyzer_config: None,
+            branch_persona_dossiers: BTreeMap::new(),
+            universal_status_config: None,
+            branch_universal_states: BTreeMap::new(),
+            guest_card_ids: Vec::new(),
+            speaker_voice_map: BTreeMap::new(),
+            prompt_injections: Vec::new(),
+            last_prompt_trace: None,
+            updated_at: "2026-12-26T00:01:00Z".into(),
+        };
+
+        // Fast zero-hydration cold summary path:
+        let mut fast_session = disk_session.clone();
+        let fast_summary = summarize_cold_session_without_hydrating_turns(
+            &mut fast_session,
+            &card_store,
+            &greeting_cache,
+        );
+        assert!(
+            fast_session.turns.is_empty(),
+            "cold summary path must NOT hydrate session.turns"
+        );
+
+        // Reference ensure_story_tree() path:
+        let mut ref_session = disk_session;
+        ref_session.ensure_story_tree();
+        let ref_greeting = infer_session_greeting_index(&ref_session, Some(&card));
+        let ref_preview = extract_session_opening_preview(&ref_session);
+        let ref_summary = SessionSummary::from_session(&ref_session, ref_greeting, ref_preview);
+
+        assert_eq!(fast_summary.turn_count, 3);
+        assert_eq!(fast_summary.greeting_index, Some(1));
+        assert_eq!(
+            serde_json::to_value(&fast_summary).unwrap(),
+            serde_json::to_value(&ref_summary).unwrap(),
+            "cold summary must match ensure_story_tree summary on every field"
+        );
     }
 }

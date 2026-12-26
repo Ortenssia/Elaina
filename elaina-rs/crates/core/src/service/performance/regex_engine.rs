@@ -162,7 +162,7 @@ fn apply_boa_js_regex(
     } else {
         let trims_js = serde_json::to_string(trim_strings).map_err(|e| e.to_string())?;
         format!(
-            "(function() {{ const re = new RegExp({pat_js}, {flags_js}); const trims = {trims_js}; const tpl = {repl_js}; const trimVal = (s) => {{ let v = String(s ?? ''); for (const t of trims) {{ if (t) v = v.split(t).join(''); }} return v; }}; return ({input_js}).replace(re, function() {{ const full = arguments[0]; const lastArg = arguments[arguments.length - 1]; const hasNamed = lastArg !== null && typeof lastArg === 'object'; const named = hasNamed ? lastArg : null; const groupsEnd = hasNamed ? arguments.length - 3 : arguments.length - 2; const groups = Array.prototype.slice.call(arguments, 1, groupsEnd); return tpl.replace(/\\$(\\$|&|\\d{{1,2}}|<([A-Za-z0-9_]+)>)/g, function(_, tok, namedKey) {{ if (tok === '$') return '$'; if (tok === '&') return trimVal(full); if (namedKey) return named && named[namedKey] !== undefined ? trimVal(named[namedKey]) : ''; const n = Number(tok); if (n === 0) return trimVal(full); return groups[n - 1] !== undefined ? trimVal(groups[n - 1]) : ''; }}); }}); }})()"
+            "(function() {{ const re = new RegExp({pat_js}, {flags_js}); const trims = {trims_js}; const tpl = {repl_js}; const trimVal = (s) => {{ let v = String(s ?? ''); for (const t of trims) {{ if (t) v = v.split(t).join(''); }} return v; }}; return ({input_js}).replace(re, function() {{ const full = arguments[0]; const lastArg = arguments[arguments.length - 1]; const hasNamed = lastArg !== null && typeof lastArg === 'object'; const named = hasNamed ? lastArg : null; const groupsEnd = hasNamed ? arguments.length - 3 : arguments.length - 2; const groups = Array.prototype.slice.call(arguments, 1, groupsEnd); return tpl.replace(/\\$(\\$|&|\\d{{1,2}}|<([A-Za-z0-9_]+)>)/g, function(_, tok, namedKey) {{ if (tok === '$') return '$'; if (tok === '&') return trimVal(full); if (namedKey) return named && named[namedKey] !== undefined ? trimVal(named[namedKey]) : ''; const n = Number(tok); if (tok.length === 2 && (n === 0 || n > groups.length)) {{ const d1 = Number(tok[0]); if (d1 >= 1 && d1 <= groups.length) return (groups[d1 - 1] !== undefined ? trimVal(groups[d1 - 1]) : '') + tok[1]; }} if (n === 0 || n > groups.length) return '$' + tok; return groups[n - 1] !== undefined ? trimVal(groups[n - 1]) : ''; }}); }}); }})()"
         )
     };
     with_boa_regex_ctx(|ctx| {
@@ -636,66 +636,71 @@ fn parse_js_or_plain_regex(raw: &str) -> ParsedRegexSpec<'_> {
 
 /// Convert common JS replacement sequences (`$1`, `$&`, `$<name>`) into Rust regex syntax
 /// (`${1}`, `${0}`, `${name}`), only rewriting `$N`/`$NN` when that capture group exists
-/// (`1..=max_group`) and escaping non-group `$` (e.g. `$100` currency) as `$$` so Rust `regex`
-/// preserves it literally instead of erasing it.
+/// (`1..=max_group`) and escaping any other `$` (e.g. JS template literals `${price}`,
+/// jQuery `$el`, `$USD`, `$0`, `$100` currency) as `$$` so Rust `regex`/`fancy_regex`
+/// preserves it literally instead of erasing it as a missing capture group.
 fn normalize_js_replacement(raw: &str, max_group: usize) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'$' && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'&' => {
-                    out.push_str("${0}");
-                    i += 2;
-                    continue;
-                }
-                b'$' => {
-                    out.push_str("$$");
-                    i += 2;
-                    continue;
-                }
-                b'<' => {
-                    if let Some(rel_close) = raw[i + 2..].find('>') {
-                        let name = &raw[i + 2..i + 2 + rel_close];
-                        if !name.is_empty()
-                            && name
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                        {
-                            out.push_str("${");
-                            out.push_str(name);
-                            out.push('}');
-                            i = i + 2 + rel_close + 1;
-                            continue;
-                        }
-                    }
-                }
-                b'0'..=b'9' => {
-                    let two_digit = (i + 2 < bytes.len() && bytes[i + 2].is_ascii_digit())
-                        .then(|| raw[i + 1..i + 3].parse::<usize>().ok())
-                        .flatten();
-                    if two_digit.is_some_and(|n| n >= 1 && n <= max_group) {
-                        out.push_str("${");
-                        out.push_str(&raw[i + 1..i + 3]);
-                        out.push('}');
-                        i += 3;
-                        continue;
-                    }
-                    let one_digit = (bytes[i + 1] - b'0') as usize;
-                    if one_digit >= 1 && one_digit <= max_group {
-                        out.push_str("${");
-                        out.push(bytes[i + 1] as char);
-                        out.push('}');
+        if bytes[i] == b'$' {
+            if i + 1 < bytes.len() {
+                match bytes[i + 1] {
+                    b'&' => {
+                        out.push_str("${0}");
                         i += 2;
                         continue;
                     }
-                    out.push_str("$$");
-                    i += 1;
-                    continue;
+                    b'$' => {
+                        out.push_str("$$");
+                        i += 2;
+                        continue;
+                    }
+                    b'<' => {
+                        if let Some(rel_close) = raw[i + 2..].find('>') {
+                            let name = &raw[i + 2..i + 2 + rel_close];
+                            if !name.is_empty()
+                                && name
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            {
+                                out.push_str("${");
+                                out.push_str(name);
+                                out.push('}');
+                                i = i + 2 + rel_close + 1;
+                                continue;
+                            }
+                        }
+                    }
+                    b'0'..=b'9' => {
+                        let two_digit = (i + 2 < bytes.len() && bytes[i + 2].is_ascii_digit())
+                            .then(|| raw[i + 1..i + 3].parse::<usize>().ok())
+                            .flatten();
+                        if let Some(n) = two_digit.filter(|&n| n >= 1 && n <= max_group) {
+                            out.push_str("${");
+                            out.push_str(&n.to_string());
+                            out.push('}');
+                            i += 3;
+                            continue;
+                        }
+                        let one_digit = (bytes[i + 1] - b'0') as usize;
+                        if one_digit >= 1 && one_digit <= max_group {
+                            out.push_str("${");
+                            out.push(bytes[i + 1] as char);
+                            out.push('}');
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
+            // Any unmatched `$` (`${expr}`, `$ident`, `$0`, out-of-range `$N`, malformed `$<...`,
+            // or trailing `$`) must be escaped as `$$` so Rust `regex`/`fancy_regex` keeps `$`.
+            out.push_str("$$");
+            i += 1;
+            continue;
         }
         let ch = raw[i..].chars().next().unwrap_or('\0');
         out.push(ch);
@@ -1165,5 +1170,171 @@ mod tests {
         );
         assert!(rep.warnings.is_empty(), "warnings: {:?}", rep.warnings);
         assert_eq!(rep.output, "BAR foo ALPHA ALPHA $100 [汉字] 「保留」");
+    }
+
+    #[test]
+    fn preserves_js_template_dollars_identifiers_and_out_of_range_refs_across_all_engines() {
+        // Verify each pattern compiles to the intended engine tier (Linear / Fancy / BoaJs).
+        assert!(matches!(
+            *CompiledScriptRegex::compile_cached(r"ITEM:(\[?\w+\]?)", false, false, false, true, false)
+                .unwrap(),
+            CompiledScriptRegex::Linear(_)
+        ));
+        assert!(matches!(
+            *CompiledScriptRegex::compile_cached(r"(?<=TAG:)(\[?\w+\]?)", false, false, false, true, false)
+                .unwrap(),
+            CompiledScriptRegex::Fancy(_)
+        ));
+        assert!(matches!(
+            *CompiledScriptRegex::compile_cached(
+                r#"(?<!`|[=:]\s+")ITEM:(\[?\w+\]?)"#,
+                false,
+                false,
+                false,
+                true,
+                false
+            )
+            .unwrap(),
+            CompiledScriptRegex::BoaJs { .. }
+        ));
+        assert!(matches!(
+            *CompiledScriptRegex::compile_cached(
+                r#"(?<!`|[=:]\s+")PRICE"#,
+                false,
+                false,
+                false,
+                true,
+                false
+            )
+            .unwrap(),
+            CompiledScriptRegex::BoaJs { .. }
+        ));
+
+        let make_script = |id: &str, find_regex: &str, replace_string: &str, trims: Vec<String>| {
+            RegexScript {
+                id: id.into(),
+                name: id.into(),
+                enabled: true,
+                find_regex: find_regex.into(),
+                replace_string: replace_string.into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: false,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: trims,
+                substitute_regex: 0,
+            }
+        };
+
+        // 1. 0-capture patterns: `${price}`, `$el`, `$USD`, `$0`, `$100`, plus real `$&` and `$$`
+        let zero_cap_repl = "const s = `${price}`; $el.text('$USD $0 $100 $$ $&');";
+        for (engine_name, find_regex, input, trims, expected_match) in [
+            ("linear", "/PRICE/g", "PRICE", vec![], "PRICE"),
+            ("linear_trim", "/\\[PRICE\\]/g", "[PRICE]", vec!["[".into(), "]".into()], "PRICE"),
+            ("fancy", "/(?<=TAG:)PRICE/g", "TAG:PRICE", vec![], "PRICE"),
+            (
+                "fancy_trim",
+                "/(?<=TAG:)\\[PRICE\\]/g",
+                "TAG:[PRICE]",
+                vec!["[".into(), "]".into()],
+                "PRICE",
+            ),
+            (
+                "boa",
+                r#"/(?<!`|[=:]\s+")PRICE/g"#,
+                "PRICE",
+                vec![],
+                "PRICE",
+            ),
+            (
+                "boa_trim",
+                r#"/(?<!`|[=:]\s+")\[PRICE\]/g"#,
+                "[PRICE]",
+                vec!["[".into(), "]".into()],
+                "PRICE",
+            ),
+        ] {
+            let rep = apply_regex_scripts(
+                input,
+                &[make_script(engine_name, find_regex, zero_cap_repl, trims)],
+                RegexPlacement::AiOutput,
+                true,
+            );
+            assert!(
+                rep.warnings.is_empty(),
+                "{engine_name} warnings: {:?}",
+                rep.warnings
+            );
+            let prefix = if input.starts_with("TAG:") { "TAG:" } else { "" };
+            let expected = format!(
+                "{prefix}const s = `${{price}}`; $el.text('$USD $0 $100 $ {expected_match}');"
+            );
+            assert_eq!(rep.output, expected, "0-capture failed on {engine_name}");
+        }
+
+        // 2. 1-capture patterns: real `$1`, `$&`, `$$`, alongside `${price}`, `$el`, `$USD`, `$0`, `$200`
+        let one_cap_repl = "`${price}` $el $USD $0 $200 $$ [$1|$&]";
+        for (engine_name, find_regex, input, trims, expected_cap, expected_full) in [
+            ("linear", r"/ITEM:(\w+)/g", "ITEM:sword", vec![], "sword", "ITEM:sword"),
+            (
+                "linear_trim",
+                r"/ITEM:(\[\w+\])/g",
+                "ITEM:[sword]",
+                vec!["[".into(), "]".into()],
+                "sword",
+                "ITEM:sword",
+            ),
+            (
+                "fancy",
+                r"/(?<=TAG:)(\w+)/g",
+                "TAG:sword",
+                vec![],
+                "sword",
+                "sword",
+            ),
+            (
+                "fancy_trim",
+                r"/(?<=TAG:)(\[\w+\])/g",
+                "TAG:[sword]",
+                vec!["[".into(), "]".into()],
+                "sword",
+                "sword",
+            ),
+            (
+                "boa",
+                r#"/(?<!`|[=:]\s+")ITEM:(\w+)/g"#,
+                "ITEM:sword",
+                vec![],
+                "sword",
+                "ITEM:sword",
+            ),
+            (
+                "boa_trim",
+                r#"/(?<!`|[=:]\s+")ITEM:(\[\w+\])/g"#,
+                "ITEM:[sword]",
+                vec!["[".into(), "]".into()],
+                "sword",
+                "ITEM:sword",
+            ),
+        ] {
+            let rep = apply_regex_scripts(
+                input,
+                &[make_script(engine_name, find_regex, one_cap_repl, trims)],
+                RegexPlacement::AiOutput,
+                true,
+            );
+            assert!(
+                rep.warnings.is_empty(),
+                "{engine_name} warnings: {:?}",
+                rep.warnings
+            );
+            let prefix = if input.starts_with("TAG:") { "TAG:" } else { "" };
+            let expected = format!(
+                "{prefix}`${{price}}` $el $USD $0 $200 $ [{expected_cap}|{expected_full}]"
+            );
+            assert_eq!(rep.output, expected, "1-capture failed on {engine_name}");
+        }
     }
 }

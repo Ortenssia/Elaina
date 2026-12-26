@@ -159,6 +159,24 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   const [editingSpeakerVoiceDraft, setEditingSpeakerVoiceDraft] = useState<string>("mute");
 
   useEffect(() => {
+    if (!editingChronicleId && !editingSpeakerKey) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const target = e.target as Element | null;
+      if (target?.closest('[role="listbox"], [data-radix-popper-content-wrapper]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (editingSpeakerKey) {
+        setEditingSpeakerKey(null);
+      } else if (editingChronicleId) {
+        setEditingChronicleId(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [editingChronicleId, editingSpeakerKey, setEditingChronicleId]);
+
+  useEffect(() => {
     setEditingSpeakerKey(null);
     setEditingSpeakerNameDraft("");
     setNewSpeakerName("");
@@ -506,9 +524,19 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                       </div>
 
                       {isEditing ? (
-                        <div className="space-y-2.5 pt-1">
+                        <div
+                          className="space-y-2.5 pt-1"
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setEditingChronicleId(null);
+                            }
+                          }}
+                        >
                           <input
                             type="text"
+                            autoFocus
                             value={editingChronicleTitle}
                             onChange={(e) => setEditingChronicleTitle(e.target.value)}
                             className="grimoire-ledger-input !text-[13px]"
@@ -1044,6 +1072,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                                 <>
                                   <input
                                     type="text"
+                                    autoFocus
                                     value={editingSpeakerNameDraft}
                                     onChange={(e) => setEditingSpeakerNameDraft(e.target.value)}
                                     onKeyDown={(e) => {
@@ -1051,6 +1080,8 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                                         e.preventDefault();
                                         void handleSaveSpeakerEdit(speaker);
                                       } else if (e.key === "Escape") {
+                                        e.preventDefault();
+                                        e.stopPropagation();
                                         setEditingSpeakerKey(null);
                                       }
                                     }}

@@ -182,6 +182,29 @@ fn normalize(tf: &HashMap<String, f64>, idf: &HashMap<String, f64>) -> (HashMap<
     (v, n.sqrt())
 }
 
+fn cached_lore_regex(pattern: &str) -> Option<regex::Regex> {
+    use std::sync::{Mutex, OnceLock};
+
+    const MAX_CACHED_LORE_REGEXES: usize = 256;
+    static REGEX_CACHE: OnceLock<Mutex<HashMap<String, regex::Regex>>> = OnceLock::new();
+
+    let cache = REGEX_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(re) = guard.get(pattern) {
+            return Some(re.clone());
+        }
+    }
+
+    let compiled = regex::Regex::new(pattern).ok()?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_CACHED_LORE_REGEXES {
+            guard.clear();
+        }
+        guard.insert(pattern.to_string(), compiled.clone());
+    }
+    Some(compiled)
+}
+
 pub(crate) fn is_lore_triggered(entry: &LoreEntry, text: &str) -> bool {
     let keys = entry
         .key
@@ -191,18 +214,16 @@ pub(crate) fn is_lore_triggered(entry: &LoreEntry, text: &str) -> bool {
         .collect::<Vec<_>>();
     let primary = match entry.match_mode.as_str() {
         "word" => keys.iter().any(|k| {
-            regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(k)))
+            let pat = format!(r"(?i)\b{}\b", regex::escape(k));
+            cached_lore_regex(&pat)
                 .map(|r| r.is_match(text))
                 .unwrap_or(false)
         }),
         "regex" => keys.iter().any(|k| {
-            regex::Regex::new(&format!(
-                "{}{}",
-                if entry.case_sensitive { "" } else { "(?i)" },
-                k
-            ))
-            .map(|r| r.is_match(text))
-            .unwrap_or(false)
+            let pat = format!("{}{}", if entry.case_sensitive { "" } else { "(?i)" }, k);
+            cached_lore_regex(&pat)
+                .map(|r| r.is_match(text))
+                .unwrap_or(false)
         }),
         "exact" => keys.iter().any(|k| {
             if entry.case_sensitive {
@@ -241,5 +262,52 @@ pub(crate) fn is_lore_triggered(entry: &LoreEntry, text: &str) -> bool {
         secondary
             .into_iter()
             .all(|k| lower.contains(&k.to_lowercase()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lore_entry(key: &str, match_mode: &str, case_sensitive: bool, secondary: &str) -> LoreEntry {
+        LoreEntry {
+            key: key.into(),
+            value: "lore value".into(),
+            is_active: true,
+            source: "test".into(),
+            secondary_keys: secondary.into(),
+            priority: 10,
+            insertion_position: "after_char".into(),
+            scan_depth: 4,
+            scope: "global".into(),
+            match_mode: match_mode.into(),
+            case_sensitive,
+        }
+    }
+
+    #[test]
+    fn is_lore_triggered_caches_word_and_regex_modes_safely_within_cap() {
+        let word_entry = lore_entry("cat, dog", "word", false, "");
+        assert!(is_lore_triggered(&word_entry, "A CAT sat on the mat"));
+        assert!(!is_lore_triggered(&word_entry, "category"));
+
+        let regex_ci = lore_entry(r"ancient\s+wyrm", "regex", false, "spire");
+        assert!(is_lore_triggered(&regex_ci, "An ANCIENT   WYRM near the Spire"));
+        assert!(!is_lore_triggered(&regex_ci, "An ANCIENT   WYRM alone"));
+
+        let regex_cs = lore_entry(r"Obsidian", "regex", true, "");
+        assert!(is_lore_triggered(&regex_cs, "Obsidian gate"));
+        assert!(!is_lore_triggered(&regex_cs, "obsidian gate"));
+
+        let invalid_regex = lore_entry(r"[unclosed(", "regex", false, "");
+        assert!(!is_lore_triggered(&invalid_regex, "anything"));
+
+        // Exercise >256 unique patterns to verify bounded cache clearing works without issues.
+        for i in 0..270 {
+            let e = lore_entry(&format!("token_{i}"), "word", false, "");
+            assert!(is_lore_triggered(&e, &format!("prefix token_{i} suffix")));
+        }
+        // Re-verify earlier entry still works after cache eviction.
+        assert!(is_lore_triggered(&word_entry, "the dog ran"));
     }
 }

@@ -621,55 +621,10 @@ fn apply_mvu_block_body(
     }
 
     if json_candidates.is_empty() {
-        // Scan for valid JSON arrays starting with `[{` so commentary like `[检查状态]`
-        // inside `<Analysis>` or notes never prevents extracting the JSONPatch array.
-        let bytes = body.as_bytes();
-        let mut pos = 0usize;
-        while pos < bytes.len() {
-            let Some(rel) = body[pos..].find('[') else {
-                break;
-            };
-            let arr_start = pos + rel;
-            let mut look = arr_start + 1;
-            while look < bytes.len() && bytes[look].is_ascii_whitespace() {
-                look += 1;
-            }
-            if look < bytes.len() && bytes[look] == b'{' {
-                let mut stream =
-                    serde_json::Deserializer::from_str(&body[arr_start..]).into_iter::<Value>();
-                if let Some(Ok(Value::Array(ops))) = stream.next() {
-                    for op_val in ops {
-                        if let Some(path) = apply_single_json_patch_op(stat_data, &op_val) {
-                            changed_paths.push(path);
-                            *applied_ops += 1;
-                        }
-                    }
-                    pos = arr_start + stream.byte_offset().max(1);
-                    continue;
-                }
-            }
-            pos = arr_start + 1;
-        }
-    }
-
-    for candidate in &json_candidates {
-        let trimmed = candidate.trim();
-        let slice = if let (Some(s), Some(e)) = (trimmed.find('['), trimmed.rfind(']')) {
-            if e > s {
-                &trimmed[s..=e]
-            } else {
-                trimmed
-            }
-        } else {
-            trimmed
-        };
-        if let Ok(Value::Array(ops)) = serde_json::from_str::<Value>(slice) {
-            for op_val in ops {
-                if let Some(path) = apply_single_json_patch_op(stat_data, &op_val) {
-                    changed_paths.push(path);
-                    *applied_ops += 1;
-                }
-            }
+        apply_json_patch_arrays_in_text(body, stat_data, changed_paths, applied_ops);
+    } else {
+        for candidate in &json_candidates {
+            apply_json_patch_arrays_in_text(candidate, stat_data, changed_paths, applied_ops);
         }
     }
 
@@ -680,6 +635,44 @@ fn apply_mvu_block_body(
             changed_paths.push(path);
             *applied_ops += 1;
         }
+    }
+}
+
+/// Scan `text` for valid RFC 6902 JSON Patch arrays starting with `[` followed by optional
+/// whitespace and `{`, using `serde_json::Deserializer::from_str` so bracketed commentary
+/// like `<Analysis>[检查状态]</Analysis>` before or after `[{"op":...}]` never drops updates.
+fn apply_json_patch_arrays_in_text(
+    text: &str,
+    stat_data: &mut Value,
+    changed_paths: &mut Vec<String>,
+    applied_ops: &mut usize,
+) {
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let Some(rel) = text[pos..].find('[') else {
+            break;
+        };
+        let arr_start = pos + rel;
+        let mut look = arr_start + 1;
+        while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+            look += 1;
+        }
+        if look < bytes.len() && bytes[look] == b'{' {
+            let mut stream =
+                serde_json::Deserializer::from_str(&text[arr_start..]).into_iter::<Value>();
+            if let Some(Ok(Value::Array(ops))) = stream.next() {
+                for op_val in ops {
+                    if let Some(path) = apply_single_json_patch_op(stat_data, &op_val) {
+                        changed_paths.push(path);
+                        *applied_ops += 1;
+                    }
+                }
+                pos = arr_start + stream.byte_offset().max(1);
+                continue;
+            }
+        }
+        pos = arr_start + 1;
     }
 }
 
@@ -918,8 +911,28 @@ fn apply_mvu_helper_call(stat_data: &mut Value, method: &str, args_raw: &str) ->
             set_stat_data_path(stat_data, &path, next_val).then_some(path)
         }
         "assign" => {
-            let patch = parse_js_literal(args.get(1)?)?;
-            if let Value::Object(patch_map) = patch {
+            let arg1 = parse_js_literal(args.get(1)?)?;
+            // Canonical 3-arg MVU form: `_.assign(path, key, val)`
+            if args.len() >= 3 {
+                let key_opt = match &arg1 {
+                    Value::String(k) if !k.is_empty() => Some(k.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                };
+                if let Some(key) = key_opt {
+                    let val = parse_js_literal(&args[2])?;
+                    let mut segs = split_mvu_path(&path);
+                    segs.push(key.clone());
+                    return set_stat_data_segments(stat_data, &segs, val, false).then(|| {
+                        if path.is_empty() {
+                            key
+                        } else {
+                            format!("{path}.{key}")
+                        }
+                    });
+                }
+            }
+            if let Value::Object(patch_map) = arg1 {
                 let base_segs = split_mvu_path(&path);
                 let mut touched = false;
                 for (k, v) in patch_map {
@@ -981,7 +994,7 @@ fn split_top_level_args(raw: &str) -> Vec<String> {
             continue;
         }
         match ch {
-            '\'' | '"' => {
+            '\'' | '"' | '`' => {
                 quote = Some(ch);
                 cur.push(ch);
             }
@@ -1008,41 +1021,158 @@ fn split_top_level_args(raw: &str) -> Vec<String> {
 }
 
 fn strip_js_line_comments_outside_quotes(raw: &str) -> String {
+    let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
-    for (idx, line) in raw.lines().enumerate() {
-        if idx > 0 {
-            out.push('\n');
-        }
-        let bytes = line.as_bytes();
-        let mut i = 0usize;
-        let mut quote: Option<u8> = None;
-        let mut escaped = false;
-        let mut cut = line.len();
-        while i < bytes.len() {
-            let b = bytes[i];
-            if let Some(q) = quote {
-                if escaped {
-                    escaped = false;
-                } else if b == b'\\' {
-                    escaped = true;
-                } else if b == q {
-                    quote = None;
-                }
-                i += 1;
-                continue;
-            }
-            if b == b'\'' || b == b'"' {
-                quote = Some(b);
-                i += 1;
-                continue;
-            }
-            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                cut = i;
-                break;
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            } else if b == b'\n' && q != b'`' {
+                quote = None;
             }
             i += 1;
+            continue;
         }
-        out.push_str(line[..cut].trim_end());
+        if b == b'\'' || b == b'"' || b == b'`' {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            let before = raw[seg_start..i].trim_end_matches([' ', '\t']);
+            out.push_str(before);
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            seg_start = i;
+            continue;
+        }
+        i += 1;
+    }
+    if seg_start < raw.len() {
+        out.push_str(&raw[seg_start..]);
+    }
+    out
+}
+
+fn unescape_js_string(inner: &str, quote: char) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some(q) if q == quote => out.push(q),
+                Some('$') if quote == '`' => out.push('$'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn is_single_quoted_literal(s: &str, quote: char) -> bool {
+    if !s.starts_with(quote) || !s.ends_with(quote) || s.len() < 2 {
+        return false;
+    }
+    let inner = &s[quote.len_utf8()..s.len() - quote.len_utf8()];
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == quote {
+            return false;
+        }
+    }
+    !escaped
+}
+
+fn convert_backticks_to_json_strings(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut chars = raw.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+
+    while let Some(ch) = chars.next() {
+        if let Some(q) = quote {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                quote = Some(ch);
+                out.push(ch);
+            }
+            '`' => {
+                let mut inner = String::new();
+                let mut bt_escaped = false;
+                let mut closed = false;
+                for c in chars.by_ref() {
+                    if bt_escaped {
+                        inner.push('\\');
+                        inner.push(c);
+                        bt_escaped = false;
+                    } else if c == '\\' {
+                        bt_escaped = true;
+                    } else if c == '`' {
+                        closed = true;
+                        break;
+                    } else {
+                        inner.push(c);
+                    }
+                }
+                if closed {
+                    let unescaped = unescape_js_string(&inner, '`');
+                    if let Ok(json_str) = serde_json::to_string(&unescaped) {
+                        out.push_str(&json_str);
+                    } else {
+                        out.push('`');
+                        out.push_str(&inner);
+                        out.push('`');
+                    }
+                } else {
+                    out.push('`');
+                    out.push_str(&inner);
+                    if bt_escaped {
+                        out.push('\\');
+                    }
+                }
+            }
+            _ => out.push(ch),
+        }
     }
     out
 }
@@ -1062,11 +1192,22 @@ fn parse_js_literal(raw: &str) -> Option<Value> {
         return Some(val);
     }
     // Single-quoted JS string
-    if cleaned.starts_with('\'') && cleaned.ends_with('\'') && cleaned.len() >= 2 {
+    if is_single_quoted_literal(cleaned, '\'') {
         let inner = &cleaned[1..cleaned.len() - 1];
-        return Some(Value::String(
-            inner.replace("\\'", "'").replace("\\n", "\n"),
-        ));
+        return Some(Value::String(unescape_js_string(inner, '\'')));
+    }
+    // Backtick JS template string literal
+    if is_single_quoted_literal(cleaned, '`') {
+        let inner = &cleaned[1..cleaned.len() - 1];
+        return Some(Value::String(unescape_js_string(inner, '`')));
+    }
+    // Convert any nested backtick literals (e.g. inside `{ note: `a, b` }`) before YAML fallback
+    if cleaned.contains('`') {
+        let normalized = convert_backticks_to_json_strings(cleaned);
+        if let Ok(val) = serde_json::from_str::<Value>(&normalized) {
+            return Some(val);
+        }
+        return serde_yaml::from_str::<Value>(&normalized).ok();
     }
     // YAML fallback handles unquoted keys in JS object literals `{ a: 1, b: 'x' }`
     serde_yaml::from_str::<Value>(cleaned).ok()
@@ -1486,5 +1627,94 @@ _.set('/物品/版本说明', '含分号;不断裂');
         let split_jp = "正文\n<JSONPatch>\n[{\"op\":\"replace\",";
         let jp_start = find_unclosed_mvu_open_start(split_jp).expect("must find unclosed JSONPatch");
         assert!(split_jp[jp_start..].starts_with("<JSONPatch>"));
+    }
+
+    #[test]
+    fn json_patch_and_fenced_blocks_ignore_bracketed_commentary() {
+        let base = serde_json::json!({
+            "世界": { "时间": "清晨", "地点": "驿站" },
+            "旅伴": { "好感度": 20 }
+        });
+        let llm_output = r#"<UpdateVariable>
+<JSONPatch>
+<Analysis>[检查状态] 需要推进时间与好感</Analysis>
+[
+  { "op": "replace", "path": "/世界/时间", "value": "正午" },
+  { "op": "delta", "path": "/旅伴/好感度", "value": 5 }
+]
+[尾注：完成更新]
+</JSONPatch>
+</UpdateVariable>
+
+<UpdateVariable>
+```json
+// [前置备注] 地点变更
+[
+  { "op": "replace", "path": "/世界/地点", "value": "钟楼广场" }
+]
+// [后置备注]
+```
+</UpdateVariable>"#;
+
+        let res = extract_and_apply_mvu_updates(llm_output, &base);
+        assert_eq!(res.applied_ops, 3);
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "世界.时间"),
+            Some(&Value::String("正午".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "旅伴.好感度"),
+            Some(&Value::from(25))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "世界.地点"),
+            Some(&Value::String("钟楼广场".into()))
+        );
+    }
+
+    #[test]
+    fn supports_three_arg_assign_and_backtick_literals_with_commas_and_urls() {
+        let base = serde_json::json!({
+            "背包": { "物品": {} },
+            "旅伴": { "日志": [] }
+        });
+        let llm_output = r#"<UpdateVariable>
+_.assign('背包.物品', '银质怀表', '停在午夜的怀表');
+_.assign('/背包/物品', 'Dr. Smith 笔记', { 页数: 12, 备注: `泛黄, 带有批注` });
+_.set('旅伴.心情', `欣喜, 期待(明天)`);
+_.set('旅伴.日记', `第一行, 含逗号
+参考 https://example.com/a,b
+含反引号 \`重点\``);
+_.insert('旅伴.日志', `与她同行, 经过石桥`);
+</UpdateVariable>"#;
+
+        let res = extract_and_apply_mvu_updates(llm_output, &base);
+        assert_eq!(res.applied_ops, 5);
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "背包.物品.银质怀表"),
+            Some(&Value::String("停在午夜的怀表".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/背包/物品/Dr. Smith 笔记/页数"),
+            Some(&Value::from(12))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "/背包/物品/Dr. Smith 笔记/备注"),
+            Some(&Value::String("泛黄, 带有批注".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "旅伴.心情"),
+            Some(&Value::String("欣喜, 期待(明天)".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "旅伴.日记"),
+            Some(&Value::String(
+                "第一行, 含逗号\n参考 https://example.com/a,b\n含反引号 `重点`".into()
+            ))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "旅伴.日志.0"),
+            Some(&Value::String("与她同行, 经过石桥".into()))
+        );
     }
 }

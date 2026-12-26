@@ -86,7 +86,13 @@ export const DISPLAY_REGEX_CACHE_MAX = 512;
 export const TAVERN_WIDGET_SENTINEL_PREFIX = "@@ELAINA_TAVERN_WIDGET_";
 export const TAVERN_WIDGET_SENTINEL_RE = /@@ELAINA_TAVERN_WIDGET_(\d+)@@/g;
 
-const DISPLAY_REGEX_CACHE = new Map<string, RegExp | null>();
+interface CachedDisplayRegexPair {
+  compiled: RegExp;
+  global: RegExp;
+  nonGlobal: RegExp;
+}
+
+const DISPLAY_REGEX_CACHE = new Map<string, CachedDisplayRegexPair | null>();
 
 function escapeRegexLiteral(val: string): string {
   return val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -185,16 +191,12 @@ export function substituteDisplayFindRegexMacros(
   return out;
 }
 
-/**
- * Compiles a SillyTavern display `findRegex` string (`/pattern/flags` or bare pattern)
- * backed by the shared 512-entry `DISPLAY_REGEX_CACHE`. Always resets `lastIndex = 0`.
- */
-export function parseDisplayJsRegex(
+function parseDisplayJsRegexPair(
   raw: string,
   substituteMode?: number,
   charName?: string,
   userName?: string,
-): RegExp | null {
+): CachedDisplayRegexPair | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const cacheKey =
@@ -203,11 +205,16 @@ export function parseDisplayJsRegex(
       : trimmed;
   if (DISPLAY_REGEX_CACHE.has(cacheKey)) {
     const cached = DISPLAY_REGEX_CACHE.get(cacheKey) ?? null;
-    if (cached) cached.lastIndex = 0;
+    if (cached) {
+      cached.compiled.lastIndex = 0;
+      cached.global.lastIndex = 0;
+      cached.nonGlobal.lastIndex = 0;
+    }
     return cached;
   }
-  let compiled: RegExp | null = null;
+  let pair: CachedDisplayRegexPair | null = null;
   try {
+    let compiled: RegExp | null = null;
     if (trimmed.startsWith("/")) {
       const lastSlash = trimmed.lastIndexOf("/");
       if (lastSlash > 0) {
@@ -232,14 +239,37 @@ export function parseDisplayJsRegex(
       );
       compiled = new RegExp(pattern, "g");
     }
+    const global = compiled.flags.includes("g")
+      ? compiled
+      : new RegExp(compiled.source, `${compiled.flags}g`);
+    const nonGlobal = compiled.flags.includes("g")
+      ? new RegExp(compiled.source, compiled.flags.replace("g", ""))
+      : compiled;
+    pair = { compiled, global, nonGlobal };
   } catch {
-    compiled = null;
+    pair = null;
   }
   if (DISPLAY_REGEX_CACHE.size >= DISPLAY_REGEX_CACHE_MAX) {
-    DISPLAY_REGEX_CACHE.clear();
+    const oldestKey = DISPLAY_REGEX_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      DISPLAY_REGEX_CACHE.delete(oldestKey);
+    }
   }
-  DISPLAY_REGEX_CACHE.set(cacheKey, compiled);
-  return compiled;
+  DISPLAY_REGEX_CACHE.set(cacheKey, pair);
+  return pair;
+}
+
+/**
+ * Compiles a SillyTavern display `findRegex` string (`/pattern/flags` or bare pattern)
+ * backed by the shared 512-entry `DISPLAY_REGEX_CACHE`. Always resets `lastIndex = 0`.
+ */
+export function parseDisplayJsRegex(
+  raw: string,
+  substituteMode?: number,
+  charName?: string,
+  userName?: string,
+): RegExp | null {
+  return parseDisplayJsRegexPair(raw, substituteMode, charName, userName)?.compiled ?? null;
 }
 
 const ELAINA_MATCH_MACRO_SENTINEL = "\u0000ELAINA_MATCH\u0000";
@@ -1029,10 +1059,30 @@ function convertBlockquoteLinesInLightHtml(source: string): string {
   return outLines.join("\n");
 }
 
+function collapseStrayBoldWhitespaceInLightSegment(text: string): string {
+  if (!text || !text.includes("**")) return text;
+  const validBoldRe =
+    /\*\*\*(?!\s)[^*\n]+?(?<!\s)\*\*\*|\*\*(?!\s)[^*\n]+?(?<!\s)\*\*/g;
+  let out = "";
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = validBoldRe.exec(text)) !== null) {
+    let gap = text.slice(cursor, m.index).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
+    if (m[0].startsWith("**") && !m[0].startsWith("***")) {
+      gap = gap.replace(/(?<!\*)\*\*[ \t]+$/, "");
+    }
+    out += gap + m[0];
+    cursor = m.index + m[0].length;
+  }
+  out += text.slice(cursor).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
+  return out;
+}
+
 function convertInlineMarkdownInLightHtmlSegment(text: string): string {
-  return text
-    .replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<strong><em>$1</em></strong>")
-    .replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>")
+  const normalized = collapseStrayBoldWhitespaceInLightSegment(text);
+  return normalized
+    .replace(/\*\*\*(?!\s)([^*\n]+?(?<!\s))\*\*\*/g, "<strong><em>$1</em></strong>")
+    .replace(/\*\*(?!\s)([^*\n]+?(?<!\s))\*\*/g, "<strong>$1</strong>")
     .replace(/~~([^~\n]+?)~~/g, "<del>$1</del>")
     .replace(
       /(^|[\s\u4E00-\u9FFF，。！？、；：“”「」『』【】（）()])\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?=$|[\s\u4E00-\u9FFF，。！？、；：“”「」『』【】（）()])/g,
@@ -1544,16 +1594,18 @@ function resolveMvuDebugDownstreamTrigger(
     ) {
       continue;
     }
-    const nextRe = parseDisplayJsRegex(
+    const nextPair = parseDisplayJsRegexPair(
       next.findRegex,
       next.substituteRegex,
       charName,
       userName,
     );
-    if (!nextRe) continue;
-    const probeRe = new RegExp(nextRe.source, nextRe.flags.replace("g", ""));
+    if (!nextPair) continue;
+    const probeRe = nextPair.nonGlobal;
+    probeRe.lastIndex = 0;
     // Ignore universal/catch-all matchers that match empty strings or arbitrary plain prose.
     if (probeRe.test("") || probeRe.test("elaina_plain_probe_text")) continue;
+    probeRe.lastIndex = 0;
     if (probeRe.test(cleaned)) {
       return cleaned;
     }
@@ -1578,6 +1630,91 @@ function resolveMvuDebugDownstreamTrigger(
  *   strips MVU variable-update debug scripts without mounting debug cards (preserving
  *   downstream mount/trigger elements matched by subsequent display regexes).
  */
+function htmlToPlainTextForGrimoireStrip(html: string): string {
+  if (!html) return "";
+  return html
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote|section|article|header|footer|dt|dd)\s*>/gi, "\n")
+    .replace(/<\/(?:td|th)\s*>/gi, " · ")
+    .replace(
+      /<\/(?:span|b|strong|em|i|small|label|a)\s*>(?=<(?:span|b|strong|em|i|small|label|a)\b)/gi,
+      " ",
+    )
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function getStaticStyledCardBodyTemplateForGrimoireStrip(
+  script: TheaterDisplayRegexScriptLike,
+): string | null {
+  if (
+    isMvuVariableUpdateDebugScript(script) ||
+    isStatusWidgetPlaceholderScript(script) ||
+    looksLikeStatusScript(script)
+  ) {
+    return null;
+  }
+  const tpl = script.replaceString ?? "";
+  if (!tpl || isPureStylesheetFragment(tpl)) return null;
+  const lower = tpl.toLowerCase();
+  if (
+    lower.includes("<!doctype") ||
+    lower.includes("<html") ||
+    lower.includes("<script") ||
+    lower.includes("<iframe") ||
+    lower.includes("```html") ||
+    lower.includes("```htm")
+  ) {
+    return null;
+  }
+  const bodyWithoutStyle = tpl
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
+  const visibleTemplateText = bodyWithoutStyle.replace(/<[^>]+>/g, "");
+  if (!/\$(?:\d{1,2}|&|<[^>]+>)|\{\{match\}\}/i.test(visibleTemplateText)) {
+    return null;
+  }
+  return bodyWithoutStyle;
+}
+
+function runInPlaceReplacementOutsideProtectedBlocks(
+  html: string,
+  maskStyleAndScript: boolean,
+  applyReplace: (segment: string) => string,
+): string {
+  if (!maskStyleAndScript || !/<(?:style|script)\b/i.test(html)) {
+    return applyReplace(html);
+  }
+  const saved: string[] = [];
+  const masked = html.replace(
+    /<(style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+    (full) => {
+      const idx = saved.length;
+      saved.push(full);
+      return `\u0000ELAINA_CHAIN_KEEP_${idx}\u0000`;
+    },
+  );
+  const replaced = applyReplace(masked);
+  if (saved.length === 0) return replaced;
+  return replaced.replace(
+    /\u0000ELAINA_CHAIN_KEEP_(\d+)\u0000/g,
+    (_m, rawIdx: string) => saved[Number(rawIdx)] ?? "",
+  );
+}
+
 export function runTheaterDisplayRegexScripts(
   text: string,
   scripts?: TheaterDisplayRegexScriptLike[] | null,
@@ -1650,13 +1787,14 @@ export function runTheaterDisplayRegexScripts(
     }
 
     if (widgetPolicy === "strip") {
-      const re = parseDisplayJsRegex(
+      const rePair = parseDisplayJsRegexPair(
         script.findRegex,
         script.substituteRegex,
         charName,
         userName,
       );
-      if (!re) continue;
+      if (!rePair) continue;
+      const re = rePair.compiled;
       re.lastIndex = 0;
       try {
         if (
@@ -1668,6 +1806,9 @@ export function runTheaterDisplayRegexScripts(
             looksLikeStatusScript(script) || isStatusWidgetPlaceholderScript(script)
               ? splitProsePreservingStatusTemplate(script.replaceString)
               : null;
+          const staticCardBodyTemplate = preservedSplit
+            ? null
+            : getStaticStyledCardBodyTemplateForGrimoireStrip(script);
           if (preservedSplit) {
             working = working.replace(re, (...args: unknown[]) =>
               formatDisplayRegexCallbackArgs(
@@ -1679,6 +1820,19 @@ export function runTheaterDisplayRegexScripts(
                 options?.statData,
               ),
             );
+          } else if (staticCardBodyTemplate) {
+            working = working.replace(re, (...args: unknown[]) => {
+              const rendered = formatDisplayRegexCallbackArgs(
+                args,
+                staticCardBodyTemplate,
+                script.trimStrings,
+                charName,
+                userName,
+                options?.statData,
+              );
+              const plain = htmlToPlainTextForGrimoireStrip(rendered);
+              return plain ? `\n\n${plain}\n\n` : "";
+            });
           } else {
             working = working.replace(re, "");
           }
@@ -1706,13 +1860,14 @@ export function runTheaterDisplayRegexScripts(
       // subsequent eligible display regex matches a downstream mount/trigger element emitted
       // alongside the debug wrapper (e.g. `<div data-wentian-hud-slot="1"></div>`): in that
       // case strip only the debug wrapper and preserve the trigger so downstream HUDs fire.
-      const debugRe = parseDisplayJsRegex(
+      const debugPair = parseDisplayJsRegexPair(
         script.findRegex,
         script.substituteRegex,
         charName,
         userName,
       );
-      if (debugRe) {
+      if (debugPair) {
+        const debugRe = debugPair.compiled;
         debugRe.lastIndex = 0;
         const downstreamTrigger = resolveMvuDebugDownstreamTrigger(
           script.replaceString,
@@ -1744,22 +1899,38 @@ export function runTheaterDisplayRegexScripts(
       continue;
     }
 
-    const re = parseDisplayJsRegex(
+    const rePair = parseDisplayJsRegexPair(
       script.findRegex,
       script.substituteRegex,
       charName,
       userName,
     );
-    if (!re) continue;
+    if (!rePair) continue;
+    const re = rePair.compiled;
     re.lastIndex = 0;
 
+    const isStatus = looksLikeStatusScript(script);
+    const isWidget =
+      Boolean(script.markdownOnly) &&
+      (isFullHtmlWidgetString(script.replaceString) ||
+        isInlineImageHtmlString(script.replaceString) ||
+        isStyledLightHtmlBlockString(script.replaceString) ||
+        (isStatus && isHtmlUiString(script.replaceString)));
+
     // Chained-HTML lookahead (Hard Invariant #2 — verbatim preservation):
-    // If an earlier regex hoisted HTML into `@@ELAINA_TAVERN_WIDGET_N@@` and THIS regex targets
-    // HTML tags/classes that didn't match raw `working`, expand and consume ONLY the specific
-    // sentinel slot(s) whose widget HTML matches `probeRe` (never evicting unrelated widgets).
+    // Always scan unconsumed `inlineWidgets` slots referenced in `working` for `probeRe` matches
+    // (even when `probeRe` also matches outside text in `working`) so per-line chat-bubble or
+    // inner-card regexes inside an already-hoisted container widget transform inner lines too.
     if (working.includes(TAVERN_WIDGET_SENTINEL_PREFIX)) {
-      const probeRe = new RegExp(re.source, re.flags.replace("g", ""));
-      if (!probeRe.test(working)) {
+      const probeRe = rePair.nonGlobal;
+      probeRe.lastIndex = 0;
+      const matchesEmpty = probeRe.test("");
+      probeRe.lastIndex = 0;
+      const workingMatches = !matchesEmpty && probeRe.test(working);
+      probeRe.lastIndex = 0;
+
+      if (!matchesEmpty) {
+        const maskStyleAndScript = !/(?:style|script)/i.test(script.findRegex);
         const matchingSlots = new Set<number>();
         const slotScanRe = new RegExp(TAVERN_WIDGET_SENTINEL_RE.source, "g");
         let sm: RegExpExecArray | null;
@@ -1772,28 +1943,115 @@ export function runTheaterDisplayRegexScripts(
             inlineWidgets,
             new Set<number>(),
           );
-          if (probeRe.test(expandedChild)) {
+          const probeTarget =
+            maskStyleAndScript && /<(?:style|script)\b/i.test(expandedChild)
+              ? expandedChild.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+              : expandedChild;
+          probeRe.lastIndex = 0;
+          if (probeRe.test(probeTarget)) {
             matchingSlots.add(slotIdx);
           }
         }
 
         if (matchingSlots.size > 0) {
-          working = working.replace(
-            /[ \t]*@@ELAINA_TAVERN_WIDGET_(\d+)@@[ \t]*/g,
-            (fullMatch, rawIdx: string) => {
-              const slotIdx = Number(rawIdx);
-              if (!matchingSlots.has(slotIdx)) return fullMatch;
+          if (isStatus) {
+            // Status promotion: expand matched slots back into `working` so the status path hoists them.
+            working = working.replace(
+              /[ \t]*@@ELAINA_TAVERN_WIDGET_(\d+)@@[ \t]*/g,
+              (fullMatch, rawIdx: string) => {
+                const slotIdx = Number(rawIdx);
+                if (!matchingSlots.has(slotIdx)) return fullMatch;
+                const child = inlineWidgets[slotIdx];
+                if (!child) return fullMatch;
+                consumedInlineSlots.add(slotIdx);
+                return expandNestedWidgetSentinels(
+                  child.html,
+                  inlineWidgets,
+                  consumedInlineSlots,
+                );
+              },
+            );
+          } else {
+            // In-place chained transformation inside each matched container widget:
+            // preserves outer `<div class="chat-box">...</div>` wrapper integrity without
+            // splicing nested widget sentinels into `working`.
+            const slotReplaceRe = isWidget ? rePair.global : re;
+            const removedSlots = new Set<number>();
+            for (const slotIdx of matchingSlots) {
               const child = inlineWidgets[slotIdx];
-              if (!child) return fullMatch;
-              consumedInlineSlots.add(slotIdx);
-              return expandNestedWidgetSentinels(
+              if (!child || consumedInlineSlots.has(slotIdx)) continue;
+              const expandedChild = expandNestedWidgetSentinels(
                 child.html,
                 inlineWidgets,
                 consumedInlineSlots,
               );
-            },
-          );
-        } else {
+              let innerMatches = 0;
+              let innerEmittedChars = 0;
+              const updatedHtml = runInPlaceReplacementOutsideProtectedBlocks(
+                expandedChild,
+                maskStyleAndScript,
+                (seg) => {
+                  slotReplaceRe.lastIndex = 0;
+                  return seg.replace(slotReplaceRe, (...args: unknown[]) => {
+                    const fullMatch = String(args[0] ?? "");
+                    if (innerMatches >= 256 || innerEmittedChars >= 2_000_000) {
+                      return fullMatch;
+                    }
+                    const replaced = formatDisplayRegexCallbackArgs(
+                      args,
+                      script.replaceString,
+                      script.trimStrings,
+                      charName,
+                      userName,
+                      options?.statData,
+                    );
+                    const cleaned = isWidget ? unwrapHtmlCodeFence(replaced) : replaced;
+                    innerMatches += 1;
+                    innerEmittedChars += cleaned.length;
+                    if (isWidget && /<style\b/i.test(cleaned)) {
+                      for (const css of extractRawStyleBodies(cleaned)) {
+                        if (!sharedStyles.includes(css)) sharedStyles.push(css);
+                      }
+                    }
+                    return cleaned;
+                  });
+                },
+              );
+              if (updatedHtml === expandedChild) continue;
+              if (!updatedHtml.trim()) {
+                consumedInlineSlots.add(slotIdx);
+                removedSlots.add(slotIdx);
+                continue;
+              }
+              if (isPureStylesheetFragment(updatedHtml)) {
+                for (const css of extractRawStyleBodies(updatedHtml)) {
+                  if (!sharedStyles.includes(css)) sharedStyles.push(css);
+                }
+                consumedInlineSlots.add(slotIdx);
+                removedSlots.add(slotIdx);
+                continue;
+              }
+              const nextStaticCssOnly = isStaticCssOnlyHtmlMarkup(updatedHtml);
+              const nextStatic = isStaticLightHtmlMarkup(updatedHtml);
+              const finalHtml = nextStatic ? normalizeStatic(updatedHtml) : updatedHtml;
+              if (nextStatic && /<style\b/i.test(finalHtml)) {
+                for (const css of extractRawStyleBodies(finalHtml)) {
+                  if (!sharedStyles.includes(css)) sharedStyles.push(css);
+                }
+              }
+              child.html = finalHtml;
+              child.isStaticLightHtml = nextStatic;
+              child.isStaticCssOnlyHtml = nextStaticCssOnly;
+            }
+            if (removedSlots.size > 0) {
+              working = working.replace(
+                /[ \t]*@@ELAINA_TAVERN_WIDGET_(\d+)@@[ \t]*/g,
+                (fullMatch, rawIdx: string) =>
+                  removedSlots.has(Number(rawIdx)) ? "" : fullMatch,
+              );
+            }
+          }
+        } else if (!workingMatches) {
           // Cross-sentinel wrapper fallback: expand only slots overlapped by actual match ranges.
           const ranges: Array<{ slotIdx: number; start: number; end: number }> = [];
           let expandedView = "";
@@ -1820,9 +2078,10 @@ export function runTheaterDisplayRegexScripts(
           }
           expandedView += working.slice(lastPos);
 
+          probeRe.lastIndex = 0;
           if (expandedView !== working && probeRe.test(expandedView)) {
-            const globalFlags = re.flags.includes("g") ? re.flags : `${re.flags}g`;
-            const globalProbeRe = new RegExp(re.source, globalFlags);
+            const globalProbeRe = rePair.global;
+            globalProbeRe.lastIndex = 0;
             const overlappedSlots = new Set<number>();
             let gm: RegExpExecArray | null;
             while ((gm = globalProbeRe.exec(expandedView)) !== null) {
@@ -1857,19 +2116,12 @@ export function runTheaterDisplayRegexScripts(
       }
     }
 
-    const isStatus = looksLikeStatusScript(script);
-    const isWidget =
-      Boolean(script.markdownOnly) &&
-      (isFullHtmlWidgetString(script.replaceString) ||
-        isInlineImageHtmlString(script.replaceString) ||
-        isStyledLightHtmlBlockString(script.replaceString) ||
-        (isStatus && isHtmlUiString(script.replaceString)));
-
     if (isWidget) {
       try {
-        const globalFlags = re.flags.includes("g") ? re.flags : `${re.flags}g`;
-        const globalRe = new RegExp(re.source, globalFlags);
-        const singleRe = new RegExp(re.source, re.flags.replace("g", ""));
+        const globalRe = rePair.global;
+        const singleRe = rePair.nonGlobal;
+        globalRe.lastIndex = 0;
+        singleRe.lastIndex = 0;
         let matchedCount = 0;
         let emittedChars = 0;
         const maxMatchesPerScript = 256;

@@ -2693,23 +2693,43 @@ function extractColorAttr(tagBody: string): { color?: string; rawColor?: string 
   return {};
 }
 
+function collapseStrayBoldWhitespaceOutsideCode(text: string): string {
+  if (!text || !text.includes("**")) return text;
+  const protectedOrValidBoldRe =
+    /`[^`\n]+`|\*\*\*(?!\s)[^*\n]+?(?<!\s)\*\*\*|\*\*(?!\s)[^*\n]+?(?<!\s)\*\*/g;
+  let out = "";
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = protectedOrValidBoldRe.exec(text)) !== null) {
+    let gap = text.slice(cursor, m.index).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
+    if (m[0].startsWith("**") && !m[0].startsWith("***")) {
+      gap = gap.replace(/(?<!\*)\*\*[ \t]+$/, "");
+    }
+    out += gap + m[0];
+    cursor = m.index + m[0].length;
+  }
+  out += text.slice(cursor).replace(/(?<!\*)\*\*[ \t]+\*\*(?!\*)/g, " ");
+  return out;
+}
+
 function tokenizeInsideDialogue(
   inner: string,
   baseStyle: Omit<TheaterTextRun, "text">,
   out: TheaterTextRun[],
   depth = 0,
 ) {
+  const source = depth === 0 ? collapseStrayBoldWhitespaceOutsideCode(inner) : inner;
   const innerPattern =
-    /(!\[[^\]]*\]\((?:(?:https?:\/\/|data:image\/|\/|assets\/)[^)\s]+|<?[^()\r\n<>]+?\.(?:png|jpe?g|webp|gif|avif|bmp|svg)(?:\?[^)\s]*)?>?)(?:\s+"[^"]*")?\)|\[cg:[^\]\r\n]+\]|\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉)/gi;
+    /(!\[[^\]]*\]\((?:(?:https?:\/\/|data:image\/|\/|assets\/)[^)\s]+|<?[^()\r\n<>]+?\.(?:png|jpe?g|webp|gif|avif|bmp|svg)(?:\?[^)\s]*)?>?)(?:\s+"[^"]*")?\)|\[cg:[^\]\r\n]+\]|\*\*\*(?!\s)[^*\n]+?(?<!\s)\*\*\*|\*\*(?!\s)[^*\n]+?(?<!\s)\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉)/gi;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = innerPattern.exec(inner)) !== null) {
+  while ((match = innerPattern.exec(source)) !== null) {
     if (match.index > lastIndex) {
       out.push({
         ...baseStyle,
         quote: true,
         semantic: "dialogue",
-        text: inner.slice(lastIndex, match.index),
+        text: source.slice(lastIndex, match.index),
       });
     }
     const token = match[0];
@@ -2776,12 +2796,12 @@ function tokenizeInsideDialogue(
     }
     lastIndex = match.index + token.length;
   }
-  if (lastIndex < inner.length) {
+  if (lastIndex < source.length) {
     out.push({
       ...baseStyle,
       quote: true,
       semantic: "dialogue",
-      text: inner.slice(lastIndex),
+      text: source.slice(lastIndex),
     });
   }
 }
@@ -2797,12 +2817,17 @@ function tokenizeMarkdownInline(
     return;
   }
 
-  // Strip markdown heading hashes at line start cleanly while bolding headings
-  const normalized =
+  // Strip markdown heading hashes at line start cleanly while bolding headings,
+  // and collapse stray whitespace-only `** **` outside inline code spans.
+  const headingNormalized =
     depth === 0 ? segment.replace(/(^|\n)#{1,4}\s+([^\n]+)/g, "$1**$2**") : segment;
+  const normalized =
+    depth === 0
+      ? collapseStrayBoldWhitespaceOutsideCode(headingNormalized)
+      : headingNormalized;
 
   const pattern =
-    /(!\[[^\]]*\]\((?:(?:https?:\/\/|data:image\/|\/|assets\/)[^)\s]+|<?[^()\r\n<>]+?\.(?:png|jpe?g|webp|gif|avif|bmp|svg)(?:\?[^)\s]*)?>?)(?:\s+"[^"]*")?\)|\[cg:[^\]\r\n]+\]|\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|「[^」\n]+?」|“[^”\n]+?”|「(?:[^」“”"\n]|“[^”\n]*”)+?[”"]|“(?:[^”「」"\n]|「[^」\n]*」)+?[」"]|"(?!\s)[^"\n]{2,}?(?<!\s)"|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉|（(?:[^（）()\n]|（[^（）\n]*）|\([^()\n]*\)){2,}?）|\((?:[^()\n（）]|（[^（）\n]*）|\([^()\n]*\)){2,}?\))/gi;
+    /(!\[[^\]]*\]\((?:(?:https?:\/\/|data:image\/|\/|assets\/)[^)\s]+|<?[^()\r\n<>]+?\.(?:png|jpe?g|webp|gif|avif|bmp|svg)(?:\?[^)\s]*)?>?)(?:\s+"[^"]*")?\)|\[cg:[^\]\r\n]+\]|\*\*\*(?!\s)[^*\n]+?(?<!\s)\*\*\*|\*\*(?!\s)[^*\n]+?(?<!\s)\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|「[^」\n]+?」|“[^”\n]+?”|「(?:[^」“”"\n]|“[^”\n]*”)+?[”"]|“(?:[^”「」"\n]|「[^」\n]*」)+?[」"]|"(?!\s)[^"\n]{2,}?(?<!\s)"|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉|（(?:[^（）()\n]|（[^（）\n]*）|\([^()\n]*\)){2,}?）|\((?:[^()\n（）]|（[^（）\n]*）|\([^()\n]*\)){2,}?\))/gi;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -3005,10 +3030,35 @@ interface CompiledWorldbookGlossMatcher {
   lookup: Map<string, TheaterWorldbookGlossTerm>;
 }
 
+const WORLDBOOK_MATCHER_LRU_MAX = 64;
+
 const worldbookMatcherCache = new WeakMap<
   TheaterWorldbookGlossTerm[],
   CompiledWorldbookGlossMatcher | null
 >();
+
+const worldbookMatcherContentLru = new Map<string, CompiledWorldbookGlossMatcher>();
+const worldbookRegexPatternLru = new Map<string, RegExp>();
+
+function getLruEntry<T>(cache: Map<string, T>, key: string): T | undefined {
+  const hit = cache.get(key);
+  if (hit === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, hit);
+  return hit;
+}
+
+function setLruEntry<T>(cache: Map<string, T>, key: string, value: T, maxSize: number): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxSize) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
 
 const GENERIC_GLOSS_STOPWORDS = new Set([
   "无",
@@ -3256,12 +3306,31 @@ function getCompiledWorldbookMatcher(
     return null;
   }
 
+  const contentKey = sorted
+    .map(
+      (s) =>
+        `${s.term}\0${s.entryName}\0${s.worldbookName}\0${s.content}\0${s.category ?? ""}\0${s.worldbookId ?? ""}\0${s.entryId ?? ""}`,
+    )
+    .join("\x01");
+  const fullCached = getLruEntry(worldbookMatcherContentLru, contentKey);
+  if (fullCached) {
+    worldbookMatcherCache.set(terms, fullCached);
+    return fullCached;
+  }
+
+  const patternKey = sorted.map((s) => s.term).join("\0");
+  let re = getLruEntry(worldbookRegexPatternLru, patternKey);
+  if (!re) {
+    re = new RegExp(`(${sorted.map((s) => escapeRegExp(s.term)).join("|")})`, "gi");
+    setLruEntry(worldbookRegexPatternLru, patternKey, re, WORLDBOOK_MATCHER_LRU_MAX);
+  }
+
   const lookup = new Map<string, TheaterWorldbookGlossTerm>();
   for (const item of sorted) {
     lookup.set(item.term.toLowerCase(), item);
   }
-  const re = new RegExp(`(${sorted.map((s) => escapeRegExp(s.term)).join("|")})`, "gi");
-  const compiled = { re, lookup };
+  const compiled: CompiledWorldbookGlossMatcher = { re, lookup };
+  setLruEntry(worldbookMatcherContentLru, contentKey, compiled, WORLDBOOK_MATCHER_LRU_MAX);
   worldbookMatcherCache.set(terms, compiled);
   return compiled;
 }

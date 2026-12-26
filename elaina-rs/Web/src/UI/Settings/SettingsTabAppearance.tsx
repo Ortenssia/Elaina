@@ -19,6 +19,43 @@ import {
 
 export type WardrobeStatus = "committed" | "previewing" | "saving" | "conflict" | "error";
 
+const KOKORO_ZH_TTS_PROVIDER = "kokoro-zh-native";
+const INDEXTTS25_TTS_PROVIDER = "indextts25-native";
+
+type LocalNativeTtsKind =
+  | typeof NATIVE_TTS_PROVIDER
+  | typeof KOKORO_ZH_TTS_PROVIDER
+  | typeof INDEXTTS25_TTS_PROVIDER;
+
+function resolveLocalNativeTtsKind(provider: string): LocalNativeTtsKind | null {
+  const normalized = normalizeTtsProvider(provider).trim().toLowerCase().replace(/_/g, "-");
+  if (normalized === NATIVE_TTS_PROVIDER) {
+    return NATIVE_TTS_PROVIDER;
+  }
+  if (normalized === "kokoro-zh-native" || normalized === "kokoro-zh" || normalized === "kokoro") {
+    return KOKORO_ZH_TTS_PROVIDER;
+  }
+  if (
+    normalized === "indextts25-native" ||
+    normalized === "indextts25" ||
+    normalized === "indextts-2.5" ||
+    normalized === "index-tts-2.5" ||
+    normalized === "index-tts-25"
+  ) {
+    return INDEXTTS25_TTS_PROVIDER;
+  }
+  return null;
+}
+
+const LOCAL_NATIVE_TTS_DESCRIPTIONS: Record<LocalNativeTtsKind, string> = {
+  [NATIVE_TTS_PROVIDER]:
+    "本地 Rust ONNX 引擎（Style-Bert-VITS2）。语音包目录：%APPDATA%\\com.elaina.rust\\Voice\\Engines\\ElainaNative\\",
+  [KOKORO_ZH_TTS_PROVIDER]:
+    "本地 Rust ONNX 引擎（Kokoro-82M-v1.1-zh）。语音包目录：%APPDATA%\\com.elaina.rust\\Voice\\Engines\\KokoroZh\\",
+  [INDEXTTS25_TTS_PROVIDER]:
+    "本地 Rust ONNX 引擎（IndexTTS-2.5）。语音包目录：%APPDATA%\\com.elaina.rust\\Voice\\Engines\\IndexTts25\\",
+};
+
 const SUPPORTED_MOODS = ["Neutral", "Happy", "Sad", "Angry", "Scared", "Surprised", "Gentle", "Proud"];
 
 const VOICE_LANGUAGE_OPTIONS = [
@@ -107,11 +144,13 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
 
   const profileEditorDisabled = profileStatus === "loading" || profileStatus === "saving";
   const activeTtsProvider = (runtimeConfig?.tts_primary?.provider ?? currentProvider ?? "").trim();
-  const normalizedTtsProvider = normalizeTtsProvider(activeTtsProvider);
-  const usesStyleBert = normalizedTtsProvider === NATIVE_TTS_PROVIDER;
+  const localNativeTtsKind = resolveLocalNativeTtsKind(activeTtsProvider);
+  const isLocalNativeTts = localNativeTtsKind !== null;
+  const usesStyleBert = localNativeTtsKind === NATIVE_TTS_PROVIDER;
   const activeVoiceLanguage = runtimeConfig?.companion?.tts_speech_language || "ja";
+  const matchedServiceId = localNativeTtsKind ?? ttsServiceIdForProvider(activeTtsProvider);
   const matchedService = ttsServices.find(
-    (service) => service.service === ttsServiceIdForProvider(activeTtsProvider),
+    (service) => service.service === matchedServiceId,
   );
 
   React.useEffect(() => {
@@ -443,8 +482,8 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
             <p className="mt-0.5 text-[11px] text-[#6F6256]">
               {!activeTtsProvider
                 ? "当前为纯文字模式（不发声）。如需语音，可放入本地 ONNX 语音包或配置远程 TTS。"
-                : usesStyleBert
-                  ? "本地 Rust ONNX 引擎（Style-Bert-VITS2）。语音包目录：%APPDATA%\\com.elaina.rust\\Voice\\Engines\\ElainaNative\\"
+                : localNativeTtsKind
+                  ? LOCAL_NATIVE_TTS_DESCRIPTIONS[localNativeTtsKind]
                   : `当前使用远程语音接口：${activeTtsProvider}`}
             </p>
           </div>
@@ -452,14 +491,14 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
             className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold ${
               !activeTtsProvider
                 ? "border-[#C5A265]/42 bg-[#EFE7D6] text-[#6F6256]"
-                : matchedService?.online || !usesStyleBert
+                : matchedService?.online || !isLocalNativeTts
                   ? "border-[#4A8064]/38 bg-[#4A8064]/10 text-[#2E5E46]"
                   : "border-[#B08A4E]/44 bg-[#C5A265]/15 text-[#7A5926]"
             }`}
           >
             {!activeTtsProvider
               ? "纯文字模式"
-              : usesStyleBert
+              : isLocalNativeTts
                 ? matchedService?.model_status === "ready"
                   ? "本地语音就绪"
                   : matchedService?.online
@@ -489,7 +528,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
                 : "试听一句"}
           </button>
           <div className="flex gap-1.5">
-            {onRefreshTtsServices && usesStyleBert && (
+            {onRefreshTtsServices && isLocalNativeTts && (
               <button
                 type="button"
                 onClick={onRefreshTtsServices}

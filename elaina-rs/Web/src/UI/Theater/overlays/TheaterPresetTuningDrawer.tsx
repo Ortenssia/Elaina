@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type {
   TheaterCharacterCard,
   TheaterPreset,
@@ -6,6 +6,7 @@ import type {
   TheaterSession,
   TheaterSessionSummary,
 } from "../../../Service/theaterApi";
+import { GrimoireCheckbox } from "../../Grimoire/GrimoireControls";
 import {
   assetBadgeToneClass,
   buildScopePillDescriptor,
@@ -60,6 +61,11 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
 }) => {
   const [query, setQuery] = useState("");
   const [filterMode, setFilterMode] = useState<"all" | "enabled" | "disabled">("all");
+  const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setExpandedRows({});
+  }, [preset?.id]);
 
   const toggleablePrompts = useMemo(() => {
     if (!preset) return [];
@@ -109,6 +115,21 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
     );
     void onSavePreset({ ...preset, prompts: nextPrompts });
   };
+
+  const handleBatchToggleFiltered = (nextEnabled: boolean) => {
+    if (saving || toggleablePrompts.length === 0) return;
+    const targetIndices = new Set(toggleablePrompts.map((item) => item.idx));
+    const hasChange = toggleablePrompts.some(({ blk }) => blk.enabled !== nextEnabled);
+    if (!hasChange) return;
+    theaterFoley.playClick("soft");
+    const nextPrompts = preset.prompts.map((p, idx) =>
+      targetIndices.has(idx) ? { ...p, enabled: nextEnabled } : p,
+    );
+    void onSavePreset({ ...preset, prompts: nextPrompts });
+  };
+
+  const filteredEnabledCount = toggleablePrompts.filter(({ blk }) => blk.enabled).length;
+  const filteredDisabledCount = toggleablePrompts.length - filteredEnabledCount;
 
   const handleChangeRoleMerge = (roleMerge: TheaterRoleMergeStrategy) => {
     theaterFoley.playClick("soft");
@@ -257,29 +278,63 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
           )}
         </div>
 
-        {/* Search + Filter */}
-        <div className="flex items-center gap-2 border-b border-[#E4D3B3] px-4 py-2.5 text-[12.5px]">
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="筛选条目名称 / 关键词（如 视角、文风、防抢话…）"
-            className="min-w-0 flex-1 rounded-md border border-[#D4C09B] bg-[#FFFDF8] px-3 py-1.5 text-[12.5px] text-[#2F2418] outline-none focus:border-[#38487E]"
-          />
-          <div className="inline-flex shrink-0 rounded-md border border-[#D4C09B] bg-[#FFFDF8] p-0.5 text-[12px]">
-            {(["all", "enabled", "disabled"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setFilterMode(m)}
-                className={`rounded px-2.5 py-1 transition-colors cursor-pointer ${
-                  filterMode === m ? "bg-[#38487E] text-white font-medium" : "text-[#7A6750] hover:text-[#2F2418]"
-                }`}
-              >
-                {m === "all" ? "全部" : m === "enabled" ? "开启" : "关闭"}
-              </button>
-            ))}
+        {/* Search + Filter + Batch Actions */}
+        <div className="space-y-2 border-b border-[#E4D3B3] px-4 py-2.5 text-[12.5px]">
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+              placeholder="筛选条目名称 / 关键词（如 视角、文风、防抢话…）"
+              className="min-w-0 flex-1 rounded-md border border-[#D4C09B] bg-[#FFFDF8] px-3 py-1.5 text-[12.5px] text-[#2F2418] outline-none focus:border-[#38487E]"
+            />
+            <div className="inline-flex shrink-0 rounded-md border border-[#D4C09B] bg-[#FFFDF8] p-0.5 text-[12px]">
+              {(["all", "enabled", "disabled"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setFilterMode(m)}
+                  className={`rounded px-2.5 py-1 transition-colors cursor-pointer ${
+                    filterMode === m ? "bg-[#38487E] text-white font-medium" : "text-[#7A6750] hover:text-[#2F2418]"
+                  }`}
+                >
+                  {m === "all" ? "全部" : m === "enabled" ? "开启" : "关闭"}
+                </button>
+              ))}
+            </div>
           </div>
+          {toggleablePrompts.length > 0 && (
+            <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#7D6A50]">
+              <span className="tabular-nums">
+                当前显示 {toggleablePrompts.length} 条（开 {filteredEnabledCount} / 关 {filteredDisabledCount}）
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={saving || filteredDisabledCount === 0}
+                  onClick={() => handleBatchToggleFiltered(true)}
+                  className="rounded border border-[#D4C09B] bg-[#FFFDF8] px-2 py-0.5 text-[11.5px] font-medium text-[#38487E] transition-colors hover:bg-[#EFE2C6] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  本页全开
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || filteredEnabledCount === 0}
+                  onClick={() => handleBatchToggleFiltered(false)}
+                  className="rounded border border-[#D4C09B] bg-[#FFFDF8] px-2 py-0.5 text-[11.5px] font-medium text-[#7A2A34] transition-colors hover:bg-[#EFE2C6] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  本页全关
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Prompt Toggle List */}
@@ -289,58 +344,79 @@ export const TheaterPresetTuningDrawer: React.FC<TheaterPresetTuningDrawerProps>
               没有匹配的预设条目
             </div>
           ) : (
-            toggleablePrompts.map(({ blk, idx }) => (
-              <label
-                key={`${blk.id}_${idx}`}
-                className={`flex items-start gap-3 rounded-lg border px-3.5 py-2.5 transition-colors cursor-pointer ${
-                  blk.enabled
-                    ? "border-[#C5A265]/55 bg-[#FFFDF8] hover:border-[#A88652]"
-                    : "border-[#E5D7BD]/70 bg-[#F5EDE0]/55 opacity-80 hover:opacity-100"
-                }`}
-              >
-                <span className="relative mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center">
-                  <input
-                    type="checkbox"
+            toggleablePrompts.map(({ blk, idx }) => {
+              const rowKey = `${blk.id}_${idx}`;
+              const trimmedContent = blk.content.trim();
+              const isExpanded = Boolean(expandedRows[rowKey]);
+              const toggleExpand = () => {
+                if (!trimmedContent) return;
+                theaterFoley.playClick("soft");
+                setExpandedRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }));
+              };
+              return (
+                <div
+                  key={rowKey}
+                  className={`flex items-start gap-3 rounded-lg border px-3.5 py-2.5 transition-colors ${
+                    blk.enabled
+                      ? "border-[#C5A265]/55 bg-[#FFFDF8] hover:border-[#A88652]"
+                      : "border-[#E5D7BD]/70 bg-[#F5EDE0]/55 opacity-80 hover:opacity-100"
+                  }`}
+                >
+                  <GrimoireCheckbox
                     checked={blk.enabled}
                     disabled={saving}
                     onChange={() => handleTogglePrompt(idx)}
-                    className="peer h-5 w-5 appearance-none rounded-[5px] border border-[#B08A4E]/75 bg-[#FFFDF8] transition-colors checked:border-[#38487E] checked:bg-[#38487E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38487E]/45 cursor-pointer disabled:cursor-not-allowed"
+                    ariaLabel={`切换预设条目 ${blk.name || blk.identifier}`}
+                    className="mt-0.5 shrink-0"
                   />
-                  {blk.enabled && (
-                    <svg
-                      viewBox="0 0 14 14"
-                      fill="none"
-                      aria-hidden="true"
-                      className="pointer-events-none absolute h-3.5 w-3.5 text-[#FBF7EE]"
+                  <div className="min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={toggleExpand}
+                      aria-expanded={trimmedContent ? isExpanded : undefined}
+                      className={`flex w-full items-center justify-between gap-2 text-left ${
+                        trimmedContent ? "cursor-pointer" : "cursor-default"
+                      }`}
                     >
-                      <path
-                        d="M2.8 7.3L5.7 10.2L11.2 4.1"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  )}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[13px] font-medium text-[#2F2418]">
-                      {blk.name || blk.identifier}
-                    </span>
-                    <span className="shrink-0 rounded bg-[#EFE4CE] px-2 py-0.5 font-mono text-[12px] text-[#7A6243]">
-                      {blk.role}
-                      {blk.injectionPosition === "in_chat" ? ` @D${blk.injectionDepth}` : ""}
-                    </span>
+                      <span className="truncate text-[13px] font-medium text-[#2F2418]">
+                        {blk.name || blk.identifier}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <span className="rounded bg-[#EFE4CE] px-2 py-0.5 font-mono text-[12px] text-[#7A6243]">
+                          {blk.role}
+                          {blk.injectionPosition === "in_chat" ? ` @D${blk.injectionDepth}` : ""}
+                        </span>
+                        {trimmedContent && (
+                          <span
+                            aria-hidden="true"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded text-[11px] text-[#7A6243]"
+                            title={isExpanded ? "收起完整内容" : "展开完整内容"}
+                          >
+                            {isExpanded ? "▴" : "▾"}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                    {trimmedContent &&
+                      (isExpanded ? (
+                        <div className="theater-scroll mt-2 max-h-[260px] overflow-y-auto rounded-md border border-[#E4D3B3]/80 bg-[#FBF6EA]/70 px-2.5 py-2 font-mono text-[11.5px] leading-relaxed text-[#4E3E2D] whitespace-pre-wrap break-words select-text">
+                          {trimmedContent}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={toggleExpand}
+                          className="mt-1 block w-full text-left line-clamp-2 text-[12px] leading-relaxed text-[#7B6A55] hover:text-[#4E3E2D] cursor-pointer"
+                          title="点击展开完整条目正文"
+                        >
+                          {trimmedContent.slice(0, 140)}
+                          {trimmedContent.length > 140 ? "…" : ""}
+                        </button>
+                      ))}
                   </div>
-                  {blk.content.trim() && (
-                    <div className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-[#7B6A55]">
-                      {blk.content.trim().slice(0, 140)}
-                    </div>
-                  )}
                 </div>
-              </label>
-            ))
+              );
+            })
           )}
         </div>
       </div>

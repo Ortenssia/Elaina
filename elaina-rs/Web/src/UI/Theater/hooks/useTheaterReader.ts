@@ -275,6 +275,7 @@ export function useTheaterReader({
   } | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewTokenRef = useRef(0);
+  const previewLeaseTokenRef = useRef<number | null>(null);
   const leaseTokenRef = useRef<number | null>(null);
   const prefetchCacheRef = useRef<Map<string, Promise<string | null>>>(new Map());
   const gpuPrefetchRunningRef = useRef(false);
@@ -306,6 +307,16 @@ export function useTheaterReader({
     }
   }, []);
 
+  const releasePreviewLease = useCallback(() => {
+    const token = previewLeaseTokenRef.current;
+    if (token !== null) {
+      previewLeaseTokenRef.current = null;
+      if (leaseTokenRef.current === null) {
+        void theaterApi.releaseAudioLease(token).catch(() => {});
+      }
+    }
+  }, []);
+
   const stopPreviewAudio = useCallback(() => {
     previewTokenRef.current += 1;
     const preview = previewAudioRef.current;
@@ -316,8 +327,9 @@ export function useTheaterReader({
       preview.src = "";
       previewAudioRef.current = null;
     }
+    releasePreviewLease();
     setPreviewingVoice(null);
-  }, []);
+  }, [releasePreviewLease]);
 
   const clearPreloadedAudio = useCallback(() => {
     const pre = preloadedAudioRef.current;
@@ -871,6 +883,7 @@ export function useTheaterReader({
       return;
     }
     if (curStatus === "paused") {
+      stopPreviewAudio();
       if (audio) {
         theaterAmbientAudio.setDucked(true);
         setStatus("playing");
@@ -883,23 +896,25 @@ export function useTheaterReader({
         void playSegmentAt(currentIndexRef.current, genId, segmentsRef.current);
       }
     }
-  }, [playSegmentAt, startFromParagraph]);
+  }, [playSegmentAt, startFromParagraph, stopPreviewAudio]);
 
   const nextSegment = useCallback(() => {
     const list = segmentsRef.current;
     if (list.length === 0) return;
+    stopPreviewAudio();
     const nextIdx = Math.min(list.length - 1, currentIndexRef.current + 1);
     const genId = ++generationIdRef.current;
     void playSegmentAt(nextIdx, genId, list);
-  }, [playSegmentAt]);
+  }, [playSegmentAt, stopPreviewAudio]);
 
   const prevSegment = useCallback(() => {
     const list = segmentsRef.current;
     if (list.length === 0) return;
+    stopPreviewAudio();
     const prevIdx = Math.max(0, currentIndexRef.current - 1);
     const genId = ++generationIdRef.current;
     void playSegmentAt(prevIdx, genId, list);
-  }, [playSegmentAt]);
+  }, [playSegmentAt, stopPreviewAudio]);
 
   const setScope = useCallback(
     (nextScope: TheaterReadingScope) => {
@@ -1024,6 +1039,17 @@ export function useTheaterReader({
   const playPreviewAudio = useCallback(
     (tag: string, promise: Promise<{ wav_path: string } | null>) => {
       stopPreviewAudio();
+      if (statusRef.current === "playing") {
+        audioRef.current?.pause();
+        setStatus("paused");
+      } else if (statusRef.current === "loading") {
+        generationIdRef.current += 1;
+        setStatus("paused");
+      } else if (audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+      }
+      onBeforeStartRef.current?.();
+
       const token = ++previewTokenRef.current;
       setPreviewingVoice(tag);
       void promise
@@ -1037,22 +1063,55 @@ export function useTheaterReader({
             }
             return;
           }
+
+          let ownedLeaseToken: number | null = null;
+          const releaseOwnedLease = () => {
+            if (ownedLeaseToken === null) return;
+            const toRelease = ownedLeaseToken;
+            ownedLeaseToken = null;
+            if (previewLeaseTokenRef.current === toRelease) {
+              previewLeaseTokenRef.current = null;
+              if (leaseTokenRef.current === null) {
+                void theaterApi.releaseAudioLease(toRelease).catch(() => {});
+              }
+            }
+          };
+
+          if (leaseTokenRef.current === null && previewLeaseTokenRef.current === null) {
+            const lease = await theaterApi.acquireAudioLease().catch(() => null);
+            const acquiredToken = typeof lease?.token === "number" ? lease.token : null;
+            if (token !== previewTokenRef.current) {
+              if (acquiredToken !== null && leaseTokenRef.current === null) {
+                void theaterApi.releaseAudioLease(acquiredToken).catch(() => {});
+              }
+              return;
+            }
+            if (acquiredToken !== null) {
+              if (leaseTokenRef.current === null) {
+                ownedLeaseToken = acquiredToken;
+                previewLeaseTokenRef.current = acquiredToken;
+              } else {
+                void theaterApi.releaseAudioLease(acquiredToken).catch(() => {});
+              }
+            }
+          }
+
           const audio = new Audio(resolveAudioSrc(wavPath));
           audio.crossOrigin = "anonymous";
-          if (token !== previewTokenRef.current) return;
+          if (token !== previewTokenRef.current) {
+            releaseOwnedLease();
+            return;
+          }
           previewAudioRef.current = audio;
-          audio.onended = () => {
+          const finishPreview = () => {
             if (previewAudioRef.current === audio) previewAudioRef.current = null;
+            releaseOwnedLease();
             if (token === previewTokenRef.current) {
               setPreviewingVoice(null);
             }
           };
-          audio.onerror = () => {
-            if (previewAudioRef.current === audio) previewAudioRef.current = null;
-            if (token === previewTokenRef.current) {
-              setPreviewingVoice(null);
-            }
-          };
+          audio.onended = finishPreview;
+          audio.onerror = finishPreview;
           try {
             await audio.play();
             if (token !== previewTokenRef.current) {
@@ -1061,12 +1120,10 @@ export function useTheaterReader({
               audio.pause();
               audio.src = "";
               if (previewAudioRef.current === audio) previewAudioRef.current = null;
+              releaseOwnedLease();
             }
           } catch {
-            if (previewAudioRef.current === audio) previewAudioRef.current = null;
-            if (token === previewTokenRef.current) {
-              setPreviewingVoice(null);
-            }
+            finishPreview();
           }
         })
         .catch(() => {
@@ -1128,10 +1185,16 @@ export function useTheaterReader({
     }
   }, [pageIdentityKey, stop]);
 
-  // Auto-read newly finished turns when `autoReadNewTurn` is enabled
+  // Stop active narration immediately on turn start/continue, and auto-read newly finished turns when enabled
   useEffect(() => {
     const wasSending = prevSendingRef.current;
     prevSendingRef.current = sending;
+    if (!wasSending && sending) {
+      if (statusRef.current !== "idle") {
+        stop();
+      }
+      return;
+    }
     if (
       wasSending &&
       !sending &&
@@ -1146,7 +1209,7 @@ export function useTheaterReader({
       }, 160);
       return () => window.clearTimeout(timer);
     }
-  }, [sending, isLiveStreamingTurn, startFromParagraph]);
+  }, [sending, isLiveStreamingTurn, startFromParagraph, stop]);
 
   // Clear standby preloaded audio when multi-speaker voice casting config changes
   useEffect(() => {

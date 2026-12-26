@@ -294,9 +294,9 @@ function MainWindow() {
 
   // Prewarm Live2D layout & native D3D11 stage behind LoadingScreen as soon as backend is ready
   useEffect(() => {
-    if (statusText !== "ready") return;
+    if (!loadingVisible || statusText !== "ready") return;
     void prewarmMascotStage();
-  }, [statusText]);
+  }, [loadingVisible, statusText]);
 
   const windowShell = useWindowShell({
     startupVisible: loadingVisible,

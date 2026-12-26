@@ -177,7 +177,7 @@ fn restore_speech_after_low_memory_wake(context: &AppContext) {
 }
 
 fn wake_companion_stage_if_idle(app_handle: &tauri::AppHandle) {
-    let (low_memory_sleeping, in_place_modal_open) = app_handle
+    let (low_memory_sleeping, in_place_modal_open, desired_topmost) = app_handle
         .state::<ManagedAppState>()
         .lock()
         .map(|state| {
@@ -185,9 +185,13 @@ fn wake_companion_stage_if_idle(app_handle: &tauri::AppHandle) {
                 .window_manager
                 .as_ref()
                 .is_some_and(|wm| wm.is_in_place_modal_open());
-            (state.low_memory_sleeping, modal_open)
+            let desired = state
+                .app_context
+                .as_ref()
+                .map(|ctx| ctx.runtime.current_runtime_config().companion.always_on_top);
+            (state.low_memory_sleeping, modal_open, desired)
         })
-        .unwrap_or((false, false));
+        .unwrap_or((false, false, None));
     if low_memory_sleeping {
         return;
     }
@@ -197,6 +201,18 @@ fn wake_companion_stage_if_idle(app_handle: &tauri::AppHandle) {
         }
         return;
     }
+    if let (Some(main), Some(desired)) = (app_handle.get_webview_window("main"), desired_topmost) {
+        let tao_topmost = main.is_always_on_top().unwrap_or(false);
+        let win32_topmost = window_manager::is_win32_topmost(&main);
+        let bridge_allowed = app_handle
+            .state::<native_stage::NativeStageBridge>()
+            .is_host_topmost_allowed();
+        if window_manager::needs_topmost_enforcement(desired, tao_topmost, win32_topmost)
+            || bridge_allowed != desired
+        {
+            window_manager::apply_main_topmost_policy(app_handle, &main, desired);
+        }
+    }
     app_handle.state::<native_stage::NativeStageBridge>().wake();
     let _ = app_handle.emit_to("main", "companion-restored", ());
 }
@@ -204,7 +220,9 @@ fn wake_companion_stage_if_idle(app_handle: &tauri::AppHandle) {
 fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.show();
-        let _ = window.unminimize();
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
         let _ = window.set_focus();
         let (was_sleeping, app_context) = app_handle
             .state::<ManagedAppState>()
@@ -1072,6 +1090,27 @@ pub fn run() {
                     }
                     tauri::WindowEvent::Focused(true) => {
                         wake_companion_stage_if_idle(window.app_handle());
+                    }
+                    tauri::WindowEvent::Resized(_) => {
+                        let app_handle = window.app_handle();
+                        let modal_open = app_handle
+                            .state::<ManagedAppState>()
+                            .lock()
+                            .ok()
+                            .and_then(|s| {
+                                s.window_manager
+                                    .as_ref()
+                                    .map(|wm| wm.is_in_place_modal_open())
+                            })
+                            .unwrap_or(false);
+                        if modal_open {
+                            if let Some(main) = app_handle.get_webview_window("main") {
+                                let _ = window_manager::enforce_main_non_topmost_if_needed(
+                                    app_handle,
+                                    &main,
+                                );
+                            }
+                        }
                     }
                     tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                         if scale_factor.is_finite() && *scale_factor > 0.0 {

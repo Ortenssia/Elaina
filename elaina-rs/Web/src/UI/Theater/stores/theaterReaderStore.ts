@@ -22,6 +22,13 @@ export type TheaterDockPanelTab = "auto" | "ledger" | "grimoire" | "card_html";
 export type TheaterPageFlipMode = "none" | "chapter" | "chapter-back" | "leaf";
 export type TheaterPresetHtmlSkinMode = "auto" | "show" | "hide";
 
+export interface TheaterContinueAnchor {
+  sessionId: string;
+  leafNodeId: string | null;
+  pageIndex: number;
+  scrollTop: number;
+}
+
 function readBoolStorage(key: string): boolean {
   try {
     return typeof localStorage !== "undefined" && localStorage.getItem(key) === "1";
@@ -69,6 +76,7 @@ export interface TheaterReaderState {
   quickReplyBarOpen: boolean;
   // Session/page reading navigation & playback state
   viewingPageIndex: number | null;
+  continueAnchor: TheaterContinueAnchor | null;
   beatIndex: number;
   beatRevealDone: boolean;
   revealNonce: number;
@@ -112,6 +120,7 @@ function createInitialReaderState(): TheaterReaderState {
     quickReplySets: initialQuickReplySets,
     quickReplyBarOpen: initialQuickReplySets.length > 0,
     viewingPageIndex: null,
+    continueAnchor: null,
     beatIndex: 0,
     beatRevealDone: true,
     revealNonce: 0,
@@ -151,6 +160,7 @@ export const theaterReaderSetters = {
   setQuickReplySets: makeStoreFieldSetter(baseStore, "quickReplySets"),
   setQuickReplyBarOpen: makeStoreFieldSetter(baseStore, "quickReplyBarOpen"),
   setViewingPageIndex: makeStoreFieldSetter(baseStore, "viewingPageIndex"),
+  setContinueAnchor: makeStoreFieldSetter(baseStore, "continueAnchor"),
   setBeatIndex: makeStoreFieldSetter(baseStore, "beatIndex"),
   setBeatRevealDone: makeStoreFieldSetter(baseStore, "beatRevealDone"),
   setRevealNonce: makeStoreFieldSetter(baseStore, "revealNonce"),
@@ -241,6 +251,7 @@ export const theaterReaderStore = {
   resetVolatile(): void {
     baseStore.setState({
       viewingPageIndex: null,
+      continueAnchor: null,
       beatIndex: 0,
       beatRevealDone: true,
       revealNonce: 0,
@@ -282,6 +293,7 @@ export function useTheaterReaderWindowState() {
       quickReplySets: s.quickReplySets,
       quickReplyBarOpen: s.quickReplyBarOpen,
       viewingPageIndex: s.viewingPageIndex,
+      continueAnchor: s.continueAnchor,
       beatIndex: s.beatIndex,
       beatRevealDone: s.beatRevealDone,
       revealNonce: s.revealNonce,

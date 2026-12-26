@@ -694,6 +694,26 @@ impl crate::runtime::AppRuntime {
                     .or_else(|| command.payload.get("custom_map_image_path"))
                     .or_else(|| cfg_obj.and_then(|c| c.get("customMapImagePath").or_else(|| c.get("custom_map_image_path"))))
                     .map(|v| v.as_str().map(ToOwned::to_owned));
+                let parsed_perspective_mode = command
+                    .payload
+                    .get("perspectiveMode")
+                    .or_else(|| command.payload.get("perspective_mode"))
+                    .or_else(|| {
+                        cfg_obj.and_then(|c| {
+                            c.get("perspectiveMode")
+                                .or_else(|| c.get("perspective_mode"))
+                        })
+                    })
+                    .filter(|v| !v.is_null())
+                    .map(|v| {
+                        serde_json::from_value::<TheaterNarrativePerspectiveMode>(v.clone())
+                            .map_err(|e| {
+                                AppError::Parse(format!(
+                                    "Invalid universal status perspectiveMode: {e}"
+                                ))
+                            })
+                    })
+                    .transpose();
                 let parsed_state = command
                     .payload
                     .get("stateOverride")
@@ -713,8 +733,8 @@ impl crate::runtime::AppRuntime {
                     .or_else(|| command.payload.get("targetNodeId"))
                     .or_else(|| command.payload.get("target_node_id"))
                     .and_then(Value::as_str);
-                match (parsed_theme, parsed_mode, parsed_state) {
-                    (Ok(theme), Ok(update_mode), Ok(state_override)) => Some(
+                match (parsed_theme, parsed_mode, parsed_perspective_mode, parsed_state) {
+                    (Ok(theme), Ok(update_mode), Ok(perspective_mode), Ok(state_override)) => Some(
                         self.theater
                             .update_universal_status_with_map_image(
                                 session_id,
@@ -725,6 +745,7 @@ impl crate::runtime::AppRuntime {
                                 model_override,
                                 inject_d2_projection,
                                 custom_map_image_path,
+                                perspective_mode,
                                 state_override,
                                 target_node_id,
                             )
@@ -732,7 +753,9 @@ impl crate::runtime::AppRuntime {
                                 Ok(json!({ "ok": true, "session": serialize_session_for_ipc(&session)? }))
                             }),
                     ),
-                    (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Some(Err(e)),
+                    (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
+                        Some(Err(e))
+                    }
                 }
             }
             "theater_run_universal_status" => {
@@ -1236,6 +1259,7 @@ impl crate::runtime::AppRuntime {
                 let guided_instruction = command
                     .payload
                     .get("guided_instruction")
+                    .or_else(|| command.payload.get("guidedInstruction"))
                     .and_then(Value::as_str);
                 let attachments: Option<Vec<String>> = command
                     .payload
@@ -1339,6 +1363,7 @@ impl crate::runtime::AppRuntime {
                 let guided_instruction = command
                     .payload
                     .get("guided_instruction")
+                    .or_else(|| command.payload.get("guidedInstruction"))
                     .and_then(Value::as_str);
                 let attachments: Option<Vec<String>> = command
                     .payload
@@ -1848,6 +1873,11 @@ impl crate::runtime::AppRuntime {
                     .get("node_id")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                let guided_instruction = command
+                    .payload
+                    .get("guided_instruction")
+                    .or_else(|| command.payload.get("guidedInstruction"))
+                    .and_then(Value::as_str);
                 let request_override = parse_prepared_request_override(&command.payload);
                 let config = self.current_runtime_config();
                 Some(
@@ -1855,6 +1885,7 @@ impl crate::runtime::AppRuntime {
                         .regenerate_node_with_override(
                             session_id,
                             node_id,
+                            guided_instruction,
                             request_override,
                             &config,
                             self.local_embedder.clone(),
@@ -1875,6 +1906,11 @@ impl crate::runtime::AppRuntime {
                     .get("node_id")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                let guided_instruction = command
+                    .payload
+                    .get("guided_instruction")
+                    .or_else(|| command.payload.get("guidedInstruction"))
+                    .and_then(Value::as_str);
                 let request_override = parse_prepared_request_override(&command.payload);
                 let config = self.current_runtime_config();
                 Some(
@@ -1882,6 +1918,7 @@ impl crate::runtime::AppRuntime {
                         .continue_node_with_override(
                             session_id,
                             node_id,
+                            guided_instruction,
                             request_override,
                             &config,
                             self.local_embedder.clone(),
@@ -2396,7 +2433,7 @@ impl crate::runtime::AppRuntime {
                                 illustration_id,
                                 &config,
                                 opts,
-                                Some(&self.event_bus),
+                                None,
                             )
                             .await,
                     )

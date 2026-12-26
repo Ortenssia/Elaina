@@ -23,6 +23,34 @@ import {
 } from "../theaterReadingHelpers";
 import { theaterStreamStore } from "./theaterStreamStore";
 
+const activeSlashCountBySession = new Map<string, number>();
+
+export function markTheaterSlashRunning(
+  sessionId: string | null | undefined,
+  running: boolean,
+): void {
+  const key = sessionId || "__global__";
+  const prev = activeSlashCountBySession.get(key) ?? 0;
+  if (running) {
+    activeSlashCountBySession.set(key, prev + 1);
+  } else if (prev <= 1) {
+    activeSlashCountBySession.delete(key);
+  } else {
+    activeSlashCountBySession.set(key, prev - 1);
+  }
+}
+
+export function isTheaterSlashRunning(sessionId?: string | null): boolean {
+  if (sessionId) {
+    return (activeSlashCountBySession.get(sessionId) ?? 0) > 0;
+  }
+  return activeSlashCountBySession.size > 0;
+}
+
+export interface LoadTheaterStateOptions {
+  clearCardCache?: boolean;
+}
+
 export interface TheaterWarmModuleCache {
   snapshot: TheaterStateSnapshot | null;
   cards: TheaterCharacterCard[];
@@ -85,6 +113,7 @@ export interface UseTheaterSessionControllerParams {
   activeSessionIdRef: React.MutableRefObject<string | null>;
   prefetchCacheRef: React.MutableRefObject<Map<string, Promise<string | null>>>;
   sendingRef: React.MutableRefObject<boolean>;
+  slashRunningRef?: React.MutableRefObject<boolean>;
   sending: boolean;
   drawerOpen: boolean;
   viewingPageIndex: number | null;
@@ -117,6 +146,7 @@ export function useTheaterSessionController({
   activeSessionIdRef,
   prefetchCacheRef,
   sendingRef,
+  slashRunningRef,
   sending,
   drawerOpen,
   viewingPageIndex,
@@ -281,6 +311,20 @@ export function useTheaterSessionController({
     setExpandedCardIds((prev) => ({ ...prev, [activeSession.cardId]: true }));
   }, [drawerOpen, activeSession?.cardId]);
 
+  const isTurnBusy = useCallback(
+    () =>
+      Boolean(
+        sendingRef.current ||
+          slashRunningRef?.current ||
+          isTheaterSlashRunning(activeSessionIdRef.current),
+      ),
+    [activeSessionIdRef, sendingRef, slashRunningRef],
+  );
+
+  const invalidateWarmCardCache = useCallback(() => {
+    warmCache.fullCardsById.clear();
+  }, [warmCache]);
+
   const refreshTheaterCatalog = useCallback(async () => {
     const state = await theaterApi.getState({
       slim: true,
@@ -293,7 +337,16 @@ export function useTheaterSessionController({
   }, [activeCardIdRef, applySlimSnapshot, warmCache]);
 
   const loadState = useCallback(
-    async (selectSessionId?: string) => {
+    async (
+      selectSessionIdOrOptions?: string | LoadTheaterStateOptions,
+      optionsArg?: LoadTheaterStateOptions,
+    ) => {
+      const selectSessionId =
+        typeof selectSessionIdOrOptions === "string" ? selectSessionIdOrOptions : undefined;
+      const options =
+        typeof selectSessionIdOrOptions === "object" && selectSessionIdOrOptions !== null
+          ? selectSessionIdOrOptions
+          : optionsArg;
       const loadSeq = ++sessionLoadSeqRef.current;
       try {
         const readingMem = loadTheaterReadingMemory();
@@ -310,7 +363,12 @@ export function useTheaterSessionController({
                 : Promise.resolve(null),
             ]);
         if (loadSeq !== sessionLoadSeqRef.current) return;
+        if (options?.clearCardCache) {
+          warmCache.fullCardsById.clear();
+        }
         const state = applySlimSnapshot(rawState);
+        // Never swap activeSession or wipe streamingTurn while a turn/slash command is active.
+        if (isTurnBusy()) return;
 
         const rememberedExists =
           readingMem.lastSessionId &&
@@ -330,7 +388,7 @@ export function useTheaterSessionController({
             speculativeSession && speculativeSession.id === targetId
               ? speculativeSession
               : await theaterApi.getSession(targetId);
-          if (loadSeq !== sessionLoadSeqRef.current) return;
+          if (loadSeq !== sessionLoadSeqRef.current || isTurnBusy()) return;
           if (activeSessionIdRef.current && activeSessionIdRef.current !== loaded.id) {
             prefetchCacheRef.current.clear();
           }
@@ -349,7 +407,7 @@ export function useTheaterSessionController({
           }
         } else if (state.cards.length > 0) {
           const created = await theaterApi.createSession(state.cards[0].id);
-          if (loadSeq !== sessionLoadSeqRef.current) return;
+          if (loadSeq !== sessionLoadSeqRef.current || isTurnBusy()) return;
           prefetchCacheRef.current.clear();
           warmCache.activeSession = created;
           activeSessionIdRef.current = created.id;
@@ -379,6 +437,7 @@ export function useTheaterSessionController({
       applySlimSnapshot,
       ensureFullCard,
       fetchInitialBundle,
+      isTurnBusy,
       prefetchCacheRef,
       setBeatIndex,
       setLiveAtmosphere,
@@ -397,19 +456,19 @@ export function useTheaterSessionController({
         setDrawerOpen(false);
         return;
       }
-      if (sendingRef.current) {
+      if (isTurnBusy()) {
         showNotice("当前篇章正在推演，请先停笔或等待本轮完成后再切换篇章");
         return;
       }
       const loadSeq = ++sessionLoadSeqRef.current;
       try {
-        stopAudioAndLease();
         const targetSummary = sessions.find((s) => s.id === sessionId);
         const [loaded] = await Promise.all([
           theaterApi.getSession(sessionId),
           targetSummary?.cardId ? ensureFullCard(targetSummary.cardId) : Promise.resolve(null),
         ]);
-        if (loadSeq !== sessionLoadSeqRef.current) return;
+        if (loadSeq !== sessionLoadSeqRef.current || isTurnBusy()) return;
+        stopAudioAndLease();
         if (loaded.cardId && loaded.cardId !== targetSummary?.cardId) {
           void ensureFullCard(loaded.cardId);
         }
@@ -434,10 +493,12 @@ export function useTheaterSessionController({
       }
     },
     [
+      activeCardIdRef,
       activeSession?.id,
+      activeSessionIdRef,
       ensureFullCard,
+      isTurnBusy,
       prefetchCacheRef,
-      sendingRef,
       sessions,
       setBeatIndex,
       setDrawerOpen,
@@ -476,12 +537,15 @@ export function useTheaterSessionController({
 
   const handleCreateSessionForCard = useCallback(
     async (cardId: string, greetingIndexOverride?: number) => {
-      if (sendingRef.current || sending) return;
+      if (isTurnBusy() || sending) {
+        showNotice("当前篇章正在推演，请先停笔或等待本轮完成后再新开篇章");
+        return;
+      }
       const loadSeq = ++sessionLoadSeqRef.current;
       let targetCard = cards.find((c) => c.id === cardId) ?? null;
       if (targetCard?.isSummary) {
         targetCard = (await ensureFullCard(cardId)) ?? targetCard;
-        if (loadSeq !== sessionLoadSeqRef.current) return;
+        if (loadSeq !== sessionLoadSeqRef.current || isTurnBusy()) return;
       }
       const recommendedIdx = targetCard
         ? pickRecommendedDefaultGreetingIndex(classifyCardOpenings(targetCard))
@@ -496,7 +560,7 @@ export function useTheaterSessionController({
           undefined,
           selectedGreetingIdx > 0 ? selectedGreetingIdx : undefined,
         );
-        if (loadSeq !== sessionLoadSeqRef.current) return;
+        if (loadSeq !== sessionLoadSeqRef.current || isTurnBusy()) return;
         stopAudioAndLease();
         prefetchCacheRef.current.clear();
         activeSessionIdRef.current = created.id;
@@ -534,8 +598,8 @@ export function useTheaterSessionController({
     [
       activeCardIdRef,
       activeSessionIdRef,
+      isTurnBusy,
       sending,
-      sendingRef,
       cards,
       greetingSelections,
       ensureFullCard,
@@ -555,14 +619,14 @@ export function useTheaterSessionController({
 
   const handleHotPlaytestCard = useCallback(
     async (card: TheaterCharacterCard): Promise<boolean> => {
-      if (sendingRef.current || sending) {
+      if (isTurnBusy() || sending) {
         showNotice("当前篇章正在推演，请先停笔或等待本轮完成后再开启热试玩");
         return false;
       }
       const loadSeq = ++sessionLoadSeqRef.current;
       try {
         const created = await theaterApi.createSession(card.id);
-        if (loadSeq !== sessionLoadSeqRef.current) return false;
+        if (loadSeq !== sessionLoadSeqRef.current || isTurnBusy()) return false;
         stopAudioAndLease();
         prefetchCacheRef.current.clear();
         activeSessionIdRef.current = created.id;
@@ -594,9 +658,9 @@ export function useTheaterSessionController({
       activeCardIdRef,
       activeSessionIdRef,
       applySlimSnapshot,
+      isTurnBusy,
       prefetchCacheRef,
       sending,
-      sendingRef,
       setBeatIndex,
       setLiveAtmosphere,
       setStreamingTurn,
@@ -611,7 +675,7 @@ export function useTheaterSessionController({
   const deleteSession = useCallback(
     async (sessionId: string) => {
       const deletingActive = activeSessionIdRef.current === sessionId;
-      if (deletingActive && sendingRef.current) {
+      if (deletingActive && isTurnBusy()) {
         setConfirmDeleteSessionId(null);
         showNotice("当前篇章正在生成中，请先停笔再删除");
         return;
@@ -628,7 +692,7 @@ export function useTheaterSessionController({
         });
         applySlimSnapshot(state);
         if (deletingActive) {
-          if (loadSeq !== sessionLoadSeqRef.current) return;
+          if (loadSeq !== sessionLoadSeqRef.current || isTurnBusy()) return;
           stopAudioAndLease();
           prefetchCacheRef.current.clear();
           setStreamingTurn(null);
@@ -638,7 +702,7 @@ export function useTheaterSessionController({
           setBeatIndex(0);
           if (state.sessions.length > 0) {
             const next = await theaterApi.getSession(state.sessions[0].id);
-            if (loadSeq !== sessionLoadSeqRef.current) return;
+            if (loadSeq !== sessionLoadSeqRef.current || isTurnBusy()) return;
             warmCache.activeSession = next;
             activeSessionIdRef.current = next.id;
             activeCardIdRef.current = next.cardId ?? null;
@@ -646,7 +710,7 @@ export function useTheaterSessionController({
             setActiveSession(next);
           } else if (state.cards.length > 0) {
             const created = await theaterApi.createSession(state.cards[0].id);
-            if (loadSeq !== sessionLoadSeqRef.current) return;
+            if (loadSeq !== sessionLoadSeqRef.current || isTurnBusy()) return;
             warmCache.activeSession = created;
             activeSessionIdRef.current = created.id;
             activeCardIdRef.current = created.cardId ?? null;
@@ -675,7 +739,7 @@ export function useTheaterSessionController({
       activeSessionIdRef,
       activeCardIdRef,
       applySlimSnapshot,
-      sendingRef,
+      isTurnBusy,
       stopAudioAndLease,
       prefetchCacheRef,
       setStreamingTurn,
@@ -689,7 +753,7 @@ export function useTheaterSessionController({
 
   const handleDeleteCard = useCallback(
     async (cardId: string) => {
-      if (sending && activeSession?.cardId === cardId) {
+      if ((sending || isTurnBusy()) && activeSession?.cardId === cardId) {
         setConfirmDeleteCardId(null);
         showNotice("当前角色卡的篇章正在生成中，请先停笔再移除");
         return;
@@ -712,6 +776,7 @@ export function useTheaterSessionController({
     },
     [
       sending,
+      isTurnBusy,
       activeSession?.cardId,
       warmCache,
       editingVoiceCardId,
@@ -724,7 +789,7 @@ export function useTheaterSessionController({
   const handleImportFiles = useCallback(
     async (files: FileList | null) => {
       if (!files || files.length === 0) return;
-      if (sendingRef.current) {
+      if (isTurnBusy()) {
         showNotice("当前篇章正在推演，请先停笔或等待本轮完成后再导入角色卡");
         return;
       }
@@ -742,7 +807,7 @@ export function useTheaterSessionController({
         );
         const state = await theaterApi.getState({ slim: true, activeCardId: card.id });
         applySlimSnapshot(state);
-        if (loadSeq !== sessionLoadSeqRef.current || sendingRef.current) return;
+        if (loadSeq !== sessionLoadSeqRef.current || isTurnBusy()) return;
         stopAudioAndLease();
         prefetchCacheRef.current.clear();
         warmCache.activeSession = session;
@@ -772,7 +837,7 @@ export function useTheaterSessionController({
     [
       activeCardIdRef,
       activeSessionIdRef,
-      sendingRef,
+      isTurnBusy,
       warmCache,
       applySlimSnapshot,
       stopAudioAndLease,
@@ -908,6 +973,7 @@ export function useTheaterSessionController({
     sessionLoadSeqRef,
     applySlimSnapshot,
     ensureFullCard,
+    invalidateWarmCardCache,
     loadState,
     refreshTheaterCatalog,
     handleSelectSession,

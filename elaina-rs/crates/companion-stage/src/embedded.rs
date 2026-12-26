@@ -12,7 +12,7 @@ use crate::layout::{load_outfit, LoadedOutfit};
 use crate::mask::AlphaMask;
 use crate::motion::{AmbientPosture, MouthShapeFrame, StageMotion};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -33,9 +33,9 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowLongW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindow,
     GetWindowRect, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, RegisterClassExW,
-    SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GW_HWNDNEXT,
-    HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SetWindowPos, ShowWindow, ShowWindowAsync, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    GWL_EXSTYLE, GW_HWNDNEXT, HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOWNOACTIVATE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -329,12 +329,36 @@ impl Default for SharedControl {
 }
 
 impl SharedControl {
+    /// Reconcile logical visibility and `force_reassert_visibility` for an incoming `sync()`.
+    /// Ignores unversioned (`mount_epoch == None`) `visible: false` requests (such as a late
+    /// prewarm) once a mounted `MascotCanvas` (`active_mount_epoch > 0`) owns the stage.
+    pub(crate) fn apply_sync_visibility(
+        &mut self,
+        visible: bool,
+        mount_epoch: Option<u64>,
+        native_visible_now: bool,
+        has_layout_path: bool,
+    ) -> bool {
+        if !visible && mount_epoch.is_none() && self.active_mount_epoch > 0 {
+            return false;
+        }
+        if visible && (!self.visible || !native_visible_now || has_layout_path) {
+            self.force_reassert_visibility = true;
+        }
+        self.visible = visible;
+        true
+    }
+
     /// Apply an unmount/manual hide request, ignoring stale unmount hides whose `mount_epoch`
-    /// is older than `active_mount_epoch`.
+    /// is older than `active_mount_epoch`, and advancing `active_mount_epoch` when a newer
+    /// degrade/unmount epoch arrives so older in-flight `visible: true` syncs are atomically dropped.
     pub(crate) fn apply_hide_with_epoch(&mut self, mount_epoch: Option<u64>) -> bool {
         if let Some(epoch) = mount_epoch {
             if epoch < self.active_mount_epoch {
                 return false;
+            }
+            if epoch > self.active_mount_epoch {
+                self.active_mount_epoch = epoch;
             }
         }
         self.visible = false;
@@ -361,6 +385,7 @@ impl SharedControl {
 }
 
 struct StageTelemetry {
+    stage_hwnd: Arc<AtomicIsize>,
     modal_suppressed: Arc<AtomicBool>,
     host_topmost_allowed: Arc<AtomicBool>,
     presented_frames: Arc<AtomicU64>,
@@ -371,6 +396,7 @@ struct StageTelemetry {
 
 pub struct EmbeddedNativeStage {
     shared: Arc<Mutex<SharedControl>>,
+    stage_hwnd: Arc<AtomicIsize>,
     modal_suppressed: Arc<AtomicBool>,
     host_topmost_allowed: Arc<AtomicBool>,
     presented_frames: Arc<AtomicU64>,
@@ -385,6 +411,7 @@ pub struct EmbeddedNativeStage {
 impl EmbeddedNativeStage {
     pub fn start() -> Self {
         let shared = Arc::new(Mutex::new(SharedControl::default()));
+        let stage_hwnd = Arc::new(AtomicIsize::new(0));
         let modal_suppressed = Arc::new(AtomicBool::new(false));
         let host_topmost_allowed = Arc::new(AtomicBool::new(true));
         let presented_frames = Arc::new(AtomicU64::new(0));
@@ -396,6 +423,7 @@ impl EmbeddedNativeStage {
 
         let shared_bg = Arc::clone(&shared);
         let telemetry_bg = StageTelemetry {
+            stage_hwnd: Arc::clone(&stage_hwnd),
             modal_suppressed: Arc::clone(&modal_suppressed),
             host_topmost_allowed: Arc::clone(&host_topmost_allowed),
             presented_frames: Arc::clone(&presented_frames),
@@ -413,6 +441,7 @@ impl EmbeddedNativeStage {
 
         Self {
             shared,
+            stage_hwnd,
             modal_suppressed,
             host_topmost_allowed,
             presented_frames,
@@ -422,6 +451,18 @@ impl EmbeddedNativeStage {
             outfit_ready_cv,
             stop,
             worker: Mutex::new(worker),
+        }
+    }
+
+    fn request_immediate_async_hide(&self) {
+        let raw = self.stage_hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let hwnd = HWND(raw as *mut _);
+                if IsWindow(Some(hwnd)).as_bool() {
+                    let _ = ShowWindowAsync(hwnd, SW_HIDE);
+                }
+            }
         }
     }
 
@@ -443,10 +484,15 @@ impl EmbeddedNativeStage {
             if update.owner_hwnd != 0 {
                 guard.owner_hwnd = update.owner_hwnd;
             }
-            if !guard.visible && update.visible {
-                guard.force_reassert_visibility = true;
+            if !guard.apply_sync_visibility(
+                update.visible,
+                update.mount_epoch,
+                self.native_visible.load(Ordering::Acquire),
+                requested_path.is_some(),
+            ) {
+                drop(guard);
+                return self.current_reply(client_known_revision);
             }
-            guard.visible = update.visible;
             if update.css_width.is_finite() && update.css_width > 4.0 {
                 guard.css_left = update.css_left;
                 guard.css_top = update.css_top;
@@ -502,6 +548,9 @@ impl EmbeddedNativeStage {
                 guard.audio_wav_path = Some(path);
             }
             guard.control_version = guard.control_version.wrapping_add(1);
+        }
+        if !update.visible {
+            self.request_immediate_async_hide();
         }
         self.outfit_ready_cv.notify_all();
 
@@ -621,6 +670,7 @@ impl EmbeddedNativeStage {
             false
         };
         if applied {
+            self.request_immediate_async_hide();
             self.outfit_ready_cv.notify_all();
         }
         applied
@@ -643,6 +693,9 @@ impl EmbeddedNativeStage {
                 guard.force_reassert_visibility = true;
             }
             guard.control_version = guard.control_version.wrapping_add(1);
+        }
+        if suppressed {
+            self.request_immediate_async_hide();
         }
         self.outfit_ready_cv.notify_all();
     }
@@ -888,12 +941,16 @@ fn run_embedded_stage_loop(
     let stage_hwnd = create_overlay_stage_window()?;
     let (mut dcomp_device, mut dcomp_target, mut dcomp_visual) = create_dcomp_pipeline(stage_hwnd)?;
     telemetry
+        .stage_hwnd
+        .store(stage_hwnd.0 as isize, Ordering::SeqCst);
+    telemetry
         .native_visible
         .store(unsafe { IsWindowVisible(stage_hwnd).as_bool() }, Ordering::SeqCst);
 
     let mut renderer: Option<D3D11StageRenderer> = None;
     let mut active_outfit: Option<LoadedOutfit> = None;
     let mut active_path: Option<PathBuf> = None;
+    let mut failed_outfit_path: Option<PathBuf> = None;
     let mut recovery = D3D11RecoveryTracker::default();
     let mut motion = StageMotion::default();
     let mut last_mood = String::from("Normal");
@@ -954,6 +1011,7 @@ fn run_embedded_stage_loop(
                     if g.recovery_reset_requested {
                         g.recovery_reset_requested = false;
                         recovery.reset_for_manual_wake();
+                        failed_outfit_path = None;
                     }
                     css_left = g.css_left;
                     css_top = g.css_top;
@@ -962,6 +1020,7 @@ fn run_embedded_stage_loop(
                     css_ratio = g.css_pixel_ratio;
                     if desired_path != g.desired_layout_path {
                         desired_path = g.desired_layout_path.clone();
+                        failed_outfit_path = None;
                     }
                     if mood != g.mood {
                         mood.clone_from(&g.mood);
@@ -986,9 +1045,12 @@ fn run_embedded_stage_loop(
         // Load or hot-swap outfit whenever desired_path changes (or after manual wake resets recovery).
         if !recovery.degraded_unrecoverable {
             if let Some(ref path) = desired_path {
-                if active_path.as_ref() != Some(path) || renderer.is_none() {
+                if (active_path.as_ref() != Some(path) || renderer.is_none())
+                    && failed_outfit_path.as_ref() != Some(path)
+                {
                     match load_outfit(path) {
                         Ok(mut loaded) => {
+                            failed_outfit_path = None;
                             let mask = AlphaMask::from_outfit(&loaded, 480);
                             let (mask_aspect, hit_rects) = mask.normalized_hit_rects(48);
                             let hit_part_rects = mask.normalized_hit_part_rects(48);
@@ -1092,6 +1154,10 @@ fn run_embedded_stage_loop(
                             }
                         }
                         Err(err) => {
+                            eprintln!(
+                                "[Elaina Native Stage] load_outfit({path:?}) failed; suppressing per-frame retries until path changes or manual wake: {err}"
+                            );
+                            failed_outfit_path = Some(path.clone());
                             if let Ok(mut g) = shared.lock() {
                                 g.last_error = Some(err);
                             }
@@ -1806,6 +1872,7 @@ fn run_embedded_stage_loop(
         }
     }
 
+    telemetry.stage_hwnd.store(0, Ordering::SeqCst);
     drop(renderer);
     drop(dcomp_visual);
     drop(dcomp_target);
@@ -1894,10 +1961,54 @@ mod tests {
         assert!(ctrl.apply_hide_with_epoch(Some(2)));
         assert!(!ctrl.visible);
 
+        // Newer degrade epoch (3) advances active_mount_epoch so older in-flight epoch-2 syncs are dropped.
+        ctrl.visible = true;
+        assert!(ctrl.apply_hide_with_epoch(Some(3)));
+        assert!(!ctrl.visible);
+        assert_eq!(ctrl.active_mount_epoch, 3);
+        assert!(!ctrl.apply_hide_with_epoch(Some(2)));
+
         // Unversioned (legacy) hide still succeeds.
         ctrl.visible = true;
         assert!(ctrl.apply_hide_with_epoch(None));
         assert!(!ctrl.visible);
+    }
+
+    #[test]
+    fn sync_visibility_ignores_unversioned_hide_when_mounted_and_sets_force_reassert() {
+        let mut ctrl = SharedControl::default();
+        // Before any mount (active_mount_epoch == 0), prewarm hidden sync is accepted.
+        assert!(ctrl.apply_sync_visibility(false, None, false, true));
+        assert!(!ctrl.visible);
+        assert!(!ctrl.force_reassert_visibility);
+
+        // Mounted epoch 1 becomes visible -> force_reassert_visibility is set.
+        ctrl.active_mount_epoch = 1;
+        assert!(ctrl.apply_sync_visibility(true, Some(1), false, false));
+        assert!(ctrl.visible);
+        assert!(ctrl.force_reassert_visibility);
+
+        // Late prewarm (`mount_epoch: None`, `visible: false`) MUST be ignored while mounted.
+        ctrl.force_reassert_visibility = false;
+        assert!(!ctrl.apply_sync_visibility(false, None, true, true));
+        assert!(ctrl.visible);
+        assert!(!ctrl.force_reassert_visibility);
+
+        // Even when logical `ctrl.visible` is already true, if Win32 `native_visible_now` is false
+        // (e.g. after minimize/modal/OS hide), visible sync MUST set `force_reassert_visibility`.
+        ctrl.force_reassert_visibility = false;
+        assert!(ctrl.apply_sync_visibility(true, Some(1), false, false));
+        assert!(ctrl.force_reassert_visibility);
+
+        // Explicit `layout_path` recovery sync also sets `force_reassert_visibility` even if visible.
+        ctrl.force_reassert_visibility = false;
+        assert!(ctrl.apply_sync_visibility(true, Some(1), true, true));
+        assert!(ctrl.force_reassert_visibility);
+
+        // Steady-state visible sync with native already visible and no layout_path does not churn.
+        ctrl.force_reassert_visibility = false;
+        assert!(ctrl.apply_sync_visibility(true, Some(1), true, false));
+        assert!(!ctrl.force_reassert_visibility);
     }
 
     #[test]

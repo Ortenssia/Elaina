@@ -243,6 +243,10 @@ export interface TheaterQuillComposerProps {
   focusNonce?: number;
   pendingRollBadge?: { expr: string; text: string } | null;
   onClearRollBadge?: () => void;
+  isViewingHistory?: boolean;
+  displayedPageNumber?: number;
+  totalPages?: number;
+  onReturnToContinuePoint?: () => void;
   onSubmitText: (text: string, attachments?: string[]) => void | Promise<void>;
   onStop?: () => void;
 }
@@ -267,6 +271,10 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
   focusNonce,
   pendingRollBadge = null,
   onClearRollBadge,
+  isViewingHistory = false,
+  displayedPageNumber = 1,
+  totalPages = 1,
+  onReturnToContinuePoint,
   onSubmitText,
   onStop,
 }: TheaterQuillComposerProps) {
@@ -433,6 +441,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
           it.desc.toLowerCase().includes(q),
       );
       if (items.length === 0) return null;
+      if (items.length === 1 && items[0].insertText === macroMatch[0]) return null;
       const replaceStart = safeCaret - macroMatch[0].length;
       const sig = `macro:${replaceStart}:${beforeCaret}`;
       if (dismissedAutocompleteSig === sig) return null;
@@ -452,6 +461,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
         (it) => it.label.slice(1).toLowerCase().includes(q) || it.desc.toLowerCase().includes(q),
       );
       if (items.length === 0) return null;
+      if (items.length === 1 && items[0].insertText === beforeCaret) return null;
       const sig = `slash:0:${beforeCaret}`;
       if (dismissedAutocompleteSig === sig) return null;
       return {
@@ -943,6 +953,41 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
       >
         {!modernStage && <div aria-hidden="true" className="theater-deckle-bg" />}
 
+        {/* History-Mode Draft-Fork Guard: prevents accidental history forks without clearing draft */}
+        {isViewingHistory &&
+          !sending &&
+          (inputText.trim().length > 0 || attachments.length > 0) && (
+            <div
+              data-testid="composer-history-fork-guard"
+              className={`relative z-[2] mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1 font-sans text-[12px] leading-snug ${
+                modernStage
+                  ? "border-amber-500/35 bg-amber-500/10 text-current"
+                  : "border-[#C58E44]/60 bg-[#FBF0D9]/95 text-[#6E481B]"
+              }`}
+            >
+              <span className="truncate">
+                回看第 {displayedPageNumber} 幕中 · 直接发送将从此分岔
+              </span>
+              {onReturnToContinuePoint && (
+                <button
+                  type="button"
+                  data-testid="composer-return-continue-btn"
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    onReturnToContinuePoint();
+                  }}
+                  className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                    modernStage
+                      ? "border-amber-500/50 bg-amber-500/18 hover:bg-amber-500/28"
+                      : "border-[#9E3B49]/45 bg-[#9E3B49]/10 text-[#7A2A34] hover:bg-[#9E3B49]/18"
+                  }`}
+                >
+                  返回第 {totalPages} 幕发送
+                </button>
+              )}
+            </div>
+          )}
+
         {/* Multimodal Attachment Thumbnail Strip */}
         {(attachments.length > 0 || attachmentNotice) && (
           <div className="relative z-[2] mb-1.5 flex flex-wrap items-center gap-1.5">
@@ -1052,6 +1097,10 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
               setCaretIndex(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
             }}
             onKeyDown={(e) => {
+              // Guard CJK IME composition (both native isComposing and legacy keyCode 229)
+              if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                return;
+              }
               // Autocomplete navigation when open
               if (autocomplete && autocomplete.items.length > 0) {
                 if (e.key === "ArrowDown") {
@@ -1067,11 +1116,19 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                   return;
                 }
                 if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-                  e.preventDefault();
                   const chosen =
                     autocomplete.items[activeSuggestionIdx] ?? autocomplete.items[0];
-                  if (chosen) applyAutocompleteItem(chosen);
-                  return;
+                  const matchedSpan = inputText.slice(
+                    autocomplete.replaceStart,
+                    autocomplete.replaceEnd,
+                  );
+                  if (e.key === "Enter" && chosen && chosen.insertText === matchedSpan) {
+                    // Already matches the exact command/macro text; fall through to submit.
+                  } else {
+                    e.preventDefault();
+                    if (chosen) applyAutocompleteItem(chosen);
+                    return;
+                  }
                 }
                 if (e.key === "Escape") {
                   e.preventDefault();

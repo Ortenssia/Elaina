@@ -612,10 +612,151 @@ impl<'a> TheaterSessionDiskRef<'a> {
     }
 }
 
+const IPC_OMITTED_BACKEND_ONLY_KEY: &str = "catgod_oracle";
+
+/// Zero-clone IPC view of a metadata/extra map that omits backend-only `catgod_oracle`
+/// blobs on wire transport while leaving in-memory `TheaterSession` and disk JSON untouched.
+#[derive(Debug)]
+pub(super) struct FilteredIpcMapRef<'a>(&'a serde_json::Map<String, Value>);
+
+impl<'a> FilteredIpcMapRef<'a> {
+    fn is_empty_after_filter(&self) -> bool {
+        self.0.keys().all(|k| k == IPC_OMITTED_BACKEND_ONLY_KEY)
+    }
+}
+
+impl<'a> Serialize for FilteredIpcMapRef<'a> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let len = self
+            .0
+            .keys()
+            .filter(|k| k.as_str() != IPC_OMITTED_BACKEND_ONLY_KEY)
+            .count();
+        let mut map = serializer.serialize_map(Some(len))?;
+        for (k, v) in self.0 {
+            if k != IPC_OMITTED_BACKEND_ONLY_KEY {
+                map.serialize_entry(k, v)?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// Zero-copy IPC view of `TheaterTurn` inside a `TheaterStoryNode` that omits duplicated
+/// `stat_data` and backend-only `catgod_oracle` entries from `extra`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TheaterTurnIpcRef<'a> {
+    pub id: &'a str,
+    pub role: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_input: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub user_attachments: &'a [String],
+    pub beats: &'a [StageBeat],
+    pub suggested_actions: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cg_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cg_prompt: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub inline_illustrations: &'a [TheaterInlineIllustration],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_text: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<&'a TheaterTurnMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_output: Option<&'a str>,
+    #[serde(skip_serializing_if = "FilteredIpcMapRef::is_empty_after_filter")]
+    pub extra: FilteredIpcMapRef<'a>,
+    pub created_at: &'a str,
+}
+
+impl<'a> TheaterTurnIpcRef<'a> {
+    fn from_turn_without_stat_data(t: &'a TheaterTurn) -> Self {
+        Self {
+            id: &t.id,
+            role: &t.role,
+            user_input: t.user_input.as_deref(),
+            user_attachments: &t.user_attachments,
+            beats: &t.beats,
+            suggested_actions: &t.suggested_actions,
+            background_path: t.background_path.as_deref(),
+            cg_path: t.cg_path.as_deref(),
+            cg_prompt: t.cg_prompt.as_deref(),
+            inline_illustrations: &t.inline_illustrations,
+            thinking_text: t.thinking_text.as_deref(),
+            metrics: t.metrics.as_ref(),
+            raw_output: t.raw_output.as_deref(),
+            extra: FilteredIpcMapRef(&t.extra),
+            created_at: &t.created_at,
+        }
+    }
+}
+
+/// Zero-copy IPC view of `TheaterStoryNode` that deduplicates `stage_turn.stat_data` onto
+/// `node.stat_data` and omits backend-only `catgod_oracle` entries from `chatMetadata` and
+/// `extra` on transport only (in-memory `TheaterSession` and disk JSON remain intact).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TheaterStoryNodeIpcRef<'a> {
+    pub id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_input: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub user_attachments: &'a [String],
+    pub stage_turn: TheaterTurnIpcRef<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stat_data: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_tables: Option<&'a [TheaterMemoryTable]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variables: Option<&'a BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lorebook_state: Option<&'a LorebookTemporalState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_metadata: Option<FilteredIpcMapRef<'a>>,
+    #[serde(skip_serializing_if = "FilteredIpcMapRef::is_empty_after_filter")]
+    pub extra: FilteredIpcMapRef<'a>,
+    pub created_at: &'a str,
+}
+
+impl<'a> TheaterStoryNodeIpcRef<'a> {
+    fn from_node(n: &'a TheaterStoryNode) -> Self {
+        Self {
+            id: &n.id,
+            parent_id: n.parent_id.as_deref(),
+            user_input: n.user_input.as_deref(),
+            user_attachments: &n.user_attachments,
+            stage_turn: TheaterTurnIpcRef::from_turn_without_stat_data(&n.stage_turn),
+            stat_data: n.stat_data.as_ref().or(n.stage_turn.stat_data.as_ref()),
+            memory_tables: n.memory_tables.as_deref(),
+            variables: n.variables.as_ref(),
+            lorebook_state: n.lorebook_state.as_ref(),
+            chat_metadata: n
+                .chat_metadata
+                .as_ref()
+                .map(FilteredIpcMapRef)
+                .filter(|m| !m.is_empty_after_filter()),
+            extra: FilteredIpcMapRef(&n.extra),
+            created_at: &n.created_at,
+        }
+    }
+}
+
 /// Zero-clone IPC view of `TheaterSession` that omits derived `turns` whenever
-/// `story_nodes` is non-empty (emitting `"turns": []` + `"turnsDerivedFromStoryNodes": true`)
-/// and deduplicates `stage_turn.stat_data` onto `node.stat_data` without cloning `story_nodes`
-/// or `turns`. Legacy tree-less sessions (`story_nodes.is_empty()`) emit `turns` verbatim
+/// `story_nodes` is non-empty (emitting `"turns": []` + `"turnsDerivedFromStoryNodes": true`),
+/// deduplicates `stage_turn.stat_data` onto `node.stat_data`, and omits backend-only
+/// `catgod_oracle` metadata on IPC transport only without mutating in-memory `TheaterSession`
+/// or disk JSON. Legacy tree-less sessions (`story_nodes.is_empty()`) emit `turns` verbatim
 /// with `"turnsDerivedFromStoryNodes": false`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -637,7 +778,7 @@ pub(super) struct TheaterSessionIpcRef<'a> {
     pub current_background_path: Option<&'a str>,
     pub turns: &'a [TheaterTurn],
     pub turns_derived_from_story_nodes: bool,
-    pub story_nodes: Vec<TheaterStoryNodeDiskRef<'a>>,
+    pub story_nodes: Vec<TheaterStoryNodeIpcRef<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_leaf_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -666,8 +807,8 @@ pub(super) struct TheaterSessionIpcRef<'a> {
     pub model_override: Option<&'a str>,
     pub worldbook_ids: &'a [String],
     pub variables: &'a BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
-    pub chat_metadata: &'a serde_json::Map<String, Value>,
+    #[serde(skip_serializing_if = "FilteredIpcMapRef::is_empty_after_filter")]
+    pub chat_metadata: FilteredIpcMapRef<'a>,
     pub hidden_turn_ids: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_window_anchor_node_id: Option<&'a str>,
@@ -712,7 +853,7 @@ impl<'a> TheaterSessionIpcRef<'a> {
             story_nodes: s
                 .story_nodes
                 .iter()
-                .map(TheaterStoryNodeDiskRef::from_node)
+                .map(TheaterStoryNodeIpcRef::from_node)
                 .collect(),
             active_leaf_id: s.active_leaf_id.as_deref(),
             preset_id: s.preset_id.as_deref(),
@@ -735,7 +876,7 @@ impl<'a> TheaterSessionIpcRef<'a> {
             model_override: s.model_override.as_deref(),
             worldbook_ids: &s.worldbook_ids,
             variables: &s.variables,
-            chat_metadata: &s.chat_metadata,
+            chat_metadata: FilteredIpcMapRef(&s.chat_metadata),
             hidden_turn_ids: &s.hidden_turn_ids,
             history_window_anchor_node_id: s.history_window_anchor_node_id.as_deref(),
             branch_history_window_anchors: &s.branch_history_window_anchors,
@@ -4255,6 +4396,208 @@ mod disk_persistence_tests {
             Some(false)
         );
         assert_eq!(ipc_legacy["turns"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn serialize_session_for_ipc_strips_catgod_oracle_only_on_transport() {
+        let shared_blob = json!({
+            "kind": "shared_custom_meta",
+            "payload": "y".repeat(700),
+        });
+        let oracle_blob = json!({
+            "ledger": { "baseWiChunks": vec!["chunk".repeat(200); 8] },
+            "updatedAt": 1_735_200_000,
+        });
+
+        let mut root_cm = serde_json::Map::new();
+        root_cm.insert("catgod_oracle".into(), oracle_blob.clone());
+        root_cm.insert("customRoot".into(), shared_blob.clone());
+
+        let mut node0_cm = serde_json::Map::new();
+        node0_cm.insert("catgod_oracle".into(), oracle_blob.clone());
+
+        let mut node0_extra = serde_json::Map::new();
+        node0_extra.insert("catgod_oracle".into(), oracle_blob.clone());
+        node0_extra.insert("customExtra".into(), shared_blob.clone());
+
+        let mut node0_turn_extra = serde_json::Map::new();
+        node0_turn_extra.insert("catgod_oracle".into(), oracle_blob.clone());
+        node0_turn_extra.insert("turnNote".into(), json!("keep-me"));
+
+        let mut node1_cm = serde_json::Map::new();
+        node1_cm.insert("catgod_oracle".into(), oracle_blob.clone());
+        node1_cm.insert("nodeFlag".into(), json!(true));
+
+        let mut node1_extra = serde_json::Map::new();
+        node1_extra.insert("catgod_oracle".into(), oracle_blob.clone());
+
+        let mk_turn = |id: &str, extra: serde_json::Map<String, Value>| TheaterTurn {
+            id: id.into(),
+            role: "stage".into(),
+            user_input: None,
+            user_attachments: Vec::new(),
+            beats: vec![StageBeat {
+                schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                sequence: 1,
+                surface: StageSurface::Theater,
+                speaker_id: "elaina".into(),
+                display_text: format!("正文 {id}"),
+                speech_text: String::new(),
+                speech_language: "zh".into(),
+                emotion: "calm".into(),
+                motion: "none".into(),
+                posture: None,
+                pause_after_ms: 0,
+                presence_level: Default::default(),
+                camera: None,
+                scene_directive: None,
+                final_beat: true,
+            }],
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            cg_prompt: None,
+            inline_illustrations: Vec::new(),
+            thinking_text: None,
+            metrics: None,
+            stat_data: None,
+            raw_output: Some(format!("正文 {id}")),
+            extra,
+            created_at: "2026-12-26T00:00:00Z".into(),
+        };
+
+        let session = TheaterSession {
+            id: "sess_catgod_ipc_strip".into(),
+            title: "CatGod IPC Strip".into(),
+            card_id: BUILTIN_ELAINA_CARD_ID.into(),
+            greeting_index: Some(0),
+            memory_scope: MemoryScope::Isolated,
+            flowback_opt_in: false,
+            current_scene_tag: None,
+            current_lighting: None,
+            current_bgm_mood: None,
+            current_background_path: None,
+            turns: Vec::new(),
+            story_nodes: vec![
+                TheaterStoryNode {
+                    id: "n0".into(),
+                    parent_id: None,
+                    user_input: None,
+                    user_attachments: Vec::new(),
+                    stage_turn: mk_turn("n0", node0_turn_extra),
+                    stat_data: Some(json!({ "hp": 100 })),
+                    memory_tables: None,
+                    variables: None,
+                    lorebook_state: None,
+                    chat_metadata: Some(node0_cm),
+                    extra: node0_extra,
+                    created_at: "2026-12-26T00:00:00Z".into(),
+                },
+                TheaterStoryNode {
+                    id: "n1".into(),
+                    parent_id: Some("n0".into()),
+                    user_input: Some("继续".into()),
+                    user_attachments: Vec::new(),
+                    stage_turn: mk_turn("n1", serde_json::Map::new()),
+                    stat_data: Some(json!({ "hp": 95 })),
+                    memory_tables: None,
+                    variables: None,
+                    lorebook_state: None,
+                    chat_metadata: Some(node1_cm),
+                    extra: node1_extra,
+                    created_at: "2026-12-26T00:01:00Z".into(),
+                },
+            ],
+            active_leaf_id: Some("n1".into()),
+            preset_id: None,
+            persona_id: None,
+            user_name_override: None,
+            author_note: String::new(),
+            author_note_depth: 4,
+            author_note_role: PromptRole::System,
+            story_summary: String::new(),
+            branch_summaries: BTreeMap::new(),
+            chronicles: Vec::new(),
+            memory_tables: Vec::new(),
+            memory_table_enabled: false,
+            memory_table_auto_extract: true,
+            memory_table_update_mode: TheaterMemoryTableUpdateMode::Sidecar,
+            compaction: TheaterCompactionSettings::default(),
+            stream_output: true,
+            drawing: TheaterDrawingConfig::default(),
+            provider_override: None,
+            model_override: None,
+            worldbook_ids: Vec::new(),
+            variables: BTreeMap::new(),
+            chat_metadata: root_cm,
+            hidden_turn_ids: Vec::new(),
+            history_window_anchor_node_id: None,
+            branch_history_window_anchors: BTreeMap::new(),
+            persona_analyzer_enabled: false,
+            persona_analyzer_config: None,
+            branch_persona_dossiers: BTreeMap::new(),
+            universal_status_config: None,
+            branch_universal_states: BTreeMap::new(),
+            guest_card_ids: Vec::new(),
+            speaker_voice_map: BTreeMap::new(),
+            prompt_injections: Vec::new(),
+            last_prompt_trace: None,
+            updated_at: "2026-12-26T00:01:00Z".into(),
+        };
+
+        let ipc_val = serialize_session_for_ipc(&session).unwrap();
+        // 1. `catgod_oracle` is omitted across root chatMetadata, storyNodes[*].chatMetadata,
+        //    storyNodes[*].extra, and storyNodes[*].stageTurn.extra on IPC transport.
+        assert!(ipc_val["chatMetadata"].get("catgod_oracle").is_none());
+        assert!(ipc_val["storyNodes"][0].get("chatMetadata").is_none());
+        assert!(ipc_val["storyNodes"][0]["extra"].get("catgod_oracle").is_none());
+        assert!(ipc_val["storyNodes"][0]["stageTurn"]["extra"]
+            .get("catgod_oracle")
+            .is_none());
+        assert!(ipc_val["storyNodes"][1]["chatMetadata"]
+            .get("catgod_oracle")
+            .is_none());
+        assert!(ipc_val["storyNodes"][1].get("extra").is_none());
+
+        // 2. Non-catgod_oracle keys are preserved, and ipcDedupBlobs still deduplicates repeated blobs.
+        assert_eq!(ipc_val["storyNodes"][0]["stageTurn"]["extra"]["turnNote"], json!("keep-me"));
+        assert_eq!(ipc_val["storyNodes"][1]["chatMetadata"]["nodeFlag"], json!(true));
+        let blobs = ipc_val["ipcDedupBlobs"]
+            .as_object()
+            .expect("repeated non-catgod_oracle blobs should still deduplicate into ipcDedupBlobs");
+        let root_ref = ipc_val["chatMetadata"]["customRoot"]["$elainaBlobRef"]
+            .as_str()
+            .expect("customRoot should be deduplicated");
+        let extra_ref = ipc_val["storyNodes"][0]["extra"]["customExtra"]["$elainaBlobRef"]
+            .as_str()
+            .expect("customExtra should be deduplicated");
+        assert_eq!(root_ref, extra_ref);
+        assert_eq!(blobs.get(root_ref), Some(&shared_blob));
+
+        // 3. In-memory TheaterSession and disk persistence view remain completely untouched.
+        assert!(session.chat_metadata.contains_key("catgod_oracle"));
+        assert!(session.story_nodes[0]
+            .chat_metadata
+            .as_ref()
+            .unwrap()
+            .contains_key("catgod_oracle"));
+        assert!(session.story_nodes[0].extra.contains_key("catgod_oracle"));
+        assert!(session.story_nodes[0]
+            .stage_turn
+            .extra
+            .contains_key("catgod_oracle"));
+
+        let disk_val = serde_json::to_value(TheaterSessionDiskRef::from_session(&session)).unwrap();
+        assert!(disk_val["chatMetadata"].get("catgod_oracle").is_some());
+        assert!(disk_val["storyNodes"][0]["chatMetadata"]
+            .get("catgod_oracle")
+            .is_some());
+        assert!(disk_val["storyNodes"][0]["extra"]
+            .get("catgod_oracle")
+            .is_some());
+        assert!(disk_val["storyNodes"][0]["stageTurn"]["extra"]
+            .get("catgod_oracle")
+            .is_some());
     }
 
     #[test]

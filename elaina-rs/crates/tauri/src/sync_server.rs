@@ -7,7 +7,8 @@
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 
 use elaina_core::domain::stage::CharacterCard;
+use elaina_core::infra::loader::config::{load_runtime_config, RuntimeConfig};
+use elaina_core::infra::loader::paths::get_config_dir;
 use elaina_core::runtime::theater::sync::{
     TheaterSyncConfig, TheaterSyncConfigBundle, DEFAULT_SYNC_LAN_PORT,
 };
@@ -60,6 +63,32 @@ impl LanSyncServerStatus {
 #[derive(Clone)]
 struct SyncBackend {
     theater: Arc<TheaterManager>,
+    runtime_config: Option<Arc<RwLock<RuntimeConfig>>>,
+    config_dir: Option<PathBuf>,
+}
+
+impl SyncBackend {
+    fn reload_runtime_config(&self) {
+        let Some(runtime_config) = &self.runtime_config else {
+            return;
+        };
+        let cfg_dir = self.config_dir.clone().unwrap_or_else(get_config_dir);
+        match load_runtime_config(&cfg_dir) {
+            Ok(mut reloaded) => {
+                reloaded.resolve();
+                match runtime_config.write() {
+                    Ok(mut guard) => *guard = reloaded,
+                    Err(poisoned) => *poisoned.into_inner() = reloaded,
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    config_dir = %cfg_dir.display(),
+                    "Failed to reload in-memory RuntimeConfig after LAN sync provider import: {err}"
+                );
+            }
+        }
+    }
 }
 
 struct RunningServer {
@@ -133,6 +162,8 @@ impl LanSyncServerManager {
         let bind_addr = SocketAddr::from(([0, 0, 0, 0], effective_port));
         let backend = SyncBackend {
             theater: runtime.theater(),
+            runtime_config: Some(Arc::clone(&runtime.config)),
+            config_dir: Some(get_config_dir()),
         };
         self.start_with_backend(bind_addr, token, backend).await
     }
@@ -1024,7 +1055,7 @@ async fn route_request(
                 });
             }
             "POST" => {
-                let bundle: TheaterSyncConfigBundle = match serde_json::from_slice(&req.body) {
+                let mut bundle: TheaterSyncConfigBundle = match serde_json::from_slice(&req.body) {
                     Ok(b) => b,
                     Err(err) => {
                         return HttpResponse::error(
@@ -1035,8 +1066,19 @@ async fn route_request(
                     }
                 };
                 return tokio::task::spawn_blocking(move || {
+                    let sync_cfg = backend.theater.load_sync_config().unwrap_or_default();
+                    if !sync_cfg.sync_api_keys {
+                        bundle.provider_configs = None;
+                    }
+                    let imported_providers = bundle
+                        .provider_configs
+                        .as_ref()
+                        .is_some_and(|providers| !providers.is_empty());
                     match backend.theater.import_sync_config_bundle(bundle) {
                         Ok(changed) => {
+                            if imported_providers {
+                                backend.reload_runtime_config();
+                            }
                             HttpResponse::json(200, "OK", &json!({ "ok": true, "changed": changed }))
                         }
                         Err(err) => {
@@ -1193,6 +1235,8 @@ mod tests {
                 token.clone(),
                 SyncBackend {
                     theater: Arc::clone(&manager_a),
+                    runtime_config: None,
+                    config_dir: None,
                 },
             )
             .await
@@ -1282,6 +1326,8 @@ mod tests {
                 token.clone(),
                 SyncBackend {
                     theater: Arc::clone(&manager),
+                    runtime_config: None,
+                    config_dir: None,
                 },
             )
             .await
@@ -1400,6 +1446,125 @@ mod tests {
                 "expected 400 Bad Request for >1 KiB chunk line, got: {resp_str}"
             );
         }
+
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn post_config_bundle_drops_provider_configs_unless_sync_api_keys_enabled_and_reloads_runtime_config()
+    {
+        let root = TempRoot::new("post_bundle_auth");
+        let cfg_dir = root.path.join("Config");
+        let initial_cfg =
+            elaina_core::infra::loader::config::load_or_create_runtime_config(&cfg_dir).unwrap();
+        let runtime_config = Arc::new(RwLock::new(initial_cfg));
+        let manager = Arc::new(TheaterManager::new(&root.path));
+
+        let server = LanSyncServerManager::new();
+        let token = "tok-post-config-guard".to_string();
+        let status = server
+            .start_with_backend(
+                SocketAddr::from(([127, 0, 0, 1], 0)),
+                token.clone(),
+                SyncBackend {
+                    theater: Arc::clone(&manager),
+                    runtime_config: Some(Arc::clone(&runtime_config)),
+                    config_dir: Some(cfg_dir.clone()),
+                },
+            )
+            .await
+            .expect("server should bind");
+        let base_url = format!("http://127.0.0.1:{}", status.port);
+        let client = reqwest::Client::new();
+
+        // 1. Server sync_api_keys == false (default): POST with providerConfigs must drop them.
+        let blocked_bundle = json!({
+            "presets": [],
+            "worldbooks": [],
+            "globalRegexScripts": [],
+            "personas": [],
+            "providerConfigs": {
+                "synced_test_provider": {
+                    "base_url": "https://example.invalid/v1",
+                    "api_key": "sk-should-be-dropped"
+                }
+            }
+        });
+        let resp_blocked: Value = client
+            .post(format!("{base_url}/api/sync/bundle/config"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&blocked_bundle)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp_blocked["ok"], json!(true));
+        assert_eq!(resp_blocked["changed"], json!(false));
+
+        let disk_after_blocked = load_runtime_config(&cfg_dir).unwrap();
+        assert!(
+            !disk_after_blocked.providers.contains_key("synced_test_provider"),
+            "providerConfigs must NOT be written to disk when sync_api_keys == false"
+        );
+        assert!(
+            !runtime_config
+                .read()
+                .unwrap()
+                .providers
+                .contains_key("synced_test_provider"),
+            "in-memory RuntimeConfig must NOT contain dropped provider"
+        );
+
+        // 2. Enable sync_api_keys == true: POST imports providerConfigs and reloads in-memory RuntimeConfig.
+        manager
+            .save_sync_config(serde_json::from_value(json!({ "syncApiKeys": true })).unwrap())
+            .unwrap();
+
+        let allowed_bundle = json!({
+            "presets": [],
+            "worldbooks": [],
+            "globalRegexScripts": [],
+            "personas": [],
+            "providerConfigs": {
+                "synced_test_provider": {
+                    "base_url": "https://example.invalid/v1",
+                    "api_key": "sk-should-be-imported"
+                }
+            }
+        });
+        let resp_allowed: Value = client
+            .post(format!("{base_url}/api/sync/bundle/config"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&allowed_bundle)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp_allowed["ok"], json!(true));
+        assert_eq!(resp_allowed["changed"], json!(true));
+
+        let disk_after_allowed = load_runtime_config(&cfg_dir).unwrap();
+        assert_eq!(
+            disk_after_allowed
+                .providers
+                .get("synced_test_provider")
+                .map(|p| p.api_key.as_str()),
+            Some("sk-should-be-imported")
+        );
+        assert_eq!(
+            runtime_config
+                .read()
+                .unwrap()
+                .providers
+                .get("synced_test_provider")
+                .map(|p| p.api_key.as_str()),
+            Some("sk-should-be-imported"),
+            "in-memory RuntimeConfig must reload after providerConfigs import"
+        );
 
         server.stop();
     }

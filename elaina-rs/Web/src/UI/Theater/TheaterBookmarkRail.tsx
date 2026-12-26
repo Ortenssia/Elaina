@@ -89,12 +89,23 @@ export const TheaterBookmarkRail = React.memo(function TheaterBookmarkRail({
         if (!dragging) setHoverIndex(null);
       }}
       onKeyDown={(e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
         if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
           e.preventDefault();
+          e.stopPropagation();
           if (activeIndex > 0) onSelectPage(activeIndex - 1);
         } else if (e.key === "ArrowDown" || e.key === "ArrowRight") {
           e.preventDefault();
+          e.stopPropagation();
           if (activeIndex < total - 1) onSelectPage(activeIndex + 1);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (activeIndex !== 0) onSelectPage(0);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (activeIndex !== total - 1) onSelectPage(total - 1);
         }
       }}
     >

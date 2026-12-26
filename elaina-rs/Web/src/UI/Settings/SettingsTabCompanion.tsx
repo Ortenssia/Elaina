@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Select } from "../ui/select";
+import { isComposingKey } from "../../Service/companionKeys";
 import {
   INTERACTION_LANGUAGE_OPTIONS,
   type CompanionConfig,
@@ -38,6 +39,88 @@ interface SettingsTabCompanionProps {
 
 const inputClass =
   "w-full min-w-0 rounded-lg border border-[#C5A265]/46 bg-[#FDFBF6] px-3 py-2 text-xs text-[#2F2722] placeholder:text-[#9A8B7C] outline-none transition focus:border-[#38487E]/62 focus:ring-1 focus:ring-[#38487E]/28";
+
+interface CompanionNumberInputProps {
+  value: number;
+  min: number;
+  max?: number;
+  fallback: number;
+  onCommit: (next: number) => void;
+  className?: string;
+}
+
+const CompanionNumberInput = ({
+  value,
+  min,
+  max,
+  fallback,
+  onCommit,
+  className,
+}: CompanionNumberInputProps) => {
+  const clamp = (n: number) => {
+    const rounded = Math.round(n);
+    const boundedLow = Math.max(min, rounded);
+    return max !== undefined ? Math.min(max, boundedLow) : boundedLow;
+  };
+  const [draft, setDraft] = useState(() => String(value));
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(String(value));
+    }
+  }, [value]);
+
+  const commitDraft = (raw: string) => {
+    const trimmed = raw.trim();
+    const parsed = trimmed === "" ? NaN : Number(trimmed);
+    const next = Number.isFinite(parsed)
+      ? clamp(parsed)
+      : Number.isFinite(value)
+        ? clamp(value)
+        : clamp(fallback);
+    setDraft(String(next));
+    if (next !== value) {
+      onCommit(next);
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(event) => {
+        const raw = event.target.value;
+        setDraft(raw);
+        const trimmed = raw.trim();
+        if (trimmed === "") return;
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed)) return;
+        const rounded = Math.round(parsed);
+        if (rounded === parsed && rounded >= min && (max === undefined || rounded <= max) && rounded !== value) {
+          onCommit(rounded);
+        }
+      }}
+      onBlur={(event) => {
+        focusedRef.current = false;
+        commitDraft(event.target.value);
+      }}
+      onKeyDown={(event) => {
+        if (isComposingKey(event.nativeEvent) || event.keyCode === 229) return;
+        if (event.key === "Enter" && !event.repeat) {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+      }}
+      className={className}
+    />
+  );
+};
 
 export const SettingsTabCompanion = ({
   runtimeConfig,
@@ -188,11 +271,11 @@ export const SettingsTabCompanion = ({
           <div className="mt-3 grid gap-3 rounded-xl border border-[#C5A265]/30 bg-[#F4ECE0]/65 p-3 md:grid-cols-[120px_120px_minmax(0,1fr)]">
             <label className="space-y-1">
               <span className="text-[11px] font-medium text-[#6F6256]">间隔（分钟）</span>
-              <input
-                type="number"
+              <CompanionNumberInput
                 min={3}
+                fallback={10}
                 value={runtimeConfig.companion.roast.intervalMinutes}
-                onChange={(event) => onUpdateRoast({ intervalMinutes: Math.max(3, Number(event.target.value) || 10) })}
+                onCommit={(intervalMinutes) => onUpdateRoast({ intervalMinutes })}
                 className={inputClass}
               />
             </label>

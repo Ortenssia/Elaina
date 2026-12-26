@@ -231,6 +231,8 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
 
   const asideRef = useRef<HTMLElement | null>(null);
   const shelfWallRef = useRef<HTMLDivElement | null>(null);
+  const shelfScrollRef = useRef<HTMLDivElement | null>(null);
+  const deskSessionsScrollRef = useRef<HTMLDivElement | null>(null);
   const hydratedCardIdsRef = useRef<Set<string>>(new Set());
   const jsonlInputRef = useRef<HTMLInputElement | null>(null);
   const jsonlTargetCardIdRef = useRef<string | null>(null);
@@ -372,6 +374,20 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
     setCardMenuOpen(false);
     setOpenSessionMenu(null);
   }, [selectedCardId]);
+
+  // Reset right-desk conversations scroll position when switching card or filtering sessions.
+  useEffect(() => {
+    if (deskSessionsScrollRef.current) {
+      deskSessionsScrollRef.current.scrollTop = 0;
+    }
+  }, [selectedCardId, sessionFilter]);
+
+  // Reset left bookshelf scroll position when shelf filters, sort, or search change.
+  useEffect(() => {
+    if (shelfScrollRef.current) {
+      shelfScrollRef.current.scrollTop = 0;
+    }
+  }, [filterKind, activeTag, sortKind, drawerSearch]);
 
   // Cancel pending batch delete confirmation if the selection changes or empties.
   useEffect(() => {
@@ -815,6 +831,13 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
             type="text"
             value={drawerSearch}
             onChange={(e) => setDrawerSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && drawerSearch) {
+                e.preventDefault();
+                e.stopPropagation();
+                setDrawerSearch("");
+              }
+            }}
             placeholder="检索角色名、标签或篇章标题…"
             className="grimoire-ledger-input h-8 !w-full !rounded-lg !pl-9 !pr-8 !py-1 !text-[13px]"
           />
@@ -1081,7 +1104,10 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
           ref={shelfWallRef}
           className="theater-bookshelf-wall flex min-h-0 min-w-0 max-h-[38dvh] md:max-h-none shrink-0 md:shrink md:flex-1 flex-col border-b md:border-b-0 md:border-r border-[#C5A265]/30"
         >
-          <div className="theater-scroll flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6">
+          <div
+            ref={shelfScrollRef}
+            className="theater-scroll flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6"
+          >
             {displayedEntries.length === 0 && bookcaseData.orphanedSessions.length === 0 ? (
               <div className="py-16 text-center text-[13px] text-[#8E7B68]">
                 {drawerSearch.trim()
@@ -1509,14 +1535,36 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
 
                     {(selectedCard.tags?.length ?? 0) > 0 && (
                       <div className="flex flex-wrap gap-1 pt-0.5">
-                        {selectedCard.tags.slice(0, 6).map((tag) => (
-                          <span
-                            key={tag}
-                            className="grimoire-stamp !px-2 !text-[11px] opacity-85"
-                          >
-                            #{tag}
-                          </span>
-                        ))}
+                        {selectedCard.tags.slice(0, 6).map((tag) => {
+                          const normalizedTag = tag.trim();
+                          if (!normalizedTag) return null;
+                          const isTagActive = activeTag === normalizedTag;
+                          return (
+                            <button
+                              key={normalizedTag}
+                              type="button"
+                              aria-pressed={isTagActive}
+                              title={
+                                isTagActive
+                                  ? `点击取消按 #${normalizedTag} 筛选`
+                                  : `点击按 #${normalizedTag} 筛选书架`
+                              }
+                              onClick={() => {
+                                theaterFoley.playClick("soft");
+                                setActiveTag((prev) =>
+                                  prev === normalizedTag ? null : normalizedTag,
+                                );
+                              }}
+                              className={
+                                isTagActive
+                                  ? "theater-shelf-pill is-active rounded-full !px-2 !py-0.5 !text-[11px] cursor-pointer"
+                                  : "grimoire-stamp !px-2 !text-[11px] opacity-85 transition-opacity hover:opacity-100 cursor-pointer"
+                              }
+                            >
+                              #{normalizedTag}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -2111,6 +2159,13 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                         type="text"
                         value={sessionFilter}
                         onChange={(e) => setSessionFilter(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape" && sessionFilter) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setSessionFilter("");
+                          }
+                        }}
                         placeholder="筛本卡存档…"
                         className="grimoire-ledger-input h-7 !w-[136px] !rounded-lg !pl-7 !pr-2 !py-0.5 !text-[12px]"
                       />
@@ -2196,6 +2251,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
 
               {/* Per-Card Conversations Scroll List */}
               <div
+                ref={deskSessionsScrollRef}
                 onScroll={() => {
                   if (openSessionMenu) setOpenSessionMenu(null);
                 }}

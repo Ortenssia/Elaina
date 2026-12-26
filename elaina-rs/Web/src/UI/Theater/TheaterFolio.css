@@ -1649,6 +1649,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 .tavern-prose-flow > .theater-manuscript-para {
   margin: 0 0 0.7em;
   line-height: 1.8;
+  line-height: var(--theater-line-height, 1.8);
 }
 
 .tavern-prose-flow > .theater-reader-para:last-child,
@@ -1661,7 +1662,7 @@ body[data-theater-stage-dark="1"] > span[role="tooltip"] > span:last-child {
 }
 
 .tavern-prose-column .theater-manuscript-para {
-  line-height: 1.8;
+  line-height: var(--theater-line-height, 1.8);
 }
 
 /* Progressive-enhancement CJK punctuation trimming for `tavern_compat` prose only */

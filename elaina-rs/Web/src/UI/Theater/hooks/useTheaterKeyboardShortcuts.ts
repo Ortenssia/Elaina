@@ -158,6 +158,12 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
             target.tagName === "SELECT" ||
             target.isContentEditable),
       );
+      const inSlider = Boolean(
+        target &&
+          (target.getAttribute?.("role") === "slider" ||
+            Boolean(target.closest?.('[role="slider"]'))),
+      );
+      const inInteractive = inEditable || inSlider;
       const ctrlOrMeta = e.ctrlKey || e.metaKey;
 
       // 1. In-place edit mode shortcuts (`Ctrl+S` / `Ctrl+Enter` save, `Esc` guarded exit)
@@ -351,6 +357,9 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         return;
       }
 
+      // Respect events already handled by focused child widgets (e.g. sliders, composer, overlays)
+      if (e.defaultPrevented) return;
+
       // 3. Global Ctrl/Meta shortcuts
       if (ctrlOrMeta) {
         const keyLower = e.key.toLowerCase();
@@ -447,9 +456,9 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         return;
       }
 
-      // 5. Block single-key reading shortcuts when typing or any modal/drawer/popover is open
+      // 5. Block single-key reading shortcuts when typing, interacting with a slider, or any modal/drawer/popover is open
       const modalBlocking =
-        inEditable ||
+        inInteractive ||
         p.codexOpen ||
         p.consciousnessOpen ||
         p.workshopOpen ||

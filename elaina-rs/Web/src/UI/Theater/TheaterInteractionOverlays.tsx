@@ -355,6 +355,7 @@ export const TheaterSessionSearchBar: React.FC<TheaterSessionSearchBarProps> = (
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter") {
               e.preventDefault();
               if (e.shiftKey) onPrev();
@@ -657,11 +658,13 @@ export const TheaterChapterJumpModal: React.FC<TheaterChapterJumpModalProps> = (
               value={pageInput}
               onChange={(e) => setPageInput(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   handleJumpInput();
                 } else if (e.key === "Escape") {
                   e.preventDefault();
+                  e.stopPropagation();
                   onClose();
                 }
               }}

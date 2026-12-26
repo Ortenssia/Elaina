@@ -285,6 +285,14 @@ pub fn run() {
                             }
                             tracing::info!("Theater Android runtime ready");
 
+                            // Refresh provider model lists in the background without blocking startup.
+                            tauri::async_runtime::spawn({
+                                let catalog_runtime = runtime.clone();
+                                async move {
+                                    catalog_runtime.refresh_model_catalog_in_background().await;
+                                }
+                            });
+
                             // Pre-warm Theater split catalog in background.
                             let prewarm_rt = runtime.clone();
                             let _ = tokio::task::spawn_blocking(move || {
@@ -333,16 +341,9 @@ pub fn run() {
                                         let _ = app_handle
                                             .emit("theater-persona-analyzer-updated", &o.payload);
                                     }
-                                    Some(
-                                        "turn_started"
-                                        | "prose_delta"
-                                        | "stage_beat"
-                                        | "tool_call_delta"
-                                        | "turn_finished"
-                                        | "turn_cancelled",
-                                    ) => {
+                                    Some("universal_state_updated") => {
                                         let _ = app_handle
-                                            .emit("theater-turn-stream", &o.payload);
+                                            .emit("theater-universal-state-updated", &o.payload);
                                     }
                                     _ => {}
                                 }
@@ -364,6 +365,7 @@ pub fn run() {
             get_registered_objects,
             get_registered_capabilities,
             get_registered_providers,
+            sandbox_protocol::sandbox_proxy_cache_stats,
             sandbox_protocol::sandbox_purge_proxy_cache,
         ])
         .build(app_context())

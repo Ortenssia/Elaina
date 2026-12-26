@@ -2204,6 +2204,7 @@ export const commandBus = {
     modelOverride?: string | null;
     injectD2Projection?: boolean;
     customMapImagePath?: string | null;
+    perspectiveMode?: "omniscient" | "restricted_present";
     stateOverride?: unknown;
     nodeId?: string | null;
   }) =>
@@ -2235,6 +2236,12 @@ export const commandBus = {
         ? {
             customMapImagePath: payload.customMapImagePath,
             custom_map_image_path: payload.customMapImagePath,
+          }
+        : {}),
+      ...(payload.perspectiveMode !== undefined
+        ? {
+            perspectiveMode: payload.perspectiveMode,
+            perspective_mode: payload.perspectiveMode,
           }
         : {}),
       ...(payload.stateOverride !== undefined
@@ -2477,6 +2484,7 @@ export const commandBus = {
     sessionId: string,
     nodeId: string,
     opts?: {
+      guidedInstruction?: string | null;
       preparedRequest?: Record<string, unknown> | null;
       storageMutations?: Record<string, string | null>;
       chatMetadata?: Record<string, unknown>;
@@ -2488,6 +2496,9 @@ export const commandBus = {
       action: "theater_regenerate_node",
       session_id: sessionId,
       node_id: nodeId,
+      ...(opts?.guidedInstruction && opts.guidedInstruction.trim()
+        ? { guided_instruction: opts.guidedInstruction.trim() }
+        : {}),
       ...(opts?.preparedRequest ? { prepared_request: opts.preparedRequest } : {}),
       ...(opts?.storageMutations && Object.keys(opts.storageMutations).length > 0
         ? { storage_mutations: opts.storageMutations }
@@ -2501,6 +2512,7 @@ export const commandBus = {
     sessionId: string,
     nodeId: string,
     opts?: {
+      guidedInstruction?: string | null;
       preparedRequest?: Record<string, unknown> | null;
       storageMutations?: Record<string, string | null>;
       chatMetadata?: Record<string, unknown>;
@@ -2512,6 +2524,9 @@ export const commandBus = {
       action: "theater_continue_node",
       session_id: sessionId,
       node_id: nodeId,
+      ...(opts?.guidedInstruction && opts.guidedInstruction.trim()
+        ? { guided_instruction: opts.guidedInstruction.trim() }
+        : {}),
       ...(opts?.preparedRequest ? { prepared_request: opts.preparedRequest } : {}),
       ...(opts?.storageMutations && Object.keys(opts.storageMutations).length > 0
         ? { storage_mutations: opts.storageMutations }

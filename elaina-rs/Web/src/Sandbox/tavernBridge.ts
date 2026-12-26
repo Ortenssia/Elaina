@@ -725,6 +725,7 @@ export interface InstalledTavernBridge {
     dryRun?: boolean;
   }) => Promise<Array<Record<string, unknown>>>;
   hasRenderEventListeners: () => boolean;
+  dispose?: () => void;
 }
 
 export interface InstallTavernBridgeOptions {
@@ -784,8 +785,10 @@ export function installTavernBridge(
   let localVars: Record<string, unknown> = hydrateVarRecord(seed.variables);
   let globalVarsCache: Record<string, unknown> = hydrateVarRecord(seed.globalVars);
   let charVarsCache: Record<string, unknown> = hydrateVarRecord(seed.charVars);
+  // `seed` was already deep-cloned from `initialSeed`; reuse `seed.chatMessages` directly
+  // instead of running a redundant multi-MB `deepClone` pass over full chat history.
   let chatMessages: SandboxSeedChatMessage[] = Array.isArray(seed.chatMessages)
-    ? deepClone(seed.chatMessages)
+    ? seed.chatMessages
     : [];
   let currentMessageId =
     typeof seed.currentMessageId === "number"
@@ -2912,8 +2915,19 @@ export function installTavernBridge(
         sfxEl.addEventListener("ended", release, { once: true });
         sfxEl.addEventListener("error", release, { once: true });
         activeSfxPlayers.add(sfxEl);
-        await sfxEl.play();
-        return true;
+        try {
+          await sfxEl.play();
+          return true;
+        } catch (playErr) {
+          activeSfxPlayers.delete(sfxEl);
+          try {
+            sfxEl.pause();
+            sfxEl.src = "";
+          } catch {
+            // ignore
+          }
+          throw playErr;
+        }
       } catch (err) {
         diagnostics.reportError("playAudio(sfx)", err);
         return false;
@@ -5095,7 +5109,9 @@ export function installTavernBridge(
         }
       }
       if ("chatMessages" in nextSeed) {
-        chatMessages = Array.isArray(seed.chatMessages) ? deepClone(seed.chatMessages) : [];
+        // `seed.chatMessages` was already deep-cloned above via `deepClone(nextSeed)`;
+        // reuse the cloned array directly to avoid a redundant second full-history clone.
+        chatMessages = Array.isArray(seed.chatMessages) ? seed.chatMessages : [];
       }
       if ("currentMessageId" in nextSeed) {
         currentMessageId =
@@ -5269,5 +5285,31 @@ export function installTavernBridge(
       return Array.isArray(currentMessages) ? currentMessages : [];
     },
     hasRenderEventListeners,
+    dispose() {
+      for (const ch of ["bgm", "ambient"] as const) {
+        const player = audioPlayers[ch];
+        if (player) {
+          try {
+            player.pause();
+            player.src = "";
+            player.load();
+          } catch {
+            // ignore
+          }
+          audioPlayers[ch] = null;
+        }
+      }
+      for (const el of activeSfxPlayers) {
+        try {
+          el.pause();
+          el.src = "";
+          el.load();
+        } catch {
+          // ignore
+        }
+      }
+      activeSfxPlayers.clear();
+      listeners.clear();
+    },
   };
 }

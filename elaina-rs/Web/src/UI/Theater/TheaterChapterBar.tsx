@@ -18,6 +18,8 @@ import {
   type TheaterPresetMetaNote,
 } from "./theaterRichText";
 import { theaterOverlayStore } from "./stores";
+import { TheaterCollapsibleSheet } from "./TheaterCollapsibleSheet";
+import type { TheaterResumeSnapshot } from "./theaterResumeSnapshot";
 
 export interface TheaterChapterBarProps {
   isZeroChromeCanvas: boolean;
@@ -65,7 +67,28 @@ export interface TheaterChapterBarProps {
   presetMetaNotes?: TheaterPresetMetaNote[];
   showExpandLeftFolio?: boolean;
   onExpandLeftFolio?: () => void;
+  isCompactViewport?: boolean;
+  resumeSnapshot?: TheaterResumeSnapshot | null;
+  continuePageNumber?: number;
+  onReturnToContinuePoint?: () => void;
+  onOpenStatusDockFromResume?: () => void;
 }
+
+const ResumeBookIcon: React.FC<{ className?: string }> = ({ className = "h-3 w-3" }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    <path d="M3 3.25h4.25c1 0 1.75.6 1.75 1.5v8c0-.75-.75-1.25-1.75-1.25H3z" />
+    <path d="M13 3.25H8.75c-1 0-1.75.6-1.75 1.5v8c0-.75.75-1.25 1.75-1.25H13z" />
+  </svg>
+);
 
 const StatusDockIcon: React.FC<{ className?: string }> = ({ className = "h-3 w-3" }) => (
   <svg
@@ -136,8 +159,15 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
   presetMetaNotes,
   showExpandLeftFolio = false,
   onExpandLeftFolio,
+  isCompactViewport = false,
+  resumeSnapshot = null,
+  continuePageNumber,
+  onReturnToContinuePoint,
+  onOpenStatusDockFromResume,
 }: TheaterChapterBarProps) {
   const [metaPopoverOpen, setMetaPopoverOpen] = useState(false);
+  const [resumeOpen, setResumeOpen] = useState(false);
+  const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [selectedMetaNoteId, setSelectedMetaNoteId] = useState<string | null>(null);
   const [metaPopoverPos, setMetaPopoverPos] = useState<{
     top: number;
@@ -147,6 +177,8 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
   } | null>(null);
   const metaTriggerRef = useRef<HTMLButtonElement | null>(null);
   const metaPopoverRef = useRef<HTMLDivElement | null>(null);
+  const resumeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const moreActionsTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const hasPresetMetaNotes = Boolean(presetMetaNotes && presetMetaNotes.length > 0);
   const activeMetaNote =
@@ -171,6 +203,8 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
 
   useEffect(() => {
     setMetaPopoverOpen(false);
+    setResumeOpen(false);
+    setMoreActionsOpen(false);
     setSelectedMetaNoteId(null);
     setMetaPopoverPos(null);
   }, [activePageIndex, currentStoryNode?.id]);
@@ -536,8 +570,58 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
             </div>
           )}
 
-          {(onToggleStatusDock || (hasPresetMetaNotes && presetMetaNotes)) && (
+          {(onToggleStatusDock ||
+            (hasPresetMetaNotes && presetMetaNotes) ||
+            Boolean(resumeSnapshot?.hasContent) ||
+            (isViewingHistory && Boolean(onReturnToContinuePoint))) && (
             <div className="flex items-center gap-1.5 opacity-100">
+              {isViewingHistory && onReturnToContinuePoint && (
+                <button
+                  type="button"
+                  data-testid="chapter-return-continue-btn"
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    onReturnToContinuePoint();
+                  }}
+                  className={
+                    isModernTavernSurface
+                      ? "theater-modern-pill is-active !py-[1px] !px-2.5 !text-[12px] inline-flex items-center gap-1 font-medium"
+                      : "inline-flex items-center gap-1 rounded-full border border-[#9E3B49]/50 bg-[#9E3B49]/12 px-2.5 py-[1.5px] font-sans text-[12px] font-medium text-[#7A2A34] transition-colors hover:bg-[#9E3B49]/20 cursor-pointer"
+                  }
+                  title={`返回续写锚点（第 ${continuePageNumber ?? totalPages} 幕并恢复原滚动位置）`}
+                >
+                  <span>↩ 返回第 {continuePageNumber ?? totalPages} 幕</span>
+                </button>
+              )}
+              {resumeSnapshot?.hasContent && (
+                <button
+                  ref={resumeTriggerRef}
+                  type="button"
+                  data-testid="chapter-resume-btn"
+                  aria-expanded={resumeOpen}
+                  aria-haspopup="dialog"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    theaterFoley.playClick("soft");
+                    setMetaPopoverOpen(false);
+                    setMoreActionsOpen(false);
+                    setResumeOpen((prev) => !prev);
+                  }}
+                  className={
+                    isModernTavernSurface
+                      ? `theater-modern-pill !py-[1px] !px-2.5 !text-[12.5px] inline-flex items-center gap-1 ${
+                          resumeOpen ? "is-active" : ""
+                        }`
+                      : `theater-marginalia-btn inline-flex items-center gap-1 text-[13px] ${
+                          resumeOpen ? "active" : ""
+                        }`
+                  }
+                  title="零消耗本地「前情」速览（严格限定在当前幕之前，绝不剧透后续剧情）"
+                >
+                  <ResumeBookIcon className="h-3 w-3" />
+                  <span>前情</span>
+                </button>
+              )}
               {onToggleStatusDock && (
                 <button
                   type="button"
@@ -728,91 +812,354 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
             </div>
           )}
 
-          <div
-            className={`flex items-center gap-1.5 transition-opacity ${
-              isModernTavernSurface
-                ? "opacity-85 group-hover/page:opacity-100 focus-within:opacity-100"
-                : "opacity-55 group-hover/page:opacity-100 focus-within:opacity-100"
-            }`}
-          >
-            {onToggleReadPage && (
-              <button
-                type="button"
-                data-testid="chapter-read-btn"
-                onClick={() => {
-                  theaterFoley.playClick("soft");
-                  onToggleReadPage();
-                }}
-                className={`theater-marginalia-btn inline-flex items-center gap-1 text-[11px] ${
-                  readerStatus !== "idle" ? "active" : ""
-                }`}
-                title={
-                  readerStatus !== "idle"
-                    ? "停止本页语音朗读"
-                    : "使用本地中文语音朗读本页正文（支持旁白/对白双轨声线）"
-                }
-                aria-pressed={readerStatus !== "idle"}
-              >
-                <ReaderWaveformIcon
-                  active={readerStatus === "playing" || readerStatus === "loading"}
-                  className="h-3 w-3"
-                />
-                <span>{readerStatus !== "idle" ? "停读" : "朗读"}</span>
-              </button>
-            )}
-            {currentStoryNode && (
-              <>
+          {isCompactViewport ? (
+            <div className="flex items-center gap-1">
+              {currentStoryNode && (
+                <button
+                  ref={moreActionsTriggerRef}
+                  type="button"
+                  data-testid="chapter-more-actions-btn"
+                  aria-expanded={moreActionsOpen}
+                  aria-haspopup="dialog"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    theaterFoley.playClick("soft");
+                    setResumeOpen(false);
+                    setMetaPopoverOpen(false);
+                    setMoreActionsOpen((prev) => !prev);
+                  }}
+                  className={
+                    isModernTavernSurface
+                      ? `theater-modern-pill !py-[1px] !px-2 !text-[13px] leading-none ${
+                          moreActionsOpen ? "is-active" : ""
+                        }`
+                      : `theater-marginalia-btn px-1.5 text-[14px] leading-none ${
+                          moreActionsOpen ? "active" : ""
+                        }`
+                  }
+                  title="更多章节操作（润色 / 续写 / 重演 / 删除）"
+                  aria-label="更多章节操作"
+                >
+                  ⋯
+                </button>
+              )}
+            </div>
+          ) : (
+            <div
+              className={`flex items-center gap-1.5 transition-opacity ${
+                isModernTavernSurface
+                  ? "opacity-85 group-hover/page:opacity-100 focus-within:opacity-100"
+                  : "opacity-55 group-hover/page:opacity-100 focus-within:opacity-100"
+              }`}
+            >
+              {onToggleReadPage && (
                 <button
                   type="button"
-                  onClick={onStartEditCurrentPage}
-                  className={`theater-marginalia-btn text-[11px] ${editingNodeId ? "active" : ""}`}
-                  title="原位修改本页正文与台词"
+                  data-testid="chapter-read-btn"
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    onToggleReadPage();
+                  }}
+                  className={`theater-marginalia-btn inline-flex items-center gap-1 text-[11px] ${
+                    readerStatus !== "idle" ? "active" : ""
+                  }`}
+                  title={
+                    readerStatus !== "idle"
+                      ? "停止本页语音朗读"
+                      : "使用本地中文语音朗读本页正文（支持旁白/对白双轨声线）"
+                  }
+                  aria-pressed={readerStatus !== "idle"}
                 >
-                  润色
+                  <ReaderWaveformIcon
+                    active={readerStatus === "playing" || readerStatus === "loading"}
+                    className="h-3 w-3"
+                  />
+                  <span>{readerStatus !== "idle" ? "停读" : "朗读"}</span>
+                </button>
+              )}
+              {currentStoryNode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onStartEditCurrentPage}
+                    className={`theater-marginalia-btn text-[11px] ${editingNodeId ? "active" : ""}`}
+                    title="原位修改本页正文与台词"
+                  >
+                    润色
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onContinueCurrentPage}
+                    className="theater-marginalia-btn text-[11px]"
+                    title="紧接本页末尾原地续写（适合回复被截断或意犹未尽时补全）"
+                  >
+                    续写
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onRegenerateCurrentPage}
+                    className="theater-marginalia-btn text-[11px]"
+                    title="保留当前版本，重新生成一版新草稿 (R)"
+                  >
+                    重演
+                  </button>
+                  {storyNodesCount > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        const entry = chapterIndexEntries[activePageIndex];
+                        if (entry) onRequestDeleteChapter(entry);
+                      }}
+                      className="theater-marginalia-btn text-[11px] hover:!text-[#9E3B49]"
+                      title="删除本页章节（支持仅删此章或连同后续剪除，快捷键 Shift+Delete）"
+                    >
+                      删除
+                    </button>
+                  )}
+                  {isViewingHistory && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectTreeNode(currentStoryNode.id, false)}
+                      className="theater-marginalia-btn active text-[11px]"
+                      title="从此页分岔继续（原后续分支仍保留在分支树中）"
+                    >
+                      从此分岔
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Zero-LLM Spoiler-Safe 「前情」 Resume Sheet (portaled to document.body, zero iframe intrusion) */}
+          {resumeSnapshot && (
+            <TheaterCollapsibleSheet
+              open={resumeOpen}
+              onClose={() => setResumeOpen(false)}
+              anchorRef={resumeTriggerRef}
+              title={`前情速览 · 第 ${resumeSnapshot.displayedPageNumber} 幕`}
+              subtitle={resumeSnapshot.timeAgo || undefined}
+              headerExtra={
+                resumeSnapshot.isHistoricalView ? (
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                      isDarkResolvedSurface
+                        ? "border-emerald-400/35 bg-emerald-500/12 text-emerald-200"
+                        : "border-emerald-700/30 bg-emerald-600/10 text-emerald-800"
+                    }`}
+                  >
+                    无剧透视角
+                  </span>
+                ) : null
+              }
+              isModernTavernSurface={isModernTavernSurface}
+              isDarkResolvedSurface={isDarkResolvedSurface}
+              maxDesktopWidth={396}
+              sheetId="theater-resume"
+              testId="chapter-resume-sheet"
+            >
+              <div className="space-y-2.5">
+                {resumeSnapshot.sceneLine && (
+                  <div
+                    className={`rounded-lg border px-2.5 py-1.5 text-[12px] ${
+                      isDarkResolvedSurface
+                        ? "border-white/10 bg-white/[0.04]"
+                        : isModernTavernSurface
+                          ? "border-black/8 bg-black/[0.025]"
+                          : "border-[#D8C39E]/65 bg-[#F5ECD9]/75"
+                    }`}
+                  >
+                    <div className="text-[10.5px] font-medium opacity-65">当前场景</div>
+                    <div className="mt-0.5 font-medium">{resumeSnapshot.sceneLine}</div>
+                  </div>
+                )}
+
+                {resumeSnapshot.chronicleExcerpt && (
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px] font-medium opacity-70">
+                      <span>{resumeSnapshot.chronicleExcerpt.title}</span>
+                    </div>
+                    <p className="text-[12px] leading-[1.65] opacity-90">
+                      {resumeSnapshot.chronicleExcerpt.text}
+                    </p>
+                  </div>
+                )}
+
+                {resumeSnapshot.recentTurns.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium opacity-70">前序剧情</div>
+                    <div className="space-y-1.5">
+                      {resumeSnapshot.recentTurns.map((turn) => (
+                        <div
+                          key={turn.nodeId}
+                          className={`rounded-lg border px-2.5 py-1.5 text-[12px] ${
+                            isDarkResolvedSurface
+                              ? "border-white/8 bg-white/[0.025]"
+                              : isModernTavernSurface
+                                ? "border-black/8 bg-black/[0.02]"
+                                : "border-[#DFCFAF]/65 bg-[#FAF3E4]/75"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px] opacity-65">
+                            <span>第 {turn.pageNumber} 幕</span>
+                            {turn.speaker && <span className="truncate">{turn.speaker}</span>}
+                          </div>
+                          {turn.userPrompt && (
+                            <div className="mt-0.5 truncate text-[11.5px] opacity-75">
+                              「{turn.userPrompt}」
+                            </div>
+                          )}
+                          <div className="mt-0.5 leading-[1.55] opacity-92">{turn.excerpt}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(resumeSnapshot.presentCharacters.length > 0 ||
+                  resumeSnapshot.activeThreads.length > 0) && (
+                  <div className="space-y-1.5">
+                    {resumeSnapshot.presentCharacters.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="mr-0.5 text-[11px] opacity-65">在场</span>
+                        {resumeSnapshot.presentCharacters.map((name) => (
+                          <span
+                            key={name}
+                            className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                              isDarkResolvedSurface
+                                ? "border-white/12 bg-white/[0.05] text-[#E5E7EB]"
+                                : isModernTavernSurface
+                                  ? "border-black/10 bg-black/[0.03] text-[#374151]"
+                                  : "border-[#C5A265]/45 bg-[#F4EBD7]/85 text-[#5A4228]"
+                            }`}
+                          >
+                            {name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {resumeSnapshot.activeThreads.length > 0 && (
+                      <ul className="space-y-1 text-[12px] leading-[1.55] opacity-90">
+                        {resumeSnapshot.activeThreads.map((item, idx) => (
+                          <li key={idx} className="flex items-start gap-1.5">
+                            <span className="mt-[2px] text-[10px] opacity-60">•</span>
+                            <span className="min-w-0 flex-1">{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 border-t border-current/10 pt-2 text-[11px] opacity-75">
+                  <span>本地零消耗速览</span>
+                  <div className="flex items-center gap-2">
+                    {resumeSnapshot.hasNativeCardStatusBar && onOpenStatusDockFromResume && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          setResumeOpen(false);
+                          onOpenStatusDockFromResume();
+                        }}
+                        className="font-medium underline-offset-2 hover:underline cursor-pointer"
+                      >
+                        打开状态栏 →
+                      </button>
+                    )}
+                    {isViewingHistory && onReturnToContinuePoint && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          setResumeOpen(false);
+                          onReturnToContinuePoint();
+                        }}
+                        className="font-medium underline-offset-2 hover:underline cursor-pointer"
+                      >
+                        ↩ 返回第 {continuePageNumber ?? totalPages} 幕
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </TheaterCollapsibleSheet>
+          )}
+
+          {/* Compact Viewport Folded Editorial Actions Sheet (`⋯`) */}
+          {isCompactViewport && currentStoryNode && (
+            <TheaterCollapsibleSheet
+              open={moreActionsOpen}
+              onClose={() => setMoreActionsOpen(false)}
+              anchorRef={moreActionsTriggerRef}
+              title={`第 ${displayedPageNumber} 幕操作`}
+              isModernTavernSurface={isModernTavernSurface}
+              isDarkResolvedSurface={isDarkResolvedSurface}
+              maxDesktopWidth={320}
+              sheetId="theater-chapter-actions"
+              testId="chapter-more-actions-sheet"
+            >
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreActionsOpen(false);
+                    onStartEditCurrentPage();
+                  }}
+                  className="flex min-h-[40px] items-center justify-center rounded-lg border border-current/15 px-3 py-2 text-[13px] font-medium hover:bg-current/8 cursor-pointer"
+                >
+                  润色本页
                 </button>
                 <button
                   type="button"
-                  onClick={onContinueCurrentPage}
-                  className="theater-marginalia-btn text-[11px]"
-                  title="紧接本页末尾原地续写（适合回复被截断或意犹未尽时补全）"
+                  onClick={() => {
+                    setMoreActionsOpen(false);
+                    onContinueCurrentPage();
+                  }}
+                  className="flex min-h-[40px] items-center justify-center rounded-lg border border-current/15 px-3 py-2 text-[13px] font-medium hover:bg-current/8 cursor-pointer"
                 >
-                  续写
+                  原地续写
                 </button>
                 <button
                   type="button"
-                  onClick={onRegenerateCurrentPage}
-                  className="theater-marginalia-btn text-[11px]"
-                  title="保留当前版本，重新生成一版新草稿 (R)"
+                  onClick={() => {
+                    setMoreActionsOpen(false);
+                    onRegenerateCurrentPage();
+                  }}
+                  className="flex min-h-[40px] items-center justify-center rounded-lg border border-current/15 px-3 py-2 text-[13px] font-medium hover:bg-current/8 cursor-pointer"
                 >
-                  重演
+                  重演一版
                 </button>
                 {storyNodesCount > 1 && (
                   <button
                     type="button"
                     onClick={() => {
                       theaterFoley.playClick("soft");
+                      setMoreActionsOpen(false);
                       const entry = chapterIndexEntries[activePageIndex];
                       if (entry) onRequestDeleteChapter(entry);
                     }}
-                    className="theater-marginalia-btn text-[11px] hover:!text-[#9E3B49]"
-                    title="删除本页章节（支持仅删此章或连同后续剪除，快捷键 Shift+Delete）"
+                    className="flex min-h-[40px] items-center justify-center rounded-lg border border-[#9E3B49]/40 bg-[#9E3B49]/8 px-3 py-2 text-[13px] font-medium text-[#9E3B49] hover:bg-[#9E3B49]/15 cursor-pointer"
                   >
-                    删除
+                    删除本幕
                   </button>
                 )}
                 {isViewingHistory && (
                   <button
                     type="button"
-                    onClick={() => onSelectTreeNode(currentStoryNode.id, false)}
-                    className="theater-marginalia-btn active text-[11px]"
-                    title="从此页分岔继续（原后续分支仍保留在分支树中）"
+                    onClick={() => {
+                      setMoreActionsOpen(false);
+                      onSelectTreeNode(currentStoryNode.id, false);
+                    }}
+                    className="col-span-2 flex min-h-[40px] items-center justify-center rounded-lg border border-current/20 bg-current/6 px-3 py-2 text-[13px] font-medium hover:bg-current/12 cursor-pointer"
                   >
-                    从此分岔
+                    从此幕分岔续写
                   </button>
                 )}
-              </>
-            )}
-          </div>
+              </div>
+            </TheaterCollapsibleSheet>
+          )}
         </div>
       )}
     </div>

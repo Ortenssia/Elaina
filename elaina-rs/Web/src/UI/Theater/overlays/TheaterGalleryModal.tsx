@@ -252,6 +252,7 @@ function useResilientGalleryImage(params: {
 export interface TheaterLightboxOverlayProps {
   items: CardGalleryItem[];
   index: number;
+  cardId?: string;
   onChangeIndex: (nextIndex: number) => void;
   onClose: () => void;
   onNotice?: (msg: string) => void;
@@ -261,6 +262,7 @@ export interface TheaterLightboxOverlayProps {
 export const TheaterLightboxOverlay: React.FC<TheaterLightboxOverlayProps> = ({
   items,
   index,
+  cardId,
   onChangeIndex,
   onClose,
   onNotice,
@@ -277,6 +279,7 @@ export const TheaterLightboxOverlay: React.FC<TheaterLightboxOverlayProps> = ({
     rawUrl: current?.rawUrl ?? "",
     isLocal: current?.isLocal ?? true,
     throttled: false,
+    cardId,
   });
 
   useEffect(() => {
@@ -618,6 +621,7 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
   const [dirInput, setDirInput] = useState("");
   const [savingDir, setSavingDir] = useState(false);
   const [dirSettingsOpen, setDirSettingsOpen] = useState(false);
+  const gridScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -626,6 +630,9 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
 
   useEffect(() => {
     setVisibleLimit(PAGE_SIZE);
+    if (gridScrollRef.current) {
+      gridScrollRef.current.scrollTop = 0;
+    }
   }, [activeTab, search, open]);
 
   useEffect(() => {
@@ -634,12 +641,16 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        if (search) {
+          setSearch("");
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, lightboxOpen, onClose]);
+  }, [open, lightboxOpen, search, onClose]);
 
   const counts = useMemo(() => {
     const c = { all: items.length, session_unlocked: 0, card_assets: 0, local_pack: 0, expressions: 0 };
@@ -647,6 +658,14 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
       c[item.source] += 1;
     }
     return c;
+  }, [items]);
+
+  const offlineStats = useMemo(() => {
+    let localCount = 0;
+    for (const item of items) {
+      if (item.isLocal) localCount += 1;
+    }
+    return { localCount, totalCount: items.length };
   }, [items]);
 
   const uncachedRemoteUrls = useMemo(() => {
@@ -700,12 +719,31 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
             <span className="shrink-0 rounded-full border border-[#C5A265]/55 bg-[#FBF6EA] px-2.5 py-0.5 text-[12px] text-[#7A5926]">
               共 {items.length} 张
             </span>
+            {offlineStats.totalCount > 0 && (localScan !== null || offlineStats.localCount > 0) && (
+              <span
+                title={`本卡图库中已有 ${offlineStats.localCount} 张本地离线图片（共 ${offlineStats.totalCount} 张）`}
+                className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[12px] tabular-nums ${
+                  offlineStats.localCount === offlineStats.totalCount
+                    ? "border-[#4B6B4F]/50 bg-[#E6F1E6] text-[#2A4E2F]"
+                    : "border-[#C5A265]/45 bg-[#FAF4E7] text-[#6E593F]"
+                }`}
+              >
+                已离线 {offlineStats.localCount} / {offlineStats.totalCount}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2.5">
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && search) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearch("");
+                }
+              }}
               placeholder="检索图名 / 分组 / 文件名……"
               className="grimoire-ledger-input !w-[220px] !py-1.5 !text-[12.5px]"
             />
@@ -906,7 +944,10 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
         )}
 
         {/* Paginated Lazy Grid */}
-        <div className="theater-scroll min-h-0 flex-1 overflow-y-auto p-5">
+        <div
+          ref={gridScrollRef}
+          className="theater-scroll min-h-0 flex-1 overflow-y-auto p-5"
+        >
           {visibleItems.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-[13.5px] text-[#7D6A52]">
               <div>当前分类下暂无图片。</div>

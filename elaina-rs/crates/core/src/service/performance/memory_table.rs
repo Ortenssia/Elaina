@@ -201,11 +201,78 @@ pub fn upgrade_memory_tables_to_six_sheet_template(
     upgraded
 }
 
+/// Optional perspective-isolation scope used by `format_memory_tables_for_prompt_scoped`
+/// when `TheaterNarrativePerspectiveMode::RestrictedPresent` is active.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryTablePerspectiveScope {
+    /// Non-player characters currently present in the scene.
+    pub present_non_player_actors: Vec<String>,
+    /// Characters explicitly marked off-screen (`present == false`).
+    pub offscreen_actors: Vec<String>,
+    /// Tokens derived from concealed commitment details/blind spots (e.g. hiding spots).
+    pub concealed_tokens: Vec<String>,
+    /// Titles/tokens of commitments where ALL present non-player actors are `Unaware`.
+    pub unaware_commitment_tokens: Vec<String>,
+}
+
+fn cell_matches_any_token_ci(text: &str, tokens: &[String]) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || tokens.is_empty() {
+        return false;
+    }
+    let lc = trimmed.to_ascii_lowercase();
+    tokens.iter().any(|tok| {
+        let t = tok.trim();
+        t.chars().count() >= 2 && lc.contains(&t.to_ascii_lowercase())
+    })
+}
+
+fn row_matches_any_token_ci(row: &[String], tokens: &[String]) -> bool {
+    row.iter().any(|cell| cell_matches_any_token_ci(cell, tokens))
+}
+
+fn name_matches_list_ci(name: &str, list: &[String]) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    list.iter().any(|item| {
+        let it = item.trim();
+        !it.is_empty()
+            && (trimmed.eq_ignore_ascii_case(it)
+                || trimmed.to_ascii_lowercase().contains(&it.to_ascii_lowercase()))
+    })
+}
+
+fn is_player_label_ci(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "玩家" | "用户" | "你" | "旅人" | "主角" | "player" | "user" | "protagonist"
+    )
+}
+
 /// Render all non-empty (or header-only when auto-extract is active) memory sheets into a
 /// compact, token-efficient Markdown ledger for LLM prompt injection.
 pub fn format_memory_tables_for_prompt(
     tables: &[TheaterMemoryTable],
     include_empty_schemas: bool,
+) -> String {
+    format_memory_tables_for_prompt_scoped(tables, include_empty_schemas, None)
+}
+
+/// Perspective-scoped variant of `format_memory_tables_for_prompt`.
+///
+/// When `scope` is `None` (`Omniscient` or universal status disabled), output is 100%
+/// byte-identical to `format_memory_tables_for_prompt`. When `scope` is `Some(...)`
+/// (`RestrictedPresent`):
+/// - `tbl_characters`: collapses off-screen characters' col 4 (`掌握情报与未兑现承诺`) and
+///   masks any cell containing concealed tokens.
+/// - `tbl_quests` / `tbl_items` / `tbl_events` / `tbl_map`: omits rows tied to concealed
+///   commitments, unaware commitments, or off-screen-only actors.
+pub fn format_memory_tables_for_prompt_scoped(
+    tables: &[TheaterMemoryTable],
+    include_empty_schemas: bool,
+    scope: Option<&MemoryTablePerspectiveScope>,
 ) -> String {
     let mut sections = Vec::new();
     for table in tables {
@@ -215,6 +282,97 @@ pub fn format_memory_tables_for_prompt(
         if table.rows.is_empty() && !include_empty_schemas {
             continue;
         }
+
+        let filtered_rows: Vec<(usize, Vec<String>)> = if let Some(sc) = scope {
+            let mut out = Vec::new();
+            for (row_idx, row) in table.rows.iter().enumerate() {
+                match table.id.as_str() {
+                    "tbl_characters" => {
+                        let char_name = row.first().map(String::as_str).unwrap_or("").trim();
+                        let is_offscreen = name_matches_list_ci(char_name, &sc.offscreen_actors)
+                            || (!sc.present_non_player_actors.is_empty()
+                                && !is_player_label_ci(char_name)
+                                && !name_matches_list_ci(char_name, &sc.present_non_player_actors));
+                        let secret_col_idx = table
+                            .columns
+                            .iter()
+                            .position(|c| c.contains("掌握情报") || c.contains("承诺"))
+                            .unwrap_or(4);
+                        let mut next_row = row.clone();
+                        if next_row.len() < table.columns.len() {
+                            next_row.resize(table.columns.len(), String::new());
+                        }
+                        if is_offscreen {
+                            if secret_col_idx < next_row.len()
+                                && !next_row[secret_col_idx].trim().is_empty()
+                            {
+                                next_row[secret_col_idx] = "（未在场·视角屏蔽）".into();
+                            }
+                            for cell in &mut next_row {
+                                if cell_matches_any_token_ci(cell, &sc.concealed_tokens)
+                                    || cell_matches_any_token_ci(cell, &sc.unaware_commitment_tokens)
+                                {
+                                    *cell = "（视角屏蔽）".into();
+                                }
+                            }
+                        } else {
+                            for (c_idx, cell) in next_row.iter_mut().enumerate() {
+                                if c_idx == secret_col_idx
+                                    && (cell_matches_any_token_ci(cell, &sc.concealed_tokens)
+                                        || cell_matches_any_token_ci(
+                                            cell,
+                                            &sc.unaware_commitment_tokens,
+                                        ))
+                                {
+                                    *cell = "（隐秘细节已按在场视角屏蔽）".into();
+                                } else if cell_matches_any_token_ci(cell, &sc.concealed_tokens) {
+                                    *cell = "（视角屏蔽）".into();
+                                }
+                            }
+                        }
+                        out.push((row_idx, next_row));
+                    }
+                    "tbl_quests" => {
+                        let mentions_concealed =
+                            row_matches_any_token_ci(row, &sc.concealed_tokens)
+                                || row_matches_any_token_ci(row, &sc.unaware_commitment_tokens);
+                        let parties_cell = row.get(1).map(String::as_str).unwrap_or("");
+                        let offscreen_only = !sc.offscreen_actors.is_empty()
+                            && name_matches_list_ci(parties_cell, &sc.offscreen_actors)
+                            && !name_matches_list_ci(parties_cell, &sc.present_non_player_actors);
+                        if !mentions_concealed && !offscreen_only {
+                            out.push((row_idx, row.clone()));
+                        }
+                    }
+                    "tbl_items" | "tbl_events" | "tbl_map" => {
+                        let mentions_concealed =
+                            row_matches_any_token_ci(row, &sc.concealed_tokens)
+                                || row_matches_any_token_ci(row, &sc.unaware_commitment_tokens);
+                        if !mentions_concealed {
+                            out.push((row_idx, row.clone()));
+                        }
+                    }
+                    _ => {
+                        if !row_matches_any_token_ci(row, &sc.concealed_tokens) {
+                            out.push((row_idx, row.clone()));
+                        }
+                    }
+                }
+            }
+            out
+        } else {
+            table
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (i, r.clone()))
+                .collect()
+        };
+
+        if filtered_rows.is_empty() && !include_empty_schemas {
+            continue;
+        }
+
         let mut lines = Vec::new();
         lines.push(format!("## {}（id: {}）", table.name, table.id));
         if !table.note.trim().is_empty() {
@@ -225,11 +383,11 @@ pub fn format_memory_tables_for_prompt(
         lines.push(format!("| {} |", header_cells.join(" | ")));
         let sep: Vec<&str> = std::iter::repeat("---").take(header_cells.len()).collect();
         lines.push(format!("| {} |", sep.join(" | ")));
-        if table.rows.is_empty() {
+        if filtered_rows.is_empty() {
             let empty_cells: Vec<&str> = std::iter::repeat("—").take(table.columns.len()).collect();
             lines.push(format!("| - | {} |", empty_cells.join(" | ")));
         } else {
-            for (row_idx, row) in table.rows.iter().enumerate() {
+            for (row_idx, row) in filtered_rows {
                 let mut cells = vec![row_idx.to_string()];
                 for col_idx in 0..table.columns.len() {
                     let val = row.get(col_idx).map(String::as_str).unwrap_or("");

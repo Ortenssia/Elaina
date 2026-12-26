@@ -91,6 +91,7 @@ export interface TheaterManuscriptStageProps {
   mergedDisplayRegexScripts: TheaterRegexScript[];
   statusExtractMode: TheaterStatusExtractMode;
   activeWorldbookGlossTerms: TheaterWorldbookGlossTerm[];
+  searchQuery?: string;
   displayedUserPrompt: string | null;
   effectiveThinkingText: string;
   sending: boolean;
@@ -157,6 +158,45 @@ export interface TheaterManuscriptStageProps {
   onStartReadFromParagraph?: (paragraphIndex: number) => void;
   universalStatusBar?: TheaterUniversalStatusBarHostProps | null;
   showUniversalStatusBar?: boolean;
+}
+
+function renderSearchHighlightedText(
+  text: string,
+  query?: string,
+  isDarkSurface?: boolean,
+): React.ReactNode {
+  const q = query?.trim();
+  if (!q) return text;
+  const lowerText = text.toLowerCase();
+  const lowerQuery = q.toLowerCase();
+  if (!lowerText.includes(lowerQuery)) return text;
+
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  let matchIdx = 0;
+  while (cursor < text.length) {
+    const pos = lowerText.indexOf(lowerQuery, cursor);
+    if (pos < 0) {
+      nodes.push(text.slice(cursor));
+      break;
+    }
+    if (pos > cursor) {
+      nodes.push(text.slice(cursor, pos));
+    }
+    nodes.push(
+      <mark
+        key={`sq-${matchIdx}`}
+        className={`rounded-[3px] px-[1px] text-inherit ${
+          isDarkSurface ? "bg-amber-400/35" : "bg-[#E8C56B]/60"
+        }`}
+      >
+        {text.slice(pos, pos + q.length)}
+      </mark>,
+    );
+    cursor = pos + q.length;
+    matchIdx += 1;
+  }
+  return nodes;
 }
 
 interface TheaterRendererErrorBoundaryProps {
@@ -342,55 +382,17 @@ const TheaterLiveStreamSection: React.FC<{
           !p.hasPresetManagedThinkingUi) &&
         (() => {
           const isThinkingOpen = p.thinkingExpanded ?? waitingFirstBeat;
-          if (!waitingFirstBeat && !isThinkingOpen) {
-            return (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className={`${
-                  p.effectiveRenderPipeline === "tavern_compat" ? "tavern-prose-column " : ""
-                }mb-2 flex justify-end`}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    theaterFoley.playClick("soft");
-                    p.setThinkingExpanded(true);
-                  }}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
-                    p.isModernTavernSurface
-                      ? p.isDarkResolvedSurface
-                        ? "text-[#D1D5DB] hover:bg-white/10"
-                        : "text-[#374151] hover:bg-black/5"
-                      : "border-[#D4C09B]/80 bg-[#F6EFE0]/88 text-[#7A5E36] hover:bg-[#EFE4CE]/75"
-                  }`}
-                  style={
-                    p.isModernTavernSurface
-                      ? {
-                          borderColor: "var(--card-border, rgba(148, 163, 184, 0.30))",
-                          backgroundColor: "var(--card-tint, rgba(107, 114, 128, 0.06))",
-                          color: "var(--card-accent-ink, #374151)",
-                        }
-                      : undefined
-                  }
-                >
-                  <span className="text-[10px]">✦</span>
-                  <span>{`思绪折页 · ${resolvedLiveThinking.length} 字`}</span>
-                  <span className="text-[10px] opacity-80">展开 ▾</span>
-                </button>
-              </div>
-            );
-          }
           return (
             <div
               onClick={(e) => e.stopPropagation()}
               className={`${
                 p.effectiveRenderPipeline === "tavern_compat" ? "tavern-prose-column " : ""
-              }${
+              }mb-2.5 overflow-hidden transition-colors duration-200 ${
                 p.isModernTavernSurface
-                  ? `mb-3 rounded-[10px] border text-[12px] ${
+                  ? `rounded-[10px] border text-[12px] ${
                       p.isDarkResolvedSurface ? "text-[#D1D5DB]" : "text-[#374151]"
                     }`
-                  : "mb-3 rounded-[9px] border border-[#D4C09B]/80 bg-[#F6EFE0]/88 text-[12px] text-[#5D4C3B] shadow-[inset_0_1px_0_rgba(255,253,246,0.7)]"
+                  : "rounded-[9px] border border-[#D4C09B]/80 bg-[#F6EFE0]/88 text-[12px] text-[#5D4C3B] shadow-[inset_0_1px_0_rgba(255,253,246,0.7)]"
               }`}
               style={
                 p.isModernTavernSurface
@@ -407,12 +409,16 @@ const TheaterLiveStreamSection: React.FC<{
                   theaterFoley.playClick("soft");
                   p.setThinkingExpanded(!isThinkingOpen);
                 }}
-                className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left rounded-[9px] transition-colors cursor-pointer ${
-                  p.isModernTavernSurface ? "hover:bg-black/5" : "hover:bg-[#EFE4CE]/65"
+                className={`flex min-h-[30px] w-full items-center justify-between gap-2 px-3 py-1 text-left transition-colors cursor-pointer ${
+                  p.isModernTavernSurface
+                    ? p.isDarkResolvedSurface
+                      ? "hover:bg-white/10"
+                      : "hover:bg-black/5"
+                    : "hover:bg-[#EFE4CE]/65"
                 }`}
               >
                 <span
-                  className={`inline-flex items-center gap-1.5 font-medium ${
+                  className={`inline-flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium ${
                     p.isModernTavernSurface ? "" : "text-[#7A5E36]"
                   }`}
                   style={
@@ -422,40 +428,51 @@ const TheaterLiveStreamSection: React.FC<{
                   }
                 >
                   <span
-                    className={`text-[11px] ${waitingFirstBeat ? "animate-pulse" : ""} ${
+                    className={`shrink-0 text-[10.5px] ${waitingFirstBeat ? "animate-pulse" : ""} ${
                       !p.isModernTavernSurface && waitingFirstBeat ? "text-[#9E3B49]" : ""
                     }`}
                   >
                     ✦
                   </span>
-                  <span>
+                  <span className="truncate">
                     {waitingFirstBeat
                       ? `正在构思剧情……（已推演 ${resolvedLiveThinking.length} 字）`
-                      : `思绪折页 · 已收录 ${resolvedLiveThinking.length} 字推演`}
+                      : `思绪折页 · ${resolvedLiveThinking.length} 字`}
                   </span>
                 </span>
                 <span className="shrink-0 text-[10.5px] opacity-85">
                   {isThinkingOpen ? "收起 ▴" : "展开 ▾"}
                 </span>
               </button>
-              {isThinkingOpen && (
-                <div
-                  className={`max-h-[200px] overflow-y-auto border-t px-3 py-2 font-serif text-[12px] leading-[1.7] whitespace-pre-wrap select-text ${
-                    p.isModernTavernSurface
-                      ? p.isDarkResolvedSurface
-                        ? "text-[#D1D5DB]"
-                        : "text-[#374151]"
-                      : "border-[#DFCFAF]/75 text-[#6B5947]"
-                  }`}
-                  style={
-                    p.isModernTavernSurface
-                      ? { borderColor: "var(--card-border, rgba(148, 163, 184, 0.22))" }
-                      : undefined
-                  }
-                >
-                  {resolvedLiveThinking}
+              <div
+                aria-hidden={!isThinkingOpen}
+                className={`grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out ${
+                  isThinkingOpen
+                    ? "grid-rows-[1fr] opacity-100 visible"
+                    : "grid-rows-[0fr] opacity-0 invisible pointer-events-none"
+                }`}
+              >
+                <div className="overflow-hidden">
+                  <div
+                    className={`max-h-[200px] overflow-y-auto border-t px-3 py-2 font-serif text-[12px] leading-[1.7] whitespace-pre-wrap ${
+                      isThinkingOpen ? "select-text" : "select-none"
+                    } ${
+                      p.isModernTavernSurface
+                        ? p.isDarkResolvedSurface
+                          ? "text-[#D1D5DB]"
+                          : "text-[#374151]"
+                        : "border-[#DFCFAF]/75 text-[#6B5947]"
+                    }`}
+                    style={
+                      p.isModernTavernSurface
+                        ? { borderColor: "var(--card-border, rgba(148, 163, 184, 0.22))" }
+                        : undefined
+                    }
+                  >
+                    {resolvedLiveThinking}
+                  </div>
                 </div>
-              )}
+              </div>
             </div>
           );
         })()}
@@ -623,12 +640,13 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
         style={{
           fontSize: `${p.typography.baseFontSize}px`,
           lineHeight: p.typography.lineHeight,
+          "--theater-line-height": String(p.typography.lineHeight),
           color: p.isModernTavernSurface
             ? p.isDarkResolvedSurface
               ? "#E5E7EB"
               : "#1F2328"
             : p.typography.roles.narration.color,
-        }}
+        } as React.CSSProperties}
       >
         {p.editingNodeId && p.currentStoryNode?.id === p.editingNodeId ? (
           <div
@@ -793,7 +811,7 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                             : undefined
                         }
                       >
-                        「{p.displayedUserPrompt}」
+                        「{renderSearchHighlightedText(p.displayedUserPrompt, p.searchQuery, p.isDarkResolvedSurface)}」
                       </div>
                     ) : (
                       <span />
@@ -832,26 +850,39 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                       </button>
                     )}
                   </div>
-                  {showCompactThinkingHeader && isThinkingOpen && (
+                  {showCompactThinkingHeader && (
                     <div
-                      onClick={(e) => e.stopPropagation()}
-                      className={`mt-2 max-h-[200px] overflow-y-auto rounded-[9px] border px-3 py-2 font-serif text-[12px] leading-[1.7] whitespace-pre-wrap select-text ${
-                        p.isModernTavernSurface
-                          ? p.isDarkResolvedSurface
-                            ? "text-[#D1D5DB]"
-                            : "text-[#374151]"
-                          : "border-[#DFCFAF]/80 bg-[#F6EFE0]/88 text-[#6B5947]"
+                      aria-hidden={!isThinkingOpen}
+                      className={`grid transition-[grid-template-rows,margin-top,opacity,visibility] duration-200 ease-out ${
+                        isThinkingOpen
+                          ? "mt-2 grid-rows-[1fr] opacity-100 visible"
+                          : "mt-0 grid-rows-[0fr] opacity-0 invisible pointer-events-none"
                       }`}
-                      style={
-                        p.isModernTavernSurface
-                          ? {
-                              borderColor: "var(--card-border, rgba(148, 163, 184, 0.25))",
-                              backgroundColor: "var(--card-tint, rgba(107, 114, 128, 0.05))",
-                            }
-                          : undefined
-                      }
                     >
-                      {p.effectiveThinkingText}
+                      <div className="overflow-hidden">
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className={`max-h-[200px] overflow-y-auto rounded-[9px] border px-3 py-2 font-serif text-[12px] leading-[1.7] whitespace-pre-wrap ${
+                            isThinkingOpen ? "select-text" : "select-none"
+                          } ${
+                            p.isModernTavernSurface
+                              ? p.isDarkResolvedSurface
+                                ? "text-[#D1D5DB]"
+                                : "text-[#374151]"
+                              : "border-[#DFCFAF]/80 bg-[#F6EFE0]/88 text-[#6B5947]"
+                          }`}
+                          style={
+                            p.isModernTavernSurface
+                              ? {
+                                  borderColor: "var(--card-border, rgba(148, 163, 184, 0.25))",
+                                  backgroundColor: "var(--card-tint, rgba(107, 114, 128, 0.05))",
+                                }
+                              : undefined
+                          }
+                        >
+                          {p.effectiveThinkingText}
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>

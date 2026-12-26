@@ -8,10 +8,11 @@ import {
   type TheaterCharacterCard,
   type TheaterLorebookEntry,
   type TheaterLorebookPosition,
+  type TheaterRegexPlacement,
   type TheaterRegexScript,
 } from "../../Service/theaterApi";
 import type { TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
-import { GrimoireButton } from "../Grimoire/GrimoireControls";
+import { GrimoireButton, GrimoireCheckbox } from "../Grimoire/GrimoireControls";
 import { Select } from "../ui/select";
 import { theaterFoley } from "./theaterFoley";
 import { TheaterLightShadowWidget } from "./renderers/TheaterLightShadowWidget";
@@ -44,6 +45,17 @@ export interface TheaterCardWorkshopProps {
   onDirtyChange?: (dirty: boolean) => void;
   onClose: () => void;
 }
+
+const WORKSHOP_REGEX_PLACEMENT_OPTIONS: ReadonlyArray<{
+  value: TheaterRegexPlacement;
+  label: string;
+}> = [
+  { value: "user_input", label: "用户输入" },
+  { value: "ai_output", label: "AI 输出" },
+  { value: "prompt_only", label: "历史上下文" },
+  { value: "world_info", label: "世界书" },
+  { value: "reasoning", label: "思维链" },
+];
 
 const LIGHT_FRONTEND_TEMPLATES: Array<{
   id: string;
@@ -288,6 +300,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   ]);
   const [copilotInput, setCopilotInput] = useState("");
   const [copilotBusy, setCopilotBusy] = useState(false);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const copilotScrollRef = useRef<HTMLDivElement | null>(null);
 
   const flashNotice = useCallback((msg: string) => {
@@ -341,6 +354,12 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
       copilotScrollRef.current.scrollTop = copilotScrollRef.current.scrollHeight;
     }
   }, [copilotTurns]);
+
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0;
+    }
+  }, [section, draft.id]);
 
   const loadCardIntoEditor = (card: TheaterCharacterCard) => {
     cardLoadSeqRef.current += 1;
@@ -875,7 +894,6 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
       className="parchment-page theater-subpanel flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[#C5A265]/65 text-[#2F231D] select-none"
       style={{
         fontFamily: '"LXGW WenKai", "Noto Serif SC", Georgia, serif',
-        colorScheme: "light",
       }}
     >
       {/* Hidden File Pickers */}
@@ -1103,7 +1121,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
         </aside>
 
         {/* Center Column: Active Section Canvas */}
-        <main className="min-h-0 overflow-y-auto p-5 space-y-5">
+        <main ref={mainScrollRef} className="min-h-0 overflow-y-auto p-5 space-y-5">
           {isHydrating && (
             <div className="flex items-center gap-2 rounded-[8px] border border-[#D8C194] bg-[#FBF4E4] px-3.5 py-2 text-[12.5px] text-[#7D5B2B]">
               <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-[#8E3535]" />
@@ -1501,11 +1519,11 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                     />
                     <div className="flex items-center gap-3 text-[12.5px]">
                       <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selectedLore.enabled}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
+                        <GrimoireCheckbox
+                          checked={Boolean(selectedLore.enabled)}
+                          disabled={isHydrating}
+                          ariaLabel="启用世界书词条"
+                          onChange={(checked) => {
                             mutateDraft((p) => ({
                               ...p,
                               lorebook: p.lorebook.map((item) =>
@@ -1514,14 +1532,14 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                             }));
                           }}
                         />
-                        启用
+                        <span>启用</span>
                       </label>
                       <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#3858A8]">
-                        <input
-                          type="checkbox"
-                          checked={selectedLore.constant}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
+                        <GrimoireCheckbox
+                          checked={Boolean(selectedLore.constant)}
+                          disabled={isHydrating}
+                          ariaLabel="蓝灯常驻"
+                          onChange={(checked) => {
                             mutateDraft((p) => ({
                               ...p,
                               lorebook: p.lorebook.map((item) =>
@@ -1532,7 +1550,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                             }));
                           }}
                         />
-                        蓝灯常驻
+                        <span>蓝灯常驻</span>
                       </label>
                       <button
                         type="button"
@@ -1791,22 +1809,29 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                       key={rx.id}
                       type="button"
                       onClick={() => setSelectedRegexId(rx.id)}
-                      className={`w-full rounded-[7px] border px-2.5 py-2 text-left text-[12.5px] truncate cursor-pointer ${
+                      className={`flex w-full items-center gap-2 rounded-[7px] border px-2.5 py-2 text-left text-[12.5px] cursor-pointer ${
                         selectedRegex?.id === rx.id
                           ? "border-[#9E3B49]/60 bg-[#F4E3D7]/80 font-medium text-[#7A2A34]"
                           : "border-transparent hover:bg-[#F3E9D4]"
-                      }`}
+                      } ${rx.enabled === false ? "opacity-60" : ""}`}
                     >
-                      {rx.name || "未命名正则"}
+                      <span
+                        aria-hidden="true"
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          rx.enabled === false ? "bg-[#B5A68E]" : "bg-[#2F7A52]"
+                        }`}
+                        title={rx.enabled === false ? "已停用" : "已启用"}
+                      />
+                      <span className="truncate">{rx.name || "未命名正则"}</span>
                     </button>
                   ))}
                 </div>
 
                 {selectedRegex ? (
                   <div className="space-y-3.5 rounded-[9px] border border-[#DECBA8] bg-[#FFFDF8] p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7D8BC] pb-2.5">
                       <input
-                        className={`${inputCls} max-w-[280px] font-medium`}
+                        className={`${inputCls} max-w-[260px] font-medium`}
                         value={selectedRegex.name}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -1818,13 +1843,29 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                           }));
                         }}
                       />
-                      <div className="flex items-center gap-3 text-[12.5px]">
+                      <div className="flex flex-wrap items-center gap-3 text-[12.5px]">
                         <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={selectedRegex.markdownOnly}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
+                          <GrimoireCheckbox
+                            checked={selectedRegex.enabled !== false}
+                            disabled={isHydrating}
+                            ariaLabel="启用正则脚本"
+                            onChange={(checked) => {
+                              mutateDraft((p) => ({
+                                ...p,
+                                regexScripts: (p.regexScripts ?? []).map((r) =>
+                                  r.id === selectedRegex.id ? { ...r, enabled: checked } : r,
+                                ),
+                              }));
+                            }}
+                          />
+                          <span>启用</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <GrimoireCheckbox
+                            checked={Boolean(selectedRegex.markdownOnly)}
+                            disabled={isHydrating}
+                            ariaLabel="仅展示态"
+                            onChange={(checked) => {
                               mutateDraft((p) => ({
                                 ...p,
                                 regexScripts: (p.regexScripts ?? []).map((r) =>
@@ -1833,7 +1874,23 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                               }));
                             }}
                           />
-                          仅展示态
+                          <span>仅展示态</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <GrimoireCheckbox
+                            checked={Boolean(selectedRegex.promptOnly)}
+                            disabled={isHydrating}
+                            ariaLabel="仅提示词"
+                            onChange={(checked) => {
+                              mutateDraft((p) => ({
+                                ...p,
+                                regexScripts: (p.regexScripts ?? []).map((r) =>
+                                  r.id === selectedRegex.id ? { ...r, promptOnly: checked } : r,
+                                ),
+                              }));
+                            }}
+                          />
+                          <span>仅提示词</span>
                         </label>
                         <button
                           type="button"
@@ -1850,6 +1907,41 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                           删除
                         </button>
                       </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 text-[12px] text-[#5A4632]">
+                      <span className="font-medium text-[#6D5A42]">作用时机：</span>
+                      {WORKSHOP_REGEX_PLACEMENT_OPTIONS.map((opt) => {
+                        const active = (selectedRegex.placement ?? []).includes(opt.value);
+                        return (
+                          <label
+                            key={opt.value}
+                            className="inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <GrimoireCheckbox
+                              checked={active}
+                              disabled={isHydrating}
+                              ariaLabel={`作用时机：${opt.label}`}
+                              onChange={(checked) => {
+                                mutateDraft((p) => ({
+                                  ...p,
+                                  regexScripts: (p.regexScripts ?? []).map((r) => {
+                                    if (r.id !== selectedRegex.id) return r;
+                                    const current = r.placement ?? [];
+                                    const nextPlacement = checked
+                                      ? current.includes(opt.value)
+                                        ? current
+                                        : [...current, opt.value]
+                                      : current.filter((item) => item !== opt.value);
+                                    return { ...r, placement: nextPlacement };
+                                  }),
+                                }));
+                              }}
+                            />
+                            <span>{opt.label}</span>
+                          </label>
+                        );
+                      })}
                     </div>
 
                     <div>

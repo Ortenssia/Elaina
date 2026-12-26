@@ -216,16 +216,131 @@ const ProviderNameInput: React.FC<ProviderNameInputProps> = ({ name, onRename })
   );
 };
 
+interface FallbackNumberInputProps {
+  value: number;
+  min: number;
+  max?: number;
+  step?: number;
+  fallback: number;
+  integer?: boolean;
+  title?: string;
+  className?: string;
+  onCommit: (next: number) => void;
+}
+
+const FallbackNumberInput: React.FC<FallbackNumberInputProps> = ({
+  value,
+  min,
+  max,
+  step,
+  fallback,
+  integer = true,
+  title,
+  className,
+  onCommit,
+}) => {
+  const clamp = (n: number) => {
+    const normalized = integer ? Math.round(n) : n;
+    const boundedLow = Math.max(min, normalized);
+    return max !== undefined ? Math.min(max, boundedLow) : boundedLow;
+  };
+  const [draft, setDraft] = React.useState(() => String(value));
+  const focusedRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(String(value));
+    }
+  }, [value]);
+
+  const commitDraft = (raw: string) => {
+    const trimmed = raw.trim();
+    const parsed = trimmed === "" ? NaN : Number(trimmed);
+    const next = Number.isFinite(parsed)
+      ? clamp(parsed)
+      : Number.isFinite(value)
+        ? clamp(value)
+        : clamp(fallback);
+    setDraft(String(next));
+    if (next !== value) {
+      onCommit(next);
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={draft}
+      title={title}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(event) => {
+        const raw = event.target.value;
+        setDraft(raw);
+        const trimmed = raw.trim();
+        if (trimmed === "") return;
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed)) return;
+        const normalized = integer ? Math.round(parsed) : parsed;
+        if (integer && normalized !== parsed) return;
+        if (normalized >= min && (max === undefined || normalized <= max) && normalized !== value) {
+          onCommit(normalized);
+        }
+      }}
+      onBlur={(event) => {
+        focusedRef.current = false;
+        commitDraft(event.target.value);
+      }}
+      onKeyDown={(event) => {
+        if (isComposingKey(event.nativeEvent) || event.keyCode === 229) return;
+        if (event.key === "Enter" && !event.repeat) {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+      }}
+      className={className}
+    />
+  );
+};
+
 const ManualModelEntry: React.FC<{ provider: string; onCommit: (provider: string, model: string) => void }> = ({ provider, onCommit }) => {
   const [model, setModel] = React.useState("");
+  const submit = () => {
+    const trimmed = model.trim();
+    if (!trimmed) return;
+    onCommit(provider, trimmed);
+    setModel("");
+  };
   return (
     <details className="mt-2.5 text-xs">
       <summary className="cursor-pointer select-none text-[#7A5E38] hover:text-[#38487E] transition-colors font-medium">手动添加模型</summary>
       <div className="mt-2 flex gap-2">
-        <input aria-label={`${provider} 手动模型 ID`} value={model} onChange={(event) => setModel(event.target.value)}
-          className={modelInputClass} placeholder="输入接口支持的模型 ID" />
-        <button type="button" disabled={!model.trim()} onClick={() => onCommit(provider, model.trim())}
-          className="shrink-0 rounded-lg border border-[#C5A265]/50 bg-[#EFE7D6] px-3 text-[#3C312A] font-medium hover:bg-[#E6DAC4] disabled:opacity-40 cursor-pointer">添加到列表</button>
+        <input
+          aria-label={`${provider} 手动模型 ID`}
+          value={model}
+          onChange={(event) => setModel(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Enter" && !event.repeat) {
+              event.preventDefault();
+              submit();
+            }
+          }}
+          className={modelInputClass}
+          placeholder="输入接口支持的模型 ID"
+        />
+        <button
+          type="button"
+          disabled={!model.trim()}
+          onClick={submit}
+          className="shrink-0 rounded-lg border border-[#C5A265]/50 bg-[#EFE7D6] px-3 text-[#3C312A] font-medium hover:bg-[#E6DAC4] disabled:opacity-40 cursor-pointer"
+        >
+          添加到列表
+        </button>
       </div>
     </details>
   );
@@ -1060,51 +1175,39 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                     <span className="tracking-[0.04em] text-[#9A8568]">底层连接回退</span>
                     <label className="inline-flex items-center gap-1.5">
                       <span>超时(秒)</span>
-                      <input
-                        type="number"
+                      <FallbackNumberInput
                         min={5}
                         max={600}
+                        fallback={120}
                         value={provider.timeout_seconds}
-                        onChange={(e) => {
-                          const next = Math.max(5, Math.min(600, Math.round(Number(e.target.value) || 120)));
-                          onUpdateProvider(name, { timeout_seconds: next });
-                        }}
+                        onCommit={(timeout_seconds) => onUpdateProvider(name, { timeout_seconds })}
                         title="请求响应头与流式分片空闲超时（秒），思考模型推荐 120~180"
                         className="w-14 border-b border-[#C5A265]/55 bg-transparent px-1 py-0.5 text-right font-mono text-[11px] text-[#4C3B28] focus:border-[#8E3535] focus:outline-none"
                       />
                     </label>
                     <label className="inline-flex items-center gap-1.5">
                       <span>默认上限</span>
-                      <input
-                        type="number"
+                      <FallbackNumberInput
                         min={128}
                         max={131072}
                         step={256}
+                        fallback={4096}
                         value={provider.max_tokens}
-                        onChange={(e) => {
-                          const next = Math.max(128, Math.round(Number(e.target.value) || 4096));
-                          onUpdateProvider(name, { max_tokens: next });
-                        }}
+                        onCommit={(max_tokens) => onUpdateProvider(name, { max_tokens })}
                         title="未在预设或模型档案指定 max_tokens 时的回退输出上限"
                         className="w-16 border-b border-[#C5A265]/55 bg-transparent px-1 py-0.5 text-right font-mono text-[11px] text-[#4C3B28] focus:border-[#8E3535] focus:outline-none"
                       />
                     </label>
                     <label className="inline-flex items-center gap-1.5">
                       <span>默认温度</span>
-                      <input
-                        type="number"
+                      <FallbackNumberInput
                         min={0}
                         max={2}
                         step={0.05}
+                        fallback={0.7}
+                        integer={false}
                         value={provider.temperature}
-                        onChange={(e) => {
-                          const parsed = Number(e.target.value);
-                          if (Number.isFinite(parsed)) {
-                            onUpdateProvider(name, {
-                              temperature: Math.max(0, Math.min(2, parsed)),
-                            });
-                          }
-                        }}
+                        onCommit={(temperature) => onUpdateProvider(name, { temperature })}
                         title="未在预设或模型档案指定 temperature 时的回退温度"
                         className="w-12 border-b border-[#C5A265]/55 bg-transparent px-1 py-0.5 text-right font-mono text-[11px] text-[#4C3B28] focus:border-[#8E3535] focus:outline-none"
                       />

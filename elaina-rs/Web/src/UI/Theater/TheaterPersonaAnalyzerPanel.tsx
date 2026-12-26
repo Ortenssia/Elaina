@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   resolveActiveBranchPersonaState,
   type TheaterPersonaAnalyzerConfig,
@@ -140,6 +140,18 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
   const [editContent, setEditContent] = useState("");
   const [editKeywords, setEditKeywords] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!editingEntryId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setEditingEntryId(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [editingEntryId]);
 
   const enabled = Boolean(activeSession.personaAnalyzerEnabled);
   const config = activeSession.personaAnalyzerConfig ?? null;
@@ -784,9 +796,19 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                 }`}
               >
                 {isEditing ? (
-                  <div className="space-y-2.5">
+                  <div
+                    className="space-y-2.5"
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setEditingEntryId(null);
+                      }
+                    }}
+                  >
                     <input
                       type="text"
+                      autoFocus
                       value={editTitle}
                       onChange={(e) => setEditTitle(e.target.value)}
                       aria-label="编辑档案标题"

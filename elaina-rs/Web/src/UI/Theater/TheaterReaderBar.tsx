@@ -289,6 +289,13 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
   const totalCount = reader.segments.length;
   const currentOrdinal = totalCount > 0 ? Math.min(totalCount, reader.currentIndex + 1) : 0;
   const segKind = reader.activeSegment?.kind ?? "narration";
+  const activeSpeakerLabel =
+    !reader.isSelectionMode &&
+    segKind === "dialogue" &&
+    reader.activeSpeaker &&
+    reader.activeSpeaker.trim().length > 0
+      ? reader.activeSpeaker.trim()
+      : null;
   const isPlaying = reader.status === "playing";
   const isLoading = reader.status === "loading";
 
@@ -417,7 +424,8 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
         </span>
 
         <span
-          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] ${
+          data-testid="reader-track-badge"
+          className={`inline-flex max-w-[180px] items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] ${
             segKind === "dialogue"
               ? isModernTavernSurface
                 ? isDark
@@ -430,10 +438,32 @@ export const TheaterReaderBar = React.memo(function TheaterReaderBar({
                   : "border-black/10 bg-black/[0.03] text-[#4B5563]"
                 : "border-[#C5A265]/50 bg-[#F4EBD7]/75 text-[#6A5233]"
           }`}
+          title={activeSpeakerLabel ? `对白 · ${activeSpeakerLabel}` : undefined}
         >
-          <ReaderWaveformIcon active={isPlaying} className="h-3.5 w-3.5" />
-          <span>{reader.isSelectionMode ? "选段" : segKind === "dialogue" ? "对白" : "旁白"}</span>
+          <ReaderWaveformIcon active={isPlaying} className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">
+            {reader.isSelectionMode
+              ? "选段"
+              : segKind === "dialogue"
+                ? activeSpeakerLabel
+                  ? `对白 · ${activeSpeakerLabel}`
+                  : "对白"
+                : "旁白"}
+          </span>
         </span>
+        {reader.voicesInfo?.ready === false && reader.voicesInfo.error && (
+          <button
+            type="button"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              setVoiceMenuOpen(true);
+            }}
+            className="inline-flex items-center rounded-full border border-amber-500/45 bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 cursor-pointer"
+            title={reader.voicesInfo.error}
+          >
+            语音未就绪
+          </button>
+        )}
       </div>
 
       {/* Right: Scope Toggle, Voice Popover, Speed, Auto-Read, Close */}

@@ -596,25 +596,78 @@ export interface TheaterBranchPersonaState {
 
 export function resolveActiveBranchPersonaState(
   session: TheaterSession | null | undefined,
+  targetNodeId?: string | null,
 ): TheaterBranchPersonaState | null {
   if (!session?.branchPersonaDossiers) return null;
   const dossiers = session.branchPersonaDossiers;
   const nodes = session.storyNodes ?? [];
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const visited = new Set<string>();
-  let curId: string | null | undefined = session.activeLeafId;
+  const ancestorIds = new Set<string>();
+  let curId: string | null | undefined = targetNodeId ?? session.activeLeafId;
+  let hit: TheaterBranchPersonaState | null = null;
   while (curId && !visited.has(curId)) {
     visited.add(curId);
-    const hit = dossiers[curId];
-    if (hit) return hit;
+    ancestorIds.add(curId);
+    if (!hit && dossiers[curId]) {
+      hit = dossiers[curId];
+    }
     curId = byId.get(curId)?.parentId;
   }
-  return dossiers["__root__"] ?? dossiers["root"] ?? null;
+  const resolved = hit ?? dossiers["__root__"] ?? dossiers["root"] ?? null;
+  if (!resolved) return null;
+  if (targetNodeId !== undefined && targetNodeId !== null) {
+    return {
+      ...resolved,
+      entries: (resolved.entries ?? []).filter(
+        (entry) =>
+          entry.enabled &&
+          (!entry.sourceNodeId || ancestorIds.has(entry.sourceNodeId)),
+      ),
+    };
+  }
+  return resolved;
 }
 
 export type TheaterUniversalTheme = "auto" | "modern" | "xianxia" | "fantasy";
 export type TheaterUniversalResolvedTheme = "modern" | "xianxia" | "fantasy";
 export type TheaterUniversalStatusUpdateMode = "sidecar" | "manual";
+export type TheaterNarrativePerspectiveMode = "omniscient" | "restricted_present";
+
+export type TheaterCommitmentStatus =
+  | "active"
+  | "fulfilled"
+  | "postponed"
+  | "broken"
+  | "cancelled";
+
+export type TheaterAwarenessLevel =
+  | "known"
+  | "partially_informed"
+  | "unaware"
+  | "misled";
+
+export interface TheaterEpistemicView {
+  actor: string;
+  level: TheaterAwarenessLevel;
+  source?: string;
+  knownDetail?: string;
+  blindSpot?: string;
+  updatedNodeId?: string | null;
+}
+
+export interface TheaterUniversalCommitment {
+  id: string;
+  title: string;
+  detail?: string;
+  deadline?: string;
+  status: TheaterCommitmentStatus;
+  statusNote?: string;
+  parties?: string[];
+  originNodeId?: string | null;
+  updatedNodeId?: string | null;
+  epistemic?: TheaterEpistemicView[];
+}
 
 export interface TheaterUniversalStatusConfig {
   enabled: boolean;
@@ -624,6 +677,7 @@ export interface TheaterUniversalStatusConfig {
   modelOverride?: string | null;
   injectD2Projection: boolean;
   customMapImagePath?: string | null;
+  perspectiveMode?: TheaterNarrativePerspectiveMode;
 }
 
 export interface TheaterUniversalEventRecord {
@@ -690,6 +744,7 @@ export interface TheaterUniversalWorldState {
   characters: TheaterUniversalCharacterState[];
   relationships: TheaterUniversalRelationship[];
   locations: TheaterUniversalLocationNode[];
+  commitments?: TheaterUniversalCommitment[];
   lastUpdatedAt?: number | null;
   lastAnalyzedNodeId?: string | null;
   lastError?: string | null;
@@ -2580,6 +2635,7 @@ export const theaterApi = {
     modelOverride?: string | null;
     injectD2Projection?: boolean;
     customMapImagePath?: string | null;
+    perspectiveMode?: TheaterNarrativePerspectiveMode;
     stateOverride?: TheaterUniversalWorldState;
     nodeId?: string | null;
   }): Promise<{ ok: boolean; session: TheaterSession }> => {
@@ -2698,7 +2754,9 @@ export const theaterApi = {
   regenerateNode: (
     sessionId: string,
     nodeId: string,
-    opts?: TheaterPreparedRequestOverride,
+    opts?: TheaterPreparedRequestOverride & {
+      guidedInstruction?: string | null;
+    },
   ) =>
     commandBus
       .regenerateTheaterNode<TheaterSendTurnResponse>(
@@ -2715,7 +2773,9 @@ export const theaterApi = {
   continueNode: (
     sessionId: string,
     nodeId: string,
-    opts?: TheaterPreparedRequestOverride,
+    opts?: TheaterPreparedRequestOverride & {
+      guidedInstruction?: string | null;
+    },
   ) =>
     commandBus
       .continueTheaterNode<TheaterSendTurnResponse>(

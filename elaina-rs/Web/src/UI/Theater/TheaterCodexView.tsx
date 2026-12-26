@@ -136,7 +136,7 @@ export function TheaterCodexView({
     if (onRefreshState) {
       await onRefreshState();
     } else {
-      const next = await theaterApi.getState();
+      const next = await theaterApi.getState({ slim: true });
       setLocalSnapshot(next);
     }
   }, [onRefreshState]);
@@ -144,7 +144,7 @@ export function TheaterCodexView({
   useEffect(() => {
     if (!externalSnapshot) {
       theaterApi
-        .getState()
+        .getState({ slim: true })
         .then(setLocalSnapshot)
         .catch((err) => setNotice(`载入藏书阁失败：${String(err)}`));
     }

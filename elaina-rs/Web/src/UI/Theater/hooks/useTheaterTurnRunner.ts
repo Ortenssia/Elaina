@@ -26,6 +26,7 @@ import {
   type StagePageEntry,
 } from "../theaterReadingHelpers";
 import { theaterStreamStore } from "./theaterStreamStore";
+import { markTheaterSlashRunning } from "./useTheaterSessionController";
 
 export type TheaterSpresetPhase =
   | "idle"
@@ -36,6 +37,76 @@ export type TheaterSpresetPhase =
 export interface TheaterPendingRollBadge {
   expr: string;
   text: string;
+}
+
+export interface TheaterExecuteNormalTurnOverrides {
+  session?: TheaterSession;
+  parentNodeId?: string | null;
+  ignoreViewingHistory?: boolean;
+}
+
+export interface TheaterContinuePageOverrides {
+  session?: TheaterSession;
+  nodeId?: string | null;
+  storyNode?: TheaterStoryNode | null;
+}
+
+function synthesizeStoryNodesFromSession(session: TheaterSession): TheaterStoryNode[] {
+  if (session.storyNodes && session.storyNodes.length > 0) {
+    return session.storyNodes;
+  }
+  const nodes: TheaterStoryNode[] = [];
+  let pendingUser: TheaterTurn | null = null;
+  for (const turn of session.turns ?? []) {
+    if (turn.role === "user") {
+      pendingUser = turn;
+      continue;
+    }
+    if (turn.role === "stage" && turn.beats.length > 0) {
+      const prevNode = nodes[nodes.length - 1];
+      nodes.push({
+        id: turn.id,
+        parentId: prevNode ? prevNode.id : null,
+        userInput: pendingUser?.userInput ?? turn.userInput ?? null,
+        userAttachments: pendingUser?.userAttachments ?? turn.userAttachments,
+        stageTurn: turn,
+        statData: turn.statData ?? null,
+        extra: turn.extra,
+        createdAt: turn.createdAt,
+      });
+      pendingUser = null;
+    }
+  }
+  return nodes;
+}
+
+function resolveStoryNodeById(
+  session: TheaterSession | null | undefined,
+  nodeId?: string | null,
+): TheaterStoryNode | null {
+  if (!session || !nodeId) return null;
+  const nodes = synthesizeStoryNodesFromSession(session);
+  return nodes.find((n) => n.id === nodeId) ?? null;
+}
+
+function resolveActiveLeafStoryNode(
+  session: TheaterSession | null | undefined,
+): TheaterStoryNode | null {
+  if (!session) return null;
+  const nodes = synthesizeStoryNodesFromSession(session);
+  if (nodes.length === 0) return null;
+  if (session.activeLeafId) {
+    const exact = nodes.find((n) => n.id === session.activeLeafId);
+    if (exact) return exact;
+  }
+  for (let i = (session.turns?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const turn = session.turns[i];
+    if (turn.role === "stage") {
+      const matched = nodes.find((n) => n.id === turn.id);
+      if (matched) return matched;
+    }
+  }
+  return nodes[nodes.length - 1] ?? null;
 }
 
 function compactPromptContentForTrace(content: unknown): string {
@@ -286,7 +357,10 @@ export function useTheaterTurnRunner({
   const [pendingRollBadge, setPendingRollBadge] = useState<TheaterPendingRollBadge | null>(null);
   const pendingD0InjectionsRef = useRef<string[]>([]);
   const slashRunningRef = useRef(false);
-  const continuePageRef = useRef<(() => Promise<void>) | null>(null);
+  const activeSendingSessionIdRef = useRef<string | null>(null);
+  const continuePageRef = useRef<
+    ((overrides?: TheaterContinuePageOverrides) => Promise<void>) | null
+  >(null);
 
   // In-place manuscript editing ("润色")
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
@@ -350,7 +424,8 @@ export function useTheaterTurnRunner({
   }, []);
 
   const handleStopGeneration = useCallback(async () => {
-    if (!activeSession || !sendingRef.current) return;
+    const cancelSessionId = activeSendingSessionIdRef.current ?? activeSession?.id ?? null;
+    if (!cancelSessionId || !sendingRef.current) return;
     const epoch = turnCancelEpochRef.current;
     // Allow re-issuing backend cancelTurn if Stop was initially clicked during preparation
     // and execution somehow started before abort took effect.
@@ -375,7 +450,7 @@ export function useTheaterTurnRunner({
     backendCancelDispatchedEpochRef.current = epoch;
     clearStopUnlockTimer();
     try {
-      await theaterApi.cancelTurn(activeSession.id);
+      await theaterApi.cancelTurn(cancelSessionId);
       // Never lock the Stop button permanently if cancelTurn raced before backend registered the turn.
       stopUnlockTimerRef.current = window.setTimeout(() => {
         stopUnlockTimerRef.current = null;
@@ -391,13 +466,14 @@ export function useTheaterTurnRunner({
       setStopping(false);
       showNotice(`停笔指令发送失败：${String(err)}`);
     }
-  }, [activeSession, clearStopUnlockTimer, sendingRef, stoppingRef, setStopping, showNotice]);
+  }, [activeSession?.id, clearStopUnlockTimer, sendingRef, stoppingRef, setStopping, showNotice]);
 
   const runTurnWithSPreset = useCallback(
     async (
       mode: "normal" | "regenerate" | "continue",
       prepParams: {
         sessionId: string;
+        sessionOverride?: TheaterSession;
         text?: string;
         parentNodeId?: string | null;
         nodeId?: string | null;
@@ -409,8 +485,9 @@ export function useTheaterTurnRunner({
     ): Promise<TheaterSendTurnResponse> => {
       const turnEpoch = turnCancelEpochRef.current;
       const abortSignal = turnAbortControllerRef.current?.signal;
+      const fallbackSession = prepParams.sessionOverride ?? activeSession;
       const makeCancelledRes = (): TheaterSendTurnResponse => ({
-        session: activeSession!,
+        session: fallbackSession!,
         latestTurn: null,
         loreMatched: 0,
         memoryWriteTarget: "theater_isolated",
@@ -450,7 +527,7 @@ export function useTheaterTurnRunner({
       ].some((s) => s.enabled && s.content.trim().length > 0);
       const hasPromptInjections = hasHostPromptInjections(prepParams.sessionId);
       if (!reqActive && !outActive && !hasSessionScripts && !hasPromptInjections) {
-        if (isTurnCancelled() && activeSession) {
+        if (isTurnCancelled() && fallbackSession) {
           return makeCancelledRes();
         }
         turnPhaseRef.current = "executing";
@@ -484,7 +561,7 @@ export function useTheaterTurnRunner({
               : {}),
           }),
         );
-        if (!prepared || (isTurnCancelled() && activeSession)) {
+        if (!prepared || (isTurnCancelled() && fallbackSession)) {
           setSpresetPhase("idle");
           turnPhaseRef.current = "idle";
           return makeCancelledRes();
@@ -504,7 +581,7 @@ export function useTheaterTurnRunner({
           );
           scriptMsAcc += Math.max(0, performance.now() - spStart);
           measuredScriptRun = true;
-          if (!sandboxRes || (isTurnCancelled() && activeSession)) {
+          if (!sandboxRes || (isTurnCancelled() && fallbackSession)) {
             setSpresetPhase("idle");
             turnPhaseRef.current = "idle";
             return makeCancelledRes();
@@ -541,7 +618,7 @@ export function useTheaterTurnRunner({
           );
           scriptMsAcc += Math.max(0, performance.now() - hookStart);
           measuredScriptRun = true;
-          if (!intercepted || (isTurnCancelled() && activeSession)) {
+          if (!intercepted || (isTurnCancelled() && fallbackSession)) {
             setSpresetPhase("idle");
             turnPhaseRef.current = "idle";
             return makeCancelledRes();
@@ -554,7 +631,7 @@ export function useTheaterTurnRunner({
       }
 
       // Check cancellation right before starting backend execution.
-      if (isTurnCancelled() && activeSession) {
+      if (isTurnCancelled() && fallbackSession) {
         setSpresetPhase("idle");
         turnPhaseRef.current = "idle";
         return makeCancelledRes();
@@ -649,23 +726,36 @@ export function useTheaterTurnRunner({
   );
 
   const executeNormalTurn = useCallback(
-    async (content: string, cleanAttachments: string[]) => {
-      if (!activeSession || sendingRef.current || sending) return;
+    async (
+      content: string,
+      cleanAttachments: string[],
+      overrides?: TheaterExecuteNormalTurnOverrides,
+    ) => {
+      const targetSession = overrides?.session ?? activeSession;
+      if (!targetSession || sendingRef.current || sending) return;
       const hasAttachments = cleanAttachments.length > 0;
       if (!content && !hasAttachments) return;
-      const targetSessionId = activeSession.id;
+      const targetSessionId = targetSession.id;
       const armedGuide = guidedNote.trim();
       const extraD0 =
         pendingD0InjectionsRef.current.length > 0
           ? [...pendingD0InjectionsRef.current]
           : undefined;
       // If browsing an older page, sending naturally spawns a new branch child right under that page!
-      const branchParentId = isViewingHistory ? currentStoryNode?.id : undefined;
+      const branchParentId =
+        overrides?.parentNodeId !== undefined
+          ? (overrides.parentNodeId ?? undefined)
+          : overrides?.ignoreViewingHistory
+            ? undefined
+            : isViewingHistory
+              ? currentStoryNode?.id
+              : undefined;
       turnCancelEpochRef.current += 1;
       turnAbortControllerRef.current = new AbortController();
       turnPhaseRef.current = "idle";
       backendCancelDispatchedEpochRef.current = 0;
       clearStopUnlockTimer();
+      activeSendingSessionIdRef.current = targetSessionId;
       sendingRef.current = true;
       stoppingRef.current = false;
       setStopping(false);
@@ -688,6 +778,7 @@ export function useTheaterTurnRunner({
           "normal",
           {
             sessionId: targetSessionId,
+            sessionOverride: targetSession,
             text: content,
             parentNodeId: branchParentId,
             guidedInstruction: armedGuide || undefined,
@@ -713,6 +804,7 @@ export function useTheaterTurnRunner({
         clearStopUnlockTimer();
         turnPhaseRef.current = "idle";
         turnAbortControllerRef.current = null;
+        activeSendingSessionIdRef.current = null;
         sendingRef.current = false;
         stoppingRef.current = false;
         setStopping(false);
@@ -767,6 +859,7 @@ export function useTheaterTurnRunner({
         clearStopUnlockTimer();
         turnPhaseRef.current = "idle";
         turnAbortControllerRef.current = null;
+        activeSendingSessionIdRef.current = null;
         sendingRef.current = false;
         stoppingRef.current = false;
         setStopping(false);
@@ -786,6 +879,10 @@ export function useTheaterTurnRunner({
             setGuidedNote(armedGuide);
           }
           showNotice(`推进篇章失败（已保留原文至输入框）：${String(err)}`);
+        }
+      } finally {
+        if (activeSendingSessionIdRef.current === targetSessionId) {
+          activeSendingSessionIdRef.current = null;
         }
       }
     },
@@ -830,6 +927,15 @@ export function useTheaterTurnRunner({
       if (content.startsWith("/") && cleanAttachments.length === 0) {
         const targetSessionId = activeSession.id;
         slashRunningRef.current = true;
+        markTheaterSlashRunning(targetSessionId, true);
+        let slashMarked = true;
+        const releaseSlashLock = () => {
+          slashRunningRef.current = false;
+          if (slashMarked) {
+            slashMarked = false;
+            markTheaterSlashRunning(targetSessionId, false);
+          }
+        };
         try {
           const res = await theaterApi.executeSlash(targetSessionId, content, false);
           if (res.session) {
@@ -838,6 +944,9 @@ export function useTheaterTurnRunner({
           if (activeSessionIdRef.current !== targetSessionId) return;
           if (res.session) {
             setActiveSession(res.session);
+          }
+          if (res.messagesMutated) {
+            setViewingPageIndex(null);
           }
           if (Array.isArray(res.bgmDirectives) && res.bgmDirectives.length > 0) {
             for (const directive of res.bgmDirectives) {
@@ -884,15 +993,31 @@ export function useTheaterTurnRunner({
             showNotice(res.pipeOutput);
           }
 
+          const effectiveSession = res.session ?? activeSession;
+          const postSlashLeafNode = resolveActiveLeafStoryNode(effectiveSession);
+          const preservedHistoryNode =
+            !res.messagesMutated && isViewingHistory && currentStoryNode?.id
+              ? resolveStoryNodeById(effectiveSession, currentStoryNode.id)
+              : null;
+          const resolvedTargetNode = preservedHistoryNode ?? postSlashLeafNode;
+
           const queuedText = (res.queuedSends ?? [])
             .map((s) => s.trim())
             .filter(Boolean)
             .join("\n\n");
-          slashRunningRef.current = false;
+          releaseSlashLock();
           if (queuedText) {
-            await executeNormalTurn(queuedText, []);
+            await executeNormalTurn(queuedText, [], {
+              session: effectiveSession,
+              parentNodeId: resolvedTargetNode?.id ?? null,
+              ignoreViewingHistory: Boolean(res.messagesMutated),
+            });
           } else if (res.triggerRequested) {
-            await continuePageRef.current?.();
+            await continuePageRef.current?.({
+              session: effectiveSession,
+              nodeId: resolvedTargetNode?.id ?? null,
+              storyNode: resolvedTargetNode,
+            });
           }
         } catch (err) {
           if (activeSessionIdRef.current === targetSessionId) {
@@ -900,7 +1025,7 @@ export function useTheaterTurnRunner({
             showNotice(`斜杠指令执行失败：${String(err)}`);
           }
         } finally {
-          slashRunningRef.current = false;
+          releaseSlashLock();
         }
         return;
       }
@@ -910,12 +1035,15 @@ export function useTheaterTurnRunner({
     [
       activeSession,
       activeSessionIdRef,
+      currentStoryNode?.id,
       executeNormalTurn,
+      isViewingHistory,
       sending,
       sendingRef,
       setActiveSession,
       setRestoreComposerDraft,
       setSessions,
+      setViewingPageIndex,
       showNotice,
     ],
   );
@@ -1123,12 +1251,18 @@ export function useTheaterTurnRunner({
   const handleRegenerateCurrentPage = useCallback(async () => {
     if (!activeSession || !currentStoryNode || sendingRef.current || sending) return;
     const targetSessionId = activeSession.id;
+    const isRootOpeningGreeting =
+      !currentStoryNode.parentId &&
+      !(currentStoryNode.userInput && currentStoryNode.userInput.trim()) &&
+      !(currentStoryNode.userAttachments && currentStoryNode.userAttachments.length > 0);
+    const armedGuide = isRootOpeningGreeting ? "" : guidedNote.trim();
     theaterFoley.playPageTurn("forward");
     turnCancelEpochRef.current += 1;
     turnAbortControllerRef.current = new AbortController();
     turnPhaseRef.current = "idle";
     backendCancelDispatchedEpochRef.current = 0;
     clearStopUnlockTimer();
+    activeSendingSessionIdRef.current = targetSessionId;
     sendingRef.current = true;
     stoppingRef.current = false;
     setStopping(false);
@@ -1139,14 +1273,14 @@ export function useTheaterTurnRunner({
     setThinkingExpanded(null);
     setPendingUserPrompt(currentStoryNode.userInput ?? null);
     setPendingNewPage(false);
+    if (armedGuide) {
+      setDirectorPopoverOpen(false);
+      setGuidedNote("");
+    }
     setSending(true);
     setEditingNodeId(null);
     broadcastTheaterHostEvent("generation_started", { sessionId: targetSessionId });
     try {
-      const isRootOpeningGreeting =
-        !currentStoryNode.parentId &&
-        !(currentStoryNode.userInput && currentStoryNode.userInput.trim()) &&
-        !(currentStoryNode.userAttachments && currentStoryNode.userAttachments.length > 0);
       let res: TheaterSendTurnResponse;
       if (isRootOpeningGreeting) {
         turnPhaseRef.current = "executing";
@@ -1156,14 +1290,27 @@ export function useTheaterTurnRunner({
           "regenerate",
           {
             sessionId: targetSessionId,
+            sessionOverride: activeSession,
             nodeId: currentStoryNode.id,
+            guidedInstruction: armedGuide || undefined,
           },
-          (opts) => theaterApi.regenerateNode(targetSessionId, currentStoryNode.id, opts),
+          (opts) =>
+            theaterApi.regenerateNode(
+              targetSessionId,
+              currentStoryNode.id,
+              opts || armedGuide
+                ? {
+                    ...opts,
+                    ...(armedGuide ? { guidedInstruction: armedGuide } : {}),
+                  }
+                : undefined,
+            ),
         );
       }
       clearStopUnlockTimer();
       turnPhaseRef.current = "idle";
       turnAbortControllerRef.current = null;
+      activeSendingSessionIdRef.current = null;
       sendingRef.current = false;
       stoppingRef.current = false;
       setStopping(false);
@@ -1180,6 +1327,9 @@ export function useTheaterTurnRunner({
           cancelled: true,
         });
         if (activeSessionIdRef.current === targetSessionId) {
+          if (armedGuide) {
+            setGuidedNote(armedGuide);
+          }
           showNotice("已停笔中止重演");
         }
         return;
@@ -1208,6 +1358,7 @@ export function useTheaterTurnRunner({
       clearStopUnlockTimer();
       turnPhaseRef.current = "idle";
       turnAbortControllerRef.current = null;
+      activeSendingSessionIdRef.current = null;
       sendingRef.current = false;
       stoppingRef.current = false;
       setStopping(false);
@@ -1220,7 +1371,14 @@ export function useTheaterTurnRunner({
       broadcastTheaterHostEvent("generation_ended", { sessionId: targetSessionId, error: true });
       setSending(false);
       if (activeSessionIdRef.current === targetSessionId) {
+        if (armedGuide) {
+          setGuidedNote(armedGuide);
+        }
         showNotice(`重演失败：${String(err)}`);
+      }
+    } finally {
+      if (activeSendingSessionIdRef.current === targetSessionId) {
+        activeSendingSessionIdRef.current = null;
       }
     }
   }, [
@@ -1229,11 +1387,13 @@ export function useTheaterTurnRunner({
     activeStreamTurnIdRef,
     clearStopUnlockTimer,
     currentStoryNode,
+    guidedNote,
     runTurnWithSPreset,
     sending,
     sendingRef,
     setActiveSession,
     setBeatIndex,
+    setDirectorPopoverOpen,
     setSending,
     setSessions,
     setSpresetPhase,
@@ -1245,120 +1405,168 @@ export function useTheaterTurnRunner({
     stoppingRef,
   ]);
 
-  const handleContinueCurrentPage = useCallback(async () => {
-    if (!activeSession || !currentStoryNode || sendingRef.current || sending) return;
-    const targetSessionId = activeSession.id;
-    theaterFoley.playClick("soft");
-    turnCancelEpochRef.current += 1;
-    turnAbortControllerRef.current = new AbortController();
-    turnPhaseRef.current = "idle";
-    backendCancelDispatchedEpochRef.current = 0;
-    clearStopUnlockTimer();
-    sendingRef.current = true;
-    stoppingRef.current = false;
-    setStopping(false);
-    setSpresetPhase("idle");
-    activeStreamTurnIdRef.current = null;
-    setThinkingExpanded(null);
-    setPendingUserPrompt(currentStoryNode.userInput ?? null);
-    setPendingNewPage(false);
-    setSending(true);
-    setEditingNodeId(null);
-    broadcastTheaterHostEvent("generation_started", { sessionId: targetSessionId });
-    // Pre-seed streamingTurn with existing page content so the reader watches seamless append
-    theaterStreamStore.seedFromTurn(currentStoryNode.stageTurn, targetSessionId);
-    setStreamingTurn({
-      ...currentStoryNode.stageTurn,
-      beats: currentStoryNode.stageTurn.beats,
-    });
-    try {
-      const res = await runTurnWithSPreset(
-        "continue",
-        {
-          sessionId: targetSessionId,
-          nodeId: currentStoryNode.id,
-        },
-        (opts) => theaterApi.continueNode(targetSessionId, currentStoryNode.id, opts),
-      );
-      clearStopUnlockTimer();
+  const handleContinueCurrentPage = useCallback(
+    async (overrides?: TheaterContinuePageOverrides) => {
+      const safeOverrides =
+        overrides && typeof overrides === "object" && !("nativeEvent" in overrides)
+          ? overrides
+          : undefined;
+      const targetSession = safeOverrides?.session ?? activeSession;
+      const targetStoryNode =
+        safeOverrides?.storyNode !== undefined
+          ? safeOverrides.storyNode
+          : safeOverrides?.nodeId
+            ? resolveStoryNodeById(targetSession, safeOverrides.nodeId)
+            : safeOverrides?.session
+              ? resolveActiveLeafStoryNode(safeOverrides.session)
+              : currentStoryNode;
+      if (!targetSession || !targetStoryNode || sendingRef.current || sending) return;
+      const targetSessionId = targetSession.id;
+      const armedGuide = guidedNote.trim();
+      theaterFoley.playClick("soft");
+      turnCancelEpochRef.current += 1;
+      turnAbortControllerRef.current = new AbortController();
       turnPhaseRef.current = "idle";
-      turnAbortControllerRef.current = null;
-      sendingRef.current = false;
+      backendCancelDispatchedEpochRef.current = 0;
+      clearStopUnlockTimer();
+      activeSendingSessionIdRef.current = targetSessionId;
+      sendingRef.current = true;
       stoppingRef.current = false;
       setStopping(false);
       setSpresetPhase("idle");
       activeStreamTurnIdRef.current = null;
-      theaterStreamStore.reset(targetSessionId);
-      setStreamingTurn(null);
-      setPendingUserPrompt(null);
+      setThinkingExpanded(null);
+      setPendingUserPrompt(targetStoryNode.userInput ?? null);
       setPendingNewPage(false);
-      setSending(false);
-      if (res.cancelled && !res.partialSaved) {
-        broadcastTheaterHostEvent("generation_ended", {
-          sessionId: targetSessionId,
-          cancelled: true,
-        });
-        if (activeSessionIdRef.current === targetSessionId) {
-          showNotice("已停笔中止续写");
+      if (armedGuide) {
+        setDirectorPopoverOpen(false);
+        setGuidedNote("");
+      }
+      setSending(true);
+      setEditingNodeId(null);
+      broadcastTheaterHostEvent("generation_started", { sessionId: targetSessionId });
+      // Pre-seed streamingTurn with existing page content so the reader watches seamless append
+      theaterStreamStore.seedFromTurn(targetStoryNode.stageTurn, targetSessionId);
+      setStreamingTurn({
+        ...targetStoryNode.stageTurn,
+        beats: targetStoryNode.stageTurn.beats,
+      });
+      try {
+        const res = await runTurnWithSPreset(
+          "continue",
+          {
+            sessionId: targetSessionId,
+            sessionOverride: targetSession,
+            nodeId: targetStoryNode.id,
+            guidedInstruction: armedGuide || undefined,
+          },
+          (opts) =>
+            theaterApi.continueNode(
+              targetSessionId,
+              targetStoryNode.id,
+              opts || armedGuide
+                ? {
+                    ...opts,
+                    ...(armedGuide ? { guidedInstruction: armedGuide } : {}),
+                  }
+                : undefined,
+            ),
+        );
+        clearStopUnlockTimer();
+        turnPhaseRef.current = "idle";
+        turnAbortControllerRef.current = null;
+        activeSendingSessionIdRef.current = null;
+        sendingRef.current = false;
+        stoppingRef.current = false;
+        setStopping(false);
+        setSpresetPhase("idle");
+        activeStreamTurnIdRef.current = null;
+        theaterStreamStore.reset(targetSessionId);
+        setStreamingTurn(null);
+        setPendingUserPrompt(null);
+        setPendingNewPage(false);
+        setSending(false);
+        if (res.cancelled && !res.partialSaved) {
+          broadcastTheaterHostEvent("generation_ended", {
+            sessionId: targetSessionId,
+            cancelled: true,
+          });
+          if (activeSessionIdRef.current === targetSessionId) {
+            if (armedGuide) {
+              setGuidedNote(armedGuide);
+            }
+            showNotice("已停笔中止续写");
+          }
+          return;
         }
-        return;
+        setSessions((prev) => upsertSessionSummaryLocal(prev, res.session));
+        broadcastTheaterHostEvent("message_received", {
+          sessionId: res.session.id,
+          turnId: res.latestTurn?.id ?? null,
+        });
+        broadcastTheaterHostEvent("generation_ended", {
+          sessionId: res.session.id,
+          ...(res.cancelled ? { cancelled: true } : {}),
+        });
+        if (activeSessionIdRef.current !== targetSessionId) return;
+        setActiveSession(res.session);
+        if (res.cancelled && res.partialSaved) {
+          showNotice("已停笔中止（已保留新增续写内容）");
+        } else if (res.streamWarning) {
+          showNotice(`续写流式中断（已保留新增内容）：${res.streamWarning}`);
+        } else {
+          showNotice("已原地续写并补全本页手稿");
+        }
+      } catch (err) {
+        clearStopUnlockTimer();
+        turnPhaseRef.current = "idle";
+        turnAbortControllerRef.current = null;
+        activeSendingSessionIdRef.current = null;
+        sendingRef.current = false;
+        stoppingRef.current = false;
+        setStopping(false);
+        setSpresetPhase("idle");
+        activeStreamTurnIdRef.current = null;
+        theaterStreamStore.reset(targetSessionId);
+        setStreamingTurn(null);
+        setPendingUserPrompt(null);
+        setPendingNewPage(false);
+        setSending(false);
+        broadcastTheaterHostEvent("generation_ended", { sessionId: targetSessionId, error: true });
+        if (activeSessionIdRef.current === targetSessionId) {
+          if (armedGuide) {
+            setGuidedNote(armedGuide);
+          }
+          showNotice(`续写失败：${String(err)}`);
+        }
+      } finally {
+        if (activeSendingSessionIdRef.current === targetSessionId) {
+          activeSendingSessionIdRef.current = null;
+        }
       }
-      setSessions((prev) => upsertSessionSummaryLocal(prev, res.session));
-      broadcastTheaterHostEvent("message_received", {
-        sessionId: res.session.id,
-        turnId: res.latestTurn?.id ?? null,
-      });
-      broadcastTheaterHostEvent("generation_ended", {
-        sessionId: res.session.id,
-        ...(res.cancelled ? { cancelled: true } : {}),
-      });
-      if (activeSessionIdRef.current !== targetSessionId) return;
-      setActiveSession(res.session);
-      if (res.cancelled && res.partialSaved) {
-        showNotice("已停笔中止（已保留新增续写内容）");
-      } else if (res.streamWarning) {
-        showNotice(`续写流式中断（已保留新增内容）：${res.streamWarning}`);
-      } else {
-        showNotice("已原地续写并补全本页手稿");
-      }
-    } catch (err) {
-      clearStopUnlockTimer();
-      turnPhaseRef.current = "idle";
-      turnAbortControllerRef.current = null;
-      sendingRef.current = false;
-      stoppingRef.current = false;
-      setStopping(false);
-      setSpresetPhase("idle");
-      activeStreamTurnIdRef.current = null;
-      theaterStreamStore.reset(targetSessionId);
-      setStreamingTurn(null);
-      setPendingUserPrompt(null);
-      setPendingNewPage(false);
-      setSending(false);
-      broadcastTheaterHostEvent("generation_ended", { sessionId: targetSessionId, error: true });
-      if (activeSessionIdRef.current === targetSessionId) {
-        showNotice(`续写失败：${String(err)}`);
-      }
-    }
-  }, [
-    activeSession,
-    activeSessionIdRef,
-    activeStreamTurnIdRef,
-    clearStopUnlockTimer,
-    currentStoryNode,
-    runTurnWithSPreset,
-    sending,
-    sendingRef,
-    setActiveSession,
-    setSending,
-    setSessions,
-    setSpresetPhase,
-    setStopping,
-    setStreamingTurn,
-    setThinkingExpanded,
-    showNotice,
-    stoppingRef,
-  ]);
+    },
+    [
+      activeSession,
+      activeSessionIdRef,
+      activeStreamTurnIdRef,
+      clearStopUnlockTimer,
+      currentStoryNode,
+      guidedNote,
+      runTurnWithSPreset,
+      sending,
+      sendingRef,
+      setActiveSession,
+      setDirectorPopoverOpen,
+      setSending,
+      setSessions,
+      setSpresetPhase,
+      setStopping,
+      setStreamingTurn,
+      setThinkingExpanded,
+      showNotice,
+      stoppingRef,
+    ],
+  );
 
   continuePageRef.current = handleContinueCurrentPage;
 
@@ -1547,6 +1755,8 @@ export function useTheaterTurnRunner({
     pendingDeleteChapter,
     setPendingDeleteChapter,
     deletingChapter,
+    slashRunningRef,
+    activeSendingSessionIdRef,
     recentWidgetSendAtRef,
     resetForSessionSwitch,
     handleStopGeneration,

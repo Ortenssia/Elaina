@@ -81,6 +81,7 @@ pub async fn dispatch_app_command(
         }
     }
 
+    let is_settings_write = matches!(&command.kind, CommandKind::SettingsWrite);
     let is_theater_sync_status = matches!(&command.kind, CommandKind::SettingsRead)
         && command
             .payload
@@ -111,6 +112,53 @@ pub async fn dispatch_app_command(
             Ok(CommandResult::failed(&stub, ProtocolError::from(&error)))
         }
     };
+
+    if is_settings_write && result.as_ref().is_ok_and(|r| r.ok) {
+        let modal_open = state
+            .lock()
+            .ok()
+            .and_then(|s| s.window_manager.as_ref().map(|wm| wm.is_in_place_modal_open()))
+            .unwrap_or(false);
+        if !modal_open {
+            if let Some(main) = app.get_webview_window("main") {
+                let desired = runtime.current_runtime_config().companion.always_on_top;
+                let tao_topmost = main.is_always_on_top().unwrap_or(false);
+                let win32_topmost = crate::window_manager::is_win32_topmost(&main);
+                let bridge_allowed = app
+                    .state::<crate::native_stage::NativeStageBridge>()
+                    .is_host_topmost_allowed();
+                if crate::window_manager::needs_topmost_enforcement(
+                    desired,
+                    tao_topmost,
+                    win32_topmost,
+                ) || bridge_allowed != desired
+                {
+                    let app_for_topmost = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(main_win) = app_for_topmost.get_webview_window("main") {
+                            let still_modal_open = app_for_topmost
+                                .state::<ManagedAppState>()
+                                .lock()
+                                .ok()
+                                .and_then(|s| {
+                                    s.window_manager
+                                        .as_ref()
+                                        .map(|wm| wm.is_in_place_modal_open())
+                                })
+                                .unwrap_or(false);
+                            if !still_modal_open {
+                                crate::window_manager::apply_main_topmost_policy(
+                                    &app_for_topmost,
+                                    &main_win,
+                                    desired,
+                                );
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
 
     if (is_theater_sync_status || is_theater_sync_config)
         && result.as_ref().is_ok_and(|r| r.ok)

@@ -267,6 +267,7 @@ fn make_universal_state(node_id: &str, marker: &str) -> TheaterUniversalWorldSta
             ..Default::default()
         }],
         relationships: Vec::new(),
+        commitments: Vec::new(),
         locations: vec![TheaterUniversalLocationNode {
             id: format!("loc_{marker}"),
             name: format!("港镇旅店 ({marker})"),
@@ -769,6 +770,40 @@ fn baseline_local_library_slim_and_session_ipc() {
     println!(
         "LARGEST_SESSION_SERIALIZE_MS={warm_serialize_ms:.2} (with_clone_ms={serialize_ms:.2}, node_count={node_count}, turn_count={turn_count})"
     );
+    // Transport-only omission invariant: backend-only `catgod_oracle` must never leak
+    // across IPC in root `chatMetadata`, `storyNodes[*].chatMetadata`, `storyNodes[*].extra`,
+    // or `storyNodes[*].stageTurn.extra`.
+    assert!(
+        warm_val
+            .get("chatMetadata")
+            .and_then(Value::as_object)
+            .is_none_or(|m| !m.contains_key("catgod_oracle")),
+        "IPC root chatMetadata must omit backend-only catgod_oracle"
+    );
+    if let Some(nodes) = warm_val.get("storyNodes").and_then(Value::as_array) {
+        for (idx, node) in nodes.iter().enumerate() {
+            assert!(
+                node.get("chatMetadata")
+                    .and_then(Value::as_object)
+                    .is_none_or(|m| !m.contains_key("catgod_oracle")),
+                "IPC storyNodes[{idx}].chatMetadata must omit backend-only catgod_oracle"
+            );
+            assert!(
+                node.get("extra")
+                    .and_then(Value::as_object)
+                    .is_none_or(|m| !m.contains_key("catgod_oracle")),
+                "IPC storyNodes[{idx}].extra must omit backend-only catgod_oracle"
+            );
+            assert!(
+                node.get("stageTurn")
+                    .and_then(|t| t.get("extra"))
+                    .and_then(Value::as_object)
+                    .is_none_or(|m| !m.contains_key("catgod_oracle")),
+                "IPC storyNodes[{idx}].stageTurn.extra must omit backend-only catgod_oracle"
+            );
+        }
+    }
+
     if node_count <= 40 && dedup_blob_count > 0 {
         const MAX_DEDUP_SESSION_IPC_BYTES: usize = 2_621_440; // 2.5 MiB
         assert!(

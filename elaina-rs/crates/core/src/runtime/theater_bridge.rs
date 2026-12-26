@@ -803,6 +803,88 @@ fn sync_chat_vars_to_active_leaf(session: &mut TheaterSession) {
 
 const MAX_SESSION_EPHEMERAL_INJECTIONS: usize = 32;
 
+struct ScopedTriggerD0Guard<'a> {
+    manager: &'a TheaterManager,
+    session_id: String,
+    injected_ids: Vec<String>,
+    cleaned: bool,
+}
+
+impl<'a> ScopedTriggerD0Guard<'a> {
+    fn attach(manager: &'a TheaterManager, session_id: &str, d0_injections: &[String]) -> Self {
+        let non_empty: Vec<&str> = d0_injections
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if non_empty.is_empty() {
+            return Self {
+                manager,
+                session_id: session_id.to_string(),
+                injected_ids: Vec::new(),
+                cleaned: true,
+            };
+        }
+
+        let batch_id = new_protocol_id("slash_trigger_d0");
+        let mut injected_ids = Vec::with_capacity(non_empty.len());
+        let mut catalog = manager.lock_catalog();
+        if let Some(session) = catalog.sessions.get_mut(session_id) {
+            for (idx, content) in non_empty.into_iter().enumerate() {
+                let id = format!("__{batch_id}_{idx}");
+                session.prompt_injections.push(SlashPromptInjection {
+                    id: id.clone(),
+                    content: content.to_string(),
+                    position: "in_chat".to_string(),
+                    depth: 0,
+                    role: "system".to_string(),
+                    ephemeral: true,
+                });
+                injected_ids.push(id);
+            }
+        }
+        Self {
+            manager,
+            session_id: session_id.to_string(),
+            injected_ids,
+            cleaned: false,
+        }
+    }
+
+    fn cleanup(&mut self, flush_disk: bool) {
+        if self.cleaned || self.injected_ids.is_empty() {
+            self.cleaned = true;
+            return;
+        }
+        self.cleaned = true;
+        let removed = {
+            let mut catalog = self.manager.lock_catalog();
+            if let Some(session) = catalog.sessions.get_mut(&self.session_id) {
+                let before = session.prompt_injections.len();
+                session
+                    .prompt_injections
+                    .retain(|entry| !self.injected_ids.iter().any(|id| id == &entry.id));
+                before.saturating_sub(session.prompt_injections.len())
+            } else {
+                0
+            }
+        };
+        if removed > 0 {
+            self.manager.mark_session_dirty(&self.session_id);
+            if flush_disk {
+                let _ = self.manager.flush_catalog_now();
+            }
+        }
+    }
+}
+
+impl Drop for ScopedTriggerD0Guard<'_> {
+    fn drop(&mut self) {
+        self.cleanup(false);
+    }
+}
+
 impl TheaterManager {
     pub fn upsert_session_ephemeral_injection(
         &self,
@@ -3011,9 +3093,28 @@ impl TheaterManager {
                     .await?;
                 turn_response = Some(res);
             } else if outcome.trigger_requested {
-                let res = self
+                let mut d0_guard = ScopedTriggerD0Guard::attach(
+                    self.as_ref(),
+                    session_id,
+                    &outcome.d0_injections,
+                );
+                let had_temp_d0 = !d0_guard.injected_ids.is_empty();
+                let continue_result = self
                     .continue_node(session_id, "", config, local_e5, repo, event_bus)
-                    .await?;
+                    .await;
+                d0_guard.cleanup(continue_result.is_ok());
+                let mut res = continue_result?;
+                if had_temp_d0 {
+                    if let Some(obj) = res.as_object_mut() {
+                        if obj.contains_key("session") {
+                            if let Ok(clean_session) = self.get_session(session_id) {
+                                if let Ok(serialized) = serialize_session_for_ipc(&clean_session) {
+                                    obj.insert("session".into(), serialized);
+                                }
+                            }
+                        }
+                    }
+                }
                 turn_response = Some(res);
             }
         }
@@ -4371,6 +4472,200 @@ mod tests {
         let hint = d0[0].as_str().unwrap();
         assert!(hint.contains("[掷骰检定 @D0]") && hint.contains("1d20+3（侦察）"));
         assert_eq!(res["echoes"].as_array().map(Vec::len), Some(1));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn execute_slash_command_roll_pipe_trigger_injects_d0_into_continue_and_cleans_up() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured_body = Arc::new(tokio::sync::Mutex::new(String::new()));
+        let captured_clone = Arc::clone(&captured_body);
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if expected_total.is_none() {
+                    if let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&buf[..header_end]);
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(header_end + 4 + content_len);
+                    }
+                }
+                if let Some(total) = expected_total {
+                    if buf.len() >= total {
+                        break;
+                    }
+                }
+            }
+            if let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let body = String::from_utf8_lossy(&buf[header_end + 4..]).to_string();
+                *captured_clone.lock().await = body;
+            }
+            let sse_body = concat!(
+                "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"她眯起眼睛，在阴影中察觉到了异常的脚步声。\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse_body.len(),
+                sse_body
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        });
+
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_roll_trigger_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = Arc::new(TheaterManager::new(&root));
+        let session = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("RollTriggerTest"), None)
+            .unwrap();
+
+        let mut config = RuntimeConfig::default();
+        config.providers.insert(
+            "mock_openai".into(),
+            crate::infra::loader::config::ProviderConfig {
+                model_parameters: std::collections::HashMap::new(),
+                enabled_models: vec!["mock-model".into()],
+                api_type: crate::infra::loader::config::ProviderApiType::OpenaiChat,
+                base_url: format!("http://{addr}/v1"),
+                api_key: "test-key".into(),
+                api_keys: Vec::new(),
+                api_key_strategy: crate::infra::loader::config::ApiKeyRotationStrategy::Failover,
+                timeout_seconds: 30,
+                max_tokens: 1024,
+                temperature: 0.7,
+            },
+        );
+        config.reason_primary.provider = "mock_openai".into();
+        config.reason_primary.model = "mock-model".into();
+
+        let embedder = LocalE5Embedder::new();
+        let repo: Arc<dyn MemoryRepo> = Arc::new(
+            crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory()
+                .unwrap(),
+        );
+        let (bus, _rx) = EventBus::new(32);
+
+        // Pre-existing user injection must survive the scoped trigger `@D0` cleanup.
+        mgr.upsert_session_ephemeral_injection(
+            &session.id,
+            SlashPromptInjection {
+                id: "keep_me".into(),
+                content: "USER_PERSISTED_HINT".into(),
+                position: "in_chat".into(),
+                depth: 1,
+                role: "system".into(),
+                ephemeral: false,
+            },
+        );
+
+        let res = mgr
+            .execute_slash_command(
+                &session.id,
+                "/roll 1d20+3 察觉 | /trigger",
+                true,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(res["triggerRequested"].as_bool(), Some(true));
+        let d0 = res["d0Injections"].as_array().unwrap();
+        assert_eq!(d0.len(), 1);
+        let roll_hint = d0[0].as_str().unwrap();
+        assert!(roll_hint.contains("[掷骰检定 @D0]") && roll_hint.contains("1d20+3（察觉）"));
+
+        // Verify the outgoing LLM request actually received the `@D0` roll injection
+        // (note: default preset role-merge may fold trailing `@D0` system injections into
+        // the final user message, right after the continue nudge).
+        let sent_json: Value =
+            serde_json::from_str(&captured_body.lock().await).expect("valid JSON request body");
+        let sent_messages = sent_json["messages"].as_array().expect("messages array");
+        assert!(
+            sent_messages.iter().any(|m| {
+                m["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("[掷骰检定 @D0]") && c.contains("1d20+3（察觉）"))
+            }),
+            "continue_node request must include the /roll @D0 injection in outgoing messages: {sent_messages:?}"
+        );
+        let last_msg_content = sent_messages
+            .last()
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or("");
+        assert!(
+            last_msg_content.contains("[掷骰检定 @D0]") && last_msg_content.contains("1d20+3（察觉）"),
+            "roll @D0 injection must appear in the tail (@D0) message: {last_msg_content}"
+        );
+
+        // Verify prompt trace recorded the injection and temporary `__slash_trigger_d0` was cleaned up.
+        let trace_msgs = res["turnResponse"]["promptTrace"]["messages"]
+            .as_array()
+            .expect("promptTrace messages");
+        assert!(trace_msgs.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("1d20+3（察觉）"))
+        }));
+
+        let remaining = mgr.list_session_ephemeral_injections(&session.id);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "keep_me");
+        assert_eq!(res["ephemeralInjections"].as_array().map(Vec::len), Some(1));
+
+        // Reloading from disk must also show no leaked temporary injection.
+        let mgr_reloaded = TheaterManager::new(&root);
+        let reloaded_injs = mgr_reloaded.list_session_ephemeral_injections(&session.id);
+        assert_eq!(reloaded_injs.len(), 1);
+        assert_eq!(reloaded_injs[0].id, "keep_me");
+
+        // Error path: failed continue_node must still clean up temporary `@D0` injections.
+        let mut bad_config = RuntimeConfig::default();
+        bad_config.reason_primary.provider = "nonexistent_provider".into();
+        let err = mgr
+            .execute_slash_command(
+                &session.id,
+                "/roll 1d20+2 交涉 | /trigger",
+                true,
+                &bad_config,
+                embedder,
+                &repo,
+                &bus,
+            )
+            .await;
+        assert!(err.is_err());
+        let after_err = mgr.list_session_ephemeral_injections(&session.id);
+        assert_eq!(after_err.len(), 1);
+        assert_eq!(after_err[0].id, "keep_me");
 
         let _ = std::fs::remove_dir_all(&root);
     }

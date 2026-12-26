@@ -1531,19 +1531,22 @@ impl TheaterManager {
                             // Auto-roll branch-exclusive small chronicles into a grand arc when
                             // threshold is reached on the pinned branch (never destroying shared
                             // pre-fork small chronicles still referenced by sibling branches).
-                            let small_count = val
-                                .get("session")
-                                .and_then(|s| {
-                                    serde_json::from_value::<TheaterSession>(s.clone()).ok()
-                                })
-                                .map(|s| {
-                                    select_consolidatable_small_chronicles(
-                                        &s,
-                                        target_leaf_id.as_deref(),
-                                    )
-                                    .len()
-                                })
-                                .unwrap_or(0);
+                            // Inspect the in-memory session directly instead of round-tripping
+                            // the full serialized IPC session JSON back into `TheaterSession`.
+                            let small_count = {
+                                let mut catalog = mgr.lock_catalog();
+                                catalog
+                                    .sessions
+                                    .get(&sid)
+                                    .map(|s| {
+                                        select_consolidatable_small_chronicles(
+                                            s,
+                                            target_leaf_id.as_deref(),
+                                        )
+                                        .len()
+                                    })
+                                    .unwrap_or(0)
+                            };
                             if small_count >= consolidate_threshold {
                                 match mgr
                                     .consolidate_chronicles_for_leaf(
@@ -1650,15 +1653,19 @@ impl TheaterManager {
         };
 
         let hint_clean = hint.map(str::trim).filter(|s| !s.is_empty());
-        let user_directive = match hint_clean {
+        let impersonate_override = match hint_clean {
             Some(h) => format!(
-                "【替玩家代写下一句发言/行动】请完全站在玩家角色「{}」的第一人称或动作视角，结合前文剧情与下列意图提示，写出一段自然贴合人设的回复或行动（80~220字）：\n意图提示：{h}\n要求：直接输出玩家要说的话与动作描写，不要输出任何状态栏、思维链、舞台标签或元解释。",
-                persona.name
+                "【最高优先级覆写：替玩家代写下一句发言/行动】\n1. 本轮为「玩家代写」模式，暂停角色卡与预设中所有面向「{}」的扮演视角、状态栏（[STATUS]/<status>）、舞台标签（<stage>）、选项块（<options>/<sparks>）、变量更新（<UpdateVariable>/<MemoryTableUpdate>）与思维链输出要求。\n2. 请完全站在玩家角色「{}」的第一人称或动作视角，紧接上一幕剧情并结合下列意图提示，写出一段自然贴合玩家人设的发言与动作描写（80~220字）。\n3. 意图提示：{h}\n4. 只输出玩家正文，严禁替「{}」说话或行动，严禁输出任何状态栏、选项列表、思维链、舞台标签或元解释。",
+                card.name, persona.name, card.name
             ),
             None => format!(
-                "【替玩家代写下一句发言/行动】请完全站在玩家角色「{}」的视角，紧接上一幕剧情，写出一段自然、生动、推动剧情发展的回复或行动（80~220字）。直接输出玩家正文，不要输出任何状态栏、思维链、舞台标签或元解释。",
-                persona.name
+                "【最高优先级覆写：替玩家代写下一句发言/行动】\n1. 本轮为「玩家代写」模式，暂停角色卡与预设中所有面向「{}」的扮演视角、状态栏（[STATUS]/<status>）、舞台标签（<stage>）、选项块（<options>/<sparks>）、变量更新（<UpdateVariable>/<MemoryTableUpdate>）与思维链输出要求。\n2. 请完全站在玩家角色「{}」的第一人称或动作视角，紧接上一幕剧情，写出一段自然、生动、推动剧情发展的发言与动作描写（80~220字）。\n3. 只输出玩家正文，严禁替「{}」说话或行动，严禁输出任何状态栏、选项列表、思维链、舞台标签或元解释。",
+                card.name, persona.name, card.name
             ),
+        };
+        let user_trigger = match hint_clean {
+            Some(h) => format!("请以玩家「{}」的视角代写下一句发言或行动（参考意图：{h}）。", persona.name),
+            None => format!("请以玩家「{}」的视角代写下一句发言或行动。", persona.name),
         };
 
         let mut local_vars = session.resolve_branch_variables(session.active_leaf_id.as_deref());
@@ -1675,8 +1682,8 @@ impl TheaterManager {
             &global_regex,
             &context_turns,
             &branch_memory_tables,
-            &user_directive,
-            None,
+            &user_trigger,
+            Some(&impersonate_override),
             "impersonate",
             false,
             &[],
@@ -1719,27 +1726,16 @@ impl TheaterManager {
         let client = clients
             .get(&eff_provider)
             .ok_or_else(|| AppError::Config("请先在设置中配置可用推理模型后再使用替我发言。".into()))?;
-        let thinking = if matches!(
-            client.api_type(),
-            crate::infra::loader::config::ProviderApiType::Gemini
-                | crate::infra::loader::config::ProviderApiType::VertexAi
-        ) {
-            None
-        } else {
-            Some("disabled")
+        let thinking = sidecar_thinking_mode_for_api_type(client.api_type());
+        let sampling = crate::domain::stage::SamplingParams {
+            temperature: Some(0.8),
+            max_tokens: Some(600),
+            ..Default::default()
         };
         let raw_reply = client
-            .chat_raw_messages_once(&eff_model, &assembled.messages, None, thinking)
+            .chat_raw_messages_once(&eff_model, &assembled.messages, Some(&sampling), thinking)
             .await?;
-        let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarPlainText);
-        if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(
-                err_kind.sidecar_message_for("玩家代写"),
-            ));
-        }
-        let draft = strip_direct_narrative_tags_for_stream(&sanitized.clean_text)
-            .trim()
-            .to_string();
+        let draft = clean_impersonate_draft(&raw_reply.content)?;
         if draft.is_empty() {
             return Err(AppError::Parse("模型未能生成有效的代写草稿，请重试。".into()));
         }
@@ -1897,31 +1893,81 @@ impl TheaterManager {
             max_tokens: Some(1536),
             ..Default::default()
         };
-        let thinking = if matches!(
-            client.api_type(),
-            crate::infra::loader::config::ProviderApiType::Gemini
-                | crate::infra::loader::config::ProviderApiType::VertexAi
-        ) {
-            None
-        } else {
-            None
+
+        const SPARKS_TIMEOUT_SECS: u64 = 45;
+        let call_sparks_once = |target_client: crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+                                target_model: String,
+                                msgs: Vec<Value>,
+                                samp: crate::domain::stage::SamplingParams| async move {
+            let thinking = sidecar_thinking_mode_for_api_type(target_client.api_type());
+            let raw_reply = tokio::time::timeout(
+                std::time::Duration::from_secs(SPARKS_TIMEOUT_SECS),
+                target_client.chat_raw_messages_once(&target_model, &msgs, Some(&samp), thinking),
+            )
+            .await
+            .map_err(|_| {
+                AppError::Other(format!("续写灵感请求超时（{SPARKS_TIMEOUT_SECS}s）。"))
+            })??;
+            let sanitized =
+                sanitize_output(&raw_reply.content, SanitizeProfile::SidecarStructured);
+            if let Some(err_kind) = sanitized.proxy_error {
+                return Err(AppError::Other(err_kind.sidecar_message_for("续写灵感")));
+            }
+            let sparks = parse_generated_sparks_list(&sanitized.clean_text);
+            if sparks.is_empty() {
+                return Err(AppError::Parse(
+                    "副模型未返回有效选项（疑似被上游渠道拦截或返回了非选项 HTML 页面），请换用其他副模型或重试。".into(),
+                ));
+            }
+            Ok(sparks)
         };
 
-        let raw_reply = client
-            .chat_raw_messages_once(&eff_model, &messages, Some(&sampling), thinking)
-            .await?;
-        let sanitized = sanitize_output(&raw_reply.content, SanitizeProfile::SidecarStructured);
-        if let Some(err_kind) = sanitized.proxy_error {
-            return Err(AppError::Other(
-                err_kind.sidecar_message_for("续写灵感"),
-            ));
-        }
-        let sparks = parse_generated_sparks_list(&sanitized.clean_text);
-        if sparks.is_empty() {
-            return Err(AppError::Parse(
-                "副模型未返回有效选项（疑似被上游渠道拦截或返回了非选项 HTML 页面），请换用其他副模型或重试。".into(),
-            ));
-        }
+        let (sparks, used_provider, used_model) = match call_sparks_once(
+            client.clone(),
+            eff_model.clone(),
+            messages.clone(),
+            sampling.clone(),
+        )
+        .await
+        {
+            Ok(sparks) => (sparks, eff_provider, eff_model),
+            Err(primary_err) => {
+                tracing::warn!(
+                    provider = %eff_provider,
+                    model = %eff_model,
+                    "generate_sparks primary attempt failed: {primary_err}"
+                );
+                if let Some((fb_client, fb_provider, fb_model)) =
+                    Self::resolve_fallback_analyzer_client_and_model(
+                        &session,
+                        config,
+                        &eff_provider,
+                        &eff_model,
+                    )
+                {
+                    tracing::warn!(
+                        primary_provider = %eff_provider,
+                        primary_model = %eff_model,
+                        fallback_provider = %fb_provider,
+                        fallback_model = %fb_model,
+                        "generate_sparks switching to fallback provider/model"
+                    );
+                    match call_sparks_once(fb_client, fb_model.clone(), messages, sampling).await {
+                        Ok(sparks) => (sparks, fb_provider, fb_model),
+                        Err(fb_err) => {
+                            tracing::warn!(
+                                fallback_provider = %fb_provider,
+                                fallback_model = %fb_model,
+                                "generate_sparks fallback attempt failed: {fb_err}"
+                            );
+                            return Err(primary_err);
+                        }
+                    }
+                } else {
+                    return Err(primary_err);
+                }
+            }
+        };
 
         // Persist sparks onto the target node so flipping pages / reopening retains them.
         let updated_session = {
@@ -1948,7 +1994,7 @@ impl TheaterManager {
 
         Ok(json!({
             "sparks": sparks,
-            "modelUsed": format!("{eff_provider} · {eff_model}"),
+            "modelUsed": format!("{used_provider} · {used_model}"),
             "session": serialize_session_for_ipc(&updated_session)?,
         }))
     }
@@ -2943,4 +2989,75 @@ mod tests {
         assert!(live_usr.contains("金币=45"));
         assert!(!live_usr.contains("好感度=55"));
     }
+
+    #[test]
+    fn clean_impersonate_draft_strips_status_blocks_options_and_stage_tags() {
+        let raw = concat!(
+            "<think>先想想玩家怎么回应</think>\n",
+            "我收起桌上那枚发烫的怀表，抬眼望向她：「先别急着走，把刚才没说完的话讲完。」\n",
+            "<stage mood=\"tense\" camera=\"close_up\"/>\n",
+            "[STATUS]\n好感度: 72\n体力: 90\n[/STATUS]\n",
+            "<options>\n<option>追问怀表来历</option>\n<option>转身离开</option>\n</options>"
+        );
+        let cleaned = clean_impersonate_draft(raw).expect("clean draft");
+        assert!(cleaned.contains("我收起桌上那枚发烫的怀表"));
+        assert!(!cleaned.contains("[STATUS]"));
+        assert!(!cleaned.contains("好感度"));
+        assert!(!cleaned.contains("<options>"));
+        assert!(!cleaned.contains("追问怀表来历"));
+        assert!(!cleaned.contains("<stage"));
+        assert!(!cleaned.contains("<think>"));
+    }
+
+    #[test]
+    fn sidecar_thinking_mode_disables_reasoning_for_non_gemini_vertex() {
+        use crate::infra::loader::config::ProviderApiType;
+        assert_eq!(sidecar_thinking_mode_for_api_type(ProviderApiType::Gemini), None);
+        assert_eq!(sidecar_thinking_mode_for_api_type(ProviderApiType::VertexAi), None);
+        assert_eq!(
+            sidecar_thinking_mode_for_api_type(ProviderApiType::OpenaiChat),
+            Some("disabled")
+        );
+        assert_eq!(
+            sidecar_thinking_mode_for_api_type(ProviderApiType::Anthropic),
+            Some("disabled")
+        );
+    }
+}
+
+fn sidecar_thinking_mode_for_api_type(
+    api_type: crate::infra::loader::config::ProviderApiType,
+) -> Option<&'static str> {
+    if matches!(
+        api_type,
+        crate::infra::loader::config::ProviderApiType::Gemini
+            | crate::infra::loader::config::ProviderApiType::VertexAi
+    ) {
+        None
+    } else {
+        Some("disabled")
+    }
+}
+
+fn clean_impersonate_draft(raw: &str) -> Result<String> {
+    static IMPERSONATE_OPTIONS_BLOCK_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"(?is)<(?:option_list|options_list|action_options|action_list|choice_list|options|choices|suggestions|ta_choices|tw_choices)\b[^>]*>[\s\S]*?(?:</(?:option_list|options_list|action_options|action_list|choice_list|options|choices|suggestions|ta_choices|tw_choices)\s*>|$)",
+            )
+            .expect("valid impersonate options strip regex")
+        });
+
+    let sanitized = sanitize_output(raw, SanitizeProfile::SidecarPlainText);
+    if let Some(err_kind) = sanitized.proxy_error {
+        return Err(AppError::Other(err_kind.sidecar_message_for("玩家代写")));
+    }
+    let mut text = strip_direct_narrative_tags_for_stream(&sanitized.clean_text);
+    text = strip_mvu_tags_for_display_and_history(&text);
+    text = strip_memory_table_tags(&text);
+    text = strip_status_blocks_for_prompt(&text);
+    text = IMPERSONATE_OPTIONS_BLOCK_RE
+        .replace_all(&text, "")
+        .into_owned();
+    Ok(text.trim().to_string())
 }

@@ -190,6 +190,14 @@ export default function SettingsWindowHost({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        document.querySelector(
+          "[data-elaina-select-content], [data-radix-popper-content-wrapper], [role='listbox']",
+        )
+      ) {
+        return;
+      }
       if (isDismissKey(event)) {
         event.preventDefault();
         closeSettingsRef.current();
@@ -235,6 +243,7 @@ export default function SettingsWindowHost({
   }, [inPlace, settingsPanel.settingsTab]);
 
   useEffect(() => {
+    if (inPlace) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void safeListen("managed-window-shown", () => {
@@ -251,7 +260,7 @@ export default function SettingsWindowHost({
       disposed = true;
       unlisten?.();
     };
-  }, [settingsController.refreshRuntimeConfigOnly, settingsPanel.settingsTab]);
+  }, [inPlace, settingsController.refreshRuntimeConfigOnly, settingsPanel.settingsTab]);
 
   return (
     <div className="w-full h-full relative overflow-hidden bg-transparent pointer-events-auto">

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type {
   TheaterUniversalCharacterState,
@@ -12,6 +12,7 @@ import {
   HomeIcon,
   MapIcon,
   MapPinIcon,
+  PlusIcon,
   UsersIcon,
 } from "../TheaterIcons";
 
@@ -29,11 +30,22 @@ export interface TheaterUniversalMapProps {
 
 interface PositionedNode {
   node: TheaterUniversalLocationNode;
-  x: number; // center x in 680x300 viewBox
-  y: number; // center y in 680x300 viewBox
+  x: number; // center x in BASE_VIEWBOX_WIDTH x canvasHeight viewBox
+  y: number; // center y in BASE_VIEWBOX_WIDTH x canvasHeight viewBox
   w: number;
   h: number;
 }
+
+interface ComputedMapLayout {
+  nodes: PositionedNode[];
+  height: number;
+}
+
+const BASE_VIEWBOX_WIDTH = 680;
+const BASE_VIEWBOX_HEIGHT = 300;
+const MIN_MAP_ZOOM = 0.75;
+const MAX_MAP_ZOOM = 2.4;
+const MAP_ZOOM_STEP = 1.2;
 
 interface MapPalette {
   svgBg: string;
@@ -257,9 +269,9 @@ function resolveMapImageUrl(path?: string | null): string | null {
 function computeDeterministicLayout(
   nodes: TheaterUniversalLocationNode[],
   anchorNodeId: string | null,
-): PositionedNode[] {
+): ComputedMapLayout {
   const count = nodes.length;
-  if (count === 0) return [];
+  if (count === 0) return { nodes: [], height: BASE_VIEWBOX_HEIGHT };
 
   // BFS deterministic ordering starting from the active/anchor node so linked nodes sit nearby.
   const visibleIds = new Set(nodes.map((n) => n.id));
@@ -308,13 +320,19 @@ function computeDeterministicLayout(
 
   // Hand-tuned non-overlapping compositions for 1..6 nodes on 680x300 viewBox.
   if (count === 1) {
-    return [{ node: ordered[0], x: 340, y: 150, w: 160, h: 58 }];
+    return {
+      nodes: [{ node: ordered[0], x: 340, y: 150, w: 160, h: 58 }],
+      height: BASE_VIEWBOX_HEIGHT,
+    };
   }
   if (count === 2) {
-    return [
-      { node: ordered[0], x: 200, y: 150, w: 152, h: 56 },
-      { node: ordered[1], x: 480, y: 150, w: 152, h: 56 },
-    ];
+    return {
+      nodes: [
+        { node: ordered[0], x: 200, y: 150, w: 152, h: 56 },
+        { node: ordered[1], x: 480, y: 150, w: 152, h: 56 },
+      ],
+      height: BASE_VIEWBOX_HEIGHT,
+    };
   }
   if (count === 3) {
     const pts = [
@@ -322,7 +340,10 @@ function computeDeterministicLayout(
       { x: 160, y: 204 },
       { x: 520, y: 204 },
     ];
-    return ordered.map((node, i) => ({ node, ...pts[i], w: 146, h: 54 }));
+    return {
+      nodes: ordered.map((node, i) => ({ node, ...pts[i], w: 146, h: 54 })),
+      height: BASE_VIEWBOX_HEIGHT,
+    };
   }
   if (count === 4) {
     const pts = [
@@ -331,7 +352,10 @@ function computeDeterministicLayout(
       { x: 186, y: 210 },
       { x: 512, y: 204 },
     ];
-    return ordered.map((node, i) => ({ node, ...pts[i], w: 142, h: 54 }));
+    return {
+      nodes: ordered.map((node, i) => ({ node, ...pts[i], w: 142, h: 54 })),
+      height: BASE_VIEWBOX_HEIGHT,
+    };
   }
   if (count === 5) {
     const pts = [
@@ -341,7 +365,10 @@ function computeDeterministicLayout(
       { x: 222, y: 214 },
       { x: 458, y: 214 },
     ];
-    return ordered.map((node, i) => ({ node, ...pts[i], w: 136, h: 52 }));
+    return {
+      nodes: ordered.map((node, i) => ({ node, ...pts[i], w: 136, h: 52 })),
+      height: BASE_VIEWBOX_HEIGHT,
+    };
   }
   if (count === 6) {
     const pts = [
@@ -352,36 +379,43 @@ function computeDeterministicLayout(
       { x: 340, y: 226 },
       { x: 554, y: 216 },
     ];
-    return ordered.map((node, i) => ({ node, ...pts[i], w: 132, h: 50 }));
+    return {
+      nodes: ordered.map((node, i) => ({ node, ...pts[i], w: 132, h: 50 })),
+      height: BASE_VIEWBOX_HEIGHT,
+    };
   }
 
-  // General non-overlapping staggered grid for 7+ nodes.
-  const cols = count <= 8 ? 4 : count <= 12 ? 4 : 5;
+  // Spacious staggered grid for 7+ nodes: expand vertical viewBox height so bottom character
+  // pills (+8px) never collide with the next row's active halo (-5px).
+  const cols = count <= 9 ? 3 : 4;
   const rows = Math.ceil(count / cols);
-  const padX = 24;
-  const padY = 20;
-  const usableW = 680 - padX * 2;
-  const usableH = 300 - padY * 2;
+  const padX = 28;
+  const padY = 28;
+  const rowPitch = 104;
+  const height = Math.max(BASE_VIEWBOX_HEIGHT, padY * 2 + rows * rowPitch);
+  const usableW = BASE_VIEWBOX_WIDTH - padX * 2;
   const cellW = usableW / cols;
-  const cellH = usableH / rows;
-  const w = Math.max(92, Math.min(126, Math.floor(cellW - 18)));
-  const h = Math.max(40, Math.min(48, Math.floor(cellH - 16)));
+  const w = Math.max(118, Math.min(148, Math.floor(cellW - 22)));
+  const h = 50;
 
-  return ordered.map((node, idx) => {
-    const r = Math.floor(idx / cols);
-    const c = idx % cols;
-    const rowItems = Math.min(cols, count - r * cols);
-    const rowSpanW = rowItems * cellW;
-    const startX = (680 - rowSpanW) / 2;
-    const staggerY = rows <= 2 && rowItems >= 3 ? (c % 2 === 0 ? -6 : 6) : 0;
-    return {
-      node,
-      x: Math.round(startX + c * cellW + cellW / 2),
-      y: Math.round(padY + r * cellH + cellH / 2 + staggerY),
-      w,
-      h,
-    };
-  });
+  return {
+    height,
+    nodes: ordered.map((node, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const rowItems = Math.min(cols, count - r * cols);
+      const rowSpanW = rowItems * cellW;
+      const startX = (BASE_VIEWBOX_WIDTH - rowSpanW) / 2;
+      const staggerY = rows <= 2 && rowItems >= 3 ? (c % 2 === 0 ? -5 : 5) : 0;
+      return {
+        node,
+        x: Math.round(startX + c * cellW + cellW / 2),
+        y: Math.round(padY + r * rowPitch + rowPitch / 2 + staggerY),
+        w,
+        h,
+      };
+    }),
+  };
 }
 
 function buildEdgePath(
@@ -455,6 +489,24 @@ export const TheaterUniversalMap: React.FC<TheaterUniversalMapProps> = ({
   // Hierarchy navigation: null = Region / World Overview; string = indoor children of that parentId
   const [viewParentId, setViewParentId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [zoom, setZoom] = useState<number>(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+
+  const prevCurrentNodeIdRef = useRef<string | null | undefined>(undefined);
+  const viewParentIdRef = useRef<string | null>(viewParentId);
+  viewParentIdRef.current = viewParentId;
+  const svgContainerRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startPanX: number;
+    startPanY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressNodeClickRef = useRef(false);
 
   // Reset viewParentId if parent disappears on branch switch
   useEffect(() => {
@@ -462,6 +514,48 @@ export const TheaterUniversalMap: React.FC<TheaterUniversalMapProps> = ({
       setViewParentId(null);
     }
   }, [viewParentId, locationById]);
+
+  // Reset zoom/pan when switching map hierarchy levels
+  useEffect(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, [viewParentId]);
+
+  // Auto-follow current node whenever page flips or character moves change `resolvedCurrentNode?.id`
+  useEffect(() => {
+    const nextCurrentId = resolvedCurrentNode?.id ?? null;
+    if (prevCurrentNodeIdRef.current === nextCurrentId) {
+      return;
+    }
+    prevCurrentNodeIdRef.current = nextCurrentId;
+    if (!resolvedCurrentNode) return;
+
+    const currentViewParent = viewParentIdRef.current;
+    const validParentId =
+      resolvedCurrentNode.parentId && locationById.has(resolvedCurrentNode.parentId)
+        ? resolvedCurrentNode.parentId
+        : null;
+
+    if (currentViewParent !== null) {
+      // Currently drilled into an indoor view: follow into the new node's parent (or root if top-level)
+      if (validParentId !== currentViewParent) {
+        setViewParentId(validParentId);
+      }
+      setSelectedId(resolvedCurrentNode.id);
+      return;
+    }
+
+    // In region/overview: select the top-level node containing the current location
+    let topNode: TheaterUniversalLocationNode = resolvedCurrentNode;
+    const seen = new Set<string>();
+    while (topNode.parentId && locationById.has(topNode.parentId) && !seen.has(topNode.id)) {
+      seen.add(topNode.id);
+      const parent = locationById.get(topNode.parentId);
+      if (!parent) break;
+      topNode = parent;
+    }
+    setSelectedId(topNode.id);
+  }, [resolvedCurrentNode, locationById]);
 
   const visibleNodes = useMemo(() => {
     if (viewParentId) {
@@ -533,10 +627,111 @@ export const TheaterUniversalMap: React.FC<TheaterUniversalMapProps> = ({
     return hit?.id ?? visibleNodes[0]?.id ?? null;
   }, [visibleNodes, isNodeOrDescendantCurrent]);
 
-  const positionedNodes = useMemo(
+  const layout = useMemo(
     () => computeDeterministicLayout(visibleNodes, anchorVisibleId),
     [visibleNodes, anchorVisibleId],
   );
+  const positionedNodes = layout.nodes;
+  const baseViewBoxHeight = layout.height;
+
+  const clampPan = useCallback(
+    (nextX: number, nextY: number) => {
+      const maxPanX = BASE_VIEWBOX_WIDTH * 0.6;
+      const maxPanY = baseViewBoxHeight * 0.6;
+      return {
+        x: Math.max(-maxPanX, Math.min(maxPanX, nextX)),
+        y: Math.max(-maxPanY, Math.min(maxPanY, nextY)),
+      };
+    },
+    [baseViewBoxHeight],
+  );
+
+  const handleZoomBy = useCallback((factor: number) => {
+    setZoom((prev) =>
+      Math.max(MIN_MAP_ZOOM, Math.min(MAX_MAP_ZOOM, Number((prev * factor).toFixed(3)))),
+    );
+  }, []);
+
+  const handleResetView = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  // Ctrl/Cmd + Wheel zoom on SVG container (non-passive so browser page zoom is suppressed cleanly)
+  useEffect(() => {
+    const el = svgContainerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      handleZoomBy(factor);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, [handleZoomBy]);
+
+  const viewBoxWidth = BASE_VIEWBOX_WIDTH / zoom;
+  const viewBoxHeight = baseViewBoxHeight / zoom;
+  const viewBoxX = (BASE_VIEWBOX_WIDTH - viewBoxWidth) / 2 - pan.x;
+  const viewBoxY = (baseViewBoxHeight - viewBoxHeight) / 2 - pan.y;
+  const isViewTransformed = zoom !== 1 || pan.x !== 0 || pan.y !== 0;
+
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0) return;
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPanX: pan.x,
+      startPanY: pan.y,
+      moved: false,
+    };
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dxPx = e.clientX - drag.startClientX;
+    const dyPx = e.clientY - drag.startClientY;
+    if (!drag.moved) {
+      if (Math.hypot(dxPx, dyPx) < 4) return;
+      drag.moved = true;
+      setIsDragging(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore pointer capture error on synthetic/unsupported pointers
+      }
+    }
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    const dxUnits = (dxPx / rect.width) * viewBoxWidth;
+    const dyUnits = (dyPx / rect.height) * viewBoxHeight;
+    setPan(clampPan(drag.startPanX + dxUnits, drag.startPanY + dyUnits));
+  };
+
+  const finishSvgPointerDrag = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (drag.moved) {
+      suppressNodeClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNodeClickRef.current = false;
+      }, 0);
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+    }
+    dragStateRef.current = null;
+    setIsDragging(false);
+  };
 
   const positionedById = useMemo(
     () => new Map(positionedNodes.map((p) => [p.node.id, p])),
@@ -609,6 +804,7 @@ export const TheaterUniversalMap: React.FC<TheaterUniversalMapProps> = ({
   );
 
   const handleSelect = (node: TheaterUniversalLocationNode) => {
+    if (suppressNodeClickRef.current) return;
     setSelectedId(node.id);
     onSelectLocation?.(node);
   };
@@ -715,12 +911,20 @@ export const TheaterUniversalMap: React.FC<TheaterUniversalMapProps> = ({
 
       {/* Interactive SVG Canvas */}
       <div
+        ref={svgContainerRef}
         className={`relative overflow-hidden rounded-xl border ${palette.cardClass}`}
         style={{ backgroundColor: palette.svgBg }}
       >
         <svg
-          viewBox="0 0 680 300"
-          className="block h-[260px] w-full select-none"
+          ref={svgRef}
+          viewBox={`${viewBoxX.toFixed(1)} ${viewBoxY.toFixed(1)} ${viewBoxWidth.toFixed(1)} ${viewBoxHeight.toFixed(1)}`}
+          className={`block w-full select-none touch-none ${
+            baseViewBoxHeight > BASE_VIEWBOX_HEIGHT ? "h-[300px]" : "h-[260px]"
+          } ${isDragging ? "cursor-grabbing" : "cursor-grab"}`}
+          onPointerDown={handleSvgPointerDown}
+          onPointerMove={handleSvgPointerMove}
+          onPointerUp={finishSvgPointerDrag}
+          onPointerCancel={finishSvgPointerDrag}
           role="img"
           aria-label={
             viewParentId
@@ -758,35 +962,71 @@ export const TheaterUniversalMap: React.FC<TheaterUniversalMapProps> = ({
           </defs>
 
           {/* Background layer */}
-          <rect x="0" y="0" width="680" height="300" fill={palette.svgBg} />
+          <rect
+            x={-BASE_VIEWBOX_WIDTH}
+            y={-baseViewBoxHeight}
+            width={BASE_VIEWBOX_WIDTH * 3}
+            height={baseViewBoxHeight * 3}
+            fill={palette.svgBg}
+          />
           {customBgUrl && viewParentId === null && (
             <image
               href={customBgUrl}
               x="0"
               y="0"
-              width="680"
-              height="300"
+              width={BASE_VIEWBOX_WIDTH}
+              height={baseViewBoxHeight}
               preserveAspectRatio="xMidYMid slice"
               opacity={isDarkSurface ? 0.22 : 0.18}
             />
           )}
-          <rect x="0" y="0" width="680" height="300" fill={`url(#${patternId})`} />
+          <rect
+            x={-BASE_VIEWBOX_WIDTH}
+            y={-baseViewBoxHeight}
+            width={BASE_VIEWBOX_WIDTH * 3}
+            height={baseViewBoxHeight * 3}
+            fill={`url(#${patternId})`}
+          />
 
           {/* Subtle theme decorative backdrop geometry */}
           {theme === "fantasy" && (
             <g opacity="0.35" stroke={palette.svgGrid} fill="none">
-              <circle cx="340" cy="150" r="118" strokeDasharray="3 5" strokeWidth="1" />
-              <circle cx="340" cy="150" r="190" strokeDasharray="2 7" strokeWidth="0.8" />
-              <line x1="20" y1="150" x2="660" y2="150" strokeWidth="0.6" />
-              <line x1="340" y1="14" x2="340" y2="286" strokeWidth="0.6" />
+              <circle
+                cx={BASE_VIEWBOX_WIDTH / 2}
+                cy={baseViewBoxHeight / 2}
+                r="118"
+                strokeDasharray="3 5"
+                strokeWidth="1"
+              />
+              <circle
+                cx={BASE_VIEWBOX_WIDTH / 2}
+                cy={baseViewBoxHeight / 2}
+                r="190"
+                strokeDasharray="2 7"
+                strokeWidth="0.8"
+              />
+              <line
+                x1="20"
+                y1={baseViewBoxHeight / 2}
+                x2={BASE_VIEWBOX_WIDTH - 20}
+                y2={baseViewBoxHeight / 2}
+                strokeWidth="0.6"
+              />
+              <line
+                x1={BASE_VIEWBOX_WIDTH / 2}
+                y1="14"
+                x2={BASE_VIEWBOX_WIDTH / 2}
+                y2={baseViewBoxHeight - 14}
+                strokeWidth="0.6"
+              />
             </g>
           )}
           {theme === "xianxia" && (
             <g opacity="0.45" stroke={palette.nodeBorderMuted} fill="none" strokeWidth="1.2">
               <path d="M 14 28 L 14 14 L 28 14" />
               <path d="M 652 14 L 666 14 L 666 28" />
-              <path d="M 14 272 L 14 286 L 28 286" />
-              <path d="M 652 286 L 666 286 L 666 272" />
+              <path d={`M 14 ${baseViewBoxHeight - 28} L 14 ${baseViewBoxHeight - 14} L 28 ${baseViewBoxHeight - 14}`} />
+              <path d={`M 652 ${baseViewBoxHeight - 14} L 666 ${baseViewBoxHeight - 14} L 666 ${baseViewBoxHeight - 28}`} />
             </g>
           )}
 
@@ -835,7 +1075,7 @@ export const TheaterUniversalMap: React.FC<TheaterUniversalMapProps> = ({
               const childCount = (childrenByParent.get(node.id) ?? []).length;
               const stationed = charactersByVisibleNode.get(node.id) ?? [];
               const radius = theme === "xianxia" ? 4 : theme === "fantasy" ? 10 : 8;
-              const maxNameChars = w >= 140 ? 9 : w >= 120 ? 8 : 6;
+              const maxNameChars = w >= 140 ? 9 : w >= 120 ? 8 : 7;
 
               return (
                 <g
@@ -844,7 +1084,7 @@ export const TheaterUniversalMap: React.FC<TheaterUniversalMapProps> = ({
                   role="button"
                   tabIndex={0}
                   aria-label={`地点：${node.name}`}
-                  className="cursor-pointer outline-none"
+                  className="group cursor-pointer outline-none"
                   onClick={() => handleSelect(node)}
                   onDoubleClick={() => {
                     if (childCount > 0) handleDrillInto(node);
@@ -856,6 +1096,21 @@ export const TheaterUniversalMap: React.FC<TheaterUniversalMapProps> = ({
                     }
                   }}
                 >
+                  <title>{node.name}</title>
+
+                  {/* Visible keyboard :focus-visible highlight ring */}
+                  <rect
+                    x={left - 4}
+                    y={top - 4}
+                    width={w + 8}
+                    height={h + 8}
+                    rx={radius + 3}
+                    fill="none"
+                    stroke={palette.accent}
+                    strokeWidth="2.2"
+                    strokeDasharray="4 2"
+                    className="pointer-events-none opacity-0 transition-opacity group-focus-visible:opacity-100"
+                  />
                   {/* Animated soft halo for current location */}
                   {isCurrent && (
                     <rect
@@ -1051,6 +1306,45 @@ export const TheaterUniversalMap: React.FC<TheaterUniversalMapProps> = ({
             })}
           </g>
         </svg>
+
+        {/* Floating Zoom / Pan Controls Pill */}
+        <div
+          data-testid="universal-map-zoom-controls"
+          className={`absolute bottom-2.5 right-2.5 z-10 inline-flex items-center gap-0.5 rounded-lg border p-0.5 shadow-sm backdrop-blur-sm ${palette.cardClass}`}
+          role="group"
+          aria-label="地图缩放与复位"
+        >
+          <button
+            type="button"
+            disabled={zoom <= MIN_MAP_ZOOM + 0.001}
+            onClick={() => handleZoomBy(1 / MAP_ZOOM_STEP)}
+            title="缩小地图（也支持 Ctrl + 滚轮）"
+            aria-label="缩小地图"
+            className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border text-[13px] font-medium leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${palette.buttonClass}`}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            disabled={!isViewTransformed}
+            onClick={handleResetView}
+            title="复位地图缩放与拖动位置"
+            aria-label="复位地图视图"
+            className={`inline-flex h-6 cursor-pointer items-center justify-center rounded border px-1.5 text-[11px] font-medium transition-colors disabled:cursor-default disabled:opacity-55 ${palette.buttonClass}`}
+          >
+            复位
+          </button>
+          <button
+            type="button"
+            disabled={zoom >= MAX_MAP_ZOOM - 0.001}
+            onClick={() => handleZoomBy(MAP_ZOOM_STEP)}
+            title="放大地图（也支持 Ctrl + 滚轮）"
+            aria-label="放大地图"
+            className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${palette.buttonClass}`}
+          >
+            <PlusIcon className="h-3 w-3" />
+          </button>
+        </div>
       </div>
 
       {/* Selected location inspection card */}

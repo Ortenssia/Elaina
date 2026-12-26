@@ -152,6 +152,10 @@ export interface TheaterSyncModalProps {
   onShowNotice: (msg: string) => void;
 }
 
+type TheaterSyncStatusWithError = TheaterSyncStatusResponse & {
+  lanServerError?: string | null;
+};
+
 /**
  * PC <-> Android Bidirectional Story-Tree Sync & Offline SVG QR Pairing Modal.
  * Supports LAN / Tailscale direct HTTP pairing and WebDAV cloud incremental sync.
@@ -167,7 +171,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [status, setStatus] = useState<TheaterSyncStatusResponse | null>(null);
+  const [status, setStatus] = useState<TheaterSyncStatusWithError | null>(null);
   const [lastReport, setLastReport] = useState<TheaterSyncReport | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -404,25 +408,35 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
     [applyDecodedQrText, decodeQrFromImageData],
   );
 
-  const hydrateFromStatus = useCallback((res: TheaterSyncStatusResponse) => {
-    setStatus(res);
-    setLanPortDraft(res.config?.lanPort || 17865);
-    setLanUrlDraft(res.config?.lanUrl || "");
-    setLanTokenDraft(res.config?.lanToken || "");
-    setIncludeApiKeys(Boolean(res.config?.syncApiKeys));
-    setWebdavUrlDraft(res.config?.webdavUrl || "");
-    setWebdavUserDraft(res.config?.webdavUsername || "");
-    setWebdavPassDraft("");
-    setAutoSyncDraft(Boolean(res.config?.autoSyncOnFinish));
-  }, []);
+  const hydrateFromStatus = useCallback(
+    (res: TheaterSyncStatusWithError) => {
+      setStatus(res);
+      setLanPortDraft(res.config?.lanPort || 17865);
+      setLanUrlDraft(res.config?.lanUrl || "");
+      // On desktop PC, config.lanToken is the local host server's own pairing token;
+      // keep outbound peer token strictly in local component state so we never conflate or clobber it.
+      if (isMobileRuntime) {
+        setLanTokenDraft(res.config?.lanToken || "");
+      }
+      setIncludeApiKeys(Boolean(res.config?.syncApiKeys));
+      setWebdavUrlDraft(res.config?.webdavUrl || "");
+      setWebdavUserDraft(res.config?.webdavUsername || "");
+      setWebdavPassDraft("");
+      setAutoSyncDraft(Boolean(res.config?.autoSyncOnFinish));
+    },
+    [isMobileRuntime],
+  );
 
   const refreshStatus = useCallback(async () => {
     setLoading(true);
     setErrorText(null);
     try {
-      const res = await theaterApi.getSyncStatus();
+      const res = (await theaterApi.getSyncStatus()) as TheaterSyncStatusWithError;
       if (res && typeof res === "object" && res.config) {
         hydrateFromStatus(res);
+        if (res.lanServerError) {
+          setErrorText(`PC 局域网同步服务启动失败：${res.lanServerError}`);
+        }
       }
     } catch (err) {
       setErrorText(`获取同步状态失败：${String(err)}`);
@@ -437,12 +451,13 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
   }, [open, refreshStatus]);
 
   const effectivePairingUri = useMemo(() => {
-    if (status?.lanServer?.pairingUri) return status.lanServer.pairingUri;
-    const primaryUrl = status?.lanServer?.urls?.[0] || lanUrlDraft;
-    const token = status?.lanServer?.pairingToken || status?.config?.lanToken || lanTokenDraft;
+    if (!status?.lanServer?.running) return "";
+    if (status.lanServer.pairingUri) return status.lanServer.pairingUri;
+    const primaryUrl = status.lanServer.urls?.[0] || "";
+    const token = status.lanServer.pairingToken || status.config?.lanToken || "";
     if (!primaryUrl || !token) return "";
     return `elaina-sync://pair?url=${encodeURIComponent(primaryUrl)}&token=${encodeURIComponent(token)}`;
-  }, [status, lanUrlDraft, lanTokenDraft]);
+  }, [status]);
 
   const qrSvg = useMemo(() => {
     if (!effectivePairingUri) return null;
@@ -456,12 +471,27 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
     setSaving(true);
     setErrorText(null);
     try {
-      const res = await theaterApi.updateSyncConfig({
+      const res = (await theaterApi.updateSyncConfig({
         lanEnabled: nextEnabled,
         lanPort: lanPortDraft,
-      });
+      })) as TheaterSyncStatusWithError;
       if (res?.config) hydrateFromStatus(res);
-      onShowNotice(nextEnabled ? "已开启 PC 局域网同步服务" : "已关闭 PC 局域网同步服务");
+      if (nextEnabled) {
+        if (res?.lanServerError || !res?.lanServer?.running) {
+          const reason = res?.lanServerError || "服务未处于运行状态，请检查端口是否被占用";
+          const msg = `开启 PC 局域网同步服务失败：${reason}`;
+          setErrorText(msg);
+          onShowNotice(msg);
+        } else {
+          onShowNotice("已开启 PC 局域网同步服务");
+        }
+      } else if (res?.lanServerError) {
+        const msg = `关闭 PC 局域网同步服务异常：${res.lanServerError}`;
+        setErrorText(msg);
+        onShowNotice(msg);
+      } else {
+        onShowNotice("已关闭 PC 局域网同步服务");
+      }
     } catch (err) {
       setErrorText(`切换 PC 同步服务失败：${String(err)}`);
     } finally {
@@ -473,9 +503,17 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
     setSaving(true);
     setErrorText(null);
     try {
-      const res = await theaterApi.updateSyncConfig({ regenerateToken: true });
+      const res = (await theaterApi.updateSyncConfig({
+        regenerateToken: true,
+      })) as TheaterSyncStatusWithError;
       if (res?.config) hydrateFromStatus(res);
-      onShowNotice("已刷新配对密钥，旧二维码已失效");
+      if (res?.lanServerError) {
+        const msg = `刷新配对密钥后重启服务失败：${res.lanServerError}`;
+        setErrorText(msg);
+        onShowNotice(msg);
+      } else {
+        onShowNotice("已刷新配对密钥，旧二维码已失效");
+      }
     } catch (err) {
       setErrorText(`刷新配对密钥失败：${String(err)}`);
     } finally {
@@ -515,7 +553,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
     try {
       await theaterApi.updateSyncConfig({
         lanUrl: targetUrl,
-        lanToken: targetToken,
+        ...(isMobileRuntime ? { lanToken: targetToken } : {}),
         syncApiKeys: includeApiKeys,
       });
       const report = await theaterApi.syncNow({
@@ -672,7 +710,7 @@ export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="inline-flex items-center gap-2 cursor-pointer">
                       <GrimoireCheckbox
-                        checked={Boolean(status?.config.lanEnabled || status?.lanServer?.running)}
+                        checked={Boolean(status?.lanServer?.running)}
                         disabled={saving}
                         ariaLabel="开启 PC 同步服务"
                         onChange={(next) => void handleToggleLanServer(next)}

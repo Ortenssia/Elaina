@@ -191,10 +191,21 @@ static ANY_OPEN_THINK_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static HTML_ERROR_STATUS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:\b(?:500|502|503|504|429|403|401|520|521|522|524)\b|bad gateway|service unavailable|gateway time-?out|cloudflare|just a moment|access denied|attention required|nginx/|openresty|error code|internal server error)",
+        r"(?i)(?:<(?:title|h[1-3])(?:\s[^>]*)?>\s*(?:(?:http(?:/\d(?:\.\d)?)?|status|error|err)\s*[:/]?\s*)?(?:401|403|404|408|429|500|502|503|504|52\d)\b|\b(?:http(?:/\d(?:\.\d)?)?|status|error|err)\s*[:/]?\s*(?:401|403|404|408|429|500|502|503|504|52\d)\b|bad gateway|service unavailable|gateway time-?out|cloudflare|just a moment|access denied|attention required|nginx/|openresty|error code|internal server error)",
     )
     .expect("valid html error status regex")
 });
+
+fn starts_with_html_tag(lower_trimmed: &str, tag: &str) -> bool {
+    lower_trimmed
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_prefix(tag))
+        .is_some_and(|after| {
+            after.starts_with('>')
+                || after.starts_with('/')
+                || after.as_bytes().first().is_some_and(u8::is_ascii_whitespace)
+        })
+}
 
 fn push_artifact(artifacts: &mut Vec<&'static str>, label: &'static str) {
     if !artifacts.contains(&label) {
@@ -576,14 +587,30 @@ pub fn detect_proxy_error(raw: &str, profile: SanitizeProfile) -> Option<ProxyEr
     }
 
     // 3. HTML error pages.
+    let after_leading_comments = if lower.starts_with("<!--") {
+        LEADING_HTML_COMMENT_RE.replace(trimmed, "")
+    } else {
+        std::borrow::Cow::Borrowed(trimmed)
+    };
+    let head_lower = after_leading_comments.trim_start().to_ascii_lowercase();
     let has_style_block = lower.contains("<style") && lower.contains("</style>");
-    let starts_html_doc = lower.starts_with("<!doctype html") || lower.starts_with("<html");
-    let starts_styled_div =
-        (lower.starts_with("<!--") && has_style_block) || (lower.starts_with("<div") && has_style_block);
+    let starts_html_doc =
+        head_lower.starts_with("<!doctype html") || starts_with_html_tag(&head_lower, "html");
+    let starts_styled_div = (lower.starts_with("<!--") && has_style_block)
+        || (starts_with_html_tag(&head_lower, "div") && has_style_block);
+    let starts_bare_error_fragment = starts_with_html_tag(&head_lower, "h1")
+        || starts_with_html_tag(&head_lower, "center")
+        || starts_with_html_tag(&head_lower, "body");
 
     match profile {
         SanitizeProfile::SidecarPlainText | SanitizeProfile::SidecarStructured => {
-            if starts_html_doc || starts_styled_div || has_style_block {
+            if starts_html_doc
+                || starts_styled_div
+                || has_style_block
+                || (starts_bare_error_fragment
+                    && trimmed.len() <= 4096
+                    && HTML_ERROR_STATUS_RE.is_match(trimmed))
+            {
                 return Some(ProxyErrorKind::HtmlErrorPage);
             }
         }
@@ -591,8 +618,8 @@ pub fn detect_proxy_error(raw: &str, profile: SanitizeProfile) -> Option<ProxyEr
             if starts_html_doc && HTML_ERROR_STATUS_RE.is_match(trimmed) {
                 return Some(ProxyErrorKind::HtmlErrorPage);
             }
-            if starts_styled_div
-                && trimmed.len() <= 2048
+            if ((starts_styled_div && trimmed.len() <= 2048)
+                || (starts_bare_error_fragment && trimmed.len() <= 4096))
                 && HTML_ERROR_STATUS_RE.is_match(trimmed)
                 && !trimmed.contains("StatusPlaceHolderImpl")
                 && !trimmed.contains("TavernHelper")
@@ -1341,5 +1368,83 @@ mod tests {
         let antml_trunc = "灯火摇曳。<antml:invoke name=\"secret\">truncated payload";
         let res_antml = sanitize_output(antml_trunc, SanitizeProfile::MainTurnCommit);
         assert_eq!(res_antml.clean_text, "灯火摇曳。");
+    }
+
+    #[test]
+    fn html_error_detection_allows_card_widgets_with_numeric_values_and_catches_bare_or_comment_prefixed_errors() {
+        // False-positive regression: legitimate card widgets with font-weight: 500, max-width: 500px,
+        // HP: 500, Room 403, or 520 MUST NOT be aborted as HtmlErrorPage in MainTurnCommit.
+        let styled_widget = concat!(
+            "<div class=\"status-card\">",
+            "<style>.status-card{font-weight: 500; max-width: 500px; color: #eee}</style>",
+            "<div>HP: 500 / Room 403 / 好感度 520</div>",
+            "</div>"
+        );
+        assert_eq!(
+            detect_proxy_error(styled_widget, SanitizeProfile::MainTurnCommit),
+            None
+        );
+
+        let full_doc_widget = concat!(
+            "<!DOCTYPE html><html><head><title>状态面板</title>",
+            "<style>body{font-weight:500;max-width:500px}</style></head>",
+            "<body><h1>Room 403</h1><p>HP: 500 · 纪念日 520</p></body></html>"
+        );
+        assert_eq!(
+            detect_proxy_error(full_doc_widget, SanitizeProfile::MainTurnCommit),
+            None
+        );
+
+        let comment_prefixed_widget = concat!(
+            "<!-- status widget -->\n",
+            "<div class=\"hud\"><style>.hud{font-weight:500}</style><span>HP: 500</span></div>"
+        );
+        assert_eq!(
+            detect_proxy_error(comment_prefixed_widget, SanitizeProfile::MainTurnCommit),
+            None
+        );
+
+        // False-negative regression: comment-prefixed HTML error page (even without <style>)
+        // and short bare <h1>/<center>/<body> HTTP error fragments MUST be caught.
+        let comment_prefixed_err = "<!-- proxy banner -->\n<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1></body></html>";
+        assert_eq!(
+            detect_proxy_error(comment_prefixed_err, SanitizeProfile::MainTurnCommit),
+            Some(ProxyErrorKind::HtmlErrorPage)
+        );
+        assert_eq!(
+            detect_proxy_error(comment_prefixed_err, SanitizeProfile::SidecarPlainText),
+            Some(ProxyErrorKind::HtmlErrorPage)
+        );
+
+        let comment_prefixed_http_status = "<!-- relay edge -->\n<html><head><title>Error 503</title></head><body><p>Status: 503</p></body></html>";
+        assert_eq!(
+            detect_proxy_error(comment_prefixed_http_status, SanitizeProfile::MainTurnCommit),
+            Some(ProxyErrorKind::HtmlErrorPage)
+        );
+
+        for bare_fragment in [
+            "<center><h1>502 Bad Gateway</h1></center>",
+            "<h1>503 Service Unavailable</h1>",
+            "<body><h2>HTTP 504</h2><p>Upstream error</p></body>",
+            "<!-- edge -->\n<center><h1>403</h1></center>",
+        ] {
+            assert_eq!(
+                detect_proxy_error(bare_fragment, SanitizeProfile::MainTurnCommit),
+                Some(ProxyErrorKind::HtmlErrorPage),
+                "MainTurnCommit should detect bare error fragment: {bare_fragment}"
+            );
+            assert_eq!(
+                detect_proxy_error(bare_fragment, SanitizeProfile::SidecarPlainText),
+                Some(ProxyErrorKind::HtmlErrorPage),
+                "SidecarPlainText should detect bare error fragment: {bare_fragment}"
+            );
+        }
+
+        // Styled error card with explicit HTTP/error context is still caught.
+        let styled_http_err = "<div><style>.err{color:red}</style><p>Error: 524</p></div>";
+        assert_eq!(
+            detect_proxy_error(styled_http_err, SanitizeProfile::MainTurnCommit),
+            Some(ProxyErrorKind::HtmlErrorPage)
+        );
     }
 }

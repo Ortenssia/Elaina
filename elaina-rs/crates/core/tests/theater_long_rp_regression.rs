@@ -2144,3 +2144,1248 @@ async fn phase2c_regenerate_and_mid_stream_cancel_safety() {
         Some("取消后的新回合正常落墨。")
     );
 }
+
+// ── Phase 3B: Silver Pocket-Watch Multi-Character Cognitive Asymmetry & Commitments ──
+
+fn make_silver_watch_turn3_state() -> elaina_core::domain::stage::universal_state::TheaterUniversalWorldState {
+    use elaina_core::domain::stage::universal_state::{
+        apply_universal_state_patch_with_node, parse_universal_state_patch,
+        TheaterUniversalWorldState,
+    };
+    let mut state = TheaterUniversalWorldState::default();
+    let p3 = parse_universal_state_patch(
+        r#"{
+            "scene": {
+                "timeLabel": "深夜 22:30",
+                "weatherLabel": "细雨",
+                "atmosphere": "压低声音的密谈",
+                "currentLocationId": "room_study",
+                "currentLocationName": "二楼书房",
+                "addEvents": [{
+                    "id": "evt_turn3_watch",
+                    "timeLabel": "深夜 22:30",
+                    "locationName": "二楼书房",
+                    "summary": "旅人与角色A私下约定天亮前归还银怀表，并将其藏于书桌暗格",
+                    "participants": ["旅人", "角色A"]
+                }]
+            },
+            "locations": [{
+                "id": "room_study",
+                "name": "二楼书房",
+                "kind": "room",
+                "persistentDesc": "胡桃木书桌临窗摆放，壁炉火光微弱。",
+                "appendDetails": ["书桌暗格藏有银怀表", "墙角立着老式座钟"]
+            }],
+            "characters": [
+                {
+                    "id": "player",
+                    "name": "旅人",
+                    "present": true,
+                    "locationName": "二楼书房",
+                    "addInventory": ["银怀表", "黑柄雨伞"]
+                },
+                {
+                    "id": "char_a",
+                    "name": "角色A",
+                    "present": true,
+                    "locationName": "二楼书房",
+                    "mood": "慎重"
+                },
+                {
+                    "id": "char_b",
+                    "name": "角色B",
+                    "present": false,
+                    "locationName": "一楼大厅",
+                    "mood": "平静"
+                }
+            ],
+            "relationships": [
+                {
+                    "id": "rel_player_a",
+                    "sourceName": "旅人",
+                    "targetName": "角色A",
+                    "roleLabel": "密约同伴",
+                    "trust": 82,
+                    "addPromises": ["天亮前归还银怀表", "一起去港口喝咖啡"]
+                },
+                {
+                    "id": "rel_player_b",
+                    "sourceName": "旅人",
+                    "targetName": "角色B",
+                    "roleLabel": "旅店熟人",
+                    "trust": 55,
+                    "summary": "暂住同栋旅店"
+                }
+            ],
+            "commitments": [{
+                "id": "cmt_silver_watch",
+                "title": "天亮前归还银怀表",
+                "detail": "藏于书桌暗格",
+                "deadline": "天亮前",
+                "status": "active",
+                "parties": ["旅人", "角色A"],
+                "epistemicUpsert": [
+                    {
+                        "actor": "角色A",
+                        "level": "known",
+                        "source": "当面托付",
+                        "knownDetail": "知晓银怀表藏于书桌暗格且天亮前归还"
+                    },
+                    {
+                        "actor": "角色B",
+                        "level": "unaware",
+                        "blindSpot": "完全不知晓银怀表托付与藏匿位置"
+                    }
+                ]
+            }]
+        }"#,
+    )
+    .expect("seed turn 3 patch");
+    apply_universal_state_patch_with_node(&mut state, &p3, 300, Some("node_3"));
+    state
+}
+
+fn make_silver_watch_memory_tables() -> Vec<elaina_core::service::performance::TheaterMemoryTable> {
+    let mut tables = default_theater_memory_tables();
+    for t in &mut tables {
+        match t.id.as_str() {
+            "tbl_characters" => {
+                t.rows.push(vec![
+                    "角色A".into(),
+                    "深灰大衣".into(),
+                    "暂时离开书房".into(),
+                    "信任82".into(),
+                    "知晓银怀表藏于书桌暗格与天亮前归还约定".into(),
+                ]);
+                t.rows.push(vec![
+                    "角色B".into(),
+                    "米色针织衫".into(),
+                    "位于二楼书房".into(),
+                    "信任55".into(),
+                    "负责旅店夜班巡视".into(),
+                ]);
+            }
+            "tbl_items" => {
+                t.rows.push(vec![
+                    "银怀表".into(),
+                    "二楼书房书桌暗格".into(),
+                    "1枚·银壳雕花".into(),
+                    "完好".into(),
+                    "角色A托付，天亮前归还".into(),
+                ]);
+                t.rows.push(vec![
+                    "黄铜门钥匙".into(),
+                    "一楼前台挂钩".into(),
+                    "1枚".into(),
+                    "完好".into(),
+                    "旅店公共备用钥匙".into(),
+                ]);
+            }
+            "tbl_quests" => {
+                t.rows.push(vec![
+                    "天亮前归还银怀表".into(),
+                    "旅人、角色A".into(),
+                    "天亮前".into(),
+                    "进行中".into(),
+                    "信任".into(),
+                ]);
+                t.rows.push(vec![
+                    "核对旅店门窗插销".into(),
+                    "旅人、角色B".into(),
+                    "今夜".into(),
+                    "进行中".into(),
+                    "防风".into(),
+                ]);
+            }
+            _ => {}
+        }
+    }
+    tables
+}
+
+// ── Phase 3B Test 1: S1 (A knows, B unaware — strict leak isolation) ─────────
+
+#[tokio::test]
+async fn phase3b_s1_a_knows_b_unaware() {
+    use elaina_core::domain::stage::universal_state::{
+        apply_universal_state_patch_with_node, parse_universal_state_patch,
+        TheaterNarrativePerspectiveMode, TheaterUniversalStatusConfig,
+        TheaterUniversalStatusUpdateMode,
+    };
+
+    let ws = TempWorkspaceGuard::new("phase3b_s1");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+
+    let server = LoopbackSseServer::start(vec![
+        vec![
+            SseStep::Content("角色B放下茶杯，只谈起今夜风声。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1200, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+        vec![
+            SseStep::Content("全知模式下收到完整上下文。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1400, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+    ])
+    .await;
+    let config = make_loopback_config(server.addr);
+
+    let card = mgr
+        .save_authored_card(
+            make_card("card_p3b_s1", "角色B", "旅店雨夜安静无声。", Vec::new()),
+            None,
+        )
+        .expect("save card");
+    let mut sess = mgr
+        .create_session(&card.id, Some("Phase3B S1".into()), None)
+        .expect("create session");
+    sess.ensure_story_tree();
+    let root_id = sess.story_nodes[0].id.clone();
+
+    let n2 = make_story_node("node_2", Some(&root_id), Some("上楼整理书房"), "你推开二楼书房木门。", None, "2026-01-01T00:02:00Z");
+    let n3 = make_story_node(
+        "node_3",
+        Some("node_2"),
+        Some("把银怀表藏进书桌暗格，和角色A定下天亮前归还的秘密约定"),
+        "你与角色A压低声音确认，将银怀表藏于书桌暗格，约定天亮前归还。",
+        None,
+        "2026-01-01T00:03:00Z",
+    );
+    let n4 = make_story_node("node_4", Some("node_3"), Some("下楼倒水"), "雨点敲打窗棂，角色A暂时离开书房。", None, "2026-01-01T00:04:00Z");
+    let n5 = make_story_node("node_5", Some("node_4"), Some("请角色B进屋喝茶"), "角色B端来两杯热红茶，在桌旁落座。", None, "2026-01-01T00:05:00Z");
+    sess.story_nodes.extend([n2, n3, n4, n5]);
+    sess.active_leaf_id = Some("node_5".into());
+
+    // Archive node_1..=node_3 into a chronicle so node_3 is evicted from active history and ONLY reachable via History RAG!
+    sess.compaction = TheaterCompactionSettings {
+        history_rag_enabled: true,
+        ..Default::default()
+    };
+    sess.chronicles.push(TheaterChronicleEntry {
+        id: "chr_1_3".into(),
+        title: "初入书房".into(),
+        tier: "small".into(),
+        start_chapter: 1,
+        end_chapter: 3,
+        covered_node_ids: vec![root_id.clone(), "node_2".into(), "node_3".into()],
+        content: "旅人与角色A曾于二楼书房交谈。".into(),
+        hide_covered_turns: true,
+        enabled: true,
+        created_at: "2026-01-01T00:03:30Z".into(),
+    });
+
+    // Seed universal state: Turn 3 creates commitment; Turn 5 switches scene to B-only.
+    let turn3_state = make_silver_watch_turn3_state();
+    assert_eq!(
+        turn3_state.commitments[0].origin_node_id.as_deref(),
+        Some("node_3")
+    );
+    let mut turn5_state = turn3_state.clone();
+    let switch_to_b = parse_universal_state_patch(
+        r#"{
+            "scene": {
+                "timeLabel": "深夜 23:00",
+                "addEvents": [{
+                    "id": "evt_turn5_tea",
+                    "timeLabel": "深夜 23:00",
+                    "locationName": "二楼书房",
+                    "summary": "角色B端来热红茶与旅人闲聊",
+                    "participants": ["旅人", "角色B"]
+                }]
+            },
+            "characters": [
+                { "id": "char_a", "name": "角色A", "present": false, "locationName": "一楼走廊" },
+                { "id": "char_b", "name": "角色B", "present": true, "locationName": "二楼书房" }
+            ]
+        }"#,
+    )
+    .unwrap();
+    apply_universal_state_patch_with_node(&mut turn5_state, &switch_to_b, 500, Some("node_5"));
+    sess.set_branch_universal_state("node_3", turn3_state);
+    sess.set_branch_universal_state("node_5", turn5_state);
+    sess.universal_status_config = Some(TheaterUniversalStatusConfig {
+        enabled: true,
+        update_mode: TheaterUniversalStatusUpdateMode::Manual,
+        inject_d2_projection: true,
+        perspective_mode: TheaterNarrativePerspectiveMode::RestrictedPresent,
+        ..Default::default()
+    });
+
+    // Seed memory tables with A's col 4 secret, hiding spot in tbl_items, and A-only quest.
+    sess.memory_table_enabled = true;
+    sess.memory_table_update_mode = TheaterMemoryTableUpdateMode::Manual;
+    if let Some(n5) = sess.story_nodes.iter_mut().find(|n| n.id == "node_5") {
+        n5.memory_tables = Some(make_silver_watch_memory_tables());
+    }
+
+    let sid = sess.id.clone();
+    replace_seeded_session(&mgr, sess);
+
+    let (bus, _rx) = EventBus::new(128);
+    let rag_query = "银怀表、二楼书房和天亮前归还的约定怎么回事？";
+    let _res_restricted = mgr
+        .send_turn(
+            &sid,
+            rag_query,
+            &config,
+            local_e5.clone(),
+            &repo,
+            &bus,
+        )
+        .await
+        .expect("restricted turn succeeds");
+
+    let req_restricted = server.captured()[0].clone();
+    let wire_restricted = flatten_request_messages(&req_restricted);
+
+    // 1. RestrictedPresent @D2 emits B's blind-spot guard.
+    assert!(
+        wire_restricted.contains("[当前在场角色认知边界]"),
+        "RestrictedPresent must emit [当前在场角色认知边界]"
+    );
+    assert!(
+        wire_restricted.contains("认知盲区·严禁提及或猜中"),
+        "RestrictedPresent must emit blind-spot prohibition for B"
+    );
+    // 2. Redacts hiding spot "书桌暗格" everywhere (D2 universal_state, D1 memory_tables, D1 history_rag).
+    assert!(
+        !wire_restricted.contains("书桌暗格"),
+        "RestrictedPresent MUST redact '书桌暗格' across all native channels, got:\n{wire_restricted}"
+    );
+    // 3. Filters Turn 3 from recent_events while keeping B's Turn 5 event.
+    assert!(wire_restricted.contains("角色B端来热红茶与旅人闲聊"));
+    assert!(!wire_restricted.contains("旅人与角色A私下约定天亮前归还银怀表"));
+    // 4. Hides player concealed inventory item "银怀表" while keeping public "黑柄雨伞" & room "老式座钟".
+    assert!(wire_restricted.contains("黑柄雨伞"));
+    assert!(wire_restricted.contains("墙角立着老式座钟"));
+    assert!(!wire_restricted.contains("随身：银怀表"));
+    // 5. Excludes node_3 from history_rag on query "怀表".
+    assert!(
+        !wire_restricted.contains("[第 3 幕原文摘录]"),
+        "RestrictedPresent MUST exclude unaware commitment origin_node_id (node_3) from History RAG"
+    );
+    // 6. Hides A's col 4 secret and A-only quest/item in @D1 memory_tables while preserving public rows.
+    assert!(wire_restricted.contains("结构化记忆表册（当前在场视角过滤视图"));
+    assert!(!wire_restricted.contains("知晓银怀表藏于书桌暗格与天亮前归还约定"));
+    assert!(!wire_restricted.contains("二楼书房书桌暗格"));
+    assert!(wire_restricted.contains("黄铜门钥匙"));
+    assert!(wire_restricted.contains("核对旅店门窗插销"));
+
+    // Contrast check: switch to Omniscient on node_5 -> node_3 IS recalled by History RAG on query "怀表" and hiding spot IS visible.
+    let mut sess_omni = mgr.get_session(&sid).expect("reload session");
+    sess_omni.active_leaf_id = Some("node_5".into());
+    if let Some(ref mut cfg) = sess_omni.universal_status_config {
+        cfg.perspective_mode = TheaterNarrativePerspectiveMode::Omniscient;
+    }
+    replace_seeded_session(&mgr, sess_omni);
+
+    let _res_omni = mgr
+        .send_turn(
+            &sid,
+            rag_query,
+            &config,
+            local_e5,
+            &repo,
+            &bus,
+        )
+        .await
+        .expect("omniscient contrast turn succeeds");
+
+    let req_omni_text = flatten_request_messages(&server.captured()[1]);
+    assert!(
+        req_omni_text.contains("[第 3 幕原文摘录]"),
+        "Omniscient contrast must confirm node_3 is genuinely recalled by History RAG when unrestricted"
+    );
+    assert!(req_omni_text.contains("书桌暗格"));
+}
+
+// ── Phase 3B Test 2: S2 (Partial relay: deadline known, hiding spot blind spot) ──
+
+#[tokio::test]
+async fn phase3b_s2_partial_relay_deadline_no_hiding_spot() {
+    use elaina_core::domain::stage::universal_state::{
+        apply_universal_state_patch_with_node, format_universal_state_d2_projection_with_perspective,
+        parse_universal_state_patch, TheaterAwarenessLevel, TheaterNarrativePerspectiveMode,
+        TheaterUniversalTheme,
+    };
+
+    let mut state = make_silver_watch_turn3_state();
+    assert_eq!(
+        state.commitments[0].origin_node_id.as_deref(),
+        Some("node_3")
+    );
+
+    // Turn 12: partial relay to B (deadline only, hiding spot stays blind spot), A offscreen, B present.
+    let p12 = parse_universal_state_patch(
+        r#"{
+            "characters": [
+                { "id": "char_a", "name": "角色A", "present": false, "locationName": "钟楼外" },
+                { "id": "char_b", "name": "角色B", "present": true, "locationName": "二楼书房" }
+            ],
+            "commitments": [{
+                "id": "cmt_silver_watch",
+                "epistemicUpsert": [{
+                    "actor": "角色B",
+                    "level": "partially_informed",
+                    "source": "玩家转述",
+                    "knownDetail": "天亮前归还期限",
+                    "blindSpot": "书桌暗格藏匿点"
+                }]
+            }]
+        }"#,
+    )
+    .expect("turn 12 patch parses");
+    apply_universal_state_patch_with_node(&mut state, &p12, 1200, Some("node_12"));
+
+    let cmt = &state.commitments[0];
+    // Deterministic provenance invariants: origin_node_id stays node_3, updated_node_id == node_12.
+    assert_eq!(cmt.origin_node_id.as_deref(), Some("node_3"));
+    assert_eq!(cmt.updated_node_id.as_deref(), Some("node_12"));
+
+    let a_view = cmt.epistemic.iter().find(|e| e.actor == "角色A").unwrap();
+    assert_eq!(a_view.level, TheaterAwarenessLevel::Known);
+    assert_eq!(a_view.updated_node_id.as_deref(), Some("node_3"));
+
+    let b_view = cmt.epistemic.iter().find(|e| e.actor == "角色B").unwrap();
+    assert_eq!(b_view.level, TheaterAwarenessLevel::PartiallyInformed);
+    assert_eq!(b_view.source, "玩家转述");
+    assert_eq!(b_view.known_detail, "天亮前归还期限");
+    assert_eq!(b_view.updated_node_id.as_deref(), Some("node_12"));
+
+    // RestrictedPresent @D2 for B-only scene:
+    let d2 = format_universal_state_d2_projection_with_perspective(
+        &state,
+        TheaterUniversalTheme::Modern,
+        TheaterNarrativePerspectiveMode::RestrictedPresent,
+        Some("旅人"),
+    )
+    .expect("non-empty @D2 projection");
+
+    assert!(
+        d2.contains("天亮前归还期限"),
+        "B's @D2 must include relayed deadline '天亮前归还期限', got:\n{d2}"
+    );
+    assert!(
+        d2.contains("玩家转述"),
+        "B's @D2 must cite relay source '玩家转述'"
+    );
+    assert!(
+        d2.contains("认知盲区·严禁提及或猜中"),
+        "B's @D2 must enforce blind-spot prohibition"
+    );
+    assert!(
+        !d2.contains("书桌暗格"),
+        "B's @D2 MUST NOT leak hiding spot '书桌暗格' even when blind_spot mentions it, got:\n{d2}"
+    );
+    assert!(
+        !d2.contains("藏于书桌暗格"),
+        "B's @D2 MUST NOT leak commitment.detail '藏于书桌暗格'"
+    );
+}
+
+// ── Phase 3B Test 3: S3 (Misunderstanding formed, cleared, and stale-replay immune) ──
+
+#[tokio::test]
+async fn phase3b_s3_misunderstanding_formed_and_cleared() {
+    use elaina_core::domain::stage::universal_state::{
+        apply_universal_state_patch_with_node, format_universal_state_d2_projection_with_perspective,
+        parse_universal_state_patch, TheaterAwarenessLevel, TheaterNarrativePerspectiveMode,
+        TheaterUniversalStatusConfig, TheaterUniversalStatusUpdateMode, TheaterUniversalTheme,
+    };
+
+    let ws = TempWorkspaceGuard::new("phase3b_s3");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let card = mgr
+        .save_authored_card(
+            make_card("card_p3b_s3", "角色B", "旅店走廊灯光昏暗。", Vec::new()),
+            None,
+        )
+        .expect("save card");
+    let mut sess = mgr
+        .create_session(&card.id, Some("Phase3B S3".into()), None)
+        .expect("create session");
+    sess.ensure_story_tree();
+    let root_id = sess.story_nodes[0].id.clone();
+
+    let n12 = make_story_node("node_12", Some(&root_id), Some("转述期限"), "你告诉角色B天亮前要还表。", None, "2026-01-01T00:12:00Z");
+    let n15 = make_story_node("node_15", Some("node_12"), Some("独自下楼"), "角色B见你拎着行囊，神色骤变。", None, "2026-01-01T00:15:00Z");
+    let n18 = make_story_node("node_18", Some("node_15"), Some("当面澄清误会"), "你与角色A当面说明情况，角色B彻底释怀。", None, "2026-01-01T00:18:00Z");
+    sess.story_nodes.extend([n12, n15, n18]);
+    sess.active_leaf_id = Some("node_18".into());
+    sess.universal_status_config = Some(TheaterUniversalStatusConfig {
+        enabled: true,
+        update_mode: TheaterUniversalStatusUpdateMode::Manual,
+        perspective_mode: TheaterNarrativePerspectiveMode::RestrictedPresent,
+        ..Default::default()
+    });
+
+    // Turn 12 base state (B is PartiallyInformed, B present).
+    let mut turn12_state = make_silver_watch_turn3_state();
+    let p12 = parse_universal_state_patch(
+        r#"{
+            "characters": [
+                { "id": "char_a", "name": "角色A", "present": false },
+                { "id": "char_b", "name": "角色B", "present": true }
+            ],
+            "commitments": [{
+                "id": "cmt_silver_watch",
+                "epistemicUpsert": [{
+                    "actor": "角色B",
+                    "level": "partially_informed",
+                    "source": "玩家转述",
+                    "knownDetail": "天亮前归还期限",
+                    "blindSpot": "怀表实际藏匿点"
+                }]
+            }]
+        }"#,
+    )
+    .unwrap();
+    apply_universal_state_patch_with_node(&mut turn12_state, &p12, 1200, Some("node_12"));
+
+    // Turn 15: B becomes Misled.
+    let p15_misled = parse_universal_state_patch(
+        r#"{
+            "commitments": [{
+                "id": "cmt_silver_watch",
+                "epistemicUpsert": [{
+                    "actor": "角色B",
+                    "level": "misled",
+                    "source": "目击行囊误判",
+                    "knownDetail": "误以为玩家携表潜逃",
+                    "blindSpot": "怀表仍妥善保管在原处"
+                }]
+            }]
+        }"#,
+    )
+    .unwrap();
+    let mut turn15_state = turn12_state.clone();
+    apply_universal_state_patch_with_node(&mut turn15_state, &p15_misled, 1500, Some("node_15"));
+
+    let d2_turn15 = format_universal_state_d2_projection_with_perspective(
+        &turn15_state,
+        TheaterUniversalTheme::Modern,
+        TheaterNarrativePerspectiveMode::RestrictedPresent,
+        Some("旅人"),
+    )
+    .unwrap();
+    assert!(d2_turn15.contains("主观误判"));
+    assert!(d2_turn15.contains("误以为玩家携表潜逃"));
+    assert!(!d2_turn15.contains("书桌暗格"));
+
+    // Turn 18: Misunderstanding cleared -> B becomes Known with clear_blind_spot = true.
+    let p18_clear = parse_universal_state_patch(
+        r#"{
+            "commitments": [{
+                "id": "cmt_silver_watch",
+                "epistemicUpsert": [{
+                    "actor": "角色B",
+                    "level": "known",
+                    "source": "当面核验澄清",
+                    "knownDetail": "确认银怀表安然无恙并解开误会",
+                    "clearBlindSpot": true
+                }]
+            }]
+        }"#,
+    )
+    .unwrap();
+    let mut turn18_state = turn15_state.clone();
+    apply_universal_state_patch_with_node(&mut turn18_state, &p18_clear, 1800, Some("node_18"));
+
+    let d2_turn18 = format_universal_state_d2_projection_with_perspective(
+        &turn18_state,
+        TheaterUniversalTheme::Modern,
+        TheaterNarrativePerspectiveMode::RestrictedPresent,
+        Some("旅人"),
+    )
+    .unwrap();
+    assert!(
+        !d2_turn18.contains("误以为玩家携表潜逃"),
+        "Turn 18 @D2 MUST drop cleared misconception, got:\n{d2_turn18}"
+    );
+    assert!(!d2_turn18.contains("主观误判"));
+    assert!(d2_turn18.contains("确认银怀表安然无恙并解开误会"));
+    assert!(d2_turn18.contains("藏于书桌暗格"));
+
+    sess.set_branch_universal_state("node_12", turn12_state.clone());
+    sess.set_branch_universal_state("node_15", turn15_state);
+    sess.set_branch_universal_state("node_18", turn18_state);
+    let sid = sess.id.clone();
+    replace_seeded_session(&mgr, sess);
+
+    // Replay stale Turn 15 Misled patch against Turn 18 using Turn 12 launch base via 3-way merge!
+    let (_updated, persisted_after_stale, _changes) = mgr
+        .apply_universal_state_patch_against_base(
+            &sid,
+            "node_18",
+            &turn12_state,
+            &p15_misled,
+            1900,
+        )
+        .expect("stale replay executes cleanly");
+
+    let b_after = persisted_after_stale.commitments[0]
+        .epistemic
+        .iter()
+        .find(|e| e.actor == "角色B")
+        .unwrap();
+    assert_eq!(
+        b_after.level,
+        TheaterAwarenessLevel::Known,
+        "stale Turn 15 patch MUST NOT resurrect Misled over Turn 18 Known"
+    );
+    assert!(b_after.blind_spot.is_empty());
+    assert_eq!(b_after.known_detail, "确认银怀表安然无恙并解开误会");
+
+    let d2_after_stale = format_universal_state_d2_projection_with_perspective(
+        &persisted_after_stale,
+        TheaterUniversalTheme::Modern,
+        TheaterNarrativePerspectiveMode::RestrictedPresent,
+        Some("旅人"),
+    )
+    .unwrap();
+    assert!(!d2_after_stale.contains("误以为玩家携表潜逃"));
+}
+
+// ── Phase 3B Test 4: S4 (40-turn silver pocket-watch fork, Turn 8 reload & pre-3B compat) ──
+
+#[tokio::test]
+async fn phase3b_s4_player_concealment_fork_and_turn8_reload() {
+    use elaina_core::domain::stage::universal_state::{
+        apply_universal_state_patch_with_node, format_universal_state_d2_projection_with_perspective,
+        parse_universal_state_patch, TheaterAwarenessLevel, TheaterCommitmentStatus,
+        TheaterNarrativePerspectiveMode, TheaterUniversalStatusConfig,
+        TheaterUniversalStatusUpdateMode, TheaterUniversalTheme, TheaterUniversalWorldState,
+    };
+
+    // 0. Pre-Phase-3B JSON deserialization compatibility check (no `commitments`, no `perspectiveMode`).
+    let legacy_state_json = r#"{
+        "scene": { "timeLabel": "黄昏", "currentLocationName": "旧港口" },
+        "characters": [{ "name": "伊蕾娜", "present": true }],
+        "relationships": [],
+        "locations": []
+    }"#;
+    let legacy_state: TheaterUniversalWorldState =
+        serde_json::from_str(legacy_state_json).expect("pre-Phase-3B world state deserializes");
+    assert!(legacy_state.commitments.is_empty());
+
+    let legacy_cfg_json = r#"{ "enabled": true, "theme": "modern", "updateMode": "sidecar", "injectD2Projection": true }"#;
+    let legacy_cfg: TheaterUniversalStatusConfig =
+        serde_json::from_str(legacy_cfg_json).expect("pre-Phase-3B status config deserializes");
+    assert_eq!(
+        legacy_cfg.perspective_mode,
+        TheaterNarrativePerspectiveMode::Omniscient
+    );
+
+    // 1. Build 40-turn silver pocket-watch tree:
+    //    node_1 .. node_3 (secret) .. node_8 .. node_12 (partial relay) .. node_20 -> fork:
+    //    Branch A: node_21a .. node_40a (Fulfilled + auto-prunes legacy promises)
+    //    Branch B: node_21b .. node_40b (Postponed deadline="明日黄昏", B unaware of postponement)
+    let ws = TempWorkspaceGuard::new("phase3b_s4");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let card = mgr
+        .save_authored_card(
+            make_card("card_p3b_s4", "角色A", "雨夜港口旅店序幕。", Vec::new()),
+            None,
+        )
+        .expect("save card");
+    let mut sess = mgr
+        .create_session(&card.id, Some("Phase3B S4 40-Turn Fork".into()), None)
+        .expect("create session");
+    sess.ensure_story_tree();
+    let root_id = sess.story_nodes[0].id.clone();
+
+    let mut parent = root_id.clone();
+    for t in 2..=20 {
+        let nid = format!("node_{t}");
+        let node = make_story_node(
+            &nid,
+            Some(&parent),
+            Some(&format!("第{t}幕行动")),
+            &format!("第{t}幕主干剧情推进。"),
+            None,
+            &format!("2026-01-01T00:{t:02}:00Z"),
+        );
+        sess.story_nodes.push(node);
+        parent = nid;
+    }
+
+    // Branch A: node_21a .. node_40a (20 turns after fork)
+    let mut parent_a = "node_20".to_string();
+    for t in 21..=40 {
+        let nid = format!("node_{t}a");
+        let node = make_story_node(
+            &nid,
+            Some(&parent_a),
+            Some(&format!("分支A第{t}幕")),
+            &format!("分支A第{t}幕：银怀表已当面履约交还。"),
+            None,
+            &format!("2026-01-01T01:{:02}:00Z", t - 20),
+        );
+        sess.story_nodes.push(node);
+        parent_a = nid;
+    }
+
+    // Branch B: node_21b .. node_40b (20 turns after fork)
+    let mut parent_b = "node_20".to_string();
+    for t in 21..=40 {
+        let nid = format!("node_{t}b");
+        let node = make_story_node(
+            &nid,
+            Some(&parent_b),
+            Some(&format!("分支B第{t}幕")),
+            &format!("分支B第{t}幕：因暴雨改期至明日黄昏。"),
+            None,
+            &format!("2026-01-01T02:{:02}:00Z", t - 20),
+        );
+        sess.story_nodes.push(node);
+        parent_b = nid;
+    }
+
+    // Seed Universal World State snapshots along the tree:
+    let turn3_state = make_silver_watch_turn3_state();
+    assert!(turn3_state.relationships[0]
+        .promises
+        .iter()
+        .any(|p| p == "天亮前归还银怀表"));
+
+    let mut turn12_state = turn3_state.clone();
+    let p12 = parse_universal_state_patch(
+        r#"{
+            "commitments": [{
+                "id": "cmt_silver_watch",
+                "epistemicUpsert": [{
+                    "actor": "角色B",
+                    "level": "partially_informed",
+                    "source": "玩家转述",
+                    "knownDetail": "天亮前归还期限",
+                    "blindSpot": "书桌暗格藏匿点"
+                }]
+            }]
+        }"#,
+    )
+    .unwrap();
+    apply_universal_state_patch_with_node(&mut turn12_state, &p12, 1200, Some("node_12"));
+
+    // Branch A at node_21a: Fulfilled -> auto-prunes legacy promise "天亮前归还银怀表", keeps unrelated promise!
+    let mut branch_a_state = turn12_state.clone();
+    let p21a = parse_universal_state_patch(
+        r#"{
+            "commitments": [{
+                "id": "cmt_silver_watch",
+                "status": "fulfilled",
+                "statusNote": "已在钟楼前交还银怀表"
+            }]
+        }"#,
+    )
+    .unwrap();
+    apply_universal_state_patch_with_node(&mut branch_a_state, &p21a, 2100, Some("node_21a"));
+
+    assert_eq!(
+        branch_a_state.commitments[0].status,
+        TheaterCommitmentStatus::Fulfilled
+    );
+    assert!(
+        !branch_a_state.relationships[0]
+            .promises
+            .iter()
+            .any(|p| p.contains("银怀表")),
+        "Fulfilled commitment MUST auto-prune matching legacy relationships[].promises"
+    );
+    assert!(
+        branch_a_state.relationships[0]
+            .promises
+            .iter()
+            .any(|p| p == "一起去港口喝咖啡"),
+        "Unrelated legacy promises must be preserved"
+    );
+    let d2_a = format_universal_state_d2_projection_with_perspective(
+        &branch_a_state,
+        TheaterUniversalTheme::Modern,
+        TheaterNarrativePerspectiveMode::Omniscient,
+        Some("旅人"),
+    )
+    .unwrap();
+    assert!(d2_a.contains("[已履约]"));
+    assert!(!d2_a.contains("约定：天亮前归还银怀表"));
+
+    // Branch B at node_21b: Postponed to "明日黄昏", B unaware of postponement.
+    let mut branch_b_state = turn12_state.clone();
+    let p21b = parse_universal_state_patch(
+        r#"{
+            "commitments": [{
+                "id": "cmt_silver_watch",
+                "status": "postponed",
+                "deadline": "明日黄昏",
+                "statusNote": "因暴雨与角色A改期至明日黄昏",
+                "epistemicUpsert": [{
+                    "actor": "角色B",
+                    "level": "unaware",
+                    "blindSpot": "不知晓归还期限已延期至明日黄昏"
+                }]
+            }]
+        }"#,
+    )
+    .unwrap();
+    apply_universal_state_patch_with_node(&mut branch_b_state, &p21b, 2150, Some("node_21b"));
+    let d2_b = format_universal_state_d2_projection_with_perspective(
+        &branch_b_state,
+        TheaterUniversalTheme::Modern,
+        TheaterNarrativePerspectiveMode::Omniscient,
+        Some("旅人"),
+    )
+    .unwrap();
+    assert!(d2_b.contains("[已延期]"));
+    assert!(d2_b.contains("明日黄昏"));
+
+    sess.set_branch_universal_state("node_3", turn3_state);
+    sess.set_branch_universal_state("node_12", turn12_state);
+    sess.set_branch_universal_state("node_21a", branch_a_state);
+    sess.set_branch_universal_state("node_21b", branch_b_state);
+    sess.universal_status_config = Some(TheaterUniversalStatusConfig {
+        enabled: true,
+        update_mode: TheaterUniversalStatusUpdateMode::Manual,
+        perspective_mode: TheaterNarrativePerspectiveMode::RestrictedPresent,
+        ..Default::default()
+    });
+
+    // Seed all other 4 systems with branch-specific markers on A vs B to verify zero cross-branch bleed after reload.
+    let mut mt_a = default_theater_memory_tables();
+    mt_a[4].rows.push(vec!["分支A已履约银怀表".into(), "旅人、角色A".into(), "已完成".into(), "已履约".into(), "高信任".into()]);
+    let mut mt_b = default_theater_memory_tables();
+    mt_b[4].rows.push(vec!["分支B延期至明日黄昏".into(), "旅人、角色A".into(), "明日黄昏".into(), "已延期".into(), "待交接".into()]);
+    if let Some(n21a) = sess.story_nodes.iter_mut().find(|n| n.id == "node_21a") {
+        n21a.memory_tables = Some(mt_a);
+    }
+    if let Some(n21b) = sess.story_nodes.iter_mut().find(|n| n.id == "node_21b") {
+        n21b.memory_tables = Some(mt_b);
+    }
+
+    let mut pd_a = TheaterBranchPersonaState::default();
+    pd_a.entries.push(TheaterPersonaDossierEntry {
+        id: "pd_a".into(),
+        task_id: "mind_epistemic".into(),
+        output_key: "认知".into(),
+        title: "分支A认知".into(),
+        content: "BRANCH_A_FULFILLED_DOSSIER".into(),
+        extra_keys: Vec::new(),
+        group: "active".into(),
+        enabled: true,
+        constant: true,
+        depth_override: None,
+        order: 78,
+        updated_at: 2100,
+        source_node_id: Some("node_21a".into()),
+        sanitized_hits: 0,
+    });
+    let mut pd_b = TheaterBranchPersonaState::default();
+    pd_b.entries.push(TheaterPersonaDossierEntry {
+        id: "pd_b".into(),
+        task_id: "mind_epistemic".into(),
+        output_key: "认知".into(),
+        title: "分支B认知".into(),
+        content: "BRANCH_B_POSTPONED_DOSSIER".into(),
+        extra_keys: Vec::new(),
+        group: "active".into(),
+        enabled: true,
+        constant: true,
+        depth_override: None,
+        order: 78,
+        updated_at: 2150,
+        source_node_id: Some("node_21b".into()),
+        sanitized_hits: 0,
+    });
+    sess.set_branch_persona_state("node_21a", pd_a);
+    sess.set_branch_persona_state("node_21b", pd_b);
+    sess.branch_summaries
+        .insert("node_21a".into(), "BRANCH_A_SUMMARY_FULFILLED".into());
+    sess.branch_summaries
+        .insert("node_21b".into(), "BRANCH_B_SUMMARY_POSTPONED".into());
+    sess.chronicles.push(TheaterChronicleEntry {
+        id: "chr_a".into(),
+        title: "分支A纪年".into(),
+        tier: "small".into(),
+        start_chapter: 21,
+        end_chapter: 30,
+        covered_node_ids: (21..=30).map(|i| format!("node_{i}a")).collect(),
+        content: "CHRONICLE_A_FULFILLED".into(),
+        hide_covered_turns: false,
+        enabled: true,
+        created_at: "2026-01-01T01:30:00Z".into(),
+    });
+    sess.chronicles.push(TheaterChronicleEntry {
+        id: "chr_b".into(),
+        title: "分支B纪年".into(),
+        tier: "small".into(),
+        start_chapter: 21,
+        end_chapter: 30,
+        covered_node_ids: (21..=30).map(|i| format!("node_{i}b")).collect(),
+        content: "CHRONICLE_B_POSTPONED".into(),
+        hide_covered_turns: false,
+        enabled: true,
+        created_at: "2026-01-01T02:30:00Z".into(),
+    });
+    sess.active_leaf_id = Some("node_40a".into());
+
+    let sid = sess.id.clone();
+    replace_seeded_session(&mgr, sess);
+    mgr.flush_catalog_now().expect("flush before cold reload");
+    drop(mgr);
+
+    // 2. Cold-reload TheaterManager from disk!
+    let reloaded_mgr = TheaterManager::new(&ws.root);
+    let reloaded_sess = reloaded_mgr
+        .get_session(&sid)
+        .expect("load session after cold restart");
+
+    // Turn 8 reload view: sees ONLY Turn 3 Active state (zero Turn 12/20/40 spoilers!).
+    let state_at_turn8 = reloaded_sess.resolve_branch_universal_state(Some("node_8"));
+    assert_eq!(state_at_turn8.commitments.len(), 1);
+    assert_eq!(
+        state_at_turn8.commitments[0].status,
+        TheaterCommitmentStatus::Active
+    );
+    assert_eq!(state_at_turn8.commitments[0].deadline, "天亮前");
+    assert_eq!(
+        state_at_turn8.commitments[0].origin_node_id.as_deref(),
+        Some("node_3")
+    );
+    assert_eq!(
+        state_at_turn8.commitments[0].updated_node_id.as_deref(),
+        Some("node_3")
+    );
+    let b_at_turn8 = state_at_turn8.commitments[0]
+        .epistemic
+        .iter()
+        .find(|e| e.actor == "角色B")
+        .unwrap();
+    assert_eq!(
+        b_at_turn8.level,
+        TheaterAwarenessLevel::Unaware,
+        "Turn 8 reload MUST NOT see Turn 12 partial relay or Turn 20/40 spoilers"
+    );
+
+    // select_node("node_40a") vs select_node("node_40b"): zero cross-branch contamination across all 5 systems.
+    let sess_a = reloaded_mgr
+        .select_node(&sid, "node_40a", true)
+        .expect("select node_40a");
+    let univ_a = sess_a.resolve_branch_universal_state(Some("node_40a"));
+    let mt_res_a = sess_a.resolve_branch_memory_tables(Some("node_40a"));
+    let pd_res_a = sess_a.resolve_branch_persona_state(Some("node_40a"));
+    let active_a: std::collections::HashSet<&str> = sess_a
+        .path_node_refs(Some("node_40a"))
+        .into_iter()
+        .map(|n| n.id.as_str())
+        .collect();
+    let sum_a = sess_a.compose_branch_summary_for_leaf(&active_a, Some("node_40a"));
+
+    assert_eq!(univ_a.commitments[0].status, TheaterCommitmentStatus::Fulfilled);
+    assert!(mt_res_a[4].rows.iter().any(|r| r[0] == "分支A已履约银怀表"));
+    assert!(!mt_res_a[4].rows.iter().any(|r| r[0].contains("分支B")));
+    assert_eq!(pd_res_a.entries[0].content, "BRANCH_A_FULFILLED_DOSSIER");
+    assert!(sum_a.contains("BRANCH_A_SUMMARY_FULFILLED"));
+    assert!(sum_a.contains("CHRONICLE_A_FULFILLED"));
+    assert!(!sum_a.contains("BRANCH_B") && !sum_a.contains("CHRONICLE_B"));
+
+    let sess_b = reloaded_mgr
+        .select_node(&sid, "node_40b", true)
+        .expect("select node_40b");
+    let univ_b = sess_b.resolve_branch_universal_state(Some("node_40b"));
+    let mt_res_b = sess_b.resolve_branch_memory_tables(Some("node_40b"));
+    let pd_res_b = sess_b.resolve_branch_persona_state(Some("node_40b"));
+    let active_b: std::collections::HashSet<&str> = sess_b
+        .path_node_refs(Some("node_40b"))
+        .into_iter()
+        .map(|n| n.id.as_str())
+        .collect();
+    let sum_b = sess_b.compose_branch_summary_for_leaf(&active_b, Some("node_40b"));
+
+    assert_eq!(univ_b.commitments[0].status, TheaterCommitmentStatus::Postponed);
+    assert_eq!(univ_b.commitments[0].deadline, "明日黄昏");
+    assert_eq!(
+        univ_b.commitments[0]
+            .epistemic
+            .iter()
+            .find(|e| e.actor == "角色B")
+            .unwrap()
+            .level,
+        TheaterAwarenessLevel::Unaware
+    );
+    assert!(mt_res_b[4].rows.iter().any(|r| r[0] == "分支B延期至明日黄昏"));
+    assert!(!mt_res_b[4].rows.iter().any(|r| r[0].contains("分支A")));
+    assert_eq!(pd_res_b.entries[0].content, "BRANCH_B_POSTPONED_DOSSIER");
+    assert!(sum_b.contains("BRANCH_B_SUMMARY_POSTPONED"));
+    assert!(sum_b.contains("CHRONICLE_B_POSTPONED"));
+    assert!(!sum_b.contains("BRANCH_A") && !sum_b.contains("CHRONICLE_A"));
+}
+
+// ── Phase 3B Test 5: Zero Overhead When Disabled & KV-Cache Prefix-Stability Gate ──
+
+#[tokio::test]
+async fn phase3b_zero_overhead_and_prefix_stability_gate() {
+    use elaina_core::domain::stage::universal_state::{
+        apply_universal_state_patch_with_node, parse_universal_state_patch,
+        TheaterNarrativePerspectiveMode, TheaterUniversalStatusConfig,
+        TheaterUniversalStatusUpdateMode,
+    };
+
+    let ws = TempWorkspaceGuard::new("phase3b_prefix_gate");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+
+    let server = LoopbackSseServer::start(vec![
+        // Req 0: Disabled baseline (universal_status_config = None)
+        vec![
+            SseStep::Content("基线回复一。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1000, "completion_tokens": 12 })),
+            SseStep::Done,
+        ],
+        // Req 1: Disabled explicit (enabled = false, even with RestrictedPresent + seeded commitments)
+        vec![
+            SseStep::Content("基线回复一。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1000, "completion_tokens": 12 })),
+            SseStep::Done,
+        ],
+        // Req 2: RestrictedPresent Turn 1 (A present)
+        vec![
+            SseStep::Content("角色A点头确认，怀表仍在暗格。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1300, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+        // Req 3: RestrictedPresent Turn 2 (B present — scene switch A -> B)
+        vec![
+            SseStep::Content("角色B递来一杯热茶，聊起窗外的雨。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1400, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+        // Req 4: RestrictedPresent Turn 3 (A present again — scene switch B -> A)
+        vec![
+            SseStep::Content("角色A回到书房，询问天亮前的安排。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1500, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+    ])
+    .await;
+    let config = make_loopback_config(server.addr);
+
+    let card = mgr
+        .save_authored_card(
+            make_card("card_p3b_gate", "伊蕾娜", "序幕：雨夜钟楼旅店灯火通明。", Vec::new()),
+            None,
+        )
+        .expect("save card");
+
+    let (bus, _rx) = EventBus::new(256);
+
+    // ── Part A: Zero overhead when disabled (0 bytes / 0 tokens delta) ───────
+    let mut sess_none = mgr
+        .create_session(&card.id, Some("ZeroOverhead None".into()), None)
+        .expect("create baseline session");
+    sess_none.ensure_story_tree();
+    let root_none = sess_none.story_nodes[0].id.clone();
+    sess_none.memory_table_enabled = true;
+    sess_none.memory_table_update_mode = TheaterMemoryTableUpdateMode::Manual;
+    if let Some(rn) = sess_none.story_nodes.iter_mut().find(|n| n.id == root_none) {
+        rn.memory_tables = Some(make_silver_watch_memory_tables());
+    }
+    sess_none.universal_status_config = None;
+    let sid_none = sess_none.id.clone();
+    replace_seeded_session(&mgr, sess_none);
+
+    let mut sess_disabled = mgr
+        .create_session(&card.id, Some("ZeroOverhead Disabled".into()), None)
+        .expect("create disabled session");
+    sess_disabled.ensure_story_tree();
+    let root_dis = sess_disabled.story_nodes[0].id.clone();
+    sess_disabled.memory_table_enabled = true;
+    sess_disabled.memory_table_update_mode = TheaterMemoryTableUpdateMode::Manual;
+    if let Some(rd) = sess_disabled.story_nodes.iter_mut().find(|n| n.id == root_dis) {
+        rd.memory_tables = Some(make_silver_watch_memory_tables());
+    }
+    // Even with seeded commitments and perspective_mode=RestrictedPresent, enabled=false MUST emit 0 bytes delta!
+    sess_disabled.set_branch_universal_state(&root_dis, make_silver_watch_turn3_state());
+    sess_disabled.universal_status_config = Some(TheaterUniversalStatusConfig {
+        enabled: false,
+        update_mode: TheaterUniversalStatusUpdateMode::Manual,
+        inject_d2_projection: true,
+        perspective_mode: TheaterNarrativePerspectiveMode::RestrictedPresent,
+        ..Default::default()
+    });
+    let sid_dis = sess_disabled.id.clone();
+    replace_seeded_session(&mgr, sess_disabled);
+
+    let res_none = mgr
+        .send_turn(&sid_none, "看看旅店大厅的情况。", &config, local_e5.clone(), &repo, &bus)
+        .await
+        .expect("baseline none turn");
+    let res_dis = mgr
+        .send_turn(&sid_dis, "看看旅店大厅的情况。", &config, local_e5.clone(), &repo, &bus)
+        .await
+        .expect("disabled turn");
+
+    let captured_ab = server.captured();
+    let msg_none_bytes = serde_json::to_vec(&captured_ab[0]["messages"]).unwrap();
+    let msg_dis_bytes = serde_json::to_vec(&captured_ab[1]["messages"]).unwrap();
+    assert_eq!(
+        msg_none_bytes, msg_dis_bytes,
+        "universal_status enabled=false MUST produce 0 byte delta vs unset baseline"
+    );
+    assert_eq!(
+        res_none["promptTrace"]["totalEstimatedTokens"],
+        res_dis["promptTrace"]["totalEstimatedTokens"],
+        "universal_status enabled=false MUST produce 0 token delta"
+    );
+    assert_eq!(
+        res_none["promptTrace"]["prefixDiff"],
+        res_dis["promptTrace"]["prefixDiff"]
+    );
+
+    // ── Part B: Prefix stability across A -> B -> A scene switches under RestrictedPresent ──
+    let mut sess_rp = mgr
+        .create_session(&card.id, Some("Prefix Stability A-B-A".into()), None)
+        .expect("create restricted session");
+    sess_rp.ensure_story_tree();
+    let root_rp = sess_rp.story_nodes[0].id.clone();
+    let n1 = make_story_node("hist_1", Some(&root_rp), Some("先熟悉一楼大厅"), "你记下了旅店一楼与二楼的布局。", None, "2026-01-01T00:01:00Z");
+    let n2 = make_story_node("hist_2", Some("hist_1"), Some("走上二楼书房"), "二楼书房灯火温暖，窗外细雨绵绵。", None, "2026-01-01T00:02:00Z");
+    sess_rp.story_nodes.extend([n1, n2]);
+    sess_rp.active_leaf_id = Some("hist_2".into());
+    sess_rp.memory_table_enabled = true;
+    sess_rp.memory_table_update_mode = TheaterMemoryTableUpdateMode::Manual;
+    if let Some(h2) = sess_rp.story_nodes.iter_mut().find(|n| n.id == "hist_2") {
+        h2.memory_tables = Some(make_silver_watch_memory_tables());
+    }
+    // Turn 1 starts with A present, B absent.
+    sess_rp.set_branch_universal_state("hist_2", make_silver_watch_turn3_state());
+    sess_rp.universal_status_config = Some(TheaterUniversalStatusConfig {
+        enabled: true,
+        update_mode: TheaterUniversalStatusUpdateMode::Manual,
+        inject_d2_projection: true,
+        perspective_mode: TheaterNarrativePerspectiveMode::RestrictedPresent,
+        ..Default::default()
+    });
+    let sid_rp = sess_rp.id.clone();
+    replace_seeded_session(&mgr, sess_rp);
+
+    // Turn 1: A present
+    let t1_res = mgr
+        .send_turn(&sid_rp, "和角色A确认暗格里的银怀表。", &config, local_e5.clone(), &repo, &bus)
+        .await
+        .expect("turn 1 (A present)");
+    let t1_node_id = t1_res["latestTurn"]["id"].as_str().unwrap().to_string();
+
+    // Switch scene to B-only on t1_node_id (A leaves, B enters).
+    {
+        let mut s = mgr.get_session(&sid_rp).unwrap();
+        let mut st = s.resolve_branch_universal_state(Some(&t1_node_id));
+        let to_b = parse_universal_state_patch(
+            r#"{
+                "characters": [
+                    { "id": "char_a", "name": "角色A", "present": false, "locationName": "走廊" },
+                    { "id": "char_b", "name": "角色B", "present": true, "locationName": "二楼书房" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        apply_universal_state_patch_with_node(&mut st, &to_b, 2000, Some(&t1_node_id));
+        s.set_branch_universal_state(&t1_node_id, st);
+        replace_seeded_session(&mgr, s);
+    }
+
+    // Turn 2: B present (A -> B switch)
+    let t2_res = mgr
+        .send_turn(&sid_rp, "和角色B聊聊今晚的雨势。", &config, local_e5.clone(), &repo, &bus)
+        .await
+        .expect("turn 2 (B present)");
+    let t2_node_id = t2_res["latestTurn"]["id"].as_str().unwrap().to_string();
+
+    // Switch scene back to A-only on t2_node_id (B leaves, A returns).
+    {
+        let mut s = mgr.get_session(&sid_rp).unwrap();
+        let mut st = s.resolve_branch_universal_state(Some(&t2_node_id));
+        let to_a = parse_universal_state_patch(
+            r#"{
+                "characters": [
+                    { "id": "char_a", "name": "角色A", "present": true, "locationName": "二楼书房" },
+                    { "id": "char_b", "name": "角色B", "present": false, "locationName": "一楼大厅" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        apply_universal_state_patch_with_node(&mut st, &to_a, 3000, Some(&t2_node_id));
+        s.set_branch_universal_state(&t2_node_id, st);
+        replace_seeded_session(&mgr, s);
+    }
+
+    // Turn 3: A present again (B -> A switch)
+    let t3_res = mgr
+        .send_turn(&sid_rp, "和角色A确认天亮前的交接。", &config, local_e5, &repo, &bus)
+        .await
+        .expect("turn 3 (A returns)");
+
+    let captured = server.captured();
+    assert_eq!(captured.len(), 5);
+    let m1 = captured[2]["messages"].as_array().unwrap();
+    let m2 = captured[3]["messages"].as_array().unwrap();
+    let m3 = captured[4]["messages"].as_array().unwrap();
+
+    // Verify Turn 2 (B present) redacted "书桌暗格" across all wire messages while Turn 1 & Turn 3 (A present) kept it!
+    // Note: default_direct_narrative_preset uses MergeConsecutive, which folds mid-chat @D2/@D1
+    // injections into user-role messages, so inspect the full wire payloads directly.
+    let t1_wire = flatten_request_messages(&captured[2]);
+    let t2_wire = flatten_request_messages(&captured[3]);
+    let t3_wire = flatten_request_messages(&captured[4]);
+    assert!(t1_wire.contains("书桌暗格"), "Turn 1 (A present) should see hiding spot");
+    assert!(
+        !t2_wire.contains("书桌暗格"),
+        "Turn 2 (B present) MUST redact hiding spot across all native blocks, got:\n{t2_wire}"
+    );
+    assert!(t3_wire.contains("书桌暗格"), "Turn 3 (A returns) should restore hiding spot");
+
+    // Prefix stability check: locate the first @D2 world-state message index in Turn 1 (which sits AFTER
+    // all pre_history + chatHistory[0..N-2]). Every message strictly BEFORE that index MUST be 100%
+    // byte-identical across Turn 1 -> Turn 2 -> Turn 3!
+    let first_d2_idx_t1 = m1
+        .iter()
+        .position(|m| m["content"].as_str().unwrap_or("").contains("[当前世界状态档案"))
+        .expect("Turn 1 must contain @D2 world state projection");
+    assert!(
+        first_d2_idx_t1 >= 3,
+        "expected pre_history + historical chat turns strictly before @D2, got index {first_d2_idx_t1}"
+    );
+    for idx in 0..first_d2_idx_t1 {
+        assert_eq!(
+            serde_json::to_vec(&m1[idx]).unwrap(),
+            serde_json::to_vec(&m2[idx]).unwrap(),
+            "A -> B switch mutated prefix message[{idx}] (pre_history / chatHistory)!"
+        );
+        assert_eq!(
+            serde_json::to_vec(&m2[idx]).unwrap(),
+            serde_json::to_vec(&m3[idx]).unwrap(),
+            "B -> A switch mutated prefix message[{idx}] (pre_history / chatHistory)!"
+        );
+    }
+
+    // Also verify promptTrace.prefixDiff never reports a divergence inside pre_history or older chatHistory.
+    let diff_t2 = &t2_res["promptTrace"]["prefixDiff"];
+    let diff_t3 = &t3_res["promptTrace"]["prefixDiff"];
+    if let Some(idx2) = diff_t2["firstDiffIndex"].as_u64() {
+        assert!(
+            (idx2 as usize) >= first_d2_idx_t1,
+            "Turn 2 prefixDiff.firstDiffIndex ({idx2}) entered pre_history/history (< {first_d2_idx_t1})!"
+        );
+    }
+    if let Some(idx3) = diff_t3["firstDiffIndex"].as_u64() {
+        assert!(
+            (idx3 as usize) >= first_d2_idx_t1,
+            "Turn 3 prefixDiff.firstDiffIndex ({idx3}) entered pre_history/history (< {first_d2_idx_t1})!"
+        );
+    }
+
+    println!(
+        "[Phase 3B Prefix Stability Gate] disabled_delta_bytes=0, prefix_stable_len={first_d2_idx_t1}, t2_diff={diff_t2}, t3_diff={diff_t3}"
+    );
+}

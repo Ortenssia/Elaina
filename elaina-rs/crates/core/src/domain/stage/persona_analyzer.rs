@@ -237,7 +237,7 @@ pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         source_label: "living-mind-lite".into(),
         template_id: Some("living_mind_lite".into()),
         discipline_note: Some(
-            "严格遵守角色知情盲区，绝不提及、暗示或猜中角色未亲历的场外信息；日常互动保持松弛自然，不强造阴谋或过度戏剧化；尊重每位角色的独立作息、目标与耐心底线，拒绝客服式迎合。"
+            "严格遵守角色知情盲区，绝不提及、暗示或猜中角色未亲历的场外信息；日常互动保持松弛自然，不强造阴谋或过度戏剧化；尊重每位角色的独立作息、目标与耐心底线，拒绝客服式迎合。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作。"
                 .into(),
         ),
         format_protection: TheaterPersonaFormatProtection::default(),
@@ -284,7 +284,7 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         source_label: "living-mind-deep".into(),
         template_id: Some("living_mind_deep".into()),
         discipline_note: Some(
-            "严格遵守角色认知盲区，严禁提及、暗指或猜中未知事实；潜台词与真实意图绝不可在对话中直接说破，须通过表面策略与至多一处细微非语言破绽间接流露；日常桥段保持松弛克制，禁止无故煽情或硬造戏剧冲突；尊重各角色的独立诉求与耐心底线。"
+            "严格遵守角色认知盲区，严禁提及、暗指或猜中未知事实；潜台词与真实意图绝不可在对话中直接说破，须通过表面策略与至多一处细微非语言破绽间接流露；日常桥段保持松弛克制，禁止无故煽情或硬造戏剧冲突；尊重各角色的独立诉求与耐心底线。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作。"
                 .into(),
         ),
         format_protection: TheaterPersonaFormatProtection::default(),
@@ -909,39 +909,44 @@ pub fn apply_format_protection(raw_output: &str, fp: &TheaterPersonaFormatProtec
     parts.join("\n")
 }
 
+static PERSONA_CLICHE_REGEXES: std::sync::LazyLock<Vec<regex::Regex>> =
+    std::sync::LazyLock::new(|| {
+        // Fixed phrases & regex patterns common in AI-generated character analysis slop.
+        const REGEX_CLICHES: &[&str] = &[
+            r"某种难以言喻的",
+            r"一丝难以察觉的",
+            r"眼底闪过一丝[^，。；\n]{0,12}",
+            r"悄然拨动了[^，。；\n]{0,10}心弦",
+            r"心中泛起(?:一阵|一丝|层层)?涟漪",
+            r"空气仿佛(?:在此刻)?凝固(?:了)?",
+            r"心跳(?:不由自主地)?漏了一拍",
+            r"仿佛要将[^，。；\n]{1,10}吞噬",
+            r"像一笔[^，。；\n]{0,12}账",
+            r"(?:情感|情绪|信任|好感)(?:账户|账本|天平|筹码|债务)",
+            r"心理债务",
+            r"无形的(?:拉扯感|丝线|枷锁)",
+            r"微妙的拉扯感",
+            r"强烈的宿命感",
+            r"像羽毛般轻柔(?:地)?",
+            r"暗流涌动",
+        ];
+        REGEX_CLICHES
+            .iter()
+            .map(|pat| regex::Regex::new(pat).expect("valid persona cliche regex"))
+            .collect()
+    });
+
 /// Mechanical anti-cliché sanitizer for **persona analyzer output ONLY** (never touches
 /// story prose). Strips repetitive AI-slop / accounting-metaphor / melodramatic filler
 /// phrases idempotently and returns `(cleaned_text, removed_hit_count)`.
 pub fn sanitize_persona_cliches(input: &str) -> (String, u32) {
-    // Fixed phrases & regex patterns common in AI-generated character analysis slop.
-    const REGEX_CLICHES: &[&str] = &[
-        r"某种难以言喻的",
-        r"一丝难以察觉的",
-        r"眼底闪过一丝[^，。；\n]{0,12}",
-        r"悄然拨动了[^，。；\n]{0,10}心弦",
-        r"心中泛起(?:一阵|一丝|层层)?涟漪",
-        r"空气仿佛(?:在此刻)?凝固(?:了)?",
-        r"心跳(?:不由自主地)?漏了一拍",
-        r"仿佛要将[^，。；\n]{1,10}吞噬",
-        r"像一笔[^，。；\n]{0,12}账",
-        r"(?:情感|情绪|信任|好感)(?:账户|账本|天平|筹码|债务)",
-        r"心理债务",
-        r"无形的(?:拉扯感|丝线|枷锁)",
-        r"微妙的拉扯感",
-        r"强烈的宿命感",
-        r"像羽毛般轻柔(?:地)?",
-        r"暗流涌动",
-    ];
-
     let mut text = input.replace("\r\n", "\n");
     let mut hits = 0u32;
-    for pat in REGEX_CLICHES {
-        if let Ok(re) = regex::Regex::new(pat) {
-            let count = re.find_iter(&text).count() as u32;
-            if count > 0 {
-                hits += count;
-                text = re.replace_all(&text, "").into_owned();
-            }
+    for re in PERSONA_CLICHE_REGEXES.iter() {
+        let count = re.find_iter(&text).count() as u32;
+        if count > 0 {
+            hits += count;
+            text = re.replace_all(&text, "").into_owned();
         }
     }
 
@@ -977,4 +982,41 @@ pub fn sanitize_persona_cliches(input: &str) -> (String, u32) {
         collapsed.push(line);
     }
     (collapsed.join("\n").trim().to_string(), hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_persona_cliches_uses_cached_regexes_and_is_idempotent() {
+        let raw = "她眼底闪过一丝复杂，心中泛起一阵涟漪，像是情感账户里的心理债务，暗流涌动。保持客观记录。";
+        let (cleaned, hits) = sanitize_persona_cliches(raw);
+        assert_eq!(hits, 5);
+        assert!(!cleaned.contains("眼底闪过"));
+        assert!(!cleaned.contains("涟漪"));
+        assert!(!cleaned.contains("情感账户"));
+        assert!(!cleaned.contains("心理债务"));
+        assert!(!cleaned.contains("暗流涌动"));
+        assert!(cleaned.contains("保持客观记录。"));
+
+        let (second, second_hits) = sanitize_persona_cliches(&cleaned);
+        assert_eq!(second_hits, 0);
+        assert_eq!(second, cleaned);
+    }
+
+    #[test]
+    fn living_mind_discipline_notes_include_player_agency_and_anti_repetition() {
+        let lite = living_mind_lite_persona_analyzer_config();
+        let lite_note = resolve_effective_discipline_note(&lite).expect("lite note");
+        assert!(lite_note.contains("绝不替{{user}}决定台词、动作或心理"));
+        assert!(lite_note.contains("避免连续多轮重复相同的起手式、感官套话或微动作"));
+        assert!(lite_note.chars().count() <= 160, "lite note length: {}", lite_note.chars().count());
+
+        let deep = living_mind_deep_persona_analyzer_config();
+        let deep_note = resolve_effective_discipline_note(&deep).expect("deep note");
+        assert!(deep_note.contains("绝不替{{user}}决定台词、动作或心理"));
+        assert!(deep_note.contains("避免连续多轮重复相同的起手式、感官套话或微动作"));
+        assert!(deep_note.chars().count() <= 180, "deep note length: {}", deep_note.chars().count());
+    }
 }

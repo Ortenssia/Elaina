@@ -404,11 +404,49 @@ function sanitizeStyleCss(rawCss: string, isInlineDeclaration = false): string {
     : rewriteShadowCssSelectorsAndVh(css);
 }
 
+const SANITIZED_SHADOW_CSS_CACHE_MAX = 128;
+const sanitizedShadowCssCache = new Map<string, string>();
+
+function getSanitizedAndRewrittenShadowCss(
+  rawCss: string,
+  cardId: string | undefined,
+  galleryRev: number,
+): string {
+  if (!rawCss) return "";
+  const hasUrl = /url\s*\(/i.test(rawCss);
+  const cacheKey = hasUrl
+    ? `${cardId ?? ""}\0${galleryRev}\0${rawCss}`
+    : `\0\0${rawCss}`;
+  const cached = sanitizedShadowCssCache.get(cacheKey);
+  if (cached !== undefined) {
+    sanitizedShadowCssCache.delete(cacheKey);
+    sanitizedShadowCssCache.set(cacheKey, cached);
+    return cached;
+  }
+  const sanitized = sanitizeStyleCss(rawCss);
+  const rewritten =
+    sanitized.trim().length > 0 && hasUrl
+      ? rewriteCssUrlsForTheaterMedia(sanitized, { cardId })
+      : sanitized;
+  if (sanitizedShadowCssCache.size >= SANITIZED_SHADOW_CSS_CACHE_MAX) {
+    const oldestKey = sanitizedShadowCssCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      sanitizedShadowCssCache.delete(oldestKey);
+    }
+  }
+  sanitizedShadowCssCache.set(cacheKey, rewritten);
+  return rewritten;
+}
+
 /**
  * Sanitizes static HTML+CSS light-frontend fragments for zero-iframe Shadow DOM rendering.
  * Enforces case-insensitive dangerous-tag stripping, inline handler removal, and strict URL scheme allowlisting.
  */
-function sanitizeStaticLightHtml(rawHtml: string): { styles: string[]; bodyHtml: string } {
+function sanitizeStaticLightHtml(
+  rawHtml: string,
+  cardId: string | undefined,
+  galleryRev: number,
+): { styles: string[]; bodyHtml: string } {
   const parser = new DOMParser();
   const doc = parser.parseFromString(rawHtml, "text/html");
   const styles: string[] = [];
@@ -419,7 +457,7 @@ function sanitizeStaticLightHtml(rawHtml: string): { styles: string[]; bodyHtml:
       st.remove();
       continue;
     }
-    const css = sanitizeStyleCss(st.textContent ?? "");
+    const css = getSanitizedAndRewrittenShadowCss(st.textContent ?? "", cardId, galleryRev);
     if (css.trim()) styles.push(css);
     st.remove();
   }
@@ -489,10 +527,15 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
         shadowRef.current = host.shadowRoot ?? host.attachShadow({ mode: "open" });
       }
       const shadow = shadowRef.current;
+      const activeCardId = getActiveLocalGalleryCardId() ?? undefined;
       const normalizedHtml = normalizeStaticLightHtmlFragment(html);
-      const { styles, bodyHtml } = sanitizeStaticLightHtml(normalizedHtml);
+      const { styles, bodyHtml } = sanitizeStaticLightHtml(
+        normalizedHtml,
+        activeCardId,
+        galleryRev,
+      );
       const hoistedStyles = (sharedStyles ?? [])
-        .map((css) => sanitizeStyleCss(css))
+        .map((css) => getSanitizedAndRewrittenShadowCss(css, activeCardId, galleryRev))
         .filter((css) => css.trim().length > 0);
       const tokens = resolveSmartThemeTokens(stageTheme, cardAccent);
       const smartThemeCss = buildSmartThemeCssBlock(stageTheme, ":host", cardAccent);
@@ -600,14 +643,9 @@ export const TheaterLightShadowWidget: React.FC<TheaterLightShadowWidgetProps> =
         }
       `;
 
-      const activeCardId = getActiveLocalGalleryCardId() ?? undefined;
       const frag = document.createDocumentFragment();
       const mediaRewriteOpts = { cardId: activeCardId };
-      for (const css of [
-        baseReset,
-        ...hoistedStyles.map((s) => rewriteCssUrlsForTheaterMedia(s, mediaRewriteOpts)),
-        ...styles.map((s) => rewriteCssUrlsForTheaterMedia(s, mediaRewriteOpts)),
-      ]) {
+      for (const css of [baseReset, ...hoistedStyles, ...styles]) {
         const styleEl = document.createElement("style");
         styleEl.textContent = css;
         frag.appendChild(styleEl);

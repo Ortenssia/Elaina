@@ -72,6 +72,8 @@ export function useTheaterEventStream({
 }: UseTheaterEventStreamParams): void {
   const onUniversalStatusStateChangeRef = useRef(onUniversalStatusStateChange);
   onUniversalStatusStateChangeRef.current = onUniversalStatusStateChange;
+  const showNoticeRef = useRef(showNotice);
+  showNoticeRef.current = showNotice;
 
   useEffect(() => {
     let unlistenFn: (() => void) | null = null;
@@ -82,7 +84,6 @@ export function useTheaterEventStream({
     let accDisplayText = "";
     let accThinkingText = "";
     let announcedLiveBeatTurnId: string | null = null;
-    let sessionRefreshSeq = 0;
     let pendingProsePayload: {
       sessionId: string | null;
       turnId?: string;
@@ -104,17 +105,100 @@ export function useTheaterEventStream({
       continued: boolean;
     } | null = null;
 
-    const refreshSessionGuarded = (
-      targetSid: string,
-      onApplied?: (fresh: TheaterSession) => void,
-    ) => {
-      const refreshSeq = ++sessionRefreshSeq;
+    // Independent FIFO notice queue so simultaneous background events (e.g. chronicle_archived +
+    // cg_ready + error toasts) never overwrite each other in single-slot overlay notice state.
+    const NOTICE_PACING_MS = 3900;
+    const NOTICE_ERROR_PACING_MS = 6600;
+    const isErrorLikeNotice = (msg: string): boolean =>
+      /失败|异常|未完成|跳过|错误|中止/.test(msg);
+    let noticeQueue: string[] = [];
+    let noticeDrainTimer: number | null = null;
+    let noticeActive = false;
+    let lastShownNotice = "";
+    let noticeQueueSessionId: string | null = activeSessionIdRef.current;
+
+    const clearNoticeQueue = () => {
+      if (noticeDrainTimer !== null) {
+        window.clearTimeout(noticeDrainTimer);
+        noticeDrainTimer = null;
+      }
+      noticeQueue = [];
+      noticeActive = false;
+      lastShownNotice = "";
+    };
+
+    const drainNextNotice = () => {
+      noticeDrainTimer = null;
+      if (disposed || noticeQueueSessionId !== activeSessionIdRef.current) {
+        clearNoticeQueue();
+        return;
+      }
+      const nextMsg = noticeQueue.shift();
+      if (!nextMsg) {
+        noticeActive = false;
+        lastShownNotice = "";
+        return;
+      }
+      noticeActive = true;
+      lastShownNotice = nextMsg;
+      showNoticeRef.current(nextMsg);
+      const pacingMs = isErrorLikeNotice(nextMsg)
+        ? NOTICE_ERROR_PACING_MS
+        : NOTICE_PACING_MS;
+      noticeDrainTimer = window.setTimeout(drainNextNotice, pacingMs);
+    };
+
+    const enqueueNotice = (msg: string, targetSid?: string | null) => {
+      if (disposed) return;
+      const trimmed = msg.trim();
+      if (!trimmed) return;
+      const currentSid = activeSessionIdRef.current;
+      if (targetSid && targetSid !== currentSid) return;
+      if (noticeQueueSessionId !== currentSid) {
+        clearNoticeQueue();
+        noticeQueueSessionId = currentSid;
+      }
+      if (!noticeActive) {
+        noticeActive = true;
+        lastShownNotice = trimmed;
+        showNoticeRef.current(trimmed);
+        const pacingMs = isErrorLikeNotice(trimmed)
+          ? NOTICE_ERROR_PACING_MS
+          : NOTICE_PACING_MS;
+        noticeDrainTimer = window.setTimeout(drainNextNotice, pacingMs);
+        return;
+      }
+      if (lastShownNotice === trimmed || noticeQueue.includes(trimmed)) {
+        return;
+      }
+      noticeQueue.push(trimmed);
+    };
+
+    // 120ms leading-window coalescing + single-flight dedup + trailing dirty pass so
+    // bursty post-turn background events trigger 1 `getSession` instead of 4x parallel RPCs
+    // while guaranteeing attached notices (`chronicle_archived`, `cg_ready`, etc.) are never dropped.
+    const COALESCE_MS = 120;
+    let refreshTimer: number | null = null;
+    let refreshInFlightSid: string | null = null;
+    let refreshDirtySid: string | null = null;
+    let pendingNotices: Array<{ sid: string; msg: string }> = [];
+
+    const runRefresh = () => {
+      refreshTimer = null;
+      const targetSid = refreshDirtySid;
+      refreshDirtySid = null;
+      if (disposed || !targetSid || activeSessionIdRef.current !== targetSid) {
+        pendingNotices = [];
+        return;
+      }
+      const batchNotices = pendingNotices.filter((item) => item.sid === targetSid);
+      pendingNotices = pendingNotices.filter((item) => item.sid !== targetSid);
       const loadSeqAtStart = sessionLoadSeqRef?.current;
+      refreshInFlightSid = targetSid;
       void theaterApi
         .getSession(targetSid)
         .then((fresh) => {
           if (disposed) return;
-          if (refreshSeq !== sessionRefreshSeq) return;
           if (activeSessionIdRef.current !== targetSid) return;
           if (
             sessionLoadSeqRef &&
@@ -124,9 +208,49 @@ export function useTheaterEventStream({
             return;
           }
           setActiveSession(fresh);
-          onApplied?.(fresh);
+          for (const item of batchNotices) {
+            enqueueNotice(item.msg, targetSid);
+          }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!disposed && refreshDirtySid === targetSid && batchNotices.length > 0) {
+            for (let i = batchNotices.length - 1; i >= 0; i--) {
+              const item = batchNotices[i];
+              if (!pendingNotices.some((p) => p.sid === item.sid && p.msg === item.msg)) {
+                pendingNotices.unshift(item);
+              }
+            }
+          }
+        })
+        .finally(() => {
+          if (refreshInFlightSid === targetSid) {
+            refreshInFlightSid = null;
+          }
+          if (!disposed && refreshDirtySid && refreshTimer === null) {
+            refreshTimer = window.setTimeout(runRefresh, COALESCE_MS);
+          }
+        });
+    };
+
+    const refreshSessionGuarded = (targetSid: string, noticeMsg?: string) => {
+      if (disposed || !targetSid) return;
+      if (pendingNotices.length > 0) {
+        pendingNotices = pendingNotices.filter((item) => item.sid === targetSid);
+      }
+      if (noticeMsg && noticeMsg.trim()) {
+        const trimmed = noticeMsg.trim();
+        if (!pendingNotices.some((item) => item.sid === targetSid && item.msg === trimmed)) {
+          pendingNotices.push({ sid: targetSid, msg: trimmed });
+        }
+      }
+      if (refreshInFlightSid === targetSid) {
+        refreshDirtySid = targetSid;
+        return;
+      }
+      refreshDirtySid = targetSid;
+      if (refreshTimer === null) {
+        refreshTimer = window.setTimeout(runRefresh, COALESCE_MS);
+      }
     };
 
     const cancelPendingProseRaf = () => {
@@ -297,7 +421,7 @@ export function useTheaterEventStream({
       } else if (status === "error") {
         onUniversalStatusStateChangeRef.current?.(false);
         refreshSessionGuarded(sessionId);
-        showNotice(`通用状态栏后台推演未完成：${errMsg || "未知错误"}`);
+        enqueueNotice(`通用状态栏后台推演未完成：${errMsg || "未知错误"}`, sessionId);
       }
     };
 
@@ -347,7 +471,7 @@ export function useTheaterEventStream({
           if (isCurrent) {
             if (!onPersonaAnalyzerStatusChange) setPersonaAnalyzerRunning?.(false);
             const errMsg = typeof p.error === "string" && p.error.trim() ? p.error.trim() : "未知错误";
-            showNotice(`动态人设后台分析未完成：${errMsg}`);
+            enqueueNotice(`动态人设后台分析未完成：${errMsg}`, p.sessionId);
           }
         }
         return;
@@ -530,9 +654,7 @@ export function useTheaterEventStream({
         );
       } else if (p.event === "cg_ready" && typeof p.sessionId === "string") {
         if (activeSessionIdRef.current === p.sessionId) {
-          refreshSessionGuarded(p.sessionId, () => {
-            showNotice("后台已自动绘就本幕插画并镶入书页");
-          });
+          refreshSessionGuarded(p.sessionId, "后台已自动绘就本幕插画并镶入书页");
         }
       } else if (p.event === "inline_cg_updated" && typeof p.sessionId === "string") {
         if (activeSessionIdRef.current === p.sessionId) {
@@ -541,7 +663,7 @@ export function useTheaterEventStream({
       } else if (p.event === "cg_error" && typeof p.sessionId === "string") {
         if (activeSessionIdRef.current === p.sessionId) {
           const errMsg = typeof p.error === "string" && p.error.trim() ? p.error.trim() : "未知原因";
-          showNotice(`后台自动绘插画跳过：${errMsg}`);
+          enqueueNotice(`后台自动绘插画跳过：${errMsg}`, p.sessionId);
         }
       } else if (p.event === "chronicle_archived" && typeof p.sessionId === "string") {
         if (activeSessionIdRef.current === p.sessionId) {
@@ -549,15 +671,11 @@ export function useTheaterEventStream({
             typeof (p.entry as { title?: string } | undefined)?.title === "string"
               ? (p.entry as { title: string }).title
               : "新卷宗小结";
-          refreshSessionGuarded(p.sessionId, () => {
-            showNotice(`后台已自动归档「${title}」并隐藏旧幕原文`);
-          });
+          refreshSessionGuarded(p.sessionId, `后台已自动归档「${title}」并隐藏旧幕原文`);
         }
       } else if (p.event === "chronicle_consolidated" && typeof p.sessionId === "string") {
         if (activeSessionIdRef.current === p.sessionId) {
-          refreshSessionGuarded(p.sessionId, () => {
-            showNotice("后台已自动将多份小结归并为阶段大总结");
-          });
+          refreshSessionGuarded(p.sessionId, "后台已自动将多份小结归并为阶段大总结");
         }
       } else if (p.event === "memory_tables_updated" && typeof p.sessionId === "string") {
         if (activeSessionIdRef.current === p.sessionId) {
@@ -604,6 +722,14 @@ export function useTheaterEventStream({
 
     return () => {
       disposed = true;
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+      refreshInFlightSid = null;
+      refreshDirtySid = null;
+      pendingNotices = [];
+      clearNoticeQueue();
       cancelPendingProseRaf();
       unlistenFn?.();
       unlistenUniversalFn?.();

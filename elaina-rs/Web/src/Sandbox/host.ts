@@ -3160,8 +3160,36 @@ async function mountHtmlFragmentInto(
         patchJqueryLoad();
         continue;
       }
+      const EXTERNAL_SCRIPT_TIMEOUT_MS = 8000;
       await new Promise<void>((resolve) => {
+        let settled = false;
+        let timeoutId = 0;
         const el = document.createElement("script");
+        const finish = (failed: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (timeoutId) {
+            window.clearTimeout(timeoutId);
+            timeoutId = 0;
+          }
+          el.onload = null;
+          el.onerror = null;
+          if (failed) {
+            diagnostics.recordFailedUrl(resolveRemoteUrl(rawSrc, baseUrl));
+            // Prevent uncaught `ReferenceError: tailwind is not defined` on cards that run
+            // `tailwind.config = {...}` immediately after an offline/blocked Tailwind Play CDN tag.
+            if (/tailwindcss/i.test(rawSrc)) {
+              const w = window as unknown as Record<string, unknown>;
+              if (typeof w.tailwind === "undefined") {
+                w.tailwind = { config: {} };
+              }
+            }
+          } else {
+            patchJqueryLoad();
+            reportHeight(rpc);
+          }
+          resolve();
+        };
         for (const attr of Array.from(orig.attributes)) {
           const lname = attr.name.toLowerCase();
           if (lname === "defer" || lname === "async" || lname === "src") continue;
@@ -3172,23 +3200,9 @@ async function mountHtmlFragmentInto(
         }
         el.src = rewritten.url;
         el.async = false;
-        el.onload = () => {
-          patchJqueryLoad();
-          reportHeight(rpc);
-          resolve();
-        };
-        el.onerror = () => {
-          diagnostics.recordFailedUrl(resolveRemoteUrl(rawSrc, baseUrl));
-          // Prevent uncaught `ReferenceError: tailwind is not defined` on cards that run
-          // `tailwind.config = {...}` immediately after an offline/blocked Tailwind Play CDN tag.
-          if (/tailwindcss/i.test(rawSrc)) {
-            const w = window as unknown as Record<string, unknown>;
-            if (typeof w.tailwind === "undefined") {
-              w.tailwind = { config: {} };
-            }
-          }
-          resolve();
-        };
+        el.onload = () => finish(false);
+        el.onerror = () => finish(true);
+        timeoutId = window.setTimeout(() => finish(true), EXTERNAL_SCRIPT_TIMEOUT_MS);
         document.body.appendChild(el);
       });
     } else {
@@ -3596,8 +3610,12 @@ export function bootSandboxHost(): void {
   installDynamicModuleScriptHook();
   let resizeObserver: ResizeObserver | null = null;
   let mutationObserver: MutationObserver | null = null;
+  let overlayObserver: MutationObserver | null = null;
   let sessionStyleObserver: MutationObserver | null = null;
   let sessionStyleDebounceTimer = 0;
+  let earlyHealthTimer = 0;
+  let settledHealthTimer = 0;
+  let teardownDone = false;
   let lastEmittedSessionStylesSig = "";
   let sessionHasDomObserver = false;
   let sessionInjectedStyleCount = 0;
@@ -3924,7 +3942,7 @@ export function bootSandboxHost(): void {
     // Document-level: cards may append overlays to <body> outside the mount root.
     // Feed ONLY newly added (including nested modal descendants) or style/class-mutated elements
     // to `overlayPinner` so animated Vue/React cards never trigger O(N) `querySelectorAll("*")` forced reflows.
-    const overlayObserver = new MutationObserver((mutations) => {
+    overlayObserver = new MutationObserver((mutations) => {
       const candidates: HTMLElement[] = [];
       let hadRemovalWhilePinned = false;
       for (const m of mutations) {
@@ -4311,13 +4329,19 @@ export function bootSandboxHost(): void {
       });
     }
     rpc.post({ type: "elaina_sandbox_diagnostics", diagnostics: diagnostics.getSnapshot() });
-    window.setTimeout(() => {
+    if (earlyHealthTimer) window.clearTimeout(earlyHealthTimer);
+    if (settledHealthTimer) window.clearTimeout(settledHealthTimer);
+    earlyHealthTimer = window.setTimeout(() => {
+      earlyHealthTimer = 0;
+      if (teardownDone) return;
       rpc.post({
         type: "elaina_sandbox_health",
         health: measureSandboxHealth(getLiveMountRoot(), diagnostics, "early"),
       });
     }, 900);
-    window.setTimeout(() => {
+    settledHealthTimer = window.setTimeout(() => {
+      settledHealthTimer = 0;
+      if (teardownDone) return;
       rpc.post({
         type: "elaina_sandbox_health",
         health: measureSandboxHealth(getLiveMountRoot(), diagnostics, "settled"),
@@ -4327,8 +4351,85 @@ export function bootSandboxHost(): void {
 
   let hasReceivedMount = false;
   let readyRetryTimer = 0;
+  let rpcUnsubscribe: (() => void) | null = null;
 
-  rpc.listen((msg: HostToSandboxMessage) => {
+  const performTeardown = () => {
+    if (teardownDone) return;
+    teardownDone = true;
+    scriptsReady = false;
+    pendingBusMessages.length = 0;
+    if (readyRetryTimer) {
+      window.clearInterval(readyRetryTimer);
+      readyRetryTimer = 0;
+    }
+    if (sessionStyleDebounceTimer) {
+      window.clearTimeout(sessionStyleDebounceTimer);
+      sessionStyleDebounceTimer = 0;
+    }
+    if (earlyHealthTimer) {
+      window.clearTimeout(earlyHealthTimer);
+      earlyHealthTimer = 0;
+    }
+    if (settledHealthTimer) {
+      window.clearTimeout(settledHealthTimer);
+      settledHealthTimer = 0;
+    }
+    try {
+      resizeObserver?.disconnect();
+    } catch {
+      // ignore
+    }
+    resizeObserver = null;
+    try {
+      mutationObserver?.disconnect();
+    } catch {
+      // ignore
+    }
+    mutationObserver = null;
+    try {
+      overlayObserver?.disconnect();
+    } catch {
+      // ignore
+    }
+    overlayObserver = null;
+    try {
+      sessionStyleObserver?.disconnect();
+    } catch {
+      // ignore
+    }
+    sessionStyleObserver = null;
+    try {
+      bridge?.dispose?.();
+    } catch {
+      // ignore
+    }
+    try {
+      for (const media of Array.from(document.querySelectorAll<HTMLMediaElement>("audio, video"))) {
+        try {
+          media.pause();
+          media.removeAttribute("src");
+          media.load();
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      rpcUnsubscribe?.();
+    } catch {
+      // ignore
+    }
+    rpcUnsubscribe = null;
+  };
+  window.addEventListener("pagehide", performTeardown, { once: true });
+
+  rpcUnsubscribe = rpc.listen((msg: HostToSandboxMessage) => {
+    if ((msg as { type?: string }).type === "elaina_sandbox_teardown") {
+      performTeardown();
+      return;
+    }
     if (msg.type === "elaina_sandbox_mount") {
       hasReceivedMount = true;
       if (readyRetryTimer) {

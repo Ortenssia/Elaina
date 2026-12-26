@@ -89,6 +89,10 @@ export default function WorldbooksTab({
   const [wbCategoryFilter, setWbCategoryFilter] = useState<
     "all" | "general" | "card_bound" | "model_patch" | "gvu_plugin"
   >("all");
+  const [entrySearch, setEntrySearch] = useState<string>("");
+  const [entryStatusFilter, setEntryStatusFilter] = useState<
+    "all" | "constant" | "triggered" | "disabled"
+  >("all");
 
   const wbImportRef = useRef<HTMLInputElement | null>(null);
   const wbTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -483,7 +487,33 @@ export default function WorldbooksTab({
     }
   }, [selectedWbKey, worldbooks, effectiveActiveCard, hydrateSlimCard]);
 
+  useEffect(() => {
+    setEntrySearch("");
+    setEntryStatusFilter("all");
+  }, [selectedWbKey]);
+
   const currentEntries = isEditingCardLore ? cardLoreDraft : (wbDraft?.entries ?? []);
+  const filteredEntries = useMemo(() => {
+    const q = entrySearch.trim().toLowerCase();
+    return currentEntries.filter((e) => {
+      if (entryStatusFilter === "constant" && (e.enabled === false || !e.constant)) {
+        return false;
+      }
+      if (entryStatusFilter === "triggered" && (e.enabled === false || Boolean(e.constant))) {
+        return false;
+      }
+      if (entryStatusFilter === "disabled" && e.enabled !== false) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        (e.name ?? "").toLowerCase().includes(q) ||
+        (e.keys ?? []).some((k) => k.toLowerCase().includes(q)) ||
+        (e.secondaryKeys ?? []).some((k) => k.toLowerCase().includes(q)) ||
+        (e.content ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [currentEntries, entrySearch, entryStatusFilter]);
   const activeEntry = currentEntries.find((e) => e.id === selectedEntryId) ?? null;
 
   const activeWbEntryScrollKey =
@@ -495,22 +525,28 @@ export default function WorldbooksTab({
     el.scrollTop = wbScrollMapRef.current.get(activeWbEntryScrollKey) ?? 0;
   }, [activeWbEntryScrollKey, wbScrollMapRef]);
 
-  const updateActiveEntry = (patch: Partial<TheaterLorebookEntry>) => {
-    if (!selectedEntryId || isSelectedWbHydrating) return;
+  const updateEntryById = (entryId: string, patch: Partial<TheaterLorebookEntry>) => {
+    if (!entryId || isSelectedWbHydrating) return;
     if (isEditingCardLore) {
+      if (!effectiveActiveCard || effectiveActiveCard.isSummary) return;
       setCardLoreDraft((prev) =>
-        prev.map((e) => (e.id === selectedEntryId ? { ...e, ...patch } : e)),
+        prev.map((e) => (e.id === entryId ? { ...e, ...patch } : e)),
       );
     } else {
       setWbDraft((prev) =>
-        prev
+        prev && !prev.slim
           ? {
               ...prev,
-              entries: prev.entries.map((e) => (e.id === selectedEntryId ? { ...e, ...patch } : e)),
+              entries: prev.entries.map((e) => (e.id === entryId ? { ...e, ...patch } : e)),
             }
           : prev,
       );
     }
+  };
+
+  const updateActiveEntry = (patch: Partial<TheaterLorebookEntry>) => {
+    if (!selectedEntryId) return;
+    updateEntryById(selectedEntryId, patch);
   };
 
   const addLoreEntry = () => {
@@ -1287,9 +1323,88 @@ export default function WorldbooksTab({
               <button type="button" onClick={addLoreEntry} className={`${btnInk} mb-2 w-full`}>
                 + 新增词条
               </button>
+              {/* Compact Entry Search + Status Filter */}
+              <div className="mb-2 space-y-1.5">
+                <div className="relative">
+                  <input
+                    type="text"
+                    className={`${inputCls} !py-1 !text-[12px] ${entrySearch ? "!pr-6" : ""}`}
+                    placeholder="搜索词条名 / 关键词 / 正文…"
+                    value={entrySearch}
+                    onChange={(e) => setEntrySearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && entrySearch) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setEntrySearch("");
+                      }
+                    }}
+                  />
+                  {entrySearch && (
+                    <button
+                      type="button"
+                      aria-label="清空词条搜索"
+                      onClick={() => setEntrySearch("")}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1 text-[11px] text-[#8B7658] hover:text-[#2E2317] cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-4 gap-1 text-[11px]">
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["constant", "常驻"],
+                      ["triggered", "触发"],
+                      ["disabled", "停用"],
+                    ] as const
+                  ).map(([key, label]) => {
+                    const active = entryStatusFilter === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setEntryStatusFilter(key)}
+                        className={`rounded-[5px] border py-0.5 text-center transition-colors cursor-pointer ${
+                          active
+                            ? isDarkCodex
+                              ? "border-amber-400/50 bg-amber-500/20 font-medium text-amber-100"
+                              : "border-[#9C3B3B]/60 bg-[#F4E3D7] font-medium text-[#7F2A2A]"
+                            : isDarkCodex
+                              ? "border-slate-700/80 bg-[#1B1E26] text-slate-300 hover:text-white"
+                              : "border-[#E4D6BA] bg-[#FFFDF8] text-[#6D5A42] hover:border-[#C5AE86]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {(entrySearch || entryStatusFilter !== "all") && (
+                  <div className="flex items-center justify-between px-0.5 text-[11px] text-[#8B7658]">
+                    <span>
+                      显示 {filteredEntries.length}/{currentEntries.length} 条
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEntrySearch("");
+                        setEntryStatusFilter("all");
+                      }}
+                      className="text-[#8E3535] hover:underline cursor-pointer"
+                    >
+                      重置
+                    </button>
+                  </div>
+                )}
+              </div>
               <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
-                {currentEntries.map((e) => {
+                {filteredEntries.map((e) => {
                   const sel = e.id === selectedEntryId;
+                  const entryReadOnly =
+                    isSelectedWbHydrating ||
+                    (isEditingCardLore && Boolean(effectiveActiveCard?.isSummary));
                   const firstLine =
                     e.content
                       .split(/\r?\n/)
@@ -1306,31 +1421,54 @@ export default function WorldbooksTab({
                         ? firstLine
                         : `${e.content.length} 字`;
                   return (
-                    <button
+                    <div
                       key={e.id}
-                      type="button"
-                      onClick={() => setSelectedEntryId(e.id)}
-                      className={`w-full rounded-[7px] border px-2.5 py-2 text-left text-[12.5px] transition-colors cursor-pointer ${
+                      className={`flex w-full items-start gap-1.5 rounded-[7px] border px-2.5 py-2 text-left text-[12.5px] transition-colors ${
                         sel
                           ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
                           : "border-[#E8DAC0] bg-[#FFFDF8] hover:border-[#C5AE86]"
                       } ${e.enabled === false ? "opacity-55" : ""}`}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="truncate font-medium text-[#2E2317]">{displayTitle}</span>
-                        {e.constant && (
-                          <span className="shrink-0 rounded bg-[#E6ECF6] px-1.5 py-0.5 text-[11.5px] text-[#334A78]">
-                            常驻
+                      <input
+                        type="checkbox"
+                        className={`${checkCls} mt-0.5 shrink-0`}
+                        checked={e.enabled !== false}
+                        disabled={entryReadOnly}
+                        aria-label={`启用或停用词条 ${displayTitle}`}
+                        onChange={(ev) =>
+                          updateEntryById(e.id, { enabled: ev.target.checked })
+                        }
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEntryId(e.id)}
+                        className="min-w-0 flex-1 bg-transparent text-left cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="truncate font-medium text-[#2E2317]">
+                            {displayTitle}
                           </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 truncate text-[12px] text-[#8B7658]">{subline}</div>
-                    </button>
+                          {e.constant && (
+                            <span className="shrink-0 rounded bg-[#E6ECF6] px-1.5 py-0.5 text-[11.5px] text-[#334A78]">
+                              常驻
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate text-[12px] text-[#8B7658]">
+                          {subline}
+                        </div>
+                      </button>
+                    </div>
                   );
                 })}
                 {currentEntries.length === 0 && (
                   <div className="p-3 text-center text-[12.5px] text-[#8E795C]">
                     暂无词条，点击上方新增。
+                  </div>
+                )}
+                {currentEntries.length > 0 && filteredEntries.length === 0 && (
+                  <div className="p-3 text-center text-[12px] text-[#8E795C]">
+                    当前筛选条件下无匹配词条。
                   </div>
                 )}
               </div>

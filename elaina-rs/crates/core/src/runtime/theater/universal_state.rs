@@ -3,14 +3,21 @@
 
 use super::*;
 
-pub use crate::domain::stage::{
-    apply_universal_state_patch, format_universal_state_d2_projection, infer_universal_theme,
-    parse_universal_state_patch, TheaterUniversalCharacterPatch, TheaterUniversalCharacterState,
-    TheaterUniversalEventPatch, TheaterUniversalEventRecord, TheaterUniversalLocationNode,
-    TheaterUniversalLocationPatch, TheaterUniversalRelationship, TheaterUniversalRelationshipPatch,
-    TheaterUniversalScenePatch, TheaterUniversalSceneState, TheaterUniversalStatePatch,
-    TheaterUniversalStatusConfig, TheaterUniversalStatusUpdateMode, TheaterUniversalTheme,
-    TheaterUniversalWorldState,
+#[allow(unused_imports)]
+pub use crate::domain::stage::universal_state::{
+    apply_universal_state_patch, apply_universal_state_patch_with_node,
+    collect_concealed_detail_tokens, collect_unaware_commitment_tokens,
+    format_commitments_readonly_summary, format_universal_state_d2_projection,
+    format_universal_state_d2_projection_with_perspective, infer_universal_theme,
+    offscreen_character_names, parse_universal_state_patch, present_non_player_actors,
+    unaware_commitment_origin_node_ids, TheaterAwarenessLevel, TheaterCommitmentStatus,
+    TheaterEpistemicView, TheaterEpistemicViewPatch, TheaterNarrativePerspectiveMode,
+    TheaterUniversalCharacterPatch, TheaterUniversalCharacterState, TheaterUniversalCommitment,
+    TheaterUniversalCommitmentPatch, TheaterUniversalEventPatch, TheaterUniversalEventRecord,
+    TheaterUniversalLocationNode, TheaterUniversalLocationPatch, TheaterUniversalRelationship,
+    TheaterUniversalRelationshipPatch, TheaterUniversalScenePatch, TheaterUniversalSceneState,
+    TheaterUniversalStatePatch, TheaterUniversalStatusConfig, TheaterUniversalStatusUpdateMode,
+    TheaterUniversalTheme, TheaterUniversalWorldState,
 };
 
 const MAX_UNIVERSAL_INCREMENTAL_FLOORS: usize = 12;
@@ -229,6 +236,30 @@ fn find_relationship_index_local(
                 || (r.source_name.eq_ignore_ascii_case(tgt)
                     && r.target_name.eq_ignore_ascii_case(src))
         }) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn find_commitment_index_local(
+    commitments: &[TheaterUniversalCommitment],
+    id: Option<&str>,
+    title: Option<&str>,
+) -> Option<usize> {
+    if let Some(cid) = non_empty_trimmed(id) {
+        if let Some(idx) = commitments
+            .iter()
+            .position(|c| c.id.eq_ignore_ascii_case(cid))
+        {
+            return Some(idx);
+        }
+    }
+    if let Some(ctitle) = non_empty_trimmed(title) {
+        if let Some(idx) = commitments
+            .iter()
+            .position(|c| c.title.eq_ignore_ascii_case(ctitle))
+        {
             return Some(idx);
         }
     }
@@ -650,6 +681,109 @@ fn record_manual_universal_edit(
         }
     }
 
+    // 5. Commitment & epistemic view diffs
+    let cmt_prefixes = |cmt: &TheaterUniversalCommitment| -> Vec<String> {
+        let mut out = Vec::new();
+        if !cmt.id.trim().is_empty() {
+            out.push(format!("cmt:{}", cmt.id.trim().to_ascii_lowercase()));
+        }
+        if !cmt.title.trim().is_empty() {
+            let k = format!("cmt:{}", cmt.title.trim().to_ascii_lowercase());
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        out
+    };
+    for old_cmt in &prev.commitments {
+        let prefixes = cmt_prefixes(old_cmt);
+        let Some(idx) = find_commitment_index_local(
+            &next.commitments,
+            non_empty_trimmed(Some(old_cmt.id.as_str())),
+            non_empty_trimmed(Some(old_cmt.title.as_str())),
+        ) else {
+            mark_manual_keys(rec, rev, &prefixes, "deleted");
+            continue;
+        };
+        let new_cmt = &next.commitments[idx];
+        let mut all_prefixes = prefixes;
+        for p in cmt_prefixes(new_cmt) {
+            if !all_prefixes.contains(&p) {
+                all_prefixes.push(p);
+            }
+        }
+        if old_cmt.title.trim() != new_cmt.title.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "title");
+        }
+        if old_cmt.detail.trim() != new_cmt.detail.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "detail");
+        }
+        if old_cmt.deadline.trim() != new_cmt.deadline.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "deadline");
+        }
+        if old_cmt.status != new_cmt.status {
+            mark_manual_keys(rec, rev, &all_prefixes, "status");
+        }
+        if old_cmt.status_note.trim() != new_cmt.status_note.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "status_note");
+        }
+        for old_ep in &old_cmt.epistemic {
+            let actor_k = format!("epi:{}", old_ep.actor.trim().to_ascii_lowercase());
+            let matched = new_cmt
+                .epistemic
+                .iter()
+                .find(|e| e.actor.trim().eq_ignore_ascii_case(old_ep.actor.trim()));
+            let changed = match matched {
+                None => true,
+                Some(new_ep) => {
+                    old_ep.level != new_ep.level
+                        || old_ep.source.trim() != new_ep.source.trim()
+                        || old_ep.known_detail.trim() != new_ep.known_detail.trim()
+                        || old_ep.blind_spot.trim() != new_ep.blind_spot.trim()
+                }
+            };
+            if changed {
+                mark_manual_keys(rec, rev, &all_prefixes, &actor_k);
+            }
+        }
+        for new_ep in &new_cmt.epistemic {
+            let exists = old_cmt
+                .epistemic
+                .iter()
+                .any(|e| e.actor.trim().eq_ignore_ascii_case(new_ep.actor.trim()));
+            if !exists {
+                let actor_k = format!("epi:{}", new_ep.actor.trim().to_ascii_lowercase());
+                mark_manual_keys(rec, rev, &all_prefixes, &actor_k);
+            }
+        }
+    }
+    for new_cmt in &next.commitments {
+        if find_commitment_index_local(
+            &prev.commitments,
+            non_empty_trimmed(Some(new_cmt.id.as_str())),
+            non_empty_trimmed(Some(new_cmt.title.as_str())),
+        )
+        .is_none()
+        {
+            let prefixes = cmt_prefixes(new_cmt);
+            mark_manual_keys(rec, rev, &prefixes, "status");
+            if !new_cmt.deadline.trim().is_empty() {
+                mark_manual_keys(rec, rev, &prefixes, "deadline");
+            }
+            if !new_cmt.detail.trim().is_empty() {
+                mark_manual_keys(rec, rev, &prefixes, "detail");
+            }
+            for new_ep in &new_cmt.epistemic {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &prefixes,
+                    &format!("epi:{}", new_ep.actor.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+    }
+
     rev
 }
 
@@ -747,6 +881,7 @@ fn build_prefixed_keys(prefixes: &[String], suffix: &str) -> Vec<String> {
 /// - Entities, promises, inventory items, location details, and events that existed in `base`
 ///   and were removed in `current` are NEVER resurrected by a stale sidecar patch.
 /// - Unconflicted additions and untouched fields still merge cleanly.
+#[allow(dead_code)]
 pub(crate) fn apply_universal_state_patch_with_base(
     state: &mut TheaterUniversalWorldState,
     base: &TheaterUniversalWorldState,
@@ -754,6 +889,18 @@ pub(crate) fn apply_universal_state_patch_with_base(
     now_ts: u64,
     manual_guard: Option<(&ManualUniversalEditRecord, u64)>,
 ) -> usize {
+    apply_universal_state_patch_with_base_and_node(state, base, patch, now_ts, manual_guard, None)
+}
+
+pub(crate) fn apply_universal_state_patch_with_base_and_node(
+    state: &mut TheaterUniversalWorldState,
+    base: &TheaterUniversalWorldState,
+    patch: &TheaterUniversalStatePatch,
+    now_ts: u64,
+    manual_guard: Option<(&ManualUniversalEditRecord, u64)>,
+    source_node_id: Option<&str>,
+) -> usize {
+    let source_node = non_empty_trimmed(source_node_id).map(ToOwned::to_owned);
     let mut changes = 0usize;
 
     // 1. Locations
@@ -1722,6 +1869,312 @@ pub(crate) fn apply_universal_state_patch_with_base(
         state.scene.recent_events.drain(..excess);
     }
 
+    // 6. Structured Commitments & Epistemic Views (3-way conflict-safe + provenance + legacy promise pruning)
+    let mut closed_commitments_to_reconcile: Vec<TheaterUniversalCommitment> = Vec::new();
+    for cmt_patch in &patch.commitments {
+        let patch_id = non_empty_trimmed(cmt_patch.id.as_deref());
+        let patch_title = non_empty_trimmed(cmt_patch.title.as_deref());
+        if patch_id.is_none() && patch_title.is_none() {
+            continue;
+        }
+        let base_idx = find_commitment_index_local(&base.commitments, patch_id, patch_title);
+        let curr_idx = find_commitment_index_local(&state.commitments, patch_id, patch_title);
+
+        let mut candidate_prefixes = Vec::new();
+        if let Some(id) = patch_id {
+            candidate_prefixes.push(format!("cmt:{}", id.to_ascii_lowercase()));
+        }
+        if let Some(title) = patch_title {
+            let k = format!("cmt:{}", title.to_ascii_lowercase());
+            if !candidate_prefixes.contains(&k) {
+                candidate_prefixes.push(k);
+            }
+        }
+        if let Some(bi) = base_idx {
+            let b = &base.commitments[bi];
+            for raw in [&b.id, &b.title] {
+                if !raw.trim().is_empty() {
+                    let k = format!("cmt:{}", raw.trim().to_ascii_lowercase());
+                    if !candidate_prefixes.contains(&k) {
+                        candidate_prefixes.push(k);
+                    }
+                }
+            }
+        }
+
+        if cmt_patch.remove {
+            if let Some(ci) = curr_idx {
+                if base_idx.is_some()
+                    && !any_manual_touched(
+                        manual_guard,
+                        &build_prefixed_keys(&candidate_prefixes, "deleted"),
+                    )
+                    && !any_manual_touched(
+                        manual_guard,
+                        &build_prefixed_keys(&candidate_prefixes, "status"),
+                    )
+                {
+                    state.commitments.remove(ci);
+                    changes += 1;
+                }
+            }
+            continue;
+        }
+
+        // Deleted-entity protection: existed in base (or manually deleted) and absent in current -> never resurrect.
+        if curr_idx.is_none()
+            && (base_idx.is_some()
+                || any_manual_touched(
+                    manual_guard,
+                    &build_prefixed_keys(&candidate_prefixes, "deleted"),
+                ))
+        {
+            continue;
+        }
+
+        let (idx, newly_created) = if let Some(existing_idx) = curr_idx {
+            (existing_idx, false)
+        } else {
+            let new_title = patch_title
+                .or(patch_id)
+                .unwrap_or("未命名约定")
+                .to_string();
+            let new_id = patch_id
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| deterministic_slug_id_local("cmt", &new_title));
+            state.commitments.push(TheaterUniversalCommitment {
+                id: new_id,
+                title: new_title,
+                detail: String::new(),
+                deadline: String::new(),
+                status: cmt_patch.status.unwrap_or_default(),
+                status_note: String::new(),
+                parties: Vec::new(),
+                origin_node_id: source_node.clone(),
+                updated_node_id: source_node.clone(),
+                epistemic: Vec::new(),
+            });
+            changes += 1;
+            (state.commitments.len() - 1, true)
+        };
+
+        let base_cmt = base_idx.map(|i| &base.commitments[i]).or_else(|| {
+            let cur = &state.commitments[idx];
+            find_commitment_index_local(
+                &base.commitments,
+                non_empty_trimmed(Some(cur.id.as_str())),
+                non_empty_trimmed(Some(cur.title.as_str())),
+            )
+            .map(|i| &base.commitments[i])
+        });
+
+        let cur_id = state.commitments[idx].id.clone();
+        let cur_title = state.commitments[idx].title.clone();
+        for raw in [&cur_id, &cur_title] {
+            if !raw.trim().is_empty() {
+                let k = format!("cmt:{}", raw.trim().to_ascii_lowercase());
+                if !candidate_prefixes.contains(&k) {
+                    candidate_prefixes.push(k);
+                }
+            }
+        }
+
+        let cmt = &mut state.commitments[idx];
+        let mut cmt_mutated = newly_created;
+
+        if !newly_created
+            && overwrite_str_if_untouched(
+                &mut cmt.title,
+                base_cmt.map(|b| b.title.as_str()).unwrap_or(""),
+                patch_title,
+                manual_guard,
+                &build_prefixed_keys(&candidate_prefixes, "title"),
+            )
+        {
+            changes += 1;
+            cmt_mutated = true;
+        }
+        if overwrite_str_if_untouched(
+            &mut cmt.detail,
+            base_cmt.map(|b| b.detail.as_str()).unwrap_or(""),
+            cmt_patch.detail.as_deref(),
+            manual_guard,
+            &build_prefixed_keys(&candidate_prefixes, "detail"),
+        ) {
+            changes += 1;
+            cmt_mutated = true;
+        }
+        if overwrite_str_if_untouched(
+            &mut cmt.deadline,
+            base_cmt.map(|b| b.deadline.as_str()).unwrap_or(""),
+            cmt_patch.deadline.as_deref(),
+            manual_guard,
+            &build_prefixed_keys(&candidate_prefixes, "deadline"),
+        ) {
+            changes += 1;
+            cmt_mutated = true;
+        }
+        if !newly_created {
+            if let Some(next_status) = cmt_patch.status {
+                let base_status = base_cmt.map(|b| b.status).unwrap_or_default();
+                if cmt.status != next_status
+                    && cmt.status == base_status
+                    && !any_manual_touched(
+                        manual_guard,
+                        &build_prefixed_keys(&candidate_prefixes, "status"),
+                    )
+                {
+                    cmt.status = next_status;
+                    changes += 1;
+                    cmt_mutated = true;
+                }
+            }
+        }
+        if overwrite_str_if_untouched(
+            &mut cmt.status_note,
+            base_cmt.map(|b| b.status_note.as_str()).unwrap_or(""),
+            cmt_patch.status_note.as_deref(),
+            manual_guard,
+            &build_prefixed_keys(&candidate_prefixes, "status_note"),
+        ) {
+            changes += 1;
+            cmt_mutated = true;
+        }
+        for party in &cmt_patch.parties {
+            let trimmed = party.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let in_base = base_cmt
+                .map(|b| contains_ci(&b.parties, trimmed))
+                .unwrap_or(false);
+            let in_curr = contains_ci(&cmt.parties, trimmed);
+            if in_base && !in_curr {
+                continue;
+            }
+            if push_unique_ci_local(&mut cmt.parties, trimmed) {
+                changes += 1;
+                cmt_mutated = true;
+            }
+        }
+
+        for ep_patch in &cmt_patch.epistemic_upsert {
+            let actor = ep_patch.actor.trim();
+            if actor.is_empty() {
+                continue;
+            }
+            let epi_key = format!("epi:{}", actor.to_ascii_lowercase());
+            if any_manual_touched(
+                manual_guard,
+                &build_prefixed_keys(&candidate_prefixes, &epi_key),
+            ) {
+                continue;
+            }
+            let base_ep = base_cmt.and_then(|b| {
+                b.epistemic
+                    .iter()
+                    .find(|e| e.actor.trim().eq_ignore_ascii_case(actor))
+            });
+            let curr_ep_idx = cmt
+                .epistemic
+                .iter()
+                .position(|e| e.actor.trim().eq_ignore_ascii_case(actor));
+
+            if let Some(eidx) = curr_ep_idx {
+                let curr_ep = &mut cmt.epistemic[eidx];
+                // 3-way stale-sidecar guard: if a newer turn or edit already diverged this
+                // actor's epistemic view from `base` (e.g. Turn 18 cleared Turn 15's Misled),
+                // NEVER clobber or resurrect stale epistemic state.
+                let ep_untouched_since_base = match base_ep {
+                    Some(bep) => {
+                        curr_ep.level == bep.level
+                            && curr_ep.source.trim() == bep.source.trim()
+                            && curr_ep.known_detail.trim() == bep.known_detail.trim()
+                            && curr_ep.blind_spot.trim() == bep.blind_spot.trim()
+                    }
+                    None => false,
+                };
+                if !ep_untouched_since_base {
+                    continue;
+                }
+                let mut ep_mutated = false;
+                if let Some(lvl) = ep_patch.level {
+                    if curr_ep.level != lvl {
+                        curr_ep.level = lvl;
+                        ep_mutated = true;
+                    }
+                }
+                if let Some(src) = non_empty_trimmed(ep_patch.source.as_deref()) {
+                    if curr_ep.source.trim() != src {
+                        curr_ep.source = src.to_string();
+                        ep_mutated = true;
+                    }
+                }
+                if let Some(kd) = non_empty_trimmed(ep_patch.known_detail.as_deref()) {
+                    if curr_ep.known_detail.trim() != kd {
+                        curr_ep.known_detail = kd.to_string();
+                        ep_mutated = true;
+                    }
+                }
+                if ep_patch.clear_blind_spot {
+                    if !curr_ep.blind_spot.is_empty() {
+                        curr_ep.blind_spot.clear();
+                        ep_mutated = true;
+                    }
+                } else if let Some(bs) = non_empty_trimmed(ep_patch.blind_spot.as_deref()) {
+                    if curr_ep.blind_spot.trim() != bs {
+                        curr_ep.blind_spot = bs.to_string();
+                        ep_mutated = true;
+                    }
+                }
+                if ep_mutated {
+                    if let Some(ref sn) = source_node {
+                        curr_ep.updated_node_id = Some(sn.clone());
+                    }
+                    changes += 1;
+                    cmt_mutated = true;
+                }
+            } else if base_ep.is_none() {
+                let blind_spot = if ep_patch.clear_blind_spot {
+                    String::new()
+                } else {
+                    non_empty_trimmed(ep_patch.blind_spot.as_deref())
+                        .unwrap_or("")
+                        .to_string()
+                };
+                cmt.epistemic.push(TheaterEpistemicView {
+                    actor: actor.to_string(),
+                    level: ep_patch.level.unwrap_or_default(),
+                    source: non_empty_trimmed(ep_patch.source.as_deref())
+                        .unwrap_or("")
+                        .to_string(),
+                    known_detail: non_empty_trimmed(ep_patch.known_detail.as_deref())
+                        .unwrap_or("")
+                        .to_string(),
+                    blind_spot,
+                    updated_node_id: source_node.clone(),
+                });
+                changes += 1;
+                cmt_mutated = true;
+            }
+        }
+
+        if cmt_mutated {
+            if let Some(ref sn) = source_node {
+                cmt.updated_node_id = Some(sn.clone());
+            }
+        }
+        if cmt.status.is_closed() {
+            closed_commitments_to_reconcile.push(cmt.clone());
+        }
+    }
+    for closed in &closed_commitments_to_reconcile {
+        changes += crate::domain::stage::universal_state::reconcile_closed_commitment_legacy_promises(
+            &mut state.relationships,
+            closed,
+        );
+    }
+
     if changes > 0 {
         state.last_updated_at = Some(now_ts);
     }
@@ -1765,11 +2218,22 @@ fn resolve_card_theme(
 /// Build KV-cache-safe `@D2` (`depth: 2`, `order: 77`, `role: System`) world-state
 /// projection hit for the active branch. Returns `Vec::new()` when disabled or empty
 /// so prompt prefix stays byte-identical with zero KV-cache penalty.
+#[allow(dead_code)]
 pub(crate) fn build_universal_state_lorebook_hits(
     session: &TheaterSession,
     card: &CharacterCard,
     worldbooks: &[Worldbook],
     leaf_id: Option<&str>,
+) -> Vec<AttributedLoreHit> {
+    build_universal_state_lorebook_hits_with_player(session, card, worldbooks, leaf_id, None)
+}
+
+pub(crate) fn build_universal_state_lorebook_hits_with_player(
+    session: &TheaterSession,
+    card: &CharacterCard,
+    worldbooks: &[Worldbook],
+    leaf_id: Option<&str>,
+    player_name: Option<&str>,
 ) -> Vec<AttributedLoreHit> {
     let Some(cfg) = session.universal_status_config.as_ref() else {
         return Vec::new();
@@ -1779,7 +2243,12 @@ pub(crate) fn build_universal_state_lorebook_hits(
     }
     let state = session.resolve_branch_universal_state(leaf_id);
     let resolved_theme = resolve_card_theme(cfg, card, worldbooks);
-    let Some(content) = format_universal_state_d2_projection(&state, resolved_theme) else {
+    let Some(content) = format_universal_state_d2_projection_with_perspective(
+        &state,
+        resolved_theme,
+        cfg.perspective_mode,
+        player_name,
+    ) else {
         return Vec::new();
     };
 
@@ -1924,8 +2393,9 @@ fn build_universal_state_messages(
 3. 房间环境描写填 `persistentDesc`，物品/痕迹变化用 `appendDetails`（新增）与 `removeDetails`（移走/清除），确保之后回到旧房间时陈设与留痕完整还原。\n\
 4. `characters` 追踪主要角色（含在场 `present: true` 与离场 `present: false`）；衣着分 `outfitOuter`、`outfitInner`、`outfitAccessories`、`outfitCondition`；身体分 `bodyPosture`、`bodyCondition`；物品用 `addInventory`/`removeInventory`；`themeStats` 只写变动键值。\n\
 5. `relationships` 记录关键人际关系（`sourceName`、`targetName`、`roleLabel`、`addressTerm`、`affinity`/`trust`/`tension` 整数、`summary`、`addPromises`/`removePromises`）。\n\
-6. `scene.addEvents` 仅追加 1~2 条简明客观的本轮关键事件。\n\
-7. {theme_hint}\n\n\
+6. `scene.addEvents` 仅追加 1~2 条简明客观的本轮关键事件（务必准确填写 `participants` 实际在场参与者）。\n\
+7. `commitments` 追踪关键约定、秘密托付、期限变更与角色信息差（`status` 为 `\"active\"` | `\"fulfilled\"` | `\"postponed\"` | `\"broken\"` | `\"cancelled\"`；`epistemicUpsert` 记录各角色 `level`：`\"known\"` | `\"partially_informed\"` | `\"unaware\"` | `\"misled\"`、`source`、`knownDetail`、`blindSpot`，澄清误会时设 `clearBlindSpot: true`）。\n\
+8. {theme_hint}\n\n\
 ## 严格输出 JSON Schema（仅输出单个 JSON 对象，不要输出额外说明）\n\
 ```json\n\
 {{\n\
@@ -1976,6 +2446,24 @@ fn build_universal_state_messages(
     \"summary\": \"简短关系现状\",\n\
     \"addPromises\": [\"新增约定或矛盾\"],\n\
     \"removePromises\": [\"已履约或解除项\"]\n\
+  }}],\n\
+  \"commitments\": [{{\n\
+    \"id\": \"可选稳定ID\",\n\
+    \"title\": \"约定或隐秘事项标题\",\n\
+    \"detail\": \"完整隐秘细节或藏匿处\",\n\
+    \"deadline\": \"期限（可选）\",\n\
+    \"status\": \"active|fulfilled|postponed|broken|cancelled\",\n\
+    \"statusNote\": \"履约/延期/违约说明\",\n\
+    \"parties\": [\"相关方角色名\"],\n\
+    \"epistemicUpsert\": [{{\n\
+      \"actor\": \"角色名\",\n\
+      \"level\": \"known|partially_informed|unaware|misled\",\n\
+      \"source\": \"消息来源\",\n\
+      \"knownDetail\": \"该角色已知内容或主观误判\",\n\
+      \"blindSpot\": \"该角色的认知盲区\",\n\
+      \"clearBlindSpot\": false\n\
+    }}],\n\
+    \"remove\": false\n\
   }}]\n\
 }}\n\
 ```"
@@ -2130,6 +2618,7 @@ impl TheaterManager {
             model_override,
             inject_d2_projection,
             None,
+            None,
             state_override,
             None,
         )
@@ -2146,6 +2635,7 @@ impl TheaterManager {
         model_override: Option<Option<String>>,
         inject_d2_projection: Option<bool>,
         custom_map_image_path: Option<Option<String>>,
+        perspective_mode: Option<TheaterNarrativePerspectiveMode>,
         state_override: Option<TheaterUniversalWorldState>,
         target_node_id: Option<&str>,
     ) -> Result<TheaterSession> {
@@ -2190,6 +2680,9 @@ impl TheaterManager {
                 cfg.custom_map_image_path = map_img
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
+            }
+            if let Some(pmode) = perspective_mode {
+                cfg.perspective_mode = pmode;
             }
             target.universal_status_config = Some(cfg.clone());
 
@@ -2342,6 +2835,30 @@ impl TheaterManager {
         Err(last_err.unwrap_or_else(|| AppError::Other("通用世界状态推演请求失败。".into())))
     }
 
+    /// Public wrapper for applying a `TheaterUniversalStatePatch` against a launch-time
+    /// `base_state` snapshot on a locked branch leaf (used by offline regression suites
+    /// and replay verification to exercise 3-way conflict & stale-sidecar guards).
+    pub fn apply_universal_state_patch_against_base(
+        &self,
+        session_id: &str,
+        resolved_leaf_id: &str,
+        base_state: &TheaterUniversalWorldState,
+        patch: &TheaterUniversalStatePatch,
+        now_ts: u64,
+    ) -> Result<(TheaterSession, TheaterUniversalWorldState, usize)> {
+        self.persist_universal_state_patch(
+            session_id,
+            resolved_leaf_id,
+            Some(base_state),
+            None,
+            None,
+            Some(patch),
+            now_ts,
+            None,
+            false,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn persist_universal_state_patch(
         &self,
@@ -2393,9 +2910,21 @@ impl TheaterManager {
                     .as_ref()
                     .zip(base_manual_rev)
                     .map(|(rec, rev)| (rec, rev));
-                apply_universal_state_patch_with_base(&mut latest_state, base, p, now_ts, guard)
+                apply_universal_state_patch_with_base_and_node(
+                    &mut latest_state,
+                    base,
+                    p,
+                    now_ts,
+                    guard,
+                    Some(resolved_leaf_id),
+                )
             } else {
-                apply_universal_state_patch(&mut latest_state, p, now_ts)
+                apply_universal_state_patch_with_node(
+                    &mut latest_state,
+                    p,
+                    now_ts,
+                    Some(resolved_leaf_id),
+                )
             };
             latest_state.last_analyzed_node_id = Some(resolved_leaf_id.to_string());
             if applied_changes > 0 || latest_state.last_updated_at.is_none() {
@@ -2428,15 +2957,21 @@ impl TheaterManager {
                                 .as_ref()
                                 .zip(base_manual_rev)
                                 .map(|(rec, rev)| (rec, rev));
-                            let _ = apply_universal_state_patch_with_base(
+                            let _ = apply_universal_state_patch_with_base_and_node(
                                 desc_state,
                                 base,
                                 p,
                                 now_ts,
                                 desc_guard,
+                                Some(resolved_leaf_id),
                             );
                         } else {
-                            let _ = apply_universal_state_patch(desc_state, p, now_ts);
+                            let _ = apply_universal_state_patch_with_node(
+                                desc_state,
+                                p,
+                                now_ts,
+                                Some(resolved_leaf_id),
+                            );
                         }
                         desc_state.last_error = None;
                     }
@@ -2914,6 +3449,194 @@ mod runtime_tests {
             .expect("should inherit card universal status pref");
         assert!(inherited.enabled);
         assert_eq!(inherited.theme, TheaterUniversalTheme::Fantasy);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn phase3b_manual_edit_and_3way_guard_protect_commitment_status_and_epistemic() {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_p3b_3way_cmt_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+            .expect("create session");
+        let leaf_id = sess.active_leaf_id.clone().unwrap();
+
+        let mut initial = TheaterUniversalWorldState::default();
+        let seed_patch = parse_universal_state_patch(
+            r#"{
+                "commitments": [{
+                    "id": "cmt_watch",
+                    "title": "天亮前归还银怀表",
+                    "detail": "藏于书桌暗格",
+                    "deadline": "天亮前",
+                    "status": "active",
+                    "parties": ["旅人", "角色A"],
+                    "epistemicUpsert": [
+                        { "actor": "角色A", "level": "known", "knownDetail": "藏于书桌暗格" },
+                        { "actor": "角色B", "level": "partially_informed", "knownDetail": "天亮前归还期限", "blindSpot": "藏匿点" }
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+        apply_universal_state_patch_with_node(&mut initial, &seed_patch, 100, Some(&leaf_id));
+        mgr.update_universal_status(
+            &sess.id,
+            Some(true),
+            None,
+            None,
+            None,
+            None,
+            Some(true),
+            Some(initial.clone()),
+        )
+        .unwrap();
+
+        let launch_rev = current_manual_universal_rev();
+        let base_state = initial.clone();
+
+        // Manual edit changes commitment status to Postponed and clears B's epistemic view to Known.
+        let mut manual_next = base_state.clone();
+        manual_next.commitments[0].status = TheaterCommitmentStatus::Postponed;
+        manual_next.commitments[0].deadline = "明日黄昏".into();
+        manual_next.commitments[0].epistemic[1].level = TheaterAwarenessLevel::Known;
+        manual_next.commitments[0].epistemic[1].blind_spot.clear();
+        mgr.update_universal_status(
+            &sess.id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(manual_next),
+        )
+        .unwrap();
+
+        // Stale sidecar tries to revert status to Active, deadline to 午夜, and set B to Misled.
+        let stale_patch = parse_universal_state_patch(
+            r#"{
+                "commitments": [{
+                    "id": "cmt_watch",
+                    "status": "active",
+                    "deadline": "午夜",
+                    "epistemicUpsert": [
+                        { "actor": "角色B", "level": "misled", "knownDetail": "误以为携表潜逃" }
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+
+        let (_s, persisted, _changes) = mgr
+            .persist_universal_state_patch(
+                &sess.id,
+                &leaf_id,
+                Some(&base_state),
+                None,
+                Some(launch_rev),
+                Some(&stale_patch),
+                200,
+                None,
+                false,
+            )
+            .unwrap();
+
+        assert_eq!(
+            persisted.commitments[0].status,
+            TheaterCommitmentStatus::Postponed
+        );
+        assert_eq!(persisted.commitments[0].deadline, "明日黄昏");
+        let b_view = persisted.commitments[0]
+            .epistemic
+            .iter()
+            .find(|e| e.actor == "角色B")
+            .unwrap();
+        assert_eq!(b_view.level, TheaterAwarenessLevel::Known);
+        assert!(b_view.blind_spot.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn perspective_mode_persists_inherits_and_switches_cleanly() {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_univ_persp_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+            .expect("create session");
+
+        let updated = mgr
+            .update_universal_status_with_map_image(
+                &sess.id,
+                Some(true),
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+                Some(TheaterNarrativePerspectiveMode::RestrictedPresent),
+                None,
+                None,
+            )
+            .expect("set restricted_present");
+        assert_eq!(
+            updated
+                .universal_status_config
+                .as_ref()
+                .expect("config materialized")
+                .perspective_mode,
+            TheaterNarrativePerspectiveMode::RestrictedPresent
+        );
+
+        // Reloading from disk/catalog keeps RestrictedPresent and new sessions inherit card pref.
+        let sess2 = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+            .expect("create second session");
+        assert_eq!(
+            sess2
+                .universal_status_config
+                .as_ref()
+                .expect("inherited config")
+                .perspective_mode,
+            TheaterNarrativePerspectiveMode::RestrictedPresent
+        );
+
+        // Switching back to Omniscient persists cleanly without touching other fields.
+        let reverted = mgr
+            .update_universal_status_with_map_image(
+                &sess.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(TheaterNarrativePerspectiveMode::Omniscient),
+                None,
+                None,
+            )
+            .expect("revert to omniscient");
+        let reverted_cfg = reverted
+            .universal_status_config
+            .as_ref()
+            .expect("config present");
+        assert!(reverted_cfg.enabled);
+        assert_eq!(
+            reverted_cfg.perspective_mode,
+            TheaterNarrativePerspectiveMode::Omniscient
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

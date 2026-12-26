@@ -270,6 +270,10 @@ pub fn match_lorebook_entries_with_options(
         });
     }
 
+    // Resolve mutual-exclusion inclusion groups BEFORE building `recursion_frontier` so
+    // dropped group losers cannot leak recursive child entries into the prompt.
+    candidates = resolve_inclusion_groups(candidates, &entry_by_id, &options);
+
     // Bounded recursive scan:
     // - `prevent_recursion`: this matched entry's content does NOT trigger further entries.
     // - `exclude_recursion`: this entry CANNOT be triggered by recursion from other entries.
@@ -290,7 +294,8 @@ pub fn match_lorebook_entries_with_options(
         let recursion_level = (step as u32) + 1;
         let rec_raw = recursion_frontier.join("\n");
         let rec_lower = rec_raw.to_lowercase();
-        let mut next_frontier = Vec::new();
+        let mut step_hits: Vec<LorebookMatch> = Vec::new();
+        let mut step_has_grouped = false;
         for entry in entries {
             if !entry.enabled
                 || entry.content.trim().is_empty()
@@ -306,11 +311,11 @@ pub fn match_lorebook_entries_with_options(
             }
             if entry_keys_match(entry, &rec_raw, &rec_lower, &options) && passes_probability(entry) {
                 matched_ids.insert(entry.id.clone());
-                let content = entry.content.trim().to_string();
-                if !entry.prevent_recursion {
-                    next_frontier.push(content.clone());
+                if !entry.group.trim().is_empty() {
+                    step_has_grouped = true;
                 }
-                candidates.push(LorebookMatch {
+                let content = entry.content.trim().to_string();
+                step_hits.push(LorebookMatch {
                     id: entry.id.clone(),
                     name: if entry.name.trim().is_empty() {
                         entry.id.clone()
@@ -333,61 +338,25 @@ pub fn match_lorebook_entries_with_options(
                 });
             }
         }
-        recursion_frontier = next_frontier;
-    }
-
-    // Mutual-exclusion inclusion groups (ST `group` + `groupWeight`).
-    let mut grouped_indices: HashMap<String, Vec<usize>> = HashMap::new();
-    for (idx, cand) in candidates.iter().enumerate() {
-        if let Some(entry) = entry_by_id.get(cand.id.as_str()) {
-            let g = entry.group.trim().to_ascii_lowercase();
-            if !g.is_empty() {
-                grouped_indices.entry(g).or_default().push(idx);
-            }
+        if step_hits.is_empty() {
+            break;
         }
-    }
-    let mut dropped_indices: HashSet<usize> = HashSet::new();
-    for (group_key, idxs) in grouped_indices {
-        if idxs.len() < 2 {
-            continue;
+        let step_hit_ids: HashSet<String> = step_hits.iter().map(|m| m.id.clone()).collect();
+        candidates.extend(step_hits);
+        if step_has_grouped {
+            candidates = resolve_inclusion_groups(candidates, &entry_by_id, &options);
         }
-        // Constant or sticky-active entries take precedence within a group.
-        let winner = idxs
+        recursion_frontier = candidates
             .iter()
-            .copied()
-            .filter(|&i| candidates[i].constant || candidates[i].matched_by_sticky)
-            .max_by(|&a, &b| {
-                candidates[a]
-                    .constant
-                    .cmp(&candidates[b].constant)
-                    .then_with(|| candidates[a].priority.cmp(&candidates[b].priority))
-                    .then_with(|| candidates[b].id.cmp(&candidates[a].id))
+            .filter_map(|m| {
+                if !step_hit_ids.contains(&m.id) {
+                    return None;
+                }
+                entry_by_id
+                    .get(m.id.as_str())
+                    .filter(|e| !e.prevent_recursion)
+                    .map(|_| m.content.clone())
             })
-            .unwrap_or_else(|| {
-                let weights: Vec<(usize, u32)> = idxs
-                    .iter()
-                    .copied()
-                    .map(|i| {
-                        let w = entry_by_id
-                            .get(candidates[i].id.as_str())
-                            .map(|e| e.group_weight)
-                            .unwrap_or(100);
-                        (i, w)
-                    })
-                    .collect();
-                pick_group_winner(&weights, options.roll_seed, &group_key, options.current_turn)
-            });
-        for i in idxs {
-            if i != winner {
-                dropped_indices.insert(i);
-            }
-        }
-    }
-    if !dropped_indices.is_empty() {
-        candidates = candidates
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, c)| (!dropped_indices.contains(&i)).then_some(c))
             .collect();
     }
 
@@ -486,6 +455,68 @@ fn stable_mix_u64(seed: u64, key: &str, turn: usize) -> u64 {
 
 fn stable_roll_pct(seed: u64, entry_id: &str, turn: usize) -> u8 {
     (stable_mix_u64(seed, entry_id, turn) % 100) as u8
+}
+
+fn resolve_inclusion_groups(
+    candidates: Vec<LorebookMatch>,
+    entry_by_id: &HashMap<&str, &LorebookEntry>,
+    options: &LorebookMatchOptions,
+) -> Vec<LorebookMatch> {
+    let mut grouped_indices: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, cand) in candidates.iter().enumerate() {
+        if let Some(entry) = entry_by_id.get(cand.id.as_str()) {
+            let g = entry.group.trim().to_ascii_lowercase();
+            if !g.is_empty() {
+                grouped_indices.entry(g).or_default().push(idx);
+            }
+        }
+    }
+    let mut dropped_indices: HashSet<usize> = HashSet::new();
+    for (group_key, idxs) in grouped_indices {
+        if idxs.len() < 2 {
+            continue;
+        }
+        // Constant or sticky-active entries take precedence within a group.
+        let winner = idxs
+            .iter()
+            .copied()
+            .filter(|&i| candidates[i].constant || candidates[i].matched_by_sticky)
+            .max_by(|&a, &b| {
+                candidates[a]
+                    .constant
+                    .cmp(&candidates[b].constant)
+                    .then_with(|| candidates[a].priority.cmp(&candidates[b].priority))
+                    .then_with(|| candidates[b].id.cmp(&candidates[a].id))
+            })
+            .unwrap_or_else(|| {
+                let weights: Vec<(usize, u32)> = idxs
+                    .iter()
+                    .copied()
+                    .map(|i| {
+                        let w = entry_by_id
+                            .get(candidates[i].id.as_str())
+                            .map(|e| e.group_weight)
+                            .unwrap_or(100);
+                        (i, w)
+                    })
+                    .collect();
+                pick_group_winner(&weights, options.roll_seed, &group_key, options.current_turn)
+            });
+        for i in idxs {
+            if i != winner {
+                dropped_indices.insert(i);
+            }
+        }
+    }
+    if dropped_indices.is_empty() {
+        candidates
+    } else {
+        candidates
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, c)| (!dropped_indices.contains(&i)).then_some(c))
+            .collect()
+    }
 }
 
 fn pick_group_winner(weights: &[(usize, u32)], seed: u64, group_key: &str, turn: usize) -> usize {
@@ -617,8 +648,17 @@ fn compose_scan_window(
     current_user_text: &str,
     scan_depth: Option<usize>,
 ) -> (String, String) {
-    let slice = match scan_depth {
-        Some(depth) if depth < turn_texts.len() => &turn_texts[turn_texts.len() - depth..],
+    let user_trimmed = current_user_text.trim();
+    let history_limit = scan_depth.map(|depth| {
+        if user_trimmed.is_empty() {
+            depth
+        } else {
+            depth.saturating_sub(1)
+        }
+    });
+    let slice = match history_limit {
+        Some(0) => &[][..],
+        Some(limit) if limit < turn_texts.len() => &turn_texts[turn_texts.len() - limit..],
         _ => turn_texts,
     };
     let mut raw = String::new();
@@ -632,7 +672,6 @@ fn compose_scan_window(
         }
         raw.push_str(trimmed);
     }
-    let user_trimmed = current_user_text.trim();
     if !user_trimmed.is_empty() {
         if !raw.is_empty() {
             raw.push('\n');
@@ -643,19 +682,42 @@ fn compose_scan_window(
     (raw, lower)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+struct LorebookRegexFlags {
+    case_insensitive: bool,
+    multi_line: bool,
+    dot_matches_new_line: bool,
+}
+
+enum CompiledLorebookRegex {
+    Linear(regex::Regex),
+    Fancy(fancy_regex::Regex),
+}
+
+impl CompiledLorebookRegex {
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Linear(re) => re.is_match(text),
+            Self::Fancy(re) => re.is_match(text).unwrap_or(false),
+        }
+    }
+}
+
 fn cached_lorebook_regex(
     pattern: &str,
-    case_insensitive: bool,
-) -> Option<std::sync::Arc<regex::Regex>> {
+    flags: LorebookRegexFlags,
+) -> Option<std::sync::Arc<CompiledLorebookRegex>> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
 
-    static CACHE: OnceLock<Mutex<HashMap<(String, bool), Option<Arc<regex::Regex>>>>> =
-        OnceLock::new();
+    static CACHE: OnceLock<
+        Mutex<HashMap<(String, LorebookRegexFlags), Option<Arc<CompiledLorebookRegex>>>>,
+    > = OnceLock::new();
     const MAX_ENTRIES: usize = 512;
+    const FANCY_BACKTRACK_LIMIT: usize = 100_000;
 
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (pattern.to_string(), case_insensitive);
+    let key = (pattern.to_string(), flags);
     if let Ok(guard) = cache.lock() {
         if let Some(hit) = guard.get(&key) {
             return hit.clone();
@@ -664,9 +726,35 @@ fn cached_lorebook_regex(
 
     let compiled = regex::RegexBuilder::new(pattern)
         .size_limit(64 * 1024)
-        .case_insensitive(case_insensitive)
+        .case_insensitive(flags.case_insensitive)
+        .multi_line(flags.multi_line)
+        .dot_matches_new_line(flags.dot_matches_new_line)
         .build()
         .ok()
+        .map(CompiledLorebookRegex::Linear)
+        .or_else(|| {
+            let mut inline_flags = String::new();
+            if flags.case_insensitive {
+                inline_flags.push('i');
+            }
+            if flags.multi_line {
+                inline_flags.push('m');
+            }
+            if flags.dot_matches_new_line {
+                inline_flags.push('s');
+            }
+            let fancy_pat = if inline_flags.is_empty() {
+                pattern.to_string()
+            } else {
+                format!("(?{inline_flags}){pattern}")
+            };
+            fancy_regex::RegexBuilder::new(&fancy_pat)
+                .backtrack_limit(FANCY_BACKTRACK_LIMIT)
+                .delegate_size_limit(64 * 1024)
+                .build()
+                .ok()
+                .map(CompiledLorebookRegex::Fancy)
+        })
         .map(Arc::new);
 
     if let Ok(mut guard) = cache.lock() {
@@ -678,6 +766,10 @@ fn cached_lorebook_regex(
     compiled
 }
 
+fn is_ascii_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
 fn key_matches(
     key: &str,
     force_regex: bool,
@@ -686,20 +778,34 @@ fn key_matches(
     haystack_raw: &str,
     haystack_lower: &str,
 ) -> bool {
-    if let Some((pattern, case_insensitive)) = parse_js_regex_literal(key) {
-        if let Some(re) = cached_lorebook_regex(pattern, case_insensitive) {
+    if let Some((pattern, flags)) = parse_js_regex_literal(key) {
+        if let Some(re) = cached_lorebook_regex(pattern, flags) {
             return re.is_match(haystack_raw);
         }
     } else if force_regex {
-        if let Some(re) = cached_lorebook_regex(key, !case_sensitive) {
+        let flags = LorebookRegexFlags {
+            case_insensitive: !case_sensitive,
+            ..Default::default()
+        };
+        if let Some(re) = cached_lorebook_regex(key, flags) {
             return re.is_match(haystack_raw);
         }
     }
     if match_whole_words {
-        let escaped = regex::escape(key);
-        let pat = format!(r"\b{escaped}\b");
-        if let Some(re) = cached_lorebook_regex(&pat, !case_sensitive) {
-            return re.is_match(haystack_raw);
+        let left_ascii_word = key.chars().next().is_some_and(is_ascii_word_char);
+        let right_ascii_word = key.chars().last().is_some_and(is_ascii_word_char);
+        if left_ascii_word || right_ascii_word {
+            let escaped = regex::escape(key);
+            let prefix = if left_ascii_word { r"(?-u:\b)" } else { "" };
+            let suffix = if right_ascii_word { r"(?-u:\b)" } else { "" };
+            let pat = format!("{prefix}{escaped}{suffix}");
+            let flags = LorebookRegexFlags {
+                case_insensitive: !case_sensitive,
+                ..Default::default()
+            };
+            if let Some(re) = cached_lorebook_regex(&pat, flags) {
+                return re.is_match(haystack_raw);
+            }
         }
     }
     if case_sensitive {
@@ -709,7 +815,7 @@ fn key_matches(
     }
 }
 
-fn parse_js_regex_literal(key: &str) -> Option<(&str, bool)> {
+fn parse_js_regex_literal(key: &str) -> Option<(&str, LorebookRegexFlags)> {
     let after_first = key.strip_prefix('/')?;
     let last_slash = after_first.rfind('/')?;
     if last_slash == 0 {
@@ -720,8 +826,14 @@ fn parse_js_regex_literal(key: &str) -> Option<(&str, bool)> {
     if !flags.bytes().all(|b| matches!(b, b'i' | b'g' | b'm' | b'u' | b's')) {
         return None;
     }
-    let case_insensitive = flags.contains('i');
-    Some((pattern, case_insensitive))
+    Some((
+        pattern,
+        LorebookRegexFlags {
+            case_insensitive: flags.contains('i'),
+            multi_line: flags.contains('m'),
+            dot_matches_new_line: flags.contains('s'),
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -1272,5 +1384,180 @@ mod tests {
         // Standalone-only bare key is never migrated to a book namespace.
         assert!(!state.entries.contains_key("card::wb_only_bare"));
         assert!(state.entries.contains_key("wb_only_bare"));
+    }
+
+    #[test]
+    fn match_whole_words_supports_cjk_and_punctuation_keys_while_preserving_ascii_boundaries() {
+        let mut cjk = entry("cjk_sword", &["银月剑"], "Silver Moon Blade lore.", 20);
+        cjk.match_whole_words = true;
+
+        let mut cpp = entry("cpp_lang", &["C++"], "C++ systems language.", 15);
+        cpp.match_whole_words = true;
+
+        let mut ascii = entry("cat_word", &["cat"], "A small feline.", 10);
+        ascii.match_whole_words = true;
+
+        // CJK key matches inside continuous Chinese prose; C++ matches with trailing punctuation;
+        // ASCII `cat` must NOT match `category`.
+        let m1 = match_lorebook_entries(
+            &[cjk.clone(), cpp.clone(), ascii.clone()],
+            "她拔出银月剑，用C++记录category信息。",
+            &HashMap::new(),
+            LorebookBudget::default(),
+        );
+        let ids1: Vec<&str> = m1.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids1.contains(&"cjk_sword"), "CJK whole-word key must match: {ids1:?}");
+        assert!(ids1.contains(&"cpp_lang"), "Punctuation key `C++` must match: {ids1:?}");
+        assert!(!ids1.contains(&"cat_word"), "ASCII `cat` must not match `category`: {ids1:?}");
+
+        // ASCII `cat` matches standalone and next to CJK; `AC++` must not match `C++`.
+        let m2 = match_lorebook_entries(
+            &[cpp, ascii],
+            "她的cat不会写AC++。",
+            &HashMap::new(),
+            LorebookBudget::default(),
+        );
+        let ids2: Vec<&str> = m2.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids2.contains(&"cat_word"), "ASCII `cat` next to CJK should match: {ids2:?}");
+        assert!(!ids2.contains(&"cpp_lang"), "`AC++` must not match `C++`: {ids2:?}");
+    }
+
+    #[test]
+    fn js_regex_literals_support_m_s_flags_and_bounded_lookarounds() {
+        let lookbehind = entry("like_pos", &[r"/(?<!不)喜欢/"], "Positive affection.", 30);
+        let lookahead = entry("sword_only", &[r"/剑(?!鞘)/"], "Naked blade.", 25);
+        let multiline = entry("line_start", &[r"/^第二章/m"], "Chapter 2 lore.", 20);
+        let dotall = entry("cross_line", &[r"/密室.*钥匙/s"], "Vault key lore.", 15);
+
+        let hit = match_lorebook_entries(
+            &[
+                lookbehind.clone(),
+                lookahead.clone(),
+                multiline.clone(),
+                dotall.clone(),
+            ],
+            "开篇\n第二章\n她很喜欢那把银月剑，密室\n里藏着钥匙。",
+            &HashMap::new(),
+            LorebookBudget::default(),
+        );
+        let hit_ids: Vec<&str> = hit.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            hit_ids,
+            vec!["like_pos", "sword_only", "line_start", "cross_line"]
+        );
+
+        // Negative lookbehind & lookahead reject negated forms; multiline/dotall respect boundaries.
+        let miss = match_lorebook_entries(
+            &[lookbehind, lookahead, multiline, dotall],
+            "序章：她不喜欢抚摸剑鞘，这里不是第二章，密室里没有门。",
+            &HashMap::new(),
+            LorebookBudget::default(),
+        );
+        assert!(miss.is_empty(), "negated lookarounds must not trigger: {miss:?}");
+    }
+
+    #[test]
+    fn compose_scan_window_honors_exact_scan_depth_without_off_by_one() {
+        let turns = vec![
+            "turn1_alpha".to_string(),
+            "turn2_beta".to_string(),
+        ];
+        // With non-empty current message, scan_depth=1 scans ONLY current (1 message total).
+        let (w1, _) = compose_scan_window(&turns, "current_gamma", Some(1));
+        assert_eq!(w1, "current_gamma");
+
+        // scan_depth=2 scans last history turn + current (2 messages total).
+        let (w2, _) = compose_scan_window(&turns, "current_gamma", Some(2));
+        assert_eq!(w2, "turn2_beta\ncurrent_gamma");
+
+        // With empty current message, scan_depth=1 scans the latest history turn.
+        let (w_empty, _) = compose_scan_window(&turns, "   ", Some(1));
+        assert_eq!(w_empty, "turn2_beta");
+
+        // End-to-end matcher check: scan_depth=1 ignores turn2_beta when current_user_text is non-empty.
+        let mut depth1_prev = entry("depth1_prev", &["turn2_beta"], "Should not match at depth 1.", 10);
+        depth1_prev.scan_depth = Some(1);
+        let mut depth1_cur = entry("depth1_cur", &["current_gamma"], "Matches current at depth 1.", 10);
+        depth1_cur.scan_depth = Some(1);
+        let matched = match_lorebook_entries_with_turns(
+            &[depth1_prev, depth1_cur],
+            &turns,
+            "current_gamma",
+            &HashMap::new(),
+            LorebookBudget::default(),
+        );
+        let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["depth1_cur"]);
+    }
+
+    #[test]
+    fn inclusion_group_losers_do_not_leak_recursive_children() {
+        // Pass 0 group: `grp_win` (weight 100) beats `grp_lose` (weight 0).
+        // `grp_lose` mentions `loser_child_tok`, which MUST NOT trigger `loser_child`.
+        let mut grp_win = entry("grp_win", &["trigger"], "leads to winner_child_tok", 20);
+        grp_win.group = "route".into();
+        grp_win.group_weight = 100;
+
+        let mut grp_lose = entry("grp_lose", &["trigger"], "leads to loser_child_tok", 20);
+        grp_lose.group = "route".into();
+        grp_lose.group_weight = 0;
+
+        let winner_child = entry("winner_child", &["winner_child_tok"], "Winner branch child.", 15);
+        let loser_child = entry("loser_child", &["loser_child_tok"], "Contradictory loser child!", 15);
+
+        // Also verify recursive-step group exclusion: step 1 triggers both `rec_g_win` and `rec_g_lose`
+        // in group `subroute`; `rec_g_lose`'s step-2 child `rec_loser_grandchild` must not leak.
+        let mut rec_g_win = entry("rec_g_win", &["winner_child_tok"], "reaches sub_win_tok", 10);
+        rec_g_win.group = "subroute".into();
+        rec_g_win.group_weight = 100;
+
+        let mut rec_g_lose = entry("rec_g_lose", &["winner_child_tok"], "reaches sub_lose_tok", 10);
+        rec_g_lose.group = "subroute".into();
+        rec_g_lose.group_weight = 0;
+
+        let sub_win_grandchild = entry("sub_win_grandchild", &["sub_win_tok"], "Grandchild winner.", 5);
+        let sub_lose_grandchild = entry("sub_lose_grandchild", &["sub_lose_tok"], "Grandchild loser!", 5);
+
+        let matched = match_lorebook_entries_with_options(
+            &[
+                grp_win,
+                grp_lose,
+                winner_child,
+                loser_child,
+                rec_g_win,
+                rec_g_lose,
+                sub_win_grandchild,
+                sub_lose_grandchild,
+            ],
+            &[],
+            "trigger",
+            &HashMap::new(),
+            LorebookBudget {
+                max_entries: 10,
+                max_chars: 4000,
+                semantic_threshold: 0.8,
+                recursive_depth: 2,
+            },
+            LorebookMatchOptions {
+                roll_seed: 7,
+                ..Default::default()
+            },
+            None,
+        );
+        let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&"grp_win"), "winner should be present: {ids:?}");
+        assert!(ids.contains(&"winner_child"), "winner's child should be present: {ids:?}");
+        assert!(ids.contains(&"rec_g_win"), "recursive group winner should be present: {ids:?}");
+        assert!(
+            ids.contains(&"sub_win_grandchild"),
+            "recursive winner's grandchild should be present: {ids:?}"
+        );
+        assert!(!ids.contains(&"grp_lose"), "group loser must be dropped: {ids:?}");
+        assert!(!ids.contains(&"loser_child"), "group loser's recursive child must NOT leak: {ids:?}");
+        assert!(!ids.contains(&"rec_g_lose"), "recursive group loser must be dropped: {ids:?}");
+        assert!(
+            !ids.contains(&"sub_lose_grandchild"),
+            "recursive group loser's grandchild must NOT leak: {ids:?}"
+        );
     }
 }

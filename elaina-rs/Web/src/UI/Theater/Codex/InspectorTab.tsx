@@ -25,17 +25,37 @@ const PREFIX_DIFF_KIND_LABELS: Record<PromptPrefixDiffComparisonKind, string> = 
   initial: "首轮",
 };
 
+interface TraceListRenderOptions {
+  viewKey: "raw" | "spreset" | "dispatched";
+  isDarkCodex: boolean;
+  diffSlotIdx: number | null;
+  copiedKey: string | null;
+  onCopy: (key: string, text: string) => void;
+  registerSlotEl: (key: string, el: HTMLDivElement | null) => void;
+}
+
 function renderTraceMessageList(
   messages: TheaterPromptTraceMessage[],
   expandedIdx: number | null,
   setExpandedIdx: (idx: number | null) => void,
+  opts: TraceListRenderOptions,
 ) {
   return messages.map((msg, idx) => {
     const open = expandedIdx === idx;
+    const slotKey = `${opts.viewKey}:${idx}`;
+    const isDiffSlot = opts.diffSlotIdx === idx;
+    const isCopied = opts.copiedKey === slotKey;
     return (
       <div
         key={idx}
-        className="rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8]"
+        ref={(el) => opts.registerSlotEl(slotKey, el)}
+        className={`rounded-[8px] border border-[#E4D5B8] bg-[#FFFDF8] ${
+          isDiffSlot
+            ? opts.isDarkCodex
+              ? "border-l-[3px] border-l-amber-400"
+              : "border-l-[3px] border-l-[#B84A39]"
+            : ""
+        }`}
       >
         <button
           type="button"
@@ -52,15 +72,52 @@ function renderTraceMessageList(
             <span className="truncate font-medium text-[#2F2418]">
               {msg.source || "unknown"}
             </span>
+            {isDiffSlot && (
+              <span
+                className={`shrink-0 rounded border px-1.5 py-0.5 text-[10.5px] font-medium ${
+                  opts.isDarkCodex
+                    ? "border-amber-400/45 bg-amber-500/20 text-amber-200"
+                    : "border-[#D99B8C] bg-[#FBEAE6] text-[#8E3535]"
+                }`}
+              >
+                首个分歧
+              </span>
+            )}
           </div>
           <span className="shrink-0 text-[12px] text-[#8A7557]">
             {msg.content.length} 字 {open ? "▲" : "▼"}
           </span>
         </button>
         {open && (
-          <pre className="max-h-72 overflow-auto whitespace-pre-wrap border-t border-[#ECE0C8] bg-[#FAF5EA] p-3 font-mono text-[12px] leading-relaxed text-[#3A2D1F]">
-            {msg.content}
-          </pre>
+          <div className="border-t border-[#ECE0C8] bg-[#FAF5EA]">
+            <div className="flex items-center justify-between gap-2 border-b border-[#ECE0C8]/75 px-3 py-1.5 text-[11px]">
+              <span
+                className={
+                  opts.isDarkCodex ? "font-mono text-slate-400" : "font-mono text-[#8A7557]"
+                }
+              >
+                #{idx} · {msg.role} · {msg.content.length} 字
+              </span>
+              <button
+                type="button"
+                onClick={() => opts.onCopy(slotKey, msg.content)}
+                className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                  isCopied
+                    ? opts.isDarkCodex
+                      ? "border-emerald-400/50 bg-emerald-500/25 text-emerald-100"
+                      : "border-[#8FB89D] bg-[#E7F4EC] text-[#215137]"
+                    : opts.isDarkCodex
+                      ? "border-slate-600/80 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80"
+                      : "border-[#D6C3A0] bg-[#FFFDF8] text-[#5A452E] hover:bg-[#F3E7D2]"
+                }`}
+              >
+                {isCopied ? "已复制 ✓" : "复制"}
+              </button>
+            </div>
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap p-3 font-mono text-[12px] leading-relaxed text-[#3A2D1F]">
+              {msg.content}
+            </pre>
+          </div>
         )}
       </div>
     );
@@ -69,6 +126,7 @@ function renderTraceMessageList(
 
 export default function InspectorTab({
   ui,
+  isDarkCodex,
   busy,
   setBusy,
   showFlash,
@@ -91,6 +149,66 @@ export default function InspectorTab({
   const [expandedSpresetMsgIdx, setExpandedSpresetMsgIdx] = useState<number | null>(null);
   const [expandedDispatchedMsgIdx, setExpandedDispatchedMsgIdx] = useState<number | null>(null);
   const [expandedSpresetTools, setExpandedSpresetTools] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<{
+    key: string;
+    nonce: number;
+  } | null>(null);
+
+  const slotRefsMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const copyTimerRef = useRef<number | null>(null);
+
+  const registerSlotEl = (key: string, el: HTMLDivElement | null) => {
+    if (el) {
+      slotRefsMapRef.current.set(key, el);
+    } else {
+      slotRefsMapRef.current.delete(key);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pendingScrollTarget) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const el = slotRefsMapRef.current.get(pendingScrollTarget.key);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [pendingScrollTarget]);
+
+  const handleCopyTraceText = async (key: string, text: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopiedKey(key);
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+        copyTimerRef.current = null;
+      }, 1600);
+    } catch (err) {
+      showFlash(`复制失败：${String(err)}`);
+    }
+  };
 
   const prevSessionIdRef = useRef<string | null>(activeSession?.id ?? null);
   const prevLastTraceRef = useRef<TheaterPromptAssemblyTrace | null>(
@@ -243,6 +361,70 @@ export default function InspectorTab({
   const dispatchedCountLabel =
     dispatchedMessages.length > 0 ? `${dispatchedMessages.length} 条` : "—";
 
+  const resolveDiffTargetView = (): "raw" | "spreset" | "dispatched" => {
+    if (!prefixDiff || prefixDiff.firstDiffIndex == null) return inspectorView;
+    const idx = prefixDiff.firstDiffIndex;
+    const lengths: Record<"raw" | "spreset" | "dispatched", number> = {
+      dispatched: dispatchedMessages.length,
+      spreset: recordedSpresetMessages.length,
+      raw: activeTrace?.messages.length ?? 0,
+    };
+    if (lengths[inspectorView] === prefixDiff.currMessageCount && idx < lengths[inspectorView]) {
+      return inspectorView;
+    }
+    for (const v of ["dispatched", "spreset", "raw"] as const) {
+      if (lengths[v] === prefixDiff.currMessageCount && idx < lengths[v]) {
+        return v;
+      }
+    }
+    if (idx < lengths[inspectorView]) return inspectorView;
+    for (const v of ["dispatched", "spreset", "raw"] as const) {
+      if (idx < lengths[v]) return v;
+    }
+    if (lengths.dispatched > 0) return "dispatched";
+    if (lengths.spreset > 0) return "spreset";
+    return "raw";
+  };
+
+  const diffTargetView = resolveDiffTargetView();
+
+  const handleJumpToFirstDiff = () => {
+    if (!prefixDiff || prefixDiff.firstDiffIndex == null) return;
+    const targetView = diffTargetView;
+    const listLen =
+      targetView === "dispatched"
+        ? dispatchedMessages.length
+        : targetView === "spreset"
+          ? recordedSpresetMessages.length
+          : (activeTrace?.messages.length ?? 0);
+    if (listLen === 0) return;
+    const targetIdx = Math.min(prefixDiff.firstDiffIndex, listLen - 1);
+    setInspectorView(targetView);
+    if (targetView === "raw") {
+      setExpandedTraceMsgIdx(targetIdx);
+    } else if (targetView === "spreset") {
+      setExpandedSpresetMsgIdx(targetIdx);
+    } else {
+      setExpandedDispatchedMsgIdx(targetIdx);
+    }
+    setPendingScrollTarget({
+      key: `${targetView}:${targetIdx}`,
+      nonce: Date.now(),
+    });
+  };
+
+  const getDiffSlotIdxForView = (
+    view: "raw" | "spreset" | "dispatched",
+    listLen: number,
+  ): number | null => {
+    if (previewMode !== "last_turn" || prefixDiff?.firstDiffIndex == null) return null;
+    if (prefixDiff.firstDiffIndex >= listLen) return null;
+    if (view === diffTargetView || listLen === prefixDiff.currMessageCount) {
+      return prefixDiff.firstDiffIndex;
+    }
+    return null;
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -286,8 +468,12 @@ export default function InspectorTab({
                 <span
                   className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
                     previewMode === "live_preview"
-                      ? "bg-[#EEF1FA] text-[#38487E]"
-                      : "bg-[#E9F3EC] text-[#26593C]"
+                      ? isDarkCodex
+                        ? "border border-indigo-400/40 bg-indigo-500/25 text-indigo-200"
+                        : "bg-[#EEF1FA] text-[#38487E]"
+                      : isDarkCodex
+                        ? "border border-emerald-400/40 bg-emerald-500/25 text-emerald-200"
+                        : "bg-[#E9F3EC] text-[#26593C]"
                   }`}
                 >
                   {previewMode === "live_preview" ? "实时预览" : "最近一轮实录"}
@@ -354,45 +540,109 @@ export default function InspectorTab({
           <div className={`${cardBg} min-h-0 flex flex-col gap-2.5 overflow-hidden p-3.5`}>
             {/* Cross-turn Prefix Diff Banner */}
             {prefixDiff && (
-              <div className="rounded-[8px] border border-[#D8C7A6] bg-[#FAF4E7] px-3 py-2 text-[12px] text-[#3F3122] space-y-1.5">
+              <div
+                className={`rounded-[8px] border px-3 py-2 text-[12px] space-y-1.5 ${
+                  isDarkCodex
+                    ? "border-slate-700/80 bg-[#1B1E26] text-slate-200"
+                    : "border-[#D8C7A6] bg-[#FAF4E7] text-[#3F3122]"
+                }`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-semibold text-[#2E2317]">跨轮前缀 Diff</span>
-                    <span className="rounded-full bg-[#EAE0CE] px-2 py-0.5 text-[11px] font-medium text-[#4B3926]">
+                    <span
+                      className={
+                        isDarkCodex
+                          ? "font-semibold text-slate-100"
+                          : "font-semibold text-[#2E2317]"
+                      }
+                    >
+                      跨轮前缀 Diff
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        isDarkCodex
+                          ? "bg-slate-700/80 text-slate-100"
+                          : "bg-[#EAE0CE] text-[#4B3926]"
+                      }`}
+                    >
                       {PREFIX_DIFF_KIND_LABELS[prefixDiff.comparisonKind] ??
                         prefixDiff.comparisonKind}
                     </span>
-                    <span className="font-mono text-[11.5px] text-[#2E5641]">
+                    <span
+                      className={`font-mono text-[11.5px] ${
+                        isDarkCodex ? "text-emerald-300" : "text-[#2E5641]"
+                      }`}
+                    >
                       稳定前缀 {prefixDiff.stablePrefixMessages}/{prefixDiff.prevMessageCount} 条 (
                       {Math.round(prefixDiff.prefixReuseRatio * 100)}%)
                     </span>
                     {prefixDiff.prevTotalChars > 0 && (
-                      <span className="font-mono text-[11px] text-[#7D684A]">
+                      <span
+                        className={`font-mono text-[11px] ${
+                          isDarkCodex ? "text-slate-400" : "text-[#7D684A]"
+                        }`}
+                      >
                         {prefixDiff.stablePrefixChars.toLocaleString()}/
                         {prefixDiff.prevTotalChars.toLocaleString()} 字
                       </span>
                     )}
                   </div>
-                  <span className="font-mono text-[11px] text-[#7D684A]">
+                  <span
+                    className={`font-mono text-[11px] ${
+                      isDarkCodex ? "text-slate-400" : "text-[#7D684A]"
+                    }`}
+                  >
                     本轮共 {prefixDiff.currMessageCount} 条
                   </span>
                 </div>
                 {prefixDiff.firstDiffIndex != null && (
-                  <div className="space-y-1 border-t border-[#E6D7BC] pt-1.5">
-                    <div className="text-[11.5px] text-[#6B5439]">
-                      首个分歧槽位：
-                      <span className="font-mono font-medium text-[#8A3030]">
-                        #{prefixDiff.firstDiffIndex} · {prefixDiff.firstDiffRole ?? "unknown"} ·{" "}
-                        {prefixDiff.firstDiffSource || "脚本/未知来源"}
-                      </span>
+                  <div
+                    className={`space-y-1 border-t pt-1.5 ${
+                      isDarkCodex ? "border-slate-700/80" : "border-[#E6D7BC]"
+                    }`}
+                  >
+                    <div
+                      className={`flex flex-wrap items-center gap-1.5 text-[11.5px] ${
+                        isDarkCodex ? "text-slate-300" : "text-[#6B5439]"
+                      }`}
+                    >
+                      <span>首个分歧槽位：</span>
+                      <button
+                        type="button"
+                        onClick={handleJumpToFirstDiff}
+                        title="点击定位并展开该分歧槽位"
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono font-medium transition-colors cursor-pointer ${
+                          isDarkCodex
+                            ? "border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                            : "border-[#D9A79B] bg-[#FBF0EC] text-[#8A3030] hover:bg-[#F5E0DA]"
+                        }`}
+                      >
+                        <span>
+                          #{prefixDiff.firstDiffIndex} · {prefixDiff.firstDiffRole ?? "unknown"} ·{" "}
+                          {prefixDiff.firstDiffSource || "脚本/未知来源"}
+                        </span>
+                        <span aria-hidden="true">↗</span>
+                      </button>
                     </div>
                     {(prefixDiff.prevSnippet || prefixDiff.currSnippet) && (
                       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 font-mono text-[11px] leading-snug">
-                        <div className="rounded border border-[#E5C5C0] bg-[#FDF2F0] px-2 py-1 text-[#7D2B2B] break-all">
+                        <div
+                          className={`rounded border px-2 py-1 break-all ${
+                            isDarkCodex
+                              ? "border-rose-500/45 bg-rose-950/45 text-rose-200"
+                              : "border-[#E5C5C0] bg-[#FDF2F0] text-[#7D2B2B]"
+                          }`}
+                        >
                           <span className="mr-1 font-semibold select-none">- 上轮</span>
                           {prefixDiff.prevSnippet || "（无此槽位）"}
                         </div>
-                        <div className="rounded border border-[#BDD8C6] bg-[#EFF8F2] px-2 py-1 text-[#215137] break-all">
+                        <div
+                          className={`rounded border px-2 py-1 break-all ${
+                            isDarkCodex
+                              ? "border-emerald-500/45 bg-emerald-950/45 text-emerald-200"
+                              : "border-[#BDD8C6] bg-[#EFF8F2] text-[#215137]"
+                          }`}
+                        >
                           <span className="mr-1 font-semibold select-none">+ 本轮</span>
                           {prefixDiff.currSnippet || "（无此槽位）"}
                         </div>
@@ -405,14 +655,24 @@ export default function InspectorTab({
 
             {/* 3-View Tabs Header */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4D5B8] pb-2">
-              <div className="inline-flex flex-wrap items-center rounded-full border border-[#C5A265]/45 bg-[#F4E9D6]/85 p-0.5 text-[12.5px]">
+              <div
+                className={`inline-flex flex-wrap items-center rounded-full border p-0.5 text-[12.5px] ${
+                  isDarkCodex
+                    ? "border-slate-700/80 bg-[#171A21]"
+                    : "border-[#C5A265]/45 bg-[#F4E9D6]/85"
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setInspectorView("raw")}
                   className={`rounded-full px-3 py-0.5 transition-colors cursor-pointer ${
                     inspectorView === "raw"
-                      ? "bg-[#8E3535] text-[#FDF8EE] font-medium"
-                      : "text-[#6D5B47] hover:text-[#2B231E]"
+                      ? isDarkCodex
+                        ? "bg-rose-500/25 text-rose-100 ring-1 ring-inset ring-rose-400/50 font-medium"
+                        : "bg-[#8E3535] text-[#FDF8EE] font-medium"
+                      : isDarkCodex
+                        ? "text-slate-300 hover:text-white"
+                        : "text-[#6D5B47] hover:text-[#2B231E]"
                   }`}
                 >
                   原始组装 ({activeTrace.messages.length} 条)
@@ -422,8 +682,12 @@ export default function InspectorTab({
                   onClick={() => setInspectorView("spreset")}
                   className={`rounded-full px-3 py-0.5 transition-colors cursor-pointer ${
                     inspectorView === "spreset"
-                      ? "bg-[#38487E] text-[#FDF8EE] font-medium"
-                      : "text-[#6D5B47] hover:text-[#2B231E]"
+                      ? isDarkCodex
+                        ? "bg-indigo-500/25 text-indigo-100 ring-1 ring-inset ring-indigo-400/50 font-medium"
+                        : "bg-[#38487E] text-[#FDF8EE] font-medium"
+                      : isDarkCodex
+                        ? "text-slate-300 hover:text-white"
+                        : "text-[#6D5B47] hover:text-[#2B231E]"
                   }`}
                 >
                   SPreset 预览 ({spresetCountLabel})
@@ -433,21 +697,33 @@ export default function InspectorTab({
                   onClick={() => setInspectorView("dispatched")}
                   className={`rounded-full px-3 py-0.5 transition-colors cursor-pointer ${
                     inspectorView === "dispatched"
-                      ? "bg-[#2E5641] text-[#FDF8EE] font-medium"
-                      : "text-[#6D5B47] hover:text-[#2B231E]"
+                      ? isDarkCodex
+                        ? "bg-emerald-500/25 text-emerald-100 ring-1 ring-inset ring-emerald-400/50 font-medium"
+                        : "bg-[#2E5641] text-[#FDF8EE] font-medium"
+                      : isDarkCodex
+                        ? "text-slate-300 hover:text-white"
+                        : "text-[#6D5B47] hover:text-[#2B231E]"
                   }`}
                 >
                   实际发包 ({dispatchedCountLabel})
                 </button>
               </div>
               {previewMode === "live_preview" && livePreviewPreparedMeta?.source && (
-                <span className="font-mono text-[11.5px] text-[#7D684A]">
+                <span
+                  className={`font-mono text-[11.5px] ${
+                    isDarkCodex ? "text-slate-400" : "text-[#7D684A]"
+                  }`}
+                >
                   preview={livePreviewPreparedMeta.source}
                   {livePreviewPreparedMeta.model ? ` · ${livePreviewPreparedMeta.model}` : ""}
                 </span>
               )}
               {previewMode === "last_turn" && dispatchedMeta && (
-                <span className="font-mono text-[11.5px] text-[#5B4935]">
+                <span
+                  className={`font-mono text-[11.5px] ${
+                    isDarkCodex ? "text-slate-300" : "text-[#5B4935]"
+                  }`}
+                >
                   {dispatchedMeta.provider} / {dispatchedMeta.model} ·{" "}
                   {dispatchedMeta.stream ? "stream" : "one-shot"} · tools:{dispatchedMeta.toolsCount}
                   {dispatchedMeta.fallbackRetried ? " · fallbackRetried" : ""}
@@ -462,6 +738,14 @@ export default function InspectorTab({
                   activeTrace.messages,
                   expandedTraceMsgIdx,
                   setExpandedTraceMsgIdx,
+                  {
+                    viewKey: "raw",
+                    isDarkCodex,
+                    diffSlotIdx: getDiffSlotIdxForView("raw", activeTrace.messages.length),
+                    copiedKey,
+                    onCopy: (k, t) => void handleCopyTraceText(k, t),
+                    registerSlotEl,
+                  },
                 )}
 
               {/* View 2: SPreset Preview */}
@@ -593,9 +877,39 @@ export default function InspectorTab({
                             {open && (
                               <div className="border-t border-[#ECE0C8] bg-[#FAF5EA] p-3 space-y-2">
                                 {contentStr && (
-                                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-[#3A2D1F]">
-                                    {contentStr}
-                                  </pre>
+                                  <div>
+                                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                                      <span
+                                        className={
+                                          isDarkCodex
+                                            ? "font-mono text-slate-400"
+                                            : "font-mono text-[#8A7557]"
+                                        }
+                                      >
+                                        #{idx} · {role} · {contentStr.length} 字
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleCopyTraceText(`live-sp:${idx}`, contentStr)
+                                        }
+                                        className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                                          copiedKey === `live-sp:${idx}`
+                                            ? isDarkCodex
+                                              ? "border-emerald-400/50 bg-emerald-500/25 text-emerald-100"
+                                              : "border-[#8FB89D] bg-[#E7F4EC] text-[#215137]"
+                                            : isDarkCodex
+                                              ? "border-slate-600/80 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80"
+                                              : "border-[#D6C3A0] bg-[#FFFDF8] text-[#5A452E] hover:bg-[#F3E7D2]"
+                                        }`}
+                                      >
+                                        {copiedKey === `live-sp:${idx}` ? "已复制 ✓" : "复制"}
+                                      </button>
+                                    </div>
+                                    <pre className="max-h-72 overflow-auto whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-[#3A2D1F]">
+                                      {contentStr}
+                                    </pre>
+                                  </div>
                                 )}
                                 {Boolean(hasToolCalls || hasThoughtSig || msg.tool_call_id) && (
                                   <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded border border-[#E2D4B7] bg-[#FFFDF8] p-2.5 font-mono text-[12px] leading-relaxed text-[#38487E]">
@@ -630,6 +944,17 @@ export default function InspectorTab({
                     recordedSpresetMessages,
                     expandedSpresetMsgIdx,
                     setExpandedSpresetMsgIdx,
+                    {
+                      viewKey: "spreset",
+                      isDarkCodex,
+                      diffSlotIdx: getDiffSlotIdxForView(
+                        "spreset",
+                        recordedSpresetMessages.length,
+                      ),
+                      copiedKey,
+                      onCopy: (k, t) => void handleCopyTraceText(k, t),
+                      registerSlotEl,
+                    },
                   )
                 ) : (
                   <div className="rounded-[8px] border border-[#E4D5B8] bg-[#FAF5EA] p-4 text-[12.5px] text-[#7D6A50]">
@@ -647,34 +972,80 @@ export default function InspectorTab({
                 ) : dispatchedMessages.length > 0 ? (
                   <>
                     {dispatchedMeta && (
-                      <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-[#C6DBC9] bg-[#F2F8F4] px-3 py-2 text-[11.5px] text-[#284E3A]">
-                        <span className="rounded bg-[#E2EFE6] px-2 py-0.5 font-mono">
+                      <div
+                        className={`flex flex-wrap items-center gap-1.5 rounded-[8px] border px-3 py-2 text-[11.5px] ${
+                          isDarkCodex
+                            ? "border-emerald-500/35 bg-emerald-950/35 text-emerald-100"
+                            : "border-[#C6DBC9] bg-[#F2F8F4] text-[#284E3A]"
+                        }`}
+                      >
+                        <span
+                          className={`rounded px-2 py-0.5 font-mono ${
+                            isDarkCodex
+                              ? "border border-emerald-400/25 bg-emerald-900/45 text-emerald-100"
+                              : "bg-[#E2EFE6]"
+                          }`}
+                        >
                           provider: {dispatchedMeta.provider}
                         </span>
-                        <span className="rounded bg-[#E2EFE6] px-2 py-0.5 font-mono">
+                        <span
+                          className={`rounded px-2 py-0.5 font-mono ${
+                            isDarkCodex
+                              ? "border border-emerald-400/25 bg-emerald-900/45 text-emerald-100"
+                              : "bg-[#E2EFE6]"
+                          }`}
+                        >
                           model: {dispatchedMeta.model}
                         </span>
-                        <span className="rounded bg-[#E2EFE6] px-2 py-0.5 font-mono">
+                        <span
+                          className={`rounded px-2 py-0.5 font-mono ${
+                            isDarkCodex
+                              ? "border border-emerald-400/25 bg-emerald-900/45 text-emerald-100"
+                              : "bg-[#E2EFE6]"
+                          }`}
+                        >
                           stream: {dispatchedMeta.stream ? "true" : "false"}
                         </span>
-                        <span className="rounded bg-[#E2EFE6] px-2 py-0.5 font-mono">
+                        <span
+                          className={`rounded px-2 py-0.5 font-mono ${
+                            isDarkCodex
+                              ? "border border-emerald-400/25 bg-emerald-900/45 text-emerald-100"
+                              : "bg-[#E2EFE6]"
+                          }`}
+                        >
                           toolsCount: {dispatchedMeta.toolsCount}
                         </span>
                         {dispatchedMeta.toolChoice && (
-                          <span className="rounded bg-[#EAF2ED] px-2 py-0.5 font-mono">
+                          <span
+                            className={`rounded px-2 py-0.5 font-mono ${
+                              isDarkCodex
+                                ? "border border-emerald-400/25 bg-emerald-900/35 text-emerald-100"
+                                : "bg-[#EAF2ED]"
+                            }`}
+                          >
                             toolChoice: {dispatchedMeta.toolChoice}
                           </span>
                         )}
                         {dispatchedMeta.reasoningEffort && (
-                          <span className="rounded bg-[#EAF2ED] px-2 py-0.5 font-mono">
+                          <span
+                            className={`rounded px-2 py-0.5 font-mono ${
+                              isDarkCodex
+                                ? "border border-emerald-400/25 bg-emerald-900/35 text-emerald-100"
+                                : "bg-[#EAF2ED]"
+                            }`}
+                          >
                             reasoning: {dispatchedMeta.reasoningEffort}
                           </span>
                         )}
                         <span
                           className={`rounded px-2 py-0.5 font-mono ${
                             dispatchedMeta.fallbackRetried
-                              ? "bg-[#FCE8D5] font-semibold text-[#9A4B14]"
-                              : "bg-[#E2EFE6] text-[#284E3A]"
+                              ? isDarkCodex
+                                ? "border border-amber-400/45 bg-amber-900/45 font-semibold text-amber-200"
+                                : "bg-[#FCE8D5] font-semibold text-[#9A4B14]"
+                              : isDarkCodex
+                                ? "border border-emerald-400/25 bg-emerald-900/45 text-emerald-100"
+                                : "bg-[#E2EFE6] text-[#284E3A]"
                           }`}
                         >
                           fallbackRetried: {dispatchedMeta.fallbackRetried ? "true" : "false"}
@@ -685,6 +1056,17 @@ export default function InspectorTab({
                       dispatchedMessages,
                       expandedDispatchedMsgIdx,
                       setExpandedDispatchedMsgIdx,
+                      {
+                        viewKey: "dispatched",
+                        isDarkCodex,
+                        diffSlotIdx: getDiffSlotIdxForView(
+                          "dispatched",
+                          dispatchedMessages.length,
+                        ),
+                        copiedKey,
+                        onCopy: (k, t) => void handleCopyTraceText(k, t),
+                        registerSlotEl,
+                      },
                     )}
                   </>
                 ) : (

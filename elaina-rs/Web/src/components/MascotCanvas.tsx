@@ -173,6 +173,7 @@ export function invalidateMascotPrewarmCache() {
  * during LoadingScreen so MascotCanvas renders immediately with zero post-entry flash.
  */
 export function prewarmMascotStage(): Promise<PrewarmedMascotState | null> {
+  if (activeNativeStageMountToken > 0) return Promise.resolve(null);
   if (prewarmedMascotCache) return Promise.resolve(prewarmedMascotCache);
   if (prewarmInFlight) return prewarmInFlight;
   const epoch = prewarmEpoch;
@@ -182,7 +183,7 @@ export function prewarmMascotStage(): Promise<PrewarmedMascotState | null> {
         commandBus.loadMascotLayout<MascotLayout>(),
         commandBus.getHitZones().catch(() => [] as HitZoneDescriptor[]),
       ]);
-      if (epoch !== prewarmEpoch || !layout) return null;
+      if (epoch !== prewarmEpoch || activeNativeStageMountToken > 0 || !layout) return null;
 
       let nativeMode: "active" | "fallback" = "fallback";
       let nativeMask: NativeMaskData | null = null;
@@ -286,13 +287,17 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   const lastPresentedFramesRef = useRef<number | undefined>(undefined);
   const lastNativeVisibleRef = useRef<boolean | undefined>(undefined);
   const lastHostTopmostAllowedRef = useRef<boolean | undefined>(undefined);
+  const firstFrameConfirmedRef = useRef<boolean>(false);
+  const wakeBaselineFramesRef = useRef<number>(0);
   const firstFrameWatchdogRef = useRef<{
     active: boolean;
+    receivedReply: boolean;
     recoveryTimer: number | null;
     confirmTimer: number | null;
     deadlineTimer: number | null;
   }>({
     active: false,
+    receivedReply: false,
     recoveryTimer: null,
     confirmTimer: null,
     deadlineTimer: null,
@@ -305,6 +310,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     nonce: 0,
   });
   const nativeLastSpeechRef = useRef<string>("");
+
+  const resetWakeFrameBaseline = () => {
+    wakeBaselineFramesRef.current = lastPresentedFramesRef.current ?? 0;
+    firstFrameConfirmedRef.current = false;
+  };
 
   const cancelFirstFrameWatchdog = () => {
     const wd = firstFrameWatchdogRef.current;
@@ -321,6 +331,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       wd.deadlineTimer = null;
     }
     wd.active = false;
+    wd.receivedReply = false;
   };
 
   const isMascotExpectedVisible = (): boolean => {
@@ -340,8 +351,10 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     if (nativeStageModeRef.current === "fallback") return;
     nativeStageModeRef.current = "fallback";
     cancelFirstFrameWatchdog();
+    resetWakeFrameBaseline();
     const lastRevision = nativeMaskRef.current?.revision ?? 0;
-    const epoch = mountEpochRef.current > 0 ? mountEpochRef.current : undefined;
+    const nextEpoch = ++activeNativeStageMountToken;
+    mountEpochRef.current = nextEpoch;
     nativeMaskRef.current = null;
     nativeSyncedLayoutPathRef.current = null;
     nativeLastRectRef.current = null;
@@ -359,7 +372,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     );
 
     const rect = canvasRef.current?.getBoundingClientRect();
-    void commandBus.hideNativeMascotStage(epoch);
+    void commandBus.hideNativeMascotStage(nextEpoch);
     void commandBus
       .syncNativeMascotStage({
         visible: false,
@@ -369,18 +382,28 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         css_height: rect && rect.height > 4 ? rect.height : 500,
         css_pixel_ratio: window.devicePixelRatio || 1,
         client_known_revision: lastRevision,
-        ...(epoch !== undefined ? { mount_epoch: epoch } : {}),
+        mount_epoch: nextEpoch,
       })
       .catch(() => {});
 
     setNativeStageMode("fallback");
   };
 
-  const armFirstFrameWatchdog = () => {
+  const handleNativeVisibleSyncError = (err: unknown, source: string) => {
+    if (!mountedRef.current || nativeStageModeRef.current !== "active") return;
+    if (document.hidden || nativeModalSuppressedRef.current) {
+      cancelFirstFrameWatchdog();
+      return;
+    }
+    degradeNativeStageToFallback(`${source}:error=${String(err)}`);
+  };
+
+  const armFirstFrameWatchdog = (initialReceivedReply = false) => {
     const wd = firstFrameWatchdogRef.current;
     if (wd.active) return;
     if (!isMascotExpectedVisible()) return;
     wd.active = true;
+    wd.receivedReply = initialReceivedReply;
 
     const sendWatchdogSync = (includeLayoutPath: boolean, source: string) => {
       if (!isMascotExpectedVisible()) {
@@ -423,7 +446,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           if (!mountedRef.current) return;
           handleNativeVisibleSyncReply(reply, source);
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (mountedRef.current) {
+            handleNativeVisibleSyncError(err, source);
+          }
+        });
     };
 
     // One bounded recovery re-sync (~900ms) passing current layout & rect with visible: true.
@@ -441,22 +468,31 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       sendWatchdogSync(false, "first-frame-confirm");
     }, NATIVE_CONFIRM_PROBE_MS);
 
-    // Hard deadline (~2200ms total): degrade automatically if still unpresented or invisible.
+    // Hard deadline (~2200ms total): degrade automatically if no reply arrived or still unpresented/invisible.
     wd.deadlineTimer = window.setTimeout(() => {
       wd.deadlineTimer = null;
       if (!wd.active) return;
+      const receivedReply = wd.receivedReply;
       wd.active = false;
+      wd.receivedReply = false;
       if (!isMascotExpectedVisible()) return;
+      if (firstFrameConfirmedRef.current) return;
+      const hasFrames = typeof lastPresentedFramesRef.current === "number";
+      const hasVisible = typeof lastNativeVisibleRef.current === "boolean";
       const stillZeroFrames =
-        typeof lastPresentedFramesRef.current === "number"
-        && lastPresentedFramesRef.current === 0;
+        hasFrames && lastPresentedFramesRef.current! <= wakeBaselineFramesRef.current;
       const stillNotVisible =
-        typeof lastNativeVisibleRef.current === "boolean"
-        && lastNativeVisibleRef.current === false;
-      if (stillZeroFrames || stillNotVisible) {
+        (hasVisible && lastNativeVisibleRef.current === false)
+        || (hasFrames && lastNativeVisibleRef.current !== true);
+      if (!receivedReply || stillZeroFrames || stillNotVisible) {
         const reasons: string[] = [];
-        if (stillZeroFrames) reasons.push("presented_frames=0");
-        if (stillNotVisible) reasons.push("native_visible=false");
+        if (!receivedReply) reasons.push("no-reply");
+        if (stillZeroFrames) {
+          reasons.push(`presented_frames=${lastPresentedFramesRef.current}<=${wakeBaselineFramesRef.current}`);
+        }
+        if (stillNotVisible) {
+          reasons.push(`native_visible=${String(lastNativeVisibleRef.current)}`);
+        }
         degradeNativeStageToFallback(`first-frame-watchdog-timeout:${reasons.join(",")}`);
       }
     }, NATIVE_FIRST_FRAME_DEADLINE_MS);
@@ -467,6 +503,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     source: string,
   ) => {
     if (!mountedRef.current || nativeStageModeRef.current !== "active" || !reply) return;
+
+    firstFrameWatchdogRef.current.receivedReply = true;
 
     if (typeof reply.presented_frames === "number") {
       lastPresentedFramesRef.current = reply.presented_frames;
@@ -483,12 +521,16 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       return;
     }
 
-    const reportedZeroFrames =
-      typeof reply.presented_frames === "number" && reply.presented_frames === 0;
-    const reportedNotVisible =
-      typeof reply.native_visible === "boolean" && reply.native_visible === false;
+    const hasPresentedFrames = typeof reply.presented_frames === "number";
+    const hasNativeVisible = typeof reply.native_visible === "boolean";
+    const isHealthy = hasPresentedFrames
+      ? reply.native_visible === true && reply.presented_frames! > wakeBaselineFramesRef.current
+      : hasNativeVisible
+        ? reply.native_visible === true
+        : true;
 
-    if (!reportedZeroFrames && !reportedNotVisible) {
+    if (isHealthy) {
+      firstFrameConfirmedRef.current = true;
       cancelFirstFrameWatchdog();
       return;
     }
@@ -498,7 +540,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       return;
     }
 
-    armFirstFrameWatchdog();
+    armFirstFrameWatchdog(true);
   };
 
   useEffect(() => {
@@ -542,6 +584,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
             nativeMaskRef.current = warmed.nativeMask;
             nativeSyncedLayoutPathRef.current = resolveModelLayoutPath(warmed.layout.cache_dir);
             nativeStageModeRef.current = "active";
+            resetWakeFrameBaseline();
             setNativeStageMode("active");
             setLoading(false);
             setError(null);
@@ -645,6 +688,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           };
           nativeSyncedLayoutPathRef.current = layoutPath;
           nativeStageModeRef.current = "active";
+          resetWakeFrameBaseline();
           setNativeStageMode("active");
           setLoading(false);
           setError(null);
@@ -1562,6 +1606,9 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       // preventing missed WebView2 `visibilitychange` events from leaving the mascot permanently click-through.
       syncRenderObject("renderer.mascot", true, 10, bounds, hitRegions);
 
+      if (!firstFrameConfirmedRef.current) {
+        armFirstFrameWatchdog();
+      }
       void commandBus
         .syncNativeMascotStage({
           visible: true,
@@ -1578,20 +1625,53 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
             handleNativeVisibleSyncReply(reply, "geometry-sync");
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (!disposed) {
+            handleNativeVisibleSyncError(err, "geometry-sync");
+          }
+        });
     };
 
     pushNativeGeometry(true);
 
-    const timers: number[] = [];
+    let restoreRaf1 = 0;
+    let restoreRaf2 = 0;
+    const restoreTimers = new Set<number>();
+    const cancelRestoreSync = () => {
+      cancelZeroRectRetry();
+      if (restoreRaf1) {
+        window.cancelAnimationFrame(restoreRaf1);
+        restoreRaf1 = 0;
+      }
+      if (restoreRaf2) {
+        window.cancelAnimationFrame(restoreRaf2);
+        restoreRaf2 = 0;
+      }
+      restoreTimers.forEach((id) => window.clearTimeout(id));
+      restoreTimers.clear();
+    };
     const scheduleRestoreSync = () => {
+      cancelRestoreSync();
       zeroRectRetries = 0;
       nativeLastRectRef.current = null;
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => pushNativeGeometry(true));
+      restoreRaf1 = window.requestAnimationFrame(() => {
+        restoreRaf1 = 0;
+        restoreRaf2 = window.requestAnimationFrame(() => {
+          restoreRaf2 = 0;
+          if (!disposed && !document.hidden && !nativeModalSuppressedRef.current) {
+            pushNativeGeometry(true);
+          }
+        });
       });
-      timers.push(window.setTimeout(() => pushNativeGeometry(true), 180));
-      timers.push(window.setTimeout(() => pushNativeGeometry(true), 500));
+      for (const delayMs of [180, 500]) {
+        const id = window.setTimeout(() => {
+          restoreTimers.delete(id);
+          if (!disposed && !document.hidden && !nativeModalSuppressedRef.current) {
+            pushNativeGeometry(true);
+          }
+        }, delayMs);
+        restoreTimers.add(id);
+      }
     };
 
     let unlistenRestored: (() => void) | undefined;
@@ -1600,6 +1680,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     void safeListen("companion-restored", () => {
       if (!disposed) {
         nativeModalSuppressedRef.current = false;
+        resetWakeFrameBaseline();
         scheduleRestoreSync();
       }
     }).then((cleanup) => {
@@ -1610,9 +1691,12 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       if (disposed) return;
       if (event.payload?.open === true) {
         nativeModalSuppressedRef.current = true;
+        cancelRestoreSync();
         cancelFirstFrameWatchdog();
+        resetWakeFrameBaseline();
       } else if (event.payload?.open === false) {
         nativeModalSuppressedRef.current = false;
+        resetWakeFrameBaseline();
         scheduleRestoreSync();
       }
     }).then((cleanup) => {
@@ -1655,9 +1739,12 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     const onVisibilityChange = () => {
       if (disposed) return;
       if (document.hidden) {
+        cancelRestoreSync();
         cancelFirstFrameWatchdog();
+        resetWakeFrameBaseline();
         return;
       }
+      resetWakeFrameBaseline();
       zeroRectRetries = 0;
       nativeLastRectRef.current = null;
       pushNativeGeometry(true);
@@ -1676,10 +1763,9 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
     return () => {
       disposed = true;
-      cancelZeroRectRetry();
+      cancelRestoreSync();
       cancelFirstFrameWatchdog();
       window.clearInterval(timer);
-      timers.forEach((id) => window.clearTimeout(id));
       window.removeEventListener("resize", onResize);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -1710,6 +1796,9 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     if (speechText !== nativeLastSpeechRef.current) {
       nativeLastSpeechRef.current = speechText;
     }
+    if (!firstFrameConfirmedRef.current) {
+      armFirstFrameWatchdog();
+    }
     void commandBus
       .syncNativeMascotStage({
         visible: true,
@@ -1730,7 +1819,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           handleNativeVisibleSyncReply(reply, "state-sync");
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!disposed) {
+          handleNativeVisibleSyncError(err, "state-sync");
+        }
+      });
     return () => {
       disposed = true;
     };
@@ -1773,7 +1866,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
             handleNativeVisibleSyncReply(reply, "lipsync");
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (!disposed) {
+            handleNativeVisibleSyncError(err, "lipsync");
+          }
+        });
     };
 
     const flush = () => {
@@ -2142,7 +2239,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
                 handleNativeVisibleSyncReply(reply, "drag-sync");
               }
             })
-            .catch(() => {});
+            .catch((err) => {
+              if (mountedRef.current) {
+                handleNativeVisibleSyncError(err, "drag-sync");
+              }
+            });
         });
       }
       return;

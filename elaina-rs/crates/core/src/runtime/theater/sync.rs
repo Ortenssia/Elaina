@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::domain::stage::{TavernHelperScript, TheaterPersonaAnalyzerConfig};
 use crate::infra::loader::config::{load_runtime_config, save_runtime_config_to, ProviderConfig};
 
 pub const DEFAULT_SYNC_LAN_PORT: u16 = 17865;
@@ -68,19 +69,198 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Zero-heap-allocation streaming `std::io::Write` adapter over `Sha256` with a small
+/// stack buffer to batch tiny JSON punctuation writes (`"`, `,`, `:`, `{`, `}`).
+struct Sha256Writer {
+    hasher: Sha256,
+    buf: [u8; 4096],
+    len: usize,
+}
+
+impl Sha256Writer {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            hasher: Sha256::new(),
+            buf: [0u8; 4096],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn flush_buf(&mut self) {
+        if self.len > 0 {
+            self.hasher.update(&self.buf[..self.len]);
+            self.len = 0;
+        }
+    }
+
+    fn finalize_hex(mut self) -> String {
+        self.flush_buf();
+        let digest = self.hasher.finalize();
+        let mut out = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
+    }
+}
+
+impl std::io::Write for Sha256Writer {
+    #[inline]
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if data.len() >= self.buf.len() {
+            self.flush_buf();
+            self.hasher.update(data);
+        } else {
+            if self.len + data.len() > self.buf.len() {
+                self.flush_buf();
+            }
+            self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+            self.len += data.len();
+        }
+        Ok(data.len())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_buf();
+        Ok(())
+    }
+}
+
 pub(super) fn sha256_json<T: Serialize>(value: &T) -> String {
-    match serde_json::to_vec(value) {
-        Ok(bytes) => sha256_hex(&bytes),
+    let mut writer = Sha256Writer::new();
+    match serde_json::to_writer(&mut writer, value) {
+        Ok(()) => writer.finalize_hex(),
         Err(_) => String::new(),
+    }
+}
+
+fn is_false_flag(v: &bool) -> bool {
+    !*v
+}
+
+/// Zero-clone serialization view of `CharacterCard` with `avatar_path` omitted (`None`).
+///
+/// Field order and `serde` attributes MUST remain 100% identical to `CharacterCard` so
+/// `canonical_card_sha256` produces a byte-for-byte identical SHA-256 digest without
+/// deep-cloning multi-MB cards.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CanonicalCardRef<'a> {
+    id: &'a str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    character_version: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_update_url: Option<&'a str>,
+    description: &'a str,
+    personality: &'a str,
+    scenario: &'a str,
+    first_mes: &'a str,
+    mes_example: &'a str,
+    system_prompt: &'a str,
+    creator_notes: &'a str,
+    post_history_instructions: &'a str,
+    alternate_greetings: &'a [String],
+    tags: &'a [String],
+    visual_kind: CharacterVisualKind,
+    // `avatar_path` intentionally omitted (matches `avatar_path: None` with `skip_serializing_if = "Option::is_none"`).
+    expression_sprites: &'a BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    voice_binding: Option<&'a VoiceBinding>,
+    memory_scope: MemoryScope,
+    lorebook: &'a [LorebookEntry],
+    linked_worldbooks: &'a [String],
+    regex_scripts: &'a [RegexScript],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    tavern_helper_scripts: &'a [TavernHelperScript],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ruby_analyzer_config: Option<&'a TheaterPersonaAnalyzerConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    creator: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth_prompt: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extensions: Option<&'a serde_json::Map<String, Value>>,
+    #[serde(skip_serializing_if = "is_false_flag")]
+    is_summary: bool,
+}
+
+impl<'a> CanonicalCardRef<'a> {
+    fn from_card(card: &'a CharacterCard) -> Self {
+        // Exhaustive destructuring guarantees a compile error if `CharacterCard` adds or
+        // renames any field without updating `CanonicalCardRef`.
+        let CharacterCard {
+            id,
+            name,
+            character_version,
+            source_update_url,
+            description,
+            personality,
+            scenario,
+            first_mes,
+            mes_example,
+            system_prompt,
+            creator_notes,
+            post_history_instructions,
+            alternate_greetings,
+            tags,
+            visual_kind,
+            avatar_path: _,
+            expression_sprites,
+            voice_binding,
+            memory_scope,
+            lorebook,
+            linked_worldbooks,
+            regex_scripts,
+            tavern_helper_scripts,
+            ruby_analyzer_config,
+            creator,
+            depth_prompt,
+            extensions,
+            is_summary,
+        } = card;
+
+        Self {
+            id,
+            name,
+            character_version,
+            source_update_url: source_update_url.as_deref(),
+            description,
+            personality,
+            scenario,
+            first_mes,
+            mes_example,
+            system_prompt,
+            creator_notes,
+            post_history_instructions,
+            alternate_greetings,
+            tags,
+            visual_kind: *visual_kind,
+            expression_sprites,
+            voice_binding: voice_binding.as_ref(),
+            memory_scope: *memory_scope,
+            lorebook,
+            linked_worldbooks,
+            regex_scripts,
+            tavern_helper_scripts,
+            ruby_analyzer_config: ruby_analyzer_config.as_ref(),
+            creator: creator.as_deref(),
+            depth_prompt: depth_prompt.as_ref(),
+            extensions: extensions.as_ref(),
+            is_summary: *is_summary,
+        }
     }
 }
 
 pub(super) fn canonical_card_sha256(card: &CharacterCard) -> String {
     // Strip OS-specific local `avatar_path` before hashing so Windows and Android paths
-    // for identical cards produce the exact same SHA-256.
-    let mut normalized = card.clone();
-    normalized.avatar_path = None;
-    sha256_json(&normalized)
+    // for identical cards produce the exact same SHA-256 without cloning the card.
+    let canonical = CanonicalCardRef::from_card(card);
+    sha256_json(&canonical)
 }
 
 fn safe_sync_filename_stem(id: &str) -> String {
@@ -525,6 +705,70 @@ fn persona_state_freshness(state: &TheaterBranchPersonaState) -> u64 {
     state.last_run_at.unwrap_or(0).max(max_entry)
 }
 
+/// LWW timestamp comparison: returns `true` if `incoming_updated_at` is at least as new as
+/// `existing_updated_at` (rejecting older or un-timestamped copies from overwriting newer edits).
+fn is_incoming_not_older(existing_updated_at: &str, incoming_updated_at: &str) -> bool {
+    let existing = existing_updated_at.trim();
+    let incoming = incoming_updated_at.trim();
+    if existing.is_empty() {
+        return true;
+    }
+    if incoming.is_empty() {
+        return false;
+    }
+    match (
+        DateTime::parse_from_rfc3339(existing),
+        DateTime::parse_from_rfc3339(incoming),
+    ) {
+        (Ok(ext), Ok(inc)) => inc >= ext,
+        _ => incoming >= existing,
+    }
+}
+
+/// Strict LWW timestamp comparison: returns `true` iff `lhs_updated_at` is strictly newer than
+/// `rhs_updated_at`. Exact logical complement of `is_incoming_not_older(lhs, rhs)`.
+fn is_strictly_newer(lhs_updated_at: &str, rhs_updated_at: &str) -> bool {
+    !is_incoming_not_older(lhs_updated_at, rhs_updated_at)
+}
+
+fn should_pull_sync_avatar(
+    local_card: Option<&TheaterSyncCardSummary>,
+    remote_card: &TheaterSyncCardSummary,
+) -> bool {
+    let Some(r_av_sha) = remote_card.avatar_sha256.as_deref() else {
+        return false;
+    };
+    match local_card {
+        None => true,
+        Some(l_card) => match l_card.avatar_sha256.as_deref() {
+            None => true,
+            Some(l_av_sha) => {
+                l_av_sha != r_av_sha
+                    && is_incoming_not_older(&l_card.updated_at, &remote_card.updated_at)
+            }
+        },
+    }
+}
+
+fn should_push_sync_avatar(
+    local_card: &TheaterSyncCardSummary,
+    remote_card: Option<&TheaterSyncCardSummary>,
+) -> bool {
+    let Some(l_av_sha) = local_card.avatar_sha256.as_deref() else {
+        return false;
+    };
+    match remote_card {
+        None => true,
+        Some(r_card) => match r_card.avatar_sha256.as_deref() {
+            None => true,
+            Some(r_av_sha) => {
+                r_av_sha != l_av_sha
+                    && is_strictly_newer(&local_card.updated_at, &r_card.updated_at)
+            }
+        },
+    }
+}
+
 /// CRDT Story-Tree merge for a Theater session.
 ///
 /// - Computes set-union of `story_nodes` by `node.id` (offline divergent branches are BOTH kept!).
@@ -532,8 +776,9 @@ fn persona_state_freshness(state: &TheaterBranchPersonaState) -> u64 {
 ///   `remote.active_leaf_id` is an ancestor of the other, choosing the newer `updated_at`
 ///   leaf as the active leaf while keeping the sibling branch intact in `story_nodes`.
 /// - Unions `chronicles` by `entry.id`.
-/// - Merges `branch_summaries`, `branch_history_window_anchors`, and `branch_persona_dossiers`
-///   per branch key (preferring newer `updated_at` / `last_run_at`).
+/// - Merges `branch_summaries`, `branch_history_window_anchors`, `branch_persona_dossiers`,
+///   and `branch_universal_states` per branch key (preferring newer `updated_at` / `last_run_at`
+///   / `last_updated_at`), and backfills `universal_status_config` from `secondary` if `None`.
 /// - Rebuilds linear `turns` from the active branch.
 pub fn merge_theater_session(
     local: &TheaterSession,
@@ -642,7 +887,8 @@ pub fn merge_theater_session(
     });
     merged.chronicles = merged_chronicles;
 
-    // 4. Merge branch_summaries, branch_history_window_anchors, branch_persona_dossiers.
+    // 4. Merge branch_summaries, branch_history_window_anchors, branch_persona_dossiers,
+    //    branch_universal_states, and universal_status_config.
     for (k, v) in &secondary.branch_summaries {
         match merged.branch_summaries.get(k) {
             Some(existing) if !existing.trim().is_empty() => {}
@@ -674,6 +920,31 @@ pub fn merge_theater_session(
                     .insert(k.clone(), sec_state.clone());
             }
         }
+    }
+    for (k, sec_state) in &secondary.branch_universal_states {
+        match merged.branch_universal_states.get(k) {
+            Some(existing) => {
+                let sec_ts = sec_state.last_updated_at.unwrap_or(0);
+                let existing_ts = existing.last_updated_at.unwrap_or(0);
+                if sec_ts > existing_ts
+                    || (sec_ts == existing_ts
+                        && existing.is_empty_world()
+                        && !sec_state.is_empty_world())
+                {
+                    merged
+                        .branch_universal_states
+                        .insert(k.clone(), sec_state.clone());
+                }
+            }
+            None => {
+                merged
+                    .branch_universal_states
+                    .insert(k.clone(), sec_state.clone());
+            }
+        }
+    }
+    if merged.universal_status_config.is_none() && secondary.universal_status_config.is_some() {
+        merged.universal_status_config = secondary.universal_status_config.clone();
     }
 
     // 5. Merge auxiliary sets (worldbook_ids, guest_card_ids, hidden_turn_ids, speaker_voice_map).
@@ -896,97 +1167,126 @@ impl TheaterManager {
 
     pub fn build_sync_manifest(&self) -> Result<TheaterSyncManifest> {
         let cfg = self.load_sync_config()?;
-        let catalog = self.lock_catalog();
+
+        // Snapshot all in-memory catalog metadata under the lock, then release the lock
+        // BEFORE performing disk I/O (reading/stripping/hashing card avatars & stat'ing files)
+        // so unrelated Theater IPCs never stall during manifest generation.
+        let (
+            card_entries,
+            sessions,
+            presets,
+            worldbooks,
+            global_regexes_sha256,
+            personas_sha256,
+        ) = {
+            let catalog = self.lock_catalog();
+
+            let card_entries: Vec<(String, String, String, Option<String>, String)> = catalog
+                .cards
+                .order()
+                .iter()
+                .filter_map(|id| {
+                    let (name, sha256, avatar_path) = if let Some(hot) = catalog.cards.get_hot(id) {
+                        (
+                            hot.name.clone(),
+                            canonical_card_sha256(hot),
+                            hot.avatar_path.clone(),
+                        )
+                    } else {
+                        let sum = catalog.cards.summary(id)?;
+                        (
+                            sum.name.clone(),
+                            sum.canonical_sha256.clone(),
+                            sum.avatar_path.clone(),
+                        )
+                    };
+                    let file_name = catalog
+                        .cards
+                        .file_name(id)
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| safe_entity_filename(id));
+                    Some((id.clone(), name, sha256, avatar_path, file_name))
+                })
+                .collect();
+
+            let sessions: Vec<TheaterSyncSessionSummary> = catalog
+                .sessions
+                .order()
+                .iter()
+                .filter_map(|id| {
+                    if let Some(hot) = catalog.sessions.get_hot(id) {
+                        let disk_view = TheaterSessionDiskRef::from_session(hot);
+                        Some(TheaterSyncSessionSummary {
+                            id: hot.id.clone(),
+                            card_id: hot.card_id.clone(),
+                            updated_at: hot.updated_at.clone(),
+                            active_leaf_id: hot.active_leaf_id.clone(),
+                            node_count: hot.story_nodes.len(),
+                            sha256: sha256_json(&disk_view),
+                        })
+                    } else {
+                        let sum = catalog.sessions.summary(id)?;
+                        Some(TheaterSyncSessionSummary {
+                            id: sum.id.clone(),
+                            card_id: sum.card_id.clone(),
+                            updated_at: sum.updated_at.clone(),
+                            active_leaf_id: sum.active_leaf_id.clone(),
+                            node_count: sum.node_count,
+                            sha256: sum.disk_sha256.clone(),
+                        })
+                    }
+                })
+                .collect();
+
+            let presets: Vec<TheaterSyncPresetSummary> = catalog
+                .presets
+                .iter()
+                .map(|p| TheaterSyncPresetSummary {
+                    id: p.id.clone(),
+                    sha256: sha256_json(p),
+                })
+                .collect();
+
+            let worldbooks: Vec<TheaterSyncWorldbookSummary> = catalog
+                .worldbooks
+                .iter()
+                .map(|wb| TheaterSyncWorldbookSummary {
+                    id: wb.id.clone(),
+                    sha256: sha256_json(wb),
+                })
+                .collect();
+
+            let global_regexes_sha256 = sha256_json(&catalog.regex_scripts);
+            let personas_sha256 = sha256_json(&catalog.personas);
+
+            (
+                card_entries,
+                sessions,
+                presets,
+                worldbooks,
+                global_regexes_sha256,
+                personas_sha256,
+            )
+        };
 
         let cards_dir = self.theater_dir.join(CATALOG_CARDS_DIR);
-        let cards: Vec<TheaterSyncCardSummary> = catalog
-            .cards
-            .order()
-            .iter()
-            .filter_map(|id| {
-                let (name, sha256, avatar_path) = if let Some(hot) = catalog.cards.get_hot(id) {
-                    (
-                        hot.name.clone(),
-                        canonical_card_sha256(hot),
-                        hot.avatar_path.as_deref(),
-                    )
-                } else {
-                    let sum = catalog.cards.summary(id)?;
-                    (
-                        sum.name.clone(),
-                        sum.canonical_sha256.clone(),
-                        sum.avatar_path.as_deref(),
-                    )
-                };
+        let cards: Vec<TheaterSyncCardSummary> = card_entries
+            .into_iter()
+            .map(|(id, name, sha256, avatar_path, file_name)| {
                 let avatar_sha256 = self
-                    .resolve_card_avatar_file_by_parts(id, avatar_path)
+                    .resolve_card_avatar_file_by_parts(&id, avatar_path.as_deref())
                     .and_then(|p| read_stripped_avatar_png(&p).ok())
                     .map(|b| sha256_hex(&b));
-                let file_name = catalog
-                    .cards
-                    .file_name(id)
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| safe_entity_filename(id));
                 let card_file = cards_dir.join(file_name);
-                Some(TheaterSyncCardSummary {
-                    id: id.clone(),
+                TheaterSyncCardSummary {
+                    id,
                     name,
                     sha256,
                     updated_at: file_mtime_rfc3339(&card_file),
                     avatar_sha256,
-                })
-            })
-            .collect();
-
-        let sessions: Vec<TheaterSyncSessionSummary> = catalog
-            .sessions
-            .order()
-            .iter()
-            .filter_map(|id| {
-                if let Some(hot) = catalog.sessions.get_hot(id) {
-                    let disk_view = TheaterSessionDiskRef::from_session(hot);
-                    Some(TheaterSyncSessionSummary {
-                        id: hot.id.clone(),
-                        card_id: hot.card_id.clone(),
-                        updated_at: hot.updated_at.clone(),
-                        active_leaf_id: hot.active_leaf_id.clone(),
-                        node_count: hot.story_nodes.len(),
-                        sha256: sha256_json(&disk_view),
-                    })
-                } else {
-                    let sum = catalog.sessions.summary(id)?;
-                    Some(TheaterSyncSessionSummary {
-                        id: sum.id.clone(),
-                        card_id: sum.card_id.clone(),
-                        updated_at: sum.updated_at.clone(),
-                        active_leaf_id: sum.active_leaf_id.clone(),
-                        node_count: sum.node_count,
-                        sha256: sum.disk_sha256.clone(),
-                    })
                 }
             })
             .collect();
-
-        let presets: Vec<TheaterSyncPresetSummary> = catalog
-            .presets
-            .iter()
-            .map(|p| TheaterSyncPresetSummary {
-                id: p.id.clone(),
-                sha256: sha256_json(p),
-            })
-            .collect();
-
-        let worldbooks: Vec<TheaterSyncWorldbookSummary> = catalog
-            .worldbooks
-            .iter()
-            .map(|wb| TheaterSyncWorldbookSummary {
-                id: wb.id.clone(),
-                sha256: sha256_json(wb),
-            })
-            .collect();
-
-        let global_regexes_sha256 = sha256_json(&catalog.regex_scripts);
-        let personas_sha256 = sha256_json(&catalog.personas);
 
         Ok(TheaterSyncManifest {
             device_id: cfg.device_id,
@@ -1053,6 +1353,7 @@ impl TheaterManager {
         }
         catalog.cards.upsert(card);
         self.save_single_card(&mut catalog, &card_id)?;
+        self.invalidate_catgod_ledger_for_card(&mut catalog, &card_id)?;
         Ok(true)
     }
 
@@ -1150,12 +1451,15 @@ impl TheaterManager {
     pub fn import_sync_config_bundle(&self, bundle: TheaterSyncConfigBundle) -> Result<bool> {
         let mut changed = false;
         let mut dirty_presets: Vec<String> = Vec::new();
+        let mut dirty_worldbooks: Vec<(Worldbook, bool)> = Vec::new();
         {
             let mut catalog = self.lock_catalog();
 
             for preset in bundle.presets {
                 if let Some(existing) = catalog.presets.iter_mut().find(|p| p.id == preset.id) {
-                    if sha256_json(existing) != sha256_json(&preset) {
+                    if sha256_json(existing) != sha256_json(&preset)
+                        && is_incoming_not_older(&existing.updated_at, &preset.updated_at)
+                    {
                         *existing = preset.clone();
                         dirty_presets.push(preset.id);
                         changed = true;
@@ -1170,11 +1474,17 @@ impl TheaterManager {
             let mut meta_changed = false;
             for wb in bundle.worldbooks {
                 if let Some(existing) = catalog.worldbooks.iter_mut().find(|w| w.id == wb.id) {
-                    if sha256_json(existing) != sha256_json(&wb) {
-                        *existing = wb;
+                    if sha256_json(existing) != sha256_json(&wb)
+                        && is_incoming_not_older(&existing.updated_at, &wb.updated_at)
+                    {
+                        let was_global = existing.enabled_globally;
+                        *existing = wb.clone();
+                        dirty_worldbooks.push((wb, was_global));
                         meta_changed = true;
                     }
                 } else {
+                    let was_global = wb.enabled_globally;
+                    dirty_worldbooks.push((wb.clone(), was_global));
                     catalog.worldbooks.push(wb);
                     meta_changed = true;
                 }
@@ -1198,7 +1508,9 @@ impl TheaterManager {
 
             for persona in bundle.personas {
                 if let Some(existing) = catalog.personas.iter_mut().find(|p| p.id == persona.id) {
-                    if sha256_json(existing) != sha256_json(&persona) {
+                    if sha256_json(existing) != sha256_json(&persona)
+                        && is_incoming_not_older(&existing.updated_at, &persona.updated_at)
+                    {
                         *existing = persona;
                         meta_changed = true;
                     }
@@ -1210,6 +1522,9 @@ impl TheaterManager {
 
             for pid in &dirty_presets {
                 self.save_single_preset(&mut catalog, pid)?;
+            }
+            for (wb, was_global) in &dirty_worldbooks {
+                self.invalidate_catgod_ledger_for_worldbook(&mut catalog, wb, *was_global)?;
             }
             if meta_changed {
                 self.save_meta_only(&mut catalog)?;
@@ -1322,46 +1637,38 @@ impl TheaterManager {
             }
         }
 
-        // 4. Sync stripped PNG avatars on demand when enabled.
+        // 4. Sync stripped PNG avatars on demand when enabled (respecting card updated_at LWW).
         if include_avatars {
             for r_card in &remote_manifest.cards {
-                if let Some(r_av_sha) = r_card.avatar_sha256.as_deref() {
-                    let local_av_sha = local_cards
-                        .get(r_card.id.as_str())
-                        .and_then(|c| c.avatar_sha256.as_deref());
-                    if local_av_sha != Some(r_av_sha) {
-                        let enc_id = url_encode_segment(&r_card.id);
-                        let resp = client
-                            .get(format!("{base}/api/sync/avatar/{enc_id}"))
-                            .header("Authorization", &auth_header)
-                            .send()
-                            .await?;
-                        if resp.status().is_success() {
-                            let bytes = resp.bytes().await?;
-                            if !bytes.is_empty() {
-                                self.import_sync_avatar(&r_card.id, &bytes)?;
-                                pulled_avatars += 1;
-                            }
+                let local_card = local_cards.get(r_card.id.as_str()).copied();
+                if should_pull_sync_avatar(local_card, r_card) {
+                    let enc_id = url_encode_segment(&r_card.id);
+                    let resp = client
+                        .get(format!("{base}/api/sync/avatar/{enc_id}"))
+                        .header("Authorization", &auth_header)
+                        .send()
+                        .await?;
+                    if resp.status().is_success() {
+                        let bytes = resp.bytes().await?;
+                        if !bytes.is_empty() {
+                            self.import_sync_avatar(&r_card.id, &bytes)?;
+                            pulled_avatars += 1;
                         }
                     }
                 }
             }
             for l_card in &local_manifest.cards {
-                if let Some(l_av_sha) = l_card.avatar_sha256.as_deref() {
-                    let remote_av_sha = remote_cards
-                        .get(l_card.id.as_str())
-                        .and_then(|c| c.avatar_sha256.as_deref());
-                    if remote_av_sha != Some(l_av_sha) && remote_av_sha.is_none() {
-                        if let Ok(bytes) = self.export_stripped_avatar(&l_card.id) {
-                            let enc_id = url_encode_segment(&l_card.id);
-                            let _ = client
-                                .put(format!("{base}/api/sync/avatar/{enc_id}"))
-                                .header("Authorization", &auth_header)
-                                .header("Content-Type", "image/png")
-                                .body(bytes)
-                                .send()
-                                .await;
-                        }
+                let remote_card = remote_cards.get(l_card.id.as_str()).copied();
+                if should_push_sync_avatar(l_card, remote_card) {
+                    if let Ok(bytes) = self.export_stripped_avatar(&l_card.id) {
+                        let enc_id = url_encode_segment(&l_card.id);
+                        let _ = client
+                            .put(format!("{base}/api/sync/avatar/{enc_id}"))
+                            .header("Authorization", &auth_header)
+                            .header("Content-Type", "image/png")
+                            .body(bytes)
+                            .send()
+                            .await;
                     }
                 }
             }
@@ -1612,44 +1919,34 @@ impl TheaterManager {
             }
         }
 
-        // 5. Sync stripped avatars on WebDAV when enabled.
+        // 5. Sync stripped avatars on WebDAV when enabled (respecting card updated_at LWW).
         if include_avatars {
             for r_card in &remote_manifest.cards {
-                if let Some(r_av_sha) = r_card.avatar_sha256.as_deref() {
-                    let local_av_sha = local_cards
-                        .get(r_card.id.as_str())
-                        .and_then(|c| c.avatar_sha256.as_deref());
-                    if local_av_sha != Some(r_av_sha) {
-                        let stem = safe_sync_filename_stem(&r_card.id);
-                        let resp =
-                            attach_auth(client.get(format!("{root_url}/avatars/{stem}.png")))
-                                .send()
-                                .await?;
-                        if resp.status().is_success() {
-                            let bytes = resp.bytes().await?;
-                            if !bytes.is_empty() {
-                                self.import_sync_avatar(&r_card.id, &bytes)?;
-                                pulled_avatars += 1;
-                            }
+                let local_card = local_cards.get(r_card.id.as_str()).copied();
+                if should_pull_sync_avatar(local_card, r_card) {
+                    let stem = safe_sync_filename_stem(&r_card.id);
+                    let resp = attach_auth(client.get(format!("{root_url}/avatars/{stem}.png")))
+                        .send()
+                        .await?;
+                    if resp.status().is_success() {
+                        let bytes = resp.bytes().await?;
+                        if !bytes.is_empty() {
+                            self.import_sync_avatar(&r_card.id, &bytes)?;
+                            pulled_avatars += 1;
                         }
                     }
                 }
             }
             for l_card in &local_manifest.cards {
-                if let Some(l_av_sha) = l_card.avatar_sha256.as_deref() {
-                    let remote_av_sha = remote_cards
-                        .get(l_card.id.as_str())
-                        .and_then(|c| c.avatar_sha256.as_deref());
-                    if remote_av_sha != Some(l_av_sha) {
-                        if let Ok(bytes) = self.export_stripped_avatar(&l_card.id) {
-                            let stem = safe_sync_filename_stem(&l_card.id);
-                            let _ =
-                                attach_auth(client.put(format!("{root_url}/avatars/{stem}.png")))
-                                    .header("Content-Type", "image/png")
-                                    .body(bytes)
-                                    .send()
-                                    .await;
-                        }
+                let remote_card = remote_cards.get(l_card.id.as_str()).copied();
+                if should_push_sync_avatar(l_card, remote_card) {
+                    if let Ok(bytes) = self.export_stripped_avatar(&l_card.id) {
+                        let stem = safe_sync_filename_stem(&l_card.id);
+                        let _ = attach_auth(client.put(format!("{root_url}/avatars/{stem}.png")))
+                            .header("Content-Type", "image/png")
+                            .body(bytes)
+                            .send()
+                            .await;
                     }
                 }
             }
@@ -1775,5 +2072,444 @@ impl TheaterManager {
             synced_at,
             message,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::stage::{
+        LorebookEntry, LorebookPosition, LorebookSelectiveLogic, PromptRole, RegexPlacement,
+        RegexScript, TavernHelperScript, TheaterPersonaAnalyzerConfig, VoiceBinding,
+    };
+
+    fn legacy_reference_canonical_card_sha256(card: &CharacterCard) -> (Vec<u8>, String) {
+        let mut normalized = card.clone();
+        normalized.avatar_path = None;
+        let bytes = serde_json::to_vec(&normalized).expect("serialize cloned normalized card");
+        let digest = sha256_hex(&bytes);
+        (bytes, digest)
+    }
+
+    #[test]
+    fn streaming_canonical_card_sha256_matches_clone_to_vec_byte_for_byte() {
+        let mut sprites = BTreeMap::new();
+        sprites.insert("neutral".into(), "sprites/neutral.png".into());
+        sprites.insert("happy".into(), "sprites/happy.png".into());
+
+        let mut ext_map = serde_json::Map::new();
+        ext_map.insert("fav".into(), json!(true));
+        ext_map.insert("nested".into(), json!({ "ver": 2, "tags": ["a", "b"] }));
+
+        let full_card = CharacterCard {
+            id: "card_sha_parity_01".into(),
+            name: "Parity Character".into(),
+            character_version: "2.4.1".into(),
+            source_update_url: Some("https://example.invalid/card.json".into()),
+            description: "长文本描述内容，用于跨越 4096 字节流式缓冲区边界。".repeat(220),
+            personality: "沉静克制".into(),
+            scenario: "港口旅店雨夜".into(),
+            first_mes: "欢迎来到异国旅店。".into(),
+            mes_example: "<START>\n{{user}}: 你好\n{{char}}: 欢迎。".into(),
+            system_prompt: "Keep narrative tone consistent.".into(),
+            creator_notes: "Parity test notes.".into(),
+            post_history_instructions: "Stay in character.".into(),
+            alternate_greetings: vec!["第二开场白".into(), "第三开场白".into()],
+            tags: vec!["奇幻".into(), "测试".into()],
+            visual_kind: CharacterVisualKind::CardAvatar,
+            avatar_path: Some("C:\\Users\\tester\\Elaina\\Data\\Theater\\avatars\\test.png".into()),
+            expression_sprites: sprites,
+            voice_binding: Some(VoiceBinding {
+                provider: Some("gpt_sovits".into()),
+                model: "elaina_zh".into(),
+                language: "zh".into(),
+                speaker: Some("elaina".into()),
+                style: Some("calm".into()),
+                ref_audio_path: None,
+            }),
+            memory_scope: MemoryScope::Isolated,
+            lorebook: vec![LorebookEntry {
+                id: "lore_1".into(),
+                name: "红茶条目".into(),
+                keys: vec!["红茶".into(), "旅店".into()],
+                secondary_keys: vec!["雨夜".into()],
+                content: "港镇旅店的红茶配方。".into(),
+                priority: 10,
+                order: 100,
+                position: LorebookPosition::AfterChar,
+                depth: 4,
+                role: PromptRole::System,
+                enabled: true,
+                constant: false,
+                selective: false,
+                use_regex: false,
+                recursive: false,
+                prevent_recursion: false,
+                case_sensitive: false,
+                match_whole_words: false,
+                scan_depth: None,
+                selective_logic: LorebookSelectiveLogic::AndAny,
+                exclude_recursion: false,
+                sticky: None,
+                cooldown: None,
+                delay: None,
+                use_probability: false,
+                probability: 100,
+                group: String::new(),
+                group_weight: 100,
+                outlet_name: None,
+                delay_until_recursion: None,
+                extensions: None,
+            }],
+            linked_worldbooks: vec!["wb_01".into()],
+            regex_scripts: vec![RegexScript {
+                id: "rx_1".into(),
+                name: "Strip test".into(),
+                enabled: true,
+                find_regex: "/foo/g".into(),
+                replace_string: "bar".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: false,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            }],
+            tavern_helper_scripts: vec![TavernHelperScript {
+                id: "th_1".into(),
+                name: "Helper".into(),
+                content: "console.log('parity');".into(),
+                info: String::new(),
+                enabled: true,
+                buttons: Vec::new(),
+                data_json: Some("{\"v\":1}".into()),
+            }],
+            ruby_analyzer_config: Some(TheaterPersonaAnalyzerConfig::default()),
+            creator: Some("Tester".into()),
+            depth_prompt: Some(json!({ "prompt": "Depth hint", "depth": 4 })),
+            extensions: Some(ext_map),
+            is_summary: false,
+        };
+
+        let mut summary_flag_card = full_card.clone();
+        summary_flag_card.is_summary = true;
+        summary_flag_card.avatar_path = Some("/data/user/0/app/files/avatars/test.png".into());
+
+        let mut minimal_card = CharacterCard::default();
+        minimal_card.id = "card_minimal".into();
+        minimal_card.name = "Minimal".into();
+
+        for (label, card) in [
+            ("minimal", minimal_card),
+            ("full", full_card.clone()),
+            ("summary_flag_and_android_path", summary_flag_card),
+        ] {
+            let (ref_bytes, ref_hash) = legacy_reference_canonical_card_sha256(&card);
+            let canonical_bytes = serde_json::to_vec(&CanonicalCardRef::from_card(&card))
+                .expect("serialize CanonicalCardRef");
+            assert_eq!(
+                canonical_bytes, ref_bytes,
+                "CanonicalCardRef JSON bytes drifted for case '{label}'"
+            );
+            let fast_hash = canonical_card_sha256(&card);
+            assert_eq!(
+                fast_hash, ref_hash,
+                "canonical_card_sha256 digest mismatch for case '{label}'"
+            );
+        }
+
+        // Cross-OS avatar paths MUST yield identical canonical hashes.
+        let mut android_same = full_card.clone();
+        android_same.avatar_path = Some("/storage/emulated/0/elaina/avatar.png".into());
+        assert_eq!(
+            canonical_card_sha256(&full_card),
+            canonical_card_sha256(&android_same),
+            "different OS avatar_path must hash identically"
+        );
+    }
+
+    #[test]
+    fn streaming_sha256_json_matches_to_vec_across_buffer_boundaries() {
+        for payload_len in [0usize, 1, 63, 64, 65, 4095, 4096, 4097, 16384] {
+            let val = json!({
+                "len": payload_len,
+                "data": "x".repeat(payload_len),
+                "arr": [1, 2, 3, true, null, "中文"],
+            });
+            let expected = sha256_hex(&serde_json::to_vec(&val).unwrap());
+            let actual = sha256_json(&val);
+            assert_eq!(
+                actual, expected,
+                "streaming sha256_json mismatch at payload_len={payload_len}"
+            );
+        }
+    }
+
+    #[test]
+    fn merge_theater_session_preserves_branch_universal_states_and_config() {
+        use crate::domain::stage::{
+            TheaterUniversalSceneState, TheaterUniversalStatusConfig, TheaterUniversalTheme,
+            TheaterUniversalWorldState,
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_sync_univ_merge_{}",
+            new_protocol_id("dir")
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut base = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("Universal Merge"), None)
+            .unwrap();
+        let root_id = base.active_leaf_id.clone().unwrap();
+        base.updated_at = "2026-12-26T07:00:00Z".into();
+
+        let make_world = |loc: &str, ts: Option<u64>| TheaterUniversalWorldState {
+            scene: TheaterUniversalSceneState {
+                current_location_name: loc.into(),
+                ..Default::default()
+            },
+            last_updated_at: ts,
+            ..Default::default()
+        };
+
+        // PC is newer overall (`primary`), has `universal_status_config = None`,
+        // an older root state (ts=100), and its own branch state `n_pc`.
+        let mut pc = base.clone();
+        let mut n_pc = pc.story_nodes[0].clone();
+        n_pc.id = "n_pc".into();
+        n_pc.parent_id = Some(root_id.clone());
+        n_pc.stage_turn.id = "n_pc".into();
+        n_pc.created_at = "2026-12-26T08:10:00Z".into();
+        pc.story_nodes.push(n_pc);
+        pc.active_leaf_id = Some("n_pc".into());
+        pc.updated_at = "2026-12-26T08:10:00Z".into();
+        pc.universal_status_config = None;
+        pc.branch_universal_states
+            .insert(root_id.clone(), make_world("旧港口", Some(100)));
+        pc.branch_universal_states
+            .insert("n_pc".into(), make_world("钟楼顶层", Some(150)));
+
+        // Android is slightly older overall (`secondary`), has `universal_status_config = Some`,
+        // a newer root state (ts=250), and its own divergent branch state `n_and`.
+        let mut android = base.clone();
+        let mut n_and = android.story_nodes[0].clone();
+        n_and.id = "n_and".into();
+        n_and.parent_id = Some(root_id.clone());
+        n_and.stage_turn.id = "n_and".into();
+        n_and.created_at = "2026-12-26T08:05:00Z".into();
+        android.story_nodes.push(n_and);
+        android.active_leaf_id = Some("n_and".into());
+        android.updated_at = "2026-12-26T08:05:00Z".into();
+        android.universal_status_config = Some(TheaterUniversalStatusConfig {
+            enabled: true,
+            theme: TheaterUniversalTheme::Fantasy,
+            ..Default::default()
+        });
+        android
+            .branch_universal_states
+            .insert(root_id.clone(), make_world("雨夜港口", Some(250)));
+        android
+            .branch_universal_states
+            .insert("n_and".into(), make_world("海港酒馆", Some(260)));
+
+        let (merged, preserved) = merge_theater_session(&pc, &android);
+        assert!(preserved, "divergent offline leaves must be preserved");
+        assert_eq!(
+            merged
+                .universal_status_config
+                .as_ref()
+                .map(|c| (c.enabled, c.theme)),
+            Some((true, TheaterUniversalTheme::Fantasy)),
+            "secondary universal_status_config must backfill when primary is None"
+        );
+        assert_eq!(
+            merged
+                .branch_universal_states
+                .get(&root_id)
+                .map(|s| (s.scene.current_location_name.as_str(), s.last_updated_at)),
+            Some(("雨夜港口", Some(250))),
+            "shared branch key must keep newer last_updated_at"
+        );
+        assert_eq!(
+            merged
+                .branch_universal_states
+                .get("n_pc")
+                .map(|s| s.scene.current_location_name.as_str()),
+            Some("钟楼顶层"),
+            "primary branch universal state must be retained"
+        );
+        assert_eq!(
+            merged
+                .branch_universal_states
+                .get("n_and")
+                .map(|s| s.scene.current_location_name.as_str()),
+            Some("海港酒馆"),
+            "secondary divergent branch universal state must be preserved"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn import_sync_config_bundle_enforces_lww_and_avatar_direction() {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_sync_lww_{}",
+            new_protocol_id("dir")
+        ));
+        let mgr = TheaterManager::new(&tmp);
+
+        // Seed newer local preset, worldbook, and persona.
+        let mut local_preset = default_direct_narrative_preset();
+        local_preset.id = "preset_lww_test".into();
+        local_preset.name = "Local Newer Preset".into();
+        local_preset.updated_at = "2026-12-26T10:00:00Z".into();
+
+        let local_wb = Worldbook {
+            id: "wb_lww_test".into(),
+            name: "Local Newer WB".into(),
+            description: String::new(),
+            scope_tag: String::new(),
+            tags: Vec::new(),
+            enabled_globally: true,
+            use_semantic: false,
+            scan_depth: 8,
+            max_entries: 32,
+            max_chars: 24_000,
+            entries: Vec::new(),
+            updated_at: "2026-12-26T10:00:00Z".into(),
+        };
+
+        let local_persona = UserPersona {
+            id: "persona_lww_test".into(),
+            name: "Local Newer Persona".into(),
+            description: "new bio".into(),
+            avatar_path: None,
+            updated_at: "2026-12-26T10:00:00Z".into(),
+        };
+
+        let initial_changed = mgr
+            .import_sync_config_bundle(TheaterSyncConfigBundle {
+                presets: vec![local_preset.clone()],
+                worldbooks: vec![local_wb.clone()],
+                global_regex_scripts: Vec::new(),
+                personas: vec![local_persona.clone()],
+                provider_configs: None,
+            })
+            .unwrap();
+        assert!(initial_changed);
+
+        // Attempt to import an OLDER remote bundle -> must NOT overwrite local edits.
+        let mut older_preset = local_preset.clone();
+        older_preset.name = "Stale Remote Preset".into();
+        older_preset.updated_at = "2026-12-26T09:00:00Z".into();
+
+        let mut older_wb = local_wb.clone();
+        older_wb.name = "Stale Remote WB".into();
+        older_wb.updated_at = "2026-12-26T09:00:00Z".into();
+
+        let mut older_persona = local_persona.clone();
+        older_persona.name = "Stale Remote Persona".into();
+        older_persona.updated_at = "2026-12-26T09:00:00Z".into();
+
+        let stale_changed = mgr
+            .import_sync_config_bundle(TheaterSyncConfigBundle {
+                presets: vec![older_preset],
+                worldbooks: vec![older_wb],
+                global_regex_scripts: Vec::new(),
+                personas: vec![older_persona],
+                provider_configs: None,
+            })
+            .unwrap();
+        assert!(
+            !stale_changed,
+            "older remote config bundle must not overwrite newer local edits"
+        );
+
+        {
+            let catalog = mgr.lock_catalog();
+            assert_eq!(
+                catalog
+                    .presets
+                    .iter()
+                    .find(|p| p.id == "preset_lww_test")
+                    .map(|p| p.name.as_str()),
+                Some("Local Newer Preset")
+            );
+            assert_eq!(
+                catalog
+                    .worldbooks
+                    .iter()
+                    .find(|w| w.id == "wb_lww_test")
+                    .map(|w| w.name.as_str()),
+                Some("Local Newer WB")
+            );
+            assert_eq!(
+                catalog
+                    .personas
+                    .iter()
+                    .find(|p| p.id == "persona_lww_test")
+                    .map(|p| p.name.as_str()),
+                Some("Local Newer Persona")
+            );
+        }
+
+        // Newer remote bundle MUST win.
+        let mut newer_preset = local_preset;
+        newer_preset.name = "Newer Remote Preset".into();
+        newer_preset.updated_at = "2026-12-26T11:00:00Z".into();
+        let newer_changed = mgr
+            .import_sync_config_bundle(TheaterSyncConfigBundle {
+                presets: vec![newer_preset],
+                worldbooks: Vec::new(),
+                global_regex_scripts: Vec::new(),
+                personas: Vec::new(),
+                provider_configs: None,
+            })
+            .unwrap();
+        assert!(newer_changed);
+        assert_eq!(
+            mgr.lock_catalog()
+                .presets
+                .iter()
+                .find(|p| p.id == "preset_lww_test")
+                .map(|p| p.name.as_str()),
+            Some("Newer Remote Preset")
+        );
+
+        // Avatar direction LWW: newer local card pushes its avatar instead of being overwritten.
+        let local_newer = TheaterSyncCardSummary {
+            id: "c1".into(),
+            name: "Card".into(),
+            sha256: "sha_l".into(),
+            updated_at: "2026-12-26T12:00:00Z".into(),
+            avatar_sha256: Some("av_android_new".into()),
+        };
+        let remote_older = TheaterSyncCardSummary {
+            id: "c1".into(),
+            name: "Card".into(),
+            sha256: "sha_r".into(),
+            updated_at: "2026-12-26T10:00:00Z".into(),
+            avatar_sha256: Some("av_pc_old".into()),
+        };
+        assert!(
+            !should_pull_sync_avatar(Some(&local_newer), &remote_older),
+            "must not overwrite newer local avatar with older remote avatar"
+        );
+        assert!(
+            should_push_sync_avatar(&local_newer, Some(&remote_older)),
+            "must push newer local avatar to peer"
+        );
+        assert!(
+            should_pull_sync_avatar(Some(&remote_older), &local_newer),
+            "must pull newer remote avatar over older local avatar"
+        );
+        assert!(
+            !should_push_sync_avatar(&remote_older, Some(&local_newer)),
+            "must not push older local avatar over newer remote avatar"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

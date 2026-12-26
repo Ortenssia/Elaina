@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type {
+  TheaterAwarenessLevel,
+  TheaterCommitmentStatus,
+  TheaterNarrativePerspectiveMode,
   TheaterUniversalCharacterState,
+  TheaterUniversalCommitment,
   TheaterUniversalLocationNode,
   TheaterUniversalResolvedTheme,
   TheaterUniversalStatusConfig,
@@ -9,6 +13,7 @@ import type {
 } from "../../../Service/theaterApi";
 import {
   BackpackIcon,
+  BookmarkIcon,
   CheckIcon,
   ChevronDownIcon,
   ClockIcon,
@@ -39,6 +44,7 @@ export interface TheaterUniversalStatusBarHostProps {
   saving: boolean;
   onRefreshNow: () => void;
   onChangeTheme: (theme: TheaterUniversalTheme) => void;
+  onChangePerspectiveMode?: (mode: TheaterNarrativePerspectiveMode) => void;
   onSaveWorldState: (nextState: TheaterUniversalWorldState) => void;
   onToggleEnabled?: (enabled: boolean) => void;
 }
@@ -49,7 +55,7 @@ export interface TheaterUniversalStatusBarProps extends TheaterUniversalStatusBa
   className?: string;
 }
 
-type UniversalTabId = "characters" | "scene" | "relations" | "map";
+type UniversalTabId = "characters" | "scene" | "relations" | "commitments" | "map";
 
 interface ThemeSkin {
   shell: string;
@@ -264,6 +270,118 @@ const THEME_OPTIONS: Array<{ value: TheaterUniversalResolvedTheme; label: string
   { value: "fantasy", label: "西幻" },
 ];
 
+const PERSPECTIVE_OPTIONS: Array<{
+  value: TheaterNarrativePerspectiveMode;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: "omniscient",
+    label: "全知",
+    hint: "全知视角：状态投影包含全部已知线索与多场次动态",
+  },
+  {
+    value: "restricted_present",
+    label: "在场视角",
+    hint: "在场视角：按认知盲区收敛离场/未告知线索，防止跨场剧透",
+  },
+];
+
+const COMMITMENT_STATUS_TRANSITIONS: Array<{
+  value: TheaterCommitmentStatus;
+  label: string;
+}> = [
+  { value: "active", label: "进行中" },
+  { value: "fulfilled", label: "已履约" },
+  { value: "postponed", label: "已延期" },
+  { value: "cancelled", label: "已取消" },
+];
+
+function getCommitmentStatusMeta(
+  status: TheaterCommitmentStatus,
+  isDark: boolean,
+): { label: string; badgeClass: string } {
+  switch (status) {
+    case "active":
+      return {
+        label: "进行中",
+        badgeClass: isDark
+          ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-200"
+          : "border-emerald-600/35 bg-emerald-600/10 text-emerald-800",
+      };
+    case "fulfilled":
+      return {
+        label: "已履约",
+        badgeClass: isDark
+          ? "border-sky-400/40 bg-sky-500/15 text-sky-200"
+          : "border-sky-600/35 bg-sky-600/10 text-sky-800",
+      };
+    case "postponed":
+      return {
+        label: "已延期",
+        badgeClass: isDark
+          ? "border-amber-400/40 bg-amber-500/15 text-amber-200"
+          : "border-amber-600/35 bg-amber-600/10 text-amber-800",
+      };
+    case "broken":
+      return {
+        label: "已违约",
+        badgeClass: isDark
+          ? "border-rose-400/40 bg-rose-500/15 text-rose-200"
+          : "border-rose-600/35 bg-rose-600/10 text-rose-800",
+      };
+    case "cancelled":
+    default:
+      return {
+        label: "已取消",
+        badgeClass: isDark
+          ? "border-slate-500/40 bg-slate-500/15 text-slate-300"
+          : "border-slate-400/45 bg-slate-500/10 text-slate-600",
+      };
+  }
+}
+
+function getEpistemicLevelMeta(
+  level: TheaterAwarenessLevel,
+  isDark: boolean,
+): { label: string; chipClass: string } {
+  switch (level) {
+    case "known":
+      return {
+        label: "已知",
+        chipClass: isDark
+          ? "border-emerald-400/35 bg-emerald-500/14 text-emerald-200"
+          : "border-emerald-600/30 bg-emerald-600/10 text-emerald-800",
+      };
+    case "partially_informed":
+      return {
+        label: "半知",
+        chipClass: isDark
+          ? "border-amber-400/35 bg-amber-500/14 text-amber-200"
+          : "border-amber-600/30 bg-amber-600/10 text-amber-800",
+      };
+    case "misled":
+      return {
+        label: "误判",
+        chipClass: isDark
+          ? "border-rose-400/35 bg-rose-500/14 text-rose-200"
+          : "border-rose-600/30 bg-rose-600/10 text-rose-800",
+      };
+    case "unaware":
+    default:
+      return {
+        label: "不知情",
+        chipClass: isDark
+          ? "border-slate-500/40 bg-slate-500/15 text-slate-300"
+          : "border-slate-400/40 bg-slate-500/10 text-slate-600",
+      };
+  }
+}
+
+function isCommitmentActiveGroup(status: TheaterCommitmentStatus): boolean {
+  return status === "active" || status === "postponed";
+}
+
 function createEmptyWorldState(): TheaterUniversalWorldState {
   return {
     scene: {
@@ -277,6 +395,7 @@ function createEmptyWorldState(): TheaterUniversalWorldState {
     characters: [],
     relationships: [],
     locations: [],
+    commitments: [],
   };
 }
 
@@ -308,6 +427,7 @@ export const TheaterUniversalStatusBar: React.FC<TheaterUniversalStatusBarProps>
   saving,
   onRefreshNow,
   onChangeTheme,
+  onChangePerspectiveMode,
   onSaveWorldState,
   isDarkSurface = false,
   isModernSurface = false,
@@ -325,11 +445,26 @@ export const TheaterUniversalStatusBar: React.FC<TheaterUniversalStatusBarProps>
   const [charDraft, setCharDraft] = useState<CharacterEditDraft | null>(null);
   const [newDetailText, setNewDetailText] = useState("");
   const [addingDetail, setAddingDetail] = useState(false);
+  const [expandedEpistemicIds, setExpandedEpistemicIds] = useState<Record<string, boolean>>({});
+  const [showClosedCommitments, setShowClosedCommitments] = useState(false);
+
+  const perspectiveMode: TheaterNarrativePerspectiveMode =
+    config.perspectiveMode ?? "omniscient";
 
   const characters = worldState?.characters ?? [];
   const relationships = worldState?.relationships ?? [];
   const locations = worldState?.locations ?? [];
+  const commitments = worldState?.commitments ?? [];
   const scene = worldState?.scene;
+
+  const activeCommitments = useMemo(
+    () => commitments.filter((c) => isCommitmentActiveGroup(c.status)),
+    [commitments],
+  );
+  const closedCommitments = useMemo(
+    () => commitments.filter((c) => !isCommitmentActiveGroup(c.status)),
+    [commitments],
+  );
 
   const hasContent = Boolean(
     scene?.timeLabel?.trim() ||
@@ -337,8 +472,20 @@ export const TheaterUniversalStatusBar: React.FC<TheaterUniversalStatusBarProps>
       characters.length > 0 ||
       locations.length > 0 ||
       relationships.length > 0 ||
+      commitments.length > 0 ||
       (scene?.recentEvents?.length ?? 0) > 0,
   );
+
+  // Reset inline edit drafts whenever the viewed worldState node/snapshot switches
+  // so flipping pages never overwrites the new node with a previous node's draft.
+  const worldStateIsNull = worldState === null;
+  useEffect(() => {
+    setEditingChar(false);
+    setCharDraft(null);
+    setAddingDetail(false);
+    setNewDetailText("");
+    setExpandedEpistemicIds({});
+  }, [worldState?.lastAnalyzedNodeId, worldState?.lastUpdatedAt, worldStateIsNull]);
 
   const presentCount = useMemo(
     () => characters.filter((c) => c.present).length,
@@ -499,6 +646,198 @@ export const TheaterUniversalStatusBar: React.FC<TheaterUniversalStatusBarProps>
     });
   };
 
+  const handleUpdateCommitmentStatus = (
+    commitmentId: string,
+    nextStatus: TheaterCommitmentStatus,
+  ) => {
+    if (!worldState || saving) return;
+    const currentList = worldState.commitments ?? [];
+    const target = currentList.find((c) => c.id === commitmentId);
+    if (!target || target.status === nextStatus) return;
+    const nextCommitments = currentList.map((c) =>
+      c.id === commitmentId ? { ...c, status: nextStatus } : c,
+    );
+    onSaveWorldState({
+      ...worldState,
+      commitments: nextCommitments,
+    });
+  };
+
+  const toggleCommitmentEpistemic = (commitmentId: string) => {
+    setExpandedEpistemicIds((prev) => ({
+      ...prev,
+      [commitmentId]: !prev[commitmentId],
+    }));
+  };
+
+  const renderCommitmentCard = (item: TheaterUniversalCommitment, idx: number) => {
+    const key = item.id || `commit-${idx}`;
+    const statusMeta = getCommitmentStatusMeta(item.status, isDarkSurface);
+    const epistemicList = item.epistemic ?? [];
+    const epistemicOpen = Boolean(expandedEpistemicIds[key]);
+
+    return (
+      <div
+        key={key}
+        data-testid={`universal-commitment-${key}`}
+        className={`rounded-xl border p-3 ${skin.subtleCard}`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[13px] font-semibold leading-snug">{item.title}</span>
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${statusMeta.badgeClass}`}
+              >
+                {statusMeta.label}
+              </span>
+              {item.deadline?.trim() && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] ${skin.chip}`}
+                >
+                  <ClockIcon className="h-3 w-3" />
+                  <span>{item.deadline}</span>
+                </span>
+              )}
+            </div>
+
+            {item.parties && item.parties.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                {item.parties.map((party, pIdx) => (
+                  <span
+                    key={`${key}-party-${pIdx}`}
+                    className={`rounded border px-1.5 py-0.5 text-[10.5px] ${skin.chip}`}
+                  >
+                    {party}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* One-click status transition pills */}
+          <div
+            className="flex shrink-0 flex-wrap items-center gap-1"
+            role="group"
+            aria-label={`切换约定状态：${item.title}`}
+          >
+            {COMMITMENT_STATUS_TRANSITIONS.map((opt) => {
+              const isCurrent = item.status === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={saving || isCurrent}
+                  onClick={() => handleUpdateCommitmentStatus(item.id, opt.value)}
+                  className={`cursor-pointer rounded-md border px-1.5 py-0.5 text-[11px] transition-colors disabled:cursor-default ${
+                    isCurrent
+                      ? skin.pillActive
+                      : `${skin.pillInactive} disabled:opacity-50`
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {item.detail?.trim() && (
+          <p className="mt-2 font-serif text-[12.5px] leading-snug opacity-90">
+            {item.detail}
+          </p>
+        )}
+
+        {item.statusNote?.trim() && (
+          <p className={`mt-1 text-[11.5px] ${skin.mutedText}`}>备注：{item.statusNote}</p>
+        )}
+
+        {/* Collapsible per-actor epistemic chips */}
+        {epistemicList.length > 0 && (
+          <div className={`mt-2.5 border-t pt-2 ${skin.divider}`}>
+            <button
+              type="button"
+              aria-expanded={epistemicOpen}
+              onClick={() => toggleCommitmentEpistemic(key)}
+              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1 py-0.5 text-left text-[11.5px] transition-colors ${skin.stripHover}`}
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className={`shrink-0 font-medium ${skin.mutedText}`}>
+                  认知视角 ({epistemicList.length})
+                </span>
+                {!epistemicOpen &&
+                  epistemicList.slice(0, 4).map((ev, eIdx) => {
+                    const meta = getEpistemicLevelMeta(ev.level, isDarkSurface);
+                    return (
+                      <span
+                        key={`${key}-ep-preview-${eIdx}`}
+                        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] ${meta.chipClass}`}
+                      >
+                        <span>{ev.actor}</span>
+                        <span className="opacity-80">· {meta.label}</span>
+                      </span>
+                    );
+                  })}
+                {!epistemicOpen && epistemicList.length > 4 && (
+                  <span className={`text-[10.5px] ${skin.mutedText}`}>
+                    +{epistemicList.length - 4}
+                  </span>
+                )}
+              </div>
+              <ChevronDownIcon
+                className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+                  epistemicOpen ? "rotate-180" : ""
+                } ${skin.mutedText}`}
+              />
+            </button>
+
+            {epistemicOpen && (
+              <div className="mt-2 space-y-1.5">
+                {epistemicList.map((ev, eIdx) => {
+                  const meta = getEpistemicLevelMeta(ev.level, isDarkSurface);
+                  return (
+                    <div
+                      key={`${key}-ep-${ev.actor}-${eIdx}`}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11.5px] ${skin.divider}`}
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium">{ev.actor}</span>
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10.5px] font-medium ${meta.chipClass}`}
+                        >
+                          {meta.label}
+                        </span>
+                        {ev.source?.trim() && (
+                          <span className={`text-[11px] ${skin.mutedText}`}>
+                            来源：{ev.source}
+                          </span>
+                        )}
+                      </div>
+                      {ev.knownDetail?.trim() && (
+                        <p className="mt-1 font-serif text-[12px] leading-snug opacity-90">
+                          已知：{ev.knownDetail}
+                        </p>
+                      )}
+                      {ev.blindSpot?.trim() && (
+                        <p
+                          className={`mt-1 text-[11.5px] leading-snug ${
+                            isDarkSurface ? "text-amber-300/90" : "text-amber-700"
+                          }`}
+                        >
+                          盲区：{ev.blindSpot}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const tabs: Array<{
     id: UniversalTabId;
     label: string;
@@ -508,6 +847,12 @@ export const TheaterUniversalStatusBar: React.FC<TheaterUniversalStatusBarProps>
     { id: "characters", label: "人物", count: characters.length, icon: UsersIcon },
     { id: "scene", label: "场景", icon: HomeIcon },
     { id: "relations", label: "关系", count: relationships.length, icon: LinkIcon },
+    {
+      id: "commitments",
+      label: "约定",
+      count: activeCommitments.length > 0 ? activeCommitments.length : commitments.length,
+      icon: BookmarkIcon,
+    },
     { id: "map", label: "地图", count: locations.length, icon: MapIcon },
   ];
 
@@ -515,6 +860,7 @@ export const TheaterUniversalStatusBar: React.FC<TheaterUniversalStatusBarProps>
     <section
       data-testid="universal-status-bar"
       data-universal-theme={resolvedTheme}
+      data-perspective-mode={perspectiveMode}
       className={`w-full overflow-hidden rounded-xl border font-sans transition-colors ${skin.shell} ${className}`}
     >
       {/* Collapsed 1-row summary strip (~40px) */}
@@ -547,14 +893,41 @@ export const TheaterUniversalStatusBar: React.FC<TheaterUniversalStatusBarProps>
                 <UsersIcon className="h-3.5 w-3.5" />
                 <span>{presentCount > 0 ? `${presentCount} 在场` : `${characters.length} 人物`}</span>
               </span>
+              {commitments.length > 0 && (
+                <span className={`inline-flex shrink-0 items-center gap-1 text-[12px] ${skin.mutedText}`}>
+                  <BookmarkIcon className="h-3.5 w-3.5" />
+                  <span>
+                    {activeCommitments.length > 0
+                      ? `${activeCommitments.length} 待履约`
+                      : `${commitments.length} 约定`}
+                  </span>
+                </span>
+              )}
               <span className={`inline-flex shrink-0 items-center gap-1 text-[12px] ${skin.mutedText}`}>
                 <MapIcon className="h-3.5 w-3.5" />
                 <span>{visitedLocationCount || locations.length} 地点</span>
               </span>
             </div>
+          ) : running ? (
+            <span
+              data-testid="universal-status-inferring"
+              className={`inline-flex min-w-0 items-center gap-1.5 truncate text-[12px] animate-pulse ${skin.accentText}`}
+            >
+              <SparklesIcon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">正在推演本幕人物、场景、约定与地图档案…</span>
+            </span>
           ) : (
             <span className={`truncate text-[12px] ${skin.mutedText}`}>
               尚未采集本幕世界状态 · 点击「更新状态」立刻建立人物/场景/地图档案
+            </span>
+          )}
+
+          {perspectiveMode === "restricted_present" && (
+            <span
+              data-testid="universal-perspective-badge"
+              className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10.5px] font-medium ${skin.badge}`}
+            >
+              在场视角
             </span>
           )}
 
@@ -571,33 +944,82 @@ export const TheaterUniversalStatusBar: React.FC<TheaterUniversalStatusBarProps>
           )}
         </button>
 
-        {/* Right controls: Theme pills + Refresh + Expand toggle */}
+        {/* Right controls: Perspective toggle + Theme pills + Refresh + Expand toggle */}
         <div
-          className="flex shrink-0 items-center gap-1.5"
+          className="flex shrink-0 flex-wrap items-center gap-1.5"
           onClick={(e) => e.stopPropagation()}
         >
+          {onChangePerspectiveMode && (
+            <div
+              className={`inline-flex items-center rounded-lg border p-0.5 ${skin.tabBar}`}
+              role="group"
+              aria-label="叙事视角模式"
+            >
+              {PERSPECTIVE_OPTIONS.map((opt) => {
+                const active = perspectiveMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={saving}
+                    aria-pressed={active}
+                    onClick={() => {
+                      if (!active) onChangePerspectiveMode(opt.value);
+                    }}
+                    title={opt.hint}
+                    className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11.5px] leading-tight transition-colors disabled:opacity-60 ${
+                      active ? skin.pillActive : "border-transparent opacity-70 hover:opacity-100"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <div
             className={`inline-flex items-center rounded-lg border p-0.5 ${skin.tabBar}`}
             role="group"
             aria-label="通用状态栏视觉主题"
           >
+            <button
+              type="button"
+              aria-pressed={config.theme === "auto"}
+              onClick={() => onChangeTheme("auto")}
+              title={`自动按角色卡与世界书识别主题（当前：${skin.themeLabel}）`}
+              className={`cursor-pointer rounded-md border px-1.5 py-0.5 text-[11.5px] leading-tight transition-colors ${
+                config.theme === "auto"
+                  ? skin.pillActive
+                  : "border-transparent opacity-70 hover:opacity-100"
+              }`}
+            >
+              自动
+            </button>
             {THEME_OPTIONS.map((opt) => {
-              const active = resolvedTheme === opt.value;
+              const pinned = config.theme === opt.value;
+              const autoMatched = config.theme === "auto" && resolvedTheme === opt.value;
               return (
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => onChangeTheme(opt.value)}
+                  aria-pressed={pinned}
+                  onClick={() => onChangeTheme(pinned ? "auto" : opt.value)}
                   title={
-                    active && config.theme === "auto"
-                      ? `当前自动识别为${opt.label}主题（点击固定）`
-                      : `切换至${opt.label}主题`
+                    pinned
+                      ? `当前已固定${opt.label}主题（再次点击恢复自动识别）`
+                      : autoMatched
+                        ? `当前自动识别为${opt.label}主题（点击固定）`
+                        : `切换至${opt.label}主题`
                   }
-                  className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11.5px] leading-tight transition-colors ${
-                    active ? skin.pillActive : "border-transparent opacity-70 hover:opacity-100"
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] leading-tight transition-colors ${
+                    pinned ? skin.pillActive : "border-transparent opacity-70 hover:opacity-100"
                   }`}
                 >
-                  {opt.label}
+                  {autoMatched && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-65" />
+                  )}
+                  <span>{opt.label}</span>
                 </button>
               );
             })}
@@ -1292,7 +1714,71 @@ export const TheaterUniversalStatusBar: React.FC<TheaterUniversalStatusBarProps>
             </div>
           )}
 
-          {/* TAB 4: TWO-LEVEL INTERACTIVE SVG MAP */}
+          {/* TAB 4: COMMITMENTS & EPISTEMIC TRACKER */}
+          {activeTab === "commitments" && (
+            <div className="space-y-3">
+              {commitments.length === 0 ? (
+                <div className={`rounded-xl border p-4 text-center text-[12.5px] ${skin.subtleCard}`}>
+                  <p className="font-medium">暂无约定与线索追踪记录</p>
+                  <p className={`mt-1 text-[12px] ${skin.mutedText}`}>
+                    随着剧情推进，将自动记录角色间的承诺、截止期限以及各方已知与盲区状态。
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {activeCommitments.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-[11.5px] font-semibold ${skin.accentText}`}>
+                          进行中 / 延期 ({activeCommitments.length})
+                        </span>
+                        <span className={`text-[11px] ${skin.mutedText}`}>
+                          当前投影：{perspectiveMode === "restricted_present" ? "在场视角" : "全知视角"}
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {activeCommitments.map((item, idx) => renderCommitmentCard(item, idx))}
+                      </div>
+                    </div>
+                  )}
+
+                  {closedCommitments.length > 0 && (
+                    <div className="space-y-2">
+                      {activeCommitments.length > 0 ? (
+                        <button
+                          type="button"
+                          aria-expanded={showClosedCommitments}
+                          onClick={() => setShowClosedCommitments((prev) => !prev)}
+                          className={`flex w-full cursor-pointer items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11.5px] transition-colors ${skin.actionBtn}`}
+                        >
+                          <span>已结项约定 ({closedCommitments.length})</span>
+                          <ChevronDownIcon
+                            className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                              showClosedCommitments ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                      ) : (
+                        <div className={`text-[11.5px] font-semibold ${skin.mutedText}`}>
+                          已结项约定 ({closedCommitments.length})
+                        </div>
+                      )}
+
+                      {(showClosedCommitments || activeCommitments.length === 0) && (
+                        <div className="space-y-2 opacity-90">
+                          {closedCommitments.map((item, idx) =>
+                            renderCommitmentCard(item, activeCommitments.length + idx),
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* TAB 5: TWO-LEVEL INTERACTIVE SVG MAP */}
           {activeTab === "map" && (
             <TheaterUniversalMap
               theme={resolvedTheme}

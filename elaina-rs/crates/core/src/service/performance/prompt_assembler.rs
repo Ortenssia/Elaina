@@ -23,8 +23,8 @@ use crate::service::performance::ejs_template::{
 use crate::service::performance::history_rag::RecalledHistoryExcerpt;
 use crate::service::performance::memory_table::{
     build_memory_table_update_protocol, build_memory_table_update_protocol_with_mvu,
-    format_memory_tables_for_prompt, format_mvu_readonly_context_for_ledger,
-    strip_memory_table_tags, TheaterMemoryTable,
+    format_memory_tables_for_prompt_scoped, format_mvu_readonly_context_for_ledger,
+    strip_memory_table_tags, MemoryTablePerspectiveScope, TheaterMemoryTable,
 };
 use crate::service::performance::mvu_engine::strip_mvu_tags_for_display_and_history;
 use crate::service::performance::regex_engine::apply_regex_scripts_with_context;
@@ -523,12 +523,14 @@ pub fn strip_status_blocks_for_prompt(prose: &str) -> String {
     multi_blank.replace_all(&cleaned, "\n\n").trim().to_string()
 }
 
-/// Supplemental turn-level prompt context (persisted `/inject` entries, persona avatar, idle duration).
+/// Supplemental turn-level prompt context (persisted `/inject` entries, persona avatar,
+/// idle duration, and optional restricted-perspective Memory Ledger filter).
 #[derive(Debug, Clone, Default)]
 pub struct PromptAssemblyExtras<'a> {
     pub slash_injections: &'a [SlashPromptInjection],
     pub user_avatar_path: &'a str,
     pub idle_duration: &'a str,
+    pub memory_table_perspective_scope: Option<&'a MemoryTablePerspectiveScope>,
 }
 
 pub fn assemble_theater_prompt(
@@ -1507,20 +1509,26 @@ pub fn assemble_theater_prompt_with_extras(
         );
     }
     if input.memory_table_enabled && !input.memory_tables.is_empty() {
-        let md_tables =
-            format_memory_tables_for_prompt(input.memory_tables, input.memory_table_auto_extract);
+        let md_tables = format_memory_tables_for_prompt_scoped(
+            input.memory_tables,
+            input.memory_table_auto_extract,
+            extras.memory_table_perspective_scope,
+        );
         if !md_tables.trim().is_empty() {
             // Inject at `@D1` (after all historical turns, right before current user turn) so
             // sidecar table updates NEVER invalidate the Prompt Cache prefix of earlier turns
             // while giving the model maximum recency focus on outfits, map exits, and inventory.
+            let ledger_header = if extras.memory_table_perspective_scope.is_some() {
+                "# 结构化记忆表册（当前在场视角过滤视图：已屏蔽未在场角色秘密与在场者未知约定细节）"
+            } else {
+                "# 结构化记忆表册（当前最新场景、地图、人物状态与背包事实，写作时须严格对齐细节）"
+            };
             depth_injections.push(DepthInjection::new(
                 1,
                 88,
                 PromptRole::System,
                 "结构化记忆表册 (Memory Ledger @D1)".into(),
-                format!(
-                    "# 结构化记忆表册（当前最新场景、地图、人物状态与背包事实，写作时须严格对齐细节）\n{md_tables}"
-                ),
+                format!("{ledger_header}\n{md_tables}"),
             ));
         }
         if input.memory_table_auto_extract {
@@ -8130,6 +8138,7 @@ mod tests {
             slash_injections: &slash_injections,
             user_avatar_path: "/u.png",
             idle_duration: "3 minutes",
+            memory_table_perspective_scope: None,
         };
 
         let out = assemble_theater_prompt_with_extras(

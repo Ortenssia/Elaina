@@ -3,12 +3,15 @@ import type {
   TheaterCardGalleryScan,
   TheaterCharacterCard,
   TheaterSession,
+  TheaterTurn,
 } from "../../Service/theaterApi";
 import {
   extractJsBaseUrlConstants,
   extractScriptCgGalleryFromCard,
+  getActiveScriptCgGallery,
   resolveScriptCgTag,
   sanitizeCardImageUrl,
+  type ScriptCgGalleryIndex,
 } from "./scriptCgGallery";
 
 export type CardGalleryItemSource =
@@ -278,20 +281,264 @@ function inferImageTitle(rawUrl: string, alt?: string, fallback?: string): strin
   return fallback || "插图";
 }
 
+const cardScriptCgGalleryCache = new WeakMap<
+  TheaterCharacterCard,
+  ScriptCgGalleryIndex | null
+>();
+const cardGalleryItemsCache = new WeakMap<TheaterCharacterCard, CardGalleryItem[]>();
+const cardGalleryScriptCache = new WeakMap<TheaterCharacterCard, ScriptCgGalleryIndex | null>();
+const turnGalleryItemsCache = new WeakMap<TheaterTurn, CardGalleryItem[]>();
+const turnGalleryMetaCache = new WeakMap<
+  TheaterTurn,
+  {
+    chapterNo: number;
+    scriptGallery: ScriptCgGalleryIndex | null;
+    rawLen: number;
+    beatsCount: number;
+    cgPath: string | null | undefined;
+    inlineSig: string;
+  }
+>();
+
+function resolveCardScriptCgGallery(
+  card: TheaterCharacterCard | null | undefined,
+  provided?: ScriptCgGalleryIndex | null,
+): ScriptCgGalleryIndex | null {
+  if (provided !== undefined) return provided;
+  if (!card) return null;
+  if (cardScriptCgGalleryCache.has(card)) {
+    return cardScriptCgGalleryCache.get(card) ?? null;
+  }
+  const active = getActiveScriptCgGallery();
+  const resolved =
+    active && active.cardId === card.id ? active : extractScriptCgGalleryFromCard(card);
+  cardScriptCgGalleryCache.set(card, resolved);
+  return resolved;
+}
+
+function getTurnInlineIllustrationsSig(turn: TheaterTurn): string {
+  const ills = turn.inlineIllustrations;
+  if (!ills || ills.length === 0) return "";
+  let sig = "";
+  for (let i = 0; i < ills.length; i++) {
+    const ill = ills[i];
+    if (ill.status === "ready" && ill.imagePath) {
+      sig += `${ill.id}:${ill.imagePath}|`;
+    }
+  }
+  return sig;
+}
+
+function getCachedTurnGalleryItems(
+  turn: TheaterTurn,
+  chapterNo: number,
+  scriptGallery: ScriptCgGalleryIndex | null,
+): CardGalleryItem[] {
+  const rawLen = turn.rawOutput?.length ?? 0;
+  const beatsCount = turn.beats.length;
+  const cgPath = turn.cgPath;
+  const inlineSig = getTurnInlineIllustrationsSig(turn);
+  const prevMeta = turnGalleryMetaCache.get(turn);
+  const prevItems = turnGalleryItemsCache.get(turn);
+  if (
+    prevItems &&
+    prevMeta &&
+    prevMeta.chapterNo === chapterNo &&
+    prevMeta.scriptGallery === scriptGallery &&
+    prevMeta.rawLen === rawLen &&
+    prevMeta.beatsCount === beatsCount &&
+    prevMeta.cgPath === cgPath &&
+    prevMeta.inlineSig === inlineSig
+  ) {
+    return prevItems;
+  }
+
+  const out: CardGalleryItem[] = [];
+  if (turn.cgPath) {
+    out.push({
+      id: `cg_${turn.id}`,
+      src: convertFileSrc(turn.cgPath),
+      rawUrl: turn.cgPath,
+      title: `第 ${chapterNo} 幕 · 剧情插画`,
+      source: "session_unlocked",
+      sourceLabel: "本篇已出现",
+      groupName: `CAPUT ${chapterNo}`,
+      isLocal: true,
+    });
+  }
+  for (const ill of turn.inlineIllustrations ?? []) {
+    if (!ill.imagePath || ill.status !== "ready") continue;
+    out.push({
+      id: `inline_ill_${turn.id}_${ill.id}`,
+      src: convertFileSrc(ill.imagePath),
+      rawUrl: ill.imagePath,
+      title: ill.title?.trim() || `第 ${chapterNo} 幕 · 段落插画`,
+      source: "session_unlocked",
+      sourceLabel: "本篇已出现",
+      groupName: `CAPUT ${chapterNo}`,
+      isLocal: true,
+    });
+  }
+  const turnText =
+    turn.rawOutput || turn.beats.map((b) => b.displayText).join("\n\n");
+  const imgs = extractImageUrlsFromText(turnText);
+  for (let i = 0; i < imgs.length; i++) {
+    out.push({
+      id: `sess_${turn.id}_${i}`,
+      src: imgs[i].url,
+      rawUrl: imgs[i].url,
+      title: inferImageTitle(imgs[i].url, imgs[i].alt, `第 ${chapterNo} 幕插图`),
+      source: "session_unlocked",
+      sourceLabel: "本篇已出现",
+      groupName: `CAPUT ${chapterNo}`,
+      isLocal: false,
+    });
+  }
+  if (scriptGallery && /\[cg:/i.test(turnText)) {
+    const cgRe = /\[cg:([^\]\r\n]+)\]/gi;
+    let cgMatch: RegExpExecArray | null;
+    let cgIdx = 0;
+    while ((cgMatch = cgRe.exec(turnText)) !== null) {
+      const resolved = resolveScriptCgTag(cgMatch[1], scriptGallery);
+      if (!resolved) continue;
+      for (const url of resolved.urls) {
+        cgIdx += 1;
+        out.push({
+          id: `sess_cg_${turn.id}_${cgIdx}`,
+          src: url,
+          rawUrl: url,
+          title: resolved.note
+            ? `${resolved.displayName} · ${resolved.poseKey} — ${resolved.note}`
+            : `${resolved.displayName} · ${resolved.poseKey}`,
+          source: "session_unlocked",
+          sourceLabel: "本篇已出现",
+          groupName: `CAPUT ${chapterNo}`,
+          isLocal: false,
+        });
+      }
+    }
+  }
+
+  turnGalleryItemsCache.set(turn, out);
+  turnGalleryMetaCache.set(turn, {
+    chapterNo,
+    scriptGallery,
+    rawLen,
+    beatsCount,
+    cgPath,
+    inlineSig,
+  });
+  return out;
+}
+
+function getCachedCardGalleryItems(
+  card: TheaterCharacterCard,
+  scriptGallery: ScriptCgGalleryIndex | null,
+): CardGalleryItem[] {
+  const cached = cardGalleryItemsCache.get(card);
+  if (cached && cardGalleryScriptCache.get(card) === scriptGallery) return cached;
+
+  const out: CardGalleryItem[] = [];
+  if (card.avatarPath) {
+    out.push({
+      id: `expr_avatar_${card.id}`,
+      src: convertFileSrc(card.avatarPath),
+      rawUrl: card.avatarPath,
+      title: `${card.name} · 封面立绘`,
+      source: "expressions",
+      sourceLabel: "角色立绘",
+      groupName: "角色封面",
+      isLocal: true,
+    });
+  }
+  for (const [emotion, path] of Object.entries(card.expressionSprites ?? {})) {
+    if (!path) continue;
+    out.push({
+      id: `expr_${emotion}`,
+      src: convertFileSrc(path),
+      rawUrl: path,
+      title: `表情差分 · ${emotion}`,
+      source: "expressions",
+      sourceLabel: "角色立绘",
+      groupName: "表情差分",
+      isLocal: true,
+    });
+  }
+
+  const seenCardUrls = new Set<string>();
+  const addCardAsset = (rawUrl: string, alt: string, groupName: string) => {
+    const url = sanitizeCardImageUrl(rawUrl);
+    if (!url || seenCardUrls.has(url)) return;
+    seenCardUrls.add(url);
+    out.push({
+      id: `asset_${seenCardUrls.size}`,
+      src: url,
+      rawUrl: url,
+      title: inferImageTitle(url, alt, groupName),
+      source: "card_assets",
+      sourceLabel: "卡内图源",
+      groupName,
+      isLocal: false,
+    });
+  };
+
+  if (scriptGallery) {
+    for (const asset of scriptGallery.allAssets) {
+      const title = asset.label
+        ? `${asset.charName} · ${asset.label}`
+        : `${asset.charName} · ${asset.poseName} #${asset.index + 1}`;
+      addCardAsset(asset.url, title, `${asset.charName} · ${asset.poseName}`);
+    }
+  }
+  for (const entry of card.lorebook ?? []) {
+    if (!entry.content) continue;
+    const gName = entry.name?.trim() || "世界书图源";
+    for (const hit of extractImageUrlsFromText(entry.content)) {
+      addCardAsset(hit.url, hit.alt, gName);
+    }
+  }
+  for (const rx of card.regexScripts ?? []) {
+    if (!rx.replaceString) continue;
+    const gName = rx.name?.trim() || "正则插图";
+    for (const hit of extractImageUrlsFromText(rx.replaceString)) {
+      addCardAsset(hit.url, hit.alt, gName);
+    }
+  }
+  for (const [idx, greet] of [card.firstMes, ...(card.alternateGreetings ?? [])].entries()) {
+    if (!greet) continue;
+    for (const hit of extractImageUrlsFromText(greet)) {
+      addCardAsset(hit.url, hit.alt, `开场白 #${idx + 1}`);
+    }
+  }
+
+  cardGalleryItemsCache.set(card, out);
+  cardGalleryScriptCache.set(card, scriptGallery);
+  return out;
+}
+
 export function collectCardGalleryItems(params: {
   card: TheaterCharacterCard | null | undefined;
   session: TheaterSession | null | undefined;
   localScan: TheaterCardGalleryScan | null | undefined;
+  scriptGallery?: ScriptCgGalleryIndex | null;
 }): CardGalleryItem[] {
   const { card, session, localScan } = params;
   const items: CardGalleryItem[] = [];
   const seenKey = new Set<string>();
-  const scriptGallery = extractScriptCgGalleryFromCard(card);
+  const scriptGallery = resolveCardScriptCgGallery(card, params.scriptGallery);
+  const hasLocalOverrides = activeLocalByFileName.size > 0;
 
   const pushItem = (item: CardGalleryItem) => {
     const dedup = `${item.source}:${item.rawUrl}`;
     if (seenKey.has(dedup)) return;
     seenKey.add(dedup);
+    if (!item.isLocal && hasLocalOverrides) {
+      const localOverride = resolveLocalGalleryOverride(item.rawUrl);
+      if (localOverride) {
+        items.push({ ...item, src: localOverride, isLocal: true });
+        return;
+      }
+    }
     items.push(item);
   };
 
@@ -316,156 +563,24 @@ export function collectCardGalleryItems(params: {
     }
   }
 
-  // 2. Session-unlocked images (Event CGs + inline images across active branch chapters)
+  // 2. Session-unlocked images (cached per TheaterTurn in WeakMap)
   if (session) {
     let chapterNo = 0;
     for (const turn of session.turns) {
       if (turn.role !== "stage") continue;
       chapterNo += 1;
-      if (turn.cgPath) {
-        pushItem({
-          id: `cg_${turn.id}`,
-          src: convertFileSrc(turn.cgPath),
-          rawUrl: turn.cgPath,
-          title: `第 ${chapterNo} 幕 · 剧情插画`,
-          source: "session_unlocked",
-          sourceLabel: "本篇已出现",
-          groupName: `CAPUT ${chapterNo}`,
-          isLocal: true,
-        });
-      }
-      for (const ill of turn.inlineIllustrations ?? []) {
-        if (!ill.imagePath || ill.status !== "ready") continue;
-        pushItem({
-          id: `inline_ill_${turn.id}_${ill.id}`,
-          src: convertFileSrc(ill.imagePath),
-          rawUrl: ill.imagePath,
-          title: ill.title?.trim() || `第 ${chapterNo} 幕 · 段落插画`,
-          source: "session_unlocked",
-          sourceLabel: "本篇已出现",
-          groupName: `CAPUT ${chapterNo}`,
-          isLocal: true,
-        });
-      }
-      const turnText =
-        turn.rawOutput || turn.beats.map((b) => b.displayText).join("\n\n");
-      const imgs = extractImageUrlsFromText(turnText);
-      for (let i = 0; i < imgs.length; i++) {
-        const localOverride = resolveLocalGalleryOverride(imgs[i].url);
-        pushItem({
-          id: `sess_${turn.id}_${i}`,
-          src: localOverride || imgs[i].url,
-          rawUrl: imgs[i].url,
-          title: inferImageTitle(imgs[i].url, imgs[i].alt, `第 ${chapterNo} 幕插图`),
-          source: "session_unlocked",
-          sourceLabel: "本篇已出现",
-          groupName: `CAPUT ${chapterNo}`,
-          isLocal: Boolean(localOverride),
-        });
-      }
-      if (scriptGallery) {
-        const cgRe = /\[cg:([^\]\r\n]+)\]/gi;
-        let cgMatch: RegExpExecArray | null;
-        let cgIdx = 0;
-        while ((cgMatch = cgRe.exec(turnText)) !== null) {
-          const resolved = resolveScriptCgTag(cgMatch[1], scriptGallery);
-          if (!resolved) continue;
-          for (const url of resolved.urls) {
-            cgIdx += 1;
-            const localOverride = resolveLocalGalleryOverride(url);
-            pushItem({
-              id: `sess_cg_${turn.id}_${cgIdx}`,
-              src: localOverride || url,
-              rawUrl: url,
-              title: resolved.note
-                ? `${resolved.displayName} · ${resolved.poseKey} — ${resolved.note}`
-                : `${resolved.displayName} · ${resolved.poseKey}`,
-              source: "session_unlocked",
-              sourceLabel: "本篇已出现",
-              groupName: `CAPUT ${chapterNo}`,
-              isLocal: Boolean(localOverride),
-            });
-          }
-        }
+      const turnItems = getCachedTurnGalleryItems(turn, chapterNo, scriptGallery);
+      for (let i = 0; i < turnItems.length; i++) {
+        pushItem(turnItems[i]);
       }
     }
   }
 
-  // 3. Character card expressions & avatar
+  // 3 & 4. Character card expressions, avatar & embedded assets (cached per TheaterCharacterCard in WeakMap)
   if (card) {
-    if (card.avatarPath) {
-      pushItem({
-        id: `expr_avatar_${card.id}`,
-        src: convertFileSrc(card.avatarPath),
-        rawUrl: card.avatarPath,
-        title: `${card.name} · 封面立绘`,
-        source: "expressions",
-        sourceLabel: "角色立绘",
-        groupName: "角色封面",
-        isLocal: true,
-      });
-    }
-    for (const [emotion, path] of Object.entries(card.expressionSprites ?? {})) {
-      if (!path) continue;
-      pushItem({
-        id: `expr_${emotion}`,
-        src: convertFileSrc(path),
-        rawUrl: path,
-        title: `表情差分 · ${emotion}`,
-        source: "expressions",
-        sourceLabel: "角色立绘",
-        groupName: "表情差分",
-        isLocal: true,
-      });
-    }
-
-    // 4. Card embedded gallery assets (structured script CG tables first for clean titles,
-    //    then lorebook, regexScripts, greetings)
-    const seenCardUrls = new Set<string>();
-    const addCardAsset = (rawUrl: string, alt: string, groupName: string) => {
-      const url = sanitizeCardImageUrl(rawUrl);
-      if (!url || seenCardUrls.has(url)) return;
-      seenCardUrls.add(url);
-      const localOverride = resolveLocalGalleryOverride(url);
-      pushItem({
-        id: `asset_${seenCardUrls.size}`,
-        src: localOverride || url,
-        rawUrl: url,
-        title: inferImageTitle(url, alt, groupName),
-        source: "card_assets",
-        sourceLabel: "卡内图源",
-        groupName,
-        isLocal: Boolean(localOverride),
-      });
-    };
-
-    if (scriptGallery) {
-      for (const asset of scriptGallery.allAssets) {
-        const title = asset.label
-          ? `${asset.charName} · ${asset.label}`
-          : `${asset.charName} · ${asset.poseName} #${asset.index + 1}`;
-        addCardAsset(asset.url, title, `${asset.charName} · ${asset.poseName}`);
-      }
-    }
-    for (const entry of card.lorebook ?? []) {
-      if (!entry.content) continue;
-      const gName = entry.name?.trim() || "世界书图源";
-      for (const hit of extractImageUrlsFromText(entry.content)) {
-        addCardAsset(hit.url, hit.alt, gName);
-      }
-    }
-    for (const rx of card.regexScripts ?? []) {
-      if (!rx.replaceString) continue;
-      const gName = rx.name?.trim() || "正则插图";
-      for (const hit of extractImageUrlsFromText(rx.replaceString)) {
-        addCardAsset(hit.url, hit.alt, gName);
-      }
-    }
-    for (const [idx, greet] of [card.firstMes, ...(card.alternateGreetings ?? [])].entries()) {
-      if (!greet) continue;
-      for (const hit of extractImageUrlsFromText(greet)) {
-        addCardAsset(hit.url, hit.alt, `开场白 #${idx + 1}`);
-      }
+    const cardItems = getCachedCardGalleryItems(card, scriptGallery);
+    for (let i = 0; i < cardItems.length; i++) {
+      pushItem(cardItems[i]);
     }
   }
 

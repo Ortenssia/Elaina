@@ -36,6 +36,7 @@ export default function RegexTab({
   setBusy,
   showFlash,
   reloadAll,
+  onReportDirty,
   presets,
   worldbooks,
   globalRegexScripts,
@@ -51,14 +52,18 @@ export default function RegexTab({
     scopeRequest?.scope ?? "global",
   );
   const [regexPresetId, setRegexPresetId] = useState<string>("");
+  const [regexSearch, setRegexSearch] = useState<string>("");
   const [editingRegex, setEditingRegex] = useState<TheaterRegexScript | null>(null);
+  const [editingBaselineJson, setEditingBaselineJson] = useState<string>("");
   const lastScopeNonceRef = useRef<number>(scopeRequest?.nonce ?? 0);
+  const regexDirtyRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (scopeRequest && scopeRequest.nonce !== lastScopeNonceRef.current) {
       lastScopeNonceRef.current = scopeRequest.nonce;
       setRegexScope(scopeRequest.scope);
       setEditingRegex(null);
+      setEditingBaselineJson("");
     }
   }, [scopeRequest]);
 
@@ -87,6 +92,81 @@ export default function RegexTab({
         ? (effectiveRegexPreset.regexScripts ?? [])
         : globalRegexScripts;
 
+  const filteredRegexList = useMemo(() => {
+    const q = regexSearch.trim().toLowerCase();
+    if (!q) return currentRegexList;
+    return currentRegexList.filter(
+      (rx) =>
+        (rx.name || "").toLowerCase().includes(q) ||
+        (rx.findRegex || "").toLowerCase().includes(q) ||
+        rx.id.toLowerCase().includes(q),
+    );
+  }, [currentRegexList, regexSearch]);
+
+  const regexDirty = useMemo(() => {
+    if (!editingRegex) return false;
+    return JSON.stringify(editingRegex) !== editingBaselineJson;
+  }, [editingRegex, editingBaselineJson]);
+  regexDirtyRef.current = regexDirty;
+
+  useEffect(() => {
+    onReportDirty?.({ dirty: regexDirty, label: "正则脚本" });
+  }, [regexDirty, onReportDirty]);
+
+  useEffect(() => {
+    return () => {
+      onReportDirty?.({ dirty: false, label: "正则脚本" });
+    };
+  }, [onReportDirty]);
+
+  const confirmDiscardIfDirty = (actionDesc: string): boolean => {
+    if (!regexDirtyRef.current) return true;
+    return window.confirm(
+      `当前正则脚本存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
+    );
+  };
+
+  const handleSwitchScope = (nextScope: "global" | "card" | "preset") => {
+    if (nextScope === regexScope) return;
+    if (!confirmDiscardIfDirty("切换作用域")) return;
+    setRegexScope(nextScope);
+    setEditingRegex(null);
+    setEditingBaselineJson("");
+  };
+
+  const handleSelectRegexPreset = (nextPresetId: string) => {
+    if (nextPresetId === effectiveRegexPreset?.id) return;
+    if (!confirmDiscardIfDirty("切换目标预设")) return;
+    setRegexPresetId(nextPresetId);
+    setEditingRegex(null);
+    setEditingBaselineJson("");
+  };
+
+  const handleSelectRegexScript = (rx: TheaterRegexScript) => {
+    if (editingRegex?.id && editingRegex.id === rx.id) return;
+    if (!confirmDiscardIfDirty("切换正则脚本")) return;
+    const snap = JSON.stringify(rx);
+    setEditingRegex(JSON.parse(snap));
+    setEditingBaselineJson(snap);
+  };
+
+  const handleCreateNewRegex = () => {
+    if (!confirmDiscardIfDirty("新建正则脚本")) return;
+    const fresh: TheaterRegexScript = {
+      id: "",
+      name: "新正则脚本",
+      enabled: true,
+      findRegex: "",
+      replaceString: "",
+      placement: ["ai_output"],
+      markdownOnly: false,
+      promptOnly: false,
+      runOnEdit: false,
+    };
+    setEditingRegex(fresh);
+    setEditingBaselineJson(JSON.stringify(fresh));
+  };
+
   const editingShellRisk = useMemo(
     () => (editingRegex ? detectPromptOnlyShellStripRisk(editingRegex) : null),
     [editingRegex],
@@ -100,7 +180,10 @@ export default function RegexTab({
     try {
       let persisted: TheaterRegexScript;
       if (regexScope === "card" && activeCard) {
-        const list = [...(activeCard.regexScripts ?? [])];
+        const baseCard = activeCard.isSummary
+          ? await theaterApi.getCard(activeCard.id)
+          : activeCard;
+        const list = [...(baseCard.regexScripts ?? [])];
         const idx = list.findIndex((r) => r.id === target.id);
         const withId = target.id ? target : { ...target, id: makeClientId("rx") };
         if (idx >= 0) list[idx] = withId;
@@ -133,7 +216,14 @@ export default function RegexTab({
         persisted = await theaterApi.saveRegexScript(target);
       }
       await reloadAll();
-      setEditingRegex(options?.keepEditing ? persisted : null);
+      if (options?.keepEditing) {
+        const snap = JSON.stringify(persisted);
+        setEditingRegex(JSON.parse(snap));
+        setEditingBaselineJson(snap);
+      } else {
+        setEditingRegex(null);
+        setEditingBaselineJson("");
+      }
       showFlash(options?.flashMessage ?? `已保存正则脚本「${persisted.name || "未命名"}」`);
     } catch (err) {
       showFlash(`保存正则失败：${String(err)}`);
@@ -165,11 +255,98 @@ export default function RegexTab({
     });
   };
 
+  const applyBatchEnabledForIds = async (
+    targetIds: Set<string>,
+    enable: boolean,
+    flashMessage: string,
+  ) => {
+    if (targetIds.size === 0) return;
+    setBusy(true);
+    try {
+      if (regexScope === "card" && activeCard) {
+        const baseCard = activeCard.isSummary
+          ? await theaterApi.getCard(activeCard.id)
+          : activeCard;
+        const nextList = (baseCard.regexScripts ?? []).map((r) =>
+          targetIds.has(r.id) ? { ...r, enabled: enable } : r,
+        );
+        await theaterApi.updateCardRegex(activeCard.id, nextList);
+      } else if (regexScope === "preset" && effectiveRegexPreset) {
+        const fullPreset = effectiveRegexPreset.slim
+          ? await theaterApi.getPreset(effectiveRegexPreset.id)
+          : effectiveRegexPreset;
+        const nextList = (fullPreset.regexScripts ?? []).map((r) =>
+          targetIds.has(r.id) ? { ...r, enabled: enable } : r,
+        );
+        const saved = await theaterApi.savePreset({
+          ...fullPreset,
+          slim: false,
+          regexScripts: nextList,
+        });
+        hydration.mergeHydratedPresetIntoSnapshot({
+          ...saved,
+          slim: false,
+          promptCount: saved.promptCount ?? saved.prompts?.length ?? 0,
+          regexCount: saved.regexCount ?? saved.regexScripts?.length ?? 0,
+          helperScriptCount: saved.helperScriptCount ?? saved.tavernHelperScripts?.length ?? 0,
+        });
+      } else {
+        const targets = globalRegexScripts.filter(
+          (r) => targetIds.has(r.id) && r.enabled !== enable,
+        );
+        for (const rx of targets) {
+          await theaterApi.saveRegexScript({ ...rx, enabled: enable });
+        }
+      }
+      await reloadAll();
+      if (editingRegex?.id && targetIds.has(editingRegex.id)) {
+        setEditingRegex((prev) => (prev ? { ...prev, enabled: enable } : prev));
+        setEditingBaselineJson((prev) => {
+          if (!prev) return prev;
+          try {
+            const parsed = JSON.parse(prev) as TheaterRegexScript;
+            return JSON.stringify({ ...parsed, enabled: enable });
+          } catch {
+            return prev;
+          }
+        });
+      }
+      showFlash(flashMessage);
+    } catch (err) {
+      showFlash(`更新正则启用状态失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickToggleRegex = async (rx: TheaterRegexScript, enabled: boolean) => {
+    await applyBatchEnabledForIds(
+      new Set([rx.id]),
+      enabled,
+      `${enabled ? "已启用" : "已停用"}正则脚本「${rx.name || rx.id}」`,
+    );
+  };
+
+  const handleBatchToggleFilteredRegex = async (enable: boolean) => {
+    const toChange = filteredRegexList.filter((rx) => rx.enabled !== enable);
+    if (toChange.length === 0) return;
+    await applyBatchEnabledForIds(
+      new Set(toChange.map((rx) => rx.id)),
+      enable,
+      enable
+        ? `已开启当前筛选范围内 ${toChange.length} 条正则脚本`
+        : `已停用当前筛选范围内 ${toChange.length} 条正则脚本`,
+    );
+  };
+
   const handleDeleteRegex = async (scriptId: string) => {
     setBusy(true);
     try {
       if (regexScope === "card" && activeCard) {
-        const next = (activeCard.regexScripts ?? []).filter((r) => r.id !== scriptId);
+        const baseCard = activeCard.isSummary
+          ? await theaterApi.getCard(activeCard.id)
+          : activeCard;
+        const next = (baseCard.regexScripts ?? []).filter((r) => r.id !== scriptId);
         await theaterApi.updateCardRegex(activeCard.id, next);
       } else if (regexScope === "preset" && effectiveRegexPreset) {
         const fullPreset = effectiveRegexPreset.slim
@@ -192,7 +369,10 @@ export default function RegexTab({
         await theaterApi.deleteRegexScript(scriptId);
       }
       await reloadAll();
-      if (editingRegex?.id === scriptId) setEditingRegex(null);
+      if (editingRegex?.id === scriptId) {
+        setEditingRegex(null);
+        setEditingBaselineJson("");
+      }
       showFlash("已删除正则脚本");
     } catch (err) {
       showFlash(`删除正则失败：${String(err)}`);
@@ -216,10 +396,7 @@ export default function RegexTab({
         <div className="mb-2 flex rounded-[7px] border border-[#DFCEAE] bg-[#F5ECDB] p-0.5 text-[12.5px]">
           <button
             type="button"
-            onClick={() => {
-              setRegexScope("global");
-              setEditingRegex(null);
-            }}
+            onClick={() => handleSwitchScope("global")}
             className={`flex-1 rounded-[5px] py-1 cursor-pointer ${
               regexScope === "global"
                 ? "bg-[#FFFDF8] font-medium text-[#7F2A2A]"
@@ -231,10 +408,7 @@ export default function RegexTab({
           {presets.length > 0 && (
             <button
               type="button"
-              onClick={() => {
-                setRegexScope("preset");
-                setEditingRegex(null);
-              }}
+              onClick={() => handleSwitchScope("preset")}
               className={`flex-1 rounded-[5px] py-1 cursor-pointer ${
                 regexScope === "preset"
                   ? "bg-[#FFFDF8] font-medium text-[#7F2A2A]"
@@ -253,10 +427,7 @@ export default function RegexTab({
           {activeCard && (
             <button
               type="button"
-              onClick={() => {
-                setRegexScope("card");
-                setEditingRegex(null);
-              }}
+              onClick={() => handleSwitchScope("card")}
               className={`flex-1 rounded-[5px] py-1 cursor-pointer ${
                 regexScope === "card"
                   ? "bg-[#FFFDF8] font-medium text-[#7F2A2A]"
@@ -277,10 +448,7 @@ export default function RegexTab({
             tone={selectTone}
             size="xs"
             value={effectiveRegexPreset?.id ?? ""}
-            onChange={(val) => {
-              setRegexPresetId(val);
-              setEditingRegex(null);
-            }}
+            onChange={handleSelectRegexPreset}
             aria-label="选择要查看正则的叙事预设"
             className="mb-2"
             options={presets.map((p) => ({
@@ -292,44 +460,107 @@ export default function RegexTab({
 
         <button
           type="button"
-          onClick={() =>
-            setEditingRegex({
-              id: "",
-              name: "新正则脚本",
-              enabled: true,
-              findRegex: "",
-              replaceString: "",
-              placement: ["ai_output"],
-              markdownOnly: false,
-              promptOnly: false,
-              runOnEdit: false,
-            })
-          }
+          onClick={handleCreateNewRegex}
           className={`${btnPrimary} mb-2 w-full`}
         >
           + 新增正则脚本
         </button>
 
+        {/* Compact Search & Batch Toggle Bar */}
+        <div className="mb-2 space-y-1.5">
+          <div className="relative">
+            <input
+              type="text"
+              className={`${inputCls} !py-1 !text-[12px] ${regexSearch ? "!pr-6" : ""}`}
+              placeholder="筛选脚本名 / 正则表达式…"
+              value={regexSearch}
+              onChange={(e) => setRegexSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && regexSearch) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setRegexSearch("");
+                }
+              }}
+            />
+            {regexSearch && (
+              <button
+                type="button"
+                aria-label="清空正则筛选"
+                onClick={() => setRegexSearch("")}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1 text-[11px] text-[#8B7658] hover:text-[#2C2116] cursor-pointer"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+          {filteredRegexList.length > 0 && (
+            <div className="flex items-center justify-between gap-1.5 px-0.5 text-[11.5px]">
+              <span className="font-mono text-[#7D684A]">
+                启用 {filteredRegexList.filter((r) => r.enabled).length}/{filteredRegexList.length}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy || filteredRegexList.every((r) => r.enabled)}
+                  onClick={() => void handleBatchToggleFilteredRegex(true)}
+                  className="text-[#38487E] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer disabled:cursor-not-allowed"
+                >
+                  本页全开
+                </button>
+                <span className="text-[#C5A265]/60">·</span>
+                <button
+                  type="button"
+                  disabled={busy || filteredRegexList.every((r) => !r.enabled)}
+                  onClick={() => void handleBatchToggleFilteredRegex(false)}
+                  className="text-[#8A4A36] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer disabled:cursor-not-allowed"
+                >
+                  本页全关
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
         <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
-          {currentRegexList.map((rx) => {
+          {filteredRegexList.map((rx) => {
             const attr =
               regexScope === "global" ? classifyGlobalRegexScript(rx, worldbooks) : null;
             const shellRisk = detectPromptOnlyShellStripRisk(rx);
+            const isSelected = editingRegex?.id === rx.id;
             return (
-              <button
+              <div
                 key={rx.id}
-                type="button"
-                onClick={() => setEditingRegex(JSON.parse(JSON.stringify(rx)))}
+                role="button"
+                tabIndex={0}
+                onClick={() => handleSelectRegexScript(rx)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleSelectRegexScript(rx);
+                  }
+                }}
                 className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                  editingRegex?.id === rx.id
+                  isSelected
                     ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
                     : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
                 } ${!rx.enabled ? "opacity-65" : ""}`}
               >
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="truncate text-[13px] font-medium text-[#2C2116]">
-                    {rx.name || rx.id}
-                  </span>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      className={`${checkCls} shrink-0`}
+                      checked={rx.enabled}
+                      disabled={busy}
+                      aria-label={`启用或停用正则脚本 ${rx.name || rx.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => void handleQuickToggleRegex(rx, e.target.checked)}
+                    />
+                    <span className="truncate text-[13px] font-medium text-[#2C2116]">
+                      {rx.name || rx.id}
+                    </span>
+                  </div>
                   <span
                     className={`shrink-0 text-[11.5px] ${
                       rx.enabled ? "text-[#2E6B4E] font-medium" : "text-[#8A7557]"
@@ -372,12 +603,17 @@ export default function RegexTab({
                 <div className="mt-1 truncate font-mono text-[12px] text-[#8B7658]">
                   {rx.findRegex}
                 </div>
-              </button>
+              </div>
             );
           })}
           {currentRegexList.length === 0 && (
             <div className="rounded-[8px] border border-dashed border-[#D8C7A8] p-3 text-center text-[12px] text-[#8B7659]">
               暂无正则脚本（导入含 extensions.regex_scripts 的酒馆卡会自动解析至此）。
+            </div>
+          )}
+          {currentRegexList.length > 0 && filteredRegexList.length === 0 && (
+            <div className="rounded-[8px] border border-dashed border-[#D8C7A8] p-3 text-center text-[12px] text-[#8B7659]">
+              未匹配到符合「{regexSearch}」的正则脚本。
             </div>
           )}
         </div>
@@ -601,14 +837,21 @@ export default function RegexTab({
               ) : (
                 <span />
               )}
-              <button
-                type="button"
-                onClick={() => void handleSaveRegex()}
-                disabled={busy || !editingRegex.findRegex.trim()}
-                className={btnPrimary}
-              >
-                保存正则脚本
-              </button>
+              <div className="flex items-center gap-2">
+                {regexDirty && (
+                  <span className="rounded-full border border-[#C67B5C]/55 bg-[#FBF0EA] px-2 py-0.5 text-[12px] font-medium text-[#8C3726]">
+                    未保存
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleSaveRegex()}
+                  disabled={busy || !editingRegex.findRegex.trim()}
+                  className={btnPrimary}
+                >
+                  {regexDirty ? "保存正则脚本 *" : "保存正则脚本"}
+                </button>
+              </div>
             </div>
           </div>
         ) : (

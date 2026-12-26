@@ -34,6 +34,97 @@ pub enum TheaterUniversalStatusUpdateMode {
     Manual,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterNarrativePerspectiveMode {
+    #[default]
+    Omniscient,
+    RestrictedPresent,
+}
+
+fn is_default_perspective_mode(mode: &TheaterNarrativePerspectiveMode) -> bool {
+    *mode == TheaterNarrativePerspectiveMode::Omniscient
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterCommitmentStatus {
+    #[default]
+    Active,
+    Fulfilled,
+    Postponed,
+    Broken,
+    Cancelled,
+}
+
+impl TheaterCommitmentStatus {
+    pub fn is_closed(self) -> bool {
+        matches!(self, Self::Fulfilled | Self::Broken | Self::Cancelled)
+    }
+
+    pub fn tag_zh(self) -> &'static str {
+        match self {
+            Self::Active => "进行中",
+            Self::Fulfilled => "已履约",
+            Self::Postponed => "已延期",
+            Self::Broken => "已违约",
+            Self::Cancelled => "已取消",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterAwarenessLevel {
+    #[default]
+    Known,
+    PartiallyInformed,
+    Unaware,
+    Misled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterEpistemicView {
+    #[serde(default)]
+    pub actor: String,
+    #[serde(default)]
+    pub level: TheaterAwarenessLevel,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub known_detail: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub blind_spot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterUniversalCommitment {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub deadline: String,
+    #[serde(default)]
+    pub status: TheaterCommitmentStatus,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status_note: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parties: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub epistemic: Vec<TheaterEpistemicView>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TheaterUniversalStatusConfig {
@@ -51,6 +142,8 @@ pub struct TheaterUniversalStatusConfig {
     pub inject_d2_projection: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_map_image_path: Option<String>,
+    #[serde(default, skip_serializing_if = "is_default_perspective_mode")]
+    pub perspective_mode: TheaterNarrativePerspectiveMode,
 }
 
 impl Default for TheaterUniversalStatusConfig {
@@ -63,6 +156,7 @@ impl Default for TheaterUniversalStatusConfig {
             model_override: None,
             inject_d2_projection: true,
             custom_map_image_path: None,
+            perspective_mode: TheaterNarrativePerspectiveMode::Omniscient,
         }
     }
 }
@@ -229,6 +323,8 @@ pub struct TheaterUniversalWorldState {
     pub relationships: Vec<TheaterUniversalRelationship>,
     #[serde(default)]
     pub locations: Vec<TheaterUniversalLocationNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commitments: Vec<TheaterUniversalCommitment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_updated_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,6 +344,7 @@ impl TheaterUniversalWorldState {
             && self.characters.is_empty()
             && self.relationships.is_empty()
             && self.locations.is_empty()
+            && self.commitments.is_empty()
     }
 }
 
@@ -376,6 +473,46 @@ pub struct TheaterUniversalLocationPatch {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TheaterEpistemicViewPatch {
+    #[serde(default)]
+    pub actor: String,
+    #[serde(default)]
+    pub level: Option<TheaterAwarenessLevel>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default, alias = "known_detail")]
+    pub known_detail: Option<String>,
+    #[serde(default, alias = "blind_spot")]
+    pub blind_spot: Option<String>,
+    #[serde(default, alias = "clear_blind_spot")]
+    pub clear_blind_spot: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterUniversalCommitmentPatch {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub deadline: Option<String>,
+    #[serde(default)]
+    pub status: Option<TheaterCommitmentStatus>,
+    #[serde(default, alias = "status_note")]
+    pub status_note: Option<String>,
+    #[serde(default)]
+    pub parties: Vec<String>,
+    #[serde(default, alias = "epistemic_upsert", alias = "epistemic")]
+    pub epistemic_upsert: Vec<TheaterEpistemicViewPatch>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TheaterUniversalStatePatch {
     #[serde(default)]
     pub scene: Option<TheaterUniversalScenePatch>,
@@ -387,6 +524,8 @@ pub struct TheaterUniversalStatePatch {
     pub locations: Vec<TheaterUniversalLocationPatch>,
     #[serde(default, alias = "add_events")]
     pub add_events: Vec<TheaterUniversalEventPatch>,
+    #[serde(default)]
+    pub commitments: Vec<TheaterUniversalCommitmentPatch>,
 }
 
 /// Infer a concrete visual/domain theme (`Xianxia`, `Fantasy`, or `Modern`; never `Auto`)
@@ -726,6 +865,98 @@ fn find_relationship_index(
     None
 }
 
+fn find_commitment_index(
+    commitments: &[TheaterUniversalCommitment],
+    id: Option<&str>,
+    title: Option<&str>,
+) -> Option<usize> {
+    if let Some(cid) = non_empty_trimmed(id) {
+        if let Some(idx) = commitments
+            .iter()
+            .position(|c| c.id.eq_ignore_ascii_case(cid))
+        {
+            return Some(idx);
+        }
+    }
+    if let Some(ctitle) = non_empty_trimmed(title) {
+        if let Some(idx) = commitments
+            .iter()
+            .position(|c| c.title.eq_ignore_ascii_case(ctitle))
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn normalize_match_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '，' | '。' | '、' | '：' | '；' | '！' | '？' | '（' | '）' | '(' | ')'
+                        | '「' | '」' | '『' | '』' | '《' | '》' | '"' | '\'' | '“' | '”'
+                        | '‘' | '’' | '·' | '-' | '_' | ',' | '.' | ':' | ';' | '!' | '?'
+                )
+        })
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn has_shared_core_substring(a: &str, b: &str, min_chars: usize) -> bool {
+    let a_chars: Vec<char> = a.chars().collect();
+    if a_chars.len() < min_chars || b.chars().count() < min_chars {
+        return false;
+    }
+    for win in a_chars.windows(min_chars) {
+        let sub: String = win.iter().collect();
+        if b.contains(&sub) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Automatically prune legacy `relationships[].promises` strings that match a commitment
+/// transitioning to `Fulfilled | Broken | Cancelled` so `@D2` never emits a zombie promise
+/// alongside `[已履约]` / `[已违约]` / `[已取消]`.
+pub(crate) fn reconcile_closed_commitment_legacy_promises(
+    relationships: &mut [TheaterUniversalRelationship],
+    commitment: &TheaterUniversalCommitment,
+) -> usize {
+    if !commitment.status.is_closed() {
+        return 0;
+    }
+    let norm_title = normalize_match_text(&commitment.title);
+    if norm_title.chars().count() < 2 {
+        return 0;
+    }
+    let mut removed = 0usize;
+    for rel in relationships.iter_mut() {
+        let party_matches = commitment.parties.is_empty()
+            || commitment.parties.iter().any(|p| {
+                rel.source_name.eq_ignore_ascii_case(p)
+                    || rel.target_name.eq_ignore_ascii_case(p)
+            });
+        if !party_matches {
+            continue;
+        }
+        let before = rel.promises.len();
+        rel.promises.retain(|promise| {
+            let norm_p = normalize_match_text(promise);
+            if norm_p.chars().count() < 2 {
+                return true;
+            }
+            let direct_hit = norm_p.contains(&norm_title) || norm_title.contains(&norm_p);
+            let core_hit = has_shared_core_substring(&norm_title, &norm_p, 3);
+            !(direct_hit || core_hit)
+        });
+        removed += before.saturating_sub(rel.promises.len());
+    }
+    removed
+}
+
 /// Non-destructively merge an incremental `TheaterUniversalStatePatch` into `state`.
 ///
 /// Only non-empty / `Some(...)` fields overwrite existing values; untouched outfit slots,
@@ -736,6 +967,19 @@ pub fn apply_universal_state_patch(
     patch: &TheaterUniversalStatePatch,
     now_ts: u64,
 ) -> usize {
+    apply_universal_state_patch_with_node(state, patch, now_ts, None)
+}
+
+/// Variant of `apply_universal_state_patch` that also stamps deterministic Rust provenance
+/// (`origin_node_id` on insert — immutable thereafter — and `updated_node_id` on every
+/// commitment/epistemic mutation) from `source_node_id`.
+pub fn apply_universal_state_patch_with_node(
+    state: &mut TheaterUniversalWorldState,
+    patch: &TheaterUniversalStatePatch,
+    now_ts: u64,
+    source_node_id: Option<&str>,
+) -> usize {
+    let source_node = non_empty_trimmed(source_node_id).map(ToOwned::to_owned);
     let mut changes = 0usize;
 
     // 1. Locations (nodes first, then bidirectional links once all nodes exist).
@@ -1197,24 +1441,578 @@ pub fn apply_universal_state_patch(
         state.scene.recent_events.drain(..excess);
     }
 
+    // 6. Structured Commitments & Epistemic Views (with deterministic provenance + legacy promise pruning).
+    let mut closed_commitments_to_reconcile: Vec<TheaterUniversalCommitment> = Vec::new();
+    for cmt_patch in &patch.commitments {
+        let patch_id = non_empty_trimmed(cmt_patch.id.as_deref());
+        let patch_title = non_empty_trimmed(cmt_patch.title.as_deref());
+        if patch_id.is_none() && patch_title.is_none() {
+            continue;
+        }
+        let existing_idx = find_commitment_index(&state.commitments, patch_id, patch_title);
+        if cmt_patch.remove {
+            if let Some(idx) = existing_idx {
+                state.commitments.remove(idx);
+                changes += 1;
+            }
+            continue;
+        }
+
+        let (idx, newly_created) = if let Some(i) = existing_idx {
+            (i, false)
+        } else {
+            let new_title = patch_title
+                .or(patch_id)
+                .unwrap_or("未命名约定")
+                .to_string();
+            let new_id = patch_id
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| deterministic_slug_id("cmt", &new_title));
+            state.commitments.push(TheaterUniversalCommitment {
+                id: new_id,
+                title: new_title,
+                detail: String::new(),
+                deadline: String::new(),
+                status: cmt_patch.status.unwrap_or_default(),
+                status_note: String::new(),
+                parties: Vec::new(),
+                origin_node_id: source_node.clone(),
+                updated_node_id: source_node.clone(),
+                epistemic: Vec::new(),
+            });
+            changes += 1;
+            (state.commitments.len() - 1, true)
+        };
+
+        let cmt = &mut state.commitments[idx];
+        let mut cmt_mutated = newly_created;
+        if overwrite_if_non_empty(&mut cmt.title, patch_title) {
+            changes += 1;
+            cmt_mutated = true;
+        }
+        if overwrite_if_non_empty(&mut cmt.detail, cmt_patch.detail.as_deref()) {
+            changes += 1;
+            cmt_mutated = true;
+        }
+        if overwrite_if_non_empty(&mut cmt.deadline, cmt_patch.deadline.as_deref()) {
+            changes += 1;
+            cmt_mutated = true;
+        }
+        if let Some(st) = cmt_patch.status {
+            if cmt.status != st {
+                cmt.status = st;
+                changes += 1;
+                cmt_mutated = true;
+            }
+        }
+        if overwrite_if_non_empty(&mut cmt.status_note, cmt_patch.status_note.as_deref()) {
+            changes += 1;
+            cmt_mutated = true;
+        }
+        for party in &cmt_patch.parties {
+            if push_unique_ci(&mut cmt.parties, party) {
+                changes += 1;
+                cmt_mutated = true;
+            }
+        }
+        for ep_patch in &cmt_patch.epistemic_upsert {
+            let actor = ep_patch.actor.trim();
+            if actor.is_empty() {
+                continue;
+            }
+            if let Some(ep) = cmt
+                .epistemic
+                .iter_mut()
+                .find(|e| e.actor.eq_ignore_ascii_case(actor))
+            {
+                let mut ep_mutated = false;
+                if let Some(lvl) = ep_patch.level {
+                    if ep.level != lvl {
+                        ep.level = lvl;
+                        ep_mutated = true;
+                    }
+                }
+                if overwrite_if_non_empty(&mut ep.source, ep_patch.source.as_deref()) {
+                    ep_mutated = true;
+                }
+                if overwrite_if_non_empty(&mut ep.known_detail, ep_patch.known_detail.as_deref()) {
+                    ep_mutated = true;
+                }
+                if ep_patch.clear_blind_spot {
+                    if !ep.blind_spot.is_empty() {
+                        ep.blind_spot.clear();
+                        ep_mutated = true;
+                    }
+                } else if overwrite_if_non_empty(&mut ep.blind_spot, ep_patch.blind_spot.as_deref())
+                {
+                    ep_mutated = true;
+                }
+                if ep_mutated {
+                    if let Some(ref sn) = source_node {
+                        ep.updated_node_id = Some(sn.clone());
+                    }
+                    changes += 1;
+                    cmt_mutated = true;
+                }
+            } else {
+                let blind_spot = if ep_patch.clear_blind_spot {
+                    String::new()
+                } else {
+                    non_empty_trimmed(ep_patch.blind_spot.as_deref())
+                        .unwrap_or("")
+                        .to_string()
+                };
+                cmt.epistemic.push(TheaterEpistemicView {
+                    actor: actor.to_string(),
+                    level: ep_patch.level.unwrap_or_default(),
+                    source: non_empty_trimmed(ep_patch.source.as_deref())
+                        .unwrap_or("")
+                        .to_string(),
+                    known_detail: non_empty_trimmed(ep_patch.known_detail.as_deref())
+                        .unwrap_or("")
+                        .to_string(),
+                    blind_spot,
+                    updated_node_id: source_node.clone(),
+                });
+                changes += 1;
+                cmt_mutated = true;
+            }
+        }
+        if cmt_mutated {
+            if let Some(ref sn) = source_node {
+                cmt.updated_node_id = Some(sn.clone());
+            }
+        }
+        if cmt.status.is_closed() {
+            closed_commitments_to_reconcile.push(cmt.clone());
+        }
+    }
+    for closed in &closed_commitments_to_reconcile {
+        changes += reconcile_closed_commitment_legacy_promises(&mut state.relationships, closed);
+    }
+
     if changes > 0 {
         state.last_updated_at = Some(now_ts);
     }
     changes
 }
 
-/// Format a compact `@D2` system projection of the persistent world state:
-/// 1. Current time/weather/atmosphere + current location (and parent zone if `parent_id` set)
-///    with `persistent_desc` and `persistent_details`;
-/// 2. Present characters (`present == true`) full outfit/body/mood/inventory/theme_stats
-///    plus matching relationships & promises;
-/// 3. Off-screen characters (`present == false`) as 1-line location anchors only;
-/// 4. Last 3 recent events.
+const MAX_D2_ACTIVE_COMMITMENTS: usize = 6;
+const MAX_D2_CLOSED_COMMITMENTS: usize = 2;
+
+pub fn is_player_actor(name: &str, player_name: Option<&str>) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(pn) = non_empty_trimmed(player_name) {
+        if trimmed.eq_ignore_ascii_case(pn) {
+            return true;
+        }
+    }
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "玩家" | "用户" | "你" | "旅人" | "主角" | "player" | "user" | "protagonist"
+    )
+}
+
+pub fn present_non_player_actors(
+    state: &TheaterUniversalWorldState,
+    player_name: Option<&str>,
+) -> Vec<String> {
+    state
+        .characters
+        .iter()
+        .filter(|c| {
+            c.present
+                && !c.name.trim().is_empty()
+                && !c.id.eq_ignore_ascii_case("player")
+                && !is_player_actor(&c.name, player_name)
+        })
+        .map(|c| c.name.trim().to_string())
+        .collect()
+}
+
+pub fn offscreen_character_names(
+    state: &TheaterUniversalWorldState,
+    player_name: Option<&str>,
+) -> Vec<String> {
+    state
+        .characters
+        .iter()
+        .filter(|c| {
+            !c.present
+                && !c.name.trim().is_empty()
+                && !c.id.eq_ignore_ascii_case("player")
+                && !is_player_actor(&c.name, player_name)
+        })
+        .map(|c| c.name.trim().to_string())
+        .collect()
+}
+
+pub fn actor_epistemic_view<'a>(
+    commitment: &'a TheaterUniversalCommitment,
+    actor: &str,
+) -> Option<&'a TheaterEpistemicView> {
+    let trimmed = actor.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    commitment
+        .epistemic
+        .iter()
+        .find(|e| e.actor.trim().eq_ignore_ascii_case(trimmed))
+}
+
+pub fn actor_epistemic_level(
+    commitment: &TheaterUniversalCommitment,
+    actor: &str,
+) -> TheaterAwarenessLevel {
+    if let Some(view) = actor_epistemic_view(commitment, actor) {
+        return view.level;
+    }
+    if commitment
+        .parties
+        .iter()
+        .any(|p| p.trim().eq_ignore_ascii_case(actor.trim()))
+    {
+        return TheaterAwarenessLevel::Known;
+    }
+    if !commitment.epistemic.is_empty() || !commitment.parties.is_empty() {
+        TheaterAwarenessLevel::Unaware
+    } else {
+        TheaterAwarenessLevel::Known
+    }
+}
+
+pub fn is_commitment_detail_concealed(
+    commitment: &TheaterUniversalCommitment,
+    present_npcs: &[String],
+) -> bool {
+    if present_npcs.is_empty() {
+        return false;
+    }
+    !present_npcs
+        .iter()
+        .any(|npc| actor_epistemic_level(commitment, npc) == TheaterAwarenessLevel::Known)
+}
+
+pub fn is_commitment_completely_unaware(
+    commitment: &TheaterUniversalCommitment,
+    present_npcs: &[String],
+) -> bool {
+    if present_npcs.is_empty() {
+        return false;
+    }
+    present_npcs
+        .iter()
+        .all(|npc| actor_epistemic_level(commitment, npc) == TheaterAwarenessLevel::Unaware)
+}
+
+fn is_generic_concealment_stopword(tok: &str) -> bool {
+    matches!(
+        tok.trim(),
+        "天亮前"
+            | "天亮"
+            | "今晚"
+            | "今夜"
+            | "明日"
+            | "明天"
+            | "昨日"
+            | "昨天"
+            | "黄昏"
+            | "深夜"
+            | "午夜"
+            | "位置"
+            | "地点"
+            | "细节"
+            | "秘密"
+            | "隐秘"
+            | "约定"
+            | "承诺"
+            | "完全"
+            | "不知"
+            | "未知"
+            | "藏匿"
+            | "隐藏"
+            | "玩家"
+            | "旅人"
+            | "用户"
+            | "角色"
+            | "时间"
+            | "期限"
+            | "相关"
+    )
+}
+
+fn push_concealment_token(out: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() < 2 {
+        return;
+    }
+    let mut push_filtered = |cand: &str| {
+        let c = cand.trim();
+        if c.chars().count() >= 2 && !is_generic_concealment_stopword(c) {
+            push_unique_ci(out, c);
+        }
+    };
+    push_filtered(trimmed);
+
+    const PREFIXES: &[&str] = &[
+        "隐藏于", "隐藏在", "藏匿于", "藏匿在", "藏于", "藏在", "放在", "置于", "位于", "收在",
+        "埋在", "归还", "交还", "保管", "秘密", "隐秘",
+    ];
+    const SUFFIXES: &[&str] = &[
+        "藏匿点", "藏匿处", "隐藏点", "的位置", "位置", "秘密", "的约定", "约定", "期限",
+    ];
+    const CLAUSE_SPLITTERS: &[&str] = &[
+        "隐藏于", "隐藏在", "藏匿于", "藏匿在", "不知晓", "不知道", "藏于", "藏在", "放在",
+        "置于", "位于", "收在", "埋在", "归还", "交还", "保管", "托付", "交付", "关于", "有关",
+        "藏匿", "隐藏",
+    ];
+
+    let mut segments: Vec<String> = Vec::new();
+    for seg in trimmed.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '，' | '。' | '、' | '；' | '：' | '！' | '？' | '（' | '）' | '(' | ')' | '「'
+                    | '」' | '的' | '与' | '和' | '及' | ',' | '.' | ';' | ':'
+            )
+    }) {
+        let s = seg.trim();
+        if s.chars().count() >= 2 {
+            segments.push(s.to_string());
+        }
+    }
+
+    // Split on common Chinese verb/locative delimiters so titles like "天亮前归还银怀表"
+    // reliably yield object tokens like "银怀表".
+    let mut expanded: Vec<String> = segments.clone();
+    for seg in &segments {
+        for &splitter in CLAUSE_SPLITTERS {
+            if seg.contains(splitter) {
+                for part in seg.split(splitter) {
+                    let p = part.trim();
+                    if p.chars().count() >= 2 {
+                        expanded.push(p.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    for seg in expanded {
+        let mut core = seg.as_str();
+        push_filtered(core);
+        for p in PREFIXES {
+            if let Some(rest) = core.strip_prefix(p) {
+                let r = rest.trim();
+                push_filtered(r);
+                core = r;
+            }
+        }
+        for s in SUFFIXES {
+            if let Some(rest) = core.strip_suffix(s) {
+                let r = rest.trim();
+                push_filtered(r);
+                core = r;
+            }
+        }
+    }
+}
+
+/// Extract sensitive detail/blind-spot tokens for commitments concealed from all currently
+/// present non-player actors (used to filter `persistent_details`, player `inventory`, and
+/// `@D1` `memory_tables` in `RestrictedPresent` mode).
+pub fn collect_concealed_detail_tokens(
+    state: &TheaterUniversalWorldState,
+    player_name: Option<&str>,
+) -> Vec<String> {
+    let present_npcs = present_non_player_actors(state, player_name);
+    if present_npcs.is_empty() {
+        return Vec::new();
+    }
+    let mut tokens = Vec::new();
+    for cmt in &state.commitments {
+        if is_commitment_detail_concealed(cmt, &present_npcs) {
+            push_concealment_token(&mut tokens, &cmt.detail);
+            for npc in &present_npcs {
+                if let Some(view) = actor_epistemic_view(cmt, npc) {
+                    push_concealment_token(&mut tokens, &view.blind_spot);
+                }
+            }
+        }
+    }
+    tokens
+}
+
+/// Extract title/topic tokens for commitments where ALL currently present non-player actors
+/// are `Unaware`.
+pub fn collect_unaware_commitment_tokens(
+    state: &TheaterUniversalWorldState,
+    player_name: Option<&str>,
+) -> Vec<String> {
+    let present_npcs = present_non_player_actors(state, player_name);
+    if present_npcs.is_empty() {
+        return Vec::new();
+    }
+    let mut tokens = Vec::new();
+    for cmt in &state.commitments {
+        if is_commitment_completely_unaware(cmt, &present_npcs) {
+            push_concealment_token(&mut tokens, &cmt.title);
+            push_concealment_token(&mut tokens, &cmt.detail);
+        }
+    }
+    tokens
+}
+
+/// Return `origin_node_id`s of commitments where ALL currently present non-player actors
+/// are `Unaware` (used by `collect_history_rag_candidates` in `RestrictedPresent` mode).
+pub fn unaware_commitment_origin_node_ids(
+    state: &TheaterUniversalWorldState,
+    player_name: Option<&str>,
+) -> Vec<String> {
+    let present_npcs = present_non_player_actors(state, player_name);
+    if present_npcs.is_empty() {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    for cmt in &state.commitments {
+        if is_commitment_completely_unaware(cmt, &present_npcs) {
+            if let Some(ref oid) = cmt.origin_node_id {
+                push_unique_ci(&mut ids, oid);
+            }
+        }
+    }
+    ids
+}
+
+fn text_matches_any_token(text: &str, tokens: &[String]) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || tokens.is_empty() {
+        return false;
+    }
+    let lc = trimmed.to_ascii_lowercase();
+    tokens.iter().any(|tok| {
+        let t = tok.trim();
+        t.chars().count() >= 2 && lc.contains(&t.to_ascii_lowercase())
+    })
+}
+
+fn sanitize_blind_spot_against_detail(blind_spot: &str, cmt_detail: &str) -> String {
+    let bs = blind_spot.trim();
+    if bs.is_empty() {
+        return String::new();
+    }
+    let mut detail_tokens = Vec::new();
+    push_concealment_token(&mut detail_tokens, cmt_detail);
+    if detail_tokens.is_empty() {
+        return bs.to_string();
+    }
+    // Sort longest first so longer substrings get replaced before shorter sub-tokens.
+    detail_tokens.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    let mut sanitized = bs.to_string();
+    for tok in &detail_tokens {
+        if tok.chars().count() >= 2 && sanitized.contains(tok.as_str()) {
+            sanitized = sanitized.replace(tok.as_str(), "隐秘位置/细节");
+        }
+    }
+    sanitized
+}
+
+/// Format a bounded (`<= max_chars` chars) read-only summary of structured commitments and
+/// epistemic views for cross-system handoff into `persona_analyzer` sidecars (0 extra LLM calls).
+pub fn format_commitments_readonly_summary(
+    state: &TheaterUniversalWorldState,
+    max_chars: usize,
+) -> String {
+    if state.commitments.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let mut active: Vec<&TheaterUniversalCommitment> = state
+        .commitments
+        .iter()
+        .filter(|c| !c.status.is_closed())
+        .collect();
+    if active.len() > MAX_D2_ACTIVE_COMMITMENTS {
+        active = active[active.len() - MAX_D2_ACTIVE_COMMITMENTS..].to_vec();
+    }
+    let closed_all: Vec<&TheaterUniversalCommitment> = state
+        .commitments
+        .iter()
+        .filter(|c| c.status.is_closed())
+        .collect();
+    let closed = if closed_all.len() > MAX_D2_CLOSED_COMMITMENTS {
+        &closed_all[closed_all.len() - MAX_D2_CLOSED_COMMITMENTS..]
+    } else {
+        &closed_all[..]
+    };
+
+    let mut lines = Vec::new();
+    for cmt in active.into_iter().chain(closed.iter().copied()) {
+        let mut line = format!("- [{}] {}", cmt.status.tag_zh(), cmt.title.trim());
+        if !cmt.deadline.trim().is_empty() {
+            line.push_str(&format!("（期限：{}）", cmt.deadline.trim()));
+        }
+        if !cmt.epistemic.is_empty() {
+            let eps: Vec<String> = cmt
+                .epistemic
+                .iter()
+                .map(|ep| {
+                    let lvl = match ep.level {
+                        TheaterAwarenessLevel::Known => "已知",
+                        TheaterAwarenessLevel::PartiallyInformed => "部分知情",
+                        TheaterAwarenessLevel::Unaware => "未知",
+                        TheaterAwarenessLevel::Misled => "误判",
+                    };
+                    format!("{}={lvl}", ep.actor.trim())
+                })
+                .collect();
+            line.push_str(&format!("｜认知：{}", eps.join("、")));
+        }
+        lines.push(line);
+    }
+
+    let joined = lines.join("\n");
+    if joined.chars().count() <= max_chars {
+        joined
+    } else {
+        let keep = max_chars.saturating_sub(1);
+        let clipped: String = joined.chars().take(keep).collect();
+        format!("{}…", clipped.trim_end())
+    }
+}
+
+/// Format a compact `@D2` system projection of the persistent world state (`Omniscient` mode).
 ///
 /// Returns `None` when `state` has no meaningful world content.
 pub fn format_universal_state_d2_projection(
     state: &TheaterUniversalWorldState,
     theme: TheaterUniversalTheme,
+) -> Option<String> {
+    format_universal_state_d2_projection_with_perspective(
+        state,
+        theme,
+        TheaterNarrativePerspectiveMode::Omniscient,
+        None,
+    )
+}
+
+/// Perspective-aware `@D2` system projection of the persistent world state:
+/// 1. Current time/weather/atmosphere + current location (and parent zone if `parent_id` set)
+///    with `persistent_desc` and `persistent_details`;
+/// 2. Present characters (`present == true`) full outfit/body/mood/inventory/theme_stats
+///    plus matching relationships & promises;
+/// 3. Structured commitments (up to 6 active + 2 recently closed with `[已履约]`/`[已延期]` tags)
+///    and, under `RestrictedPresent`, `[当前在场角色认知边界]` + strict leak redaction;
+/// 4. Off-screen characters (`present == false`) as 1-line location anchors only;
+/// 5. Last 3 recent events (participant-filtered under `RestrictedPresent`).
+pub fn format_universal_state_d2_projection_with_perspective(
+    state: &TheaterUniversalWorldState,
+    theme: TheaterUniversalTheme,
+    perspective_mode: TheaterNarrativePerspectiveMode,
+    player_name: Option<&str>,
 ) -> Option<String> {
     if state.is_empty_world() {
         return None;
@@ -1227,10 +2025,34 @@ pub fn format_universal_state_d2_projection(
         TheaterUniversalTheme::Auto => "通用",
     };
 
+    let restricted = perspective_mode == TheaterNarrativePerspectiveMode::RestrictedPresent;
+    let present_npcs = present_non_player_actors(state, player_name);
+    let concealed_detail_tokens = if restricted {
+        collect_concealed_detail_tokens(state, player_name)
+    } else {
+        Vec::new()
+    };
+    let unaware_tokens = if restricted {
+        collect_unaware_commitment_tokens(state, player_name)
+    } else {
+        Vec::new()
+    };
+    let mut all_concealed_tokens = concealed_detail_tokens.clone();
+    for tok in &unaware_tokens {
+        push_unique_ci(&mut all_concealed_tokens, tok);
+    }
+
     let mut sections: Vec<String> = Vec::new();
-    sections.push(format!(
-        "[当前世界状态档案 · {theme_label}｜请自然保持衣着、身体状态、房间陈设与人物位置前后连贯]"
-    ));
+    let header_note = if restricted {
+        format!(
+            "[当前世界状态档案 · {theme_label} · 限制在场视角｜严禁让在场角色提及、暗示或猜中认知盲区中的场外秘密]"
+        )
+    } else {
+        format!(
+            "[当前世界状态档案 · {theme_label}｜请自然保持衣着、身体状态、房间陈设与人物位置前后连贯]"
+        )
+    };
+    sections.push(header_note);
 
     // 1. Current scene + current location & parent zone persistent details.
     let mut scene_lines: Vec<String> = Vec::new();
@@ -1267,25 +2089,42 @@ pub fn format_universal_state_d2_projection(
             format!("当前地点：{}", loc.name)
         };
         scene_lines.push(loc_header);
-        if !loc.persistent_desc.trim().is_empty() {
+        if !loc.persistent_desc.trim().is_empty()
+            && !(restricted && text_matches_any_token(&loc.persistent_desc, &concealed_detail_tokens))
+        {
             scene_lines.push(format!("环境陈设：{}", loc.persistent_desc.trim()));
         }
-        if !loc.persistent_details.is_empty() {
-            scene_lines.push(format!("留存细节：{}", loc.persistent_details.join("；")));
+        let visible_details: Vec<&str> = loc
+            .persistent_details
+            .iter()
+            .map(String::as_str)
+            .filter(|d| !restricted || !text_matches_any_token(d, &all_concealed_tokens))
+            .collect();
+        if !visible_details.is_empty() {
+            scene_lines.push(format!("留存细节：{}", visible_details.join("；")));
         }
         if let Some(parent) = parent_loc {
-            if !parent.persistent_desc.trim().is_empty() {
+            if !parent.persistent_desc.trim().is_empty()
+                && !(restricted
+                    && text_matches_any_token(&parent.persistent_desc, &concealed_detail_tokens))
+            {
                 scene_lines.push(format!(
                     "所属区域（{}）：{}",
                     parent.name,
                     parent.persistent_desc.trim()
                 ));
             }
-            if !parent.persistent_details.is_empty() {
+            let visible_parent_details: Vec<&str> = parent
+                .persistent_details
+                .iter()
+                .map(String::as_str)
+                .filter(|d| !restricted || !text_matches_any_token(d, &all_concealed_tokens))
+                .collect();
+            if !visible_parent_details.is_empty() {
                 scene_lines.push(format!(
                     "区域特征（{}）：{}",
                     parent.name,
-                    parent.persistent_details.join("；")
+                    visible_parent_details.join("；")
                 ));
             }
         }
@@ -1358,8 +2197,25 @@ pub fn format_universal_state_d2_projection(
                 char_lines.push(format!("  身体：{}", body_parts.join("；")));
             }
 
-            if !ch.inventory.is_empty() {
-                char_lines.push(format!("  随身：{}", ch.inventory.join("、")));
+            let visible_inventory: Vec<&str> = ch
+                .inventory
+                .iter()
+                .map(String::as_str)
+                .filter(|item| {
+                    if !restricted {
+                        return true;
+                    }
+                    let is_player = ch.id.eq_ignore_ascii_case("player")
+                        || is_player_actor(&ch.name, player_name);
+                    if is_player {
+                        !text_matches_any_token(item, &all_concealed_tokens)
+                    } else {
+                        !text_matches_any_token(item, &concealed_detail_tokens)
+                    }
+                })
+                .collect();
+            if !visible_inventory.is_empty() {
+                char_lines.push(format!("  随身：{}", visible_inventory.join("、")));
             }
             if !ch.theme_stats.is_empty() {
                 let stats: Vec<String> = ch
@@ -1378,11 +2234,18 @@ pub fn format_universal_state_d2_projection(
         .relationships
         .iter()
         .filter(|rel| {
-            present_names.is_empty()
-                || present_names.iter().any(|pn| {
-                    rel.source_name.eq_ignore_ascii_case(pn)
-                        || rel.target_name.eq_ignore_ascii_case(pn)
+            if restricted && !present_npcs.is_empty() {
+                present_npcs.iter().any(|npc| {
+                    rel.source_name.eq_ignore_ascii_case(npc)
+                        || rel.target_name.eq_ignore_ascii_case(npc)
                 })
+            } else {
+                present_names.is_empty()
+                    || present_names.iter().any(|pn| {
+                        rel.source_name.eq_ignore_ascii_case(pn)
+                            || rel.target_name.eq_ignore_ascii_case(pn)
+                    })
+            }
         })
         .collect();
     if !matching_rels.is_empty() {
@@ -1411,15 +2274,176 @@ pub fn format_universal_state_d2_projection(
             if !rel.summary.trim().is_empty() {
                 line.push_str(&format!("：{}", rel.summary.trim()));
             }
-            if !rel.promises.is_empty() {
-                line.push_str(&format!("；约定：{}", rel.promises.join("、")));
+            let visible_promises: Vec<&str> = rel
+                .promises
+                .iter()
+                .map(String::as_str)
+                .filter(|p| !restricted || !text_matches_any_token(p, &all_concealed_tokens))
+                .collect();
+            if !visible_promises.is_empty() {
+                line.push_str(&format!("；约定：{}", visible_promises.join("、")));
             }
             rel_lines.push(line);
         }
         sections.push(format!("## 关键关系\n{}", rel_lines.join("\n")));
     }
 
-    // 3. Off-screen characters: 1-line location anchor only.
+    // 3. Structured Commitments (up to 6 active + 2 recently closed) & RestrictedPresent epistemic boundaries.
+    if !state.commitments.is_empty() {
+        let active_all: Vec<&TheaterUniversalCommitment> = state
+            .commitments
+            .iter()
+            .filter(|c| !c.status.is_closed())
+            .collect();
+        let active_slice = if active_all.len() > MAX_D2_ACTIVE_COMMITMENTS {
+            &active_all[active_all.len() - MAX_D2_ACTIVE_COMMITMENTS..]
+        } else {
+            &active_all[..]
+        };
+        let closed_all: Vec<&TheaterUniversalCommitment> = state
+            .commitments
+            .iter()
+            .filter(|c| c.status.is_closed())
+            .collect();
+        let closed_slice = if closed_all.len() > MAX_D2_CLOSED_COMMITMENTS {
+            &closed_all[closed_all.len() - MAX_D2_CLOSED_COMMITMENTS..]
+        } else {
+            &closed_all[..]
+        };
+
+        let mut cmt_lines = Vec::new();
+        for cmt in active_slice.iter().chain(closed_slice.iter()) {
+            let completely_unaware =
+                restricted && is_commitment_completely_unaware(cmt, &present_npcs);
+            if completely_unaware {
+                // Under RestrictedPresent, omit unaware commitments from the general list;
+                // the explicit blind-spot guard below enforces non-leakage without exposing details.
+                continue;
+            }
+            let detail_concealed = restricted && is_commitment_detail_concealed(cmt, &present_npcs);
+            let mut line = format!("- [{}] {}", cmt.status.tag_zh(), cmt.title.trim());
+            if !cmt.deadline.trim().is_empty() {
+                line.push_str(&format!("（期限：{}）", cmt.deadline.trim()));
+            }
+            if !cmt.parties.is_empty() {
+                line.push_str(&format!("｜相关：{}", cmt.parties.join("、")));
+            }
+            if !cmt.status_note.trim().is_empty() {
+                line.push_str(&format!("｜备注：{}", cmt.status_note.trim()));
+            }
+            if !cmt.detail.trim().is_empty() {
+                if detail_concealed {
+                    line.push_str("｜细节：[在场视角已隐藏]");
+                } else {
+                    line.push_str(&format!("｜细节：{}", cmt.detail.trim()));
+                }
+            }
+            cmt_lines.push(line);
+        }
+        if !cmt_lines.is_empty() {
+            sections.push(format!(
+                "## 约定与承诺（以此状态为准，覆盖早期历史）\n{}",
+                cmt_lines.join("\n")
+            ));
+        }
+
+        if restricted && !present_npcs.is_empty() {
+            let mut epistemic_lines = Vec::new();
+            for npc in &present_npcs {
+                let mut actor_clauses = Vec::new();
+                for cmt in active_slice.iter().chain(closed_slice.iter()) {
+                    let view = actor_epistemic_view(cmt, npc);
+                    let level = actor_epistemic_level(cmt, npc);
+                    match level {
+                        TheaterAwarenessLevel::Known => {
+                            let mut clause = format!("已知「{}」", cmt.title.trim());
+                            if let Some(v) = view {
+                                if !v.source.trim().is_empty() {
+                                    clause.push_str(&format!("（来源：{}）", v.source.trim()));
+                                }
+                                if !v.known_detail.trim().is_empty() {
+                                    clause.push_str(&format!("：{}", v.known_detail.trim()));
+                                }
+                            }
+                            actor_clauses.push(clause);
+                        }
+                        TheaterAwarenessLevel::PartiallyInformed => {
+                            let mut parts = Vec::new();
+                            if let Some(v) = view {
+                                let mut known_str = if !v.known_detail.trim().is_empty() {
+                                    format!("已知：{}", v.known_detail.trim())
+                                } else {
+                                    format!("已知「{}」的部分信息", cmt.title.trim())
+                                };
+                                if !v.source.trim().is_empty() {
+                                    known_str.push_str(&format!("（来源：{}）", v.source.trim()));
+                                }
+                                parts.push(known_str);
+                                let safe_bs =
+                                    sanitize_blind_spot_against_detail(&v.blind_spot, &cmt.detail);
+                                if !safe_bs.is_empty() {
+                                    parts.push(format!("认知盲区·严禁提及或猜中：{safe_bs}"));
+                                } else {
+                                    parts.push("认知盲区·严禁提及或猜中未获告知的隐秘细节".into());
+                                }
+                            } else {
+                                parts.push(format!("已知「{}」的部分信息", cmt.title.trim()));
+                                parts.push("认知盲区·严禁提及或猜中未获告知的隐秘细节".into());
+                            }
+                            actor_clauses.push(parts.join("；"));
+                        }
+                        TheaterAwarenessLevel::Unaware => {
+                            let safe_bs = view
+                                .map(|v| {
+                                    sanitize_blind_spot_against_detail(&v.blind_spot, &cmt.detail)
+                                })
+                                .unwrap_or_default();
+                            if !safe_bs.is_empty() {
+                                actor_clauses.push(format!(
+                                    "认知盲区·严禁提及或猜中（对场外事项「{}」完全不知情；盲区：{}）",
+                                    cmt.id, safe_bs
+                                ));
+                            } else {
+                                actor_clauses.push(format!(
+                                    "认知盲区·严禁提及或猜中（对场外隐秘约定「{}」完全不知情）",
+                                    cmt.id
+                                ));
+                            }
+                        }
+                        TheaterAwarenessLevel::Misled => {
+                            let mut parts = Vec::new();
+                            if let Some(v) = view {
+                                if !v.known_detail.trim().is_empty() {
+                                    parts.push(format!("主观误判：{}", v.known_detail.trim()));
+                                } else {
+                                    parts.push(format!("对「{}」存在主观误判", cmt.title.trim()));
+                                }
+                                let safe_bs =
+                                    sanitize_blind_spot_against_detail(&v.blind_spot, &cmt.detail);
+                                if !safe_bs.is_empty() {
+                                    parts.push(format!("认知盲区·严禁提及或猜中：{safe_bs}"));
+                                }
+                            } else {
+                                parts.push(format!("对「{}」存在主观误判", cmt.title.trim()));
+                            }
+                            actor_clauses.push(parts.join("；"));
+                        }
+                    }
+                }
+                if !actor_clauses.is_empty() {
+                    epistemic_lines.push(format!("- {npc}：{}", actor_clauses.join(" | ")));
+                }
+            }
+            if !epistemic_lines.is_empty() {
+                sections.push(format!(
+                    "## [当前在场角色认知边界]\n{}",
+                    epistemic_lines.join("\n")
+                ));
+            }
+        }
+    }
+
+    // 4. Off-screen characters: 1-line location anchor only.
     let offscreen_chars: Vec<&TheaterUniversalCharacterState> =
         state.characters.iter().filter(|c| !c.present).collect();
     if !offscreen_chars.is_empty() {
@@ -1437,31 +2461,52 @@ pub fn format_universal_state_d2_projection(
         sections.push(format!("## 未在场人物位置\n{}", lines.join("\n")));
     }
 
-    // 4. Last 3 recent events.
+    // 5. Last 3 recent events (filtered by present non-player participants when RestrictedPresent).
     if !state.scene.recent_events.is_empty() {
-        let ev_lines: Vec<String> = state
+        let filtered_events: Vec<&TheaterUniversalEventRecord> = state
             .scene
             .recent_events
             .iter()
-            .rev()
-            .take(3)
-            .rev()
-            .map(|ev| {
-                let mut prefix = Vec::new();
-                if !ev.time_label.trim().is_empty() {
-                    prefix.push(ev.time_label.trim());
+            .filter(|ev| {
+                if !restricted || present_npcs.is_empty() {
+                    return true;
                 }
-                if !ev.location_name.trim().is_empty() {
-                    prefix.push(ev.location_name.trim());
+                if text_matches_any_token(&ev.summary, &concealed_detail_tokens) {
+                    return false;
                 }
-                if prefix.is_empty() {
-                    format!("- {}", ev.summary.trim())
-                } else {
-                    format!("- [{}] {}", prefix.join(" · "), ev.summary.trim())
+                if ev.participants.is_empty() {
+                    return !text_matches_any_token(&ev.summary, &unaware_tokens);
                 }
+                ev.participants.iter().any(|p| {
+                    present_npcs
+                        .iter()
+                        .any(|npc| p.trim().eq_ignore_ascii_case(npc))
+                })
             })
             .collect();
-        sections.push(format!("## 近期事件\n{}", ev_lines.join("\n")));
+        if !filtered_events.is_empty() {
+            let ev_lines: Vec<String> = filtered_events
+                .iter()
+                .rev()
+                .take(3)
+                .rev()
+                .map(|ev| {
+                    let mut prefix = Vec::new();
+                    if !ev.time_label.trim().is_empty() {
+                        prefix.push(ev.time_label.trim());
+                    }
+                    if !ev.location_name.trim().is_empty() {
+                        prefix.push(ev.location_name.trim());
+                    }
+                    if prefix.is_empty() {
+                        format!("- {}", ev.summary.trim())
+                    } else {
+                        format!("- [{}] {}", prefix.join(" · "), ev.summary.trim())
+                    }
+                })
+                .collect();
+            sections.push(format!("## 近期事件\n{}", ev_lines.join("\n")));
+        }
     }
 
     if sections.len() <= 1 {

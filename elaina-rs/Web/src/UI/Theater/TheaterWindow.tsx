@@ -23,6 +23,7 @@ import {
   type TheaterChronicleEntry,
   type TheaterCompactionSettings,
   type TheaterMemoryTable,
+  type TheaterNarrativePerspectiveMode,
   type TheaterPersonaAnalyzerConfig,
   type TheaterPreset,
   type TheaterRenderMode,
@@ -90,6 +91,7 @@ import {
   upsertSessionSummaryLocal,
   type StagePageEntry,
 } from "./theaterReadingHelpers";
+import { buildTheaterResumeSnapshot } from "./theaterResumeSnapshot";
 import { TheaterQuillComposer } from "./TheaterQuillComposer";
 import { TheaterBookmarkRail } from "./TheaterBookmarkRail";
 import { TheaterTopBar } from "./TheaterTopBar";
@@ -189,6 +191,8 @@ const EMPTY_HYDRATION_CAPABILITY: SandboxSessionHydrationCapability = {
   hasRenderListener: false,
   injectedStyleCount: 0,
 };
+
+const EMPTY_WORLDBOOK_GLOSS_TERMS: TheaterWorldbookGlossTerm[] = [];
 
 export default function TheaterWindow() {
   const isMobileRuntime = useMemo(() => isTheaterMobileRuntime(), []);
@@ -336,6 +340,7 @@ export default function TheaterWindow() {
     quickReplySets,
     quickReplyBarOpen,
     viewingPageIndex,
+    continueAnchor,
     beatIndex,
     beatRevealDone,
     revealNonce,
@@ -361,6 +366,7 @@ export default function TheaterWindow() {
     setQuickReplySets,
     setQuickReplyBarOpen,
     setViewingPageIndex,
+    setContinueAnchor,
     setBeatIndex,
     setBeatRevealDone,
     setRevealNonce,
@@ -568,17 +574,44 @@ export default function TheaterWindow() {
   const editDirtyEscConfirmRef = useRef<number>(0);
   const isUserNearBottomRef = useRef(true);
   const lastKnownScrollTopRef = useRef(0);
+  const scrollTopByNodeIdRef = useRef<Map<string, number>>(new Map());
+  const pendingScrollRestoreRef = useRef<{
+    nodeId: string;
+    targetTop: number;
+    expiresAt: number;
+  } | null>(null);
+  const displayedStageTurnIdRef = useRef<string | null>(null);
+  const stopReaderRef = useRef<() => void>(() => {});
+  const chapterPreviewCacheRef = useRef<Map<string, string>>(new Map());
+  const [streamingScrollDetached, setStreamingScrollDetached] = useState(false);
   const wasLiveStreamingRef = useRef(false);
   const streamFinalizedAtRef = useRef(0);
   const streamedTurnIdRef = useRef<string | null>(null);
   const sendingRef = useRef(false);
   const stoppingRef = useRef(false);
   const activeStreamTurnIdRef = useRef<string | null>(null);
+  const turnRunnerSlashRunningRef = useRef<React.MutableRefObject<boolean> | null>(null);
+  const sharedSlashRunningRef = useMemo<React.MutableRefObject<boolean>>(
+    () =>
+      Object.defineProperty({ current: false }, "current", {
+        enumerable: true,
+        get() {
+          return Boolean(turnRunnerSlashRunningRef.current?.current);
+        },
+        set(val: boolean) {
+          if (turnRunnerSlashRunningRef.current) {
+            turnRunnerSlashRunningRef.current.current = val;
+          }
+        },
+      }),
+    [],
+  );
   const turnRunnerResetRef = useRef<() => void>(() => {});
   const closeAllSubPanelsRef = useRef<(except?: TheaterSubPanelId) => boolean>(() => true);
   const lastScrolledPageKeyRef = useRef<string>("");
   const lastScrolledBeatRef = useRef<number>(0);
   const pageFlipTimerRef = useRef<number | null>(null);
+  const searchAutoJumpTimerRef = useRef<number | null>(null);
   const wheelAccumRef = useRef(0);
   const wheelResetTimerRef = useRef<number | null>(null);
   const lastWheelFlipAtRef = useRef(0);
@@ -664,6 +697,7 @@ export default function TheaterWindow() {
     prefetchCacheRef.current.clear();
     theaterFoley.dispose();
     if (pageFlipTimerRef.current !== null) window.clearTimeout(pageFlipTimerRef.current);
+    if (searchAutoJumpTimerRef.current !== null) window.clearTimeout(searchAutoJumpTimerRef.current);
     if (wheelResetTimerRef.current !== null) window.clearTimeout(wheelResetTimerRef.current);
     theaterOverlayStore.reset();
     theaterMemoryStore.reset();
@@ -707,6 +741,7 @@ export default function TheaterWindow() {
     activeSessionIdRef,
     prefetchCacheRef,
     sendingRef,
+    slashRunningRef: sharedSlashRunningRef,
     sending,
     drawerOpen,
     viewingPageIndex,
@@ -809,7 +844,11 @@ export default function TheaterWindow() {
     sessionFragmentHydratorRef.current = null;
     setHasSessionFragmentHydrator(false);
     setSessionHydrationRevision((r) => r + 1);
-  }, [activeSession?.id]);
+    scrollTopByNodeIdRef.current.clear();
+    pendingScrollRestoreRef.current = null;
+    setContinueAnchor(null);
+    setStreamingScrollDetached(false);
+  }, [activeSession?.id, setContinueAnchor]);
 
   useEffect(() => {
     void loadState();
@@ -847,7 +886,7 @@ export default function TheaterWindow() {
 
   // Collect active Worldbook primary keywords (merged with session entities below once `activeNodeStatData` resolves)
   const worldbookOnlyGlossTerms = useMemo<TheaterWorldbookGlossTerm[]>(() => {
-    if (!typography.worldbookGlossEnabled) return [];
+    if (!typography.worldbookGlossEnabled) return EMPTY_WORLDBOOK_GLOSS_TERMS;
     const terms: TheaterWorldbookGlossTerm[] = [];
     const pushEntries = (
       wbId: string,
@@ -1221,6 +1260,7 @@ export default function TheaterWindow() {
     pendingDeleteChapter,
     setPendingDeleteChapter,
     deletingChapter,
+    slashRunningRef: turnRunnerSlashRunning,
     resetForSessionSwitch: resetTurnRunnerForSessionSwitch,
     handleStopGeneration,
     handleSend,
@@ -1271,6 +1311,7 @@ export default function TheaterWindow() {
     triggerPageFlip,
     showNotice,
   });
+  turnRunnerSlashRunningRef.current = turnRunnerSlashRunning;
   turnRunnerResetRef.current = resetTurnRunnerForSessionSwitch;
 
   const displayedUserPrompt = useMemo(() => {
@@ -1538,14 +1579,63 @@ export default function TheaterWindow() {
 
   // Merge session structured entities (Memory Tables items/locations/characters + MVU statData items/locations)
   // ahead of Worldbook keywords so tracked items & locations receive distinct category tinting + hover cards.
+  // Stabilize array identity via signature comparison so MVU page flips with unchanged gloss terms
+  // do not bust downstream `WeakMap` / `React.memo` caches.
+  const prevWorldbookGlossRef = useRef<{
+    worldbookOnly: TheaterWorldbookGlossTerm[];
+    sessionSig: string;
+    terms: TheaterWorldbookGlossTerm[];
+  }>({
+    worldbookOnly: EMPTY_WORLDBOOK_GLOSS_TERMS,
+    sessionSig: "",
+    terms: EMPTY_WORLDBOOK_GLOSS_TERMS,
+  });
+
   const activeWorldbookGlossTerms = useMemo<TheaterWorldbookGlossTerm[]>(() => {
-    if (!typography.worldbookGlossEnabled) return [];
+    if (!typography.worldbookGlossEnabled) {
+      prevWorldbookGlossRef.current = {
+        worldbookOnly: EMPTY_WORLDBOOK_GLOSS_TERMS,
+        sessionSig: "",
+        terms: EMPTY_WORLDBOOK_GLOSS_TERMS,
+      };
+      return EMPTY_WORLDBOOK_GLOSS_TERMS;
+    }
     const sessionEntities = extractSessionEntityGlossTerms({
       memoryTables: activeSession?.memoryTables,
       statData: activeNodeStatData,
     });
-    if (sessionEntities.length === 0) return worldbookOnlyGlossTerms;
-    return [...sessionEntities, ...worldbookOnlyGlossTerms];
+    const prev = prevWorldbookGlossRef.current;
+    if (sessionEntities.length === 0) {
+      if (prev.worldbookOnly === worldbookOnlyGlossTerms && prev.sessionSig === "") {
+        return prev.terms;
+      }
+      const nextTerms =
+        worldbookOnlyGlossTerms.length === 0
+          ? EMPTY_WORLDBOOK_GLOSS_TERMS
+          : worldbookOnlyGlossTerms;
+      prevWorldbookGlossRef.current = {
+        worldbookOnly: worldbookOnlyGlossTerms,
+        sessionSig: "",
+        terms: nextTerms,
+      };
+      return nextTerms;
+    }
+    const sessionSig = sessionEntities
+      .map(
+        (t) =>
+          `${t.category ?? ""}\u0001${t.term}\u0001${t.entryName}\u0001${t.worldbookName}\u0001${t.content}\u0001${t.worldbookId ?? ""}\u0001${t.entryId ?? ""}`,
+      )
+      .join("\u0002");
+    if (prev.worldbookOnly === worldbookOnlyGlossTerms && prev.sessionSig === sessionSig) {
+      return prev.terms;
+    }
+    const merged = [...sessionEntities, ...worldbookOnlyGlossTerms];
+    prevWorldbookGlossRef.current = {
+      worldbookOnly: worldbookOnlyGlossTerms,
+      sessionSig,
+      terms: merged,
+    };
+    return merged;
   }, [
     typography.worldbookGlossEnabled,
     activeSession?.memoryTables,
@@ -1555,9 +1645,10 @@ export default function TheaterWindow() {
 
   // Fallback to the most recent status block along the active timeline so the dossier
   // stays alive even on turns where the model didn't repeat a status block.
-  // Memoized separately from live streaming tokens so streaming never rescans 50-500+ historical floors.
+  // Short-circuits immediately in O(1) when the active turn already has status blocks.
+  const hasActiveTurnStatusBlocks = canonicalActiveTurn.status.effectiveBlocks.length > 0;
   const historicalFallbackStatusBlocks = useMemo<TheaterStatusBlock[]>(() => {
-    if (effectiveRenderPipeline === "tavern_compat") return [];
+    if (effectiveRenderPipeline === "tavern_compat" || hasActiveTurnStatusBlocks) return [];
     const macroNames = { userName: activePersonaName, charName: activeCard?.name };
     for (let i = activePageIndex; i >= 0; i--) {
       const turn = stagePages[i]?.stageTurn;
@@ -1581,6 +1672,7 @@ export default function TheaterWindow() {
     return [];
   }, [
     effectiveRenderPipeline,
+    hasActiveTurnStatusBlocks,
     stagePages,
     activePageIndex,
     totalPages,
@@ -2371,6 +2463,14 @@ export default function TheaterWindow() {
     currentBeatProse.length,
   ]);
 
+  displayedStageTurnIdRef.current = displayedStageTurn?.id ?? null;
+
+  useEffect(() => {
+    if (!isLiveStreamingTurn && !sending) {
+      setStreamingScrollDetached(false);
+    }
+  }, [isLiveStreamingTurn, sending]);
+
   useLayoutEffect(() => {
     const el = manuscriptScrollRef.current;
     if (!el) return;
@@ -2421,10 +2521,35 @@ export default function TheaterWindow() {
       !isViewingHistory &&
       Boolean(displayedStageTurn?.id && displayedStageTurn.id === streamedTurnIdRef.current);
 
-    if (pageChanged && !justFinishedThisStream && (isViewingHistory || clampedBeatIndex === 0)) {
-      el.scrollTop = 0;
-      lastKnownScrollTopRef.current = 0;
-      isUserNearBottomRef.current = true;
+    if (pageChanged && !justFinishedThisStream) {
+      const targetNodeId = displayedStageTurn?.id ?? null;
+      const pending = pendingScrollRestoreRef.current;
+      const pendingTop =
+        pending &&
+        targetNodeId &&
+        pending.nodeId === targetNodeId &&
+        Date.now() <= pending.expiresAt
+          ? pending.targetTop
+          : null;
+      const savedTop =
+        pendingTop ??
+        (targetNodeId ? (scrollTopByNodeIdRef.current.get(targetNodeId) ?? null) : null);
+
+      if (savedTop !== null && savedTop > 0 && targetNodeId) {
+        el.scrollTop = savedTop;
+        lastKnownScrollTopRef.current = el.scrollTop;
+        pendingScrollRestoreRef.current = {
+          nodeId: targetNodeId,
+          targetTop: savedTop,
+          expiresAt: Date.now() + 850,
+        };
+        isUserNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+      } else if (isViewingHistory || clampedBeatIndex === 0) {
+        pendingScrollRestoreRef.current = null;
+        el.scrollTop = 0;
+        lastKnownScrollTopRef.current = 0;
+        isUserNearBottomRef.current = true;
+      }
     } else if (!isViewingHistory && beatChanged && clampedBeatIndex > 0) {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
@@ -2439,19 +2564,43 @@ export default function TheaterWindow() {
     currentBeatProse.length,
   ]);
 
-  // Keep viewport anchored to the bottom if card iframes asynchronously expand right after streaming ends
+  // Keep viewport anchored to the bottom right after streaming ends, or re-apply saved scrollTop
+  // within the 850ms iframe/ResizeObserver growth grace window when returning to a page.
   useEffect(() => {
-    const onIframeResized = () => {
-      if (Date.now() - streamFinalizedAtRef.current > 850) return;
+    const reapplyGraceScroll = () => {
       const node = manuscriptScrollRef.current;
-      if (node && isUserNearBottomRef.current) {
+      if (!node) return;
+      const pending = pendingScrollRestoreRef.current;
+      if (pending) {
+        if (Date.now() > pending.expiresAt || displayedStageTurnIdRef.current !== pending.nodeId) {
+          pendingScrollRestoreRef.current = null;
+        } else {
+          node.scrollTop = pending.targetTop;
+          lastKnownScrollTopRef.current = node.scrollTop;
+          return;
+        }
+      }
+      if (Date.now() - streamFinalizedAtRef.current > 850) return;
+      if (isUserNearBottomRef.current) {
         node.scrollTop = node.scrollHeight;
         lastKnownScrollTopRef.current = node.scrollTop;
       }
     };
-    window.addEventListener("elaina:theater-iframe-resized", onIframeResized);
-    return () => window.removeEventListener("elaina:theater-iframe-resized", onIframeResized);
-  }, []);
+    window.addEventListener("elaina:theater-iframe-resized", reapplyGraceScroll);
+    let ro: ResizeObserver | null = null;
+    const scroller = manuscriptScrollRef.current;
+    const contentChild = scroller?.firstElementChild ?? null;
+    if (typeof ResizeObserver !== "undefined" && contentChild) {
+      ro = new ResizeObserver(() => {
+        reapplyGraceScroll();
+      });
+      ro.observe(contentChild);
+    }
+    return () => {
+      window.removeEventListener("elaina:theater-iframe-resized", reapplyGraceScroll);
+      ro?.disconnect();
+    };
+  }, [displayedStageTurn?.id]);
 
   const handleStreamAutoScroll = useCallback(() => {
     const node = manuscriptScrollRef.current;
@@ -2461,36 +2610,169 @@ export default function TheaterWindow() {
     }
   }, []);
 
+  const handleSnapToStreamingBottom = useCallback(() => {
+    theaterFoley.playClick("soft");
+    pendingScrollRestoreRef.current = null;
+    isUserNearBottomRef.current = true;
+    setStreamingScrollDetached(false);
+    const node = manuscriptScrollRef.current;
+    if (node) {
+      node.scrollTop = node.scrollHeight;
+      lastKnownScrollTopRef.current = node.scrollTop;
+    }
+  }, []);
+
+  const captureCurrentScrollPosition = useCallback(() => {
+    const top = manuscriptScrollRef.current?.scrollTop ?? lastKnownScrollTopRef.current ?? 0;
+    const nodeId = displayedStageTurn?.id ?? currentStoryNode?.id ?? null;
+    if (nodeId) {
+      scrollTopByNodeIdRef.current.set(nodeId, top);
+    }
+    if (!isViewingHistory && activeSession && totalPages > 0) {
+      setContinueAnchor({
+        sessionId: activeSession.id,
+        leafNodeId: activeSession.activeLeafId ?? nodeId,
+        pageIndex: totalPages - 1,
+        scrollTop: top,
+      });
+    }
+  }, [
+    displayedStageTurn?.id,
+    currentStoryNode?.id,
+    isViewingHistory,
+    activeSession,
+    totalPages,
+    setContinueAnchor,
+  ]);
+
+  const armPendingScrollRestore = useCallback(
+    (targetNodeId: string | null | undefined, explicitTop?: number) => {
+      if (!targetNodeId) {
+        pendingScrollRestoreRef.current = null;
+        return;
+      }
+      const targetTop =
+        explicitTop !== undefined
+          ? explicitTop
+          : (scrollTopByNodeIdRef.current.get(targetNodeId) ?? 0);
+      if (targetTop > 0) {
+        pendingScrollRestoreRef.current = {
+          nodeId: targetNodeId,
+          targetTop,
+          expiresAt: Date.now() + 850,
+        };
+      } else {
+        pendingScrollRestoreRef.current = null;
+      }
+    },
+    [],
+  );
+
   const flipToPreviousPage = useCallback(() => {
     if (totalPages <= 1 || activePageIndex <= 0) return;
+    captureCurrentScrollPosition();
     stopAudioAndLease();
-    setViewingPageIndex(activePageIndex - 1);
+    const prevIdx = activePageIndex - 1;
+    armPendingScrollRestore(stagePages[prevIdx]?.stageTurn?.id);
+    setViewingPageIndex(prevIdx);
     triggerPageFlip("chapter-back", true);
-  }, [totalPages, activePageIndex, stopAudioAndLease, triggerPageFlip]);
+  }, [
+    totalPages,
+    activePageIndex,
+    captureCurrentScrollPosition,
+    stopAudioAndLease,
+    armPendingScrollRestore,
+    stagePages,
+    triggerPageFlip,
+  ]);
 
   const flipToNextPage = useCallback(() => {
     if (totalPages <= 1 || activePageIndex >= totalPages - 1) return;
+    captureCurrentScrollPosition();
     const nextIdx = activePageIndex + 1;
+    armPendingScrollRestore(stagePages[nextIdx]?.stageTurn?.id);
     setViewingPageIndex(nextIdx >= totalPages - 1 ? null : nextIdx);
-    setBeatIndex(0);
+    if (nextIdx < totalPages - 1) {
+      setBeatIndex(0);
+    }
     triggerPageFlip("chapter", true);
-  }, [totalPages, activePageIndex, triggerPageFlip]);
+  }, [
+    totalPages,
+    activePageIndex,
+    captureCurrentScrollPosition,
+    armPendingScrollRestore,
+    stagePages,
+    triggerPageFlip,
+  ]);
 
   const jumpToPage = useCallback(
     (targetIdx: number) => {
       if (totalPages <= 1 || targetIdx < 0 || targetIdx >= totalPages) return;
       if (targetIdx === activePageIndex) return;
+      captureCurrentScrollPosition();
       const goingBack = targetIdx < activePageIndex;
       if (goingBack) stopAudioAndLease();
+      armPendingScrollRestore(stagePages[targetIdx]?.stageTurn?.id);
       setViewingPageIndex(targetIdx >= totalPages - 1 ? null : targetIdx);
-      setBeatIndex(0);
+      if (targetIdx < totalPages - 1) {
+        setBeatIndex(0);
+      }
       triggerPageFlip(goingBack ? "chapter-back" : "chapter", true);
     },
-    [totalPages, activePageIndex, stopAudioAndLease, triggerPageFlip],
+    [
+      totalPages,
+      activePageIndex,
+      captureCurrentScrollPosition,
+      stopAudioAndLease,
+      armPendingScrollRestore,
+      stagePages,
+      triggerPageFlip,
+    ],
   );
+
+  const handleReturnToContinuePoint = useCallback(() => {
+    if (!activeSession || totalPages === 0) return;
+    captureCurrentScrollPosition();
+    const savedAnchor =
+      continueAnchor && continueAnchor.sessionId === activeSession.id ? continueAnchor : null;
+    const leafNodeId =
+      savedAnchor?.leafNodeId ??
+      stagePages[totalPages - 1]?.stageTurn?.id ??
+      activeSession.activeLeafId ??
+      null;
+    const savedScrollTop =
+      (leafNodeId ? scrollTopByNodeIdRef.current.get(leafNodeId) : undefined) ??
+      savedAnchor?.scrollTop ??
+      0;
+    armPendingScrollRestore(leafNodeId, savedScrollTop);
+    if (
+      savedAnchor?.leafNodeId &&
+      activeSession.activeLeafId &&
+      savedAnchor.leafNodeId !== activeSession.activeLeafId
+    ) {
+      void handleSelectTreeNode(savedAnchor.leafNodeId, false);
+      return;
+    }
+    setViewingPageIndex(null);
+    triggerPageFlip("chapter", true);
+  }, [
+    activeSession,
+    totalPages,
+    captureCurrentScrollPosition,
+    continueAnchor,
+    stagePages,
+    armPendingScrollRestore,
+    handleSelectTreeNode,
+    triggerPageFlip,
+  ]);
 
   const handleManuscriptWheel = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
+      pendingScrollRestoreRef.current = null;
+      if ((isLiveStreamingTurn || sending) && !isViewingHistory && e.deltaY < 0) {
+        isUserNearBottomRef.current = false;
+        setStreamingScrollDetached(true);
+      }
       if (totalPages <= 1 || sending) return;
       const el = manuscriptScrollRef.current;
       if (!el) return;
@@ -2559,7 +2841,16 @@ export default function TheaterWindow() {
         flipToNextPage();
       }
     },
-    [totalPages, sending, activePageIndex, typography.wheelPageFlip, flipToPreviousPage, flipToNextPage],
+    [
+      isLiveStreamingTurn,
+      isViewingHistory,
+      totalPages,
+      sending,
+      activePageIndex,
+      typography.wheelPageFlip,
+      flipToPreviousPage,
+      flipToNextPage,
+    ],
   );
 
   const synthesizeBeat = useCallback(
@@ -3096,9 +3387,18 @@ export default function TheaterWindow() {
     };
   }, [stagePages, activeSession?.chronicles, compactionKeepRecent, compactionBatchSize]);
 
-  const chapterIndexEntries = useMemo<TheaterChapterIndexEntry[]>(() => {
-    const bookmarkRailHidden =
-      effectiveRenderPipeline === "tavern_compat" && (!tavernShowLeftFolio || isModernTavernSurface);
+  const bookmarkRailHidden =
+    effectiveRenderPipeline === "tavern_compat" && (!tavernShowLeftFolio || isModernTavernSurface);
+
+  const chapterIndexRegexSig = useMemo(
+    () =>
+      mergedDisplayRegexScripts
+        .map((s) => `${s.id}:${s.enabled ? 1 : 0}:${s.findRegex.length}:${s.replaceString.length}`)
+        .join("|"),
+    [mergedDisplayRegexScripts],
+  );
+
+  const buildChapterIndexEntry = useMemo(() => {
     const byParent = new Map<string, TheaterStoryNode[]>();
     const nodeById = new Map<string, TheaterStoryNode>();
     for (const n of storyNodes) {
@@ -3109,7 +3409,8 @@ export default function TheaterWindow() {
       byParent.set(pk, list);
     }
     const macroNames = { userName: activePersonaName, charName: activeCard?.name };
-    const buildEntry = (page: StagePageEntry, idx: number): TheaterChapterIndexEntry => {
+    const cache = chapterPreviewCacheRef.current;
+    return (page: StagePageEntry, idx: number): TheaterChapterIndexEntry => {
       const nodeId = page.stageTurn.id;
       const node = nodeById.get(nodeId);
       const siblings = node ? (byParent.get(node.parentId ?? "__root__") ?? [node]) : [];
@@ -3120,18 +3421,26 @@ export default function TheaterWindow() {
           ? page.stageTurn.rawOutput
           : (firstBeat?.displayText ?? "");
       const floorDepth = Math.max(0, stagePages.length - 1 - idx);
-      const preview =
-        extractTheaterStatusBlocks(
-          sourceText,
-          "auto",
-          false,
-          mergedDisplayRegexScripts,
-          macroNames,
-          { floorDepth },
-        )
-          .prose.replace(/@@ELAINA_(?:HTML|FOLD|BANNER)_BLOCK_\d+@@/g, " ")
-          .replace(/\s+/g, " ")
-          .trim() || "（空白篇章）";
+      const cacheKey = `${nodeId}|${sourceText.length}|${sourceText.slice(0, 24)}|${chapterIndexRegexSig}|${activePersonaName}|${activeCard?.name ?? ""}|${floorDepth}`;
+      let preview = cache.get(cacheKey);
+      if (preview === undefined) {
+        preview =
+          extractTheaterStatusBlocks(
+            sourceText,
+            "auto",
+            false,
+            mergedDisplayRegexScripts,
+            macroNames,
+            { floorDepth },
+          )
+            .prose.replace(/@@ELAINA_(?:HTML|FOLD|BANNER)_BLOCK_\d+@@/g, " ")
+            .replace(/\s+/g, " ")
+            .trim() || "（空白篇章）";
+        if (cache.size > 600) {
+          cache.clear();
+        }
+        cache.set(cacheKey, preview);
+      }
       return {
         pageIndex: idx,
         pageNumber: idx + 1,
@@ -3144,6 +3453,25 @@ export default function TheaterWindow() {
         hasCg: Boolean(page.stageTurn.cgPath),
       };
     };
+  }, [
+    storyNodes,
+    stagePages.length,
+    chapterIndexRegexSig,
+    mergedDisplayRegexScripts,
+    activePersonaName,
+    activeCard?.name,
+    branchChronicleStats.hiddenNodeIds,
+  ]);
+
+  // Full list is derived per `stagePages` (NOT `activePageIndex`) so Grimoire page-flips stay O(1)
+  // and preserve array reference stability for React.memo children.
+  const fullChapterIndexEntries = useMemo<TheaterChapterIndexEntry[]>(() => {
+    if (!chapterJumpOpen && bookmarkRailHidden) return [];
+    return stagePages.map((page, idx) => buildChapterIndexEntry(page, idx));
+  }, [chapterJumpOpen, bookmarkRailHidden, stagePages, buildChapterIndexEntry]);
+
+  const chapterIndexEntries = useMemo<TheaterChapterIndexEntry[]>(() => {
+    const buildEntry = buildChapterIndexEntry;
     if (!chapterJumpOpen && bookmarkRailHidden) {
       const activePage = stagePages[activePageIndex];
       if (!activePage) return [];
@@ -3151,19 +3479,14 @@ export default function TheaterWindow() {
       onDemand[activePageIndex] = buildEntry(activePage, activePageIndex);
       return onDemand;
     }
-    return stagePages.map((page, idx) => buildEntry(page, idx));
+    return fullChapterIndexEntries;
   }, [
     activePageIndex,
     chapterJumpOpen,
-    effectiveRenderPipeline,
-    tavernShowLeftFolio,
-    isModernTavernSurface,
+    bookmarkRailHidden,
     stagePages,
-    storyNodes,
-    branchChronicleStats.hiddenNodeIds,
-    mergedDisplayRegexScripts,
-    activePersonaName,
-    activeCard?.name,
+    buildChapterIndexEntry,
+    fullChapterIndexEntries,
   ]);
 
   const handleSaveStoryNotes = useCallback(async () => {
@@ -3452,10 +3775,25 @@ export default function TheaterWindow() {
   const handleWidgetTriggerContinueStable = useCallback(() => {
     void handleContinueCurrentPage();
   }, [handleContinueCurrentPage]);
-  const handleStreamJumpToPageStable = useCallback((idx: number) => {
-    theaterFoley.playPageTurn("back");
-    setViewingPageIndex(idx);
-  }, []);
+  const handleStreamJumpToPageStable = useCallback(
+    (idx: number) => {
+      if (totalPages <= 1 || idx < 0 || idx >= totalPages) return;
+      captureCurrentScrollPosition();
+      const goingBack = idx < activePageIndex;
+      if (goingBack) stopAudioAndLease();
+      armPendingScrollRestore(stagePages[idx]?.stageTurn?.id);
+      theaterFoley.playPageTurn(goingBack ? "back" : "forward");
+      setViewingPageIndex(idx >= totalPages - 1 ? null : idx);
+    },
+    [
+      totalPages,
+      activePageIndex,
+      captureCurrentScrollPosition,
+      stopAudioAndLease,
+      armPendingScrollRestore,
+      stagePages,
+    ],
+  );
 
   // ── Desktop Interaction Layer: Selection Popover, Context Menu, In-Session Search & Scoped Shortcuts ──
 
@@ -3595,6 +3933,7 @@ export default function TheaterWindow() {
     multiSpeakerEnabled,
     guestCardVoices,
   });
+  stopReaderRef.current = theaterReader.stop;
 
   const isSelectionReaderActive =
     theaterReader.isSelectionMode && theaterReader.status !== "idle";
@@ -3733,8 +4072,32 @@ export default function TheaterWindow() {
     return results;
   }, [stagePages, searchQuery]);
 
+  const searchMatchesRef = useRef(searchMatches);
+  searchMatchesRef.current = searchMatches;
+  const jumpToPageRef = useRef(jumpToPage);
+  jumpToPageRef.current = jumpToPage;
+  const lastSearchSessionIdRef = useRef<string | null>(activeSession?.id ?? null);
+
+  const clearPendingSearchAutoJump = useCallback(() => {
+    if (searchAutoJumpTimerRef.current !== null) {
+      window.clearTimeout(searchAutoJumpTimerRef.current);
+      searchAutoJumpTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const nextSessionId = activeSession?.id ?? null;
+    if (lastSearchSessionIdRef.current !== nextSessionId) {
+      lastSearchSessionIdRef.current = nextSessionId;
+      clearPendingSearchAutoJump();
+      setSearchQuery("");
+      setSearchMatchIdx(0);
+    }
+  }, [activeSession?.id, clearPendingSearchAutoJump]);
+
   const jumpToSearchMatch = useCallback(
     (rawIdx: number) => {
+      clearPendingSearchAutoJump();
       if (searchMatches.length === 0) return;
       const idx = ((rawIdx % searchMatches.length) + searchMatches.length) % searchMatches.length;
       setSearchMatchIdx(idx);
@@ -3743,15 +4106,25 @@ export default function TheaterWindow() {
         jumpToPage(hit.pageIndex);
       }
     },
-    [searchMatches, jumpToPage],
+    [searchMatches, jumpToPage, clearPendingSearchAutoJump],
   );
 
   useEffect(() => {
+    clearPendingSearchAutoJump();
     setSearchMatchIdx(0);
-    if (searchOpen && searchMatches.length > 0) {
-      jumpToPage(searchMatches[0].pageIndex);
-    }
-  }, [searchQuery]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!searchOpen || !searchQuery.trim()) return;
+    searchAutoJumpTimerRef.current = window.setTimeout(() => {
+      searchAutoJumpTimerRef.current = null;
+      const hits = searchMatchesRef.current;
+      if (hits.length > 0) {
+        jumpToPageRef.current(hits[0].pageIndex);
+      }
+    }, 180);
+    return clearPendingSearchAutoJump;
+  }, [searchQuery, searchOpen, clearPendingSearchAutoJump]);
+
+  const activeStageSearchQuery =
+    searchOpen && searchQuery.trim().length >= 1 ? searchQuery.trim() : undefined;
 
   const handleAdjustFontSize = useCallback(
     (delta: number | "reset") => {
@@ -4101,9 +4474,7 @@ export default function TheaterWindow() {
     void (async () => {
       try {
         const win = getCurrentWindow();
-        await win.setAlwaysOnTop(false).catch(() => {});
         await win.toggleMaximize();
-        await win.setAlwaysOnTop(false).catch(() => {});
         const next = await win.isMaximized().catch(() => !isWindowMaximized);
         setIsWindowMaximized(Boolean(next));
       } catch {
@@ -4193,6 +4564,7 @@ export default function TheaterWindow() {
 
   const handleCloseWindow = useCallback(() => {
     theaterFoley.playClick("soft");
+    stopReaderRef.current();
     stopAudioAndLease();
     void commandBus.closeWindow("theater").catch(() => {});
   }, [stopAudioAndLease]);
@@ -4720,6 +5092,29 @@ export default function TheaterWindow() {
     [activeSession, currentStoryNode?.id],
   );
 
+  const resumeSnapshot = useMemo(
+    () =>
+      buildTheaterResumeSnapshot(activeSession, stagePages, activePageIndex, {
+        isViewingHistory,
+        hasNativeCardStatusBar,
+        universalStatusEnabled: effectiveUniversalStatusConfig.enabled,
+        charName: activeCard?.name,
+        personaName: activePersonaName,
+        chapterIndexEntries,
+      }),
+    [
+      activeSession,
+      stagePages,
+      activePageIndex,
+      isViewingHistory,
+      hasNativeCardStatusBar,
+      effectiveUniversalStatusConfig.enabled,
+      activeCard?.name,
+      activePersonaName,
+      chapterIndexEntries,
+    ],
+  );
+
   const handleUpdateUniversalStatus = useCallback(
     async (patch: {
       enabled?: boolean;
@@ -4729,6 +5124,7 @@ export default function TheaterWindow() {
       modelOverride?: string | null;
       injectD2Projection?: boolean;
       customMapImagePath?: string | null;
+      perspectiveMode?: TheaterNarrativePerspectiveMode;
       stateOverride?: TheaterUniversalWorldState;
       nodeId?: string | null;
     }) => {
@@ -4751,6 +5147,12 @@ export default function TheaterWindow() {
         }
         if (patch.stateOverride) {
           showNotice("已保存通用状态栏修改");
+        } else if (patch.perspectiveMode !== undefined) {
+          showNotice(
+            patch.perspectiveMode === "restricted_present"
+              ? "叙事视角已切换为「在场视角」"
+              : "叙事视角已切换为「全知视角」",
+          );
         } else if (patch.theme !== undefined) {
           const themeLabel =
             patch.theme === "xianxia"
@@ -4846,6 +5248,13 @@ export default function TheaterWindow() {
     [handleUpdateUniversalStatus],
   );
 
+  const handleChangeUniversalPerspectiveMode = useCallback(
+    (perspectiveMode: TheaterNarrativePerspectiveMode) => {
+      void handleUpdateUniversalStatus({ perspectiveMode });
+    },
+    [handleUpdateUniversalStatus],
+  );
+
   const handleSaveUniversalWorldState = useCallback(
     (nextState: TheaterUniversalWorldState) => {
       void handleUpdateUniversalStatus({
@@ -4873,6 +5282,7 @@ export default function TheaterWindow() {
       saving: universalStatusSaving,
       onRefreshNow: () => void handleRunUniversalStatus(),
       onChangeTheme: handleChangeUniversalTheme,
+      onChangePerspectiveMode: handleChangeUniversalPerspectiveMode,
       onSaveWorldState: handleSaveUniversalWorldState,
       onToggleEnabled: handleSetUniversalEnabled,
     };
@@ -4885,6 +5295,7 @@ export default function TheaterWindow() {
     universalStatusSaving,
     handleRunUniversalStatus,
     handleChangeUniversalTheme,
+    handleChangeUniversalPerspectiveMode,
     handleSaveUniversalWorldState,
     handleSetUniversalEnabled,
   ]);
@@ -5066,7 +5477,14 @@ export default function TheaterWindow() {
   }, [handleSetCardRenderMode]);
 
   const handleSyncCompleted = useCallback(() => {
-    void loadState();
+    void loadState({ clearCardCache: true });
+    void Promise.all([
+      commandBus.getRuntimeConfig().catch(() => null),
+      commandBus.getModelCatalog().catch(() => null),
+    ]).then(([cfg, cat]) => {
+      if (cfg) setRuntimeConfig(cfg);
+      if (cat) setModelCatalog(cat);
+    });
   }, [loadState]);
 
   const inlineIllustrationCount = displayedStageTurn?.inlineIllustrations?.length ?? 0;
@@ -5476,6 +5894,20 @@ export default function TheaterWindow() {
               </button>
             </div>
           )}
+          {isViewingHistory && (
+            <button
+              type="button"
+              data-testid="zen-return-continue-btn"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                handleReturnToContinuePoint();
+              }}
+              className="rounded-full bg-current/12 px-2 py-0.5 text-[11px] font-medium hover:bg-current/20 cursor-pointer"
+              title={`返回第 ${totalPages} 幕继续`}
+            >
+              ↩ 返回第 {totalPages} 幕
+            </button>
+          )}
           {hasStatusDossierContent && (
             <button
               type="button"
@@ -5825,6 +6257,11 @@ export default function TheaterWindow() {
                 // ignore
               }
             }}
+            isCompactViewport={isCompactViewport}
+            resumeSnapshot={resumeSnapshot}
+            continuePageNumber={totalPages}
+            onReturnToContinuePoint={handleReturnToContinuePoint}
+            onOpenStatusDockFromResume={() => setStatusDockOpenForActiveCard(true)}
           />
           )}
 
@@ -5842,17 +6279,39 @@ export default function TheaterWindow() {
           />
 
           {/* Manuscript Reading Surface: Expanded Scroll Area with End-of-Page Choices */}
+          <div className="relative flex-1 min-h-0 flex flex-col">
           <div
             ref={manuscriptScrollRef}
-            onPointerDown={handleManuscriptPointerDown}
+            onPointerDown={(e) => {
+              pendingScrollRestoreRef.current = null;
+              handleManuscriptPointerDown(e);
+            }}
+            onTouchStart={() => {
+              pendingScrollRestoreRef.current = null;
+            }}
             onClick={handleManuscriptClick}
             onContextMenu={handleManuscriptContextMenu}
             onWheel={handleManuscriptWheel}
             onScroll={(e) => {
               const el = e.currentTarget;
-              lastKnownScrollTopRef.current = el.scrollTop;
-              isUserNearBottomRef.current =
-                el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+              const prevTop = lastKnownScrollTopRef.current;
+              const nextTop = el.scrollTop;
+              lastKnownScrollTopRef.current = nextTop;
+              const distanceFromBottom = el.scrollHeight - nextTop - el.clientHeight;
+              if ((isLiveStreamingTurn || sending) && !isViewingHistory) {
+                if (nextTop < prevTop - 4 && distanceFromBottom > 64) {
+                  isUserNearBottomRef.current = false;
+                  setStreamingScrollDetached(true);
+                } else if (distanceFromBottom <= 24) {
+                  isUserNearBottomRef.current = true;
+                  setStreamingScrollDetached(false);
+                } else if (distanceFromBottom > 64 && isUserNearBottomRef.current) {
+                  isUserNearBottomRef.current = false;
+                  setStreamingScrollDetached(true);
+                }
+              } else {
+                isUserNearBottomRef.current = distanceFromBottom < 64;
+              }
               if (selectionAnchor) clearSelectionPopover();
             }}
             className={`theater-manuscript-leaf flex-1 min-h-0 overflow-y-auto overflow-x-auto pr-1.5 select-text cursor-text flex flex-col justify-between ${
@@ -5908,6 +6367,7 @@ export default function TheaterWindow() {
               mergedDisplayRegexScripts={mergedDisplayRegexScripts}
               statusExtractMode={statusExtractMode}
               activeWorldbookGlossTerms={activeWorldbookGlossTerms}
+              searchQuery={activeStageSearchQuery}
               displayedUserPrompt={displayedUserPrompt}
               effectiveThinkingText={effectiveThinkingText}
               sending={sending}
@@ -5989,6 +6449,26 @@ export default function TheaterWindow() {
             />
           </div>
 
+          {/* Floating `↓ 回到最新` pill when user scrolls up to detach streaming auto-scroll */}
+          {(isLiveStreamingTurn || (sending && !isViewingHistory)) && streamingScrollDetached && (
+            <button
+              type="button"
+              data-testid="stream-scroll-latest-btn"
+              onClick={handleSnapToStreamingBottom}
+              className={`absolute right-4 bottom-3 z-30 inline-flex items-center gap-1 rounded-full border px-3 py-1 font-sans text-[12px] font-medium shadow-md backdrop-blur-md transition-colors cursor-pointer ${
+                isDarkResolvedSurface
+                  ? "border-white/20 bg-[#1D2028]/92 text-[#F3F4F6] hover:bg-[#2A2E39]"
+                  : isModernTavernSurface
+                    ? "border-black/12 bg-white/95 text-[#1F2328] hover:bg-[#F3F4F6]"
+                    : "border-[#C5A265]/75 bg-[#FBF6EA]/95 text-[#6E481B] hover:bg-[#F3E7CE]"
+              }`}
+              title="滚动至最新生成内容并恢复自动跟随"
+            >
+              <span>↓ 回到最新</span>
+            </button>
+          )}
+          </div>
+
           {/* Floating Narrative Reader Bar (desktop only; hidden on mobile/Android runtime) */}
           {!isMobileRuntime && (
             <TheaterReaderBar
@@ -6035,6 +6515,10 @@ export default function TheaterWindow() {
             focusNonce={composerFocusNonce}
             pendingRollBadge={pendingRollBadge}
             onClearRollBadge={clearPendingRollBadge}
+            isViewingHistory={isViewingHistory}
+            displayedPageNumber={displayedPageNumber}
+            totalPages={totalPages}
+            onReturnToContinuePoint={handleReturnToContinuePoint}
             placeholder={
               isModernTavernSurface
                 ? isViewingHistory

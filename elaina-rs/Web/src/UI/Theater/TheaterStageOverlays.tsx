@@ -985,6 +985,7 @@ const GallerySlot: React.FC = React.memo(() => {
 
 const LightboxMounted: React.FC = () => {
   const lightboxState = useTheaterVisualStore((s) => s.lightboxState);
+  const activeCardId = useTheaterSessionStore((s) => s.activeCard?.id);
   if (!lightboxState) return null;
   const handlers = theaterVisualStore.getHandlers();
 
@@ -993,6 +994,7 @@ const LightboxMounted: React.FC = () => {
       <TheaterLightboxOverlay
         items={lightboxState.items}
         index={lightboxState.index}
+        cardId={activeCardId}
         onChangeIndex={(nextIndex) =>
           handlers.setLightboxState((prev) => (prev ? { ...prev, index: nextIndex } : null))
         }

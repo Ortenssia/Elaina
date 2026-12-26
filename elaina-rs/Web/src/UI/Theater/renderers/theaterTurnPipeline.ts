@@ -926,10 +926,18 @@ function analyzeBracketTagPatternBody(
   };
 }
 
+const DECLARED_BRACKET_TAG_SPECS_DEPTH_CACHE_MAX = 64;
+const declaredBracketTagSpecsCache = new WeakMap<
+  TheaterDisplayRegexScriptLike[],
+  Map<string, DeclaredDisplayBracketTagSpec[]>
+>();
+
 /**
  * Dynamically inspects enabled display regex scripts (zero card-specific hardcoding) to
- * discover paired ASCII bracket tags (`\[TAG\]...\[\/TAG\]`) and, for single-line
- * pipe-delimited rules, the required literal `\|` count outside character classes.
+ * discover paired ASCII bracket tags (`\[TAG\]...\[\/TAG\]`, including optional `\s*` padding
+ * and simple `(?:A|B)` / `(A|B)` alternations) and, for single-line pipe-delimited rules,
+ * the required literal `\|` count outside character classes.
+ * Cached in a WeakMap keyed by `scripts` array identity + `floorDepth`.
  */
 export function extractDeclaredDisplayBracketTagSpecs(
   scripts?: TheaterDisplayRegexScriptLike[] | null,
@@ -937,10 +945,22 @@ export function extractDeclaredDisplayBracketTagSpecs(
 ): DeclaredDisplayBracketTagSpec[] {
   if (!scripts || scripts.length === 0) return [];
 
+  const depthKey =
+    typeof floorDepth === "number" && Number.isFinite(floorDepth)
+      ? String(floorDepth)
+      : "none";
+  let byDepth = declaredBracketTagSpecsCache.get(scripts);
+  const cached = byDepth?.get(depthKey);
+  if (cached) {
+    return cached;
+  }
+
   const specsByLower = new Map<
     string,
     DeclaredDisplayBracketTagSpec & { conflicted?: boolean }
   >();
+
+  const wsOpt = "(?:\\\\s[*+?]?|[ \\t])*";
 
   for (const script of scripts) {
     if (!script || script.enabled === false || !script.findRegex?.trim()) continue;
@@ -973,14 +993,30 @@ export function extractDeclaredDisplayBracketTagSpecs(
     if (!pattern || !pattern.includes("\\[")) continue;
     const hasDotAll = flags.includes("s");
 
-    const openTagRe = /\\\[([A-Za-z][A-Za-z0-9_-]{1,24})\\\]/g;
+    const openTagRe =
+      /\\\[(?:\\s[*+?]?|[ \t])*(?:(\(\?:|\()([A-Za-z][A-Za-z0-9_-]{1,24}(?:\|[A-Za-z][A-Za-z0-9_-]{1,24})+)\)|([A-Za-z][A-Za-z0-9_-]{1,24}))(?:\\s[*+?]?|[ \t])*\\\]/g;
     let openMatch: RegExpExecArray | null;
     while ((openMatch = openTagRe.exec(pattern)) !== null) {
       if (hasOddPrecedingBackslashes(pattern, openMatch.index)) continue;
-      const tagName = openMatch[1];
+      const altGroupPrefix = openMatch[1];
+      const altGroupRaw = openMatch[2];
+      const singleTagName = openMatch[3];
+      const tagNames = altGroupRaw
+        ? altGroupRaw.split("|")
+        : singleTagName
+          ? [singleTagName]
+          : [];
+      if (tagNames.length === 0) continue;
+
+      const isAltGroup = Boolean(altGroupRaw);
+      const isCapturingAlt = altGroupPrefix === "(";
       const openEnd = openMatch.index + openMatch[0].length;
+      const tagAltUnion = tagNames.map(escapeRegExpLiteral).join("|");
+      const closeTagBody = isAltGroup
+        ? `(?:(?:\\(\\?:|\\()(?:${tagAltUnion})(?:\\|(?:${tagAltUnion}))+\\)|${isCapturingAlt ? "\\\\\\d+|" : ""}${tagAltUnion})`
+        : escapeRegExpLiteral(tagNames[0]);
       const closeTagRe = new RegExp(
-        `\\\\\\[\\\\?/${escapeRegExpLiteral(tagName)}\\\\\\]`,
+        `\\\\\\[${wsOpt}\\\\?/${wsOpt}${closeTagBody}${wsOpt}\\\\\\]`,
         "gi",
       );
       closeTagRe.lastIndex = openEnd;
@@ -997,30 +1033,43 @@ export function extractDeclaredDisplayBracketTagSpecs(
       const analyzed = analyzeBracketTagPatternBody(body, hasDotAll);
       if (!analyzed.valid) continue;
 
-      const lowerName = tagName.toLowerCase();
-      const existing = specsByLower.get(lowerName);
-      if (!existing) {
-        specsByLower.set(lowerName, {
-          tagName,
-          lowerName,
-          expectedPipes: analyzed.expectedPipes,
-        });
-      } else if (!existing.conflicted && analyzed.expectedPipes !== null) {
-        if (existing.expectedPipes === null) {
-          existing.expectedPipes = analyzed.expectedPipes;
-        } else if (existing.expectedPipes !== analyzed.expectedPipes) {
-          existing.expectedPipes = null;
-          existing.conflicted = true;
+      for (const tagName of tagNames) {
+        const lowerName = tagName.toLowerCase();
+        const existing = specsByLower.get(lowerName);
+        if (!existing) {
+          specsByLower.set(lowerName, {
+            tagName,
+            lowerName,
+            expectedPipes: analyzed.expectedPipes,
+          });
+        } else if (!existing.conflicted && analyzed.expectedPipes !== null) {
+          if (existing.expectedPipes === null) {
+            existing.expectedPipes = analyzed.expectedPipes;
+          } else if (existing.expectedPipes !== analyzed.expectedPipes) {
+            existing.expectedPipes = null;
+            existing.conflicted = true;
+          }
         }
       }
     }
   }
 
-  return Array.from(specsByLower.values()).map(({ tagName, lowerName, expectedPipes }) => ({
-    tagName,
-    lowerName,
-    expectedPipes,
-  }));
+  const result = Array.from(specsByLower.values()).map(
+    ({ tagName, lowerName, expectedPipes }) => ({
+      tagName,
+      lowerName,
+      expectedPipes,
+    }),
+  );
+  if (!byDepth) {
+    byDepth = new Map<string, DeclaredDisplayBracketTagSpec[]>();
+    declaredBracketTagSpecsCache.set(scripts, byDepth);
+  } else if (byDepth.size >= DECLARED_BRACKET_TAG_SPECS_DEPTH_CACHE_MAX) {
+    const oldestKey = byDepth.keys().next().value;
+    if (oldestKey !== undefined) byDepth.delete(oldestKey);
+  }
+  byDepth.set(depthKey, result);
+  return result;
 }
 
 function maskProtectedCodeAndHtmlSpans(
@@ -1098,7 +1147,7 @@ export function normalizeDeclaredFullwidthBracketTags(
   specs: DeclaredDisplayBracketTagSpec[],
 ): string {
   if (!source || specs.length === 0) return source;
-  if (!/[【】｜／<>]/.test(source) && !source.includes("[/")) return source;
+  if (!/[【】｜／<>]/.test(source) && !source.includes("[")) return source;
 
   const specByLower = new Map<string, DeclaredDisplayBracketTagSpec>();
   const singleLineNames: string[] = [];
@@ -1118,6 +1167,21 @@ export function normalizeDeclaredFullwidthBracketTags(
     protectHtmlBlocks: false,
   });
   let working = masked;
+
+  const isSquareOrFullwidthDelim = (
+    openBr: string,
+    openEndBr: string,
+    closeBr: string,
+    closeEndBr: string,
+  ) =>
+    openBr === "[" ||
+    openBr === "【" ||
+    openEndBr === "]" ||
+    openEndBr === "】" ||
+    closeBr === "[" ||
+    closeBr === "【" ||
+    closeEndBr === "]" ||
+    closeEndBr === "】";
 
   const normalizeGroup = (tagNames: string[], allowMultiLine: boolean) => {
     if (tagNames.length === 0) return;
@@ -1144,16 +1208,7 @@ export function normalizeDeclaredFullwidthBracketTags(
       ) => {
         const spec = specByLower.get(rawTag.toLowerCase());
         if (!spec) return full;
-        const hasSquareOrFullwidthBracket =
-          openBr === "[" ||
-          openBr === "【" ||
-          openEndBr === "]" ||
-          openEndBr === "】" ||
-          closeBr === "[" ||
-          closeBr === "【" ||
-          closeEndBr === "]" ||
-          closeEndBr === "】";
-        if (!hasSquareOrFullwidthBracket) {
+        if (!isSquareOrFullwidthDelim(openBr, openEndBr, closeBr, closeEndBr)) {
           return full;
         }
         const hasNonCanonicalBracketOrSlash =
@@ -1173,18 +1228,104 @@ export function normalizeDeclaredFullwidthBracketTags(
   };
 
   normalizeGroup(singleLineNames, false);
+
+  // Bounded multi-line pass (`<= 2000` chars) for single-line tags so combined
+  // fullwidth/mixed-bracket + accidental-newline tags (e.g. `【QUEST】a\n|b【/QUEST】`)
+  // normalize to canonical `[QUEST]...[/QUEST]` for downstream newline repair.
+  if (singleLineNames.length > 0 && /[【】｜／<>]/.test(working) && /[\r\n]/.test(working)) {
+    const singleAlt = [...singleLineNames]
+      .sort((a, b) => b.length - a.length)
+      .map(escapeRegExpLiteral)
+      .join("|");
+    const boundedMultiRe = new RegExp(
+      `(\\[|【|<)(${singleAlt})(\\]|】|>)([\\s\\S]+?)(\\[|【|<)([/／])\\2(\\]|】|>)`,
+      "gi",
+    );
+    let cursor = 0;
+    let rebuilt = "";
+    let changed = false;
+    let m: RegExpExecArray | null;
+    while ((m = boundedMultiRe.exec(working)) !== null) {
+      const matchStart = m.index;
+      const openBr = m[1];
+      const rawTag = m[2];
+      const openEndBr = m[3];
+      const body = m[4];
+      const closeBr = m[5];
+      const slash = m[6];
+      const closeEndBr = m[7];
+      const openTokenLen = openBr.length + rawTag.length + openEndBr.length;
+      const spec = specByLower.get(rawTag.toLowerCase());
+      if (
+        !spec ||
+        body.length > 2000 ||
+        !isSquareOrFullwidthDelim(openBr, openEndBr, closeBr, closeEndBr)
+      ) {
+        boundedMultiRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+      const hasNonCanonicalBracketOrSlash =
+        openBr !== "[" ||
+        openEndBr !== "]" ||
+        closeBr !== "[" ||
+        closeEndBr !== "]" ||
+        slash !== "/";
+      const hasFullwidthPipe = body.includes("\uFF5C");
+      if (!hasNonCanonicalBracketOrSlash && !hasFullwidthPipe) {
+        boundedMultiRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+      const tagEsc = escapeRegExpLiteral(spec.tagName);
+      const nestedRe = new RegExp(
+        `(?:\\[|【)[/／]?${tagEsc}(?:\\]|】|>)|<[/／]?${tagEsc}(?:\\]|】)`,
+        "i",
+      );
+      if (
+        nestedRe.test(body) ||
+        /```/.test(body) ||
+        /<(?:div|style|script|html)\b/i.test(body)
+      ) {
+        boundedMultiRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+      const normalizedBody = hasFullwidthPipe ? body.replace(/\uFF5C/g, "|") : body;
+      rebuilt +=
+        working.slice(cursor, matchStart) +
+        `[${spec.tagName}]${normalizedBody}[/${spec.tagName}]`;
+      cursor = matchStart + m[0].length;
+      changed = true;
+    }
+    if (changed) {
+      working = rebuilt + working.slice(cursor);
+    }
+  }
+
   normalizeGroup(multiLineNames, true);
 
-  // Duplicate-slash opening tag typo (`[/TAG]body[/TAG]` -> `[TAG]body[/TAG]`):
-  // strictly for declared bracket tags, with non-empty body containing no nested
-  // `[TAG]`/`[/TAG]`, and NOT immediately preceded by an unclosed `[TAG]`.
-  if (allNames.length > 0 && /(?:[\[【][/／])/.test(working)) {
+  const hasPrecedingUnclosedOpener = (prefix: string, tagEsc: string): boolean => {
+    const openCloseScanRe = new RegExp(
+      `(\\[|【|<)([/／]?)${tagEsc}(\\]|】|>)`,
+      "gi",
+    );
+    let lastKind: "open" | "close" | null = null;
+    let pm: RegExpExecArray | null;
+    while ((pm = openCloseScanRe.exec(prefix)) !== null) {
+      if (pm[1] === "<" && pm[3] === ">") continue;
+      lastKind = pm[2] ? "close" : "open";
+    }
+    return lastKind === "open";
+  };
+
+  // Duplicate-slash opening tag typo (`[/TAG]body[/TAG]`, `[/CG]body[/CG>` -> `[TAG]body[/TAG]`):
+  // strictly for declared bracket tags (with at least one square/fullwidth bracket), non-empty
+  // body containing no nested `[TAG]`/`[/TAG]`, and NOT immediately preceded by an unclosed opener.
+  if (allNames.length > 0 && /(?:[\[【<][/／])/.test(working)) {
     const allAlt = [...allNames]
       .sort((a, b) => b.length - a.length)
       .map(escapeRegExpLiteral)
       .join("|");
     const dupSlashRe = new RegExp(
-      `(\\[|【)[/／](${allAlt})(\\]|】)([\\s\\S]+?)(\\[|【)[/／]\\2(\\]|】)`,
+      `(\\[|【|<)[/／](${allAlt})(\\]|】|>)([\\s\\S]+?)(\\[|【|<)[/／]\\2(\\]|】|>)`,
       "gi",
     );
     let cursor = 0;
@@ -1197,15 +1338,24 @@ export function normalizeDeclaredFullwidthBracketTags(
       const rawTag = m[2];
       const openEndBr = m[3];
       const body = m[4];
+      const closeBr = m[5];
+      const closeEndBr = m[6];
       const openTokenLen = openBr.length + 1 + rawTag.length + openEndBr.length;
       const spec = specByLower.get(rawTag.toLowerCase());
-      if (!spec || !body.trim()) {
+      if (
+        !spec ||
+        !body.trim() ||
+        !isSquareOrFullwidthDelim(openBr, openEndBr, closeBr, closeEndBr)
+      ) {
         dupSlashRe.lastIndex = matchStart + openTokenLen;
         continue;
       }
 
       const tagEsc = escapeRegExpLiteral(spec.tagName);
-      const nestedRe = new RegExp(`(?:\\[|【)[/／]?${tagEsc}(?:\\]|】)`, "i");
+      const nestedRe = new RegExp(
+        `(?:\\[|【)[/／]?${tagEsc}(?:\\]|】|>)|<[/／]?${tagEsc}(?:\\]|】)`,
+        "i",
+      );
       if (nestedRe.test(body)) {
         dupSlashRe.lastIndex = matchStart + openTokenLen;
         continue;
@@ -1213,18 +1363,98 @@ export function normalizeDeclaredFullwidthBracketTags(
 
       // Guard: if an unclosed opening `[TAG]`/`【TAG】` precedes this `[/TAG]`,
       // the first `[/TAG]` is closing that earlier block, NOT a duplicate-slash opener.
-      const prefix = working.slice(0, matchStart);
-      const openCloseScanRe = new RegExp(
-        `(?:\\[|【)([/／]?)${tagEsc}(?:\\]|】)`,
+      if (hasPrecedingUnclosedOpener(working.slice(0, matchStart), tagEsc)) {
+        dupSlashRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+
+      const normalizedBody = body.includes("\uFF5C")
+        ? body.replace(/\uFF5C/g, "|")
+        : body;
+      rebuilt +=
+        working.slice(cursor, matchStart) +
+        `[${spec.tagName}]${normalizedBody}[/${spec.tagName}]`;
+      cursor = matchStart + m[0].length;
+      changed = true;
+    }
+    if (changed) {
+      working = rebuilt + working.slice(cursor);
+    }
+  }
+
+  // Missing-slash closing tag typo (`【TAG】body【TAG】`, `[TAG]body[TAG]` -> `[TAG]body[/TAG]`):
+  // strictly for declared bracket tags, no nested same-tag inside body, no preceding unclosed
+  // opener, and lookahead confirms the second token is NOT the opener of a subsequent `[TAG]...[/TAG]`.
+  if (allNames.length > 0 && (working.includes("[") || working.includes("【"))) {
+    const allAlt = [...allNames]
+      .sort((a, b) => b.length - a.length)
+      .map(escapeRegExpLiteral)
+      .join("|");
+    const missingSlashRe = new RegExp(
+      `(\\[|【|<)(${allAlt})(\\]|】|>)([\\s\\S]+?)(\\[|【|<)\\2(\\]|】|>)`,
+      "gi",
+    );
+    let cursor = 0;
+    let rebuilt = "";
+    let changed = false;
+    let m: RegExpExecArray | null;
+    while ((m = missingSlashRe.exec(working)) !== null) {
+      const matchStart = m.index;
+      const openBr = m[1];
+      const rawTag = m[2];
+      const openEndBr = m[3];
+      const body = m[4];
+      const closeBr = m[5];
+      const closeEndBr = m[6];
+      const openTokenLen = openBr.length + rawTag.length + openEndBr.length;
+      const spec = specByLower.get(rawTag.toLowerCase());
+      if (
+        !spec ||
+        !body.trim() ||
+        !isSquareOrFullwidthDelim(openBr, openEndBr, closeBr, closeEndBr)
+      ) {
+        missingSlashRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+      if (spec.expectedPipes !== null && body.length > 2000) {
+        missingSlashRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+      const tagEsc = escapeRegExpLiteral(spec.tagName);
+      const nestedRe = new RegExp(
+        `(?:\\[|【)[/／]?${tagEsc}(?:\\]|】|>)|<[/／]?${tagEsc}(?:\\]|】)`,
+        "i",
+      );
+      if (
+        nestedRe.test(body) ||
+        /```/.test(body) ||
+        (spec.expectedPipes !== null && /<(?:div|style|script|html)\b/i.test(body))
+      ) {
+        missingSlashRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+
+      if (hasPrecedingUnclosedOpener(working.slice(0, matchStart), tagEsc)) {
+        missingSlashRe.lastIndex = matchStart + openTokenLen;
+        continue;
+      }
+
+      // Lookahead guard: if the very next non-XML same-tag token after `matchEnd` is a closing
+      // tag (`[/TAG]`), then our second `[TAG]` is actually opening that subsequent valid block.
+      const suffix = working.slice(matchStart + m[0].length);
+      const nextTokenRe = new RegExp(
+        `(\\[|【|<)([/／]?)${tagEsc}(\\]|】|>)`,
         "gi",
       );
-      let lastKind: "open" | "close" | null = null;
-      let pm: RegExpExecArray | null;
-      while ((pm = openCloseScanRe.exec(prefix)) !== null) {
-        lastKind = pm[1] ? "close" : "open";
+      let nextIsClose = false;
+      let nm: RegExpExecArray | null;
+      while ((nm = nextTokenRe.exec(suffix)) !== null) {
+        if (nm[1] === "<" && nm[3] === ">") continue;
+        nextIsClose = Boolean(nm[2]);
+        break;
       }
-      if (lastKind === "open") {
-        dupSlashRe.lastIndex = matchStart + openTokenLen;
+      if (nextIsClose) {
+        missingSlashRe.lastIndex = matchStart + openTokenLen;
         continue;
       }
 
@@ -1473,11 +1703,14 @@ const POST_GAME_PROTOCOL_BLOCK_RE =
   /<(?:options|option_list|options_list|action_options|action_list|choices|choice_list|suggestions|ta_choices|tw_choices|sparks|summary|comment|UpdateVariable|GlobalUpdateVariable(?:_[A-Za-z0-9_-]+)?|MemoryTableUpdate|StatusPlaceHolderImpl|Status_block|status_block|status_bar|status_panel|ta_status|tw_status|ta_hub|tw_hub|ta_record|tw_record|mind_log|mind_veil|details)\b[^>]*\/?>/i;
 const POST_GAME_NY_GEMINI_SMALL_RE =
   /<small\b[^>]*>[\s\S]*?1\uFE0F?\u20E3[\s\S]*?2\uFE0F?\u20E3[\s\S]*?<\/small>/i;
+const POST_GAME_EXPLICIT_OOC_LINE_RE =
+  /^[ \t]*(?:[（(\[【*_>]+[ \t]*)?(?:ooc(?=[ \t]*[:：)\]】*_]|$|\s)|(?:作者(?:附注|注|碎碎念|的话|留言|说明)|附注|编者注|备注|碎碎念|author(?:'s)?\s*note|note|p\.?s\.?)[ \t]*[:：]|(?:喵呜|本喵))/im;
 
 /**
  * Detects an explicit closed `<game>...</game>` story wrapper with substantial inner prose
- * (`>= 60` non-whitespace chars) followed by at least one post-game protocol block
- * (`<options>`, `<summary>`, `<comment>`, `<UpdateVariable>`, `<StatusPlaceHolderImpl/>`, etc.).
+ * (`>= 60` non-whitespace chars) followed by either a post-game protocol block
+ * (`<options>`, `<summary>`, `<comment>`, `<UpdateVariable>`, `<StatusPlaceHolderImpl/>`, etc.)
+ * or an explicit OOC/meow/author-note line (even when `<options>`/`<summary>` are omitted).
  * Skips fenced code blocks, inline backticks, HTML comments, thinking blocks, and closed
  * protocol tags so quoted `</game>` examples can never trigger or shift the boundary.
  */
@@ -1519,9 +1752,11 @@ function detectClosedGameBoundary(source: string): { closeEnd: number } | null {
   if (!afterGame.trim()) {
     return null;
   }
+  const afterGameNoComments = afterGame.replace(/<!--[\s\S]*?-->/g, "");
   const hasPostGameProtocol =
     POST_GAME_PROTOCOL_BLOCK_RE.test(afterGame) ||
-    POST_GAME_NY_GEMINI_SMALL_RE.test(afterGame);
+    POST_GAME_NY_GEMINI_SMALL_RE.test(afterGame) ||
+    POST_GAME_EXPLICIT_OOC_LINE_RE.test(afterGameNoComments);
   if (!hasPostGameProtocol) {
     return null;
   }

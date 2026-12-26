@@ -1405,7 +1405,7 @@ impl TheaterManager {
         event_bus: &EventBus,
     ) -> Result<Value> {
         self.regenerate_node_with_override(
-            session_id, node_id, None, config, local_e5, repo, event_bus,
+            session_id, node_id, None, None, config, local_e5, repo, event_bus,
         )
         .await
     }
@@ -1415,6 +1415,7 @@ impl TheaterManager {
         self: &Arc<Self>,
         session_id: &str,
         node_id: &str,
+        guided_instruction: Option<&str>,
         request_override: Option<TheaterPreparedRequestOverride>,
         config: &RuntimeConfig,
         local_e5: LocalE5Embedder,
@@ -1470,7 +1471,7 @@ impl TheaterManager {
                     session_id,
                     prompt,
                     Some(target_node.parent_id.as_deref()),
-                    None,
+                    guided_instruction,
                     request_override,
                     "regenerate",
                     existing_attachments,
@@ -2473,7 +2474,7 @@ impl TheaterManager {
                 }),
             );
             return Ok(json!({
-                "session": serialize_session_for_ipc(&session)?,
+                "session": Value::Null,
                 "latestTurn": Value::Null,
                 "sceneStatus": Value::Null,
                 "loreMatched": lore_matched_count,
@@ -2670,7 +2671,7 @@ impl TheaterManager {
                 }),
             );
             return Ok(json!({
-                "session": serialize_session_for_ipc(&session)?,
+                "session": Value::Null,
                 "latestTurn": Value::Null,
                 "sceneStatus": Value::Null,
                 "loreMatched": lore_matched_count,
@@ -3144,7 +3145,7 @@ impl TheaterManager {
         event_bus: &EventBus,
     ) -> Result<Value> {
         self.continue_node_with_override(
-            session_id, node_id, None, config, local_e5, repo, event_bus,
+            session_id, node_id, None, None, config, local_e5, repo, event_bus,
         )
         .await
     }
@@ -3154,6 +3155,7 @@ impl TheaterManager {
         self: &Arc<Self>,
         session_id: &str,
         node_id: &str,
+        guided_instruction: Option<&str>,
         request_override: Option<TheaterPreparedRequestOverride>,
         config: &RuntimeConfig,
         local_e5: LocalE5Embedder,
@@ -3369,7 +3371,7 @@ impl TheaterManager {
                 assembly_turns,
                 &branch_memory_tables,
                 assembly_user,
-                None,
+                guided_instruction,
                 "continue",
                 continue_seed,
                 inject_typography_guide,
@@ -3531,7 +3533,7 @@ impl TheaterManager {
                         &full_continue_turns,
                         &branch_memory_tables,
                         &continue_nudge,
-                        None,
+                        guided_instruction,
                         "continue",
                         None,
                         inject_typography_guide,
@@ -3624,7 +3626,7 @@ impl TheaterManager {
                         &full_continue_turns,
                         &branch_memory_tables,
                         &continue_nudge,
-                        None,
+                        guided_instruction,
                         "continue",
                         None,
                         inject_typography_guide,
@@ -3901,7 +3903,7 @@ impl TheaterManager {
                 }),
             );
             return Ok(json!({
-                "session": serialize_session_for_ipc(&session)?,
+                "session": Value::Null,
                 "latestTurn": target_node.stage_turn,
                 "continued": true,
                 "cancelled": true,
@@ -4080,7 +4082,7 @@ impl TheaterManager {
                 }),
             );
             return Ok(json!({
-                "session": serialize_session_for_ipc(&pending_state.session)?,
+                "session": Value::Null,
                 "latestTurn": pending_state.target_node.stage_turn,
                 "continued": true,
                 "cancelled": true,

@@ -69,6 +69,7 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
   onForkNode,
 }: TheaterBranchTreeProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(640);
@@ -177,9 +178,29 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
     return { rows: ordered, maxLane: maxUsedLane };
   }, [nodes, activeLeafId, currentPageNodeId]);
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const isFiltering = normalizedQuery.length > 0;
+
+  const displayRows = useMemo(() => {
+    if (!isFiltering) return rows;
+    return rows
+      .filter((item) => {
+        const userText = (item.node.userInput ?? "").toLowerCase();
+        if (userText.includes(normalizedQuery)) return true;
+        return getNodePreviewText(item.node).toLowerCase().includes(normalizedQuery);
+      })
+      .map((item, idx) => ({
+        ...item,
+        row: idx,
+        lane: 0,
+        parentRow: null,
+        parentLane: null,
+      }));
+  }, [rows, isFiltering, normalizedQuery]);
+
   const currentPageRowIdx = useMemo(
-    () => rows.findIndex((r) => r.isCurrentPage),
-    [rows],
+    () => displayRows.findIndex((r) => r.isCurrentPage),
+    [displayRows],
   );
 
   const scrollToCurrentPage = () => {
@@ -192,20 +213,63 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
     el.scrollTo({ top: targetTop, behavior: "smooth" });
   };
 
-  // Auto-scroll to the active page once when the branch tree opens
-  const didInitialScrollRef = useRef(false);
+  // Reset scroll to top whenever search keyword changes
   useEffect(() => {
-    if (didInitialScrollRef.current || currentPageRowIdx < 0) return;
     const el = scrollContainerRef.current;
     if (!el) return;
+    el.scrollTop = 0;
+    setScrollTop(0);
+  }, [normalizedQuery]);
+
+  // Auto-scroll to the active page on mount and smoothly follow currentPageNodeId changes while open
+  const didInitialScrollRef = useRef(false);
+  const lastScrolledPageNodeIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (isFiltering || !currentPageNodeId || currentPageRowIdx < 0) return;
+    if (lastScrolledPageNodeIdRef.current === currentPageNodeId) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const isInitial = !didInitialScrollRef.current;
     didInitialScrollRef.current = true;
+    lastScrolledPageNodeIdRef.current = currentPageNodeId;
     const targetTop = Math.max(
       0,
       currentPageRowIdx * ROW_HEIGHT - Math.max(0, (el.clientHeight - ROW_HEIGHT) / 2),
     );
-    el.scrollTop = targetTop;
-    setScrollTop(targetTop);
-  }, [currentPageRowIdx]);
+    if (isInitial) {
+      el.scrollTop = targetTop;
+      setScrollTop(targetTop);
+    } else {
+      el.scrollTo({ top: targetTop, behavior: "smooth" });
+    }
+  }, [currentPageNodeId, currentPageRowIdx, isFiltering]);
+
+  const graphWidth = isFiltering
+    ? LEFT_PAD * 2 + 10
+    : LEFT_PAD * 2 + Math.min(maxLane, 6) * LANE_WIDTH + 10;
+  const totalHeight = displayRows.length * ROW_HEIGHT;
+  const startRow = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - VIRTUAL_OVERSCAN);
+  const endRow = Math.min(
+    displayRows.length,
+    Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + VIRTUAL_OVERSCAN,
+  );
+  const visibleRows = useMemo(
+    () => displayRows.slice(startRow, endRow),
+    [displayRows, startRow, endRow],
+  );
+  const visibleEdges = useMemo(
+    () =>
+      isFiltering
+        ? []
+        : displayRows.filter(
+            (item) =>
+              item.parentRow !== null &&
+              item.parentLane !== null &&
+              item.row >= startRow &&
+              item.parentRow <= endRow,
+          ),
+    [displayRows, isFiltering, startRow, endRow],
+  );
 
   if (rows.length === 0) {
     return (
@@ -215,51 +279,69 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
     );
   }
 
-  const graphWidth = LEFT_PAD * 2 + Math.min(maxLane, 6) * LANE_WIDTH + 10;
-  const totalHeight = rows.length * ROW_HEIGHT;
-  const startRow = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - VIRTUAL_OVERSCAN);
-  const endRow = Math.min(
-    rows.length,
-    Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + VIRTUAL_OVERSCAN,
-  );
-  const visibleRows = useMemo(
-    () => rows.slice(startRow, endRow),
-    [rows, startRow, endRow],
-  );
-  const visibleEdges = useMemo(
-    () =>
-      rows.filter(
-        (item) =>
-          item.parentRow !== null &&
-          item.parentLane !== null &&
-          item.row >= startRow &&
-          item.parentRow <= endRow,
-      ),
-    [rows, startRow, endRow],
-  );
-
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {currentPageRowIdx >= 0 && (
-        <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[#7D684A]">
-          <span>共 {rows.length} 个分支节点（当前第 {rows[currentPageRowIdx].depth + 1} 幕）</span>
+      <div className="mb-1.5 flex items-center gap-2">
+        <div className="relative flex-1 min-w-0">
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && searchQuery) {
+                e.preventDefault();
+                e.stopPropagation();
+                setSearchQuery("");
+              }
+            }}
+            placeholder="检索分支节点（玩家输入或正文摘要…）"
+            aria-label="检索分支节点"
+            className="grimoire-ledger-input h-7 !w-full !rounded-md !px-2.5 !pr-7 !py-1 !text-[11.5px]"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label="清空分支检索"
+              title="清空检索"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1 text-[11px] text-[#8E7B68] hover:text-[#2F231D] cursor-pointer"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+        {currentPageRowIdx >= 0 && (
           <button
             type="button"
             onClick={() => {
               theaterFoley.playClick("soft");
               scrollToCurrentPage();
             }}
-            className="rounded-full border border-[#C5A265]/55 bg-[#FBF6EA] px-2.5 py-0.5 text-[10.5px] font-medium text-[#7A2A34] hover:bg-[#F2E4D3] cursor-pointer"
+            className="shrink-0 rounded-full border border-[#C5A265]/55 bg-[#FBF6EA] px-2.5 py-0.5 text-[10.5px] font-medium text-[#7A2A34] hover:bg-[#F2E4D3] cursor-pointer"
           >
             定位当前页
           </button>
-        </div>
-      )}
+        )}
+      </div>
+      <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[#7D684A]">
+        <span>
+          {isFiltering
+            ? `匹配 ${displayRows.length} / ${rows.length} 个分支节点`
+            : currentPageRowIdx >= 0
+              ? `共 ${rows.length} 个分支节点（当前第 ${displayRows[currentPageRowIdx].depth + 1} 幕）`
+              : `共 ${rows.length} 个分支节点`}
+        </span>
+      </div>
       <div
         ref={scrollContainerRef}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         className="relative flex-1 overflow-y-auto overflow-x-hidden pr-1"
       >
+      {displayRows.length === 0 ? (
+        <div className="py-10 text-center font-serif text-xs text-[#7A6A5B]">
+          没有匹配「{searchQuery.trim()}」的分支节点
+        </div>
+      ) : (
       <div className="relative" style={{ height: `${totalHeight}px` }}>
         {/* SVG Botanical Branch Connectors */}
         <svg
@@ -281,7 +363,7 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
                 key={`edge-${item.node.id}`}
                 d={d}
                 fill="none"
-                stroke={item.onActivePath ? "#9E3B49" : "rgba(176, 138, 78, 0.52)"}
+                stroke={item.onActivePath ? "var(--card-accent, #9E3B49)" : "rgba(176, 138, 78, 0.52)"}
                 strokeWidth={item.onActivePath ? 2 : 1.35}
                 strokeDasharray={item.onActivePath ? undefined : "3 3"}
               />
@@ -294,10 +376,17 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
             if (item.isCurrentPage) {
               return (
                 <g key={`dot-${item.node.id}`}>
-                  <circle cx={cx} cy={cy} r={6.5} fill="#FAF5EA" stroke="#9E3B49" strokeWidth={1.6} />
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={6.5}
+                    fill="var(--card-surface, #FAF5EA)"
+                    stroke="var(--card-accent, #9E3B49)"
+                    strokeWidth={1.6}
+                  />
                   <polygon
                     points={`${cx},${cy - 3.6} ${cx + 3.6},${cy} ${cx},${cy + 3.6} ${cx - 3.6},${cy}`}
-                    fill="#9E3B49"
+                    fill="var(--card-accent, #9E3B49)"
                   />
                 </g>
               );
@@ -308,8 +397,8 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
                 cx={cx}
                 cy={cy}
                 r={item.onActivePath ? 4 : 3.4}
-                fill={item.onActivePath ? "#9E3B49" : "#FAF5EA"}
-                stroke={item.onActivePath ? "#F7ECD8" : "#B08A4E"}
+                fill={item.onActivePath ? "var(--card-accent, #9E3B49)" : "var(--card-surface, #FAF5EA)"}
+                stroke={item.onActivePath ? "var(--card-surface, #F7ECD8)" : "#B08A4E"}
                 strokeWidth={1.4}
               />
             );
@@ -467,6 +556,7 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
           );
         })}
       </div>
+      )}
     </div>
     </div>
   );

@@ -159,16 +159,16 @@ fn strip_html_tags_plain(input: &str) -> String {
     re.replace_all(input, "").into_owned()
 }
 
-/// Clean a single turn's prose for persona analysis: strip `<think>`, `<UpdateVariable>`,
-/// `<MemoryTableUpdate>`, HTML blocks, format-protection tags, and apply `read_tag_mode`.
+/// Clean a single turn's prose for persona analysis: route through
+/// `sanitize_output(..., SanitizeProfile::HistoryContext)` to strip `<think>`, DSML/tool tags,
+/// `<summary_nya>`, `<UpdateVariable>`, `<MemoryTableUpdate>`, and status blocks before
+/// stripping HTML blocks, format-protection tags, and applying `read_tag_mode`.
 pub(crate) fn clean_turn_for_persona_analysis(
     raw: &str,
     task: &TheaterPersonaAnalyzerTask,
     fp: &TheaterPersonaFormatProtection,
 ) -> String {
-    let (no_think, _) = extract_thinking_blocks(raw);
-    let mut text = strip_mvu_tags_for_display_and_history(&no_think);
-    text = strip_memory_table_tags(&text);
+    let mut text = sanitize_output(raw, SanitizeProfile::HistoryContext).clean_text;
     for tag in ["style", "script", "details", "iframe", "svg"] {
         text = strip_paired_tag_blocks(&text, tag);
     }
@@ -326,6 +326,8 @@ fn resolve_task_prompt_template(
         .unwrap_or_default()
 }
 
+const MAX_PERSONA_COMMITMENT_SUMMARY_CHARS: usize = 600;
+
 fn build_persona_analyzer_messages(
     config: &TheaterPersonaAnalyzerConfig,
     task: &TheaterPersonaAnalyzerTask,
@@ -334,6 +336,7 @@ fn build_persona_analyzer_messages(
     worldbooks: &[Worldbook],
     branch_state: &TheaterBranchPersonaState,
     latest_stat_data: Option<&Value>,
+    commitments_summary: &str,
     incremental_turns: &[String],
 ) -> Vec<Value> {
     let mut prompt = resolve_task_prompt_template(task, card, worldbooks);
@@ -381,6 +384,16 @@ fn build_persona_analyzer_messages(
                 }
             }
         }
+    }
+    if !commitments_summary.trim().is_empty() {
+        let bounded: String = commitments_summary
+            .trim()
+            .chars()
+            .take(MAX_PERSONA_COMMITMENT_SUMMARY_CHARS)
+            .collect();
+        user_sections.push(format!(
+            "### 当前权威约定与角色认知台账（只读参考，请勿与之矛盾，勿重复抄录明细）\n{bounded}"
+        ));
     }
     if let Some(prev) = branch_state
         .entries
@@ -596,6 +609,7 @@ fn build_combined_deep_analyzer_messages(
     worldbooks: &[Worldbook],
     branch_state: &TheaterBranchPersonaState,
     latest_stat_data: Option<&Value>,
+    commitments_summary: &str,
     incremental_turns: &[String],
 ) -> Vec<Value> {
     let mut sys_parts = vec![
@@ -647,6 +661,17 @@ fn build_combined_deep_analyzer_messages(
                 }
             }
         }
+    }
+
+    if !commitments_summary.trim().is_empty() {
+        let bounded: String = commitments_summary
+            .trim()
+            .chars()
+            .take(MAX_PERSONA_COMMITMENT_SUMMARY_CHARS)
+            .collect();
+        user_sections.push(format!(
+            "### 当前权威约定与角色认知台账（只读参考，请勿与之矛盾，勿重复抄录明细）\n{bounded}"
+        ));
     }
 
     let mut prev_blocks = Vec::new();
@@ -723,9 +748,18 @@ async fn call_llm_streaming_with_timeout(
     messages: &[Value],
     sampling: &crate::domain::stage::SamplingParams,
 ) -> Result<String> {
+    let thinking = if matches!(
+        client.api_type(),
+        crate::infra::loader::config::ProviderApiType::Gemini
+            | crate::infra::loader::config::ProviderApiType::VertexAi
+    ) {
+        None
+    } else {
+        Some("disabled")
+    };
     let fut = async {
         match client
-            .chat_raw_messages_stream(model_name, messages, Some(sampling), None)
+            .chat_raw_messages_stream(model_name, messages, Some(sampling), thinking)
             .await
         {
             Ok(mut stream) => {
@@ -739,7 +773,7 @@ async fn call_llm_streaming_with_timeout(
                 Ok(acc)
             }
             Err(err) if is_unsupported_stream_error(&err) => client
-                .chat_raw_messages_once(model_name, messages, Some(sampling), None)
+                .chat_raw_messages_once(model_name, messages, Some(sampling), thinking)
                 .await
                 .map(|r| r.content),
             Err(err) => Err(err),
@@ -1196,6 +1230,7 @@ impl TheaterManager {
         Err(last_err.unwrap_or_else(|| AppError::Other("意识推演请求失败。".into())))
     }
 
+    #[allow(dead_code)]
     pub(super) fn persist_persona_deltas(
         &self,
         session_id: &str,
@@ -1205,19 +1240,71 @@ impl TheaterManager {
         latest_run_ts: Option<u64>,
         last_error: Option<String>,
     ) -> Result<TheaterSession> {
+        self.persist_persona_deltas_guarded(
+            session_id,
+            resolved_leaf_id,
+            None,
+            updated_entries,
+            completed_bookmarks,
+            latest_run_ts,
+            last_error,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn persist_persona_deltas_guarded(
+        &self,
+        session_id: &str,
+        resolved_leaf_id: &str,
+        expected_source_fingerprint: Option<u64>,
+        updated_entries: &[TheaterPersonaDossierEntry],
+        completed_bookmarks: &[(String, String)],
+        latest_run_ts: Option<u64>,
+        last_error: Option<String>,
+    ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
+        // Source-node content fingerprint guard: discard stale background analyzer output if
+        // the source node was deleted, edited, or regenerated while the sidecar LLM was in-flight.
+        if resolved_leaf_id != "__root__" {
+            let mut session_check = catalog
+                .sessions
+                .get_cloned(session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            session_check.ensure_story_tree();
+            let live_fp =
+                super::universal_state::story_node_content_fingerprint(&session_check, resolved_leaf_id);
+            let stale_source = live_fp.is_none()
+                || expected_source_fingerprint.is_some_and(|exp| live_fp != Some(exp));
+            if stale_source {
+                return Ok(session_check);
+            }
+        }
         let target = catalog
             .sessions
             .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         target.ensure_story_tree();
-        let replay_deltas = |state: &mut TheaterBranchPersonaState| {
+
+        let replay_deltas = |state: &mut TheaterBranchPersonaState,
+                             descendant_guard: Option<&std::collections::HashSet<String>>| {
             for delta_entry in updated_entries {
                 if let Some(existing) = state
                     .entries
                     .iter_mut()
                     .find(|e| e.task_id == delta_entry.task_id)
                 {
+                    if let Some(desc_set) = descendant_guard {
+                        let existing_from_newer_descendant = existing
+                            .source_node_id
+                            .as_deref()
+                            .is_some_and(|src| src != resolved_leaf_id && desc_set.contains(src));
+                        let existing_is_newer = existing.updated_at > delta_entry.updated_at;
+                        if existing_from_newer_descendant || existing_is_newer {
+                            continue;
+                        }
+                    }
                     existing.content = delta_entry.content.clone();
                     existing.updated_at = delta_entry.updated_at;
                     existing.source_node_id = delta_entry.source_node_id.clone();
@@ -1227,24 +1314,39 @@ impl TheaterManager {
                 }
             }
             for (tid, bmark) in completed_bookmarks {
+                if let Some(desc_set) = descendant_guard {
+                    let bm_already_newer = state
+                        .task_bookmarks
+                        .get(tid)
+                        .is_some_and(|cur| cur != resolved_leaf_id && desc_set.contains(cur));
+                    if bm_already_newer {
+                        continue;
+                    }
+                }
                 state.task_bookmarks.insert(tid.clone(), bmark.clone());
             }
             if let Some(ts) = latest_run_ts {
-                state.last_run_at = Some(ts);
+                if descendant_guard.is_none() || state.last_run_at.is_none_or(|cur| ts > cur) {
+                    state.last_run_at = Some(ts);
+                }
             }
-            state.last_error = last_error.clone();
+            if descendant_guard.is_none() {
+                state.last_error = last_error.clone();
+            }
         };
 
         let mut latest_state = target.resolve_branch_persona_state(Some(resolved_leaf_id));
-        replay_deltas(&mut latest_state);
+        replay_deltas(&mut latest_state, None);
         target.set_branch_persona_state(resolved_leaf_id, latest_state);
 
-        // Forward-propagate deltas onto any descendant node that already has its own
-        // `branch_persona_dossiers` snapshot (e.g. concurrent manual edit on a newer turn).
+        // Forward-propagate deltas onto descendant snapshots WITHOUT overwriting entries
+        // already produced or edited on newer descendant nodes.
         if target.branch_persona_dossiers.len() > 1 {
-            for cid in target.descendant_ids_of(resolved_leaf_id) {
+            let desc_ids = target.descendant_ids_of(resolved_leaf_id);
+            let desc_set: std::collections::HashSet<String> = desc_ids.iter().cloned().collect();
+            for cid in desc_ids {
                 if let Some(desc_state) = target.branch_persona_dossiers.get_mut(&cid) {
-                    replay_deltas(desc_state);
+                    replay_deltas(desc_state, Some(&desc_set));
                 }
             }
         }
@@ -1511,6 +1613,21 @@ impl TheaterManager {
             return Err(AppError::Parse("当前篇章尚无可供分析的剧情节点。".into()));
         }
         let resolved_leaf_id = leaf_id.unwrap_or_else(|| branch_nodes.last().unwrap().id.clone());
+        let source_fingerprint =
+            super::universal_state::story_node_content_fingerprint(&session, &resolved_leaf_id);
+        let commitments_summary = if session
+            .universal_status_config
+            .as_ref()
+            .is_some_and(|cfg| cfg.enabled)
+        {
+            let univ_state = session.resolve_branch_universal_state(Some(&resolved_leaf_id));
+            super::universal_state::format_commitments_readonly_summary(
+                &univ_state,
+                MAX_PERSONA_COMMITMENT_SUMMARY_CHARS,
+            )
+        } else {
+            String::new()
+        };
 
         let tasks_to_run: Vec<TheaterPersonaAnalyzerTask> = if let Some(tid) = single_task_id
             .map(str::trim)
@@ -1698,6 +1815,7 @@ impl TheaterManager {
                         &worldbooks,
                         &branch_state,
                         latest_stat_data,
+                        &commitments_summary,
                         &incremental_turns,
                     );
                     apply_sidecar_preset_framing(&mut combined_messages, &preset_framing);
@@ -1746,9 +1864,10 @@ impl TheaterManager {
                         }
                         Err(err) => {
                             let msg = err.to_string();
-                            let _ = self.persist_persona_deltas(
+                            let _ = self.persist_persona_deltas_guarded(
                                 session_id,
                                 &resolved_leaf_id,
+                                source_fingerprint,
                                 &updated_entries,
                                 &completed_bookmarks,
                                 latest_run_ts,
@@ -1807,6 +1926,7 @@ impl TheaterManager {
                 &worldbooks,
                 &branch_state,
                 latest_stat_data,
+                &commitments_summary,
                 &incremental_turns,
             );
             apply_sidecar_preset_framing(&mut messages, &preset_framing);
@@ -1829,9 +1949,10 @@ impl TheaterManager {
                 Err(err) => {
                     let msg = err.to_string();
                     // Preserve any already-completed entries & bookmarks while recording `last_error`.
-                    let _ = self.persist_persona_deltas(
+                    let _ = self.persist_persona_deltas_guarded(
                         session_id,
                         &resolved_leaf_id,
+                        source_fingerprint,
                         &updated_entries,
                         &completed_bookmarks,
                         latest_run_ts,
@@ -1860,11 +1981,12 @@ impl TheaterManager {
         }
 
         // Replay per-task deltas under the catalog lock against the LATEST branch persona state
-        // (and forward-propagate to concurrently created descendant dossier snapshots) so manual
-        // `update_persona_dossier_entry` edits made while the LLM ran are never clobbered.
-        let updated_session = self.persist_persona_deltas(
+        // (guarded by source-node fingerprint and descendant freshness checks) so late runs
+        // never overwrite deleted/regenerated nodes or newer descendant states.
+        let updated_session = self.persist_persona_deltas_guarded(
             session_id,
             &resolved_leaf_id,
+            source_fingerprint,
             &updated_entries,
             &completed_bookmarks,
             latest_run_ts,
@@ -1948,5 +2070,149 @@ mod proxy_guard_tests {
     fn allows_normal_structured_persona_dossier() {
         let normal = "【当前心境】她表面克制礼貌，实则对你的来意仍存戒心。\n【关系动向】愿意暂时合作，但尚未交付底牌。";
         assert!(detect_proxy_empty_or_html_error(normal).is_none());
+    }
+
+    #[test]
+    fn persona_analyzer_injects_bounded_commitments_and_guards_stale_node_fingerprint() {
+        use super::*;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_p3b_persona_guard_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+            .expect("create session");
+        let root_id = sess.active_leaf_id.clone().unwrap();
+
+        // Build root -> n1 -> n2 and seed newer dossier on n2.
+        let n1_fp = {
+            let mut catalog = mgr.lock_catalog();
+            let target = catalog.sessions.get_mut(&sess.id).unwrap();
+            target.ensure_story_tree();
+            let tmpl = target.story_nodes[0].clone();
+            let mut n1 = tmpl.clone();
+            n1.id = "n1".into();
+            n1.parent_id = Some(root_id.clone());
+            n1.stage_turn.id = "n1".into();
+            let mut n2 = tmpl;
+            n2.id = "n2".into();
+            n2.parent_id = Some("n1".into());
+            n2.stage_turn.id = "n2".into();
+            target.story_nodes.push(n1);
+            target.story_nodes.push(n2);
+            target.active_leaf_id = Some("n2".into());
+
+            let newer_entry = TheaterPersonaDossierEntry {
+                id: "dossier_n2".into(),
+                task_id: "mind_epistemic".into(),
+                output_key: "认知账本".into(),
+                title: "认知账本".into(),
+                content: "第18幕最新澄清结果：无误判。".into(),
+                extra_keys: Vec::new(),
+                group: "active".into(),
+                enabled: true,
+                constant: true,
+                depth_override: None,
+                order: 78,
+                updated_at: 200,
+                source_node_id: Some("n2".into()),
+                sanitized_hits: 0,
+            };
+            let mut n2_state = TheaterBranchPersonaState::default();
+            n2_state.entries.push(newer_entry);
+            n2_state
+                .task_bookmarks
+                .insert("mind_epistemic".into(), "n2".into());
+            target.set_branch_persona_state("n2", n2_state);
+            super::super::universal_state::story_node_content_fingerprint(target, "n1").unwrap()
+        };
+
+        // 1. Mismatched fingerprint -> completely rejected.
+        let stale_entry = TheaterPersonaDossierEntry {
+            id: "dossier_n1".into(),
+            task_id: "mind_epistemic".into(),
+            output_key: "认知账本".into(),
+            title: "认知账本".into(),
+            content: "第15幕旧误判：携表潜逃。".into(),
+            extra_keys: Vec::new(),
+            group: "active".into(),
+            enabled: true,
+            constant: true,
+            depth_override: None,
+            order: 78,
+            updated_at: 100,
+            source_node_id: Some("n1".into()),
+            sanitized_hits: 0,
+        };
+        let after_bad_fp = mgr
+            .persist_persona_deltas_guarded(
+                &sess.id,
+                "n1",
+                Some(n1_fp ^ 0xdead_beef),
+                &[stale_entry.clone()],
+                &[("mind_epistemic".into(), "n1".into())],
+                Some(100),
+                None,
+            )
+            .unwrap();
+        assert!(after_bad_fp
+            .resolve_branch_persona_state(Some("n1"))
+            .entries
+            .is_empty());
+
+        // 2. Matching fingerprint for n1 persists on n1, but NEVER overwrites newer n2 descendant!
+        let after_good_fp = mgr
+            .persist_persona_deltas_guarded(
+                &sess.id,
+                "n1",
+                Some(n1_fp),
+                &[stale_entry],
+                &[("mind_epistemic".into(), "n1".into())],
+                Some(100),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            after_good_fp.resolve_branch_persona_state(Some("n1")).entries[0].content,
+            "第15幕旧误判：携表潜逃。"
+        );
+        assert_eq!(
+            after_good_fp.resolve_branch_persona_state(Some("n2")).entries[0].content,
+            "第18幕最新澄清结果：无误判。"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn clean_turn_for_persona_analysis_strips_dsml_tool_and_summary_nya_tags() {
+        use super::*;
+
+        let raw = concat!(
+            "<think_nya>内部推理</think_nya>\n",
+            "<｜DSML｜function_calls><｜DSML｜invoke name=\"search\">foo</｜DSML｜invoke></｜DSML｜function_calls>\n",
+            "<tool_call>{\"name\":\"roll\"}</tool_call>\n",
+            "<game>她推开雨夜的木门，轻轻放下怀表。</game>\n",
+            "<summary_nya>本轮总结喵</summary_nya>\n",
+            "<after_nya>额外附注喵</after_nya>"
+        );
+        let fp = TheaterPersonaFormatProtection::default();
+        let mut task = default_universal_persona_analyzer_config()
+            .tasks
+            .into_iter()
+            .next()
+            .unwrap();
+        task.read_tag_mode = "include".into();
+        task.read_tags = vec!["game".into()];
+
+        let cleaned = clean_turn_for_persona_analysis(raw, &task, &fp);
+        assert_eq!(cleaned, "她推开雨夜的木门，轻轻放下怀表。");
+        assert!(!cleaned.contains("DSML"));
+        assert!(!cleaned.contains("tool_call"));
+        assert!(!cleaned.contains("本轮总结喵"));
+        assert!(!cleaned.contains("额外附注喵"));
     }
 }

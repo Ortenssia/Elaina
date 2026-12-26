@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { elainaLineartFace } from "../../assets/grimoireAssets";
 import {
@@ -16,6 +16,7 @@ import { BUILTIN_FOLEY_PROFILES, theaterFoley } from "./theaterFoley";
 import type { TheaterTypographyConfig } from "./theaterTypography";
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
+import { Select } from "../ui/select";
 import { SyncArrowsIcon } from "./overlays/TheaterSyncModal";
 import {
   ChevronDownIcon,
@@ -194,6 +195,29 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
   const isCompactBar = Boolean(isCompactViewport || isMobileRuntime);
+  const customProviderOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const opts: Array<{ value: string; label: string }> = [];
+    const push = (provider: string | undefined | null) => {
+      const trimmed = (provider ?? "").trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      opts.push({ value: trimmed, label: trimmed });
+    };
+    for (const group of availableModelGroups) {
+      push(group.provider);
+    }
+    push(effectiveProvider);
+    push(manualProviderDraft);
+    return opts;
+  }, [availableModelGroups, effectiveProvider, manualProviderDraft]);
+  const resolvedManualProvider =
+    manualProviderDraft || effectiveProvider || availableModelGroups[0]?.provider || "";
+  const handleApplyManualModel = useCallback(() => {
+    const trimmed = manualModelDraft.trim();
+    if (!trimmed) return;
+    onSelectSessionModel(resolvedManualProvider || null, trimmed);
+  }, [manualModelDraft, onSelectSessionModel, resolvedManualProvider]);
   const consciousnessState: "off" | "on" | "running" = personaAnalyzerRunning
     ? "running"
     : consciousnessEnabled
@@ -226,6 +250,10 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
     if (!modelMenuOpen && !viewMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
+      const targetEl = target instanceof Element ? target : target.parentElement;
+      if (targetEl?.closest("[data-radix-popper-content-wrapper], [role='listbox']")) {
+        return;
+      }
       if (modelMenuOpen && !(modelMenuRef.current && modelMenuRef.current.contains(target))) {
         setModelMenuOpen(false);
       }
@@ -411,8 +439,8 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
               <div
                 className={
                   isCompactBar
-                    ? "theater-subpanel fixed left-2 right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] mx-auto max-w-[360px] max-h-[76dvh] overflow-y-auto rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
-                    : "theater-subpanel absolute left-2.5 top-full z-50 mt-1.5 w-[328px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                    ? "theater-subpanel fixed left-2 right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] mx-auto max-w-[376px] max-h-[76dvh] overflow-y-auto rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                    : "theater-subpanel absolute left-2.5 top-full z-50 mt-1.5 w-[368px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
                 }
               >
                 <div className="mb-2 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
@@ -504,23 +532,36 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 {/* Manual model ID entry for relay/custom models */}
                 <div className="mt-2.5 border-t border-[#E3D3B3] pt-2">
                   <div className="mb-1 text-[12px] text-[#7D6A50]">自定义指定模型 ID</div>
-                  <div className="flex gap-1.5">
+                  <div className="flex items-center gap-1.5">
+                    {customProviderOptions.length > 0 && (
+                      <Select
+                        tone="auto"
+                        size="xs"
+                        aria-label="自定义模型服务商"
+                        title="选择该自定义模型所属的服务商"
+                        value={resolvedManualProvider}
+                        onChange={(val) => setManualProviderDraft(val)}
+                        options={customProviderOptions}
+                        className="w-[104px] shrink-0 font-mono"
+                      />
+                    )}
                     <input
                       className="min-w-0 flex-1 rounded-[6px] border border-[#D4C2A2] bg-[#FFFDF8] px-2.5 py-1.5 font-mono text-[12px] text-[#2F2418] focus:border-[#9E3C3C] focus:outline-none"
                       placeholder="如 deepseek-chat / claude-sonnet-4"
                       value={manualModelDraft}
                       onChange={(e) => setManualModelDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter") return;
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        e.preventDefault();
+                        handleApplyManualModel();
+                      }}
                     />
                     <button
                       type="button"
                       disabled={!manualModelDraft.trim()}
-                      onClick={() =>
-                        onSelectSessionModel(
-                          manualProviderDraft || effectiveProvider || null,
-                          manualModelDraft.trim(),
-                        )
-                      }
-                      className="rounded-[6px] border border-[#8E3535] bg-[#8E3535] px-3 py-1.5 text-[12px] font-medium text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
+                      onClick={handleApplyManualModel}
+                      className="shrink-0 rounded-[6px] border border-[#8E3535] bg-[#8E3535] px-3 py-1.5 text-[12px] font-medium text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
                     >
                       应用
                     </button>
@@ -621,32 +662,63 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                   >
                     <button
                       type="button"
+                      aria-pressed={cardRenderModePref === "grimoire"}
                       onClick={() => onSetCardRenderMode("grimoire")}
-                      className={`rounded-[6px] py-1 transition-colors cursor-pointer ${
-                        cardRenderModePref === "grimoire" ||
-                        (cardRenderModePref === "auto" &&
-                          effectiveRenderPipeline === "grimoire")
+                      title={
+                        cardRenderModePref === "auto" &&
+                        effectiveRenderPipeline === "grimoire"
+                          ? "当前由自动模式启用书卷视图（点击固定为书卷视图）"
+                          : "固定使用书卷视图"
+                      }
+                      className={`inline-flex items-center justify-center gap-1 rounded-[6px] py-1 transition-colors cursor-pointer ${
+                        cardRenderModePref === "grimoire"
                           ? "bg-[#9E3B49] font-medium text-[#FDF8EE] shadow-xs"
-                          : "text-[#6D5B47] hover:text-[#2B231E]"
+                          : cardRenderModePref === "auto" &&
+                              effectiveRenderPipeline === "grimoire"
+                            ? "font-medium text-[#4B3A29] hover:text-[#2B231E]"
+                            : "text-[#6D5B47] hover:text-[#2B231E]"
                       }`}
                     >
-                      书卷视图
+                      {cardRenderModePref === "auto" &&
+                        effectiveRenderPipeline === "grimoire" && (
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#9E3B49]/75"
+                          />
+                        )}
+                      <span>书卷视图</span>
                     </button>
                     <button
                       type="button"
+                      aria-pressed={cardRenderModePref === "tavern_compat"}
                       onClick={() => onSetCardRenderMode("tavern_compat")}
-                      className={`rounded-[6px] py-1 transition-colors cursor-pointer ${
-                        cardRenderModePref === "tavern_compat" ||
-                        (cardRenderModePref === "auto" &&
-                          effectiveRenderPipeline === "tavern_compat")
+                      title={
+                        cardRenderModePref === "auto" &&
+                        effectiveRenderPipeline === "tavern_compat"
+                          ? "当前由自动模式启用酒馆原版（点击固定为酒馆原版）"
+                          : "固定使用酒馆原版"
+                      }
+                      className={`inline-flex items-center justify-center gap-1 rounded-[6px] py-1 transition-colors cursor-pointer ${
+                        cardRenderModePref === "tavern_compat"
                           ? "bg-[#38487E] font-medium text-[#FDF8EE] shadow-xs"
-                          : "text-[#6D5B47] hover:text-[#2B231E]"
+                          : cardRenderModePref === "auto" &&
+                              effectiveRenderPipeline === "tavern_compat"
+                            ? "font-medium text-[#4B3A29] hover:text-[#2B231E]"
+                            : "text-[#6D5B47] hover:text-[#2B231E]"
                       }`}
                     >
-                      酒馆原版
+                      {cardRenderModePref === "auto" &&
+                        effectiveRenderPipeline === "tavern_compat" && (
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#38487E]/75"
+                          />
+                        )}
+                      <span>酒馆原版</span>
                     </button>
                     <button
                       type="button"
+                      aria-pressed={cardRenderModePref === "auto"}
                       onClick={() => onSetCardRenderMode("auto")}
                       className={`rounded-[6px] py-1 transition-colors cursor-pointer ${
                         cardRenderModePref === "auto"
