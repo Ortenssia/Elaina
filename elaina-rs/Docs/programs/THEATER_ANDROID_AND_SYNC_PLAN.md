@@ -65,4 +65,4 @@ Build a lightweight, standalone offline Android edition of 《妮可冒险谭》
   - `node scripts/check-doc-links.mjs`: **PASSED**.
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`67.5 MB`, SHA-256 `FD22114EB5521ECE31B0C463B6C7D3BC2DC6FD191C8A98203510AE7323584084`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup in `Startup\.backup\elaina-tauri-debug.previous.exe`).
 - **Remaining Unverified Boundary**: Actual Ubuntu GitHub Actions `aarch64-linux-android` NDK cross-compile / APK install on a physical Android phone and real LAN/Tailscale + WebDAV PC↔phone sync transfer await cloud workflow execution and live device testing (only desktop host `cargo check -p elaina-theater-android`, loopback `sync_server` integration test, and `390x844` Playwright mobile checks ran locally).
-- **Commit**: Pending user review / Git publish instruction.
+- **Commit**: `1801808e` (initial push); follow-up CI fix replacing deprecated `android-actions/setup-android@v3` (`Failed to find package 'tools'`) with preinstalled `ubuntu-latest` `sdkmanager`.
