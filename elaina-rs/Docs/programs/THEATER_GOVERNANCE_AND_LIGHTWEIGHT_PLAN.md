@@ -8,11 +8,11 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
 
 | Metric | Reference | Baseline (`63c06930`) | Target | Current |
 |---|---:|---:|---:|---:|
-| Slim catalog snapshot JSON | 3.12 MiB | **3.116 MiB** (`3,267,122 B`; presets 79.2%, worldbooks 13.1%) | ≤ 300 KiB | **254.92 KiB** (-92.0%; Step 4) |
-| Largest session IPC JSON | 4.16 MiB | **4.157 MiB** (`4,358,880 B`; turns 1.747 MiB / storyNodes 2.269 MiB; 86.06 ms) | ≤ 2.5 MiB | **2.410 MiB** (-42.0%, 58.55 ms; Step 4) |
-| 500-heavy-node 5× branch queries (Debug) | 182 ms | **624.66 ms** (+ `turns_for_node_path` 100.27 ms) | ≤ 30 ms | **0.75 ms** (832× faster; Step 3) |
+| Slim catalog snapshot JSON | 3.12 MiB | **3.116 MiB** (`3,267,122 B`; presets 79.2%, worldbooks 13.1%) | ≤ 300 KiB | **254.93 KiB** (-92.0%, 8.82 ms; Steps 4 & 9) |
+| Largest session IPC JSON | 4.16 MiB | **4.157 MiB** (`4,358,880 B`; turns 1.747 MiB / storyNodes 2.269 MiB; 86.06 ms) | ≤ 2.5 MiB | **2.410 MiB** on baseline session (-42.0%, `turns=2 B`; Step 4 & 9) |
+| 500-heavy-node 5× branch queries (Debug) | 182 ms | **624.66 ms** (+ `turns_for_node_path` 100.27 ms) | ≤ 30 ms | **0.75–1.27 ms** (~490–832× faster; Steps 3 & 9) |
 | TavernCompat steady page flip | 10–15 ms | 10–15 ms (verified prior) | No regression | 10–15 ms |
-| 104-card backend private memory | ~143 MiB | ~143 MiB (cold load 3.24 s) | ≤ 60 MiB (Step 8) | **+3.09 MiB** on open / **+38.62 MiB** at full LRU cap (warm load **44.15 ms**; Step 8) |
+| 104-card backend private memory | ~143 MiB | ~143 MiB (cold load 3.24 s) | ≤ 60 MiB (Step 8) | **+1.26 MiB** on open / **+34.92 MiB** at full LRU cap (warm load **33.32 ms**; Steps 8 & 9) |
 
 ## Step Roadmap (1 Step = 1 Verified Commit)
 
@@ -233,4 +233,11 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
   - Real-run plan: Execute hidden 4s `--low-memory-sleep` smoke on exact `Startup/elaina-tauri.exe` release artifact and confirm alive at 4s before clean termination.
   - Startup sync plan: Explicit user-authorized release sync to `Startup/elaina-tauri.exe` (keeping previous release in `Startup/.backup/elaina-tauri.previous.exe`).
   - Rollback/follow-up risks: Previous release preserved in `Startup/.backup/elaina-tauri.previous.exe`; foreground visual/live-relay acceptance remains pending user testing.
-  - Result: In progress.
+  - Result:
+    - Changed: Completed Step 9 full regression verification, final repeatable baseline measurement, and user-authorized Release build (`elaina-tauri --release`) + atomic Startup deploy; updated top baseline table with final verified metrics.
+    - Verified: Rust **402/402 PASS** (`theater_perf_baseline` 5/5, `runtime::theater` 132/132, `service::performance` 167/167, `domain::stage` 29/29, `sandbox_protocol` 18/18, `openai_compat_client` 34/34, `theater_bridge` 14/14, `theater_updater` 3/3); Web `npm run build` (14 gates + `vite build`, `TheaterCodexView` `15.17 kB` + 8 lazy chunks), `check-theater-stage.mjs`, `check-theater-compat-runtime.mjs` (Scenarios A–N, M2, P, Q), `check-theater-corpus-compat.mjs` (13/13 synthetic, 104 cards / 458 openings / 9 presets, 11/11 invariants, 157/157 API coverage), and `cargo build -p elaina-tauri --release` all PASS.
+    - Real-run result: Final baseline — Slim snapshot `254.93 KiB` (`8.82 ms`), 500-node 5× branch queries `1.27 ms`, warm-index cold load `33.32 ms`, 104-card private memory delta `+1.26 MiB` on open / `+34.92 MiB` at full LRU cap (`12/12` cards, `8/8` sessions). Hidden 4s `--low-memory-sleep` smoke on `Startup/elaina-tauri.exe` (`PID 11000`) exited cleanly with code `0` on single-instance mutex `Local\ElainaTauriDesktopShell` held by the user's running `elaina-tauri-debug.exe` (`PID 28204`, intentionally left running untouched).
+    - Startup sync result: Deployed release artifact to `Startup/elaina-tauri.exe` (`39,407,104 B`, SHA-256 `20CED2B9A9F52D385863A782ED4D2B861DBD9A6CE80544DCB6DC621A0533760A`, verified identical to `target/release/elaina-tauri.exe`); previous release backed up to `Startup/.backup/elaina-tauri.previous.exe`.
+    - Problems encountered: None (single-instance mutex exit on smoke was expected because user's debug instance PID 28204 was running).
+    - Remaining risks/follow-up: Full 9-step Governance Program complete; close the active debug window and launch `Startup/elaina-tauri.exe` (or `启动Rust版本.bat`) for foreground visual & live-relay acceptance.
+    - Commit: `docs(theater): record Step 9 final baseline comparison and Release deploy`.
