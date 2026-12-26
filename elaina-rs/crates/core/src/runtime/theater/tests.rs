@@ -6506,3 +6506,667 @@ fn dispatched_trace_messages_elides_data_images_and_redacts_remote_urls() {
     assert!(!dispatched[1].content.contains("iVBORw0KGgo"));
     assert!(!dispatched[1].content.contains("TOPSECRET"));
 }
+
+#[test]
+fn p3a_universal_state_same_node_manual_edit_beats_stale_sidecar_while_unconflicted_merges() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p3a_univ_same_node_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    let leaf_id = sess.active_leaf_id.clone().unwrap();
+
+    // Seed initial state on Node N (`base_state` at sidecar launch time).
+    let mut initial = universal_state::TheaterUniversalWorldState::default();
+    let seed_patch = universal_state::parse_universal_state_patch(
+        r#"{
+            "scene": {
+                "timeLabel": "傍晚",
+                "weatherLabel": "晴",
+                "currentLocationId": "loc_inn",
+                "currentLocationName": "旅馆大厅"
+            },
+            "characters": [{
+                "id": "char_elaina",
+                "name": "伊蕾娜",
+                "present": true,
+                "mood": "平静",
+                "outfitOuter": "黑色旅行长袍"
+            }],
+            "relationships": [{
+                "id": "rel_elaina_player",
+                "sourceName": "伊蕾娜",
+                "targetName": "旅人",
+                "trust": 20,
+                "addPromises": ["还书"]
+            }]
+        }"#,
+    )
+    .unwrap();
+    universal_state::apply_universal_state_patch(&mut initial, &seed_patch, 100);
+    mgr.update_universal_status(
+        &sess.id,
+        Some(true),
+        None,
+        None,
+        None,
+        None,
+        Some(true),
+        Some(initial.clone()),
+    )
+    .unwrap();
+
+    // Capture launch snapshot (base_state, source_fingerprint, launch_manual_rev) BEFORE manual edits.
+    let (base_state, source_fp, launch_rev) = {
+        let mut catalog = mgr.lock_catalog();
+        let s = catalog.sessions.get_cloned(&sess.id).unwrap();
+        let base = s.resolve_branch_universal_state(Some(&leaf_id));
+        let fp = universal_state::story_node_content_fingerprint(&s, &leaf_id);
+        let rev = universal_state::current_manual_universal_rev();
+        (base, fp, rev)
+    };
+
+    // Simulate player manual edits while sidecar is in flight:
+    // 1) trust 20 -> 80, remove fulfilled promise "还书"
+    // 2) mood "平静" -> "警觉" -> "平静" (A -> B -> A manual edit!)
+    let mut edit1 = base_state.clone();
+    edit1.relationships[0].trust = Some(80);
+    edit1.relationships[0].promises.clear();
+    edit1.characters[0].mood = "警觉".into();
+    mgr.update_universal_status(
+        &sess.id,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(edit1.clone()),
+    )
+    .unwrap();
+
+    let mut edit2 = edit1.clone();
+    edit2.characters[0].mood = "平静".into();
+    mgr.update_universal_status(
+        &sess.id,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(edit2),
+    )
+    .unwrap();
+
+    // Stale sidecar patch arrives late with conflicting trust/promise/mood + unconflicted weather/outfitCondition/new promise.
+    let stale_patch = universal_state::parse_universal_state_patch(
+        r#"{
+            "scene": {
+                "weatherLabel": "阴雨"
+            },
+            "characters": [{
+                "id": "char_elaina",
+                "name": "伊蕾娜",
+                "mood": "焦虑",
+                "outfitCondition": "微湿"
+            }],
+            "relationships": [{
+                "id": "rel_elaina_player",
+                "sourceName": "伊蕾娜",
+                "targetName": "旅人",
+                "trust": 20,
+                "addPromises": ["还书", "明日赴约"]
+            }]
+        }"#,
+    )
+    .unwrap();
+
+    let (_updated_sess, persisted, applied) = mgr
+        .persist_universal_state_patch(
+            &sess.id,
+            &leaf_id,
+            Some(&base_state),
+            source_fp,
+            Some(launch_rev),
+            Some(&stale_patch),
+            200,
+            None,
+            false,
+        )
+        .unwrap();
+
+    assert!(applied >= 3);
+    // Conflicted fields MUST keep manual values.
+    assert_eq!(persisted.relationships[0].trust, Some(80));
+    assert!(
+        !persisted.relationships[0]
+            .promises
+            .iter()
+            .any(|p| p == "还书"),
+        "fulfilled promise must NOT be resurrected"
+    );
+    // A -> B -> A manual edit MUST stay protected.
+    assert_eq!(persisted.characters[0].mood, "平静");
+    // Unconflicted fields and genuinely new promises MUST still merge cleanly.
+    assert_eq!(persisted.scene.weather_label, "阴雨");
+    assert_eq!(persisted.characters[0].outfit_condition, "微湿");
+    assert!(persisted.relationships[0]
+        .promises
+        .iter()
+        .any(|p| p == "明日赴约"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p3a_universal_state_descendant_progress_survives_late_ancestor_sidecar_propagation() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p3a_univ_descendant_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    let root_id = sess.active_leaf_id.clone().unwrap();
+
+    let mut base_state = universal_state::TheaterUniversalWorldState::default();
+    let seed_patch = universal_state::parse_universal_state_patch(
+        r#"{
+            "scene": {
+                "timeLabel": "傍晚",
+                "weatherLabel": "晴",
+                "currentLocationId": "loc_inn",
+                "currentLocationName": "旅馆大厅"
+            },
+            "relationships": [{
+                "id": "rel_elaina_player",
+                "sourceName": "伊蕾娜",
+                "targetName": "旅人",
+                "trust": 20,
+                "addPromises": ["还书"]
+            }]
+        }"#,
+    )
+    .unwrap();
+    universal_state::apply_universal_state_patch(&mut base_state, &seed_patch, 100);
+
+    // Build tree: root -> node_n -> node_n1 (newer turn progress) and root -> node_sib (sibling).
+    let (source_fp, launch_rev) = {
+        let mut catalog = mgr.lock_catalog();
+        let target = catalog.sessions.get_mut(&sess.id).unwrap();
+        target.ensure_story_tree();
+        let tmpl = target.story_nodes[0].clone();
+        let mk = |id: &str, parent: &str| {
+            let mut n = tmpl.clone();
+            n.id = id.into();
+            n.parent_id = Some(parent.into());
+            n.stage_turn.id = id.into();
+            n
+        };
+        target.story_nodes.push(mk("node_n", &root_id));
+        target.story_nodes.push(mk("node_n1", "node_n"));
+        target.story_nodes.push(mk("node_sib", &root_id));
+        target.set_branch_universal_state("node_n", base_state.clone());
+
+        // Turn N+1 advances progress: trust 20 -> 80, fulfills "还书", moves to "二楼书房".
+        let mut n1_state = base_state.clone();
+        n1_state.relationships[0].trust = Some(80);
+        n1_state.relationships[0].promises.clear();
+        n1_state.scene.current_location_id = "loc_study".into();
+        n1_state.scene.current_location_name = "二楼书房".into();
+        target.set_branch_universal_state("node_n1", n1_state);
+        target.set_branch_universal_state("node_sib", base_state.clone());
+        target.active_leaf_id = Some("node_n1".into());
+
+        let fp = universal_state::story_node_content_fingerprint(target, "node_n");
+        let rev = universal_state::current_manual_universal_rev();
+        (fp, rev)
+    };
+
+    // Node N's stale sidecar arrives late and propagates to descendants.
+    let stale_patch = universal_state::parse_universal_state_patch(
+        r#"{
+            "scene": {
+                "weatherLabel": "微雨",
+                "currentLocationId": "loc_inn",
+                "currentLocationName": "旅馆大厅"
+            },
+            "relationships": [{
+                "id": "rel_elaina_player",
+                "sourceName": "伊蕾娜",
+                "targetName": "旅人",
+                "trust": 20,
+                "addPromises": ["还书"]
+            }]
+        }"#,
+    )
+    .unwrap();
+
+    let (updated_sess, _n_state, _applied) = mgr
+        .persist_universal_state_patch(
+            &sess.id,
+            "node_n",
+            Some(&base_state),
+            source_fp,
+            Some(launch_rev),
+            Some(&stale_patch),
+            250,
+            None,
+            false,
+        )
+        .unwrap();
+
+    // Descendant `node_n1` MUST preserve trust == 80, fulfilled promise, and "二楼书房",
+    // while cleanly receiving unconflicted `weatherLabel == "微雨"`.
+    let n1_after = updated_sess.resolve_branch_universal_state(Some("node_n1"));
+    assert_eq!(n1_after.relationships[0].trust, Some(80));
+    assert!(n1_after.relationships[0].promises.is_empty());
+    assert_eq!(n1_after.scene.current_location_name, "二楼书房");
+    assert_eq!(n1_after.scene.weather_label, "微雨");
+
+    // Sibling branch `node_sib` MUST remain 100% isolated.
+    let sib_after = updated_sess.resolve_branch_universal_state(Some("node_sib"));
+    assert_eq!(sib_after.scene.weather_label, "晴");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p3a_universal_state_discards_stale_sidecar_when_source_node_regenerated_or_deleted() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p3a_univ_regen_del_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    let root_id = sess.active_leaf_id.clone().unwrap();
+
+    let (base_state, orig_fp, launch_rev) = {
+        let mut catalog = mgr.lock_catalog();
+        let target = catalog.sessions.get_mut(&sess.id).unwrap();
+        target.ensure_story_tree();
+        let mut node_n = target.story_nodes[0].clone();
+        node_n.id = "node_n".into();
+        node_n.parent_id = Some(root_id.clone());
+        node_n.stage_turn.id = "node_n".into();
+        node_n.stage_turn.raw_output = Some("原始剧情正文".into());
+        target.story_nodes.push(node_n);
+        target.active_leaf_id = Some("node_n".into());
+        let base = target.resolve_branch_universal_state(Some("node_n"));
+        let fp = universal_state::story_node_content_fingerprint(target, "node_n");
+        (base, fp, universal_state::current_manual_universal_rev())
+    };
+    assert!(orig_fp.is_some());
+
+    // 1. In-place regeneration/edit changes node_n's content -> fingerprint mismatches -> discard!
+    {
+        let mut catalog = mgr.lock_catalog();
+        let target = catalog.sessions.get_mut(&sess.id).unwrap();
+        let node = target
+            .story_nodes
+            .iter_mut()
+            .find(|n| n.id == "node_n")
+            .unwrap();
+        node.stage_turn.raw_output = Some("重新生成的全新剧情正文".into());
+    }
+
+    let stale_patch = universal_state::parse_universal_state_patch(
+        r#"{ "scene": { "weatherLabel": "暴风雪" } }"#,
+    )
+    .unwrap();
+    let (after_regen, state_regen, applied_regen) = mgr
+        .persist_universal_state_patch(
+            &sess.id,
+            "node_n",
+            Some(&base_state),
+            orig_fp,
+            Some(launch_rev),
+            Some(&stale_patch),
+            300,
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(applied_regen, 0);
+    assert_eq!(state_regen.scene.weather_label, "");
+    assert_eq!(
+        after_regen
+            .resolve_branch_universal_state(Some("node_n"))
+            .scene
+            .weather_label,
+        ""
+    );
+
+    // Stale error writeback on regenerated node is also safely discarded.
+    let (after_err, _, _) = mgr
+        .persist_universal_state_patch(
+            &sess.id,
+            "node_n",
+            Some(&base_state),
+            orig_fp,
+            Some(launch_rev),
+            None,
+            301,
+            Some("stale timeout".into()),
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        after_err
+            .resolve_branch_universal_state(Some("node_n"))
+            .last_error,
+        None
+    );
+
+    // 2. Deleted source node -> discard cleanly!
+    {
+        let mut catalog = mgr.lock_catalog();
+        let target = catalog.sessions.get_mut(&sess.id).unwrap();
+        target.story_nodes.retain(|n| n.id != "node_n");
+        target.active_leaf_id = Some(root_id.clone());
+    }
+    let (_after_del, _state_del, applied_del) = mgr
+        .persist_universal_state_patch(
+            &sess.id,
+            "node_n",
+            Some(&base_state),
+            orig_fp,
+            Some(launch_rev),
+            Some(&stale_patch),
+            302,
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(applied_del, 0);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p3a_memory_tables_same_node_manual_edit_and_reordered_rows_beat_stale_sidecar() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p3a_mem_same_node_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    let leaf_id = sess.active_leaf_id.clone().unwrap();
+
+    // Seed tbl_quests with two rows at sidecar launch time.
+    let mut base_tables = default_theater_memory_tables();
+    let q_idx = base_tables
+        .iter()
+        .position(|t| t.id == "tbl_quests")
+        .unwrap();
+    base_tables[q_idx].rows.push(vec![
+        "找回钥匙".into(),
+        "艾莉".into(),
+        "今晚".into(),
+        "pending".into(),
+        "金币".into(),
+    ]);
+    base_tables[q_idx].rows.push(vec![
+        "护送商队".into(),
+        "镇长".into(),
+        "明早".into(),
+        "pending".into(),
+        "声望".into(),
+    ]);
+    mgr.update_memory_tables(
+        &sess.id,
+        Some(base_tables.clone()),
+        Some(true),
+        Some(true),
+        None,
+        false,
+        false,
+    )
+    .unwrap();
+
+    let (source_fp, launch_rev) = {
+        let mut catalog = mgr.lock_catalog();
+        let s = catalog.sessions.get_cloned(&sess.id).unwrap();
+        let fp = universal_state::story_node_content_fingerprint(&s, &leaf_id);
+        let rev = memory_ops::current_manual_memory_table_rev();
+        (fp, rev)
+    };
+
+    // While sidecar is in flight, player manually edits:
+    // 1) Prepends a new quest "采集草药" at index 0 (shifting "找回钥匙" from index 0 -> index 1!)
+    // 2) Marks "找回钥匙" status pending -> done
+    // 3) Deletes "护送商队"
+    // 4) Edits "找回钥匙" reward "金币" -> "宝石" -> "金币" (A -> B -> A manual edit!)
+    let mut edit1 = base_tables.clone();
+    edit1[q_idx].rows = vec![
+        vec![
+            "采集草药".into(),
+            "药师".into(),
+            "明日".into(),
+            "pending".into(),
+            "药水".into(),
+        ],
+        vec![
+            "找回钥匙".into(),
+            "艾莉".into(),
+            "今晚".into(),
+            "done".into(),
+            "宝石".into(),
+        ],
+    ];
+    mgr.update_memory_tables(&sess.id, Some(edit1.clone()), None, None, None, false, false)
+        .unwrap();
+
+    let mut edit2 = edit1.clone();
+    edit2[q_idx].rows[1][4] = "金币".into();
+    mgr.update_memory_tables(&sess.id, Some(edit2), None, None, None, false, false)
+        .unwrap();
+
+    // Late stale sidecar arrives referencing old base indices:
+    // - patch index 0 ("找回钥匙" in base): tries to revert status -> "pending", reward -> "铜币",
+    //   AND updates untouched deadline -> "午夜前"
+    // - update index 1 ("护送商队" in base): tries to resurrect deleted row!
+    // - add unrelated new quest "调查钟楼" (unconflicted!)
+    let stale_reply = json!([
+        {
+            "op": "patch",
+            "table": "tbl_quests",
+            "index": 0,
+            "patch": {
+                "当前进度": "pending",
+                "触发条件/期限": "午夜前",
+                "潜在代价或奖励": "铜币"
+            }
+        },
+        {
+            "op": "update",
+            "table": "tbl_quests",
+            "index": 1,
+            "row": ["护送商队", "镇长", "明早", "pending", "声望"]
+        },
+        {
+            "op": "add",
+            "table": "tbl_quests",
+            "row": ["调查钟楼", "艾莉", "三日内", "pending", "线索"]
+        }
+    ])
+    .to_string();
+
+    let mut sess_after = mgr.lock_catalog().sessions.get_cloned(&sess.id).unwrap();
+    let applied = memory_ops::apply_sidecar_delta_and_propagate_with_base(
+        &mut sess_after,
+        &leaf_id,
+        &stale_reply,
+        &base_tables,
+        source_fp,
+        Some((&sess.id, launch_rev)),
+    );
+    assert_eq!(applied, 2); // 1 untouched deadline cell patch + 1 new unrelated quest row
+
+    let quests = sess_after
+        .memory_tables
+        .iter()
+        .find(|t| t.id == "tbl_quests")
+        .unwrap();
+
+    // Row 0 ("采集草药") MUST NOT be corrupted by stale index=0 patch!
+    assert_eq!(quests.rows[0][0], "采集草药");
+    assert_eq!(quests.rows[0][2], "明日");
+    assert_eq!(quests.rows[0][3], "pending");
+
+    // "找回钥匙" MUST keep status == "done", keep reward == "金币" (A->B->A protected),
+    // and STILL accept untouched deadline == "午夜前"!
+    let key_row = quests.rows.iter().find(|r| r[0] == "找回钥匙").unwrap();
+    assert_eq!(key_row[3], "done");
+    assert_eq!(key_row[4], "金币");
+    assert_eq!(key_row[2], "午夜前");
+
+    // Deleted "护送商队" MUST NOT be resurrected!
+    assert!(!quests.rows.iter().any(|r| r[0] == "护送商队"));
+
+    // Unconflicted new row "调查钟楼" MUST merge cleanly!
+    assert!(quests.rows.iter().any(|r| r[0] == "调查钟楼"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p3a_memory_tables_descendant_progress_and_regenerated_or_deleted_source_node_guards() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_p3a_mem_desc_regen_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let mut sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    sess.ensure_story_tree();
+    sess.memory_table_enabled = true;
+    let root_id = sess.active_leaf_id.clone().unwrap();
+
+    let mut base_tables = default_theater_memory_tables();
+    let q_idx = base_tables
+        .iter()
+        .position(|t| t.id == "tbl_quests")
+        .unwrap();
+    base_tables[q_idx].rows.push(vec![
+        "找回钥匙".into(),
+        "艾莉".into(),
+        "今晚".into(),
+        "pending".into(),
+        "金币".into(),
+    ]);
+
+    let mut n1_tables = base_tables.clone();
+    n1_tables[q_idx].rows[0][3] = "done".into();
+
+    let tmpl = sess.story_nodes[0].clone();
+    let mk = |id: &str, parent: &str, raw: &str, mt: Option<Vec<TheaterMemoryTable>>| {
+        let mut n = tmpl.clone();
+        n.id = id.into();
+        n.parent_id = Some(parent.into());
+        n.stage_turn.id = id.into();
+        n.stage_turn.raw_output = Some(raw.into());
+        n.memory_tables = mt;
+        n
+    };
+    sess.story_nodes
+        .push(mk("node_n", &root_id, "第N幕原文", Some(base_tables.clone())));
+    sess.story_nodes
+        .push(mk("node_n1", "node_n", "第N+1幕：完成钥匙任务", Some(n1_tables.clone())));
+    sess.active_leaf_id = Some("node_n1".into());
+    sess.memory_tables = n1_tables.clone();
+
+    let orig_fp = universal_state::story_node_content_fingerprint(&sess, "node_n");
+    assert!(orig_fp.is_some());
+
+    // 1. Late stale sidecar for Node N arrives and propagates onto Node N+1:
+    //    Node N+1 MUST preserve `done` while still merging unconflicted new quest row.
+    let stale_reply = json!([
+        {
+            "op": "update",
+            "table": "tbl_quests",
+            "index": 0,
+            "row": ["找回钥匙", "艾莉", "今晚", "pending", "金币"]
+        },
+        {
+            "op": "add",
+            "table": "tbl_quests",
+            "row": ["寻找星尘", "伊蕾娜", "无期限", "pending", "魔力药水"]
+        }
+    ])
+    .to_string();
+
+    let applied = memory_ops::apply_sidecar_delta_and_propagate_with_base(
+        &mut sess,
+        "node_n",
+        &stale_reply,
+        &base_tables,
+        orig_fp,
+        None,
+    );
+    assert!(applied >= 1);
+
+    let n1_resolved = sess.resolve_branch_memory_tables(Some("node_n1"));
+    let n1_quests = n1_resolved
+        .iter()
+        .find(|t| t.id == "tbl_quests")
+        .unwrap();
+    let n1_key = n1_quests.rows.iter().find(|r| r[0] == "找回钥匙").unwrap();
+    assert_eq!(n1_key[3], "done", "descendant progress must NOT revert to pending");
+    assert!(n1_quests.rows.iter().any(|r| r[0] == "寻找星尘"));
+    let active_quests = sess
+        .memory_tables
+        .iter()
+        .find(|t| t.id == "tbl_quests")
+        .unwrap();
+    assert_eq!(
+        active_quests
+            .rows
+            .iter()
+            .find(|r| r[0] == "找回钥匙")
+            .unwrap()[3],
+        "done"
+    );
+
+    // 2. Regenerated source node (`node_n` content changed -> fingerprint mismatch) -> discard cleanly!
+    let before_regen = sess.memory_tables.clone();
+    sess.story_nodes
+        .iter_mut()
+        .find(|n| n.id == "node_n")
+        .unwrap()
+        .stage_turn
+        .raw_output = Some("第N幕重新生成后的正文".into());
+    let regen_reply = json!([
+        {
+            "op": "add",
+            "table": "tbl_quests",
+            "row": ["过时重绘污染任务", "未知", "无", "pending", "无"]
+        }
+    ])
+    .to_string();
+    let applied_regen = memory_ops::apply_sidecar_delta_and_propagate_with_base(
+        &mut sess,
+        "node_n",
+        &regen_reply,
+        &base_tables,
+        orig_fp,
+        None,
+    );
+    assert_eq!(applied_regen, 0);
+    assert_eq!(sess.memory_tables, before_regen);
+
+    // 3. Deleted source node -> discard cleanly!
+    sess.story_nodes.retain(|n| n.id != "node_n");
+    let applied_del = memory_ops::apply_sidecar_delta_and_propagate_with_base(
+        &mut sess,
+        "node_n",
+        &regen_reply,
+        &base_tables,
+        orig_fp,
+        None,
+    );
+    assert_eq!(applied_del, 0);
+    assert_eq!(sess.memory_tables, before_regen);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

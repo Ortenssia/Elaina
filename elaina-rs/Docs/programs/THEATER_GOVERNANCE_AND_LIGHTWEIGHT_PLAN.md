@@ -345,4 +345,4 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
     - Startup sync result: Pending `p0-p31-release-verifier` Release deploy.
     - Problems encountered: None.
     - Remaining risks/follow-up: Awaiting 6-way deep full-stack read-only audits & Release deploy.
-    - Commit: `fix(window): enforce real Win32 topmost policy and native mascot fallback (W-01..W-05)` + `fix(theater): guard universal_state and memory_tables against late stale sidecars (Phase 3A)` + `fix(theater): resolve 7 P0 UI stop-bleeding bugs (Phase 3 P3-1)`.
+    - Commit: `fix(window): enforce real Win32 topmost policy and native mascot fallback (W-01..W-05)` (`2c75d605`) + `fix(theater): guard universal_state and memory_tables against late stale sidecars (Phase 3A)` + `fix(theater): resolve 7 P0 UI stop-bleeding bugs (Phase 3 P3-1)`.

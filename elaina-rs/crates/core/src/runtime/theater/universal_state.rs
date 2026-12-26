@@ -17,7 +17,1716 @@ const MAX_UNIVERSAL_INCREMENTAL_FLOORS: usize = 12;
 const MAX_UNIVERSAL_INCREMENTAL_CHARS: usize = 10_000;
 const UNIVERSAL_STREAM_TIMEOUT_SECS: u64 = 75;
 const PENDING_UNIVERSAL_REFRESH_CAP: usize = 16;
+const MAX_UNIVERSAL_RECENT_EVENTS: usize = 16;
+const MAX_MANUAL_UNIVERSAL_TRACKER_ENTRIES: usize = 2048;
 const UNIVERSAL_NEUTRAL_FRAMING: &str = "以下为虚构交互小说的后台世界状态客观归档任务，仅输出符合 JSON 结构的增量状态补丁，严禁输出客套寒暄、解释文字或露骨内容。";
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ManualUniversalEditRecord {
+    pub(crate) field_revs: std::collections::HashMap<String, u64>,
+}
+
+static MANUAL_UNIVERSAL_REV_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static MANUAL_UNIVERSAL_EDITS: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<(String, String), ManualUniversalEditRecord>>,
+> = std::sync::OnceLock::new();
+
+fn manual_universal_edits_map(
+) -> &'static Mutex<std::collections::HashMap<(String, String), ManualUniversalEditRecord>> {
+    MANUAL_UNIVERSAL_EDITS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn current_manual_universal_rev() -> u64 {
+    MANUAL_UNIVERSAL_REV_SEQ.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn snapshot_manual_universal_record(
+    session_id: &str,
+    node_id: &str,
+) -> Option<ManualUniversalEditRecord> {
+    let map = manual_universal_edits_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.get(&(session_id.to_string(), node_id.to_string()))
+        .cloned()
+}
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= b as u64;
+        *hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    *hash ^= 0xff;
+    *hash = hash.wrapping_mul(0x0100_0000_01b3);
+}
+
+/// Deterministic content fingerprint of a story node so background sidecars can detect
+/// node deletion, in-place prose edits, or regeneration before persisting stale outputs.
+pub(crate) fn story_node_content_fingerprint(
+    session: &TheaterSession,
+    node_id: &str,
+) -> Option<u64> {
+    if node_id == "__root__" {
+        return session.story_nodes.is_empty().then_some(0);
+    }
+    let node = session.story_nodes.iter().find(|n| n.id == node_id)?;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv1a_update(&mut h, node.id.as_bytes());
+    if let Some(pid) = node.parent_id.as_deref() {
+        fnv1a_update(&mut h, pid.as_bytes());
+    }
+    if let Some(ui) = node.user_input.as_deref() {
+        fnv1a_update(&mut h, ui.as_bytes());
+    }
+    fnv1a_update(&mut h, node.stage_turn.id.as_bytes());
+    if let Some(raw) = node.stage_turn.raw_output.as_deref() {
+        fnv1a_update(&mut h, raw.as_bytes());
+    }
+    fnv1a_update(&mut h, &(node.stage_turn.beats.len() as u64).to_le_bytes());
+    for beat in &node.stage_turn.beats {
+        fnv1a_update(&mut h, beat.speaker_id.as_bytes());
+        fnv1a_update(&mut h, beat.display_text.as_bytes());
+    }
+    fnv1a_update(&mut h, node.created_at.as_bytes());
+    Some(h)
+}
+
+fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
+    opt.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn normalize_location_kind_local(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "region" | "area" | "zone" | "world" | "city" | "district" => "region".into(),
+        "building" | "house" | "manor" | "shop" | "inn" | "tower" | "sect" => "building".into(),
+        "landmark" | "plaza" | "bridge" | "street" | "park" => "landmark".into(),
+        _ => "room".into(),
+    }
+}
+
+fn deterministic_slug_id_local(prefix: &str, seed: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in seed.trim().to_ascii_lowercase().as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let ascii: String = seed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(20)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if ascii.is_empty() {
+        format!("{prefix}_{:08x}", hash & 0xffff_ffff)
+    } else {
+        format!("{prefix}_{ascii}_{:04x}", hash & 0xffff)
+    }
+}
+
+fn contains_ci(list: &[String], item: &str) -> bool {
+    let t = item.trim();
+    !t.is_empty() && list.iter().any(|s| s.trim().eq_ignore_ascii_case(t))
+}
+
+fn push_unique_ci_local(vec: &mut Vec<String>, item: &str) -> bool {
+    let trimmed = item.trim();
+    if trimmed.is_empty() || contains_ci(vec, trimmed) {
+        return false;
+    }
+    vec.push(trimmed.to_string());
+    true
+}
+
+fn remove_ci_local(vec: &mut Vec<String>, item: &str) -> bool {
+    let trimmed = item.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let before = vec.len();
+    vec.retain(|existing| !existing.trim().eq_ignore_ascii_case(trimmed));
+    vec.len() < before
+}
+
+fn canonical_rel_pair_key(src: &str, tgt: &str) -> String {
+    let a = src.trim().to_ascii_lowercase();
+    let b = tgt.trim().to_ascii_lowercase();
+    if a <= b {
+        format!("{a}::{b}")
+    } else {
+        format!("{b}::{a}")
+    }
+}
+
+fn find_location_index_local(
+    locations: &[TheaterUniversalLocationNode],
+    id: Option<&str>,
+    name: Option<&str>,
+) -> Option<usize> {
+    if let Some(lid) = non_empty_trimmed(id) {
+        if let Some(idx) = locations
+            .iter()
+            .position(|l| l.id.eq_ignore_ascii_case(lid))
+        {
+            return Some(idx);
+        }
+    }
+    if let Some(lname) = non_empty_trimmed(name) {
+        if let Some(idx) = locations
+            .iter()
+            .position(|l| l.name.eq_ignore_ascii_case(lname))
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn find_character_index_local(
+    characters: &[TheaterUniversalCharacterState],
+    id: Option<&str>,
+    name: Option<&str>,
+) -> Option<usize> {
+    if let Some(cid) = non_empty_trimmed(id) {
+        if let Some(idx) = characters
+            .iter()
+            .position(|c| c.id.eq_ignore_ascii_case(cid))
+        {
+            return Some(idx);
+        }
+    }
+    if let Some(cname) = non_empty_trimmed(name) {
+        if let Some(idx) = characters
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(cname))
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn find_relationship_index_local(
+    relationships: &[TheaterUniversalRelationship],
+    id: Option<&str>,
+    source_name: Option<&str>,
+    target_name: Option<&str>,
+) -> Option<usize> {
+    if let Some(rid) = non_empty_trimmed(id) {
+        if let Some(idx) = relationships
+            .iter()
+            .position(|r| r.id.eq_ignore_ascii_case(rid))
+        {
+            return Some(idx);
+        }
+    }
+    if let (Some(src), Some(tgt)) = (
+        non_empty_trimmed(source_name),
+        non_empty_trimmed(target_name),
+    ) {
+        if let Some(idx) = relationships.iter().position(|r| {
+            (r.source_name.eq_ignore_ascii_case(src) && r.target_name.eq_ignore_ascii_case(tgt))
+                || (r.source_name.eq_ignore_ascii_case(tgt)
+                    && r.target_name.eq_ignore_ascii_case(src))
+        }) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn mark_manual_keys(
+    rec: &mut ManualUniversalEditRecord,
+    rev: u64,
+    prefixes: &[String],
+    suffix: &str,
+) {
+    for p in prefixes {
+        if !p.is_empty() {
+            rec.field_revs.insert(format!("{p}.{suffix}"), rev);
+        }
+    }
+}
+
+fn record_manual_universal_edit(
+    session_id: &str,
+    node_id: &str,
+    prev: &TheaterUniversalWorldState,
+    next: &TheaterUniversalWorldState,
+) -> u64 {
+    let rev = MANUAL_UNIVERSAL_REV_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    let mut map = manual_universal_edits_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if map.len() >= MAX_MANUAL_UNIVERSAL_TRACKER_ENTRIES {
+        map.clear();
+    }
+    let rec = map
+        .entry((session_id.to_string(), node_id.to_string()))
+        .or_default();
+
+    // 1. Scene diffs
+    if prev.scene.time_label.trim() != next.scene.time_label.trim() {
+        rec.field_revs.insert("scene.time_label".into(), rev);
+    }
+    if prev.scene.weather_label.trim() != next.scene.weather_label.trim() {
+        rec.field_revs.insert("scene.weather_label".into(), rev);
+    }
+    if prev.scene.atmosphere.trim() != next.scene.atmosphere.trim() {
+        rec.field_revs.insert("scene.atmosphere".into(), rev);
+    }
+    if prev.scene.current_location_id.trim() != next.scene.current_location_id.trim() {
+        rec.field_revs
+            .insert("scene.current_location_id".into(), rev);
+    }
+    if prev.scene.current_location_name.trim() != next.scene.current_location_name.trim() {
+        rec.field_revs
+            .insert("scene.current_location_name".into(), rev);
+    }
+    for ev in &prev.scene.recent_events {
+        let s = ev.summary.trim();
+        if !s.is_empty()
+            && !next
+                .scene
+                .recent_events
+                .iter()
+                .any(|e| e.summary.trim().eq_ignore_ascii_case(s))
+        {
+            rec.field_revs
+                .insert(format!("scene.event:{}", s.to_ascii_lowercase()), rev);
+        }
+    }
+    for ev in &next.scene.recent_events {
+        let s = ev.summary.trim();
+        if !s.is_empty()
+            && !prev
+                .scene
+                .recent_events
+                .iter()
+                .any(|e| e.summary.trim().eq_ignore_ascii_case(s))
+        {
+            rec.field_revs
+                .insert(format!("scene.event:{}", s.to_ascii_lowercase()), rev);
+        }
+    }
+
+    // 2. Location diffs
+    let loc_prefixes = |loc: &TheaterUniversalLocationNode| -> Vec<String> {
+        let mut out = Vec::new();
+        if !loc.id.trim().is_empty() {
+            out.push(format!("loc:{}", loc.id.trim().to_ascii_lowercase()));
+        }
+        if !loc.name.trim().is_empty() {
+            let k = format!("loc:{}", loc.name.trim().to_ascii_lowercase());
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        out
+    };
+    for old_loc in &prev.locations {
+        let prefixes = loc_prefixes(old_loc);
+        let Some(idx) = find_location_index_local(
+            &next.locations,
+            non_empty_trimmed(Some(old_loc.id.as_str())),
+            non_empty_trimmed(Some(old_loc.name.as_str())),
+        ) else {
+            mark_manual_keys(rec, rev, &prefixes, "deleted");
+            continue;
+        };
+        let new_loc = &next.locations[idx];
+        let mut all_prefixes = prefixes;
+        for p in loc_prefixes(new_loc) {
+            if !all_prefixes.contains(&p) {
+                all_prefixes.push(p);
+            }
+        }
+        if old_loc.name.trim() != new_loc.name.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "name");
+        }
+        if old_loc.parent_id != new_loc.parent_id {
+            mark_manual_keys(rec, rev, &all_prefixes, "parent_id");
+        }
+        if old_loc.kind != new_loc.kind {
+            mark_manual_keys(rec, rev, &all_prefixes, "kind");
+        }
+        if old_loc.persistent_desc.trim() != new_loc.persistent_desc.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "persistent_desc");
+        }
+        if old_loc.visited != new_loc.visited {
+            mark_manual_keys(rec, rev, &all_prefixes, "visited");
+        }
+        for d in &old_loc.persistent_details {
+            if !contains_ci(&new_loc.persistent_details, d) {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &all_prefixes,
+                    &format!("detail:{}", d.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+        for d in &new_loc.persistent_details {
+            if !contains_ci(&old_loc.persistent_details, d) {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &all_prefixes,
+                    &format!("detail:{}", d.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+        for c in &old_loc.connected_to {
+            if !contains_ci(&new_loc.connected_to, c) {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &all_prefixes,
+                    &format!("conn:{}", c.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+        for c in &new_loc.connected_to {
+            if !contains_ci(&old_loc.connected_to, c) {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &all_prefixes,
+                    &format!("conn:{}", c.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+    }
+    for new_loc in &next.locations {
+        if find_location_index_local(
+            &prev.locations,
+            non_empty_trimmed(Some(new_loc.id.as_str())),
+            non_empty_trimmed(Some(new_loc.name.as_str())),
+        )
+        .is_none()
+        {
+            let prefixes = loc_prefixes(new_loc);
+            mark_manual_keys(rec, rev, &prefixes, "name");
+            if new_loc.parent_id.is_some() {
+                mark_manual_keys(rec, rev, &prefixes, "parent_id");
+            }
+            mark_manual_keys(rec, rev, &prefixes, "kind");
+            if !new_loc.persistent_desc.trim().is_empty() {
+                mark_manual_keys(rec, rev, &prefixes, "persistent_desc");
+            }
+            mark_manual_keys(rec, rev, &prefixes, "visited");
+            for d in &new_loc.persistent_details {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &prefixes,
+                    &format!("detail:{}", d.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+    }
+
+    // 3. Character diffs
+    let char_prefixes = |ch: &TheaterUniversalCharacterState| -> Vec<String> {
+        let mut out = Vec::new();
+        if !ch.id.trim().is_empty() {
+            out.push(format!("char:{}", ch.id.trim().to_ascii_lowercase()));
+        }
+        if !ch.name.trim().is_empty() {
+            let k = format!("char:{}", ch.name.trim().to_ascii_lowercase());
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        out
+    };
+    for old_ch in &prev.characters {
+        let prefixes = char_prefixes(old_ch);
+        let Some(idx) = find_character_index_local(
+            &next.characters,
+            non_empty_trimmed(Some(old_ch.id.as_str())),
+            non_empty_trimmed(Some(old_ch.name.as_str())),
+        ) else {
+            mark_manual_keys(rec, rev, &prefixes, "deleted");
+            continue;
+        };
+        let new_ch = &next.characters[idx];
+        let mut all_prefixes = prefixes;
+        for p in char_prefixes(new_ch) {
+            if !all_prefixes.contains(&p) {
+                all_prefixes.push(p);
+            }
+        }
+        if old_ch.name.trim() != new_ch.name.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "name");
+        }
+        if old_ch.present != new_ch.present {
+            mark_manual_keys(rec, rev, &all_prefixes, "present");
+        }
+        if old_ch.location_id.trim() != new_ch.location_id.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "location_id");
+        }
+        if old_ch.location_name.trim() != new_ch.location_name.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "location_name");
+        }
+        if old_ch.mood.trim() != new_ch.mood.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "mood");
+        }
+        if old_ch.outfit_outer.trim() != new_ch.outfit_outer.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "outfit_outer");
+        }
+        if old_ch.outfit_inner.trim() != new_ch.outfit_inner.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "outfit_inner");
+        }
+        if old_ch.outfit_accessories.trim() != new_ch.outfit_accessories.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "outfit_accessories");
+        }
+        if old_ch.outfit_condition.trim() != new_ch.outfit_condition.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "outfit_condition");
+        }
+        if old_ch.body_posture.trim() != new_ch.body_posture.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "body_posture");
+        }
+        if old_ch.body_condition.trim() != new_ch.body_condition.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "body_condition");
+        }
+        for item in &old_ch.inventory {
+            if !contains_ci(&new_ch.inventory, item) {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &all_prefixes,
+                    &format!("inv:{}", item.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+        for item in &new_ch.inventory {
+            if !contains_ci(&old_ch.inventory, item) {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &all_prefixes,
+                    &format!("inv:{}", item.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+        for (k, v) in &old_ch.theme_stats {
+            if new_ch.theme_stats.get(k) != Some(v) {
+                mark_manual_keys(rec, rev, &all_prefixes, &format!("stat:{k}"));
+            }
+        }
+        for (k, v) in &new_ch.theme_stats {
+            if old_ch.theme_stats.get(k) != Some(v) {
+                mark_manual_keys(rec, rev, &all_prefixes, &format!("stat:{k}"));
+            }
+        }
+    }
+    for new_ch in &next.characters {
+        if find_character_index_local(
+            &prev.characters,
+            non_empty_trimmed(Some(new_ch.id.as_str())),
+            non_empty_trimmed(Some(new_ch.name.as_str())),
+        )
+        .is_none()
+        {
+            let prefixes = char_prefixes(new_ch);
+            mark_manual_keys(rec, rev, &prefixes, "name");
+            mark_manual_keys(rec, rev, &prefixes, "present");
+            for (k, _) in &new_ch.theme_stats {
+                mark_manual_keys(rec, rev, &prefixes, &format!("stat:{k}"));
+            }
+            for item in &new_ch.inventory {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &prefixes,
+                    &format!("inv:{}", item.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+    }
+
+    // 4. Relationship diffs
+    let rel_prefixes = |rel: &TheaterUniversalRelationship| -> Vec<String> {
+        let mut out = Vec::new();
+        if !rel.id.trim().is_empty() {
+            out.push(format!("rel:{}", rel.id.trim().to_ascii_lowercase()));
+        }
+        if !rel.source_name.trim().is_empty() && !rel.target_name.trim().is_empty() {
+            let k = format!(
+                "rel:{}",
+                canonical_rel_pair_key(&rel.source_name, &rel.target_name)
+            );
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        out
+    };
+    for old_rel in &prev.relationships {
+        let prefixes = rel_prefixes(old_rel);
+        let Some(idx) = find_relationship_index_local(
+            &next.relationships,
+            non_empty_trimmed(Some(old_rel.id.as_str())),
+            non_empty_trimmed(Some(old_rel.source_name.as_str())),
+            non_empty_trimmed(Some(old_rel.target_name.as_str())),
+        ) else {
+            mark_manual_keys(rec, rev, &prefixes, "deleted");
+            continue;
+        };
+        let new_rel = &next.relationships[idx];
+        let mut all_prefixes = prefixes;
+        for p in rel_prefixes(new_rel) {
+            if !all_prefixes.contains(&p) {
+                all_prefixes.push(p);
+            }
+        }
+        if old_rel.role_label.trim() != new_rel.role_label.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "role_label");
+        }
+        if old_rel.address_term.trim() != new_rel.address_term.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "address_term");
+        }
+        if old_rel.affinity != new_rel.affinity {
+            mark_manual_keys(rec, rev, &all_prefixes, "affinity");
+        }
+        if old_rel.trust != new_rel.trust {
+            mark_manual_keys(rec, rev, &all_prefixes, "trust");
+        }
+        if old_rel.tension != new_rel.tension {
+            mark_manual_keys(rec, rev, &all_prefixes, "tension");
+        }
+        if old_rel.summary.trim() != new_rel.summary.trim() {
+            mark_manual_keys(rec, rev, &all_prefixes, "summary");
+        }
+        for p in &old_rel.promises {
+            if !contains_ci(&new_rel.promises, p) {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &all_prefixes,
+                    &format!("promise:{}", p.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+        for p in &new_rel.promises {
+            if !contains_ci(&old_rel.promises, p) {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &all_prefixes,
+                    &format!("promise:{}", p.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+    }
+    for new_rel in &next.relationships {
+        if find_relationship_index_local(
+            &prev.relationships,
+            non_empty_trimmed(Some(new_rel.id.as_str())),
+            non_empty_trimmed(Some(new_rel.source_name.as_str())),
+            non_empty_trimmed(Some(new_rel.target_name.as_str())),
+        )
+        .is_none()
+        {
+            let prefixes = rel_prefixes(new_rel);
+            if new_rel.affinity.is_some() {
+                mark_manual_keys(rec, rev, &prefixes, "affinity");
+            }
+            if new_rel.trust.is_some() {
+                mark_manual_keys(rec, rev, &prefixes, "trust");
+            }
+            if new_rel.tension.is_some() {
+                mark_manual_keys(rec, rev, &prefixes, "tension");
+            }
+            for p in &new_rel.promises {
+                mark_manual_keys(
+                    rec,
+                    rev,
+                    &prefixes,
+                    &format!("promise:{}", p.trim().to_ascii_lowercase()),
+                );
+            }
+        }
+    }
+
+    rev
+}
+
+fn any_manual_touched(
+    manual_guard: Option<(&ManualUniversalEditRecord, u64)>,
+    keys: &[String],
+) -> bool {
+    let Some((rec, base_rev)) = manual_guard else {
+        return false;
+    };
+    keys.iter()
+        .any(|k| rec.field_revs.get(k).copied().unwrap_or(0) > base_rev)
+}
+
+fn overwrite_str_if_untouched(
+    current_slot: &mut String,
+    base_val: &str,
+    incoming: Option<&str>,
+    manual_guard: Option<(&ManualUniversalEditRecord, u64)>,
+    keys: &[String],
+) -> bool {
+    let Some(val) = non_empty_trimmed(incoming) else {
+        return false;
+    };
+    if current_slot.trim() == val {
+        return false;
+    }
+    if any_manual_touched(manual_guard, keys) {
+        return false;
+    }
+    if current_slot.trim() != base_val.trim() {
+        return false;
+    }
+    *current_slot = val.to_string();
+    true
+}
+
+fn overwrite_opt_i32_if_untouched(
+    current_slot: &mut Option<i32>,
+    base_val: Option<i32>,
+    incoming: Option<i32>,
+    manual_guard: Option<(&ManualUniversalEditRecord, u64)>,
+    keys: &[String],
+) -> bool {
+    let Some(v) = incoming else {
+        return false;
+    };
+    if *current_slot == Some(v) {
+        return false;
+    }
+    if any_manual_touched(manual_guard, keys) {
+        return false;
+    }
+    if *current_slot != base_val {
+        return false;
+    }
+    *current_slot = Some(v);
+    true
+}
+
+fn overwrite_bool_if_untouched(
+    current_slot: &mut bool,
+    base_val: bool,
+    incoming: Option<bool>,
+    manual_guard: Option<(&ManualUniversalEditRecord, u64)>,
+    keys: &[String],
+) -> bool {
+    let Some(v) = incoming else {
+        return false;
+    };
+    if *current_slot == v {
+        return false;
+    }
+    if any_manual_touched(manual_guard, keys) {
+        return false;
+    }
+    if *current_slot != base_val {
+        return false;
+    }
+    *current_slot = v;
+    true
+}
+
+fn build_prefixed_keys(prefixes: &[String], suffix: &str) -> Vec<String> {
+    prefixes
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("{p}.{suffix}"))
+        .collect()
+}
+
+/// 3-way conflict-safe merge of a background sidecar `TheaterUniversalStatePatch` against a
+/// `base` snapshot captured at request launch time (plus optional per-field manual-edit guard):
+/// - Scalar fields update ONLY when `current` still equals `base` and was not manually edited.
+/// - Entities, promises, inventory items, location details, and events that existed in `base`
+///   and were removed in `current` are NEVER resurrected by a stale sidecar patch.
+/// - Unconflicted additions and untouched fields still merge cleanly.
+pub(crate) fn apply_universal_state_patch_with_base(
+    state: &mut TheaterUniversalWorldState,
+    base: &TheaterUniversalWorldState,
+    patch: &TheaterUniversalStatePatch,
+    now_ts: u64,
+    manual_guard: Option<(&ManualUniversalEditRecord, u64)>,
+) -> usize {
+    let mut changes = 0usize;
+
+    // 1. Locations
+    let mut pending_connections: Vec<(String, Vec<String>)> = Vec::new();
+    for loc_patch in &patch.locations {
+        let patch_id = non_empty_trimmed(loc_patch.id.as_deref());
+        let patch_name = non_empty_trimmed(loc_patch.name.as_deref());
+        if patch_id.is_none() && patch_name.is_none() {
+            continue;
+        }
+        let base_idx = find_location_index_local(&base.locations, patch_id, patch_name);
+        let curr_idx = find_location_index_local(&state.locations, patch_id, patch_name);
+
+        let mut candidate_prefixes = Vec::new();
+        if let Some(id) = patch_id {
+            candidate_prefixes.push(format!("loc:{}", id.to_ascii_lowercase()));
+        }
+        if let Some(name) = patch_name {
+            let k = format!("loc:{}", name.to_ascii_lowercase());
+            if !candidate_prefixes.contains(&k) {
+                candidate_prefixes.push(k);
+            }
+        }
+        if let Some(bi) = base_idx {
+            let b = &base.locations[bi];
+            for raw in [&b.id, &b.name] {
+                if !raw.trim().is_empty() {
+                    let k = format!("loc:{}", raw.trim().to_ascii_lowercase());
+                    if !candidate_prefixes.contains(&k) {
+                        candidate_prefixes.push(k);
+                    }
+                }
+            }
+        }
+
+        // Deleted-entity protection: existed in base (or manually deleted) and absent in current -> never resurrect.
+        if curr_idx.is_none()
+            && (base_idx.is_some()
+                || any_manual_touched(
+                    manual_guard,
+                    &build_prefixed_keys(&candidate_prefixes, "deleted"),
+                ))
+        {
+            continue;
+        }
+
+        let (idx, newly_created) = if let Some(existing_idx) = curr_idx {
+            (existing_idx, false)
+        } else {
+            let new_name = patch_name
+                .or(patch_id)
+                .unwrap_or("未命名地点")
+                .to_string();
+            let new_id = patch_id
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| deterministic_slug_id_local("loc", &new_name));
+            let visited = loc_patch.visited.unwrap_or(true);
+            state.locations.push(TheaterUniversalLocationNode {
+                id: new_id,
+                name: new_name,
+                parent_id: None,
+                kind: loc_patch
+                    .kind
+                    .as_deref()
+                    .map(normalize_location_kind_local)
+                    .unwrap_or_else(|| "room".into()),
+                connected_to: Vec::new(),
+                persistent_desc: String::new(),
+                persistent_details: Vec::new(),
+                visited,
+                last_visited_at: if visited { Some(now_ts) } else { None },
+            });
+            changes += 1;
+            (state.locations.len() - 1, true)
+        };
+
+        let base_loc = base_idx.map(|i| &base.locations[i]).or_else(|| {
+            let cur = &state.locations[idx];
+            find_location_index_local(
+                &base.locations,
+                non_empty_trimmed(Some(cur.id.as_str())),
+                non_empty_trimmed(Some(cur.name.as_str())),
+            )
+            .map(|i| &base.locations[i])
+        });
+
+        let node_id = state.locations[idx].id.clone();
+        let node_name = state.locations[idx].name.clone();
+        for raw in [&node_id, &node_name] {
+            if !raw.trim().is_empty() {
+                let k = format!("loc:{}", raw.trim().to_ascii_lowercase());
+                if !candidate_prefixes.contains(&k) {
+                    candidate_prefixes.push(k);
+                }
+            }
+        }
+
+        {
+            let node = &mut state.locations[idx];
+            let base_name = base_loc.map(|b| b.name.as_str()).unwrap_or("");
+            if !newly_created
+                && overwrite_str_if_untouched(
+                    &mut node.name,
+                    base_name,
+                    patch_name,
+                    manual_guard,
+                    &build_prefixed_keys(&candidate_prefixes, "name"),
+                )
+            {
+                changes += 1;
+            }
+            if let Some(pid) = non_empty_trimmed(loc_patch.parent_id.as_deref()) {
+                let base_parent = base_loc.and_then(|b| b.parent_id.as_deref());
+                let untouched = node.parent_id.as_deref() == base_parent
+                    && !any_manual_touched(
+                        manual_guard,
+                        &build_prefixed_keys(&candidate_prefixes, "parent_id"),
+                    );
+                if untouched
+                    && !pid.eq_ignore_ascii_case(&node.id)
+                    && node.parent_id.as_deref() != Some(pid)
+                {
+                    node.parent_id = Some(pid.to_string());
+                    changes += 1;
+                }
+            }
+            if !newly_created {
+                if let Some(raw_kind) = non_empty_trimmed(loc_patch.kind.as_deref()) {
+                    let norm = normalize_location_kind_local(raw_kind);
+                    let base_kind = base_loc.map(|b| b.kind.as_str()).unwrap_or("room");
+                    if node.kind == base_kind
+                        && node.kind != norm
+                        && !any_manual_touched(
+                            manual_guard,
+                            &build_prefixed_keys(&candidate_prefixes, "kind"),
+                        )
+                    {
+                        node.kind = norm;
+                        changes += 1;
+                    }
+                }
+            }
+            let base_desc = base_loc.map(|b| b.persistent_desc.as_str()).unwrap_or("");
+            if overwrite_str_if_untouched(
+                &mut node.persistent_desc,
+                base_desc,
+                loc_patch.persistent_desc.as_deref(),
+                manual_guard,
+                &build_prefixed_keys(&candidate_prefixes, "persistent_desc"),
+            ) {
+                changes += 1;
+            }
+            for detail in &loc_patch.append_details {
+                let d_trim = detail.trim();
+                if d_trim.is_empty() {
+                    continue;
+                }
+                let in_base = base_loc
+                    .map(|b| contains_ci(&b.persistent_details, d_trim))
+                    .unwrap_or(false);
+                let in_curr = contains_ci(&node.persistent_details, d_trim);
+                if in_base && !in_curr {
+                    continue;
+                }
+                if any_manual_touched(
+                    manual_guard,
+                    &build_prefixed_keys(
+                        &candidate_prefixes,
+                        &format!("detail:{}", d_trim.to_ascii_lowercase()),
+                    ),
+                ) {
+                    continue;
+                }
+                if push_unique_ci_local(&mut node.persistent_details, d_trim) {
+                    changes += 1;
+                }
+            }
+            for detail in &loc_patch.remove_details {
+                let d_trim = detail.trim();
+                if d_trim.is_empty() {
+                    continue;
+                }
+                let in_base = base_loc
+                    .map(|b| contains_ci(&b.persistent_details, d_trim))
+                    .unwrap_or(false);
+                if !in_base {
+                    // Detail was freshly added by user or newer turn -> do not delete with stale patch.
+                    continue;
+                }
+                if any_manual_touched(
+                    manual_guard,
+                    &build_prefixed_keys(
+                        &candidate_prefixes,
+                        &format!("detail:{}", d_trim.to_ascii_lowercase()),
+                    ),
+                ) {
+                    continue;
+                }
+                if remove_ci_local(&mut node.persistent_details, d_trim) {
+                    changes += 1;
+                }
+            }
+            if !newly_created {
+                if let Some(base_l) = base_loc {
+                    if overwrite_bool_if_untouched(
+                        &mut node.visited,
+                        base_l.visited,
+                        loc_patch.visited,
+                        manual_guard,
+                        &build_prefixed_keys(&candidate_prefixes, "visited"),
+                    ) {
+                        changes += 1;
+                        if node.visited {
+                            node.last_visited_at = Some(now_ts);
+                        }
+                    }
+                }
+            }
+        }
+        if !loc_patch.connect_to.is_empty() {
+            pending_connections.push((node_id, loc_patch.connect_to.clone()));
+        }
+    }
+
+    // Resolve `parent_id` if it referred to a parent location's `name`.
+    let loc_id_name_pairs: Vec<(String, String)> = state
+        .locations
+        .iter()
+        .map(|l| (l.id.clone(), l.name.clone()))
+        .collect();
+    for node in &mut state.locations {
+        if let Some(ref pid) = node.parent_id {
+            let matches_id = loc_id_name_pairs
+                .iter()
+                .any(|(id, _)| id.eq_ignore_ascii_case(pid));
+            if !matches_id {
+                if let Some((resolved_id, _)) = loc_id_name_pairs
+                    .iter()
+                    .find(|(_, name)| name.eq_ignore_ascii_case(pid))
+                {
+                    if !resolved_id.eq_ignore_ascii_case(&node.id) {
+                        node.parent_id = Some(resolved_id.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // Apply bidirectional connections without resurrecting deleted locations or severed links.
+    for (src_id, targets) in pending_connections {
+        let base_src = find_location_index_local(&base.locations, Some(&src_id), None)
+            .map(|i| &base.locations[i]);
+        for raw_target in targets {
+            let target_trim = raw_target.trim();
+            if target_trim.is_empty() {
+                continue;
+            }
+            let target_idx = find_location_index_local(
+                &state.locations,
+                Some(target_trim),
+                Some(target_trim),
+            );
+            let target_in_base = find_location_index_local(
+                &base.locations,
+                Some(target_trim),
+                Some(target_trim),
+            );
+            if target_idx.is_none() && target_in_base.is_some() {
+                // Target location existed in base and was deleted in current.
+                continue;
+            }
+            let canonical_target_id = target_idx
+                .map(|i| state.locations[i].id.clone())
+                .unwrap_or_else(|| target_trim.to_string());
+            if canonical_target_id.eq_ignore_ascii_case(&src_id) {
+                continue;
+            }
+            if let Some(src_idx) = find_location_index_local(&state.locations, Some(&src_id), None)
+            {
+                let link_was_in_base = base_src
+                    .map(|b| contains_ci(&b.connected_to, &canonical_target_id))
+                    .unwrap_or(false);
+                let link_in_curr =
+                    contains_ci(&state.locations[src_idx].connected_to, &canonical_target_id);
+                let src_prefixes = vec![format!("loc:{}", src_id.to_ascii_lowercase())];
+                let manually_touched = any_manual_touched(
+                    manual_guard,
+                    &build_prefixed_keys(
+                        &src_prefixes,
+                        &format!("conn:{}", canonical_target_id.to_ascii_lowercase()),
+                    ),
+                );
+                if !(link_was_in_base && !link_in_curr) && !manually_touched {
+                    if push_unique_ci_local(
+                        &mut state.locations[src_idx].connected_to,
+                        &canonical_target_id,
+                    ) {
+                        changes += 1;
+                    }
+                }
+            }
+            if let Some(t_idx) = target_idx {
+                let base_tgt = target_in_base.map(|i| &base.locations[i]);
+                let rev_was_in_base = base_tgt
+                    .map(|b| contains_ci(&b.connected_to, &src_id))
+                    .unwrap_or(false);
+                let rev_in_curr = contains_ci(&state.locations[t_idx].connected_to, &src_id);
+                let tgt_prefixes = vec![format!(
+                    "loc:{}",
+                    state.locations[t_idx].id.to_ascii_lowercase()
+                )];
+                let manually_touched = any_manual_touched(
+                    manual_guard,
+                    &build_prefixed_keys(
+                        &tgt_prefixes,
+                        &format!("conn:{}", src_id.to_ascii_lowercase()),
+                    ),
+                );
+                if !(rev_was_in_base && !rev_in_curr) && !manually_touched {
+                    if push_unique_ci_local(&mut state.locations[t_idx].connected_to, &src_id) {
+                        changes += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Scene state & safe location reconciliation
+    let mut events_to_add: Vec<TheaterUniversalEventPatch> = Vec::new();
+    let mut scene_loc_updated = false;
+    let mut patch_loc_id: Option<String> = None;
+    let mut patch_loc_name: Option<String> = None;
+    if let Some(scene_patch) = &patch.scene {
+        if overwrite_str_if_untouched(
+            &mut state.scene.time_label,
+            &base.scene.time_label,
+            scene_patch.time_label.as_deref(),
+            manual_guard,
+            &["scene.time_label".to_string()],
+        ) {
+            changes += 1;
+        }
+        if overwrite_str_if_untouched(
+            &mut state.scene.weather_label,
+            &base.scene.weather_label,
+            scene_patch.weather_label.as_deref(),
+            manual_guard,
+            &["scene.weather_label".to_string()],
+        ) {
+            changes += 1;
+        }
+        if overwrite_str_if_untouched(
+            &mut state.scene.atmosphere,
+            &base.scene.atmosphere,
+            scene_patch.atmosphere.as_deref(),
+            manual_guard,
+            &["scene.atmosphere".to_string()],
+        ) {
+            changes += 1;
+        }
+
+        let scene_loc_untouched = state.scene.current_location_id.trim()
+            == base.scene.current_location_id.trim()
+            && state.scene.current_location_name.trim() == base.scene.current_location_name.trim()
+            && !any_manual_touched(
+                manual_guard,
+                &[
+                    "scene.current_location_id".to_string(),
+                    "scene.current_location_name".to_string(),
+                ],
+            );
+
+        if scene_loc_untouched {
+            patch_loc_id = non_empty_trimmed(scene_patch.current_location_id.as_deref())
+                .map(ToOwned::to_owned);
+            patch_loc_name = non_empty_trimmed(scene_patch.current_location_name.as_deref())
+                .map(ToOwned::to_owned);
+            // Do not move scene into a location that existed in base and was explicitly deleted.
+            let target_deleted = (patch_loc_id.is_some() || patch_loc_name.is_some())
+                && find_location_index_local(
+                    &state.locations,
+                    patch_loc_id.as_deref(),
+                    patch_loc_name.as_deref(),
+                )
+                .is_none()
+                && find_location_index_local(
+                    &base.locations,
+                    patch_loc_id.as_deref(),
+                    patch_loc_name.as_deref(),
+                )
+                .is_some();
+            if !target_deleted {
+                if let Some(ref pid) = patch_loc_id {
+                    if state.scene.current_location_id != *pid {
+                        state.scene.current_location_id = pid.clone();
+                        changes += 1;
+                        scene_loc_updated = true;
+                    }
+                }
+                if let Some(ref pname) = patch_loc_name {
+                    if state.scene.current_location_name != *pname {
+                        state.scene.current_location_name = pname.clone();
+                        changes += 1;
+                        scene_loc_updated = true;
+                    }
+                }
+            }
+        }
+
+        events_to_add.extend(scene_patch.add_events.iter().cloned());
+    }
+    events_to_add.extend(patch.add_events.iter().cloned());
+
+    if scene_loc_updated {
+        let (lookup_id, lookup_name) = match (patch_loc_id.as_deref(), patch_loc_name.as_deref()) {
+            (None, Some(new_name)) => (None, Some(new_name.to_string())),
+            (Some(new_id), None) => (Some(new_id.to_string()), None),
+            (Some(new_id), Some(new_name)) => {
+                (Some(new_id.to_string()), Some(new_name.to_string()))
+            }
+            (None, None) => (None, None),
+        };
+        if lookup_id.is_some() || lookup_name.is_some() {
+            if let Some(existing_idx) = find_location_index_local(
+                &state.locations,
+                lookup_id.as_deref(),
+                lookup_name.as_deref(),
+            ) {
+                let loc = &mut state.locations[existing_idx];
+                loc.visited = true;
+                loc.last_visited_at = Some(now_ts);
+                state.scene.current_location_id = loc.id.clone();
+                if patch_loc_name.is_none() || state.scene.current_location_name.trim().is_empty() {
+                    state.scene.current_location_name = loc.name.clone();
+                }
+            } else {
+                let stub_name = lookup_name
+                    .clone()
+                    .or_else(|| lookup_id.clone())
+                    .unwrap_or_else(|| "当前地点".into());
+                let stub_id = lookup_id
+                    .clone()
+                    .unwrap_or_else(|| deterministic_slug_id_local("loc", &stub_name));
+                state.scene.current_location_id = stub_id.clone();
+                state.scene.current_location_name = stub_name.clone();
+                state.locations.push(TheaterUniversalLocationNode {
+                    id: stub_id,
+                    name: stub_name,
+                    parent_id: None,
+                    kind: "room".into(),
+                    connected_to: Vec::new(),
+                    persistent_desc: String::new(),
+                    persistent_details: Vec::new(),
+                    visited: true,
+                    last_visited_at: Some(now_ts),
+                });
+                changes += 1;
+            }
+        }
+    }
+
+    // 3. Characters
+    for ch_patch in &patch.characters {
+        let patch_id = non_empty_trimmed(ch_patch.id.as_deref());
+        let patch_name = non_empty_trimmed(ch_patch.name.as_deref());
+        if patch_id.is_none() && patch_name.is_none() {
+            continue;
+        }
+        let base_idx = find_character_index_local(&base.characters, patch_id, patch_name);
+        let curr_idx = find_character_index_local(&state.characters, patch_id, patch_name);
+
+        let mut candidate_prefixes = Vec::new();
+        if let Some(id) = patch_id {
+            candidate_prefixes.push(format!("char:{}", id.to_ascii_lowercase()));
+        }
+        if let Some(name) = patch_name {
+            let k = format!("char:{}", name.to_ascii_lowercase());
+            if !candidate_prefixes.contains(&k) {
+                candidate_prefixes.push(k);
+            }
+        }
+        if let Some(bi) = base_idx {
+            let b = &base.characters[bi];
+            for raw in [&b.id, &b.name] {
+                if !raw.trim().is_empty() {
+                    let k = format!("char:{}", raw.trim().to_ascii_lowercase());
+                    if !candidate_prefixes.contains(&k) {
+                        candidate_prefixes.push(k);
+                    }
+                }
+            }
+        }
+
+        if curr_idx.is_none()
+            && (base_idx.is_some()
+                || any_manual_touched(
+                    manual_guard,
+                    &build_prefixed_keys(&candidate_prefixes, "deleted"),
+                ))
+        {
+            continue;
+        }
+
+        let (idx, newly_created) = if let Some(existing_idx) = curr_idx {
+            (existing_idx, false)
+        } else {
+            let new_name = patch_name
+                .or(patch_id)
+                .unwrap_or("未命名角色")
+                .to_string();
+            let new_id = patch_id
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| deterministic_slug_id_local("char", &new_name));
+            state.characters.push(TheaterUniversalCharacterState {
+                id: new_id,
+                name: new_name,
+                present: ch_patch.present.unwrap_or(true),
+                ..Default::default()
+            });
+            changes += 1;
+            (state.characters.len() - 1, true)
+        };
+
+        let base_ch = base_idx.map(|i| &base.characters[i]).or_else(|| {
+            let cur = &state.characters[idx];
+            find_character_index_local(
+                &base.characters,
+                non_empty_trimmed(Some(cur.id.as_str())),
+                non_empty_trimmed(Some(cur.name.as_str())),
+            )
+            .map(|i| &base.characters[i])
+        });
+
+        let cur_id = state.characters[idx].id.clone();
+        let cur_name = state.characters[idx].name.clone();
+        for raw in [&cur_id, &cur_name] {
+            if !raw.trim().is_empty() {
+                let k = format!("char:{}", raw.trim().to_ascii_lowercase());
+                if !candidate_prefixes.contains(&k) {
+                    candidate_prefixes.push(k);
+                }
+            }
+        }
+
+        let ch = &mut state.characters[idx];
+        let base_name = base_ch.map(|b| b.name.as_str()).unwrap_or("");
+        if !newly_created
+            && overwrite_str_if_untouched(
+                &mut ch.name,
+                base_name,
+                patch_name,
+                manual_guard,
+                &build_prefixed_keys(&candidate_prefixes, "name"),
+            )
+        {
+            changes += 1;
+        }
+        if !newly_created {
+            if let Some(bc) = base_ch {
+                if overwrite_bool_if_untouched(
+                    &mut ch.present,
+                    bc.present,
+                    ch_patch.present,
+                    manual_guard,
+                    &build_prefixed_keys(&candidate_prefixes, "present"),
+                ) {
+                    changes += 1;
+                }
+            }
+        }
+
+        let base_loc_id = base_ch.map(|b| b.location_id.as_str()).unwrap_or("");
+        let base_loc_name = base_ch.map(|b| b.location_name.as_str()).unwrap_or("");
+        let char_loc_untouched = ch.location_id.trim() == base_loc_id.trim()
+            && ch.location_name.trim() == base_loc_name.trim()
+            && !any_manual_touched(
+                manual_guard,
+                &build_prefixed_keys(&candidate_prefixes, "location_id"),
+            )
+            && !any_manual_touched(
+                manual_guard,
+                &build_prefixed_keys(&candidate_prefixes, "location_name"),
+            );
+        if char_loc_untouched {
+            if let Some(lid) = non_empty_trimmed(ch_patch.location_id.as_deref()) {
+                if ch.location_id != lid {
+                    ch.location_id = lid.to_string();
+                    changes += 1;
+                }
+            }
+            if let Some(lname) = non_empty_trimmed(ch_patch.location_name.as_deref()) {
+                if ch.location_name != lname {
+                    ch.location_name = lname.to_string();
+                    changes += 1;
+                }
+            }
+        }
+
+        macro_rules! merge_ch_str {
+            ($field:ident, $key:literal) => {
+                if overwrite_str_if_untouched(
+                    &mut ch.$field,
+                    base_ch.map(|b| b.$field.as_str()).unwrap_or(""),
+                    ch_patch.$field.as_deref(),
+                    manual_guard,
+                    &build_prefixed_keys(&candidate_prefixes, $key),
+                ) {
+                    changes += 1;
+                }
+            };
+        }
+        merge_ch_str!(mood, "mood");
+        merge_ch_str!(outfit_outer, "outfit_outer");
+        merge_ch_str!(outfit_inner, "outfit_inner");
+        merge_ch_str!(outfit_accessories, "outfit_accessories");
+        merge_ch_str!(outfit_condition, "outfit_condition");
+        merge_ch_str!(body_posture, "body_posture");
+        merge_ch_str!(body_condition, "body_condition");
+
+        for item in &ch_patch.add_inventory {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let in_base = base_ch
+                .map(|b| contains_ci(&b.inventory, trimmed))
+                .unwrap_or(false);
+            let in_curr = contains_ci(&ch.inventory, trimmed);
+            if in_base && !in_curr {
+                continue;
+            }
+            if any_manual_touched(
+                manual_guard,
+                &build_prefixed_keys(
+                    &candidate_prefixes,
+                    &format!("inv:{}", trimmed.to_ascii_lowercase()),
+                ),
+            ) {
+                continue;
+            }
+            if push_unique_ci_local(&mut ch.inventory, trimmed) {
+                changes += 1;
+            }
+        }
+        for item in &ch_patch.remove_inventory {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let in_base = base_ch
+                .map(|b| contains_ci(&b.inventory, trimmed))
+                .unwrap_or(false);
+            if !in_base {
+                continue;
+            }
+            if any_manual_touched(
+                manual_guard,
+                &build_prefixed_keys(
+                    &candidate_prefixes,
+                    &format!("inv:{}", trimmed.to_ascii_lowercase()),
+                ),
+            ) {
+                continue;
+            }
+            if remove_ci_local(&mut ch.inventory, trimmed) {
+                changes += 1;
+            }
+        }
+        for (stat_k, stat_v) in &ch_patch.theme_stats {
+            let k = stat_k.trim();
+            let v = stat_v.trim();
+            if k.is_empty() || v.is_empty() {
+                continue;
+            }
+            if any_manual_touched(
+                manual_guard,
+                &build_prefixed_keys(&candidate_prefixes, &format!("stat:{k}")),
+            ) {
+                continue;
+            }
+            let base_val = base_ch.and_then(|b| b.theme_stats.get(k));
+            let curr_val = ch.theme_stats.get(k);
+            if curr_val == base_val && curr_val.map(String::as_str) != Some(v) {
+                ch.theme_stats.insert(k.to_string(), v.to_string());
+                changes += 1;
+            }
+        }
+
+        if ch.present && ch.location_id.trim().is_empty() && ch.location_name.trim().is_empty() {
+            if !state.scene.current_location_id.trim().is_empty() {
+                ch.location_id = state.scene.current_location_id.clone();
+            }
+            if !state.scene.current_location_name.trim().is_empty() {
+                ch.location_name = state.scene.current_location_name.clone();
+            }
+        } else if let Some(loc_idx) = find_location_index_local(
+            &state.locations,
+            non_empty_trimmed(Some(ch.location_id.as_str())),
+            non_empty_trimmed(Some(ch.location_name.as_str())),
+        ) {
+            if ch.location_id.trim().is_empty() {
+                ch.location_id = state.locations[loc_idx].id.clone();
+            }
+            if ch.location_name.trim().is_empty() {
+                ch.location_name = state.locations[loc_idx].name.clone();
+            }
+        }
+    }
+
+    // 4. Relationships
+    for rel_patch in &patch.relationships {
+        let patch_id = non_empty_trimmed(rel_patch.id.as_deref());
+        let src = non_empty_trimmed(rel_patch.source_name.as_deref());
+        let tgt = non_empty_trimmed(rel_patch.target_name.as_deref());
+        if patch_id.is_none() && (src.is_none() || tgt.is_none()) {
+            continue;
+        }
+        let base_idx = find_relationship_index_local(&base.relationships, patch_id, src, tgt);
+        let curr_idx = find_relationship_index_local(&state.relationships, patch_id, src, tgt);
+
+        let mut candidate_prefixes = Vec::new();
+        if let Some(id) = patch_id {
+            candidate_prefixes.push(format!("rel:{}", id.to_ascii_lowercase()));
+        }
+        if let (Some(s), Some(t)) = (src, tgt) {
+            let k = format!("rel:{}", canonical_rel_pair_key(s, t));
+            if !candidate_prefixes.contains(&k) {
+                candidate_prefixes.push(k);
+            }
+        }
+        if let Some(bi) = base_idx {
+            let b = &base.relationships[bi];
+            if !b.id.trim().is_empty() {
+                let k = format!("rel:{}", b.id.trim().to_ascii_lowercase());
+                if !candidate_prefixes.contains(&k) {
+                    candidate_prefixes.push(k);
+                }
+            }
+            if !b.source_name.trim().is_empty() && !b.target_name.trim().is_empty() {
+                let k = format!(
+                    "rel:{}",
+                    canonical_rel_pair_key(&b.source_name, &b.target_name)
+                );
+                if !candidate_prefixes.contains(&k) {
+                    candidate_prefixes.push(k);
+                }
+            }
+        }
+
+        if curr_idx.is_none()
+            && (base_idx.is_some()
+                || any_manual_touched(
+                    manual_guard,
+                    &build_prefixed_keys(&candidate_prefixes, "deleted"),
+                ))
+        {
+            continue;
+        }
+
+        let idx = if let Some(existing_idx) = curr_idx {
+            existing_idx
+        } else {
+            let s_name = src.unwrap_or("未知").to_string();
+            let t_name = tgt.unwrap_or("未知").to_string();
+            let new_id = patch_id
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| deterministic_slug_id_local("rel", &format!("{s_name}_{t_name}")));
+            state.relationships.push(TheaterUniversalRelationship {
+                id: new_id,
+                source_name: s_name,
+                target_name: t_name,
+                ..Default::default()
+            });
+            changes += 1;
+            state.relationships.len() - 1
+        };
+
+        let base_rel = base_idx.map(|i| &base.relationships[i]).or_else(|| {
+            let cur = &state.relationships[idx];
+            find_relationship_index_local(
+                &base.relationships,
+                non_empty_trimmed(Some(cur.id.as_str())),
+                non_empty_trimmed(Some(cur.source_name.as_str())),
+                non_empty_trimmed(Some(cur.target_name.as_str())),
+            )
+            .map(|i| &base.relationships[i])
+        });
+
+        let cur_id = state.relationships[idx].id.clone();
+        let cur_src = state.relationships[idx].source_name.clone();
+        let cur_tgt = state.relationships[idx].target_name.clone();
+        if !cur_id.trim().is_empty() {
+            let k = format!("rel:{}", cur_id.trim().to_ascii_lowercase());
+            if !candidate_prefixes.contains(&k) {
+                candidate_prefixes.push(k);
+            }
+        }
+        if !cur_src.trim().is_empty() && !cur_tgt.trim().is_empty() {
+            let k = format!("rel:{}", canonical_rel_pair_key(&cur_src, &cur_tgt));
+            if !candidate_prefixes.contains(&k) {
+                candidate_prefixes.push(k);
+            }
+        }
+
+        let rel = &mut state.relationships[idx];
+        if overwrite_str_if_untouched(
+            &mut rel.role_label,
+            base_rel.map(|b| b.role_label.as_str()).unwrap_or(""),
+            rel_patch.role_label.as_deref(),
+            manual_guard,
+            &build_prefixed_keys(&candidate_prefixes, "role_label"),
+        ) {
+            changes += 1;
+        }
+        if overwrite_str_if_untouched(
+            &mut rel.address_term,
+            base_rel.map(|b| b.address_term.as_str()).unwrap_or(""),
+            rel_patch.address_term.as_deref(),
+            manual_guard,
+            &build_prefixed_keys(&candidate_prefixes, "address_term"),
+        ) {
+            changes += 1;
+        }
+        if overwrite_opt_i32_if_untouched(
+            &mut rel.affinity,
+            base_rel.and_then(|b| b.affinity),
+            rel_patch.affinity,
+            manual_guard,
+            &build_prefixed_keys(&candidate_prefixes, "affinity"),
+        ) {
+            changes += 1;
+        }
+        if overwrite_opt_i32_if_untouched(
+            &mut rel.trust,
+            base_rel.and_then(|b| b.trust),
+            rel_patch.trust,
+            manual_guard,
+            &build_prefixed_keys(&candidate_prefixes, "trust"),
+        ) {
+            changes += 1;
+        }
+        if overwrite_opt_i32_if_untouched(
+            &mut rel.tension,
+            base_rel.and_then(|b| b.tension),
+            rel_patch.tension,
+            manual_guard,
+            &build_prefixed_keys(&candidate_prefixes, "tension"),
+        ) {
+            changes += 1;
+        }
+        if overwrite_str_if_untouched(
+            &mut rel.summary,
+            base_rel.map(|b| b.summary.as_str()).unwrap_or(""),
+            rel_patch.summary.as_deref(),
+            manual_guard,
+            &build_prefixed_keys(&candidate_prefixes, "summary"),
+        ) {
+            changes += 1;
+        }
+        for p in &rel_patch.add_promises {
+            let trimmed = p.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let in_base = base_rel
+                .map(|b| contains_ci(&b.promises, trimmed))
+                .unwrap_or(false);
+            let in_curr = contains_ci(&rel.promises, trimmed);
+            if in_base && !in_curr {
+                // Promise was fulfilled/removed since launch -> NEVER resurrect!
+                continue;
+            }
+            if any_manual_touched(
+                manual_guard,
+                &build_prefixed_keys(
+                    &candidate_prefixes,
+                    &format!("promise:{}", trimmed.to_ascii_lowercase()),
+                ),
+            ) {
+                continue;
+            }
+            if push_unique_ci_local(&mut rel.promises, trimmed) {
+                changes += 1;
+            }
+        }
+        for p in &rel_patch.remove_promises {
+            let trimmed = p.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let in_base = base_rel
+                .map(|b| contains_ci(&b.promises, trimmed))
+                .unwrap_or(false);
+            if !in_base {
+                // Promise was newly added after launch -> do not remove with stale patch.
+                continue;
+            }
+            if any_manual_touched(
+                manual_guard,
+                &build_prefixed_keys(
+                    &candidate_prefixes,
+                    &format!("promise:{}", trimmed.to_ascii_lowercase()),
+                ),
+            ) {
+                continue;
+            }
+            if remove_ci_local(&mut rel.promises, trimmed) {
+                changes += 1;
+            }
+        }
+    }
+
+    // 5. Recent events
+    for (idx, ev) in events_to_add.into_iter().enumerate() {
+        let summary = ev.summary.trim().to_string();
+        if summary.is_empty() {
+            continue;
+        }
+        if state
+            .scene
+            .recent_events
+            .iter()
+            .any(|existing| existing.summary.trim().eq_ignore_ascii_case(&summary))
+        {
+            continue;
+        }
+        let was_in_base = base
+            .scene
+            .recent_events
+            .iter()
+            .any(|existing| existing.summary.trim().eq_ignore_ascii_case(&summary));
+        if was_in_base {
+            // Event existed at launch and was explicitly removed -> do not resurrect.
+            continue;
+        }
+        if any_manual_touched(
+            manual_guard,
+            &[format!("scene.event:{}", summary.to_ascii_lowercase())],
+        ) {
+            continue;
+        }
+        let id = non_empty_trimmed(ev.id.as_deref())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("evt_{now_ts}_{idx}"));
+        let time_label = non_empty_trimmed(ev.time_label.as_deref())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| state.scene.time_label.clone());
+        let location_name = non_empty_trimmed(ev.location_name.as_deref())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| state.scene.current_location_name.clone());
+        let mut participants = Vec::new();
+        for p in ev.participants {
+            push_unique_ci_local(&mut participants, &p);
+        }
+        state.scene.recent_events.push(TheaterUniversalEventRecord {
+            id,
+            time_label,
+            location_name,
+            summary,
+            participants,
+        });
+        changes += 1;
+    }
+    if state.scene.recent_events.len() > MAX_UNIVERSAL_RECENT_EVENTS {
+        let excess = state.scene.recent_events.len() - MAX_UNIVERSAL_RECENT_EVENTS;
+        state.scene.recent_events.drain(..excess);
+    }
+
+    if changes > 0 {
+        state.last_updated_at = Some(now_ts);
+    }
+    changes
+}
 
 fn unix_now_secs() -> u64 {
     Utc::now().timestamp().max(0) as u64
@@ -491,6 +2200,8 @@ impl TheaterManager {
                     .map(ToOwned::to_owned)
                     .or_else(|| target.active_leaf_id.clone())
                     .unwrap_or_else(|| "__root__".to_string());
+                let prev_state = target.resolve_branch_universal_state(Some(&leaf_id));
+                record_manual_universal_edit(session_id, &leaf_id, &prev_state, &next_state);
                 next_state.last_updated_at = Some(unix_now_secs());
                 next_state.last_error = None;
                 target.set_branch_universal_state(&leaf_id, next_state);
@@ -631,18 +2342,22 @@ impl TheaterManager {
         Err(last_err.unwrap_or_else(|| AppError::Other("通用世界状态推演请求失败。".into())))
     }
 
-    fn persist_universal_state_patch(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn persist_universal_state_patch(
         &self,
         session_id: &str,
         resolved_leaf_id: &str,
+        base_state: Option<&TheaterUniversalWorldState>,
+        expected_source_fingerprint: Option<u64>,
+        base_manual_rev: Option<u64>,
         patch: Option<&TheaterUniversalStatePatch>,
         now_ts: u64,
         last_error: Option<String>,
         enable_if_unconfigured: bool,
     ) -> Result<(TheaterSession, TheaterUniversalWorldState, usize)> {
         let mut catalog = self.lock_catalog();
-        // Guard against deleted branch node while the sidecar LLM was in-flight (clean read first
-        // so missing-node early return never leaks a dirty LRU pin).
+        // Guard against deleted OR regenerated/edited branch node while the sidecar LLM was
+        // in-flight (clean read first so early return never leaks a dirty LRU pin).
         if resolved_leaf_id != "__root__" {
             let mut session_check = catalog
                 .sessions
@@ -651,11 +2366,10 @@ impl TheaterManager {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             session_check.ensure_story_tree();
-            if !session_check
-                .story_nodes
-                .iter()
-                .any(|n| n.id == resolved_leaf_id)
-            {
+            let live_fp = story_node_content_fingerprint(&session_check, resolved_leaf_id);
+            let stale_source = live_fp.is_none()
+                || expected_source_fingerprint.is_some_and(|exp| live_fp != Some(exp));
+            if stale_source {
                 let fallback_state = session_check
                     .resolve_branch_universal_state(session_check.active_leaf_id.as_deref());
                 return Ok((session_check, fallback_state, 0));
@@ -672,9 +2386,21 @@ impl TheaterManager {
         let mut latest_state = target.resolve_branch_universal_state(Some(resolved_leaf_id));
         let mut applied_changes = 0usize;
         if let Some(p) = patch {
-            applied_changes = apply_universal_state_patch(&mut latest_state, p, now_ts);
+            let manual_rec = base_manual_rev
+                .and_then(|_| snapshot_manual_universal_record(session_id, resolved_leaf_id));
+            applied_changes = if let Some(base) = base_state {
+                let guard = manual_rec
+                    .as_ref()
+                    .zip(base_manual_rev)
+                    .map(|(rec, rev)| (rec, rev));
+                apply_universal_state_patch_with_base(&mut latest_state, base, p, now_ts, guard)
+            } else {
+                apply_universal_state_patch(&mut latest_state, p, now_ts)
+            };
             latest_state.last_analyzed_node_id = Some(resolved_leaf_id.to_string());
-            latest_state.last_updated_at = Some(now_ts);
+            if applied_changes > 0 || latest_state.last_updated_at.is_none() {
+                latest_state.last_updated_at = Some(now_ts);
+            }
             latest_state.last_error = None;
             if enable_if_unconfigured && target.universal_status_config.is_none() {
                 target.universal_status_config = Some(TheaterUniversalStatusConfig {
@@ -688,13 +2414,30 @@ impl TheaterManager {
         target.set_branch_universal_state(resolved_leaf_id, latest_state.clone());
 
         // Forward-propagate patch onto any descendant node that already has its own
-        // `branch_universal_states` snapshot (e.g. concurrent manual edit on a newer turn)
-        // while keeping sibling branches 100% isolated.
+        // `branch_universal_states` snapshot using base-snapshot conflict comparison so
+        // newer turns or manual edits on descendants are NEVER clobbered while unconflicted
+        // fields still merge cleanly and sibling branches stay 100% isolated.
         if let Some(p) = patch {
             if target.branch_universal_states.len() > 1 {
                 for cid in target.descendant_ids_of(resolved_leaf_id) {
                     if let Some(desc_state) = target.branch_universal_states.get_mut(&cid) {
-                        let _ = apply_universal_state_patch(desc_state, p, now_ts);
+                        if let Some(base) = base_state {
+                            let desc_manual_rec = base_manual_rev
+                                .and_then(|_| snapshot_manual_universal_record(session_id, &cid));
+                            let desc_guard = desc_manual_rec
+                                .as_ref()
+                                .zip(base_manual_rev)
+                                .map(|(rec, rev)| (rec, rev));
+                            let _ = apply_universal_state_patch_with_base(
+                                desc_state,
+                                base,
+                                p,
+                                now_ts,
+                                desc_guard,
+                            );
+                        } else {
+                            let _ = apply_universal_state_patch(desc_state, p, now_ts);
+                        }
                         desc_state.last_error = None;
                     }
                 }
@@ -769,8 +2512,10 @@ impl TheaterManager {
             leaf_id,
             status_cfg,
             current_state,
+            launch_manual_rev,
         ) = {
             let mut catalog = self.lock_catalog();
+            let launch_manual_rev = current_manual_universal_rev();
             let (leaf_id, current_state, status_cfg, session_clone) = {
                 let mut session = catalog
                     .sessions
@@ -808,6 +2553,7 @@ impl TheaterManager {
                 leaf_id,
                 status_cfg,
                 current_state,
+                launch_manual_rev,
             )
         };
 
@@ -816,6 +2562,7 @@ impl TheaterManager {
             return Err(AppError::Parse("当前篇章尚无可供采集世界状态的剧情节点。".into()));
         }
         let resolved_leaf_id = leaf_id.unwrap_or_else(|| branch_nodes.last().unwrap().id.clone());
+        let source_fingerprint = story_node_content_fingerprint(&session, &resolved_leaf_id);
 
         // When manually triggered on an already-analyzed leaf, re-scan recent window so
         // manual "更新状态" always refreshes cleanly.
@@ -850,6 +2597,9 @@ impl TheaterManager {
                     let _ = self.persist_universal_state_patch(
                         session_id,
                         &resolved_leaf_id,
+                        Some(&current_state),
+                        source_fingerprint,
+                        Some(launch_manual_rev),
                         None,
                         unix_now_secs(),
                         Some(msg.clone()),
@@ -904,6 +2654,9 @@ impl TheaterManager {
                 let _ = self.persist_universal_state_patch(
                     session_id,
                     &resolved_leaf_id,
+                    Some(&current_state),
+                    source_fingerprint,
+                    Some(launch_manual_rev),
                     None,
                     unix_now_secs(),
                     Some(msg.clone()),
@@ -926,6 +2679,9 @@ impl TheaterManager {
                 let _ = self.persist_universal_state_patch(
                     session_id,
                     &resolved_leaf_id,
+                    Some(&current_state),
+                    source_fingerprint,
+                    Some(launch_manual_rev),
                     None,
                     unix_now_secs(),
                     Some(err_msg.clone()),
@@ -947,6 +2703,9 @@ impl TheaterManager {
             .persist_universal_state_patch(
                 session_id,
                 &resolved_leaf_id,
+                Some(&current_state),
+                source_fingerprint,
+                Some(launch_manual_rev),
                 Some(&patch),
                 now_ts,
                 None,

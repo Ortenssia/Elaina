@@ -3,6 +3,747 @@
 use super::*;
 
 pub(crate) const PENDING_MEMORY_REFRESH_CAP: usize = 16;
+const MAX_MANUAL_MEMORY_TABLE_TRACKER_ENTRIES: usize = 2048;
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ManualMemoryTableEditRecord {
+    pub(crate) field_revs: std::collections::HashMap<String, u64>,
+}
+
+static MANUAL_MEMORY_TABLE_REV_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static MANUAL_MEMORY_TABLE_EDITS: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<(String, String), ManualMemoryTableEditRecord>>,
+> = std::sync::OnceLock::new();
+
+fn manual_memory_table_edits_map(
+) -> &'static Mutex<std::collections::HashMap<(String, String), ManualMemoryTableEditRecord>> {
+    MANUAL_MEMORY_TABLE_EDITS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn current_manual_memory_table_rev() -> u64 {
+    MANUAL_MEMORY_TABLE_REV_SEQ.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn snapshot_manual_memory_table_record(
+    session_id: &str,
+    node_id: &str,
+) -> Option<ManualMemoryTableEditRecord> {
+    let map = manual_memory_table_edits_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.get(&(session_id.to_string(), node_id.to_string()))
+        .cloned()
+}
+
+fn is_manual_memory_key_touched(
+    manual_guard: Option<(&ManualMemoryTableEditRecord, u64)>,
+    key: &str,
+) -> bool {
+    let Some((rec, base_rev)) = manual_guard else {
+        return false;
+    };
+    rec.field_revs.get(key).copied().unwrap_or(0) > base_rev
+}
+
+fn memory_table_row_identity(table_id: &str, row: &[String]) -> Option<String> {
+    if table_id == "tbl_scene" {
+        return Some("__singleton__".to_string());
+    }
+    if table_id == "tbl_events" {
+        if let Some(summary) = row.get(2).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return Some(summary.to_ascii_lowercase());
+        }
+        let joined: String = row
+            .iter()
+            .map(|c| c.trim().to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join("|");
+        return (!joined.replace('|', "").is_empty()).then_some(joined);
+    }
+    row.first()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+}
+
+fn find_memory_row_by_identity(
+    table_id: &str,
+    rows: &[Vec<String>],
+    identity: &str,
+) -> Option<usize> {
+    if table_id == "tbl_scene" {
+        return (!rows.is_empty()).then_some(0);
+    }
+    rows.iter()
+        .position(|r| memory_table_row_identity(table_id, r).as_deref() == Some(identity))
+}
+
+fn record_manual_memory_table_edit(
+    session_id: &str,
+    node_id: &str,
+    prev: &[TheaterMemoryTable],
+    next: &[TheaterMemoryTable],
+) -> u64 {
+    let rev = MANUAL_MEMORY_TABLE_REV_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    let mut map = manual_memory_table_edits_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if map.len() >= MAX_MANUAL_MEMORY_TABLE_TRACKER_ENTRIES {
+        map.clear();
+    }
+    let rec = map
+        .entry((session_id.to_string(), node_id.to_string()))
+        .or_default();
+
+    for old_tbl in prev {
+        let Some(new_tbl) = next.iter().find(|t| t.id == old_tbl.id) else {
+            continue;
+        };
+        for old_row in &old_tbl.rows {
+            let Some(rk) = memory_table_row_identity(&old_tbl.id, old_row) else {
+                continue;
+            };
+            let Some(new_idx) = find_memory_row_by_identity(&new_tbl.id, &new_tbl.rows, &rk) else {
+                rec.field_revs
+                    .insert(format!("tbl:{}.row:{rk}.deleted", old_tbl.id), rev);
+                continue;
+            };
+            let new_row = &new_tbl.rows[new_idx];
+            let max_cols = old_row.len().max(new_row.len());
+            for c in 0..max_cols {
+                let ov = old_row.get(c).map(|s| s.trim()).unwrap_or("");
+                let nv = new_row.get(c).map(|s| s.trim()).unwrap_or("");
+                if ov != nv {
+                    rec.field_revs
+                        .insert(format!("tbl:{}.row:{rk}.col:{c}", old_tbl.id), rev);
+                }
+            }
+        }
+        for new_row in &new_tbl.rows {
+            let Some(rk) = memory_table_row_identity(&new_tbl.id, new_row) else {
+                continue;
+            };
+            if find_memory_row_by_identity(&old_tbl.id, &old_tbl.rows, &rk).is_none() {
+                rec.field_revs
+                    .insert(format!("tbl:{}.row:{rk}.added", new_tbl.id), rev);
+                for (c, val) in new_row.iter().enumerate() {
+                    if !val.trim().is_empty() {
+                        rec.field_revs
+                            .insert(format!("tbl:{}.row:{rk}.col:{c}", new_tbl.id), rev);
+                    }
+                }
+            }
+        }
+    }
+    rev
+}
+
+fn find_memory_table_index(tables: &[TheaterMemoryTable], key: &str) -> Option<usize> {
+    if let Some(pos) = tables
+        .iter()
+        .position(|t| t.id.eq_ignore_ascii_case(key) || t.name == key)
+    {
+        return Some(pos);
+    }
+    let lower = key.to_ascii_lowercase();
+    if let Some(pos) = tables.iter().position(|t| {
+        t.name.to_ascii_lowercase().contains(&lower)
+            || lower.contains(&t.name.to_ascii_lowercase())
+    }) {
+        return Some(pos);
+    }
+    let alias_id = if lower.contains("人物") || lower.contains("角色") {
+        Some("tbl_characters")
+    } else if lower.contains("物品") || lower.contains("背包") || lower.contains("道具") {
+        Some("tbl_items")
+    } else if lower.contains("地图") || lower.contains("区域") || lower.contains("地点") {
+        Some("tbl_map")
+    } else if lower.contains("任务") || lower.contains("约定") || lower.contains("委托") {
+        Some("tbl_quests")
+    } else if lower.contains("事件") || lower.contains("伏笔") {
+        Some("tbl_events")
+    } else if lower.contains("场景") || lower.contains("时空") {
+        Some("tbl_scene")
+    } else {
+        None
+    };
+    alias_id.and_then(|id| tables.iter().position(|t| t.id == id))
+}
+
+fn find_memory_column_index(columns: &[String], key: &str) -> Option<usize> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(idx) = columns.iter().position(|c| c == trimmed) {
+        return Some(idx);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    columns.iter().position(|c| {
+        c.to_ascii_lowercase().contains(&lower) || lower.contains(&c.to_ascii_lowercase())
+    })
+}
+
+fn is_preserve_placeholder_local(val: &str) -> bool {
+    let t = val.trim();
+    t.is_empty()
+        || matches!(
+            t,
+            "—" | "-" | "不变" | "无变化" | "同前" | "保持不变" | "未变化" | "unchanged"
+        )
+}
+
+fn is_explicit_clear_token_local(val: &str) -> bool {
+    matches!(val.trim(), "清空" | "[清空]" | "<clear>")
+}
+
+fn json_cell_to_string_local(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => if *b { "是" } else { "否" }.to_string(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn extract_row_values_local(val: Option<&Value>, columns: &[String]) -> Option<Vec<String>> {
+    match val? {
+        Value::Array(arr) => Some(arr.iter().map(json_cell_to_string_local).collect()),
+        Value::Object(map) => Some(
+            columns
+                .iter()
+                .map(|col| map.get(col).map(json_cell_to_string_local).unwrap_or_default())
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+fn normalize_row_len_local(mut row: Vec<String>, len: usize) -> Vec<String> {
+    if row.len() < len {
+        row.resize(len, String::new());
+    } else if row.len() > len {
+        row.truncate(len);
+    }
+    row
+}
+
+fn row_is_manually_modified(
+    manual_guard: Option<(&ManualMemoryTableEditRecord, u64)>,
+    table_id: &str,
+    row_key: &str,
+    col_len: usize,
+) -> bool {
+    if is_manual_memory_key_touched(
+        manual_guard,
+        &format!("tbl:{table_id}.row:{row_key}.added"),
+    ) {
+        return true;
+    }
+    for c in 0..col_len {
+        if is_manual_memory_key_touched(
+            manual_guard,
+            &format!("tbl:{table_id}.row:{row_key}.col:{c}"),
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 3-way conflict-safe application of `MemoryTableUpdate` JSON operations against `base_tables`
+/// (captured at request launch time) and optional per-cell manual-edit revision guard:
+/// - Resolves row identity against `base_tables` by stable key (never corrupts a reordered row).
+/// - Never resurrects rows that existed in `base_tables` and were removed in `tables`.
+/// - Never reverts cells modified in `tables` since `base_tables` (or manually edited).
+/// - Unconflicted new rows and untouched cells still merge cleanly.
+pub(crate) fn apply_memory_table_json_body_with_base(
+    raw_body: &str,
+    tables: &mut Vec<TheaterMemoryTable>,
+    base_tables: &[TheaterMemoryTable],
+    manual_guard: Option<(&ManualMemoryTableEditRecord, u64)>,
+    applied_ops: &mut usize,
+) {
+    if manual_guard.is_none()
+        && base_tables.iter().all(|t| t.rows.is_empty())
+        && tables.iter().all(|t| t.rows.is_empty())
+    {
+        apply_memory_table_json_body(raw_body, tables, applied_ops);
+        return;
+    }
+    let mut body = raw_body.trim().to_string();
+    if body.is_empty() {
+        return;
+    }
+
+    static FENCE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let fence_re = FENCE_RE.get_or_init(|| {
+        regex::Regex::new(r"(?is)```(?:json|jsonc)?[ \t]*\r?\n([\s\S]*?)```")
+            .expect("valid fence regex")
+    });
+    if let Some(caps) = fence_re.captures(&body) {
+        if let Some(inner) = caps.get(1) {
+            body = inner.as_str().trim().to_string();
+        }
+    }
+
+    let parsed: Option<Value> = serde_json::from_str::<Value>(&body).ok().or_else(|| {
+        let start = body.find('[')?;
+        let end = body.rfind(']')?;
+        (end > start)
+            .then(|| serde_json::from_str::<Value>(&body[start..=end]).ok())
+            .flatten()
+    });
+    let Some(val) = parsed else {
+        return;
+    };
+
+    let ops: Vec<&Value> = match &val {
+        Value::Array(arr) => arr.iter().collect(),
+        Value::Object(map) => {
+            if let Some(arr) = map
+                .get("ops")
+                .or_else(|| map.get("updates"))
+                .and_then(Value::as_array)
+            {
+                arr.iter().collect()
+            } else {
+                vec![&val]
+            }
+        }
+        _ => return,
+    };
+
+    for item in ops {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let op = obj
+            .get("op")
+            .or_else(|| obj.get("action"))
+            .and_then(Value::as_str)
+            .unwrap_or("add")
+            .trim()
+            .to_ascii_lowercase();
+        let table_key = obj
+            .get("table")
+            .or_else(|| obj.get("sheet"))
+            .or_else(|| obj.get("tableId"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if table_key.is_empty() {
+            continue;
+        }
+        let Some(target_idx) = find_memory_table_index(tables, table_key) else {
+            continue;
+        };
+        let table_id = tables[target_idx].id.clone();
+        let base_table = base_tables
+            .iter()
+            .find(|t| t.id == table_id)
+            .or_else(|| {
+                find_memory_table_index(base_tables, table_key).map(|bi| &base_tables[bi])
+            });
+        let target = &mut tables[target_idx];
+        let col_len = target.columns.len().max(1);
+
+        match op.as_str() {
+            "add" | "insert" | "append" => {
+                let Some(row) =
+                    extract_row_values_local(obj.get("row").or_else(|| obj.get("values")), &target.columns)
+                else {
+                    continue;
+                };
+                let norm = normalize_row_len_local(row, col_len);
+                if table_id == "tbl_scene" {
+                    let exact_in_base = base_table
+                        .map(|bt| bt.rows.iter().any(|r| r == &norm))
+                        .unwrap_or(false);
+                    let exact_in_curr = target.rows.iter().any(|r| r == &norm);
+                    if exact_in_curr || exact_in_base {
+                        continue;
+                    }
+                    target.rows.push(norm);
+                    *applied_ops += 1;
+                    continue;
+                }
+                let row_id = memory_table_row_identity(&table_id, &norm);
+
+                if let Some(ref rk) = row_id {
+                    let in_base = base_table
+                        .and_then(|bt| find_memory_row_by_identity(&table_id, &bt.rows, rk))
+                        .is_some();
+                    let in_curr = find_memory_row_by_identity(&table_id, &target.rows, rk).is_some();
+                    if in_base && !in_curr {
+                        // Existed in base and removed since launch -> NEVER resurrect.
+                        continue;
+                    }
+                    if in_curr {
+                        // Row with same stable key already exists -> never duplicate stale copy.
+                        continue;
+                    }
+                    if is_manual_memory_key_touched(
+                        manual_guard,
+                        &format!("tbl:{table_id}.row:{rk}.deleted"),
+                    ) {
+                        continue;
+                    }
+                } else {
+                    let exact_in_base = base_table
+                        .map(|bt| bt.rows.iter().any(|r| r == &norm))
+                        .unwrap_or(false);
+                    let exact_in_curr = target.rows.iter().any(|r| r == &norm);
+                    if exact_in_curr || exact_in_base {
+                        continue;
+                    }
+                }
+
+                target.rows.push(norm);
+                *applied_ops += 1;
+            }
+            "patch" | "merge" => {
+                let Some(map) = obj
+                    .get("patch")
+                    .or_else(|| obj.get("fields"))
+                    .or_else(|| obj.get("row"))
+                    .and_then(Value::as_object)
+                else {
+                    continue;
+                };
+                let idx_opt = obj
+                    .get("index")
+                    .or_else(|| obj.get("rowIndex"))
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize);
+                let explicit_key = obj
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_ascii_lowercase())
+                    .or_else(|| {
+                        let key_col_idx = if table_id == "tbl_events" { 2 } else { 0 };
+                        target
+                            .columns
+                            .get(key_col_idx)
+                            .and_then(|c| map.get(c))
+                            .map(json_cell_to_string_local)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_ascii_lowercase())
+                    });
+
+                // Resolve intended base row & stable identity key first (never trust raw index on
+                // a potentially reordered current table).
+                let (base_row_opt, resolved_identity): (Option<&Vec<String>>, Option<String>) =
+                    if table_id == "tbl_scene" {
+                        (
+                            base_table.and_then(|bt| bt.rows.first()),
+                            Some("__singleton__".to_string()),
+                        )
+                    } else if let Some(bi) = idx_opt {
+                        if let Some(br) = base_table.and_then(|bt| bt.rows.get(bi)) {
+                            let id = memory_table_row_identity(&table_id, br).or(explicit_key);
+                            (Some(br), id)
+                        } else if let Some(ref k) = explicit_key {
+                            let br = base_table.and_then(|bt| {
+                                find_memory_row_by_identity(&table_id, &bt.rows, k)
+                                    .and_then(|i| bt.rows.get(i))
+                            });
+                            (br, Some(k.clone()))
+                        } else {
+                            // Stale out-of-range index with no stable key -> do not corrupt another row.
+                            continue;
+                        }
+                    } else if let Some(ref k) = explicit_key {
+                        let br = base_table.and_then(|bt| {
+                            find_memory_row_by_identity(&table_id, &bt.rows, k)
+                                .and_then(|i| bt.rows.get(i))
+                        });
+                        (br, Some(k.clone()))
+                    } else {
+                        (None, None)
+                    };
+
+                let curr_row_idx = if table_id == "tbl_scene" {
+                    (!target.rows.is_empty()).then_some(0)
+                } else if let Some(ref rk) = resolved_identity {
+                    find_memory_row_by_identity(&table_id, &target.rows, rk)
+                } else if let Some(br) = base_row_opt {
+                    target.rows.iter().position(|r| r == br)
+                } else {
+                    None
+                };
+
+                if curr_row_idx.is_none() {
+                    if base_row_opt.is_some() {
+                        // Row existed in base and was removed in current -> NEVER resurrect.
+                        continue;
+                    }
+                    if let Some(ref rk) = resolved_identity {
+                        if is_manual_memory_key_touched(
+                            manual_guard,
+                            &format!("tbl:{table_id}.row:{rk}.deleted"),
+                        ) {
+                            continue;
+                        }
+                    }
+                    // Brand-new row constructed from patch fields.
+                    let mut new_row = vec![String::new(); col_len];
+                    let mut any_non_empty = false;
+                    for (col_name, val) in map {
+                        if let Some(c_idx) = find_memory_column_index(&target.columns, col_name) {
+                            let next_val = json_cell_to_string_local(val);
+                            if !is_preserve_placeholder_local(&next_val)
+                                && !is_explicit_clear_token_local(&next_val)
+                            {
+                                new_row[c_idx] = next_val;
+                                any_non_empty = true;
+                            }
+                        }
+                    }
+                    if any_non_empty {
+                        target.rows.push(new_row);
+                        *applied_ops += 1;
+                    }
+                    continue;
+                }
+
+                let cidx = curr_row_idx.unwrap();
+                let rk = resolved_identity
+                    .or_else(|| memory_table_row_identity(&table_id, &target.rows[cidx]))
+                    .unwrap_or_default();
+                let existing_row = &mut target.rows[cidx];
+                if existing_row.len() < col_len {
+                    existing_row.resize(col_len, String::new());
+                }
+                let mut changed = false;
+                for (col_name, val) in map {
+                    let Some(c_idx) = find_memory_column_index(&target.columns, col_name) else {
+                        continue;
+                    };
+                    let next_val = json_cell_to_string_local(val);
+                    if is_preserve_placeholder_local(&next_val) {
+                        continue;
+                    }
+                    let resolved = if is_explicit_clear_token_local(&next_val) {
+                        String::new()
+                    } else {
+                        next_val
+                    };
+                    let base_cell = base_row_opt
+                        .and_then(|r| r.get(c_idx))
+                        .map(|s| s.trim())
+                        .unwrap_or("");
+                    if existing_row[c_idx].trim() != base_cell {
+                        // Cell changed since launch (newer turn or manual edit) -> keep current!
+                        continue;
+                    }
+                    if !rk.is_empty()
+                        && is_manual_memory_key_touched(
+                            manual_guard,
+                            &format!("tbl:{table_id}.row:{rk}.col:{c_idx}"),
+                        )
+                    {
+                        continue;
+                    }
+                    if existing_row[c_idx] != resolved {
+                        existing_row[c_idx] = resolved;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    *applied_ops += 1;
+                }
+            }
+            "update" | "upsert" | "replace" | "set" => {
+                let Some(row) =
+                    extract_row_values_local(obj.get("row").or_else(|| obj.get("values")), &target.columns)
+                else {
+                    continue;
+                };
+                let norm = normalize_row_len_local(row, col_len);
+                let idx_opt = obj
+                    .get("index")
+                    .or_else(|| obj.get("rowIndex"))
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize);
+                let norm_key = memory_table_row_identity(&table_id, &norm);
+
+                let (base_row_opt, resolved_identity): (Option<&Vec<String>>, Option<String>) =
+                    if table_id == "tbl_scene" {
+                        (
+                            base_table.and_then(|bt| bt.rows.first()),
+                            Some("__singleton__".to_string()),
+                        )
+                    } else if let Some(ref nk) = norm_key {
+                        // Prefer matching by stable row identity key first so reordered rows
+                        // always map to the same entity rather than an unrelated row at `idx_opt`.
+                        let br = base_table.and_then(|bt| {
+                            find_memory_row_by_identity(&table_id, &bt.rows, nk)
+                                .and_then(|i| bt.rows.get(i))
+                                .or_else(|| {
+                                    idx_opt.and_then(|bi| {
+                                        bt.rows.get(bi).filter(|r| {
+                                            memory_table_row_identity(&table_id, r).as_deref()
+                                                == Some(nk.as_str())
+                                        })
+                                    })
+                                })
+                        });
+                        (br, Some(nk.clone()))
+                    } else if let Some(bi) = idx_opt {
+                        let br = base_table.and_then(|bt| bt.rows.get(bi));
+                        let id = br.and_then(|r| memory_table_row_identity(&table_id, r));
+                        (br, id)
+                    } else {
+                        (None, None)
+                    };
+
+                let curr_row_idx = if table_id == "tbl_scene" {
+                    (!target.rows.is_empty()).then_some(0)
+                } else if let Some(ref rk) = resolved_identity {
+                    find_memory_row_by_identity(&table_id, &target.rows, rk)
+                } else if let Some(br) = base_row_opt {
+                    target.rows.iter().position(|r| r == br)
+                } else {
+                    None
+                };
+
+                if let Some(cidx) = curr_row_idx {
+                    let rk = resolved_identity
+                        .or_else(|| memory_table_row_identity(&table_id, &target.rows[cidx]))
+                        .unwrap_or_default();
+                    let existing_row = &mut target.rows[cidx];
+                    if existing_row.len() < col_len {
+                        existing_row.resize(col_len, String::new());
+                    }
+                    let mut changed = false;
+                    for c_idx in 0..col_len {
+                        let inc = norm[c_idx].as_str();
+                        if is_preserve_placeholder_local(inc) {
+                            continue;
+                        }
+                        let resolved = if is_explicit_clear_token_local(inc) {
+                            String::new()
+                        } else {
+                            inc.to_string()
+                        };
+                        let base_cell = base_row_opt
+                            .and_then(|r| r.get(c_idx))
+                            .map(|s| s.trim())
+                            .unwrap_or("");
+                        if existing_row[c_idx].trim() != base_cell {
+                            continue;
+                        }
+                        if !rk.is_empty()
+                            && is_manual_memory_key_touched(
+                                manual_guard,
+                                &format!("tbl:{table_id}.row:{rk}.col:{c_idx}"),
+                            )
+                        {
+                            continue;
+                        }
+                        if existing_row[c_idx] != resolved {
+                            existing_row[c_idx] = resolved;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        *applied_ops += 1;
+                    }
+                } else {
+                    // Deleted-row protection: existed in base (or manually deleted) -> NEVER resurrect.
+                    if base_row_opt.is_some() {
+                        continue;
+                    }
+                    if let Some(ref rk) = resolved_identity {
+                        if is_manual_memory_key_touched(
+                            manual_guard,
+                            &format!("tbl:{table_id}.row:{rk}.deleted"),
+                        ) {
+                            continue;
+                        }
+                    }
+                    target.rows.push(norm);
+                    *applied_ops += 1;
+                }
+            }
+            "delete" | "remove" => {
+                let idx_opt = obj
+                    .get("index")
+                    .or_else(|| obj.get("rowIndex"))
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize);
+                let explicit_key = obj
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_ascii_lowercase());
+
+                let base_row = if let Some(ref k) = explicit_key {
+                    base_table.and_then(|bt| {
+                        find_memory_row_by_identity(&table_id, &bt.rows, k)
+                            .and_then(|i| bt.rows.get(i))
+                    })
+                } else if let Some(bi) = idx_opt {
+                    base_table.and_then(|bt| bt.rows.get(bi))
+                } else {
+                    None
+                };
+
+                let Some(br) = base_row else {
+                    continue;
+                };
+                let rk = memory_table_row_identity(&table_id, br);
+                let curr_idx = if let Some(ref k) = rk {
+                    find_memory_row_by_identity(&table_id, &target.rows, k)
+                } else {
+                    target.rows.iter().position(|r| r == br)
+                };
+                let Some(ci) = curr_idx else {
+                    continue;
+                };
+                // Only delete if row is still unmodified since `base_tables` and not manually edited.
+                if target.rows[ci] != *br {
+                    continue;
+                }
+                if let Some(ref k) = rk {
+                    if row_is_manually_modified(manual_guard, &table_id, k, col_len) {
+                        continue;
+                    }
+                }
+                target.rows.remove(ci);
+                *applied_ops += 1;
+            }
+            "clear" => {
+                let Some(bt) = base_table else {
+                    continue;
+                };
+                let before = target.rows.len();
+                target.rows.retain(|row| {
+                    let unchanged_from_base = bt.rows.iter().any(|br| br == row);
+                    if !unchanged_from_base {
+                        return true;
+                    }
+                    if let Some(rk) = memory_table_row_identity(&table_id, row) {
+                        if row_is_manually_modified(manual_guard, &table_id, &rk, col_len) {
+                            return true;
+                        }
+                    }
+                    false
+                });
+                if target.rows.len() < before {
+                    *applied_ops += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 /// Enqueue a node ID into a session's FIFO Sidecar memory-refresh queue (deduplicated and
 /// bounded to `cap` pending items). Presence of `session_id` in `queues` tracks whether a
@@ -51,37 +792,84 @@ pub(crate) fn pop_next_pending_memory_refresh(
 /// Replay parsed Sidecar memory-table delta ops against the LATEST branch tables at `target_node_id`,
 /// preserving concurrent manual edits and forward-propagating through descendant nodes so fast
 /// consecutive turns never shadow earlier Sidecar results (while never leaking to sibling branches).
+#[cfg(test)]
 pub(crate) fn apply_sidecar_delta_and_propagate(
     target: &mut TheaterSession,
     target_node_id: &str,
     cleaned_reply: &str,
 ) -> usize {
     target.ensure_story_tree();
-    if !target.story_nodes.iter().any(|n| n.id == target_node_id) {
+    let base_tables = {
+        let mut t = target.resolve_branch_memory_tables(Some(target_node_id));
+        if t.is_empty() {
+            t = default_theater_memory_tables();
+        }
+        t
+    };
+    apply_sidecar_delta_and_propagate_with_base(
+        target,
+        target_node_id,
+        cleaned_reply,
+        &base_tables,
+        None,
+        None,
+    )
+}
+
+/// Base-snapshot & source-fingerprint guarded Sidecar memory-table writeback and descendant
+/// propagation. Discards cleanly when `target_node_id` was deleted or regenerated/edited
+/// (fingerprint mismatch), preserves newer/manual cell and row edits on both `target_node_id`
+/// and every descendant node, and never resurrects deleted rows.
+pub(crate) fn apply_sidecar_delta_and_propagate_with_base(
+    target: &mut TheaterSession,
+    target_node_id: &str,
+    cleaned_reply: &str,
+    base_tables: &[TheaterMemoryTable],
+    expected_source_fingerprint: Option<u64>,
+    manual_session_rev: Option<(&str, u64)>,
+) -> usize {
+    target.ensure_story_tree();
+    let live_fp = universal_state::story_node_content_fingerprint(target, target_node_id);
+    if live_fp.is_none() || expected_source_fingerprint.is_some_and(|exp| live_fp != Some(exp)) {
         return 0;
     }
+
     let mut latest_at_tid = target.resolve_branch_memory_tables(Some(target_node_id));
     if latest_at_tid.is_empty() {
         latest_at_tid = default_theater_memory_tables();
     }
-    let mut applied_ops = 0usize;
-    apply_memory_table_json_body(cleaned_reply, &mut latest_at_tid, &mut applied_ops);
-    if applied_ops == 0 {
-        return 0;
-    }
+    let node_manual_rec = manual_session_rev
+        .and_then(|(sid, _)| snapshot_manual_memory_table_record(sid, target_node_id));
+    let node_guard = node_manual_rec
+        .as_ref()
+        .zip(manual_session_rev.map(|(_, rev)| rev))
+        .map(|(rec, rev)| (rec, rev));
 
-    if let Some(node) = target
-        .story_nodes
-        .iter_mut()
-        .find(|n| n.id == target_node_id)
-    {
-        node.memory_tables = Some(latest_at_tid);
+    let mut node_applied_ops = 0usize;
+    apply_memory_table_json_body_with_base(
+        cleaned_reply,
+        &mut latest_at_tid,
+        base_tables,
+        node_guard,
+        &mut node_applied_ops,
+    );
+
+    if node_applied_ops > 0 {
+        if let Some(node) = target
+            .story_nodes
+            .iter_mut()
+            .find(|n| n.id == target_node_id)
+        {
+            node.memory_tables = Some(latest_at_tid);
+        }
     }
 
     // BFS over descendants of `target_node_id` in the story tree:
     // - Successors with `memory_tables: None` inherit from `target_node_id` automatically.
-    // - Successors that already hold `Some(tables)` (e.g. concurrent manual edit or inline mutation)
-    //   have the delta ops replayed on top so neither their edits nor this turn's Sidecar ops are lost.
+    // - Successors that already hold `Some(tables)` (e.g. concurrent manual edit or newer turn
+    //   mutation) apply the delta through 3-way comparison against `base_tables` so newer/manual
+    //   cell values and deleted rows are preserved while unconflicted updates still propagate.
+    let mut total_applied_ops = node_applied_ops;
     let mut descendant_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     descendant_ids.insert(target_node_id.to_string());
     let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
@@ -95,10 +883,23 @@ pub(crate) fn apply_sidecar_delta_and_propagate(
             .collect();
         for cid in child_ids {
             if descendant_ids.insert(cid.clone()) {
+                let child_manual_rec = manual_session_rev
+                    .and_then(|(sid, _)| snapshot_manual_memory_table_record(sid, &cid));
+                let child_guard = child_manual_rec
+                    .as_ref()
+                    .zip(manual_session_rev.map(|(_, rev)| rev))
+                    .map(|(rec, rev)| (rec, rev));
                 if let Some(child_node) = target.story_nodes.iter_mut().find(|n| n.id == cid) {
                     if let Some(ref mut child_tables) = child_node.memory_tables {
                         let mut child_ops = 0usize;
-                        apply_memory_table_json_body(cleaned_reply, child_tables, &mut child_ops);
+                        apply_memory_table_json_body_with_base(
+                            cleaned_reply,
+                            child_tables,
+                            base_tables,
+                            child_guard,
+                            &mut child_ops,
+                        );
+                        total_applied_ops += child_ops;
                     }
                 }
                 queue.push_back(cid);
@@ -106,14 +907,16 @@ pub(crate) fn apply_sidecar_delta_and_propagate(
         }
     }
 
-    if target
-        .active_leaf_id
-        .as_deref()
-        .is_some_and(|leaf| descendant_ids.contains(leaf))
+    if total_applied_ops > 0
+        && target
+            .active_leaf_id
+            .as_deref()
+            .is_some_and(|leaf| descendant_ids.contains(leaf))
     {
-        target.memory_tables = target.resolve_branch_memory_tables(target.active_leaf_id.as_deref());
+        target.memory_tables =
+            target.resolve_branch_memory_tables(target.active_leaf_id.as_deref());
     }
-    applied_ops
+    total_applied_ops
 }
 
 /// Branch-locked writeback for manual AI memory-table refresh (`target_node_id.is_none()`):
@@ -124,17 +927,48 @@ pub(crate) fn apply_sidecar_delta_and_propagate(
 ///     An unrelated active branch B stays 100% untouched.
 /// - When `captured_leaf_id` is `None` (0-node session): applies only if `target.active_leaf_id`
 ///   is still `None`.
+#[cfg(test)]
 pub(crate) fn apply_manual_memory_table_refresh(
     target: &mut TheaterSession,
     captured_leaf_id: Option<&str>,
     cleaned_reply: &str,
 ) -> usize {
     target.ensure_story_tree();
-    if let Some(orig_leaf) = captured_leaf_id {
-        if !target.story_nodes.iter().any(|n| n.id == orig_leaf) {
-            return 0;
+    let base_tables = {
+        let mut t = target.resolve_branch_memory_tables(captured_leaf_id);
+        if t.is_empty() {
+            t = default_theater_memory_tables();
         }
-        let applied_ops = apply_sidecar_delta_and_propagate(target, orig_leaf, cleaned_reply);
+        t
+    };
+    apply_manual_memory_table_refresh_with_base(
+        target,
+        captured_leaf_id,
+        cleaned_reply,
+        &base_tables,
+        None,
+        None,
+    )
+}
+
+pub(crate) fn apply_manual_memory_table_refresh_with_base(
+    target: &mut TheaterSession,
+    captured_leaf_id: Option<&str>,
+    cleaned_reply: &str,
+    base_tables: &[TheaterMemoryTable],
+    expected_source_fingerprint: Option<u64>,
+    manual_session_rev: Option<(&str, u64)>,
+) -> usize {
+    target.ensure_story_tree();
+    if let Some(orig_leaf) = captured_leaf_id {
+        let applied_ops = apply_sidecar_delta_and_propagate_with_base(
+            target,
+            orig_leaf,
+            cleaned_reply,
+            base_tables,
+            expected_source_fingerprint,
+            manual_session_rev,
+        );
         if applied_ops > 0 {
             target.memory_table_enabled = true;
         }
@@ -147,8 +981,20 @@ pub(crate) fn apply_manual_memory_table_refresh(
         if latest_tables.is_empty() {
             latest_tables = default_theater_memory_tables();
         }
+        let root_manual_rec = manual_session_rev
+            .and_then(|(sid, _)| snapshot_manual_memory_table_record(sid, "__root__"));
+        let root_guard = root_manual_rec
+            .as_ref()
+            .zip(manual_session_rev.map(|(_, rev)| rev))
+            .map(|(rec, rev)| (rec, rev));
         let mut applied_ops = 0usize;
-        apply_memory_table_json_body(cleaned_reply, &mut latest_tables, &mut applied_ops);
+        apply_memory_table_json_body_with_base(
+            cleaned_reply,
+            &mut latest_tables,
+            base_tables,
+            root_guard,
+            &mut applied_ops,
+        );
         if applied_ops > 0 {
             target.memory_table_enabled = true;
             target.memory_tables = latest_tables;
@@ -253,12 +1099,17 @@ impl TheaterManager {
             .get_mut(session_id)
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         target.ensure_story_tree();
+        let prev_tables = target.resolve_branch_memory_tables(target.active_leaf_id.as_deref());
+        let mut tables_manually_mutated = false;
         if init_default {
             target.memory_tables = default_theater_memory_tables();
+            tables_manually_mutated = true;
         } else if upgrade_template {
             target.memory_tables = upgrade_memory_tables_to_six_sheet_template(&target.memory_tables);
+            tables_manually_mutated = true;
         } else if let Some(next_tables) = tables {
             target.memory_tables = next_tables;
+            tables_manually_mutated = true;
         }
         if let Some(flag) = enabled {
             target.memory_table_enabled = flag;
@@ -278,6 +1129,18 @@ impl TheaterManager {
             }
         }
         // Keep the active leaf node snapshot synchronized so manual/backfill edits stay branch-bound.
+        let tracked_leaf_id = target
+            .active_leaf_id
+            .clone()
+            .unwrap_or_else(|| "__root__".to_string());
+        if tables_manually_mutated {
+            record_manual_memory_table_edit(
+                session_id,
+                &tracked_leaf_id,
+                &prev_tables,
+                &target.memory_tables,
+            );
+        }
         if let Some(leaf_id) = target.active_leaf_id.clone() {
             if let Some(node) = target.story_nodes.iter_mut().find(|n| n.id == leaf_id) {
                 node.memory_tables = Some(target.memory_tables.clone());
@@ -341,8 +1204,11 @@ impl TheaterManager {
             active_turns,
             resolved_leaf_id,
             base_tables_opt,
+            source_fingerprint,
+            launch_manual_rev,
         ) = {
             let mut catalog = self.lock_catalog();
+            let launch_manual_rev = current_manual_memory_table_rev();
             let mut session_clone = catalog
                 .sessions
                 .get_cloned(session_id)
@@ -353,6 +1219,9 @@ impl TheaterManager {
             let leaf_id = target_node_id
                 .map(ToOwned::to_owned)
                 .or_else(|| session_clone.active_leaf_id.clone());
+            let source_fingerprint = leaf_id
+                .as_deref()
+                .and_then(|nid| universal_state::story_node_content_fingerprint(&session_clone, nid));
             let active_turns = session_clone.turns_for_node_path(leaf_id.as_deref());
             let branch_tables = session_clone.resolve_branch_memory_tables(leaf_id.as_deref());
             let card = catalog
@@ -370,6 +1239,8 @@ impl TheaterManager {
                 active_turns,
                 leaf_id,
                 branch_tables,
+                source_fingerprint,
+                launch_manual_rev,
             )
         };
 
@@ -435,12 +1306,22 @@ impl TheaterManager {
                 .mutate_if_changed(session_id, |target| {
                     target.ensure_story_tree();
                     let applied_ops = if let Some(tid) = target_node_id {
-                        apply_sidecar_delta_and_propagate(target, tid, &cleaned_reply)
+                        apply_sidecar_delta_and_propagate_with_base(
+                            target,
+                            tid,
+                            &cleaned_reply,
+                            &base_tables,
+                            source_fingerprint,
+                            Some((session_id, launch_manual_rev)),
+                        )
                     } else {
-                        apply_manual_memory_table_refresh(
+                        apply_manual_memory_table_refresh_with_base(
                             target,
                             resolved_leaf_id.as_deref(),
                             &cleaned_reply,
+                            &base_tables,
+                            source_fingerprint,
+                            Some((session_id, launch_manual_rev)),
                         )
                     };
                     if applied_ops > 0 {
