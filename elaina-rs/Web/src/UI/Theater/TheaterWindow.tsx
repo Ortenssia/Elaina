@@ -40,6 +40,7 @@ import {
   type TheaterUniversalWorldState,
   type TheaterVoiceBinding,
   type TheaterWeatherKind,
+  type TheaterWorldbook,
 } from "../../Service/theaterApi";
 import { theaterPresetRuntimeHost } from "../../Service/theaterPresetRuntimeHost";
 import {
@@ -1098,6 +1099,52 @@ export default function TheaterWindow() {
     return theaterSnapshot?.presets?.find((p) => p.id === pid) ?? null;
   }, [activeSession?.presetId, theaterSnapshot?.activePresetId, theaterSnapshot?.presets]);
   activePresetRef.current = activePreset;
+
+  const isWindowMountedRef = useRef(true);
+  useEffect(() => {
+    isWindowMountedRef.current = true;
+    return () => {
+      isWindowMountedRef.current = false;
+    };
+  }, []);
+
+  // Transparent on-demand hydration for active slim preset (deduped via ref; preserves unchanged references).
+  const presetHydratingIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const pid = activePreset?.id;
+    if (!pid || !activePreset?.slim) return;
+    if (presetHydratingIdsRef.current.has(pid)) return;
+    presetHydratingIdsRef.current.add(pid);
+    theaterApi
+      .getPreset(pid)
+      .then((fullPreset) => {
+        if (!isWindowMountedRef.current) return;
+        const normalized: TheaterPreset = {
+          ...fullPreset,
+          slim: false,
+          promptCount: fullPreset.promptCount ?? fullPreset.prompts?.length ?? 0,
+          regexCount: fullPreset.regexCount ?? fullPreset.regexScripts?.length ?? 0,
+          helperScriptCount:
+            fullPreset.helperScriptCount ?? fullPreset.tavernHelperScripts?.length ?? 0,
+        };
+        setTheaterSnapshot((prev) => {
+          if (!prev?.presets) return prev;
+          const idx = prev.presets.findIndex((p) => p.id === normalized.id);
+          if (idx < 0) return prev;
+          const nextPresets = prev.presets.slice();
+          nextPresets[idx] = normalized;
+          const nextSnap: TheaterStateSnapshot = { ...prev, presets: nextPresets };
+          theaterWarmCache.snapshot = nextSnap;
+          return nextSnap;
+        });
+      })
+      .catch((err) => {
+        console.warn("[theater] failed to hydrate active slim preset:", pid, err);
+      })
+      .finally(() => {
+        presetHydratingIdsRef.current.delete(pid);
+      });
+  }, [activePreset?.id, activePreset?.slim, setTheaterSnapshot]);
 
   const sessionHelperScripts = useMemo(
     () => [
@@ -4640,6 +4687,45 @@ export default function TheaterWindow() {
     );
   }, [theaterSnapshot?.worldbooks, activeSession?.worldbookIds, activeCard]);
 
+  // Transparent on-demand hydration for active/mounted slim worldbooks (deduped via ref; preserves unchanged references).
+  const worldbookHydratingIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const slimTargets = activeWorldbooks.filter(
+      (wb) => wb.slim && !worldbookHydratingIdsRef.current.has(wb.id),
+    );
+    if (slimTargets.length === 0) return;
+    for (const target of slimTargets) {
+      const wbId = target.id;
+      worldbookHydratingIdsRef.current.add(wbId);
+      theaterApi
+        .getWorldbook(wbId)
+        .then((fullWb) => {
+          if (!isWindowMountedRef.current) return;
+          const normalized: TheaterWorldbook = {
+            ...fullWb,
+            slim: false,
+            entryCount: fullWb.entryCount ?? fullWb.entries?.length ?? 0,
+          };
+          setTheaterSnapshot((prev) => {
+            if (!prev?.worldbooks) return prev;
+            const idx = prev.worldbooks.findIndex((w) => w.id === normalized.id);
+            if (idx < 0) return prev;
+            const nextWorldbooks = prev.worldbooks.slice();
+            nextWorldbooks[idx] = normalized;
+            const nextSnap: TheaterStateSnapshot = { ...prev, worldbooks: nextWorldbooks };
+            theaterWarmCache.snapshot = nextSnap;
+            return nextSnap;
+          });
+        })
+        .catch((err) => {
+          console.warn("[theater] failed to hydrate active slim worldbook:", wbId, err);
+        })
+        .finally(() => {
+          worldbookHydratingIdsRef.current.delete(wbId);
+        });
+    }
+  }, [activeWorldbooks, setTheaterSnapshot]);
+
   const cardHasOwnStatusRegex = useMemo(
     () =>
       (activeCard?.regexScripts ?? []).some(
@@ -5503,7 +5589,9 @@ export default function TheaterWindow() {
             activeSession={activeSession}
             activeCard={activeCard}
             activeWorldbookEntryCount={
-              (activeCard?.lorebook?.length ?? 0) +
+              (activeCard?.isSummary
+                ? (activeCard.lorebookCount ?? activeCard.lorebook?.length ?? 0)
+                : (activeCard?.lorebook?.length ?? 0)) +
               (theaterSnapshot?.worldbooks ?? [])
                 .filter(
                   (wb) =>
@@ -5511,7 +5599,7 @@ export default function TheaterWindow() {
                     (activeSession?.worldbookIds ?? []).includes(wb.id) ||
                     worldbookMatchesCardLinks(wb, activeCard),
                 )
-                .reduce((acc, wb) => acc + (wb.entries?.length ?? 0), 0)
+                .reduce((acc, wb) => acc + (wb.entryCount ?? wb.entries?.length ?? 0), 0)
             }
             linkedWorldbookCount={
               (theaterSnapshot?.worldbooks ?? []).filter((wb) =>

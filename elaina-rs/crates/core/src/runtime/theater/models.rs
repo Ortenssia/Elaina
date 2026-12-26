@@ -612,6 +612,267 @@ impl<'a> TheaterSessionDiskRef<'a> {
     }
 }
 
+/// Zero-clone IPC view of `TheaterSession` that omits derived `turns` whenever
+/// `story_nodes` is non-empty (emitting `"turns": []` + `"turnsDerivedFromStoryNodes": true`)
+/// and deduplicates `stage_turn.stat_data` onto `node.stat_data` without cloning `story_nodes`
+/// or `turns`. Legacy tree-less sessions (`story_nodes.is_empty()`) emit `turns` verbatim
+/// with `"turnsDerivedFromStoryNodes": false`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TheaterSessionIpcRef<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub card_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub greeting_index: Option<usize>,
+    pub memory_scope: MemoryScope,
+    pub flowback_opt_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_scene_tag: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_lighting: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_bgm_mood: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_background_path: Option<&'a str>,
+    pub turns: &'a [TheaterTurn],
+    pub turns_derived_from_story_nodes: bool,
+    pub story_nodes: Vec<TheaterStoryNodeDiskRef<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_leaf_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persona_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_name_override: Option<&'a str>,
+    pub author_note: &'a str,
+    pub author_note_depth: usize,
+    pub author_note_role: PromptRole,
+    pub story_summary: &'a str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_summaries: &'a BTreeMap<String, String>,
+    pub chronicles: &'a [TheaterChronicleEntry],
+    pub memory_tables: &'a [TheaterMemoryTable],
+    pub memory_table_enabled: bool,
+    pub memory_table_auto_extract: bool,
+    pub memory_table_update_mode: TheaterMemoryTableUpdateMode,
+    pub compaction: &'a TheaterCompactionSettings,
+    pub stream_output: bool,
+    pub drawing: &'a TheaterDrawingConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_override: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<&'a str>,
+    pub worldbook_ids: &'a [String],
+    pub variables: &'a BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub chat_metadata: &'a serde_json::Map<String, Value>,
+    pub hidden_turn_ids: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_window_anchor_node_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_history_window_anchors: &'a BTreeMap<String, String>,
+    pub persona_analyzer_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persona_analyzer_config: Option<&'a TheaterPersonaAnalyzerConfig>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_persona_dossiers: &'a BTreeMap<String, TheaterBranchPersonaState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub universal_status_config: Option<&'a TheaterUniversalStatusConfig>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_universal_states: &'a BTreeMap<String, TheaterUniversalWorldState>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub guest_card_ids: &'a [String],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub speaker_voice_map: &'a BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub prompt_injections: &'a [crate::service::performance::slash_engine::SlashPromptInjection],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_prompt_trace: Option<&'a PromptAssemblyTrace>,
+    pub updated_at: &'a str,
+}
+
+impl<'a> TheaterSessionIpcRef<'a> {
+    pub(super) fn from_session(s: &'a TheaterSession) -> Self {
+        let turns_derived = !s.story_nodes.is_empty();
+        Self {
+            id: &s.id,
+            title: &s.title,
+            card_id: &s.card_id,
+            greeting_index: s.greeting_index,
+            memory_scope: s.memory_scope,
+            flowback_opt_in: s.flowback_opt_in,
+            current_scene_tag: s.current_scene_tag.as_deref(),
+            current_lighting: s.current_lighting.as_deref(),
+            current_bgm_mood: s.current_bgm_mood.as_deref(),
+            current_background_path: s.current_background_path.as_deref(),
+            turns: if turns_derived { &[] } else { &s.turns },
+            turns_derived_from_story_nodes: turns_derived,
+            story_nodes: s
+                .story_nodes
+                .iter()
+                .map(TheaterStoryNodeDiskRef::from_node)
+                .collect(),
+            active_leaf_id: s.active_leaf_id.as_deref(),
+            preset_id: s.preset_id.as_deref(),
+            persona_id: s.persona_id.as_deref(),
+            user_name_override: s.user_name_override.as_deref(),
+            author_note: &s.author_note,
+            author_note_depth: s.author_note_depth,
+            author_note_role: s.author_note_role,
+            story_summary: &s.story_summary,
+            branch_summaries: &s.branch_summaries,
+            chronicles: &s.chronicles,
+            memory_tables: &s.memory_tables,
+            memory_table_enabled: s.memory_table_enabled,
+            memory_table_auto_extract: s.memory_table_auto_extract,
+            memory_table_update_mode: s.memory_table_update_mode,
+            compaction: &s.compaction,
+            stream_output: s.stream_output,
+            drawing: &s.drawing,
+            provider_override: s.provider_override.as_deref(),
+            model_override: s.model_override.as_deref(),
+            worldbook_ids: &s.worldbook_ids,
+            variables: &s.variables,
+            chat_metadata: &s.chat_metadata,
+            hidden_turn_ids: &s.hidden_turn_ids,
+            history_window_anchor_node_id: s.history_window_anchor_node_id.as_deref(),
+            branch_history_window_anchors: &s.branch_history_window_anchors,
+            persona_analyzer_enabled: s.persona_analyzer_enabled,
+            persona_analyzer_config: s.persona_analyzer_config.as_ref(),
+            branch_persona_dossiers: &s.branch_persona_dossiers,
+            universal_status_config: s.universal_status_config.as_ref(),
+            branch_universal_states: &s.branch_universal_states,
+            guest_card_ids: &s.guest_card_ids,
+            speaker_voice_map: &s.speaker_voice_map,
+            prompt_injections: &s.prompt_injections,
+            last_prompt_trace: s.last_prompt_trace.as_ref(),
+            updated_at: &s.updated_at,
+        }
+    }
+}
+
+/// Zero-clone IPC serialization of `TheaterSession`: deduplicates derived `turns` when
+/// `story_nodes` is non-empty (`"turns": []`, `"turnsDerivedFromStoryNodes": true`) while
+/// preserving full `turns` for legacy empty-tree sessions (`"turnsDerivedFromStoryNodes": false`).
+pub fn serialize_session_for_ipc(session: &TheaterSession) -> Result<Value> {
+    serde_json::to_value(TheaterSessionIpcRef::from_session(session)).map_err(AppError::from)
+}
+
+/// Serialize a `TheaterPreset` for IPC, either as a lightweight catalog summary (`slim == true`)
+/// omitting heavy `prompts`, `regexScripts`, `tavernHelperScripts`, and `spreset` blobs, or as
+/// the full preset payload (`slim == false`) annotated with accurate item counts.
+pub fn serialize_preset_for_ipc(preset: &TheaterPreset, slim: bool) -> Value {
+    let prompt_count = preset.prompts.len();
+    let regex_count = preset.regex_scripts.len();
+    let helper_script_count = preset.tavern_helper_scripts.len();
+    let has_spreset = preset.spreset.is_some();
+
+    if slim {
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(preset.id));
+        obj.insert("name".into(), json!(preset.name));
+        if !preset.version.is_empty() {
+            obj.insert("version".into(), json!(preset.version));
+        }
+        if let Some(ref url) = preset.source_update_url {
+            obj.insert("sourceUpdateUrl".into(), json!(url));
+        }
+        obj.insert("description".into(), json!(preset.description));
+        if !preset.scope_tag.is_empty() {
+            obj.insert("scopeTag".into(), json!(preset.scope_tag));
+        }
+        if !preset.tags.is_empty() {
+            obj.insert("tags".into(), json!(preset.tags));
+        }
+        obj.insert("builtin".into(), json!(preset.builtin));
+        if let Some(ref caps) = preset.capabilities {
+            obj.insert("capabilities".into(), json!(caps));
+        }
+        obj.insert("outputMode".into(), json!(preset.output_mode));
+        obj.insert("roleMerge".into(), json!(preset.role_merge));
+        obj.insert("prefillMode".into(), json!(preset.prefill_mode));
+        obj.insert("assistantPrefill".into(), json!(""));
+        obj.insert("sampling".into(), json!(preset.sampling));
+        obj.insert(
+            "lorebookMaxEntries".into(),
+            json!(preset.lorebook_max_entries),
+        );
+        obj.insert("lorebookMaxChars".into(), json!(preset.lorebook_max_chars));
+        obj.insert(
+            "lorebookSemanticThreshold".into(),
+            json!(preset.lorebook_semantic_threshold),
+        );
+        obj.insert(
+            "lorebookRecursiveDepth".into(),
+            json!(preset.lorebook_recursive_depth),
+        );
+        obj.insert(
+            "lorebookScanDepth".into(),
+            json!(preset.lorebook_scan_depth),
+        );
+        obj.insert("prompts".into(), json!([]));
+        obj.insert("regexScripts".into(), json!([]));
+        obj.insert("tavernHelperScripts".into(), json!([]));
+        obj.insert("spresetEnabled".into(), json!(preset.spreset_enabled));
+        obj.insert("updatedAt".into(), json!(preset.updated_at));
+        obj.insert("slim".into(), json!(true));
+        obj.insert("promptCount".into(), json!(prompt_count));
+        obj.insert("regexCount".into(), json!(regex_count));
+        obj.insert("helperScriptCount".into(), json!(helper_script_count));
+        obj.insert("hasSpreset".into(), json!(has_spreset));
+        return Value::Object(obj);
+    }
+
+    let mut val = serde_json::to_value(preset).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("slim".into(), json!(false));
+        obj.insert("promptCount".into(), json!(prompt_count));
+        obj.insert("regexCount".into(), json!(regex_count));
+        obj.insert("helperScriptCount".into(), json!(helper_script_count));
+        obj.insert("hasSpreset".into(), json!(has_spreset));
+    }
+    val
+}
+
+/// Serialize a `Worldbook` for IPC, either as a lightweight catalog summary (`slim == true`)
+/// omitting heavy `entries` while preserving all list/filter metadata and `entryCount`, or as
+/// the full worldbook payload (`slim == false`).
+pub fn serialize_worldbook_for_ipc(wb: &Worldbook, slim: bool) -> Value {
+    let entry_count = wb.entries.len();
+
+    if slim {
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(wb.id));
+        obj.insert("name".into(), json!(wb.name));
+        obj.insert("description".into(), json!(wb.description));
+        if !wb.scope_tag.is_empty() {
+            obj.insert("scopeTag".into(), json!(wb.scope_tag));
+        }
+        if !wb.tags.is_empty() {
+            obj.insert("tags".into(), json!(wb.tags));
+        }
+        obj.insert("enabledGlobally".into(), json!(wb.enabled_globally));
+        obj.insert("useSemantic".into(), json!(wb.use_semantic));
+        obj.insert("scanDepth".into(), json!(wb.scan_depth));
+        obj.insert("maxEntries".into(), json!(wb.max_entries));
+        obj.insert("maxChars".into(), json!(wb.max_chars));
+        obj.insert("entries".into(), json!([]));
+        obj.insert("updatedAt".into(), json!(wb.updated_at));
+        obj.insert("slim".into(), json!(true));
+        obj.insert("entryCount".into(), json!(entry_count));
+        return Value::Object(obj);
+    }
+
+    let mut val = serde_json::to_value(wb).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("slim".into(), json!(false));
+        obj.insert("entryCount".into(), json!(entry_count));
+    }
+    val
+}
+
 impl TheaterSession {
     /// Canonicalize `stat_data` onto `TheaterStoryNode.stat_data` and strip redundant copies
     /// from `node.stage_turn.stat_data` so persisted story nodes store `stat_data` only once.
@@ -3209,6 +3470,487 @@ mod disk_persistence_tests {
         // descendant_ids_of isolates branch_b from main sibling n_11..n_31
         let desc_b = large.descendant_ids_of("b_01");
         assert_eq!(desc_b, vec!["b_02".to_string()]);
+    }
+
+    #[test]
+    fn serialize_preset_and_worldbook_for_ipc_slim_and_full_preserve_metadata_and_counts() {
+        use crate::domain::stage::{
+            LorebookPosition, PromptBlock, RegexPlacement, SPresetScriptHook, TavernHelperScript,
+            TheaterSPresetConfig,
+        };
+
+        let mut preset = default_direct_narrative_preset();
+        preset.id = "preset_heavy_test".into();
+        preset.name = "重型社区预设".into();
+        preset.version = "2.4.1".into();
+        preset.scope_tag = "专卡配套".into();
+        preset.tags = vec!["叙事".into(), "长文".into()];
+        preset.builtin = false;
+        preset.assistant_prefill = "PREFILL_TEXT".repeat(100);
+        preset.prompts.push(PromptBlock {
+            id: "blk_heavy".into(),
+            name: "Heavy".into(),
+            identifier: "heavy".into(),
+            role: PromptRole::System,
+            content: "很长的提示词正文".repeat(1500),
+            enabled: true,
+            marker: false,
+            injection_position: crate::domain::stage::InjectionPosition::Relative,
+            injection_depth: 0,
+            injection_order: 200,
+            forbid_overrides: false,
+        });
+        preset.regex_scripts.push(RegexScript {
+            id: "rx_heavy".into(),
+            name: "Heavy Regex".into(),
+            enabled: true,
+            find_regex: "/foo/g".into(),
+            replace_string: "<div>skin</div>".repeat(500),
+            placement: vec![RegexPlacement::AiOutput],
+            markdown_only: true,
+            prompt_only: false,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+        });
+        preset.tavern_helper_scripts.push(TavernHelperScript {
+            id: "th_heavy".into(),
+            name: "Helper".into(),
+            content: "console.log('heavy');".repeat(400),
+            info: String::new(),
+            enabled: true,
+            buttons: Vec::new(),
+            data_json: None,
+        });
+        preset.spreset = Some(TheaterSPresetConfig {
+            final_request_processing: SPresetScriptHook {
+                enabled: true,
+                script: "return request;".repeat(300),
+            },
+            ..Default::default()
+        });
+
+        let slim_preset = serialize_preset_for_ipc(&preset, true);
+        let full_preset = serialize_preset_for_ipc(&preset, false);
+        assert_eq!(slim_preset["slim"].as_bool(), Some(true));
+        assert_eq!(full_preset["slim"].as_bool(), Some(false));
+        assert_eq!(slim_preset["id"].as_str(), Some("preset_heavy_test"));
+        assert_eq!(slim_preset["name"].as_str(), Some("重型社区预设"));
+        assert_eq!(slim_preset["version"].as_str(), Some("2.4.1"));
+        assert_eq!(slim_preset["scopeTag"].as_str(), Some("专卡配套"));
+        assert_eq!(slim_preset["tags"].as_array().unwrap().len(), 2);
+        assert_eq!(slim_preset["builtin"].as_bool(), Some(false));
+        assert_eq!(
+            slim_preset["promptCount"].as_u64(),
+            Some(preset.prompts.len() as u64)
+        );
+        assert_eq!(slim_preset["regexCount"].as_u64(), Some(1));
+        assert_eq!(slim_preset["helperScriptCount"].as_u64(), Some(1));
+        assert_eq!(slim_preset["hasSpreset"].as_bool(), Some(true));
+        assert!(slim_preset["prompts"].as_array().unwrap().is_empty());
+        assert!(slim_preset["regexScripts"].as_array().unwrap().is_empty());
+        assert!(slim_preset["tavernHelperScripts"].as_array().unwrap().is_empty());
+        assert!(slim_preset.get("spreset").is_none());
+        assert_eq!(
+            full_preset["prompts"].as_array().unwrap().len(),
+            preset.prompts.len()
+        );
+        assert_eq!(full_preset["regexScripts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            full_preset["tavernHelperScripts"].as_array().unwrap().len(),
+            1
+        );
+        assert!(full_preset.get("spreset").is_some());
+        assert!(
+            serde_json::to_vec(&slim_preset).unwrap().len() * 10
+                < serde_json::to_vec(&full_preset).unwrap().len()
+        );
+
+        let wb = Worldbook {
+            id: "wb_heavy_test".into(),
+            name: "重型世界书".into(),
+            description: "世界观设定集".into(),
+            scope_tag: "西幻".into(),
+            tags: vec!["魔法".into()],
+            enabled_globally: true,
+            use_semantic: true,
+            scan_depth: 12,
+            max_entries: 16,
+            max_chars: 18_000,
+            entries: vec![
+                LorebookEntry {
+                    id: "e1".into(),
+                    name: "条目一".into(),
+                    keys: vec!["王都".into()],
+                    secondary_keys: Vec::new(),
+                    content: "王都历史设定正文".repeat(1200),
+                    priority: 10,
+                    order: 10,
+                    position: LorebookPosition::AfterChar,
+                    depth: 0,
+                    role: PromptRole::System,
+                    enabled: true,
+                    constant: false,
+                    selective: false,
+                    use_regex: false,
+                    recursive: false,
+                    prevent_recursion: false,
+                    case_sensitive: false,
+                    match_whole_words: false,
+                    scan_depth: None,
+                    selective_logic: LorebookSelectiveLogic::AndAny,
+                    exclude_recursion: false,
+                    sticky: None,
+                    cooldown: None,
+                    delay: None,
+                    use_probability: false,
+                    probability: 100,
+                    group: String::new(),
+                    group_weight: 100,
+                    outlet_name: None,
+                    delay_until_recursion: None,
+                    extensions: None,
+                },
+                LorebookEntry {
+                    id: "e2".into(),
+                    name: "条目二".into(),
+                    keys: vec!["魔女".into()],
+                    secondary_keys: Vec::new(),
+                    content: "魔女协会规则".repeat(800),
+                    priority: 20,
+                    order: 20,
+                    position: LorebookPosition::BeforeChar,
+                    depth: 0,
+                    role: PromptRole::System,
+                    enabled: true,
+                    constant: true,
+                    selective: false,
+                    use_regex: false,
+                    recursive: false,
+                    prevent_recursion: false,
+                    case_sensitive: false,
+                    match_whole_words: false,
+                    scan_depth: None,
+                    selective_logic: LorebookSelectiveLogic::AndAny,
+                    exclude_recursion: false,
+                    sticky: None,
+                    cooldown: None,
+                    delay: None,
+                    use_probability: false,
+                    probability: 100,
+                    group: String::new(),
+                    group_weight: 100,
+                    outlet_name: None,
+                    delay_until_recursion: None,
+                    extensions: None,
+                },
+            ],
+            updated_at: "2026-12-26T00:00:00Z".into(),
+        };
+
+        let slim_wb = serialize_worldbook_for_ipc(&wb, true);
+        let full_wb = serialize_worldbook_for_ipc(&wb, false);
+        assert_eq!(slim_wb["slim"].as_bool(), Some(true));
+        assert_eq!(full_wb["slim"].as_bool(), Some(false));
+        assert_eq!(slim_wb["id"].as_str(), Some("wb_heavy_test"));
+        assert_eq!(slim_wb["name"].as_str(), Some("重型世界书"));
+        assert_eq!(slim_wb["scopeTag"].as_str(), Some("西幻"));
+        assert_eq!(slim_wb["enabledGlobally"].as_bool(), Some(true));
+        assert_eq!(slim_wb["useSemantic"].as_bool(), Some(true));
+        assert_eq!(slim_wb["scanDepth"].as_u64(), Some(12));
+        assert_eq!(slim_wb["maxEntries"].as_u64(), Some(16));
+        assert_eq!(slim_wb["maxChars"].as_u64(), Some(18_000));
+        assert_eq!(slim_wb["entryCount"].as_u64(), Some(2));
+        assert!(slim_wb["entries"].as_array().unwrap().is_empty());
+        assert_eq!(full_wb["entryCount"].as_u64(), Some(2));
+        assert_eq!(full_wb["entries"].as_array().unwrap().len(), 2);
+        assert!(
+            serde_json::to_vec(&slim_wb).unwrap().len() * 10
+                < serde_json::to_vec(&full_wb).unwrap().len()
+        );
+    }
+
+    #[test]
+    fn serialize_session_for_ipc_deduplicates_tree_turns_and_preserves_legacy_turns() {
+        let mk_stage_turn = |id: &str, text: &str| TheaterTurn {
+            id: id.into(),
+            role: "stage".into(),
+            user_input: None,
+            user_attachments: Vec::new(),
+            beats: vec![StageBeat {
+                schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                sequence: 1,
+                surface: StageSurface::Theater,
+                speaker_id: "elaina".into(),
+                display_text: text.into(),
+                speech_text: String::new(),
+                speech_language: "zh".into(),
+                emotion: "calm".into(),
+                motion: "none".into(),
+                posture: None,
+                pause_after_ms: 0,
+                presence_level: Default::default(),
+                camera: None,
+                scene_directive: None,
+                final_beat: true,
+            }],
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            cg_prompt: None,
+            inline_illustrations: Vec::new(),
+            thinking_text: None,
+            metrics: None,
+            stat_data: Some(json!({ "hp": 88, "stale": true })),
+            raw_output: Some(text.into()),
+            extra: serde_json::Map::new(),
+            created_at: "2026-12-26T00:00:00Z".into(),
+        };
+
+        let mut tree_session = TheaterSession {
+            id: "sess_tree".into(),
+            title: "Tree Session".into(),
+            card_id: BUILTIN_ELAINA_CARD_ID.into(),
+            greeting_index: Some(0),
+            memory_scope: MemoryScope::Isolated,
+            flowback_opt_in: false,
+            current_scene_tag: None,
+            current_lighting: None,
+            current_bgm_mood: None,
+            current_background_path: None,
+            turns: Vec::new(),
+            story_nodes: vec![
+                TheaterStoryNode {
+                    id: "n0".into(),
+                    parent_id: None,
+                    user_input: None,
+                    user_attachments: Vec::new(),
+                    stage_turn: mk_stage_turn("n0", "开场白正文"),
+                    stat_data: Some(json!({ "hp": 100 })),
+                    memory_tables: None,
+                    variables: None,
+                    lorebook_state: None,
+                    chat_metadata: None,
+                    extra: serde_json::Map::new(),
+                    created_at: "2026-12-26T00:00:00Z".into(),
+                },
+                TheaterStoryNode {
+                    id: "n1".into(),
+                    parent_id: Some("n0".into()),
+                    user_input: Some("你好".into()),
+                    user_attachments: Vec::new(),
+                    stage_turn: mk_stage_turn("n1", "第二幕回复"),
+                    stat_data: None,
+                    memory_tables: None,
+                    variables: None,
+                    lorebook_state: None,
+                    chat_metadata: None,
+                    extra: serde_json::Map::new(),
+                    created_at: "2026-12-26T00:01:00Z".into(),
+                },
+            ],
+            active_leaf_id: Some("n1".into()),
+            preset_id: None,
+            persona_id: None,
+            user_name_override: None,
+            author_note: String::new(),
+            author_note_depth: 4,
+            author_note_role: PromptRole::System,
+            story_summary: String::new(),
+            branch_summaries: BTreeMap::new(),
+            chronicles: Vec::new(),
+            memory_tables: Vec::new(),
+            memory_table_enabled: false,
+            memory_table_auto_extract: true,
+            memory_table_update_mode: TheaterMemoryTableUpdateMode::Sidecar,
+            compaction: TheaterCompactionSettings::default(),
+            stream_output: true,
+            drawing: TheaterDrawingConfig::default(),
+            provider_override: None,
+            model_override: None,
+            worldbook_ids: Vec::new(),
+            variables: BTreeMap::new(),
+            chat_metadata: serde_json::Map::new(),
+            hidden_turn_ids: Vec::new(),
+            history_window_anchor_node_id: None,
+            branch_history_window_anchors: BTreeMap::new(),
+            persona_analyzer_enabled: false,
+            persona_analyzer_config: None,
+            branch_persona_dossiers: BTreeMap::new(),
+            universal_status_config: None,
+            branch_universal_states: BTreeMap::new(),
+            guest_card_ids: Vec::new(),
+            speaker_voice_map: BTreeMap::new(),
+            prompt_injections: Vec::new(),
+            last_prompt_trace: None,
+            updated_at: "2026-12-26T00:01:00Z".into(),
+        };
+        tree_session.rebuild_active_turns();
+        assert_eq!(tree_session.turns.len(), 3);
+
+        let ipc_tree = serialize_session_for_ipc(&tree_session).unwrap();
+        assert_eq!(ipc_tree["turnsDerivedFromStoryNodes"].as_bool(), Some(true));
+        assert!(ipc_tree["turns"].as_array().unwrap().is_empty());
+        assert_eq!(ipc_tree["storyNodes"].as_array().unwrap().len(), 2);
+        // Node 0 canonical stat_data kept on node and omitted from stageTurn.
+        assert_eq!(ipc_tree["storyNodes"][0]["statData"], json!({ "hp": 100 }));
+        assert!(ipc_tree["storyNodes"][0]["stageTurn"].get("statData").is_none());
+        // Node 1 fallback stat_data lifted from stageTurn onto node.
+        assert_eq!(
+            ipc_tree["storyNodes"][1]["statData"],
+            json!({ "hp": 88, "stale": true })
+        );
+        assert!(ipc_tree["storyNodes"][1]["stageTurn"].get("statData").is_none());
+
+        // Legacy tree-less session must preserve turns verbatim with turnsDerivedFromStoryNodes = false.
+        let mut legacy = tree_session.clone();
+        legacy.id = "sess_legacy".into();
+        legacy.story_nodes.clear();
+        legacy.active_leaf_id = None;
+        let ipc_legacy = serialize_session_for_ipc(&legacy).unwrap();
+        assert_eq!(
+            ipc_legacy["turnsDerivedFromStoryNodes"].as_bool(),
+            Some(false)
+        );
+        assert_eq!(ipc_legacy["turns"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn theater_manager_hydrates_slim_presets_worldbooks_and_deduplicated_sessions_via_dispatch() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_ipc_slim_dispatch_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mgr = TheaterManager::new(&root);
+
+        let mut custom_preset = default_direct_narrative_preset();
+        custom_preset.id = "preset_custom_slim".into();
+        custom_preset.name = "自定义长预设".into();
+        custom_preset.builtin = false;
+        custom_preset.prompts[0].content = "长提示词".repeat(800);
+        mgr.save_preset(custom_preset.clone()).unwrap();
+
+        let wb = Worldbook {
+            id: "wb_custom_slim".into(),
+            name: "自定义世界书".into(),
+            description: "描述".into(),
+            scope_tag: "测试".into(),
+            tags: vec!["tag1".into()],
+            enabled_globally: true,
+            use_semantic: false,
+            scan_depth: 6,
+            max_entries: 10,
+            max_chars: 12_000,
+            entries: vec![LorebookEntry {
+                id: "entry_1".into(),
+                name: "词条一".into(),
+                keys: vec!["测试".into()],
+                secondary_keys: Vec::new(),
+                content: "长词条正文".repeat(500),
+                priority: 10,
+                order: 10,
+                position: crate::domain::stage::LorebookPosition::AfterChar,
+                depth: 0,
+                role: PromptRole::System,
+                enabled: true,
+                constant: false,
+                selective: false,
+                use_regex: false,
+                recursive: false,
+                prevent_recursion: false,
+                case_sensitive: false,
+                match_whole_words: false,
+                scan_depth: None,
+                selective_logic: LorebookSelectiveLogic::AndAny,
+                exclude_recursion: false,
+                sticky: None,
+                cooldown: None,
+                delay: None,
+                use_probability: false,
+                probability: 100,
+                group: String::new(),
+                group_weight: 100,
+                outlet_name: None,
+                delay_until_recursion: None,
+                extensions: None,
+            }],
+            updated_at: "2026-12-26T00:00:00Z".into(),
+        };
+        mgr.save_worldbook(wb.clone()).unwrap();
+        let sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("Slim IPC Session"), None)
+            .unwrap();
+
+        let slim_snap = mgr.snapshot_with_options(true, None).unwrap();
+        let slim_p = slim_snap["presets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"].as_str() == Some("preset_custom_slim"))
+            .unwrap();
+        assert_eq!(slim_p["slim"].as_bool(), Some(true));
+        assert!(slim_p["prompts"].as_array().unwrap().is_empty());
+        assert_eq!(
+            slim_p["promptCount"].as_u64(),
+            Some(custom_preset.prompts.len() as u64)
+        );
+
+        let slim_w = slim_snap["worldbooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"].as_str() == Some("wb_custom_slim"))
+            .unwrap();
+        assert_eq!(slim_w["slim"].as_bool(), Some(true));
+        assert!(slim_w["entries"].as_array().unwrap().is_empty());
+        assert_eq!(slim_w["entryCount"].as_u64(), Some(1));
+
+        // Hydrate preset via `theater_preset` dispatch (camelCase & snake_case).
+        let preset_resp = dispatch_theater_read_with_manager(
+            &mgr,
+            "theater_preset",
+            &json!({ "presetId": "preset_custom_slim" }),
+        )
+        .expect("theater_preset matched")
+        .unwrap();
+        assert_eq!(preset_resp["ok"].as_bool(), Some(true));
+        assert_eq!(preset_resp["preset"]["slim"].as_bool(), Some(false));
+        assert_eq!(
+            preset_resp["preset"]["prompts"].as_array().unwrap().len(),
+            custom_preset.prompts.len()
+        );
+
+        // Hydrate worldbook via `theater_worldbook` dispatch (snake_case).
+        let wb_resp = dispatch_theater_read_with_manager(
+            &mgr,
+            "theater_worldbook",
+            &json!({ "worldbook_id": "wb_custom_slim" }),
+        )
+        .expect("theater_worldbook matched")
+        .unwrap();
+        assert_eq!(wb_resp["ok"].as_bool(), Some(true));
+        assert_eq!(wb_resp["worldbook"]["slim"].as_bool(), Some(false));
+        assert_eq!(wb_resp["worldbook"]["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(wb_resp["worldbook"]["entryCount"].as_u64(), Some(1));
+
+        // Fetch session via `theater_session` dispatch (zero-clone deduplicated turns).
+        let sess_resp = dispatch_theater_read_with_manager(
+            &mgr,
+            "theater_session",
+            &json!({ "session_id": sess.id }),
+        )
+        .expect("theater_session matched")
+        .unwrap();
+        assert_eq!(sess_resp["turnsDerivedFromStoryNodes"].as_bool(), Some(true));
+        assert!(sess_resp["turns"].as_array().unwrap().is_empty());
+        assert!(!sess_resp["storyNodes"].as_array().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

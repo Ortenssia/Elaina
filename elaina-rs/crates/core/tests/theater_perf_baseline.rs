@@ -654,13 +654,40 @@ fn baseline_local_library_slim_and_session_ipc() {
             continue;
         };
         let t_ipc = Instant::now();
-        let session = manager.get_session(sid).expect("get_session");
-        let node_count = session.story_nodes.len();
-        let turn_count = session.turns.len();
-        let val = serde_json::to_value(&session).expect("to_value session");
+        let val = manager
+            .get_session_payload(sid)
+            .expect("get_session_payload");
         let raw_bytes = serde_json::to_vec(&val).expect("to_vec session");
         let serialize_ms = t_ipc.elapsed().as_secs_f64() * 1000.0;
         let total_bytes = raw_bytes.len();
+        let node_count = val
+            .get("storyNodes")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let turn_count = s_summary
+            .get("turnCount")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or_else(|| {
+                val.get("turns")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0)
+            });
+        if node_count > 0 {
+            assert_eq!(
+                val.get("turnsDerivedFromStoryNodes").and_then(Value::as_bool),
+                Some(true),
+                "non-empty story-tree session IPC payload must deduplicate turns"
+            );
+            assert!(
+                val.get("turns")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty),
+                "deduplicated session IPC payload must emit empty turns array"
+            );
+        }
 
         let is_bigger = largest
             .as_ref()
@@ -698,12 +725,11 @@ fn baseline_local_library_slim_and_session_ipc() {
     ) = largest.expect("at least one session measured");
     assert!(total_bytes > 0);
 
-    // Re-time pure serialization of the largest session once more for a clean warm reading.
-    let largest_session = manager
-        .get_session(&largest_id)
-        .expect("re-fetch largest session");
+    // Re-time zero-clone IPC serialization of the largest session once more for a clean warm reading.
     let t_warm = Instant::now();
-    let warm_val = serde_json::to_value(&largest_session).expect("warm to_value");
+    let warm_val = manager
+        .get_session_payload(&largest_id)
+        .expect("warm get_session_payload");
     let warm_bytes = serde_json::to_vec(&warm_val).expect("warm to_vec");
     let warm_serialize_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(warm_bytes.len(), total_bytes);

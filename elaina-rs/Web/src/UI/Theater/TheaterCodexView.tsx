@@ -124,6 +124,9 @@ export interface TheaterCodexViewProps {
   /** When embedded inside SettingsPanel (`星相仪`), runs standalone without requiring an active Theater session. */
   embeddedInSettings?: boolean;
   snapshot?: TheaterStateSnapshot | null;
+  onSnapshotChange?: (
+    updater: (prev: TheaterStateSnapshot | null) => TheaterStateSnapshot | null,
+  ) => void;
   activeSession?: TheaterSession | null;
   activeCard?: TheaterCharacterCard | null;
   onRefreshState?: () => Promise<void>;
@@ -223,6 +226,7 @@ const POS_LABEL: Record<TheaterLorebookPosition, string> = THEATER_LOREBOOK_POSI
 export function TheaterCodexView({
   embeddedInSettings = false,
   snapshot: externalSnapshot,
+  onSnapshotChange,
   activeSession = null,
   activeCard = null,
   onRefreshState,
@@ -238,6 +242,23 @@ export function TheaterCodexView({
     externalSnapshot ?? null,
   );
   const snapshot = externalSnapshot ?? localSnapshot;
+
+  // On-demand hydration caches for slim presets & worldbooks (deduped via in-flight refs)
+  const [hydratedPresetsById, setHydratedPresetsById] = useState<Record<string, TheaterPreset>>({});
+  const [hydratedWorldbooksById, setHydratedWorldbooksById] = useState<
+    Record<string, TheaterWorldbook>
+  >({});
+  const [hydratingPresetId, setHydratingPresetId] = useState<string | null>(null);
+  const [hydratingWbId, setHydratingWbId] = useState<string | null>(null);
+  const presetHydratingIdsRef = useRef<Set<string>>(new Set());
+  const worldbookHydratingIdsRef = useRef<Set<string>>(new Set());
+  const isCodexMountedRef = useRef(true);
+  useEffect(() => {
+    isCodexMountedRef.current = true;
+    return () => {
+      isCodexMountedRef.current = false;
+    };
+  }, []);
 
   const [section, setSection] = useState<CodexSection>(initialSection);
   const [notice, setNotice] = useState<string | null>(null);
@@ -447,7 +468,9 @@ export function TheaterCodexView({
   const wbImportRef = useRef<HTMLInputElement | null>(null);
   const lastConsumedWorldbookSeedIdRef = useRef<number>(0);
   const lastConsumedWorldbookJumpNonceRef = useRef<number>(0);
-  const pendingJumpEntryRef = useRef<{ wbKey: string; entryId: string } | null>(null);
+  const pendingJumpEntryRef = useRef<{ wbKey: string; entryId: string; entryName?: string } | null>(
+    null,
+  );
 
   useEffect(() => {
     if (
@@ -512,8 +535,12 @@ export function TheaterCodexView({
     setSection("worldbooks");
     setWbFilterQuery("");
     if (resolvedWbKey) {
-      if (resolvedEntryId) {
-        pendingJumpEntryRef.current = { wbKey: resolvedWbKey, entryId: resolvedEntryId };
+      if (resolvedEntryId || initialWorldbookJump.entryId || initialWorldbookJump.entryName) {
+        pendingJumpEntryRef.current = {
+          wbKey: resolvedWbKey,
+          entryId: resolvedEntryId || initialWorldbookJump.entryId || "",
+          entryName: initialWorldbookJump.entryName,
+        };
       }
       setSelectedWbKey(resolvedWbKey);
       if (resolvedEntryId) {
@@ -563,12 +590,37 @@ export function TheaterCodexView({
       setNotice(`已带入摘录词条「${cleanName}」，调整关键词后点击保存即可生效`);
     } else if (firstWb) {
       setSelectedWbKey(firstWb.id);
-      setWbDraft({
-        ...JSON.parse(JSON.stringify(firstWb)),
-        entries: [...(firstWb.entries ?? []), entry],
-      });
-      setSelectedEntryId(entryId);
-      setNotice(`已带入摘录词条「${cleanName}」，调整关键词后点击保存即可生效`);
+      if (firstWb.slim) {
+        void theaterApi
+          .getWorldbook(firstWb.id)
+          .then((fullWb) => {
+            if (!isCodexMountedRef.current) return;
+            const normalized: TheaterWorldbook = {
+              ...fullWb,
+              slim: false,
+              entryCount: fullWb.entryCount ?? fullWb.entries.length,
+            };
+            setHydratedWorldbooksById((prev) => ({ ...prev, [normalized.id]: normalized }));
+            setWbDraft({
+              ...JSON.parse(JSON.stringify(normalized)),
+              entries: [...(normalized.entries ?? []), entry],
+            });
+            setSelectedEntryId(entryId);
+            setNotice(`已带入摘录词条「${cleanName}」，调整关键词后点击保存即可生效`);
+          })
+          .catch((err) => {
+            if (isCodexMountedRef.current) {
+              setNotice(`加载世界书失败，无法带入摘录词条：${String(err)}`);
+            }
+          });
+      } else {
+        setWbDraft({
+          ...JSON.parse(JSON.stringify(firstWb)),
+          entries: [...(firstWb.entries ?? []), entry],
+        });
+        setSelectedEntryId(entryId);
+        setNotice(`已带入摘录词条「${cleanName}」，调整关键词后点击保存即可生效`);
+      }
     }
   }, [initialWorldbookSeed, activeCard, snapshot?.worldbooks]);
 
@@ -641,9 +693,122 @@ export function TheaterCodexView({
 
   const cards = useMemo(() => snapshot?.cards ?? [], [snapshot]);
   const sessions = useMemo(() => snapshot?.sessions ?? [], [snapshot]);
-  const presets = useMemo(() => snapshot?.presets ?? [], [snapshot]);
-  const worldbooks = useMemo(() => snapshot?.worldbooks ?? [], [snapshot]);
+  const presets = useMemo(
+    () =>
+      (snapshot?.presets ?? []).map((p) => {
+        if (!p.slim) return p;
+        const hydrated = hydratedPresetsById[p.id];
+        if (hydrated && !hydrated.slim && (!p.updatedAt || hydrated.updatedAt === p.updatedAt)) {
+          return hydrated;
+        }
+        return p;
+      }),
+    [snapshot?.presets, hydratedPresetsById],
+  );
+  const worldbooks = useMemo(
+    () =>
+      (snapshot?.worldbooks ?? []).map((wb) => {
+        if (!wb.slim) return wb;
+        const hydrated = hydratedWorldbooksById[wb.id];
+        if (hydrated && !hydrated.slim && (!wb.updatedAt || hydrated.updatedAt === wb.updatedAt)) {
+          return hydrated;
+        }
+        return wb;
+      }),
+    [snapshot?.worldbooks, hydratedWorldbooksById],
+  );
   const globalRegexScripts = useMemo(() => snapshot?.regexScripts ?? [], [snapshot]);
+
+  const mergeHydratedPresetIntoSnapshot = (normalized: TheaterPreset) => {
+    setHydratedPresetsById((prev) => ({ ...prev, [normalized.id]: normalized }));
+    const applyUpdate = (prev: TheaterStateSnapshot | null): TheaterStateSnapshot | null => {
+      if (!prev?.presets) return prev;
+      const idx = prev.presets.findIndex((p) => p.id === normalized.id);
+      if (idx < 0) return prev;
+      const nextPresets = prev.presets.slice();
+      nextPresets[idx] = normalized;
+      return { ...prev, presets: nextPresets };
+    };
+    if (!externalSnapshot) {
+      setLocalSnapshot(applyUpdate);
+    }
+    onSnapshotChange?.(applyUpdate);
+  };
+
+  const mergeHydratedWorldbookIntoSnapshot = (normalized: TheaterWorldbook) => {
+    setHydratedWorldbooksById((prev) => ({ ...prev, [normalized.id]: normalized }));
+    const applyUpdate = (prev: TheaterStateSnapshot | null): TheaterStateSnapshot | null => {
+      if (!prev?.worldbooks) return prev;
+      const idx = prev.worldbooks.findIndex((w) => w.id === normalized.id);
+      if (idx < 0) return prev;
+      const nextWorldbooks = prev.worldbooks.slice();
+      nextWorldbooks[idx] = normalized;
+      return { ...prev, worldbooks: nextWorldbooks };
+    };
+    if (!externalSnapshot) {
+      setLocalSnapshot(applyUpdate);
+    }
+    onSnapshotChange?.(applyUpdate);
+  };
+
+  const hydrateSlimPreset = (presetId: string) => {
+    if (!presetId || presetHydratingIdsRef.current.has(presetId)) return;
+    presetHydratingIdsRef.current.add(presetId);
+    setHydratingPresetId(presetId);
+    theaterApi
+      .getPreset(presetId)
+      .then((fullPreset) => {
+        if (!isCodexMountedRef.current) return;
+        const normalized: TheaterPreset = {
+          ...fullPreset,
+          slim: false,
+          promptCount: fullPreset.promptCount ?? fullPreset.prompts?.length ?? 0,
+          regexCount: fullPreset.regexCount ?? fullPreset.regexScripts?.length ?? 0,
+          helperScriptCount:
+            fullPreset.helperScriptCount ?? fullPreset.tavernHelperScripts?.length ?? 0,
+        };
+        mergeHydratedPresetIntoSnapshot(normalized);
+      })
+      .catch((err) => {
+        if (isCodexMountedRef.current) {
+          setNotice(`按需加载预设详情失败：${String(err)}`);
+        }
+      })
+      .finally(() => {
+        presetHydratingIdsRef.current.delete(presetId);
+        if (isCodexMountedRef.current) {
+          setHydratingPresetId((prev) => (prev === presetId ? null : prev));
+        }
+      });
+  };
+
+  const hydrateSlimWorldbook = (worldbookId: string) => {
+    if (!worldbookId || worldbookHydratingIdsRef.current.has(worldbookId)) return;
+    worldbookHydratingIdsRef.current.add(worldbookId);
+    setHydratingWbId(worldbookId);
+    theaterApi
+      .getWorldbook(worldbookId)
+      .then((fullWb) => {
+        if (!isCodexMountedRef.current) return;
+        const normalized: TheaterWorldbook = {
+          ...fullWb,
+          slim: false,
+          entryCount: fullWb.entryCount ?? fullWb.entries?.length ?? 0,
+        };
+        mergeHydratedWorldbookIntoSnapshot(normalized);
+      })
+      .catch((err) => {
+        if (isCodexMountedRef.current) {
+          setNotice(`按需加载世界书详情失败：${String(err)}`);
+        }
+      })
+      .finally(() => {
+        worldbookHydratingIdsRef.current.delete(worldbookId);
+        if (isCodexMountedRef.current) {
+          setHydratingWbId((prev) => (prev === worldbookId ? null : prev));
+        }
+      });
+  };
   const modelProfiles = useMemo(() => snapshot?.modelProfiles ?? [], [snapshot]);
   const personas = useMemo(() => snapshot?.personas ?? [], [snapshot]);
   const cardWorldbookPrefs = useMemo(() => snapshot?.cardWorldbookPrefs ?? {}, [snapshot]);
@@ -883,13 +1048,16 @@ export function TheaterCodexView({
     }
     const found = presets.find((p) => p.id === targetId);
     if (!found) return;
+    if (found.slim) {
+      hydrateSlimPreset(found.id);
+    }
     const foundJson = JSON.stringify(found);
     const sameLoadedPreset =
       !switchingPreset &&
       presetDraft?.id === targetId &&
       lastLoadedPresetRef.current?.id === targetId;
     if (sameLoadedPreset) {
-      if (presetDirtyRef.current) {
+      if (presetDirtyRef.current && !presetDraft?.slim) {
         // Preserve unsaved user edits in `presetDraft` across background `reloadAll()` refreshes.
         return;
       }
@@ -940,16 +1108,25 @@ export function TheaterCodexView({
     } else {
       const wb = worldbooks.find((w) => w.id === selectedWbKey);
       if (wb) {
+        if (wb.slim) {
+          hydrateSlimWorldbook(wb.id);
+        }
         const cloned: TheaterWorldbook = JSON.parse(JSON.stringify(wb));
         setWbDraft(cloned);
         const pending = pendingJumpEntryRef.current;
-        if (
-          pending &&
-          pending.wbKey === selectedWbKey &&
-          cloned.entries.some((e) => e.id === pending.entryId)
-        ) {
+        if (pending && pending.wbKey === selectedWbKey && !cloned.slim) {
+          const targetNameLower = (pending.entryName ?? "").trim().toLowerCase();
+          const matchedEntry =
+            (pending.entryId && cloned.entries.find((e) => e.id === pending.entryId)) ||
+            (targetNameLower
+              ? cloned.entries.find(
+                  (e) =>
+                    (e.name ?? "").trim().toLowerCase() === targetNameLower ||
+                    (e.keys ?? []).some((k) => k.trim().toLowerCase() === targetNameLower),
+                )
+              : undefined);
           pendingJumpEntryRef.current = null;
-          setSelectedEntryId(pending.entryId);
+          setSelectedEntryId(matchedEntry?.id ?? cloned.entries[0]?.id ?? "");
         } else if (!selectedEntryId || !cloned.entries.some((e) => e.id === selectedEntryId)) {
           setSelectedEntryId(cloned.entries[0]?.id ?? "");
         }
@@ -972,17 +1149,32 @@ export function TheaterCodexView({
 
   // ── Preset Actions ──────────────────────────────────────────────────
 
+  const isSelectedPresetHydrating = Boolean(
+    presetDraft?.slim || (selectedPresetId && hydratingPresetId === selectedPresetId),
+  );
+
   const handleSavePreset = async () => {
-    if (!presetDraft) return;
+    if (!presetDraft || presetDraft.slim || hydratingPresetId === presetDraft.id) {
+      showFlash("预设详情正在加载中，请稍候再保存");
+      return;
+    }
     setBusy(true);
     try {
       const saved = await theaterApi.savePreset(presetDraft);
-      const savedJson = JSON.stringify(saved);
-      lastLoadedPresetRef.current = { id: saved.id, json: savedJson };
-      setSelectedPresetId(saved.id);
+      const normalizedSaved: TheaterPreset = {
+        ...saved,
+        slim: false,
+        promptCount: saved.promptCount ?? saved.prompts?.length ?? 0,
+        regexCount: saved.regexCount ?? saved.regexScripts?.length ?? 0,
+        helperScriptCount: saved.helperScriptCount ?? saved.tavernHelperScripts?.length ?? 0,
+      };
+      mergeHydratedPresetIntoSnapshot(normalizedSaved);
+      const savedJson = JSON.stringify(normalizedSaved);
+      lastLoadedPresetRef.current = { id: normalizedSaved.id, json: savedJson };
+      setSelectedPresetId(normalizedSaved.id);
       setPresetDraft(JSON.parse(savedJson));
       await reloadAll();
-      showFlash(`已保存卷轴预设「${saved.name}」`);
+      showFlash(`已保存卷轴预设「${normalizedSaved.name}」`);
     } catch (err) {
       showFlash(`保存预设失败：${String(err)}`);
     } finally {
@@ -990,57 +1182,69 @@ export function TheaterCodexView({
     }
   };
 
-  const handleCreatePreset = () => {
-    const base = presetDraft ?? presets[0];
-    const cloned: TheaterPreset = base
-      ? {
-          ...JSON.parse(JSON.stringify(base)),
-          id: "",
-          name: `${base.name} · 副本`,
-          builtin: false,
-          capabilities:
-            base.capabilities != null
-              ? { ...base.capabilities }
-              : base.builtin
-                ? resolveEffectivePresetCapabilities(base)
-                : null,
-          description: "自定义剧场叙事卷轴预设",
-        }
-      : {
-          id: "",
-          name: "新建叙事预设",
-          description: "自定义剧场叙事卷轴预设",
-          builtin: false,
-          outputMode: "direct_narrative",
-          roleMerge: "native",
-          prefillMode: "disabled",
-          assistantPrefill: "",
-          sampling: {
-            temperature: 0.9,
-            topP: 0.95,
-            maxTokens: 1800,
-            contextBudgetChars: 24000,
-            contextBudgetTokens: null,
-            stop: [],
-          },
-          lorebookMaxEntries: 32,
-          lorebookMaxChars: 24000,
-          lorebookSemanticThreshold: 0.8,
-          lorebookRecursiveDepth: 2,
-          prompts: [],
-          regexScripts: [],
-          updatedAt: "",
-        };
+  const handleCreatePreset = async () => {
     setBusy(true);
-    theaterApi
-      .savePreset(cloned)
-      .then(async (saved) => {
-        setSelectedPresetId(saved.id);
-        await reloadAll();
-        showFlash(`已新建预设「${saved.name}」`);
-      })
-      .catch((err) => showFlash(`新建预设失败：${String(err)}`))
-      .finally(() => setBusy(false));
+    try {
+      let base = presetDraft ?? presets[0] ?? null;
+      if (base?.slim && base.id) {
+        base = await theaterApi.getPreset(base.id);
+      }
+      const cloned: TheaterPreset = base
+        ? {
+            ...JSON.parse(JSON.stringify(base)),
+            id: "",
+            name: `${base.name} · 副本`,
+            builtin: false,
+            slim: false,
+            capabilities:
+              base.capabilities != null
+                ? { ...base.capabilities }
+                : base.builtin
+                  ? resolveEffectivePresetCapabilities(base)
+                  : null,
+            description: "自定义剧场叙事卷轴预设",
+          }
+        : {
+            id: "",
+            name: "新建叙事预设",
+            description: "自定义剧场叙事卷轴预设",
+            builtin: false,
+            outputMode: "direct_narrative",
+            roleMerge: "native",
+            prefillMode: "disabled",
+            assistantPrefill: "",
+            sampling: {
+              temperature: 0.9,
+              topP: 0.95,
+              maxTokens: 1800,
+              contextBudgetChars: 24000,
+              contextBudgetTokens: null,
+              stop: [],
+            },
+            lorebookMaxEntries: 32,
+            lorebookMaxChars: 24000,
+            lorebookSemanticThreshold: 0.8,
+            lorebookRecursiveDepth: 2,
+            prompts: [],
+            regexScripts: [],
+            updatedAt: "",
+          };
+      const saved = await theaterApi.savePreset(cloned);
+      mergeHydratedPresetIntoSnapshot({
+        ...saved,
+        slim: false,
+        promptCount: saved.promptCount ?? saved.prompts?.length ?? 0,
+        regexCount: saved.regexCount ?? saved.regexScripts?.length ?? 0,
+        helperScriptCount: saved.helperScriptCount ?? saved.tavernHelperScripts?.length ?? 0,
+      });
+      setSelectedPresetId(saved.id);
+      await reloadAll();
+      showFlash(`已新建预设「${saved.name}」`);
+    } catch (err) {
+      showFlash(`新建预设失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleDeletePreset = async (id: string) => {
@@ -1185,10 +1389,18 @@ export function TheaterCodexView({
     setBusy(true);
     try {
       let savedDraft = false;
-      if (presetDirtyRef.current && presetDraft && presetDraft.id === id) {
+      if (presetDirtyRef.current && presetDraft && !presetDraft.slim && presetDraft.id === id) {
         const saved = await theaterApi.savePreset(presetDraft);
-        const savedJson = JSON.stringify(saved);
-        lastLoadedPresetRef.current = { id: saved.id, json: savedJson };
+        const normalizedSaved: TheaterPreset = {
+          ...saved,
+          slim: false,
+          promptCount: saved.promptCount ?? saved.prompts?.length ?? 0,
+          regexCount: saved.regexCount ?? saved.regexScripts?.length ?? 0,
+          helperScriptCount: saved.helperScriptCount ?? saved.tavernHelperScripts?.length ?? 0,
+        };
+        mergeHydratedPresetIntoSnapshot(normalizedSaved);
+        const savedJson = JSON.stringify(normalizedSaved);
+        lastLoadedPresetRef.current = { id: normalizedSaved.id, json: savedJson };
         setPresetDraft(JSON.parse(savedJson));
         savedDraft = true;
       }
@@ -1215,10 +1427,18 @@ export function TheaterCodexView({
     setBusy(true);
     try {
       let savedDraft = false;
-      if (presetDirtyRef.current && presetDraft && presetDraft.id === id) {
+      if (presetDirtyRef.current && presetDraft && !presetDraft.slim && presetDraft.id === id) {
         const saved = await theaterApi.savePreset(presetDraft);
-        const savedJson = JSON.stringify(saved);
-        lastLoadedPresetRef.current = { id: saved.id, json: savedJson };
+        const normalizedSaved: TheaterPreset = {
+          ...saved,
+          slim: false,
+          promptCount: saved.promptCount ?? saved.prompts?.length ?? 0,
+          regexCount: saved.regexCount ?? saved.regexScripts?.length ?? 0,
+          helperScriptCount: saved.helperScriptCount ?? saved.tavernHelperScripts?.length ?? 0,
+        };
+        mergeHydratedPresetIntoSnapshot(normalizedSaved);
+        const savedJson = JSON.stringify(normalizedSaved);
+        lastLoadedPresetRef.current = { id: normalizedSaved.id, json: savedJson };
         setPresetDraft(JSON.parse(savedJson));
         savedDraft = true;
       }
@@ -1344,6 +1564,11 @@ export function TheaterCodexView({
   // ── Worldbook Actions ───────────────────────────────────────────────
 
   const isEditingCardLore = selectedWbKey.startsWith("card:") && Boolean(activeCard);
+  const isSelectedWbHydrating = Boolean(
+    !isEditingCardLore &&
+      (wbDraft?.slim ||
+        (selectedWbKey && !selectedWbKey.startsWith("card:") && hydratingWbId === selectedWbKey)),
+  );
   const currentEntries = isEditingCardLore ? cardLoreDraft : (wbDraft?.entries ?? []);
   const activeEntry = currentEntries.find((e) => e.id === selectedEntryId) ?? null;
 
@@ -1426,6 +1651,10 @@ export function TheaterCodexView({
   };
 
   const handleSaveWorldbook = async () => {
+    if (!isEditingCardLore && (!wbDraft || wbDraft.slim || hydratingWbId === wbDraft.id)) {
+      showFlash("世界书词条正在加载中，请稍候再保存");
+      return;
+    }
     setBusy(true);
     try {
       if (isEditingCardLore && activeCard) {
@@ -1434,9 +1663,15 @@ export function TheaterCodexView({
         showFlash(`已保存「${activeCard.name}」卡片内嵌世界书（${cardLoreDraft.length} 条）`);
       } else if (wbDraft) {
         const saved = await theaterApi.saveWorldbook(wbDraft);
-        setSelectedWbKey(saved.id);
+        const normalizedSaved: TheaterWorldbook = {
+          ...saved,
+          slim: false,
+          entryCount: saved.entryCount ?? saved.entries?.length ?? 0,
+        };
+        mergeHydratedWorldbookIntoSnapshot(normalizedSaved);
+        setSelectedWbKey(normalizedSaved.id);
         await reloadAll();
-        showFlash(`已保存世界书「${saved.name}」（${saved.entries.length} 条）`);
+        showFlash(`已保存世界书「${normalizedSaved.name}」（${normalizedSaved.entries.length} 条）`);
       }
     } catch (err) {
       showFlash(`保存世界书失败：${String(err)}`);
@@ -1588,6 +1823,13 @@ export function TheaterCodexView({
     return presets.find((p) => p.id === preferredId) ?? presets[0];
   }, [presets, regexPresetId, selectedPresetId, activeSession?.presetId, activePresetId]);
 
+  // Auto-hydrate selected preset when browsing or editing preset-scoped regex scripts
+  useEffect(() => {
+    if (section === "regex" && regexScope === "preset" && effectiveRegexPreset?.slim) {
+      hydrateSlimPreset(effectiveRegexPreset.id);
+    }
+  }, [section, regexScope, effectiveRegexPreset?.id, effectiveRegexPreset?.slim]);
+
   const currentRegexList =
     regexScope === "card" && activeCard
       ? (activeCard.regexScripts ?? [])
@@ -1607,12 +1849,22 @@ export function TheaterCodexView({
         else list.push(withId);
         await theaterApi.updateCardRegex(activeCard.id, list);
       } else if (regexScope === "preset" && effectiveRegexPreset) {
-        const list = [...(effectiveRegexPreset.regexScripts ?? [])];
+        const fullPreset = effectiveRegexPreset.slim
+          ? await theaterApi.getPreset(effectiveRegexPreset.id)
+          : effectiveRegexPreset;
+        const list = [...(fullPreset.regexScripts ?? [])];
         const idx = list.findIndex((r) => r.id === editingRegex.id);
         const withId = editingRegex.id ? editingRegex : { ...editingRegex, id: makeClientId("rx") };
         if (idx >= 0) list[idx] = withId;
         else list.push(withId);
-        await theaterApi.savePreset({ ...effectiveRegexPreset, regexScripts: list });
+        const saved = await theaterApi.savePreset({ ...fullPreset, slim: false, regexScripts: list });
+        mergeHydratedPresetIntoSnapshot({
+          ...saved,
+          slim: false,
+          promptCount: saved.promptCount ?? saved.prompts?.length ?? 0,
+          regexCount: saved.regexCount ?? saved.regexScripts?.length ?? 0,
+          helperScriptCount: saved.helperScriptCount ?? saved.tavernHelperScripts?.length ?? 0,
+        });
       } else {
         await theaterApi.saveRegexScript(editingRegex);
       }
@@ -1633,8 +1885,18 @@ export function TheaterCodexView({
         const next = (activeCard.regexScripts ?? []).filter((r) => r.id !== scriptId);
         await theaterApi.updateCardRegex(activeCard.id, next);
       } else if (regexScope === "preset" && effectiveRegexPreset) {
-        const next = (effectiveRegexPreset.regexScripts ?? []).filter((r) => r.id !== scriptId);
-        await theaterApi.savePreset({ ...effectiveRegexPreset, regexScripts: next });
+        const fullPreset = effectiveRegexPreset.slim
+          ? await theaterApi.getPreset(effectiveRegexPreset.id)
+          : effectiveRegexPreset;
+        const next = (fullPreset.regexScripts ?? []).filter((r) => r.id !== scriptId);
+        const saved = await theaterApi.savePreset({ ...fullPreset, slim: false, regexScripts: next });
+        mergeHydratedPresetIntoSnapshot({
+          ...saved,
+          slim: false,
+          promptCount: saved.promptCount ?? saved.prompts?.length ?? 0,
+          regexCount: saved.regexCount ?? saved.regexScripts?.length ?? 0,
+          helperScriptCount: saved.helperScriptCount ?? saved.tavernHelperScripts?.length ?? 0,
+        });
       } else {
         await theaterApi.deleteRegexScript(scriptId);
       }
@@ -2008,8 +2270,13 @@ export function TheaterCodexView({
                       </div>
                       <div className="mt-1 text-[12px] text-[#846E50]">
                         {metaParts.join(" · ")}
+                        {(p.promptCount ?? p.prompts.length) > 0
+                          ? ` · ${p.promptCount ?? p.prompts.length}槽`
+                          : ""}
                         {p.sampling.maxTokens ? ` · ${p.sampling.maxTokens}t` : ""}
-                        {p.regexScripts.length > 0 ? ` · ${p.regexScripts.length}正` : ""}
+                        {(p.regexCount ?? p.regexScripts.length) > 0
+                          ? ` · ${p.regexCount ?? p.regexScripts.length}正`
+                          : ""}
                       </div>
                       {cls.badges.length > 0 && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1">
@@ -2078,7 +2345,13 @@ export function TheaterCodexView({
                     className={`grimoire-subtab ${presetSubTab === "regex" ? "active" : ""}`}
                   >
                     <span className="text-[11.5px]">※</span>
-                    <span>预设正则 ({presetDraft.regexScripts.length})</span>
+                    <span>
+                      预设正则 (
+                      {presetDraft.slim
+                        ? (presetDraft.regexCount ?? presetDraft.regexScripts.length)
+                        : presetDraft.regexScripts.length}
+                      )
+                    </span>
                   </button>
                 </div>
                 <div className="pb-2 text-[12px] font-mono text-[#7C684C]">
@@ -2092,6 +2365,12 @@ export function TheaterCodexView({
                       : "—"}
                 </div>
               </div>
+
+              {isSelectedPresetHydrating && (
+                <div className="border-b border-[#D8C194] bg-[#FBF4E4] px-4 py-2 text-[12.5px] text-[#7D5B2B]">
+                  正在按需加载预设完整槽位、正则与脚本内容，加载完成后即可编辑与保存……
+                </div>
+              )}
 
               <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
                 {presetSubTab === "basic" ? (
@@ -3318,7 +3597,7 @@ export function TheaterCodexView({
                                 <GrimoireButton
                                   variant="seal"
                                   size="xs"
-                                  disabled={busy}
+                                  disabled={busy || isSelectedPresetHydrating}
                                   onClick={() => void handleSavePreset()}
                                 >
                                   立即保存
@@ -4041,9 +4320,13 @@ export function TheaterCodexView({
                     variant="seal"
                     size="md"
                     onClick={handleSavePreset}
-                    disabled={busy}
+                    disabled={busy || isSelectedPresetHydrating}
                   >
-                    {presetDirty ? "保存卷轴修改 *" : "保存卷轴修改"}
+                    {isSelectedPresetHydrating
+                      ? "正在加载预设详情…"
+                      : presetDirty
+                        ? "保存卷轴修改 *"
+                        : "保存卷轴修改"}
                   </GrimoireButton>
                 </div>
               </div>
@@ -4141,7 +4424,10 @@ export function TheaterCodexView({
                           {activeCard.name}
                         </span>
                         <span className="shrink-0 text-[12px] text-[#836F54]">
-                          {activeCard.lorebook.length} 条
+                          {activeCard.isSummary
+                            ? (activeCard.lorebookCount ?? activeCard.lorebook.length)
+                            : activeCard.lorebook.length}{" "}
+                          条
                         </span>
                       </div>
                       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
@@ -4231,7 +4517,7 @@ export function TheaterCodexView({
                             {wb.name}
                           </span>
                           <span className="shrink-0 text-[12px] text-[#8A7557]">
-                            {wb.entries.length} 条
+                            {wb.entryCount ?? wb.entries.length} 条
                           </span>
                         </div>
                       </button>
@@ -4309,6 +4595,11 @@ export function TheaterCodexView({
           {/* Right worldbook + entries editor */}
           {wbDraft || isEditingCardLore ? (
             <div className={`${cardBg} flex min-h-0 flex-col overflow-hidden`}>
+              {isSelectedWbHydrating && (
+                <div className="border-b border-[#D8C194] bg-[#FBF4E4] px-4 py-2 text-[12.5px] text-[#7D5B2B]">
+                  正在按需加载世界书完整词条内容，加载完成后即可编辑与保存……
+                </div>
+              )}
               {/* Worldbook top config bar */}
               <div className="space-y-2 border-b border-[#E4D5B8] bg-[#F7EFE0]/70 p-3">
                 {wbDraft ? (
@@ -4888,9 +5179,9 @@ export function TheaterCodexView({
                   variant="seal"
                   size="md"
                   onClick={() => void handleSaveWorldbook()}
-                  disabled={busy}
+                  disabled={busy || isSelectedWbHydrating}
                 >
-                  保存典籍修改
+                  {isSelectedWbHydrating ? "正在加载典籍词条…" : "保存典籍修改"}
                 </GrimoireButton>
               </div>
             </div>
@@ -4934,7 +5225,13 @@ export function TheaterCodexView({
                       : "text-[#6D5A42]"
                   }`}
                 >
-                  预设正则 ({effectiveRegexPreset?.regexScripts?.length ?? 0})
+                  预设正则 (
+                  {effectiveRegexPreset
+                    ? effectiveRegexPreset.slim
+                      ? (effectiveRegexPreset.regexCount ?? effectiveRegexPreset.regexScripts.length)
+                      : effectiveRegexPreset.regexScripts.length
+                    : 0}
+                  )
                 </button>
               )}
               {activeCard && (
@@ -4950,7 +5247,11 @@ export function TheaterCodexView({
                       : "text-[#6D5A42]"
                   }`}
                 >
-                  卡片 ({activeCard.regexScripts?.length ?? 0})
+                  卡片 (
+                  {activeCard.isSummary
+                    ? (activeCard.regexCount ?? activeCard.regexScripts?.length ?? 0)
+                    : (activeCard.regexScripts?.length ?? 0)}
+                  )
                 </button>
               )}
             </div>
@@ -4968,7 +5269,7 @@ export function TheaterCodexView({
                 className="mb-2"
                 options={presets.map((p) => ({
                   value: p.id,
-                  label: `${p.name} (${p.regexScripts.length})`,
+                  label: `${p.name} (${p.regexCount ?? p.regexScripts.length})`,
                 }))}
               />
             )}

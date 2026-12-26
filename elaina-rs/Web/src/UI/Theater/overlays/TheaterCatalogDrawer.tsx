@@ -668,7 +668,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                   ? wbCls.effectiveScopeTag.slice(0, 4)
                   : "";
       const tipParts = [
-        `${wb.name}（${wb.entries.length} 条）`,
+        `${wb.name}（${wb.entryCount ?? wb.entries?.length ?? 0} 条）`,
         wbCls.effectiveScopeTag ? `分类：${wbCls.effectiveScopeTag}` : "",
         wbCls.cardBinding.tooltip,
         wbCls.linkedGlobalRegexIds.length > 0
@@ -2034,7 +2034,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                                     )}
                                   </div>
                                   <div className="text-[11.5px] text-[#7D6C5C] tabular-nums">
-                                    {wb.entries.length} 条词条
+                                    {wb.entryCount ?? wb.entries?.length ?? 0} 条词条
                                   </div>
                                 </div>
 

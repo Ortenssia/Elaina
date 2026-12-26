@@ -1576,6 +1576,18 @@ export const commandBus = {
       cardId,
       card_id: cardId,
     }),
+  getTheaterPreset: <T = unknown>(presetId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+      scope: "theater_preset",
+      presetId,
+      preset_id: presetId,
+    }),
+  getTheaterWorldbook: <T = unknown>(worldbookId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+      scope: "theater_worldbook",
+      worldbookId,
+      worldbook_id: worldbookId,
+    }),
 
   getTheaterTtsVoices: <T = unknown>() =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {

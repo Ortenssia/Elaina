@@ -32,6 +32,34 @@ pub(in crate::runtime) fn dispatch_theater_read_with_manager(
             }
             Some(theater.get_card_payload(card_id))
         }
+        "theater_preset" => {
+            let preset_id = payload
+                .get("presetId")
+                .or_else(|| payload.get("preset_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if preset_id.is_empty() {
+                return Some(Err(AppError::Parse(
+                    "theater_preset requires non-empty 'presetId'".into(),
+                )));
+            }
+            Some(theater.get_preset_payload(preset_id))
+        }
+        "theater_worldbook" => {
+            let worldbook_id = payload
+                .get("worldbookId")
+                .or_else(|| payload.get("worldbook_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if worldbook_id.is_empty() {
+                return Some(Err(AppError::Parse(
+                    "theater_worldbook requires non-empty 'worldbookId'".into(),
+                )));
+            }
+            Some(theater.get_worldbook_payload(worldbook_id))
+        }
         "theater_session" => {
             let session_id = payload
                 .get("session_id")
@@ -44,11 +72,7 @@ pub(in crate::runtime) fn dispatch_theater_read_with_manager(
                     "theater_session requires non-empty 'session_id'".into(),
                 )));
             }
-            Some(
-                theater
-                    .get_session(session_id)
-                    .and_then(|s| serde_json::to_value(s).map_err(AppError::from)),
-            )
+            Some(theater.get_session_payload(session_id))
         }
         "theater_preset_storage" => {
             let preset_id = payload
@@ -175,7 +199,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .create_session(card_id, title, greeting_index)
-                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                        .and_then(|session| serialize_session_for_ipc(&session)),
                 )
             }
             "theater_update_card_voice" => {
@@ -497,7 +521,7 @@ impl crate::runtime::AppRuntime {
                             Ok(session)
                         }
                     })
-                    .and_then(|session| serde_json::to_value(session).map_err(AppError::from));
+                    .and_then(|session| serialize_session_for_ipc(&session));
                 Some(res)
             }
             "theater_save_persona" => {
@@ -586,7 +610,9 @@ impl crate::runtime::AppRuntime {
                                 template_id,
                                 import_ruby_json,
                             )
-                            .map(|session| json!({ "ok": true, "session": session })),
+                            .and_then(|session| {
+                                Ok(json!({ "ok": true, "session": serialize_session_for_ipc(&session)? }))
+                            }),
                     ),
                     Err(err) => Some(Err(err)),
                 }
@@ -702,7 +728,9 @@ impl crate::runtime::AppRuntime {
                                 state_override,
                                 target_node_id,
                             )
-                            .map(|session| json!({ "ok": true, "session": session })),
+                            .and_then(|session| {
+                                Ok(json!({ "ok": true, "session": serialize_session_for_ipc(&session)? }))
+                            }),
                     ),
                     (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Some(Err(e)),
                 }
@@ -787,7 +815,9 @@ impl crate::runtime::AppRuntime {
                             extra_keys,
                             delete,
                         )
-                        .map(|session| json!({ "ok": true, "session": session })),
+                        .and_then(|session| {
+                            Ok(json!({ "ok": true, "session": serialize_session_for_ipc(&session)? }))
+                        }),
                 )
             }
             "theater_archive_batch" => {
@@ -862,7 +892,7 @@ impl crate::runtime::AppRuntime {
                             hide_covered_turns,
                             enabled,
                         )
-                        .and_then(|s| serde_json::to_value(s).map_err(AppError::from)),
+                        .and_then(|s| serialize_session_for_ipc(&s)),
                 )
             }
             "theater_delete_chronicle" => {
@@ -879,7 +909,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .delete_chronicle(session_id, chronicle_id)
-                        .and_then(|s| serde_json::to_value(s).map_err(AppError::from)),
+                        .and_then(|s| serialize_session_for_ipc(&s)),
                 )
             }
             "theater_promote_chronicle_to_worldbook" => {
@@ -941,7 +971,7 @@ impl crate::runtime::AppRuntime {
                     Ok(preset) => Some(
                         self.theater
                             .save_preset(preset)
-                            .and_then(|p| serde_json::to_value(p).map_err(AppError::from)),
+                            .map(|p| serialize_preset_for_ipc(&p, false)),
                     ),
                     Err(e) => Some(Err(AppError::Parse(format!("Invalid preset payload: {e}")))),
                 }
@@ -980,7 +1010,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .import_preset_json(raw_json, fallback_name)
-                        .and_then(|p| serde_json::to_value(p).map_err(AppError::from)),
+                        .map(|p| serialize_preset_for_ipc(&p, false)),
                 )
             }
             "theater_save_worldbook" => {
@@ -993,7 +1023,7 @@ impl crate::runtime::AppRuntime {
                     Ok(wb) => Some(
                         self.theater
                             .save_worldbook(wb)
-                            .and_then(|w| serde_json::to_value(w).map_err(AppError::from)),
+                            .map(|w| serialize_worldbook_for_ipc(&w, false)),
                     ),
                     Err(e) => Some(Err(AppError::Parse(format!(
                         "Invalid worldbook payload: {e}"
@@ -1022,7 +1052,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .import_worldbook_json(raw_json, fallback_name)
-                        .and_then(|w| serde_json::to_value(w).map_err(AppError::from)),
+                        .map(|w| serialize_worldbook_for_ipc(&w, false)),
                 )
             }
             "theater_export_worldbook" => {
@@ -1176,7 +1206,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .rewind_to_turn(session_id, keep_turns as usize)
-                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                        .and_then(|session| serialize_session_for_ipc(&session)),
                 )
             }
             "theater_prepare_turn" => {
@@ -1419,7 +1449,7 @@ impl crate::runtime::AppRuntime {
                             init_default,
                             upgrade_template,
                         )
-                        .and_then(|s| serde_json::to_value(s).map_err(AppError::from)),
+                        .and_then(|s| serialize_session_for_ipc(&s)),
                 )
             }
             "theater_refresh_memory_tables" => {
@@ -1754,7 +1784,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .edit_node(session_id, node_id, user_input, display_text, greeting_index)
-                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                        .and_then(|session| serialize_session_for_ipc(&session)),
                 )
             }
             "theater_select_node" => {
@@ -1776,7 +1806,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .select_node(session_id, node_id, follow_latest)
-                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                        .and_then(|session| serialize_session_for_ipc(&session)),
                 )
             }
             "theater_delete_node" => {
@@ -1798,7 +1828,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .delete_node_with_mode(session_id, node_id, mode)
-                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                        .and_then(|session| serialize_session_for_ipc(&session)),
                 )
             }
             "theater_regenerate_node" => {
@@ -1933,7 +1963,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .update_node_stat_data(session_id, node_id, stat_data, merge)
-                        .and_then(|s| serde_json::to_value(s).map_err(AppError::from)),
+                        .and_then(|s| serialize_session_for_ipc(&s)),
                 )
             }
             "theater_flush_catalog" => {
@@ -2385,7 +2415,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .delete_inline_illustration(session_id, turn_id, illustration_id)
-                        .and_then(|s| serde_json::to_value(s).map_err(AppError::from)),
+                        .and_then(|s| serialize_session_for_ipc(&s)),
                 )
             }
             "theater_fork_session" => {
@@ -2418,7 +2448,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .fork_session_at_node(session_id, node_id, new_title)
-                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                        .and_then(|session| serialize_session_for_ipc(&session)),
                 )
             }
             "theater_export_jsonl" => {
@@ -2465,7 +2495,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .import_session_jsonl(card_id, jsonl_content, title)
-                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                        .and_then(|session| serialize_session_for_ipc(&session)),
                 )
             }
             "theater_export_light_novel" => {
@@ -2515,7 +2545,7 @@ impl crate::runtime::AppRuntime {
                 Some(
                     self.theater
                         .update_session_cast(session_id, guest_card_ids, speaker_voice_map)
-                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                        .and_then(|session| serialize_session_for_ipc(&session)),
                 )
             }
             "theater_colab_get_state" => Some(Ok(json!({

@@ -303,6 +303,12 @@ export interface TheaterPreset {
   tavernHelperScripts?: TheaterTavernHelperScript[];
   spreset?: TheaterSPresetConfig | null;
   spresetEnabled?: boolean;
+  /** True when returned from `theater_state { slim: true }` without heavy prompts/regex/scripts/spreset blobs. */
+  slim?: boolean;
+  promptCount?: number;
+  regexCount?: number;
+  helperScriptCount?: number;
+  hasSpreset?: boolean;
   updatedAt: string;
 }
 
@@ -318,6 +324,9 @@ export interface TheaterWorldbook {
   maxEntries: number;
   maxChars: number;
   entries: TheaterLorebookEntry[];
+  /** True when returned from `theater_state { slim: true }` without heavy entry blobs. */
+  slim?: boolean;
+  entryCount?: number;
   updatedAt: string;
 }
 
@@ -421,6 +430,7 @@ export interface TheaterTurn {
   metrics?: TheaterTurnMetrics | null;
   statData?: Record<string, unknown> | null;
   rawOutput?: string | null;
+  extra?: Record<string, unknown>;
   createdAt: string;
 }
 
@@ -461,6 +471,7 @@ export interface TheaterStoryNode {
   userAttachments?: string[];
   stageTurn: TheaterTurn;
   statData?: Record<string, unknown> | null;
+  extra?: Record<string, unknown>;
   createdAt: string;
 }
 
@@ -1034,6 +1045,8 @@ export interface TheaterSession {
   currentBgmMood?: string | null;
   currentBackgroundPath?: string | null;
   turns: TheaterTurn[];
+  /** True when IPC omitted redundant `turns` because `storyNodes` is authoritative and turns are derived client-side. */
+  turnsDerivedFromStoryNodes?: boolean;
   storyNodes?: TheaterStoryNode[];
   activeLeafId?: string | null;
   presetId?: string | null;
@@ -1823,6 +1836,140 @@ export interface TheaterSyncReport {
   message: string;
 }
 
+/**
+ * Reconstruct the active linear `TheaterTurn[]` timeline from `storyNodes` + `activeLeafId`,
+ * matching Rust `TheaterSession::path_node_refs` + `TheaterSession::turns_for_node_refs` verbatim:
+ * - Linear `Map<string, TheaterStoryNode>` with first-match duplicate-ID semantics.
+ * - Walks `activeLeafId -> parentId` with a `Set<string>` cycle guard, then reverses to root->leaf order.
+ * - Emits a `user` turn whenever `node.userInput != null` or `node.userAttachments` is non-empty.
+ * - Emits the `stage` turn with `id: node.id`, `statData: node.statData ?? node.stageTurn.statData ?? null`,
+ *   and inherits `node.extra` onto `stage.extra` when `stage.extra` is empty and `node.userInput == null`.
+ */
+export function deriveTurnsFromStoryNodes(
+  storyNodes: TheaterStoryNode[],
+  activeLeafId?: string | null,
+): TheaterTurn[] {
+  if (!activeLeafId || !Array.isArray(storyNodes) || storyNodes.length === 0) {
+    return [];
+  }
+
+  const byId = new Map<string, TheaterStoryNode>();
+  for (const node of storyNodes) {
+    if (!byId.has(node.id)) {
+      byId.set(node.id, node);
+    }
+  }
+
+  const visited = new Set<string>();
+  const revPath: TheaterStoryNode[] = [];
+  let cursor: string | null | undefined = activeLeafId;
+  while (cursor && !visited.has(cursor)) {
+    const node = byId.get(cursor);
+    if (!node) break;
+    visited.add(cursor);
+    revPath.push(node);
+    cursor = node.parentId;
+  }
+  revPath.reverse();
+
+  const out: TheaterTurn[] = [];
+  for (const node of revPath) {
+    const hasUserInput = node.userInput !== null && node.userInput !== undefined;
+    const hasUserAttachments =
+      Array.isArray(node.userAttachments) && node.userAttachments.length > 0;
+    const nodeExtra =
+      node.extra && typeof node.extra === "object" && Object.keys(node.extra).length > 0
+        ? node.extra
+        : undefined;
+
+    if (hasUserInput || hasUserAttachments) {
+      out.push({
+        id: `user_${node.id}`,
+        role: "user",
+        userInput: node.userInput ?? null,
+        userAttachments: hasUserAttachments ? [...(node.userAttachments ?? [])] : [],
+        beats: [],
+        suggestedActions: [],
+        backgroundPath: node.stageTurn.backgroundPath ?? null,
+        cgPath: null,
+        cgPrompt: null,
+        inlineIllustrations: [],
+        thinkingText: null,
+        metrics: null,
+        rawOutput: null,
+        statData: null,
+        extra: nodeExtra ? { ...nodeExtra } : {},
+        createdAt: node.createdAt,
+      });
+    }
+
+    const stageHasExtra = Boolean(
+      node.stageTurn.extra &&
+        typeof node.stageTurn.extra === "object" &&
+        Object.keys(node.stageTurn.extra).length > 0,
+    );
+    const stageExtra =
+      !stageHasExtra && !hasUserInput && nodeExtra
+        ? { ...nodeExtra }
+        : node.stageTurn.extra;
+
+    out.push({
+      ...node.stageTurn,
+      id: node.id,
+      statData: node.statData ?? node.stageTurn.statData ?? null,
+      ...(stageExtra !== undefined ? { extra: stageExtra } : {}),
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Ensures any `TheaterSession` returned from IPC has its `turns` populated from `storyNodes`
+ * whenever IPC omitted redundant `turns` (`turnsDerivedFromStoryNodes` or empty `turns`).
+ */
+export function hydrateDerivedSessionTurns(session: TheaterSession): TheaterSession {
+  if (!session || typeof session !== "object") return session;
+  const storyNodes = session.storyNodes;
+  if (
+    Array.isArray(storyNodes) &&
+    storyNodes.length > 0 &&
+    (session.turnsDerivedFromStoryNodes ||
+      !Array.isArray(session.turns) ||
+      session.turns.length === 0)
+  ) {
+    const effectiveLeafId =
+      session.activeLeafId ?? storyNodes[storyNodes.length - 1]?.id ?? null;
+    return {
+      ...session,
+      turns: deriveTurnsFromStoryNodes(storyNodes, effectiveLeafId),
+    };
+  }
+  return session;
+}
+
+function hydrateSessionEnvelope<T extends { session?: TheaterSession | null }>(res: T): T {
+  if (!res || typeof res !== "object" || !res.session) return res;
+  const hydrated = hydrateDerivedSessionTurns(res.session);
+  return hydrated === res.session ? res : { ...res, session: hydrated };
+}
+
+function hydrateSlashResponse(res: TheaterSlashExecuteResponse): TheaterSlashExecuteResponse {
+  if (!res || typeof res !== "object") return res;
+  const hydratedSession = res.session ? hydrateDerivedSessionTurns(res.session) : res.session;
+  const hydratedTurnResponse = res.turnResponse
+    ? hydrateSessionEnvelope(res.turnResponse)
+    : res.turnResponse;
+  if (hydratedSession === res.session && hydratedTurnResponse === res.turnResponse) {
+    return res;
+  }
+  return {
+    ...res,
+    session: hydratedSession,
+    turnResponse: hydratedTurnResponse,
+  };
+}
+
 export const theaterApi = {
   getState: (opts?: { slim?: boolean; activeCardId?: string | null }) =>
     commandBus.getTheaterState<TheaterStateSnapshot>(opts),
@@ -1838,12 +1985,55 @@ export const theaterApi = {
     }
     throw new Error(`Card not found: ${cardId}`);
   },
-  getSession: (id: string) => commandBus.getTheaterSession<TheaterSession>(id),
+  getPreset: async (presetId: string): Promise<TheaterPreset> => {
+    const res = await commandBus.getTheaterPreset<
+      { ok?: boolean; preset?: TheaterPreset } | TheaterPreset
+    >(presetId);
+    const preset =
+      res && typeof res === "object" && "preset" in res && res.preset
+        ? res.preset
+        : res && typeof res === "object" && "id" in res && typeof res.id === "string"
+          ? (res as TheaterPreset)
+          : null;
+    if (!preset) {
+      throw new Error(`Preset not found: ${presetId}`);
+    }
+    return {
+      ...preset,
+      slim: false,
+      promptCount: preset.promptCount ?? preset.prompts?.length ?? 0,
+      regexCount: preset.regexCount ?? preset.regexScripts?.length ?? 0,
+      helperScriptCount: preset.helperScriptCount ?? preset.tavernHelperScripts?.length ?? 0,
+    };
+  },
+  getWorldbook: async (worldbookId: string): Promise<TheaterWorldbook> => {
+    const res = await commandBus.getTheaterWorldbook<
+      { ok?: boolean; worldbook?: TheaterWorldbook } | TheaterWorldbook
+    >(worldbookId);
+    const wb =
+      res && typeof res === "object" && "worldbook" in res && res.worldbook
+        ? res.worldbook
+        : res && typeof res === "object" && "id" in res && typeof res.id === "string"
+          ? (res as TheaterWorldbook)
+          : null;
+    if (!wb) {
+      throw new Error(`Worldbook not found: ${worldbookId}`);
+    }
+    return {
+      ...wb,
+      slim: false,
+      entryCount: wb.entryCount ?? wb.entries?.length ?? 0,
+    };
+  },
+  getSession: (id: string) =>
+    commandBus.getTheaterSession<TheaterSession>(id).then(hydrateDerivedSessionTurns),
   importCard: (contentBase64: string) =>
     commandBus.importTheaterCard<TheaterCharacterCard>(contentBase64),
   deleteCard: (cardId: string) => commandBus.deleteTheaterCard(cardId),
   createSession: (cardId: string, title?: string, greetingIndex?: number) =>
-    commandBus.createTheaterSession<TheaterSession>(cardId, title, greetingIndex),
+    commandBus
+      .createTheaterSession<TheaterSession>(cardId, title, greetingIndex)
+      .then(hydrateDerivedSessionTurns),
   deleteSession: (sessionId: string) => commandBus.deleteTheaterSession(sessionId),
   updateSettings: (
     sessionId: string,
@@ -1865,41 +2055,57 @@ export const theaterApi = {
       drawing?: TheaterDrawingConfig;
       title?: string;
     },
-  ) => commandBus.updateTheaterSettings<TheaterSession>(sessionId, opts),
+  ) =>
+    commandBus
+      .updateTheaterSettings<TheaterSession>(sessionId, opts)
+      .then(hydrateDerivedSessionTurns),
   savePersona: (persona: TheaterUserPersona) =>
     commandBus.saveTheaterPersona<TheaterUserPersona>(persona),
   deletePersona: (personaId: string) => commandBus.deleteTheaterPersona(personaId),
   setDefaultPersona: (personaId: string) => commandBus.setDefaultTheaterPersona(personaId),
   summarizeSession: (sessionId: string) =>
-    commandBus.summarizeTheaterSession<{ session: TheaterSession; summary: string }>(sessionId),
+    commandBus
+      .summarizeTheaterSession<{ session: TheaterSession; summary: string }>(sessionId)
+      .then(hydrateSessionEnvelope),
   archiveBatch: (sessionId: string, opts?: { batchSize?: number; keepRecent?: number }) =>
-    commandBus.archiveTheaterBatch<{ session: TheaterSession; entry: TheaterChronicleEntry }>(
-      sessionId,
-      opts,
-    ),
+    commandBus
+      .archiveTheaterBatch<{ session: TheaterSession; entry: TheaterChronicleEntry }>(
+        sessionId,
+        opts,
+      )
+      .then(hydrateSessionEnvelope),
   consolidateChronicles: (sessionId: string) =>
-    commandBus.consolidateTheaterChronicles<{
-      session: TheaterSession;
-      entry: TheaterChronicleEntry;
-      replacedCount: number;
-    }>(sessionId),
+    commandBus
+      .consolidateTheaterChronicles<{
+        session: TheaterSession;
+        entry: TheaterChronicleEntry;
+        replacedCount: number;
+      }>(sessionId)
+      .then(hydrateSessionEnvelope),
   updateChronicle: (
     sessionId: string,
     chronicleId: string,
     opts: { title?: string; content?: string; hideCoveredTurns?: boolean; enabled?: boolean },
-  ) => commandBus.updateTheaterChronicle<TheaterSession>(sessionId, chronicleId, opts),
+  ) =>
+    commandBus
+      .updateTheaterChronicle<TheaterSession>(sessionId, chronicleId, opts)
+      .then(hydrateDerivedSessionTurns),
   deleteChronicle: (sessionId: string, chronicleId: string) =>
-    commandBus.deleteTheaterChronicle<TheaterSession>(sessionId, chronicleId),
+    commandBus
+      .deleteTheaterChronicle<TheaterSession>(sessionId, chronicleId)
+      .then(hydrateDerivedSessionTurns),
   promoteChronicleToWorldbook: (
     sessionId: string,
     chronicleId: string,
     opts?: { entryName?: string; keys?: string[] },
   ) =>
-    commandBus.promoteTheaterChronicleToWorldbook<{
-      session: TheaterSession;
-      worldbook: TheaterWorldbook;
-      entry: TheaterLorebookEntry;
-    }>(sessionId, chronicleId, opts),
+    commandBus
+      .promoteTheaterChronicleToWorldbook<{
+        session: TheaterSession;
+        worldbook: TheaterWorldbook;
+        entry: TheaterLorebookEntry;
+      }>(sessionId, chronicleId, opts)
+      .then(hydrateSessionEnvelope),
   savePreset: (preset: TheaterPreset) => commandBus.saveTheaterPreset<TheaterPreset>(preset),
   deletePreset: (presetId: string) => commandBus.deleteTheaterPreset(presetId),
   setActivePreset: (presetId: string) => commandBus.setActiveTheaterPreset(presetId),
@@ -2011,7 +2217,9 @@ export const theaterApi = {
     }
   },
   rewind: (sessionId: string, keepTurns: number) =>
-    commandBus.rewindTheaterSession<TheaterSession>(sessionId, keepTurns),
+    commandBus
+      .rewindTheaterSession<TheaterSession>(sessionId, keepTurns)
+      .then(hydrateDerivedSessionTurns),
   getPresetStorage: (presetId: string) => commandBus.getTheaterPresetStorage(presetId),
   setPresetStorage: (presetId: string, entries: Record<string, string>) =>
     commandBus.setTheaterPresetStorage(presetId, entries),
@@ -2029,7 +2237,10 @@ export const theaterApi = {
     pendingToken: string;
     processedText: string;
     storageMutations?: Record<string, string | null>;
-  }) => commandBus.finalizeTheaterTurn<TheaterSendTurnResponse>(params),
+  }) =>
+    commandBus
+      .finalizeTheaterTurn<TheaterSendTurnResponse>(params)
+      .then(hydrateSessionEnvelope),
   sendTurn: (
     sessionId: string,
     text: string,
@@ -2045,24 +2256,28 @@ export const theaterApi = {
       extraD0Injections?: string[];
     },
   ) =>
-    commandBus.sendTheaterTurn<TheaterSendTurnResponse>(
-      sessionId,
-      text,
-      parentNodeId,
-      guidedInstruction,
-      opts,
-    ),
+    commandBus
+      .sendTheaterTurn<TheaterSendTurnResponse>(
+        sessionId,
+        text,
+        parentNodeId,
+        guidedInstruction,
+        opts,
+      )
+      .then(hydrateSessionEnvelope),
   impersonate: (sessionId: string, hint?: string | null) =>
     commandBus.impersonateTheaterReply<{ draft: string }>(sessionId, hint),
   generateSparks: (
     sessionId: string,
     opts?: { nodeId?: string | null; styleHint?: string | null },
   ) =>
-    commandBus.generateTheaterSparks<{
-      sparks: string[];
-      modelUsed: string;
-      session: TheaterSession;
-    }>(sessionId, opts),
+    commandBus
+      .generateTheaterSparks<{
+        sparks: string[];
+        modelUsed: string;
+        session: TheaterSession;
+      }>(sessionId, opts)
+      .then(hydrateSessionEnvelope),
   updateMemoryTables: (
     sessionId: string,
     opts: {
@@ -2073,7 +2288,10 @@ export const theaterApi = {
       initDefault?: boolean;
       upgradeTemplate?: boolean;
     },
-  ) => commandBus.updateTheaterMemoryTables<TheaterSession>(sessionId, opts),
+  ) =>
+    commandBus
+      .updateTheaterMemoryTables<TheaterSession>(sessionId, opts)
+      .then(hydrateDerivedSessionTurns),
   saveSubscription: (subscription: TheaterAssetSubscription) =>
     commandBus.saveTheaterSubscription<TheaterAssetSubscription>(subscription),
   deleteSubscription: (subscriptionId: string) =>
@@ -2116,9 +2334,9 @@ export const theaterApi = {
       snapshot: TheaterStateSnapshot;
     }>(assetKind, targetId, backupId),
   refreshMemoryTables: (sessionId: string) =>
-    commandBus.refreshTheaterMemoryTables<{ session: TheaterSession; appliedOps: number }>(
-      sessionId,
-    ),
+    commandBus
+      .refreshTheaterMemoryTables<{ session: TheaterSession; appliedOps: number }>(sessionId)
+      .then(hydrateSessionEnvelope),
   updatePersonaAnalyzer: (payload: {
     sessionId: string;
     enabled?: boolean;
@@ -2127,14 +2345,18 @@ export const theaterApi = {
     templateId?: string;
     importRubyJson?: string;
   }) =>
-    commandBus.updateTheaterPersonaAnalyzer<{ ok: boolean; session: TheaterSession }>(payload),
+    commandBus
+      .updateTheaterPersonaAnalyzer<{ ok: boolean; session: TheaterSession }>(payload)
+      .then(hydrateSessionEnvelope),
   runPersonaAnalyzer: (payload: { sessionId: string; taskId?: string }) =>
-    commandBus.runTheaterPersonaAnalyzer<{
-      ok: boolean;
-      session: TheaterSession;
-      ranCount?: number;
-      updatedEntries?: TheaterPersonaDossierEntry[];
-    }>(payload),
+    commandBus
+      .runTheaterPersonaAnalyzer<{
+        ok: boolean;
+        session: TheaterSession;
+        ranCount?: number;
+        updatedEntries?: TheaterPersonaDossierEntry[];
+      }>(payload)
+      .then(hydrateSessionEnvelope),
   updatePersonaDossierEntry: (payload: {
     sessionId: string;
     entryId: string;
@@ -2146,7 +2368,9 @@ export const theaterApi = {
     extraKeys?: string[];
     delete?: boolean;
   }) =>
-    commandBus.updateTheaterPersonaDossierEntry<{ ok: boolean; session: TheaterSession }>(payload),
+    commandBus
+      .updateTheaterPersonaDossierEntry<{ ok: boolean; session: TheaterSession }>(payload)
+      .then(hydrateSessionEnvelope),
   updateUniversalStatus: async (payload: {
     sessionId: string;
     enabled?: boolean;
@@ -2163,9 +2387,9 @@ export const theaterApi = {
       { ok?: boolean; session?: TheaterSession } | TheaterSession
     >(payload);
     if (raw && typeof raw === "object" && "session" in raw && raw.session) {
-      return { ok: raw.ok ?? true, session: raw.session };
+      return { ok: raw.ok ?? true, session: hydrateDerivedSessionTurns(raw.session) };
     }
-    return { ok: true, session: raw as TheaterSession };
+    return { ok: true, session: hydrateDerivedSessionTurns(raw as TheaterSession) };
   },
   runUniversalStatus: async (payload: {
     sessionId: string;
@@ -2185,7 +2409,7 @@ export const theaterApi = {
     }>(payload);
     return {
       ok: raw?.ok ?? true,
-      session: raw?.session,
+      session: raw?.session ? hydrateDerivedSessionTurns(raw.session) : undefined,
       worldState: raw?.worldState ?? raw?.state ?? null,
       error: raw?.error ?? null,
     };
@@ -2240,23 +2464,37 @@ export const theaterApi = {
     sessionId: string,
     nodeId: string,
     opts: { userInput?: string; displayText?: string; greetingIndex?: number },
-  ) => commandBus.editTheaterNode<TheaterSession>(sessionId, nodeId, opts),
+  ) =>
+    commandBus
+      .editTheaterNode<TheaterSession>(sessionId, nodeId, opts)
+      .then(hydrateDerivedSessionTurns),
   selectNode: (sessionId: string, nodeId: string, followLatestDescendant = true) =>
-    commandBus.selectTheaterNode<TheaterSession>(sessionId, nodeId, followLatestDescendant),
+    commandBus
+      .selectTheaterNode<TheaterSession>(sessionId, nodeId, followLatestDescendant)
+      .then(hydrateDerivedSessionTurns),
   deleteNode: (sessionId: string, nodeId: string, mode: "prune" | "single" = "prune") =>
-    commandBus.deleteTheaterNode<TheaterSession>(sessionId, nodeId, mode),
+    commandBus
+      .deleteTheaterNode<TheaterSession>(sessionId, nodeId, mode)
+      .then(hydrateDerivedSessionTurns),
   forkSession: (sessionId: string, nodeId: string, title?: string | null) =>
-    commandBus.forkTheaterSession<TheaterSession>(sessionId, nodeId, title),
+    commandBus
+      .forkTheaterSession<TheaterSession>(sessionId, nodeId, title)
+      .then(hydrateDerivedSessionTurns),
   exportSessionJsonl: (sessionId: string) =>
     commandBus.exportTheaterSessionJsonl<TheaterExportJsonlResult>(sessionId),
   importSessionJsonl: (cardId: string, jsonlContent: string, title?: string | null) =>
-    commandBus.importTheaterSessionJsonl<TheaterSession>(cardId, jsonlContent, title),
+    commandBus
+      .importTheaterSessionJsonl<TheaterSession>(cardId, jsonlContent, title)
+      .then(hydrateDerivedSessionTurns),
   exportSessionLightNovel: (sessionId: string, format: "markdown" | "html" = "markdown") =>
     commandBus.exportTheaterSessionLightNovel<TheaterExportLightNovelResult>(sessionId, format),
   updateSessionCast: (
     sessionId: string,
     payload: { guestCardIds?: string[]; speakerVoiceMap?: Record<string, string> },
-  ) => commandBus.updateTheaterSessionCast<TheaterSession>(sessionId, payload),
+  ) =>
+    commandBus
+      .updateTheaterSessionCast<TheaterSession>(sessionId, payload)
+      .then(hydrateDerivedSessionTurns),
   regenerateNode: (
     sessionId: string,
     nodeId: string,
@@ -2267,7 +2505,10 @@ export const theaterApi = {
       deferOutputPreprocess?: boolean;
       prepareToken?: string;
     },
-  ) => commandBus.regenerateTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId, opts),
+  ) =>
+    commandBus
+      .regenerateTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId, opts)
+      .then(hydrateSessionEnvelope),
   continueNode: (
     sessionId: string,
     nodeId: string,
@@ -2278,40 +2519,52 @@ export const theaterApi = {
       deferOutputPreprocess?: boolean;
       prepareToken?: string;
     },
-  ) => commandBus.continueTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId, opts),
+  ) =>
+    commandBus
+      .continueTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId, opts)
+      .then(hydrateSessionEnvelope),
   cancelTurn: (sessionId: string) =>
     commandBus.cancelTheaterTurn(sessionId),
   updateStatData: (
     sessionId: string,
     statData: Record<string, unknown>,
     opts?: { nodeId?: string | null; merge?: boolean },
-  ) => commandBus.updateTheaterStatData<TheaterSession>(sessionId, statData, opts),
+  ) =>
+    commandBus
+      .updateTheaterStatData<TheaterSession>(sessionId, statData, opts)
+      .then(hydrateDerivedSessionTurns),
   flushCatalog: () => commandBus.flushTheaterCatalog(),
   bridgeVariablesBatch: (sessionId: string, ops: Array<Record<string, unknown>>) =>
-    commandBus.theaterBridgeVariablesBatch<{
-      session: TheaterSession;
-      globalVars: Record<string, string>;
-      charVars: Record<string, string>;
-      activeStatData: Record<string, unknown>;
-      mutated: boolean;
-      results: unknown[];
-    }>(sessionId, ops),
+    commandBus
+      .theaterBridgeVariablesBatch<{
+        session: TheaterSession;
+        globalVars: Record<string, string>;
+        charVars: Record<string, string>;
+        activeStatData: Record<string, unknown>;
+        mutated: boolean;
+        results: unknown[];
+      }>(sessionId, ops)
+      .then(hydrateSessionEnvelope),
   bridgeMessagesBatch: (sessionId: string, ops: Array<Record<string, unknown>>) =>
-    commandBus.theaterBridgeMessagesBatch<{
-      session: TheaterSession;
-      messages: unknown[];
-      lastMessageId: number;
-      mutated: boolean;
-      results: unknown[];
-    }>(sessionId, ops),
+    commandBus
+      .theaterBridgeMessagesBatch<{
+        session: TheaterSession;
+        messages: unknown[];
+        lastMessageId: number;
+        mutated: boolean;
+        results: unknown[];
+      }>(sessionId, ops)
+      .then(hydrateSessionEnvelope),
   bridgeLorebookBatch: (sessionId: string, ops: Array<Record<string, unknown>>) =>
-    commandBus.theaterBridgeLorebookBatch<{
-      worldbooks: TheaterWorldbook[];
-      cardLorebook: TheaterLorebookEntry[];
-      session: TheaterSession;
-      mutated: boolean;
-      results: unknown[];
-    }>(sessionId, ops),
+    commandBus
+      .theaterBridgeLorebookBatch<{
+        worldbooks: TheaterWorldbook[];
+        cardLorebook: TheaterLorebookEntry[];
+        session: TheaterSession;
+        mutated: boolean;
+        results: unknown[];
+      }>(sessionId, ops)
+      .then(hydrateSessionEnvelope),
   bridgeGenerateRaw: (sessionId: string, options: Record<string, unknown>) =>
     commandBus.theaterBridgeGenerateRaw<{
       text: string;
@@ -2339,11 +2592,13 @@ export const theaterApi = {
       globalRegexScripts?: TheaterRegexScript[];
     }>(sessionId, regexes),
   executeSlash: (sessionId: string, command: string, executeGeneration = false) =>
-    commandBus.executeTheaterSlash<TheaterSlashExecuteResponse>(
-      sessionId,
-      command,
-      executeGeneration,
-    ),
+    commandBus
+      .executeTheaterSlash<TheaterSlashExecuteResponse>(
+        sessionId,
+        command,
+        executeGeneration,
+      )
+      .then(hydrateSlashResponse),
   draftCgPrompt: (
     sessionId: string,
     turnId: string,
@@ -2384,37 +2639,41 @@ export const theaterApi = {
     turnId: string,
     opts?: { presetId?: string; imageCount?: number; userRequirement?: string },
   ) =>
-    commandBus.planTheaterInlineIllustrations<{
-      session: TheaterSession;
-      illustrations: TheaterInlineIllustration[];
-      activeEntries: number;
-      triggeredEntries: number;
-    }>(sessionId, turnId, opts),
+    commandBus
+      .planTheaterInlineIllustrations<{
+        session: TheaterSession;
+        illustrations: TheaterInlineIllustration[];
+        activeEntries: number;
+        triggeredEntries: number;
+      }>(sessionId, turnId, opts)
+      .then(hydrateSessionEnvelope),
   renderInlineIllustration: (
     sessionId: string,
     turnId: string,
     illustrationId: string,
     opts?: TheaterGenerateCgOptions,
   ) =>
-    commandBus.renderTheaterInlineIllustration<{
-      session: TheaterSession;
-      illustration?: TheaterInlineIllustration;
-      rendered?: number;
-      failed?: number;
-    }>(sessionId, turnId, illustrationId, opts),
+    commandBus
+      .renderTheaterInlineIllustration<{
+        session: TheaterSession;
+        illustration?: TheaterInlineIllustration;
+        rendered?: number;
+        failed?: number;
+      }>(sessionId, turnId, illustrationId, opts)
+      .then(hydrateSessionEnvelope),
   deleteInlineIllustration: (sessionId: string, turnId: string, illustrationId: string) =>
-    commandBus.deleteTheaterInlineIllustration<TheaterSession>(
-      sessionId,
-      turnId,
-      illustrationId,
-    ),
+    commandBus
+      .deleteTheaterInlineIllustration<TheaterSession>(sessionId, turnId, illustrationId)
+      .then(hydrateDerivedSessionTurns),
   extractVisualDna: (sessionId: string) =>
-    commandBus.extractTheaterVisualDna<{
-      visualDnaMap: Record<string, string>;
-      extractedCount: number;
-      model?: string;
-      session: TheaterSession;
-    }>(sessionId),
+    commandBus
+      .extractTheaterVisualDna<{
+        visualDnaMap: Record<string, string>;
+        extractedCount: number;
+        model?: string;
+        session: TheaterSession;
+      }>(sessionId)
+      .then(hydrateSessionEnvelope),
   getColabState: () =>
     commandBus.getTheaterColabState<{
       config: ColabComfyConfig;

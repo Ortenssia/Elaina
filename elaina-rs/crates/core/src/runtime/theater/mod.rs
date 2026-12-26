@@ -93,6 +93,7 @@ use persona_analyzer::*;
 use universal_state::*;
 
 pub use models::{
+    serialize_preset_for_ipc, serialize_session_for_ipc, serialize_worldbook_for_ipc,
     TheaterCardConsciousnessPref, TheaterCardPersonaPref, TheaterChronicleEntry,
     TheaterCompactionSettings, TheaterDrawingConfig, TheaterGenerateCgOptions,
     TheaterMemoryTableUpdateMode, TheaterPreparedRequestOverride, TheaterRenderMode,
@@ -2030,12 +2031,24 @@ impl TheaterManager {
             })
             .collect();
 
+        let presets: Vec<Value> = catalog
+            .presets
+            .iter()
+            .map(|p| serialize_preset_for_ipc(p, slim))
+            .collect();
+
+        let worldbooks: Vec<Value> = catalog
+            .worldbooks
+            .iter()
+            .map(|wb| serialize_worldbook_for_ipc(wb, slim))
+            .collect();
+
         Ok(json!({
             "cards": cards,
             "sessions": sessions,
-            "presets": catalog.presets,
+            "presets": presets,
             "activePresetId": catalog.active_preset_id,
-            "worldbooks": catalog.worldbooks,
+            "worldbooks": worldbooks,
             "regexScripts": catalog.regex_scripts,
             "modelProfiles": catalog.model_profiles,
             "personas": catalog.personas,
@@ -2074,6 +2087,48 @@ impl TheaterManager {
             "ok": true,
             "card": card_val,
         }))
+    }
+
+    pub fn get_preset_payload(&self, preset_id: &str) -> Result<Value> {
+        let catalog = self.lock_catalog();
+        let preset = catalog
+            .presets
+            .iter()
+            .find(|p| p.id == preset_id)
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater preset '{preset_id}' not found"))
+            })?;
+        Ok(json!({
+            "ok": true,
+            "preset": serialize_preset_for_ipc(preset, false),
+        }))
+    }
+
+    pub fn get_worldbook_payload(&self, worldbook_id: &str) -> Result<Value> {
+        let catalog = self.lock_catalog();
+        let wb = catalog
+            .worldbooks
+            .iter()
+            .find(|w| w.id == worldbook_id)
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater worldbook '{worldbook_id}' not found"))
+            })?;
+        Ok(json!({
+            "ok": true,
+            "worldbook": serialize_worldbook_for_ipc(wb, false),
+        }))
+    }
+
+    pub fn get_session_payload(&self, session_id: &str) -> Result<Value> {
+        let catalog = self.lock_catalog();
+        let session = catalog
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
+        serialize_session_for_ipc(session)
     }
 
     pub fn get_session(&self, session_id: &str) -> Result<TheaterSession> {
@@ -3823,8 +3878,8 @@ impl TheaterManager {
         self.save_session_and_meta(&catalog, session_id)?;
 
         Ok(json!({
-            "session": session_clone,
-            "worldbook": wb_clone,
+            "session": serialize_session_for_ipc(&session_clone)?,
+            "worldbook": serialize_worldbook_for_ipc(&wb_clone, false),
             "entry": new_entry,
         }))
     }
