@@ -9,7 +9,7 @@ mod scheduler_bridge;
 pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
-pub(crate) mod theater;
+pub mod theater;
 pub(crate) mod theater_bridge;
 pub(crate) mod theater_updater;
 
@@ -151,8 +151,19 @@ impl AppRuntime {
         self.theater.flush_catalog_now()
     }
 
+    /// Direct handle to the Surface B Theater manager (used by PC LAN sync server & mobile shell).
+    pub fn theater(&self) -> Arc<theater::TheaterManager> {
+        Arc::clone(&self.theater)
+    }
+
     pub fn prewarm_theater_catalog(&self) -> bool {
         self.theater.prewarm_catalog()
+    }
+
+    /// Shared foreground audio surface lease coordinating Surface A (Companion)
+    /// and Surface B (Theater) so proactive/companion TTS never overlaps Theater audio.
+    pub fn audio_surface_lease(&self) -> crate::service::performance::AudioSurfaceLease {
+        self.theater.audio_lease.clone()
     }
 
     pub fn new_with_root(

@@ -116,9 +116,39 @@ function hslToRgba(h: number, s: number, l: number, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
 }
 
+const NAMED_CSS_RGB: Record<string, [number, number, number]> = {
+  black: [0, 0, 0],
+  white: [255, 255, 255],
+  gray: [128, 128, 128],
+  grey: [128, 128, 128],
+  silver: [192, 192, 192],
+  red: [220, 38, 38],
+  crimson: [196, 30, 58],
+  pink: [244, 114, 182],
+  hotpink: [236, 72, 153],
+  orange: [234, 88, 12],
+  gold: [212, 160, 23],
+  yellow: [234, 179, 8],
+  green: [22, 163, 74],
+  teal: [13, 148, 136],
+  cyan: [6, 182, 212],
+  aqua: [6, 182, 212],
+  blue: [37, 99, 235],
+  indigo: [67, 56, 202],
+  purple: [147, 51, 234],
+  violet: [124, 58, 237],
+  magenta: [192, 38, 211],
+  brown: [124, 68, 38],
+};
+
 function parseCssColorToken(raw: string): RgbaColor | null {
   const token = raw.trim().toLowerCase();
   if (!token) return null;
+
+  if (NAMED_CSS_RGB[token]) {
+    const [r, g, b] = NAMED_CSS_RGB[token];
+    return { r, g, b, a: 1 };
+  }
 
   const hex = token.match(/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
   if (hex) {
@@ -170,7 +200,37 @@ function parseCssColorToken(raw: string): RgbaColor | null {
 }
 
 const COLOR_TOKEN_RE =
-  /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})\b|rgba?\(\s*[\d.]+\s*[,\s]\s*[\d.]+\s*[,\s]\s*[\d.]+(?:\s*[,/]\s*[\d.]+%?)?\s*\)|hsla?\(\s*[\d.]+(?:deg)?\s*[,\s]\s*[\d.]+%\s*[,\s]\s*[\d.]+%(?:\s*[,/]\s*[\d.]+%?)?\s*\)/gi;
+  /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})\b|rgba?\(\s*[\d.]+\s*[,\s]\s*[\d.]+\s*[,\s]\s*[\d.]+(?:\s*[,/]\s*[\d.]+%?)?\s*\)|hsla?\(\s*[\d.]+(?:deg)?\s*[,\s]\s*[\d.]+%\s*[,\s]\s*[\d.]+%(?:\s*[,/]\s*[\d.]+%?)?\s*\)|\b(?:black|white|crimson|hotpink|indigo|violet|magenta|purple|cyan|aqua|teal|gold)\b/gi;
+
+function stripAtRuleBlocks(css: string): string {
+  if (!css.includes("@")) return css;
+  let out = "";
+  let i = 0;
+  while (i < css.length) {
+    if (css[i] === "@") {
+      const rest = css.slice(i);
+      const atMatch = rest.match(/^@(?:media|keyframes|-webkit-keyframes|supports|container|layer)\b/i);
+      if (atMatch) {
+        const braceIdx = css.indexOf("{", i + atMatch[0].length);
+        const semiIdx = css.indexOf(";", i + atMatch[0].length);
+        if (braceIdx !== -1 && (semiIdx === -1 || braceIdx < semiIdx)) {
+          let depth = 1;
+          let j = braceIdx + 1;
+          while (j < css.length && depth > 0) {
+            if (css[j] === "{") depth += 1;
+            else if (css[j] === "}") depth -= 1;
+            j += 1;
+          }
+          i = j;
+          continue;
+        }
+      }
+    }
+    out += css[i];
+    i += 1;
+  }
+  return out;
+}
 
 function extractColorsFromValue(val: string): RgbaColor[] {
   const out: RgbaColor[] = [];
@@ -235,6 +295,177 @@ function buildGuardedPalette(
 
 export function createNeutralCardAccentPalette(isDarkCard = false): CardAccentPalette {
   return isDarkCard ? { ...NEUTRAL_DARK_ACCENT } : { ...NEUTRAL_LIGHT_ACCENT };
+}
+
+/**
+ * Re-derives `accentHex`, `accentInkHex`, `tintRgba`, and `borderRgba` for a target dark/light
+ * surface whenever a user explicitly overrides a card's stage theme (e.g. `nocturne` on a light
+ * card or `vellum` on a dark card), preventing light-mode dark ink from landing on dark stages.
+ */
+export function rebalancePaletteForSurface(
+  palette: CardAccentPalette,
+  targetIsDark: boolean,
+): CardAccentPalette {
+  const parsed = parseCssColorToken(palette.accentHex);
+  const proseExtras = {
+    ...(palette.dialogueHex ? { dialogueHex: palette.dialogueHex } : {}),
+    ...(palette.actionHex ? { actionHex: palette.actionHex } : {}),
+  };
+  if (!parsed) {
+    return { ...createNeutralCardAccentPalette(targetIsDark), ...proseExtras };
+  }
+  const hsl = rgbToHsl(parsed.r, parsed.g, parsed.b);
+  if (hsl.s < 0.14) {
+    return { ...createNeutralCardAccentPalette(targetIsDark), ...proseExtras };
+  }
+  return {
+    ...buildGuardedPalette(hsl.h, hsl.s, hsl.l, targetIsDark),
+    ...proseExtras,
+  };
+}
+
+/**
+ * Adapts a hex color for high-contrast chromatic readability on dark (`#1B1D22`) or light (`#FFFFFF`)
+ * stage surfaces while preserving hue. Returns `null` if the input is unparseable or below `minSaturation`.
+ */
+export function adaptHexColorForStageSurface(
+  rawColor: string | null | undefined,
+  isDarkSurface: boolean,
+  options?: { minSaturation?: number; targetLightness?: [number, number] },
+): string | null {
+  if (!rawColor) return null;
+  const parsed = parseCssColorToken(rawColor);
+  if (!parsed || parsed.a < 0.25) return null;
+  const hsl = rgbToHsl(parsed.r, parsed.g, parsed.b);
+  const minSat = options?.minSaturation ?? 0.14;
+  if (hsl.s < minSat) return null;
+
+  const h = hsl.h;
+  if (isDarkSurface) {
+    const s = clamp(hsl.s, 0.45, 0.88);
+    const [loL, hiL] = options?.targetLightness ?? [0.70, 0.82];
+    let l = clamp(hsl.l, loL, hiL);
+    const darkBgLum = relativeLuminance(0x1b, 0x1d, 0x22);
+    for (let step = 0; step < 8; step += 1) {
+      const [r, g, b] = hslToRgb(h, s, l);
+      if (contrastRatio(relativeLuminance(r, g, b), darkBgLum) >= 5.2) break;
+      l = clamp(l + 0.03, loL, 0.90);
+    }
+    return hslToHex(h, s, l);
+  }
+
+  const s = clamp(hsl.s, 0.38, 0.82);
+  const [loL, hiL] = options?.targetLightness ?? [0.28, 0.42];
+  let l = clamp(hsl.l, loL, hiL);
+  const lightBgLum = 1.0;
+  for (let step = 0; step < 8; step += 1) {
+    const [r, g, b] = hslToRgb(h, s, l);
+    if (contrastRatio(relativeLuminance(r, g, b), lightBgLum) >= 4.8) break;
+    l = clamp(l - 0.03, 0.18, hiL);
+  }
+  return hslToHex(h, s, l);
+}
+
+/**
+ * Statically extracts card-authored prose quote (`q` / `--SmartThemeQuoteColor`) and
+ * italic/thought (`em` / `--SmartThemeEmColor`) colors from enabled `tavernHelperScripts`
+ * CSS without executing any card JavaScript.
+ */
+export function extractProseColorsFromCardScripts(
+  scripts: Array<{ enabled?: boolean; content?: string }> | null | undefined,
+): { dialogueHex?: string; actionHex?: string } {
+  if (!Array.isArray(scripts) || scripts.length === 0) return {};
+  let dialogueHex: string | undefined;
+  let actionHex: string | undefined;
+
+  const pickColorFromRuleBody = (body: string): string | undefined => {
+    const colorMatch = body.match(/(?:^|[;\s{])color\s*:\s*([^;!\n}]+)/i);
+    if (!colorMatch) return undefined;
+    const parsed = parseCssColorToken(colorMatch[1]);
+    if (!parsed || parsed.a < 0.35) return undefined;
+    return rgbToHex(parsed.r, parsed.g, parsed.b);
+  };
+
+  const extractCssVarColor = (src: string, lowerSrc: string, varNameLower: string): string | undefined => {
+    const idx = lowerSrc.indexOf(varNameLower);
+    if (idx === -1) return undefined;
+    const slice = src.slice(idx + varNameLower.length, idx + varNameLower.length + 80);
+    const m = slice.match(/^\s*:\s*([^;!\r\n}]+)/);
+    if (!m) return undefined;
+    const parsed = parseCssColorToken(m[1]);
+    if (!parsed || parsed.a < 0.35) return undefined;
+    return rgbToHex(parsed.r, parsed.g, parsed.b);
+  };
+
+  for (const script of scripts) {
+    if (!script?.enabled || !script.content) continue;
+    const src = script.content;
+    const lowerSrc = src.toLowerCase();
+
+    // Linear O(N) bounded-window scan around each `.mes_text` occurrence (zero ReDoS risk
+    // on multi-MB minified tavernHelper scripts).
+    let searchPos = 0;
+    while ((!dialogueHex || !actionHex) && searchPos < lowerSrc.length) {
+      const hitIdx = lowerSrc.indexOf(".mes_text", searchPos);
+      if (hitIdx === -1) break;
+      searchPos = hitIdx + 9;
+
+      let selStart = Math.max(0, hitIdx - 240);
+      for (let i = hitIdx - 1; i >= selStart; i -= 1) {
+        const ch = src[i];
+        if (ch === "{" || ch === "}" || ch === ";") {
+          selStart = i + 1;
+          break;
+        }
+      }
+
+      const maxOpen = Math.min(src.length, hitIdx + 240);
+      let openBrace = -1;
+      for (let i = hitIdx + 9; i < maxOpen; i += 1) {
+        const ch = src[i];
+        if (ch === "{") {
+          openBrace = i;
+          break;
+        }
+        if (ch === "}" || ch === ";") break;
+      }
+      if (openBrace === -1) continue;
+
+      const closeBrace = src.indexOf("}", openBrace + 1);
+      if (closeBrace === -1 || closeBrace - openBrace > 2048) continue;
+
+      const selector = src.slice(selStart, openBrace);
+      if (/\.user|is_user\s*=\s*["']?true/i.test(selector)) continue;
+      const body = src.slice(openBrace + 1, closeBrace);
+
+      if (!dialogueHex && /\bq\b/i.test(selector)) {
+        const found = pickColorFromRuleBody(body);
+        if (found) dialogueHex = found;
+      }
+      if (
+        !actionHex &&
+        /(?:p\s*>\s*)?\bem\b/i.test(selector) &&
+        !/blockquote|summary|\bli\b/i.test(selector)
+      ) {
+        const found = pickColorFromRuleBody(body);
+        if (found) actionHex = found;
+      }
+    }
+
+    if (!dialogueHex) {
+      dialogueHex = extractCssVarColor(src, lowerSrc, "--smartthemequotecolor");
+    }
+    if (!actionHex) {
+      actionHex = extractCssVarColor(src, lowerSrc, "--smartthemeemcolor");
+    }
+
+    if (dialogueHex && actionHex) break;
+  }
+
+  return {
+    ...(dialogueHex ? { dialogueHex } : {}),
+    ...(actionHex ? { actionHex } : {}),
+  };
 }
 
 interface HueBucket {
@@ -346,13 +577,51 @@ export function extractAccentFromHtmlSync(params: {
   let bgLightWeight = 0;
   let bgLumSum = 0;
   let bgTotalWeight = 0;
+  let containerDarkWeight = 0;
+  let containerLightWeight = 0;
+  let containerLumSum = 0;
+  let containerBgTotalWeight = 0;
+  let containerLightTextWeight = 0;
+  let containerDarkTextWeight = 0;
+
+  const CONTAINER_SEL_RE =
+    /(?:^|[\s,+>~])(?:body|html|:root|main|section|article)\b|(?:[.#][a-z0-9_-]*(?:root|wrap|wrapper|card|panel|container|stage|board|sheet|hud|status|shell|frame|box|app|modal|window|page|dossier|archive|theme|bg)\b)/i;
+  const DECORATIVE_BG_SEL_RE =
+    /(?:btn|button|tab|badge|tag|pill|chip|dot|bar|fill|progress|meter|track|slider|sticker|avatar|thumb|icon|tip|tooltip|toast|label|highlight|accent|glow|spark|active|hover|focus|\.on\b|::before|::after)/i;
 
   const declRe = /([a-zA-Z0-9_-]+)\s*:\s*([^;{}]+)/g;
 
   for (const html of nonEmpty) {
     const sources = extractCssSourcesFromHtml(html);
+
+    // Pre-pass: collect CSS custom property definitions (`--bg`, `--font`, `--theme`, etc.) so
+    // `background: var(--bg)` and `color: var(--font)` resolve accurately during dark detection.
+    const cssVarMap = new Map<string, string>();
     for (const src of sources) {
-      const cleanedCss = src.css.replace(/\/\*[\s\S]*?\*\//g, "");
+      const cleanedPre = stripAtRuleBlocks(src.css.replace(/\/\*[\s\S]*?\*\//g, ""));
+      declRe.lastIndex = 0;
+      let vm: RegExpExecArray | null;
+      while ((vm = declRe.exec(cleanedPre)) !== null) {
+        const p = vm[1].trim().toLowerCase();
+        if (p.startsWith("--")) {
+          const v = vm[2].trim();
+          if (v && !v.includes("var(") && !cssVarMap.has(p)) {
+            cssVarMap.set(p, v);
+          }
+        }
+      }
+    }
+    const resolveCssVars = (val: string): string => {
+      if (!val.includes("var(") || cssVarMap.size === 0) return val;
+      return val.replace(
+        /var\(\s*(--[a-zA-Z0-9_-]+)(?:\s*,\s*([^)]+))?\s*\)/g,
+        (_m, name: string, fallback?: string) =>
+          cssVarMap.get(name.toLowerCase()) ?? fallback?.trim() ?? "",
+      );
+    };
+
+    for (const src of sources) {
+      const cleanedCss = stripAtRuleBlocks(src.css.replace(/\/\*[\s\S]*?\*\//g, ""));
 
       // Parse CSS rule blocks when stylesheet rules exist so container selectors carry higher dark-detection weight.
       if (!src.isContainerInline && cleanedCss.includes("{")) {
@@ -362,22 +631,22 @@ export function extractAccentFromHtmlSync(params: {
           const selector = (rm[1] || "").trim().toLowerCase();
           if (selector.startsWith("@")) continue;
           const body = rm[2] || "";
-          const isContainerSel =
-            /\b(?:body|html|:root|main|section|article)\b|\.(?:card|panel|container|wrapper|stage|board|sheet|hud|status|oracle-panel|id-card|shell|frame|box)\b/i.test(
-              selector,
-            );
+          const isDecorativeSel = DECORATIVE_BG_SEL_RE.test(selector);
+          const isContainerSel = !isDecorativeSel && CONTAINER_SEL_RE.test(selector);
 
           declRe.lastIndex = 0;
           let dm: RegExpExecArray | null;
           while ((dm = declRe.exec(body)) !== null) {
             const prop = dm[1].trim().toLowerCase();
-            const val = dm[2].trim();
+            const rawVal = dm[2].trim();
+            const val = resolveCssVars(rawVal);
             const colors = extractColorsFromValue(val);
             if (colors.length === 0) continue;
 
             const isGradient = /(?:linear|radial|conic)-gradient\s*\(/i.test(val);
             const isBorder = prop.startsWith("border") || prop === "outline" || prop === "outline-color";
             const isBgProp = prop === "background" || prop === "background-color" || prop === "background-image";
+            const isTextColor = prop === "color";
             const isAccentVar =
               prop.startsWith("--") &&
               /(?:accent|primary|theme|rose|pink|gold|crimson|indigo|cyan|violet|emerald|brand|highlight)/i.test(
@@ -387,13 +656,31 @@ export function extractAccentFromHtmlSync(params: {
 
             for (const c of colors) {
               addChromaticSample(buckets, c, weight);
-              if (isBgProp && c.a >= 0.72) {
+              if (isTextColor && isContainerSel && c.a >= 0.72) {
                 const lum = relativeLuminance(c.r, c.g, c.b);
-                const bgW = isContainerSel ? 3 : 1;
-                bgLumSum += lum * bgW;
-                bgTotalWeight += bgW;
-                if (lum < 0.24) bgDarkWeight += bgW;
-                else bgLightWeight += bgW;
+                if (lum >= 0.55) containerLightTextWeight += 2;
+                else if (lum <= 0.25) containerDarkTextWeight += 2;
+              }
+              if (isBgProp && !isDecorativeSel) {
+                const lum = relativeLuminance(c.r, c.g, c.b);
+                if (c.a >= 0.72) {
+                  const bgW = isContainerSel ? 8 : 1;
+                  bgLumSum += lum * bgW;
+                  bgTotalWeight += bgW;
+                  if (lum < 0.24) bgDarkWeight += bgW;
+                  else bgLightWeight += bgW;
+                  if (isContainerSel) {
+                    containerLumSum += lum * bgW;
+                    containerBgTotalWeight += bgW;
+                    if (lum < 0.24) containerDarkWeight += bgW;
+                    else containerLightWeight += bgW;
+                  }
+                } else if (isContainerSel && c.a >= 0.45 && lum < 0.16) {
+                  // Dark translucent card surfaces (e.g. `rgba(10, 8, 14, 0.55)`) reinforce dark theme
+                  containerLumSum += lum * 3;
+                  containerBgTotalWeight += 3;
+                  containerDarkWeight += 3;
+                }
               }
             }
           }
@@ -404,24 +691,36 @@ export function extractAccentFromHtmlSync(params: {
         let dm: RegExpExecArray | null;
         while ((dm = declRe.exec(cleanedCss)) !== null) {
           const prop = dm[1].trim().toLowerCase();
-          const val = dm[2].trim();
+          const val = resolveCssVars(dm[2].trim());
           const colors = extractColorsFromValue(val);
           if (colors.length === 0) continue;
 
           const isGradient = /(?:linear|radial|conic)-gradient\s*\(/i.test(val);
           const isBorder = prop.startsWith("border") || prop === "outline" || prop === "outline-color";
           const isBgProp = prop === "background" || prop === "background-color" || prop === "background-image";
+          const isTextColor = prop === "color";
           const weight = isGradient || isBorder ? 2 : 1;
 
           for (const c of colors) {
             addChromaticSample(buckets, c, weight);
+            if (isTextColor && src.isContainerInline && c.a >= 0.72) {
+              const lum = relativeLuminance(c.r, c.g, c.b);
+              if (lum >= 0.55) containerLightTextWeight += 1;
+              else if (lum <= 0.25) containerDarkTextWeight += 1;
+            }
             if (isBgProp && c.a >= 0.72) {
               const lum = relativeLuminance(c.r, c.g, c.b);
-              const bgW = src.isContainerInline ? 2 : 1;
+              const bgW = src.isContainerInline ? 4 : 1;
               bgLumSum += lum * bgW;
               bgTotalWeight += bgW;
               if (lum < 0.24) bgDarkWeight += bgW;
               else bgLightWeight += bgW;
+              if (src.isContainerInline) {
+                containerLumSum += lum * bgW;
+                containerBgTotalWeight += bgW;
+                if (lum < 0.24) containerDarkWeight += bgW;
+                else containerLightWeight += bgW;
+              }
             }
           }
         }
@@ -429,8 +728,20 @@ export function extractAccentFromHtmlSync(params: {
     }
   }
 
+  const avgContainerBgLum =
+    containerBgTotalWeight > 0 ? containerLumSum / containerBgTotalWeight : 1.0;
   const avgBgLum = bgTotalWeight > 0 ? bgLumSum / bgTotalWeight : 1.0;
-  const isDarkCard = bgTotalWeight > 0 && bgDarkWeight > bgLightWeight && avgBgLum < 0.24;
+  const containerSaysDark =
+    containerBgTotalWeight > 0 &&
+    containerDarkWeight > containerLightWeight &&
+    (avgContainerBgLum < 0.24 ||
+      (avgContainerBgLum < 0.34 && containerLightTextWeight > containerDarkTextWeight));
+  const fallbackSaysDark =
+    containerBgTotalWeight === 0 &&
+    bgTotalWeight > 0 &&
+    bgDarkWeight > bgLightWeight &&
+    avgBgLum < 0.24;
+  const isDarkCard = containerSaysDark || fallbackSaysDark;
   const dominant = pickDominantHslFromBuckets(buckets);
 
   if (!dominant && !isDarkCard) {

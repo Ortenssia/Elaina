@@ -7,10 +7,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use chrono::Utc;
-use tokio::sync::Notify;
+use tokio::sync::watch;
 
 use crate::domain::stage::{SceneCacheEntry, SceneCacheKey, SceneCacheManifest, SceneVisualKind};
 use crate::infra::loader::config::RuntimeConfig;
@@ -47,7 +47,25 @@ pub struct SceneVisualService {
     runtime_root: PathBuf,
     cache_dir: PathBuf,
     manifest_lock: Mutex<()>,
-    in_flight: Mutex<HashMap<String, Arc<Notify>>>,
+    in_flight: Mutex<HashMap<String, watch::Sender<bool>>>,
+}
+
+struct InFlightGuard<'a> {
+    in_flight: &'a Mutex<HashMap<String, watch::Sender<bool>>>,
+    flight_key: String,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(tx) = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.flight_key)
+        {
+            let _ = tx.send(true);
+        }
+    }
 }
 
 impl SceneVisualService {
@@ -151,15 +169,18 @@ impl SceneVisualService {
         let waiter = {
             let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = map.get(&flight_key) {
-                Some(existing.clone())
+                // Subscribe while still holding `in_flight` so a leader completing right after
+                // unlock cannot cause a missed wakeup.
+                Some(existing.subscribe())
             } else {
-                map.insert(flight_key.clone(), Arc::new(Notify::new()));
+                let (tx, _rx) = watch::channel(false);
+                map.insert(flight_key.clone(), tx);
                 None
             }
         };
 
-        if let Some(notify) = waiter {
-            notify.notified().await;
+        if let Some(mut rx) = waiter {
+            let _ = rx.wait_for(|done| *done).await;
             if let Some(path) = self.lookup_cached(key) {
                 return Ok(SceneVisualResolution {
                     status: SceneVisualStatus::CacheHit,
@@ -173,19 +194,14 @@ impl SceneVisualService {
             ));
         }
 
-        let result = self
-            .generate_and_store(config, &route, key, &digest, prompt, options, params)
-            .await;
+        // RAII guard guarantees `in_flight` cleanup and waiter wakeup even on async cancellation.
+        let _flight_guard = InFlightGuard {
+            in_flight: &self.in_flight,
+            flight_key,
+        };
 
-        if let Some(notify) = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&flight_key)
-        {
-            notify.notify_waiters();
-        }
-        result
+        self.generate_and_store(config, &route, key, &digest, prompt, options, params)
+            .await
     }
 
     async fn generate_and_store(
@@ -290,7 +306,10 @@ mod tests {
     use super::*;
     use crate::domain::stage::SceneVisualKind;
     use crate::infra::loader::config::ProviderConfig;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
@@ -426,6 +445,123 @@ mod tests {
         assert_ne!(regen.image_path, first.image_path);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn cancelling_in_flight_leader_cleans_up_and_wakes_waiter_without_deadlock() {
+        use tokio::sync::Notify;
+
+        let first_started = Arc::new(Notify::new());
+        let first_started_srv = Arc::clone(&first_started);
+        let release_first = Arc::new(Notify::new());
+        let release_first_srv = Arc::clone(&release_first);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_srv = Arc::clone(&calls);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let n_call = calls_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                let fs = Arc::clone(&first_started_srv);
+                let rf = Arc::clone(&release_first_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    if n_call == 1 {
+                        fs.notify_waiters();
+                        // Stall until released (caller will cancel before this fires).
+                        rf.notified().await;
+                        return;
+                    }
+                    let body = serde_json::json!({
+                        "data": [{
+                            "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0R8AAAAASUVORK5CYII="
+                        }]
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!(
+            "elaina_scene_inflight_cancel_{}",
+            crate::interface::new_protocol_id("t")
+        ));
+        let service = Arc::new(SceneVisualService::new(&root));
+        let mut config = RuntimeConfig::default();
+        config.image_primary.provider = "fixture".into();
+        config.image_primary.model = "fixture-img".into();
+        config.providers.insert(
+            "fixture".into(),
+            ProviderConfig {
+                base_url: format!("http://{addr}/v1"),
+                api_key: String::new(),
+                api_keys: Vec::new(),
+                api_key_strategy: Default::default(),
+                timeout_seconds: 5,
+                model_parameters: Default::default(),
+                enabled_models: Vec::new(),
+                api_type: Default::default(),
+                max_tokens: 1024,
+                temperature: 0.0,
+            },
+        );
+        let key = SceneCacheKey::new(SceneVisualKind::Background, "cancel_key", None, None);
+
+        // Start leader and wait until it enters the HTTP call.
+        let svc1 = Arc::clone(&service);
+        let cfg1 = config.clone();
+        let key1 = key.clone();
+        let leader = tokio::spawn(async move {
+            svc1.resolve_or_generate(&cfg1, &key1, "bg prompt", &DrawingOptions::default())
+                .await
+        });
+        first_started.notified().await;
+
+        // Start waiter on the same SceneCacheKey.
+        let svc2 = Arc::clone(&service);
+        let cfg2 = config.clone();
+        let key2 = key.clone();
+        let waiter = tokio::spawn(async move {
+            svc2.resolve_or_generate(&cfg2, &key2, "bg prompt", &DrawingOptions::default())
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // Abort/cancel the leader mid-flight.
+        leader.abort();
+        let _ = leader.await;
+
+        // Waiter MUST wake up promptly instead of deadlocking forever.
+        let waiter_res = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+            .await
+            .expect("waiter must not deadlock when leader is cancelled")
+            .unwrap();
+        assert!(waiter_res.is_err());
+
+        // Subsequent caller MUST succeed (in_flight entry was cleaned up by Drop guard).
+        let third = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            service.resolve_or_generate(&config, &key, "bg prompt", &DrawingOptions::default()),
+        )
+        .await
+        .expect("subsequent call must not hang on stale in_flight key")
+        .unwrap();
+        assert_eq!(third.status, SceneVisualStatus::Generated);
+
+        release_first.notify_waiters();
         server.abort();
         let _ = std::fs::remove_dir_all(root);
     }

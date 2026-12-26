@@ -2,10 +2,9 @@ import {
   splitTavernProseAndHtmlSegments,
   type TavernCompatPreparedPage,
 } from "./renderers/tavernCompatPipeline";
-import {
-  extractTheaterThinkingBlocks,
-  stripRawVariableUpdateBlocks,
-} from "./theaterRichText";
+import { cleanTextForSpeech } from "./renderers/theaterTurnPipeline";
+
+export { cleanTextForSpeech };
 
 export type TheaterReadingScope = "all" | "dialogue";
 
@@ -26,52 +25,6 @@ const MERGE_MAX_CHARS = 86;
  */
 function hasSpeakableChars(text: string): boolean {
   return /[\u4E00-\u9FFF\u3400-\u4DBFA-Za-z0-9\u3040-\u30FF\uAC00-\uD7AF]/.test(text);
-}
-
-/**
- * Strips thinking blocks, MVU variable blocks, HTML tags/details, Markdown syntax,
- * image embeds, and decorative dividers while preserving natural punctuation and quotes.
- */
-export function cleanTextForSpeech(raw: string): string {
-  if (!raw) return "";
-  const { prose } = extractTheaterThinkingBlocks(raw);
-  let text = stripRawVariableUpdateBlocks(prose);
-
-  // Strip HTML comments, <style>, <script>, <details> blocks, and any remaining HTML tags
-  text = text
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(style|script|details)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/?(?:p|div|li|blockquote|h[1-6]|tr)\b[^>]*>/gi, "\n")
-    .replace(/<[^>]+>/g, "");
-
-  // Remove Markdown images `![alt](url)` completely; unwrap `[label](url)` -> `label`
-  text = text
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
-
-  // Remove fenced code blocks (often card HTML/JSON remnants)
-  text = text.replace(/```[\s\S]*?```/g, " ");
-
-  // Strip inline Markdown emphasis / code / headings / blockquotes
-  text = text
-    .replace(/^\s{0,3}(?:#{1,6}|>+)\s+/gm, "")
-    .replace(/(\*\*|__|~~|`)/g, "")
-    .replace(/(^|[\s\u4E00-\u9FFF，。！？、；：“”「」『』（）()])\*([^*\n]+)\*(?=$|[\s\u4E00-\u9FFF，。！？、；：“”「」『』（）()])/g, "$1$2");
-
-  // Strip standalone decorative dividers & ornament glyphs
-  text = text
-    .replace(/^[ \t]*(?:[-_*=—━─·•✦❖◈◆◇★☆]{3,})[ \t]*$/gm, " ")
-    .replace(/[✦❖◈◆◇★☆•▪▫◦]/g, " ");
-
-  // Normalize whitespace & collapse empty lines
-  text = text
-    .replace(/\r\n?/g, "\n")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n+/g, " ")
-    .trim();
-
-  return text;
 }
 
 interface RawSpan {

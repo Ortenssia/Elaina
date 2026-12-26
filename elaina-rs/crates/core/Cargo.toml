@@ -3,15 +3,21 @@ name = "elaina-core"
 version.workspace = true
 edition = "2021"
 
+[features]
+default = ["local-tts", "postgres", "native-tls"]
+local-tts = ["dep:elaina-tts-native"]
+postgres = ["dep:tokio-postgres"]
+native-tls = ["reqwest/default-tls"]
+
 [dependencies]
-elaina-tts-native = { path = "../tts-native", features = ["ort-runtime"] }
+elaina-tts-native = { path = "../tts-native", features = ["ort-runtime"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"], optional = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process", "signal"] }
-reqwest = { version = "0.12", features = ["json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset", "system-proxy", "json", "stream"] }
 anyhow = "1"
 thiserror = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -23,6 +29,7 @@ base64 = "0.22"
 ring = "0.17"
 crc32fast = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 async-trait = "0.1.80"
 sha2 = "0.10"
 tiktoken-rs = "=0.12.0"

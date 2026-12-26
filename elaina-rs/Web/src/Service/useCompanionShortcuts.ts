@@ -40,7 +40,11 @@ export function useCompanionShortcuts(actions: Actions) {
         if (request.open) {
           const input = document.getElementById("companion-chat-input") as HTMLInputElement | null;
           input?.focus({ preventScroll: true });
-          if (!input || document.activeElement !== input) return;
+          if (!input || document.activeElement !== input) {
+            pending.current = null;
+            if (request.id !== undefined) acknowledge(request.id);
+            return;
+          }
         } else {
           const input = document.getElementById("companion-chat-input");
           if (document.activeElement === input) (input as HTMLElement).blur();
@@ -59,12 +63,16 @@ export function useCompanionShortcuts(actions: Actions) {
         }
         lastNativeId.current = request.id;
       }
+      if (!latest.current.ready) {
+        if (request) acknowledge(request.id);
+        return;
+      }
       desiredOpen.current = request?.force_open ? true : !desiredOpen.current;
       pending.current = { open: desiredOpen.current, id: request?.id ?? pending.current?.id };
       apply();
     };
     const keyDown = (event: KeyboardEvent) => {
-      if (isSummonKey(event)) {
+      if (latest.current.ready && isSummonKey(event)) {
         event.preventDefault();
         // OS registration owns this chord when available; DOM is only fallback.
         if (!globalSupported.current) summon();
@@ -96,5 +104,16 @@ export function useCompanionShortcuts(actions: Actions) {
       cleanup.forEach(unlisten => unlisten());
     };
   }, []);
-  useEffect(() => { if (actions.ready) applyPending.current(); }, [actions.ready, actions.keyboardOpen]);
+  useEffect(() => {
+    if (actions.ready) {
+      applyPending.current();
+    } else if (pending.current) {
+      const droppedId = pending.current.id;
+      pending.current = null;
+      if (droppedId !== undefined) {
+        lastAcknowledged.current = Math.max(droppedId, lastAcknowledged.current);
+        void emit("companion-summon-handled", { id: droppedId }).catch(console.warn);
+      }
+    }
+  }, [actions.ready, actions.keyboardOpen]);
 }

@@ -102,6 +102,8 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   const [auditionState, setAuditionState] = React.useState<"idle" | "synthesizing" | "playing" | "error">("idle");
   const [auditionMessage, setAuditionMessage] = React.useState("");
   const auditionAudioRef = React.useRef<HTMLAudioElement | null>(null);
+  const mountedRef = React.useRef(true);
+  const auditionSeqRef = React.useRef(0);
 
   const profileEditorDisabled = profileStatus === "loading" || profileStatus === "saving";
   const activeTtsProvider = (runtimeConfig?.tts_primary?.provider ?? currentProvider ?? "").trim();
@@ -113,8 +115,13 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   );
 
   React.useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      auditionSeqRef.current += 1;
       if (auditionAudioRef.current) {
+        auditionAudioRef.current.onended = null;
+        auditionAudioRef.current.onerror = null;
         auditionAudioRef.current.pause();
         auditionAudioRef.current = null;
       }
@@ -127,7 +134,10 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       setAuditionMessage("当前为纯文字模式，请先在「魔力回路」中选择本地 ONNX 或远程语音引擎。");
       return;
     }
+    const seq = ++auditionSeqRef.current;
     if (auditionAudioRef.current) {
+      auditionAudioRef.current.onended = null;
+      auditionAudioRef.current.onerror = null;
       auditionAudioRef.current.pause();
       auditionAudioRef.current = null;
     }
@@ -138,23 +148,37 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       const sampleText = AUDITION_SAMPLE_TEXT[lang];
       const mood = profileDraft?.voice?.default_mood || "Neutral";
       const result = await commandBus.prepareCachedSpeech(sampleText, mood, lang);
+      if (!mountedRef.current || seq !== auditionSeqRef.current) {
+        return;
+      }
       if (!result?.wav_path) {
         throw new Error("未返回可播放的音频路径");
       }
       const audio = new Audio(convertFileSrc(result.wav_path));
       auditionAudioRef.current = audio;
       audio.onended = () => {
+        if (!mountedRef.current || seq !== auditionSeqRef.current) return;
+        if (auditionAudioRef.current === audio) auditionAudioRef.current = null;
         setAuditionState("idle");
         setAuditionMessage("试听完成");
       };
       audio.onerror = () => {
+        if (!mountedRef.current || seq !== auditionSeqRef.current) return;
+        if (auditionAudioRef.current === audio) auditionAudioRef.current = null;
         setAuditionState("error");
         setAuditionMessage("音频解码或播放失败");
       };
       setAuditionState("playing");
       setAuditionMessage("正在播放试听…");
       await audio.play();
+      if (!mountedRef.current || seq !== auditionSeqRef.current) {
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        if (auditionAudioRef.current === audio) auditionAudioRef.current = null;
+      }
     } catch (err) {
+      if (!mountedRef.current || seq !== auditionSeqRef.current) return;
       setAuditionState("error");
       setAuditionMessage(`试听失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -189,7 +213,9 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   };
 
   React.useEffect(() => {
+    let cancelled = false;
     commandBus.getAvatarPath().then((path) => {
+      if (cancelled) return;
       if (path) {
         const cleanPath = path.replace(/\\/g, "/");
         const dataIdx = cleanPath.lastIndexOf("/Data/");
@@ -201,7 +227,12 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
           setBasePath(cleanPath.substring(0, cleanPath.lastIndexOf("/")));
         }
       }
-    }).catch(console.error);
+    }).catch((err) => {
+      if (!cancelled) console.error(err);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [activeCharacterId]);
 
   const previewImgPath = React.useMemo(() => {

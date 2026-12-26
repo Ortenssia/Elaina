@@ -63,7 +63,10 @@ impl super::super::AppRuntime {
     ) -> Option<Result<serde_json::Value>> {
         match action {
             "switch_character" => {
-                let character_id = payload_str(command, "character_id").ok()?;
+                let character_id = match payload_str(command, "character_id") {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 let catalog = CharacterCatalog::scan(get_characters_dir());
                 if catalog.find(character_id).is_none() {
                     return Some(Err(AppError::NotFound(format!(

@@ -81,6 +81,10 @@ pub(in crate::runtime) fn dispatch_theater_read_with_manager(
                     .and_then(|scan| serde_json::to_value(scan).map_err(AppError::from)),
             )
         }
+        "theater_discover_update_sources" => {
+            let items = theater.discover_update_sources();
+            Some(Ok(json!({ "items": items })))
+        }
         "theater_tts_voices" => {
             let mut payload = crate::infra::providers::tts_kokoro_zh::kokoro_zh_voices_payload();
             if let Some(obj) = payload.as_object_mut() {
@@ -91,6 +95,14 @@ pub(in crate::runtime) fn dispatch_theater_read_with_manager(
             }
             Some(Ok(payload))
         }
+        "theater_sync_status" => Some(theater.load_sync_config().map(|cfg| {
+            json!({
+                "ok": true,
+                "deviceId": cfg.device_id,
+                "config": cfg.to_public_json(),
+                "localCounts": theater.sync_local_counts(),
+            })
+        })),
         _ => None,
     }
 }
@@ -1024,16 +1036,41 @@ impl crate::runtime::AppRuntime {
                     .payload
                     .get("guided_instruction")
                     .and_then(Value::as_str);
+                let attachments: Option<Vec<String>> = command
+                    .payload
+                    .get("attachments")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|v| !v.is_empty());
+                let extra_d0_injections: Option<Vec<String>> = command
+                    .payload
+                    .get("extra_d0_injections")
+                    .or_else(|| command.payload.get("extraD0Injections"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|v| !v.is_empty());
                 let config = self.current_runtime_config();
                 Some(
                     self.theater
-                        .prepare_turn_request(
+                        .prepare_turn_request_with_extras(
                             session_id,
                             mode,
                             text,
                             explicit_parent,
                             node_id,
                             guided_instruction,
+                            attachments,
+                            extra_d0_injections,
                             &config,
                             self.local_embedder.clone(),
                             &self.repo,
@@ -1096,16 +1133,41 @@ impl crate::runtime::AppRuntime {
                     .payload
                     .get("guided_instruction")
                     .and_then(Value::as_str);
+                let attachments: Option<Vec<String>> = command
+                    .payload
+                    .get("attachments")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|v| !v.is_empty());
+                let extra_d0_injections: Option<Vec<String>> = command
+                    .payload
+                    .get("extra_d0_injections")
+                    .or_else(|| command.payload.get("extraD0Injections"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|v| !v.is_empty());
                 let request_override = parse_prepared_request_override(&command.payload);
                 let config = self.current_runtime_config();
                 Some(
                     self.theater
-                        .send_turn_with_override(
+                        .send_turn_with_extras(
                             session_id,
                             text,
                             explicit_parent,
                             guided_instruction,
                             request_override,
+                            attachments,
+                            extra_d0_injections,
                             &config,
                             self.local_embedder.clone(),
                             &self.repo,
@@ -1341,10 +1403,25 @@ impl crate::runtime::AppRuntime {
                     .get("prompt")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                let provider_override = command.payload.get("provider").and_then(Value::as_str);
+                let model_override = command.payload.get("model").and_then(Value::as_str);
+                let comfy_workflow_id = command
+                    .payload
+                    .get("comfy_workflow_id")
+                    .and_then(Value::as_str);
+                let session_id = command.payload.get("session_id").and_then(Value::as_str);
                 let config = self.current_runtime_config();
                 Some(
                     self.theater
-                        .generate_card_cover(card_id, prompt, &config)
+                        .generate_card_cover(
+                            card_id,
+                            prompt,
+                            &config,
+                            provider_override,
+                            model_override,
+                            comfy_workflow_id,
+                            session_id,
+                        )
                         .await,
                 )
             }
@@ -1380,6 +1457,10 @@ impl crate::runtime::AppRuntime {
                         .import_card_workspace(directory, card_id)
                         .and_then(|c| serde_json::to_value(c).map_err(AppError::from)),
                 )
+            }
+            "theater_discover_update_sources" => {
+                let items = self.theater.discover_update_sources();
+                Some(Ok(json!({ "items": items })))
             }
             "theater_save_subscription" => {
                 let parsed = command
@@ -1635,10 +1716,29 @@ impl crate::runtime::AppRuntime {
                     .get("turn_id")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                let prompt_template = command
+                    .payload
+                    .get("prompt_template")
+                    .and_then(Value::as_str);
+                let style_prefix = command
+                    .payload
+                    .get("style_prefix")
+                    .and_then(Value::as_str);
+                let custom_distill_prompt = command
+                    .payload
+                    .get("custom_distill_prompt")
+                    .and_then(Value::as_str);
                 let config = self.current_runtime_config();
                 Some(
                     self.theater
-                        .draft_cg_prompt_for_turn(session_id, turn_id, &config)
+                        .draft_cg_prompt_for_turn_with_overrides(
+                            session_id,
+                            turn_id,
+                            &config,
+                            prompt_template,
+                            style_prefix,
+                            custom_distill_prompt,
+                        )
                         .await,
                 )
             }
@@ -1839,6 +1939,11 @@ impl crate::runtime::AppRuntime {
                         .get("prompt")
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned),
+                    negative_prompt: command
+                        .payload
+                        .get("negative_prompt")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
                     force: command
                         .payload
                         .get("force")
@@ -1864,6 +1969,11 @@ impl crate::runtime::AppRuntime {
                         .get("model")
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned),
+                    comfy_workflow_id: command
+                        .payload
+                        .get("comfy_workflow_id")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
                     use_card_reference: command
                         .payload
                         .get("use_card_reference")
@@ -1876,7 +1986,622 @@ impl crate::runtime::AppRuntime {
                         .await,
                 )
             }
+            "theater_list_comfy_workflows" => Some(self.theater.list_comfy_workflows()),
+            "theater_import_comfy_workflow" => {
+                let name = command
+                    .payload
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let description = command.payload.get("description").and_then(Value::as_str);
+                let raw_json = command.payload.get("raw_json").and_then(Value::as_str);
+                let starter_template = command
+                    .payload
+                    .get("starter_template")
+                    .and_then(Value::as_str);
+                let workflow_id = command.payload.get("workflow_id").and_then(Value::as_str);
+                let auto_map = command
+                    .payload
+                    .get("auto_map")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                Some(self.theater.import_comfy_workflow(
+                    name,
+                    description,
+                    raw_json,
+                    starter_template,
+                    workflow_id,
+                    auto_map,
+                ))
+            }
+            "theater_delete_comfy_workflow" => {
+                let workflow_id = command
+                    .payload
+                    .get("workflow_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some(
+                    self.theater
+                        .delete_comfy_workflow(workflow_id)
+                        .map(|deleted| json!({ "deleted": deleted })),
+                )
+            }
+            "theater_probe_comfyui" => {
+                let provider = command.payload.get("provider").and_then(Value::as_str);
+                let base_url = command.payload.get("base_url").and_then(Value::as_str);
+                let config = self.current_runtime_config();
+                Some(self.theater.probe_comfyui(&config, provider, base_url).await)
+            }
+            "theater_list_chatu8_presets" => Some(self.theater.list_chatu8_presets()),
+            "theater_import_chatu8_preset" => {
+                let raw_json = command
+                    .payload
+                    .get("raw_json")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let name_override = command.payload.get("name").and_then(Value::as_str);
+                let explicit_id = command.payload.get("preset_id").and_then(Value::as_str);
+                Some(
+                    self.theater
+                        .import_chatu8_preset(raw_json, name_override, explicit_id),
+                )
+            }
+            "theater_delete_chatu8_preset" => {
+                let preset_id = command
+                    .payload
+                    .get("preset_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some(
+                    self.theater
+                        .delete_chatu8_preset(preset_id)
+                        .map(|deleted| json!({ "deleted": deleted })),
+                )
+            }
+            "theater_extract_visual_dna" => {
+                let session_id = command
+                    .payload
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let config = self.current_runtime_config();
+                Some(
+                    self.theater
+                        .extract_visual_dna_for_session(session_id, &config)
+                        .await,
+                )
+            }
+            "theater_plan_inline_illustrations" => {
+                let session_id = command
+                    .payload
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let turn_id = command
+                    .payload
+                    .get("turn_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let preset_id = command.payload.get("preset_id").and_then(Value::as_str);
+                let image_count = command
+                    .payload
+                    .get("image_count")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as u32);
+                let user_requirement = command
+                    .payload
+                    .get("user_requirement")
+                    .and_then(Value::as_str);
+                let config = self.current_runtime_config();
+                Some(
+                    self.theater
+                        .plan_inline_illustrations_for_turn(
+                            session_id,
+                            turn_id,
+                            &config,
+                            preset_id,
+                            image_count,
+                            user_requirement,
+                        )
+                        .await,
+                )
+            }
+            "theater_render_inline_illustration" => {
+                let session_id = command
+                    .payload
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let turn_id = command
+                    .payload
+                    .get("turn_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let illustration_id = command
+                    .payload
+                    .get("illustration_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let config = self.current_runtime_config();
+                if illustration_id.is_empty() || illustration_id == "*" {
+                    Some(
+                        self.theater
+                            .render_all_inline_illustrations(
+                                session_id,
+                                turn_id,
+                                &config,
+                                &self.event_bus,
+                            )
+                            .await,
+                    )
+                } else {
+                    let opts = TheaterGenerateCgOptions {
+                        prompt: command
+                            .payload
+                            .get("prompt")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                        negative_prompt: command
+                            .payload
+                            .get("negative_prompt")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                        force: command
+                            .payload
+                            .get("force")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        size: command
+                            .payload
+                            .get("size")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                        quality: command
+                            .payload
+                            .get("quality")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                        provider: command
+                            .payload
+                            .get("provider")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                        model: command
+                            .payload
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                        comfy_workflow_id: command
+                            .payload
+                            .get("comfy_workflow_id")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                        use_card_reference: command
+                            .payload
+                            .get("use_card_reference")
+                            .and_then(Value::as_bool),
+                    };
+                    Some(
+                        self.theater
+                            .render_inline_illustration(
+                                session_id,
+                                turn_id,
+                                illustration_id,
+                                &config,
+                                opts,
+                                Some(&self.event_bus),
+                            )
+                            .await,
+                    )
+                }
+            }
+            "theater_delete_inline_illustration" => {
+                let session_id = command
+                    .payload
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let turn_id = command
+                    .payload
+                    .get("turn_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let illustration_id = command
+                    .payload
+                    .get("illustration_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some(
+                    self.theater
+                        .delete_inline_illustration(session_id, turn_id, illustration_id)
+                        .and_then(|s| serde_json::to_value(s).map_err(AppError::from)),
+                )
+            }
+            "theater_fork_session" => {
+                let session_id = command
+                    .payload
+                    .get("session_id")
+                    .or_else(|| command.payload.get("sessionId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let node_id = command
+                    .payload
+                    .get("node_id")
+                    .or_else(|| command.payload.get("nodeId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let new_title = command
+                    .payload
+                    .get("new_title")
+                    .or_else(|| command.payload.get("newTitle"))
+                    .or_else(|| command.payload.get("title"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                if session_id.is_empty() || node_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_fork_session requires non-empty 'session_id' and 'node_id'".into(),
+                    )));
+                }
+                Some(
+                    self.theater
+                        .fork_session_at_node(session_id, node_id, new_title)
+                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                )
+            }
+            "theater_export_jsonl" => {
+                let session_id = command
+                    .payload
+                    .get("session_id")
+                    .or_else(|| command.payload.get("sessionId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if session_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_export_jsonl requires non-empty 'session_id'".into(),
+                    )));
+                }
+                Some(self.theater.export_session_jsonl(session_id))
+            }
+            "theater_import_jsonl" => {
+                let card_id = command
+                    .payload
+                    .get("card_id")
+                    .or_else(|| command.payload.get("cardId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let jsonl_content = command
+                    .payload
+                    .get("jsonl_content")
+                    .or_else(|| command.payload.get("jsonlContent"))
+                    .or_else(|| command.payload.get("content"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let title = command
+                    .payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                if card_id.is_empty() || jsonl_content.trim().is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_import_jsonl requires non-empty 'card_id' and 'jsonl_content'"
+                            .into(),
+                    )));
+                }
+                Some(
+                    self.theater
+                        .import_session_jsonl(card_id, jsonl_content, title)
+                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                )
+            }
+            "theater_export_light_novel" => {
+                let session_id = command
+                    .payload
+                    .get("session_id")
+                    .or_else(|| command.payload.get("sessionId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let format = command
+                    .payload
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .unwrap_or("markdown")
+                    .trim();
+                if session_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_export_light_novel requires non-empty 'session_id'".into(),
+                    )));
+                }
+                Some(self.theater.export_session_light_novel(session_id, format))
+            }
+            "theater_update_session_cast" => {
+                let session_id = command
+                    .payload
+                    .get("session_id")
+                    .or_else(|| command.payload.get("sessionId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if session_id.is_empty() {
+                    return Some(Err(AppError::Parse(
+                        "theater_update_session_cast requires non-empty 'session_id'".into(),
+                    )));
+                }
+                let guest_card_ids = command
+                    .payload
+                    .get("guest_card_ids")
+                    .or_else(|| command.payload.get("guestCardIds"))
+                    .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok());
+                let speaker_voice_map = command
+                    .payload
+                    .get("speaker_voice_map")
+                    .or_else(|| command.payload.get("speakerVoiceMap"))
+                    .and_then(|v| serde_json::from_value::<BTreeMap<String, String>>(v.clone()).ok());
+                Some(
+                    self.theater
+                        .update_session_cast(session_id, guest_card_ids, speaker_voice_map)
+                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                )
+            }
+            "theater_colab_get_state" => Some(Ok(json!({
+                "config": self.theater.colab_comfy.get_config(),
+                "status": self.theater.colab_comfy.snapshot(),
+            }))),
+            "theater_colab_save_config" => {
+                let raw = command.payload.get("config").cloned().unwrap_or(Value::Null);
+                let clear_hf_token = command
+                    .payload
+                    .get("clear_hf_token")
+                    .or_else(|| command.payload.get("clearHfToken"))
+                    .or_else(|| raw.get("clear_hf_token"))
+                    .or_else(|| raw.get("clearHfToken"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let parsed = serde_json::from_value::<ColabComfyConfig>(raw)
+                    .map_err(|e| AppError::Parse(format!("Colab 配置格式无效：{e}")));
+                Some(parsed.and_then(|cfg| {
+                    let saved = self
+                        .theater
+                        .colab_comfy
+                        .save_config_with_options(cfg, clear_hf_token)?;
+                    Ok(json!({
+                        "config": saved,
+                        "status": self.theater.colab_comfy.snapshot(),
+                    }))
+                }))
+            }
+            "theater_colab_refresh_accounts" => {
+                let usages = self.theater.colab_comfy.refresh_accounts().await;
+                Some(Ok(json!({
+                    "accountUsages": usages,
+                    "status": self.theater.colab_comfy.snapshot(),
+                })))
+            }
+            "theater_colab_start_grab" => Some(
+                self.theater
+                    .colab_comfy
+                    .start_grab(self.event_bus.clone())
+                    .map(|status| json!({ "status": status })),
+            ),
+            "theater_colab_cancel_grab" => {
+                self.theater.colab_comfy.cancel_grab(&self.event_bus);
+                Some(Ok(json!({
+                    "status": self.theater.colab_comfy.snapshot(),
+                })))
+            }
+            "theater_colab_attach_session" => {
+                let command_name = command
+                    .payload
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("colab")
+                    .to_string();
+                let account_name = command
+                    .payload
+                    .get("account")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&command_name)
+                    .to_string();
+                let session_name = command
+                    .payload
+                    .get("session_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let gpu_hint = command
+                    .payload
+                    .get("gpu")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                if session_name.is_empty() {
+                    Some(Err(AppError::Config("请指定要挂载的 Colab 会话名称".into())))
+                } else {
+                    Some(
+                        self.theater
+                            .colab_comfy
+                            .attach_session(
+                                command_name,
+                                account_name,
+                                session_name,
+                                gpu_hint,
+                                self.event_bus.clone(),
+                            )
+                            .map(|status| json!({ "status": status })),
+                    )
+                }
+            }
+            "theater_colab_stop" => {
+                let stop_remote_vm = command
+                    .payload
+                    .get("stop_remote_vm")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let explicit_command = command.payload.get("command").and_then(Value::as_str);
+                let explicit_session = command.payload.get("session_name").and_then(Value::as_str);
+                Some(
+                    self.theater
+                        .colab_comfy
+                        .stop_instance(
+                            stop_remote_vm,
+                            explicit_command,
+                            explicit_session,
+                            &self.event_bus,
+                        )
+                        .await
+                        .map(|status| json!({ "status": status })),
+                )
+            }
+            "theater_sync_config" => {
+                let raw_patch = command
+                    .payload
+                    .get("patch")
+                    .or_else(|| command.payload.get("config"))
+                    .cloned()
+                    .unwrap_or_else(|| command.payload.clone());
+                let patch = match serde_json::from_value::<TheaterSyncConfigPatch>(raw_patch) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return Some(Err(AppError::Parse(format!(
+                            "Invalid theater_sync_config payload: {e}"
+                        ))))
+                    }
+                };
+                Some(self.theater.save_sync_config(patch).map(|cfg| {
+                    json!({
+                        "ok": true,
+                        "deviceId": cfg.device_id,
+                        "config": cfg.to_public_json(),
+                        "localCounts": self.theater.sync_local_counts(),
+                    })
+                }))
+            }
+            "theater_sync_now" => {
+                let saved = match self.theater.load_sync_config() {
+                    Ok(c) => c,
+                    Err(e) => return Some(Err(e)),
+                };
+                let target = command
+                    .payload
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("lan")
+                    .to_ascii_lowercase();
+                let include_avatars = command
+                    .payload
+                    .get("includeAvatars")
+                    .or_else(|| command.payload.get("include_avatars"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let include_api_keys = command
+                    .payload
+                    .get("includeApiKeys")
+                    .or_else(|| command.payload.get("include_api_keys"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(saved.sync_api_keys);
+
+                let result = match target.as_str() {
+                    "lan" => {
+                        let lan_url = command
+                            .payload
+                            .get("lanUrl")
+                            .or_else(|| command.payload.get("lan_url"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .unwrap_or(saved.lan_url);
+                        let token = command
+                            .payload
+                            .get("pairingToken")
+                            .or_else(|| command.payload.get("pairing_token"))
+                            .or_else(|| command.payload.get("lanToken"))
+                            .or_else(|| command.payload.get("lan_token"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .unwrap_or(saved.lan_token);
+                        self.theater
+                            .sync_with_lan_peer(&lan_url, &token, include_avatars, include_api_keys)
+                            .await
+                    }
+                    "webdav" => {
+                        let webdav_url = command
+                            .payload
+                            .get("webdavUrl")
+                            .or_else(|| command.payload.get("webdav_url"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .unwrap_or(saved.webdav_url);
+                        let username = command
+                            .payload
+                            .get("webdavUsername")
+                            .or_else(|| command.payload.get("webdav_username"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .unwrap_or(saved.webdav_username);
+                        let password = command
+                            .payload
+                            .get("webdavPassword")
+                            .or_else(|| command.payload.get("webdav_password"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .unwrap_or(saved.webdav_password);
+                        self.theater
+                            .sync_with_webdav(
+                                &webdav_url,
+                                &username,
+                                &password,
+                                include_avatars,
+                                include_api_keys,
+                            )
+                            .await
+                    }
+                    other => Err(AppError::Parse(format!(
+                        "Unsupported theater_sync_now target '{other}' (expected 'lan' or 'webdav')"
+                    ))),
+                };
+
+                // If API keys were synced into Config/setting.yaml, refresh in-memory RuntimeConfig.
+                if include_api_keys && result.is_ok() {
+                    let cfg_dir = self.theater.project_root.join("Config");
+                    if let Ok(mut reloaded) =
+                        crate::infra::loader::config::load_runtime_config(&cfg_dir)
+                    {
+                        reloaded.resolve();
+                        if let Ok(mut guard) = self.config.write() {
+                            *guard = reloaded;
+                        }
+                    }
+                }
+
+                Some(result.and_then(|report| serde_json::to_value(report).map_err(AppError::from)))
+            }
             _ => None,
+        }
+    }
+
+    /// Synchronously stop any active managed Colab VM on desktop app exit (bounded 7s timeout)
+    /// when `stop_vm_on_app_exit` is enabled so cloud Compute Units are not leaked after exit.
+    pub fn stop_colab_on_app_exit(&self) {
+        if let Some(outcome) = self
+            .theater
+            .colab_comfy
+            .stop_active_vm_synchronously_for_exit(std::time::Duration::from_secs(7))
+        {
+            tracing::info!("Colab app-exit stop hook finished: {outcome}");
         }
     }
 }

@@ -1,4 +1,12 @@
 import type {
+  CardAccentPalette,
+  TheaterStageSurfaceTheme,
+} from "../../Sandbox/themeTokens";
+import {
+  adaptHexColorForStageSurface,
+  rebalancePaletteForSurface,
+} from "./cardAccentExtractor";
+import type {
   TheaterStatusDisplayPlacement,
   TheaterStatusExtractMode,
 } from "./theaterRichText";
@@ -403,6 +411,96 @@ export function formatCompactTokens(n: number): string {
   if (n >= 10_000) return `${(n / 1000).toFixed(1)}k`;
   if (n >= 1_000) return `${(n / 1000).toFixed(2)}k`;
   return String(n);
+}
+
+/**
+ * Resolves stage-adapted semantic typography for `TavernCompatRenderer` and `TheaterCanvasStreamView`.
+ * Guarantees character dialogue (`“...”` / `「...」`) remains unmistakably distinct from narration
+ * across `parchment`, `vellum`, `nocturne`, and dark/light `adaptive` surfaces:
+ * 1. Explicit card-authored prose quote color (`.mes_text q` / `--SmartThemeQuoteColor`)
+ * 2. Chromatic card accent (in `adaptive` mode)
+ * 3. User's chosen `藏书阁` dialogue palette hue adapted for surface contrast
+ * 4. High-contrast warm rose-amber fallback (never neutral white-on-gray)
+ */
+export function resolveEffectiveTavernTypography(params: {
+  typography: TheaterTypographyConfig;
+  stageTheme: TheaterStageSurfaceTheme;
+  cardAccent?: CardAccentPalette | null;
+}): TheaterTypographyConfig {
+  const { typography, stageTheme, cardAccent } = params;
+  const isModernSurface = stageTheme !== "parchment";
+  if (!isModernSurface) {
+    return {
+      ...typography,
+      roles: {
+        ...typography.roles,
+        dialogue: { ...typography.roles.dialogue, fontWeight: 500 },
+      },
+    };
+  }
+
+  const isDarkStage =
+    stageTheme === "nocturne" ||
+    (stageTheme === "adaptive" && Boolean(cardAccent?.isDarkCard));
+  const balancedAccent =
+    cardAccent && cardAccent.isDarkCard !== isDarkStage
+      ? rebalancePaletteForSurface(cardAccent, isDarkStage)
+      : cardAccent;
+
+  const narrationColor = isDarkStage ? "#E5E7EB" : "#1F2328";
+
+  const dialogueColor =
+    adaptHexColorForStageSurface(balancedAccent?.dialogueHex, isDarkStage, {
+      minSaturation: 0.18,
+      targetLightness: isDarkStage ? [0.70, 0.80] : [0.30, 0.44],
+    }) ??
+    (stageTheme === "adaptive"
+      ? adaptHexColorForStageSurface(balancedAccent?.accentHex, isDarkStage, {
+          minSaturation: 0.22,
+          targetLightness: isDarkStage ? [0.72, 0.82] : [0.28, 0.40],
+        })
+      : null) ??
+    adaptHexColorForStageSurface(typography.roles.dialogue.color, isDarkStage, {
+      minSaturation: 0.14,
+      targetLightness: isDarkStage ? [0.72, 0.82] : [0.28, 0.40],
+    }) ??
+    (isDarkStage ? "#F2A8B0" : "#7A2834");
+
+  const actionColor =
+    adaptHexColorForStageSurface(balancedAccent?.actionHex, isDarkStage, {
+      minSaturation: 0.10,
+      targetLightness: isDarkStage ? [0.76, 0.84] : [0.38, 0.50],
+    }) ?? (isDarkStage ? "#A5ADBA" : "#6B7280");
+
+  const subtleAccentInk =
+    adaptHexColorForStageSurface(
+      balancedAccent?.accentHex ?? balancedAccent?.accentInkHex,
+      isDarkStage,
+      {
+        minSaturation: 0.16,
+        targetLightness: isDarkStage ? [0.74, 0.84] : [0.28, 0.40],
+      },
+    ) ?? (isDarkStage ? "#D8B986" : "#374151");
+
+  return {
+    ...typography,
+    worldbookGlossColor: subtleAccentInk,
+    roles: {
+      ...typography.roles,
+      narration: { ...typography.roles.narration, color: narrationColor },
+      dialogue: {
+        ...typography.roles.dialogue,
+        color: dialogueColor,
+        bold: true,
+        fontWeight: 500,
+        fontScale: Math.max(1.01, typography.roles.dialogue.fontScale ?? 1.02),
+      },
+      action: { ...typography.roles.action, color: actionColor, italic: true },
+      term: { ...typography.roles.term, color: subtleAccentInk, subtleBg: false },
+      location: { ...typography.roles.location, color: subtleAccentInk, subtleBg: false },
+      bookTitle: { ...typography.roles.bookTitle, color: isDarkStage ? "#D1D5DB" : "#374151" },
+    },
+  };
 }
 
 export function saveTheaterTypographyConfig(config: TheaterTypographyConfig): void {

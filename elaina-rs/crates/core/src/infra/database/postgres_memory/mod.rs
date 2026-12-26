@@ -1,7 +1,6 @@
 //! PostgreSQL implementation of the character memory and operational ledgers.
 
 mod consolidation;
-mod query_terms;
 
 use crate::interface::memory_types::{
     MemoryConsolidationJob, MemoryConsolidationResult, MemoryDelta,
@@ -9,6 +8,10 @@ use crate::interface::memory_types::{
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::infra::database::memory_helpers::{
+    clean_dialogue_query, escape_like_pattern, is_lore_triggered, parse_dt, query_patterns,
+    rank_dialogue_turn_ids, time_decay,
+};
 use crate::infra::database::models::*;
 use crate::infra::database::MemoryRepo;
 use crate::interface::{AppObject, ObjectMetadata, ObjectType};
@@ -17,10 +20,6 @@ use crate::{AppError, Result};
 use super::postgres::{PgExecutor, PostgresDatabase};
 
 pub use crate::infra::database::ManagedLoreSyncReport;
-
-pub(crate) fn query_patterns(query: &str) -> Vec<String> {
-    query_terms::patterns(query)
-}
 pub struct PostgresMemoryRepository {
     metadata: ObjectMetadata,
     database: Arc<PostgresDatabase>,
@@ -174,7 +173,7 @@ impl PostgresMemoryRepository {
             return Ok(Vec::new());
         }
         let candidate_limit = limit.saturating_mul(64).clamp(128, 512) as i64;
-        let patterns = query_terms::patterns(&clean);
+        let patterns = query_patterns(&clean);
         let mut conn = self.database.connection()?;
         let mut turns: Vec<(i64, DialogueTurn)> = conn
             .query(
@@ -856,191 +855,6 @@ fn character_state_from_row(row: tokio_postgres::Row) -> CharacterState {
         val_text: row.get(1),
         val_num: row.get(2),
         updated_at: parse_dt(&updated),
-    }
-}
-pub(crate) fn parse_dt(value: &str) -> chrono::NaiveDateTime {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .map(|v| v.naive_utc())
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f"))
-        .unwrap_or_else(|_| chrono::Utc::now().naive_utc())
-}
-pub(crate) fn time_decay(confidence: f64, updated: &str) -> f64 {
-    let days = (chrono::Utc::now().naive_utc() - parse_dt(updated)).num_hours() as f64 / 24.0;
-    (confidence - 0.05 * days).max(0.1)
-}
-pub(crate) fn escape_like_pattern(input: &str) -> String {
-    input
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-pub(crate) fn clean_dialogue_query(query: &str) -> String {
-    query
-        .split_whitespace()
-        .map(|token| {
-            token
-                .trim_matches(|ch| matches!(ch, '"' | '\'' | '*'))
-                .to_lowercase()
-        })
-        .filter(|token| !token.is_empty() && token != "and" && token != "or")
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-pub(crate) fn rank_dialogue_turn_ids(
-    clean: &str,
-    limit: usize,
-    all: &[(i64, DialogueTurn)],
-    keyword: Vec<i64>,
-) -> Vec<i64> {
-    let docs = all
-        .iter()
-        .map(|(id, t)| (*id, format!("{} {}", t.zh_text, t.ja_text)))
-        .collect::<Vec<_>>();
-    let ranked = tfidf_search(clean, &docs);
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for id in ranked.into_iter().map(|v| v.0).chain(keyword) {
-        if seen.insert(id) {
-            out.push(id);
-        }
-    }
-    out.truncate(limit);
-    out
-}
-fn tfidf_search(query: &str, documents: &[(i64, String)]) -> Vec<(i64, f64)> {
-    let qg = ngrams(query);
-    if qg.is_empty() {
-        return vec![];
-    }
-    let qtf = counter(&qg);
-    let mut dvs = Vec::new();
-    let mut df = HashMap::new();
-    let mut terms = qtf.keys().cloned().collect::<HashSet<_>>();
-    for (_, text) in documents {
-        let tf = counter(&ngrams(text));
-        for term in tf.keys() {
-            *df.entry(term.clone()).or_insert(0usize) += 1;
-        }
-        terms.extend(tf.keys().cloned());
-        dvs.push(tf);
-    }
-    let n = documents.len() as f64;
-    let idf = terms
-        .into_iter()
-        .map(|t| {
-            let d = *df.get(&t).unwrap_or(&0) as f64;
-            let v = ((n + 1.0) / (d + 1.0)).ln() + 1.0;
-            (t, v)
-        })
-        .collect::<HashMap<_, _>>();
-    let (qv, qn) = normalize(&qtf, &idf);
-    if qn == 0.0 {
-        return vec![];
-    }
-    let mut r = documents
-        .iter()
-        .zip(dvs.iter())
-        .map(|((id, _), dv)| {
-            let dot = qv
-                .iter()
-                .filter_map(|(t, q)| dv.get(t).map(|d| q * d * idf.get(t).unwrap_or(&1.0)))
-                .sum::<f64>();
-            let dn = dv
-                .iter()
-                .map(|(t, d)| (d * idf.get(t).unwrap_or(&1.0)).powi(2))
-                .sum::<f64>()
-                .sqrt();
-            (*id, if dn > 0.0 { dot / (qn * dn) } else { 0.0 })
-        })
-        .filter(|(_, s)| *s > 0.05)
-        .collect::<Vec<_>>();
-    r.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    r
-}
-fn ngrams(text: &str) -> Vec<String> {
-    let c = text.to_lowercase().chars().collect::<Vec<_>>();
-    let mut g = c.iter().map(ToString::to_string).collect::<Vec<_>>();
-    g.extend(c.windows(2).map(|w| format!("{}{}", w[0], w[1])));
-    g
-}
-fn counter(g: &[String]) -> HashMap<String, f64> {
-    let mut m = HashMap::new();
-    for v in g {
-        *m.entry(v.clone()).or_insert(0.0) += 1.0;
-    }
-    m
-}
-fn normalize(tf: &HashMap<String, f64>, idf: &HashMap<String, f64>) -> (HashMap<String, f64>, f64) {
-    let mut v = HashMap::new();
-    let mut n = 0.0;
-    for (t, c) in tf {
-        let w = c * idf.get(t).unwrap_or(&1.0);
-        v.insert(t.clone(), w);
-        n += w * w;
-    }
-    (v, n.sqrt())
-}
-
-pub(crate) fn is_lore_triggered(entry: &LoreEntry, text: &str) -> bool {
-    let keys = entry
-        .key
-        .split(',')
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .collect::<Vec<_>>();
-    let primary = match entry.match_mode.as_str() {
-        "word" => keys.iter().any(|k| {
-            regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(k)))
-                .map(|r| r.is_match(text))
-                .unwrap_or(false)
-        }),
-        "regex" => keys.iter().any(|k| {
-            regex::Regex::new(&format!(
-                "{}{}",
-                if entry.case_sensitive { "" } else { "(?i)" },
-                k
-            ))
-            .map(|r| r.is_match(text))
-            .unwrap_or(false)
-        }),
-        "exact" => keys.iter().any(|k| {
-            if entry.case_sensitive {
-                text == *k
-            } else {
-                text.to_lowercase() == k.to_lowercase()
-            }
-        }),
-        _ => {
-            let hay = if entry.case_sensitive {
-                text.to_string()
-            } else {
-                text.to_lowercase()
-            };
-            keys.iter().any(|k| {
-                hay.contains(&if entry.case_sensitive {
-                    (*k).to_string()
-                } else {
-                    k.to_lowercase()
-                })
-            })
-        }
-    };
-    if !primary {
-        return false;
-    }
-    let secondary = entry
-        .secondary_keys
-        .split(',')
-        .map(str::trim)
-        .filter(|k| !k.is_empty());
-    if entry.case_sensitive {
-        secondary.into_iter().all(|k| text.contains(k))
-    } else {
-        let lower = text.to_lowercase();
-        secondary
-            .into_iter()
-            .all(|k| lower.contains(&k.to_lowercase()))
     }
 }
 

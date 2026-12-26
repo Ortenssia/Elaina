@@ -105,6 +105,7 @@ impl From<anyhow::Error> for AppError {
     }
 }
 
+#[cfg(feature = "postgres")]
 impl From<tokio_postgres::Error> for AppError {
     fn from(error: tokio_postgres::Error) -> Self {
         // A server error displays only as "db error"; keep its SQLSTATE and

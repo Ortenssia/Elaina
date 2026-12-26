@@ -43,14 +43,14 @@ export function useWindowLayerCoordinator({
   useEffect(() => {
     const appWindow = getCurrentWebviewWindow();
 
-    if (settingsOpen && companionAlwaysOnTop) {
-      // Demote the companion while Settings is open so it cannot obscure
-      // the Settings panel.
+    if (settingsOpen) {
+      // Unconditionally demote while an in-place modal (Settings or Theater) is
+      // active so maximizing or Alt+Tab never traps the window above other OS apps.
       appWindow.setAlwaysOnTop(false).catch((err) => {
         console.warn("useWindowLayerCoordinator: failed to demote companion window:", err);
       });
-    } else if (!settingsOpen && preferredTopmostRef.current) {
-      // Restore the user's configured always‑on‑top preference.
+    } else if (preferredTopmostRef.current) {
+      // Restore the user's configured always-on-top preference once modals close.
       appWindow.setAlwaysOnTop(preferredTopmostRef.current).catch((err) => {
         console.warn("useWindowLayerCoordinator: failed to restore companion window layer:", err);
       });

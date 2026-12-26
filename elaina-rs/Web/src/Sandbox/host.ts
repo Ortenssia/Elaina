@@ -23,6 +23,7 @@ import {
   ensureSandboxVendorLoaded,
   ensureSandboxVendors,
 } from "./vendorLoader";
+import { createZodShim } from "./zodShim";
 
 function applySandboxStageTheme(
   stageTheme?: TheaterStageSurfaceTheme,
@@ -64,13 +65,261 @@ function ensureAutoHeightLayoutClamp(isFixedViewportCard = false): void {
     clamp = document.createElement("style");
     clamp.id = "elaina-layout-clamp";
   }
-  // Distinguish explicit full-viewport centered app cards from flowing document cards:
-  // - Flow cards clamp `html, body` AND common inner `100vh` wrappers so iframe growth cannot loop.
-  // - Fixed-viewport cards keep a clean bounded viewport stage without collapsing centered flex cards.
+  // Keep `html, body` auto-sized so ResizeObserver never enters a 100vh feedback loop, while
+  // preserving explicit pixel `min-height` (e.g. `.app { height: 100vh; min-height: 680px }`)
+  // on card containers so full-viewport opening pages never collapse to a 160px strip.
   clamp.textContent = isFixedViewportCard
     ? "html, body { min-height: 0 !important; }"
-    : "html, body { height: auto !important; min-height: 0 !important; } #elaina-sandbox-root > *, #app, #root, .app-container, .container { min-height: 0 !important; }";
+    : "html, body { height: auto !important; min-height: 0 !important; } #elaina-sandbox-root [style*='100vh']:not([data-elaina-pinned-overlay]) { height: var(--elaina-stage-vh, 620px) !important; min-height: 0 !important; }";
   document.head.appendChild(clamp);
+}
+
+/**
+ * Rewrites `<N>vh` / `<N>dvh` / `<N>svh` / `<N>lvh` values on `height` / `min-height` /
+ * `max-height` declarations outside `@keyframes` to `var(--elaina-stage-vh, 620px)` (for 100vh)
+ * or `calc(var(--elaina-stage-vh, 620px) * <N/100>)` so viewport-sized card containers and
+ * inner scroll panels resolve deterministically against the host stage height instead of the
+ * auto-sized iframe height.
+ */
+export function rewriteViewportHeightUnitsInCss(css: string): string {
+  if (!css || !/(?:d|s|l)?vh\b/i.test(css)) return css;
+  // Split around `@keyframes` blocks so keyframe animations (e.g. `translateY(100vh)`) stay intact.
+  const out: string[] = [];
+  let i = 0;
+  const rewriteHeightValue = (val: string) =>
+    val.replace(
+      /(?<![.\w-])(\d+(?:\.\d+)?|\.\d+)(?:d|s|l)?vh\b/gi,
+      (match, rawNum: string) => {
+        const num = Number.parseFloat(rawNum);
+        if (!Number.isFinite(num) || num <= 0) return match;
+        if (Math.abs(num - 100) < 1e-6) {
+          return "var(--elaina-stage-vh, 620px)";
+        }
+        const factor = Number((num / 100).toFixed(4));
+        return `calc(var(--elaina-stage-vh, 620px) * ${factor})`;
+      },
+    );
+  const rewriteChunk = (chunk: string) =>
+    chunk.replace(
+      /(?<![-\w])((?:min-|max-)?height\s*:\s*)([^;{}]+)(?=[;}]|$)/gi,
+      (full, propPrefix: string, rawVal: string) => {
+        if (!/(?:d|s|l)?vh\b/i.test(rawVal)) return full;
+        const nextVal = rewriteHeightValue(rawVal);
+        return nextVal === rawVal ? full : `${propPrefix}${nextVal}`;
+      },
+    );
+  while (i < css.length) {
+    const rest = css.slice(i);
+    const kfMatch = rest.match(/@(?:-webkit-)?keyframes\b/i);
+    if (!kfMatch || kfMatch.index === undefined) {
+      out.push(rewriteChunk(rest));
+      break;
+    }
+    const kfStart = i + kfMatch.index;
+    if (kfStart > i) {
+      out.push(rewriteChunk(css.slice(i, kfStart)));
+    }
+    const braceIdx = css.indexOf("{", kfStart + kfMatch[0].length);
+    if (braceIdx === -1) {
+      out.push(css.slice(kfStart));
+      break;
+    }
+    let depth = 1;
+    let j = braceIdx + 1;
+    while (j < css.length && depth > 0) {
+      if (css[j] === "{") depth += 1;
+      else if (css[j] === "}") depth -= 1;
+      j += 1;
+    }
+    out.push(css.slice(kfStart, j));
+    i = j;
+  }
+  return out.join("");
+}
+
+const PINNED_OVERLAY_ATTR = "data-elaina-pinned-overlay";
+const PINNED_OVERLAY_PROPS = ["top", "bottom", "height", "max-height", "--elaina-overlay-h"] as const;
+
+interface SandboxVisibleViewport {
+  top: number;
+  height: number;
+}
+
+function ensurePinnedOverlayStyle(): void {
+  if (!document.head || document.getElementById("elaina-overlay-pin")) return;
+  const style = document.createElement("style");
+  style.id = "elaina-overlay-pin";
+  style.textContent =
+    `[${PINNED_OVERLAY_ATTR}] { box-sizing: border-box !important; overflow-y: auto !important; align-items: safe center !important; padding-top: 12px !important; padding-bottom: 12px !important; }` +
+    `[${PINNED_OVERLAY_ATTR}] > * { max-height: calc(var(--elaina-overlay-h, 100%) - 24px) !important; box-sizing: border-box !important; }` +
+    `[${PINNED_OVERLAY_ATTR}] img, [${PINNED_OVERLAY_ATTR}] video, [${PINNED_OVERLAY_ATTR}] canvas {` +
+    ` max-height: calc(var(--elaina-overlay-h, 100vh) * 0.8) !important; }`;
+  document.head.appendChild(style);
+}
+
+/**
+ * Creates the pass that keeps full-screen `position: fixed` overlays inside the visible slice.
+ * The sandbox iframe is auto-sized to its content, so `top: 0; height: 100%` would otherwise span
+ * the whole (possibly thousands of pixels tall) iframe and center modal content off-screen.
+ */
+function createFixedOverlayPinner() {
+  let viewport: SandboxVisibleViewport | null = null;
+  let scheduled = false;
+  let lastRunAt = 0;
+  let fullScanNeeded = true;
+  const saved = new WeakMap<HTMLElement, Map<string, [string, string]>>();
+  const pinned = new Set<HTMLElement>();
+  const dirtyCandidates = new Set<HTMLElement>();
+
+  const OVERLAY_CANDIDATE_SELECTOR =
+    "[style*='fixed'], [class*='modal'], [class*='overlay'], [class*='backdrop'], [class*='dialog'], [class*='lightbox'], [class*='popup'], [role='dialog']";
+
+  const unpin = (el: HTMLElement) => {
+    const orig = saved.get(el);
+    if (orig) {
+      for (const [prop, [value, priority]] of orig) {
+        if (value) el.style.setProperty(prop, value, priority);
+        else el.style.removeProperty(prop);
+      }
+    }
+    saved.delete(el);
+    el.removeAttribute(PINNED_OVERLAY_ATTR);
+    pinned.delete(el);
+  };
+
+  const apply = (el: HTMLElement, vp: SandboxVisibleViewport) => {
+    if (!saved.has(el)) {
+      const orig = new Map<string, [string, string]>();
+      for (const prop of PINNED_OVERLAY_PROPS) {
+        orig.set(prop, [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
+      }
+      saved.set(el, orig);
+    }
+    el.setAttribute(PINNED_OVERLAY_ATTR, "1");
+    pinned.add(el);
+    const topPx = `${vp.top}px`;
+    const heightPx = `${vp.height}px`;
+    // Skip identical writes so our own style mutations never re-trigger the observer loop.
+    if (
+      el.style.getPropertyValue("top") === topPx &&
+      el.style.getPropertyValue("height") === heightPx &&
+      el.style.getPropertyPriority("top") === "important"
+    ) {
+      return;
+    }
+    el.style.setProperty("top", topPx, "important");
+    el.style.setProperty("bottom", "auto", "important");
+    el.style.setProperty("height", heightPx, "important");
+    el.style.setProperty("max-height", heightPx, "important");
+    el.style.setProperty("--elaina-overlay-h", heightPx);
+  };
+
+  const inspectElement = (
+    el: HTMLElement,
+    vp: SandboxVisibleViewport,
+    docW: number,
+    docH: number,
+  ) => {
+    if (!el.isConnected) {
+      if (pinned.has(el)) unpin(el);
+      return;
+    }
+    const isPinned = pinned.has(el);
+    const cs = window.getComputedStyle(el);
+    if (cs.position !== "fixed") {
+      if (isPinned) unpin(el);
+      return;
+    }
+    if (cs.display === "none" || cs.visibility === "hidden" || cs.pointerEvents === "none") {
+      if (isPinned && cs.pointerEvents === "none") unpin(el);
+      return;
+    }
+    if (!isPinned) {
+      const rect = el.getBoundingClientRect();
+      const coversViewport =
+        rect.top <= 1 && rect.height >= docH * 0.9 && rect.width >= docW * 0.6;
+      if (!coversViewport) return;
+    }
+    apply(el, vp);
+  };
+
+  const run = () => {
+    lastRunAt = Date.now();
+    const docH = window.innerHeight;
+    const vp = viewport;
+    const needsPin = Boolean(vp) && docH - (vp?.height ?? docH) > 48;
+    if (!vp || !needsPin) {
+      dirtyCandidates.clear();
+      for (const el of Array.from(pinned)) unpin(el);
+      return;
+    }
+    if (!document.body) return;
+    ensurePinnedOverlayStyle();
+    const docW = window.innerWidth;
+
+    const toCheck = new Set<HTMLElement>(pinned);
+    if (fullScanNeeded) {
+      fullScanNeeded = false;
+      for (const child of Array.from(document.body.children)) {
+        if (child instanceof HTMLElement) toCheck.add(child);
+      }
+      const rootEl = document.getElementById("elaina-sandbox-root");
+      if (rootEl) {
+        for (const child of Array.from(rootEl.children)) {
+          if (child instanceof HTMLElement) toCheck.add(child);
+        }
+      }
+      for (const el of Array.from(document.body.querySelectorAll<HTMLElement>(OVERLAY_CANDIDATE_SELECTOR))) {
+        toCheck.add(el);
+      }
+    } else {
+      for (const el of dirtyCandidates) {
+        toCheck.add(el);
+      }
+    }
+    dirtyCandidates.clear();
+
+    for (const el of toCheck) {
+      inspectElement(el, vp, docW, docH);
+    }
+  };
+
+  const schedule = (candidates?: Iterable<HTMLElement>, forceFullScan = false) => {
+    if (forceFullScan) {
+      fullScanNeeded = true;
+    } else if (candidates) {
+      for (const el of candidates) {
+        dirtyCandidates.add(el);
+      }
+    }
+    if (scheduled) return;
+    scheduled = true;
+    const wait = Math.max(0, 120 - (Date.now() - lastRunAt));
+    window.setTimeout(() => {
+      window.requestAnimationFrame(() => {
+        scheduled = false;
+        run();
+      });
+    }, wait);
+  };
+
+  return {
+    setViewport(next: SandboxVisibleViewport) {
+      const top = Math.max(0, Math.round(next.top));
+      const height = Math.max(1, Math.round(next.height));
+      if (viewport && viewport.top === top && viewport.height === height) return;
+      viewport = { top, height };
+      // Re-pin already pinned overlays immediately so open modals follow host scrolling.
+      for (const el of Array.from(pinned)) apply(el, viewport);
+      schedule(undefined, pinned.size === 0);
+    },
+    schedule,
+  };
+}
+
+function getLiveMountRoot(): HTMLElement | null {
+  const r = document.getElementById("elaina-sandbox-root");
+  return r && r.isConnected ? r : document.body;
 }
 
 function measureSandboxHealth(
@@ -79,15 +328,16 @@ function measureSandboxHealth(
   phase: "early" | "settled",
 ): SandboxHealthReport {
   const snap = diagnostics.getSnapshot();
+  const liveRoot = root && root.isConnected ? root : getLiveMountRoot();
   let textLen = 0;
   let visibleElements = 0;
   let rootHeight = 0;
 
-  if (root) {
-    const isSelfErrorBanner = Boolean(root.querySelector("[data-elaina-error-banner='1']"));
+  if (liveRoot) {
+    const isSelfErrorBanner = Boolean(liveRoot.querySelector("[data-elaina-error-banner='1']"));
     if (!isSelfErrorBanner) {
-      textLen = (root.innerText || "").trim().length;
-      const interactiveOrMedia = root.querySelectorAll(
+      textLen = (liveRoot.innerText || "").trim().length;
+      const interactiveOrMedia = liveRoot.querySelectorAll(
         "button, a, input, select, textarea, img, svg, canvas, table, iframe",
       );
       for (const el of Array.from(interactiveOrMedia)) {
@@ -97,7 +347,7 @@ function measureSandboxHealth(
         }
       }
       rootHeight = Math.ceil(
-        Math.max(root.getBoundingClientRect().height, root.scrollHeight),
+        Math.max(liveRoot.getBoundingClientRect().height, liveRoot.scrollHeight),
       );
     }
   }
@@ -120,7 +370,7 @@ function measureSandboxHealth(
 
 function reportHeight(rpc: SandboxRpcClient): void {
   try {
-    const root = document.getElementById("elaina-sandbox-root");
+    const root = getLiveMountRoot();
     const rootRectH = root ? Math.ceil(root.getBoundingClientRect().height) : 0;
     const rootScrollH = root ? root.scrollHeight : 0;
     const rootH = Math.max(rootRectH, rootScrollH);
@@ -202,19 +452,28 @@ function neutralizeTauriGlobals(): boolean {
   return !invokeNeutralized && !isIsolatedOrigin && typeof internals?.invoke === "function";
 }
 
-/**
- * Installs a strictly sandbox-local virtual `#send_textarea` + `#send_but` shim so legacy
- * SillyTavern card scripts that attempt `window.parent.document.getElementById('send_textarea')`
- * or `send_but.click()` route safely through whitelisted `/setinput` & `/send` RPC messages
- * without ever touching the cross-origin host DOM.
- */
-function installVirtualParentDomShim(rpc: SandboxRpcClient): void {
-  const win = window as unknown as Record<string, unknown>;
-  if (win.__elainaVirtualParentDoc) return;
+export interface VirtualParentDomShimResult {
+  virtualParentDoc: Document;
+  virtualParentWindow: Record<PropertyKey, unknown>;
+  consumeVirtualComposer: () => string;
+}
 
-  const textarea = document.createElement("textarea");
+/**
+ * Builds the sandbox-local `virtualParentDoc` + `virtualParentWindow` shims over the iframe's
+ * real `Document` and `Window`. Legacy SillyTavern card scripts that touch `window.parent.document`
+ * / `parent.document` / `top.document` get full `Document` APIs (`createElement`, `createTextNode`,
+ * `createDocumentFragment`, `createTreeWalker`, `head`, `body`, `documentElement`, `styleSheets`,
+ * `addEventListener`, etc.) while keeping virtual `#send_textarea` / `#send_but` composer routing
+ * and `querySelectorAll('iframe')` isolation without ever touching the cross-origin host DOM.
+ */
+export function createVirtualParentDomShim(
+  targetDoc: Document,
+  targetWin: Window,
+  rpc: Pick<SandboxRpcClient, "post">,
+): VirtualParentDomShimResult {
+  const textarea = targetDoc.createElement("textarea");
   textarea.id = "send_textarea";
-  const sendButton = document.createElement("button");
+  const sendButton = targetDoc.createElement("button");
   sendButton.id = "send_but";
 
   let setInputTimer: number | null = null;
@@ -222,7 +481,7 @@ function installVirtualParentDomShim(rpc: SandboxRpcClient): void {
 
   const clearPendingInputTimer = () => {
     if (setInputTimer !== null) {
-      window.clearTimeout(setInputTimer);
+      targetWin.clearTimeout(setInputTimer);
       setInputTimer = null;
     }
   };
@@ -230,7 +489,7 @@ function installVirtualParentDomShim(rpc: SandboxRpcClient): void {
   const scheduleSetInput = () => {
     lastDraft = textarea.value || "";
     clearPendingInputTimer();
-    setInputTimer = window.setTimeout(() => {
+    setInputTimer = targetWin.setTimeout(() => {
       setInputTimer = null;
       const text = textarea.value.trim();
       if (text) {
@@ -254,7 +513,7 @@ function installVirtualParentDomShim(rpc: SandboxRpcClient): void {
     }
   });
 
-  win.__elainaConsumeVirtualComposer = () => {
+  const consumeVirtualComposer = () => {
     clearPendingInputTimer();
     const text = (textarea.value || lastDraft).trim();
     textarea.value = "";
@@ -262,87 +521,565 @@ function installVirtualParentDomShim(rpc: SandboxRpcClient): void {
     return text;
   };
 
-  const virtualParentDoc = {
+  const virtualParentDocOverrides = {
     getElementById(id: string) {
       if (id === "send_textarea") return textarea;
       if (id === "send_but") return sendButton;
-      return document.getElementById(id);
+      return targetDoc.getElementById(id);
     },
     querySelector(sel: string) {
-      if (sel === "#send_textarea" || sel === "textarea#send_textarea") return textarea;
-      if (sel === "#send_but" || sel === "#send_but_sheld" || sel === "button#send_but") return sendButton;
-      return document.querySelector(sel);
+      const trimmed = typeof sel === "string" ? sel.trim() : "";
+      if (trimmed === "#send_textarea" || trimmed === "textarea#send_textarea") return textarea;
+      if (
+        trimmed === "#send_but" ||
+        trimmed === "#send_but_sheld" ||
+        trimmed === "button#send_but"
+      ) {
+        return sendButton;
+      }
+      return targetDoc.querySelector(sel);
     },
     querySelectorAll(sel: string) {
-      if (sel === "#send_textarea" || sel === "textarea#send_textarea") return [textarea];
-      if (sel === "#send_but" || sel === "#send_but_sheld" || sel === "button#send_but") return [sendButton];
-      if (/\biframe\b/i.test(sel)) return [];
+      const trimmed = typeof sel === "string" ? sel.trim() : "";
+      if (trimmed === "#send_textarea" || trimmed === "textarea#send_textarea") return [textarea];
+      if (
+        trimmed === "#send_but" ||
+        trimmed === "#send_but_sheld" ||
+        trimmed === "button#send_but"
+      ) {
+        return [sendButton];
+      }
+      if (/\biframe\b/i.test(trimmed)) return [];
       try {
-        return Array.from(document.querySelectorAll(sel));
+        return targetDoc.querySelectorAll(sel);
       } catch {
         return [];
       }
     },
   };
 
-  win.__elainaVirtualParentDoc = virtualParentDoc;
-  win.__elainaVirtualParentWindow = {
-    document: virtualParentDoc,
-    get SillyTavern() {
-      return (window as unknown as Record<string, unknown>).SillyTavern;
-    },
-    get TavernHelper() {
-      return (window as unknown as Record<string, unknown>).TavernHelper;
-    },
-    HTMLTextAreaElement: window.HTMLTextAreaElement,
-    HTMLInputElement: window.HTMLInputElement,
-    Event: window.Event,
-    MouseEvent: window.MouseEvent,
-    KeyboardEvent: window.KeyboardEvent,
-    CustomEvent: window.CustomEvent,
-    get jQuery() {
-      return (window as unknown as Record<string, unknown>).jQuery;
-    },
-    get $() {
-      return (window as unknown as Record<string, unknown>).$;
-    },
-    postMessage: (...args: unknown[]) => {
-      try {
-        const target = window.parent as unknown as {
-          postMessage?: (...a: unknown[]) => void;
+  const boundDocMethods = new Map<
+    PropertyKey,
+    { orig: (...args: unknown[]) => unknown; bound: (...args: unknown[]) => unknown }
+  >();
+  let virtualParentWindow!: Record<PropertyKey, unknown>;
+
+  const virtualParentDoc = new Proxy(targetDoc, {
+    get(target, prop) {
+      if (prop === "defaultView") return virtualParentWindow;
+      if (prop === "getElementById") return virtualParentDocOverrides.getElementById;
+      if (prop === "querySelector") return virtualParentDocOverrides.querySelector;
+      if (prop === "querySelectorAll") return virtualParentDocOverrides.querySelectorAll;
+      const val = Reflect.get(target, prop, target);
+      if (typeof val === "function") {
+        const origFn = val as (...args: unknown[]) => unknown;
+        const cached = boundDocMethods.get(prop);
+        if (cached && cached.orig === origFn) return cached.bound;
+        const bound = function (this: unknown, ...args: unknown[]) {
+          const unwrapped = args.map((a) => (a === virtualParentDoc ? target : a));
+          return origFn.apply(target, unwrapped);
         };
-        target?.postMessage?.(...args);
-      } catch {
-        // ignore cross-origin postMessage restrictions
+        boundDocMethods.set(prop, { orig: origFn, bound });
+        return bound;
       }
+      return val;
     },
+    set(target, prop, value) {
+      return Reflect.set(target, prop, value, target);
+    },
+    has(target, prop) {
+      return (
+        prop === "defaultView" ||
+        prop === "getElementById" ||
+        prop === "querySelector" ||
+        prop === "querySelectorAll" ||
+        Reflect.has(target, prop)
+      );
+    },
+  });
+
+  const dispatchEventShim = (ev: Event) => {
+    const ok = targetWin.dispatchEvent(ev);
+    const CustomEventCtor = (targetWin as unknown as { CustomEvent?: typeof CustomEvent })
+      .CustomEvent;
+    if (
+      CustomEventCtor &&
+      ev instanceof CustomEventCtor &&
+      ev.type &&
+      !(ev as unknown as { __elainaRelayed?: boolean }).__elainaRelayed
+    ) {
+      try {
+        const detail = ev.detail !== undefined ? JSON.parse(JSON.stringify(ev.detail)) : undefined;
+        rpc.post({
+          type: "elaina_sandbox_custom_event",
+          eventName: ev.type,
+          payload: detail,
+          args: detail !== undefined ? [detail] : [],
+        });
+      } catch {
+        // ignore non-serializable CustomEvent detail
+      }
+    }
+    return ok;
+  };
+
+  const postMessageShim = (...args: unknown[]) => {
+    try {
+      const target = targetWin.parent as unknown as {
+        postMessage?: (...a: unknown[]) => void;
+      };
+      target?.postMessage?.(...args);
+    } catch {
+      // ignore cross-origin postMessage restrictions
+    }
+  };
+
+  // Use a plain `{}` Proxy target (not `targetWin`) so overriding non-configurable `window.document`
+  // never violates ES Proxy invariants while delegating all other Window globals/APIs to `targetWin`.
+  const boundWinMethods = new Map<
+    PropertyKey,
+    { orig: (...args: unknown[]) => unknown; bound: (...args: unknown[]) => unknown }
+  >();
+  const winRecord = targetWin as unknown as Record<PropertyKey, unknown>;
+
+  virtualParentWindow = new Proxy<Record<PropertyKey, unknown>>(
+    {},
+    {
+      get(_target, prop) {
+        if (prop === "document") return virtualParentDoc;
+        if (
+          prop === "window" ||
+          prop === "self" ||
+          prop === "parent" ||
+          prop === "top" ||
+          prop === "frames" ||
+          prop === "globalThis"
+        ) {
+          return virtualParentWindow;
+        }
+        if (prop === "dispatchEvent") return dispatchEventShim;
+        if (prop === "postMessage") return postMessageShim;
+        if (prop === "name1") {
+          const st = winRecord.SillyTavern as
+            | { getContext?: () => { name1?: string } }
+            | undefined;
+          return st?.getContext?.()?.name1 ?? "";
+        }
+        const val = Reflect.get(targetWin, prop, targetWin);
+        if (typeof val === "function" && !("prototype" in val)) {
+          const origFn = val as (...args: unknown[]) => unknown;
+          const cached = boundWinMethods.get(prop);
+          if (cached && cached.orig === origFn) return cached.bound;
+          const bound = origFn.bind(targetWin);
+          boundWinMethods.set(prop, { orig: origFn, bound });
+          return bound;
+        }
+        return val;
+      },
+      set(_target, prop, value) {
+        if (prop === "name1") {
+          const st = winRecord.SillyTavern as
+            | { getContext?: () => { name1?: unknown } }
+            | undefined;
+          const ctx = st?.getContext?.();
+          if (ctx) ctx.name1 = value;
+          return true;
+        }
+        return Reflect.set(targetWin, prop, value, targetWin);
+      },
+      has(_target, prop) {
+        if (
+          prop === "document" ||
+          prop === "window" ||
+          prop === "self" ||
+          prop === "parent" ||
+          prop === "top" ||
+          prop === "frames" ||
+          prop === "globalThis" ||
+          prop === "name1" ||
+          prop === "dispatchEvent" ||
+          prop === "postMessage"
+        ) {
+          return true;
+        }
+        return Reflect.has(targetWin, prop);
+      },
+      deleteProperty(_target, prop) {
+        return Reflect.deleteProperty(targetWin, prop);
+      },
+    },
+  );
+
+  return {
+    virtualParentDoc,
+    virtualParentWindow,
+    consumeVirtualComposer,
   };
 }
 
-function rewriteLegacyParentDomScript(source: string): string {
+function installVirtualParentDomShim(rpc: SandboxRpcClient): void {
+  const win = window as unknown as Record<string, unknown>;
+  if (win.__elainaVirtualParentDoc) return;
+
+  const { virtualParentDoc, virtualParentWindow, consumeVirtualComposer } =
+    createVirtualParentDomShim(document, window, rpc);
+  win.__elainaConsumeVirtualComposer = consumeVirtualComposer;
+  win.__elainaVirtualParentDoc = virtualParentDoc;
+  win.__elainaVirtualParentWindow = virtualParentWindow;
+}
+
+const NON_METHOD_KEYWORDS = new Set([
+  "if",
+  "while",
+  "for",
+  "with",
+  "switch",
+  "return",
+  "throw",
+  "await",
+  "yield",
+  "typeof",
+  "delete",
+  "void",
+  "new",
+  "in",
+  "of",
+  "instanceof",
+  "case",
+  "else",
+  "do",
+  "try",
+]);
+
+function splitTopLevelCommas(src: string): string[] {
+  const parts: string[] = [];
+  let depthParen = 0;
+  let depthBrace = 0;
+  let depthBracket = 0;
+  let start = 0;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === "(") depthParen += 1;
+    else if (ch === ")" && depthParen > 0) depthParen -= 1;
+    else if (ch === "{") depthBrace += 1;
+    else if (ch === "}" && depthBrace > 0) depthBrace -= 1;
+    else if (ch === "[") depthBracket += 1;
+    else if (ch === "]" && depthBracket > 0) depthBracket -= 1;
+    else if (ch === "," && depthParen === 0 && depthBrace === 0 && depthBracket === 0) {
+      parts.push(src.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(src.slice(start));
+  return parts;
+}
+
+function stripTopLevelDefaultInitializer(segment: string): string {
+  let depthParen = 0;
+  let depthBrace = 0;
+  let depthBracket = 0;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (ch === "(") depthParen += 1;
+    else if (ch === ")" && depthParen > 0) depthParen -= 1;
+    else if (ch === "{") depthBrace += 1;
+    else if (ch === "}" && depthBrace > 0) depthBrace -= 1;
+    else if (ch === "[") depthBracket += 1;
+    else if (ch === "]" && depthBracket > 0) depthBracket -= 1;
+    else if (
+      ch === "=" &&
+      depthParen === 0 &&
+      depthBrace === 0 &&
+      depthBracket === 0 &&
+      segment[i + 1] !== "=" &&
+      segment[i + 1] !== ">" &&
+      segment[i - 1] !== "=" &&
+      segment[i - 1] !== "!" &&
+      segment[i - 1] !== "<" &&
+      segment[i - 1] !== ">"
+    ) {
+      return segment.slice(0, i);
+    }
+  }
+  return segment;
+}
+
+function findTopLevelColon(segment: string): number {
+  let depthParen = 0;
+  let depthBrace = 0;
+  let depthBracket = 0;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (ch === "(") depthParen += 1;
+    else if (ch === ")" && depthParen > 0) depthParen -= 1;
+    else if (ch === "{") depthBrace += 1;
+    else if (ch === "}" && depthBrace > 0) depthBrace -= 1;
+    else if (ch === "[") depthBracket += 1;
+    else if (ch === "]" && depthBracket > 0) depthBracket -= 1;
+    else if (ch === ":" && depthParen === 0 && depthBrace === 0 && depthBracket === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Checks whether a JS binding pattern (identifier, rest, default, object/array destructuring)
+ * declares `ident` as a local variable/parameter binding.
+ */
+function bindingPatternDeclaresIdent(pattern: string, ident: string): boolean {
+  let trimmed = stripTopLevelDefaultInitializer(pattern).trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("...")) {
+    trimmed = trimmed.slice(3).trim();
+  }
+  if (trimmed === ident) return true;
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    const inner = trimmed.slice(1, -1);
+    for (const entry of splitTopLevelCommas(inner)) {
+      const cleaned = entry.trim();
+      if (!cleaned) continue;
+      if (cleaned.startsWith("...")) {
+        if (bindingPatternDeclaresIdent(cleaned.slice(3), ident)) return true;
+        continue;
+      }
+      const colonIdx = findTopLevelColon(cleaned);
+      if (colonIdx !== -1) {
+        if (bindingPatternDeclaresIdent(cleaned.slice(colonIdx + 1), ident)) return true;
+      } else if (bindingPatternDeclaresIdent(cleaned, ident)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    const inner = trimmed.slice(1, -1);
+    for (const elem of splitTopLevelCommas(inner)) {
+      if (bindingPatternDeclaresIdent(elem, ident)) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function findMatchingDelimiter(src: string, openIdx: number, openCh: string, closeCh: string): number {
+  let depth = 0;
+  for (let i = openIdx; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === openCh) depth += 1;
+    else if (ch === closeCh) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Detects whether `ident` (`parent` or `top`) is locally bound anywhere in masked JS source
+ * (declarations, destructuring, function/method/arrow parameters, or `catch` clauses).
+ */
+function hasLocalIdentifierBinding(maskedWithoutComments: string, ident: string): boolean {
+  if (!new RegExp(`(?<![.\\w$])${ident}\\b`).test(maskedWithoutComments)) return false;
+
+  // 1. Direct variable / function / class declarations.
+  if (new RegExp(`\\b(?:const|let|var|function(?:\\s*\\*)?|class)\\s+${ident}\\b`).test(maskedWithoutComments)) {
+    return true;
+  }
+
+  // 2. Single-argument arrow function parameter: `parent => ...`
+  if (new RegExp(`(?<![.\\w$])${ident}\\s*=>`).test(maskedWithoutComments)) {
+    return true;
+  }
+
+  // 3. Variable declarator lists (handles destructuring `const { parent } = ...`, `let [parent] = ...`,
+  //    and multi-declarator `var a = 1, parent = el;`).
+  const declRe = /\b(?:const|let|var)\b/g;
+  let declMatch: RegExpExecArray | null;
+  while ((declMatch = declRe.exec(maskedWithoutComments)) !== null) {
+    let i = declMatch.index + declMatch[0].length;
+    const len = maskedWithoutComments.length;
+    while (i < len) {
+      while (i < len && /\s/.test(maskedWithoutComments[i])) i += 1;
+      if (i >= len || maskedWithoutComments[i] === ";" || maskedWithoutComments[i] === "}") break;
+
+      const start = i;
+      const ch = maskedWithoutComments[i];
+      if (ch === "{" || ch === "[") {
+        const closeIdx = findMatchingDelimiter(maskedWithoutComments, i, ch, ch === "{" ? "}" : "]");
+        if (closeIdx === -1) break;
+        const lhs = maskedWithoutComments.slice(start, closeIdx + 1);
+        if (bindingPatternDeclaresIdent(lhs, ident)) return true;
+        i = closeIdx + 1;
+      } else if (/[A-Za-z_$]/.test(ch)) {
+        let j = i + 1;
+        while (j < len && /[\w$]/.test(maskedWithoutComments[j])) j += 1;
+        const name = maskedWithoutComments.slice(i, j);
+        if (name === ident) return true;
+        i = j;
+      } else {
+        break;
+      }
+
+      // Advance past optional `= initializer` (or `in`/`of` in for-loops) to next `,` or statement end.
+      let dp = 0;
+      let db = 0;
+      let dk = 0;
+      let foundComma = false;
+      while (i < len) {
+        const c = maskedWithoutComments[i];
+        if (c === "(") dp += 1;
+        else if (c === ")") {
+          if (dp === 0) break;
+          dp -= 1;
+        } else if (c === "{") db += 1;
+        else if (c === "}") {
+          if (db === 0) break;
+          db -= 1;
+        } else if (c === "[") dk += 1;
+        else if (c === "]") {
+          if (dk === 0) break;
+          dk -= 1;
+        } else if (dp === 0 && db === 0 && dk === 0) {
+          if (c === ",") {
+            i += 1;
+            foundComma = true;
+            break;
+          }
+          if (c === ";" || c === "\n" || c === "\r") {
+            break;
+          }
+        }
+        i += 1;
+      }
+      if (!foundComma) break;
+    }
+  }
+
+  // 4. Function / method / arrow / catch parameter lists `(...)`.
+  const len = maskedWithoutComments.length;
+  for (let i = 0; i < len; i += 1) {
+    if (maskedWithoutComments[i] !== "(") continue;
+    const closeIdx = findMatchingDelimiter(maskedWithoutComments, i, "(", ")");
+    if (closeIdx === -1) continue;
+    const paramsStr = maskedWithoutComments.slice(i + 1, closeIdx);
+    if (!paramsStr.includes(ident)) continue;
+
+    // Inspect token immediately after `)`.
+    let after = closeIdx + 1;
+    while (after < len && /\s/.test(maskedWithoutComments[after])) after += 1;
+    const followedByArrow = maskedWithoutComments.slice(after, after + 2) === "=>";
+    const followedByBrace = maskedWithoutComments[after] === "{";
+
+    if (!followedByArrow && !followedByBrace) continue;
+
+    let isParamList = followedByArrow;
+    if (!isParamList && followedByBrace) {
+      // Inspect token immediately before `(` to distinguish `function/method/catch(...) {`
+      // from control statements like `if (parent) {` or `while (parent) {`.
+      let beforeEnd = i - 1;
+      while (beforeEnd >= 0 && /\s/.test(maskedWithoutComments[beforeEnd])) beforeEnd -= 1;
+      if (beforeEnd >= 0 && maskedWithoutComments[beforeEnd] === "*") {
+        // Generator function `function*(...) {` or generator method `*m(...) {`
+        isParamList = true;
+      } else if (beforeEnd >= 0 && /[\w$]/.test(maskedWithoutComments[beforeEnd])) {
+        let beforeStart = beforeEnd;
+        while (beforeStart > 0 && /[\w$]/.test(maskedWithoutComments[beforeStart - 1])) {
+          beforeStart -= 1;
+        }
+        const prevIdent = maskedWithoutComments.slice(beforeStart, beforeEnd + 1);
+        isParamList = prevIdent === "catch" || prevIdent === "function" || !NON_METHOD_KEYWORDS.has(prevIdent);
+      }
+    }
+
+    if (!isParamList) continue;
+    for (const param of splitTopLevelCommas(paramsStr)) {
+      if (bindingPatternDeclaresIdent(param, ident)) return true;
+    }
+  }
+
+  return false;
+}
+
+const VIRTUAL_PARENT_WINDOW_PROP_ALLOWLIST =
+  "(?:document|window|self|parent|top|SillyTavern|TavernHelper|Mvu|jQuery|\\$|_|z|toastr|EjsTemplate|triggerSlash|getAllVariables|getVariables|localStorage|sessionStorage|innerWidth|innerHeight|outerWidth|outerHeight|devicePixelRatio|scrollX|scrollY|visualViewport|getComputedStyle|matchMedia|addEventListener|removeEventListener|dispatchEvent|requestAnimationFrame|cancelAnimationFrame|setTimeout|clearTimeout|setInterval|clearInterval|confirm|location|navigator|screen|name1|HTMLTextAreaElement|HTMLInputElement|HTMLDialogElement|Event|MouseEvent|KeyboardEvent|CustomEvent|MutationObserver|ResizeObserver|BroadcastChannel|indexedDB|URL|crypto|Audio|Node|Element|HTMLElement|Document)";
+
+const BARE_PARENT_ALLOWLIST_RE = new RegExp(
+  `(?<![.\\w$])parent(?=\\s*\\??\\.\\s*${VIRTUAL_PARENT_WINDOW_PROP_ALLOWLIST}\\b)`,
+  "g",
+);
+
+const BARE_TOP_ALLOWLIST_RE = new RegExp(
+  `(?<![.\\w$])top(?=\\s*\\??\\.\\s*${VIRTUAL_PARENT_WINDOW_PROP_ALLOWLIST}\\b)`,
+  "g",
+);
+
+export function rewriteLegacyParentDomScript(source: string): string {
   if (!source) return source;
-  const touchesLegacyComposer =
-    /send_textarea|send_but|SillyTavern/.test(source) &&
-    /(?<![.\w$])(?:window\.)?(?:parent|top)\b/.test(source);
-  if (!touchesLegacyComposer) return source;
-  let out = source
-    .replace(/\bwindow\.(?:parent|top)\??\.document\b/g, "window.__elainaVirtualParentDoc")
-    .replace(/(?<![.\w$])(?:parent|top)\??\.document\b/g, "window.__elainaVirtualParentDoc")
-    .replace(/\bwindow\.(?:parent|top)\??\.SillyTavern\b/g, "window.SillyTavern")
-    .replace(/(?<![.\w$])(?:parent|top)\??\.SillyTavern\b/g, "window.SillyTavern")
-    .replace(/\bwindow\.(?:parent|top)\??\.HTMLTextAreaElement\b/g, "window.HTMLTextAreaElement")
-    .replace(/\bwindow\.(?:parent|top)\??\.Event\b/g, "window.Event")
+  // Fast path: skip lexing when neither `parent` nor `top` appears anywhere in the script.
+  if (!/(?<![\w$])(?:parent|top)\b/.test(source)) return source;
+
+  // Mask strings, template text chunks, regex literals, and comments so literals & comments
+  // are restored verbatim and never mutated.
+  const { masked, commentPlaceholderRe, restore } = maskJsLiteralsAndComments(source);
+  const codeForBindingCheck = masked.replace(commentPlaceholderRe, " ");
+  if (!/(?<![\w$])(?:parent|top)\b/.test(codeForBindingCheck)) return source;
+
+  // Always rewrite explicit `window.parent` / `window.top` / `self.parent` / `self.top` /
+  // `globalThis.parent` / `globalThis.top` (except `.postMessage`) outside literals/comments.
+  let out = masked
     .replace(
-      /\bwindow\.(?:parent|top)\b(?!\s*\??\.\s*postMessage\b)/g,
+      /(?<![.\w$])(?:window|self|globalThis)\??\.(?:parent|top)\??\.document\b/g,
+      "window.__elainaVirtualParentDoc",
+    )
+    .replace(
+      /(?<![.\w$])(?:window|self|globalThis)\??\.(?:parent|top)\??\.SillyTavern\b/g,
+      "window.SillyTavern",
+    )
+    .replace(
+      /(?<![.\w$])(?:window|self|globalThis)\??\.(?:parent|top)\??\.HTMLTextAreaElement\b/g,
+      "window.HTMLTextAreaElement",
+    )
+    .replace(
+      /(?<![.\w$])(?:window|self|globalThis)\??\.(?:parent|top)\??\.Event\b/g,
+      "window.Event",
+    )
+    .replace(
+      /(?<![.\w$])(?:window|self|globalThis)\??\.(?:parent|top)\b(?!\s*\??\.\s*postMessage\b)/g,
       "window.__elainaVirtualParentWindow",
     );
-  if (!/\b(?:const|let|var|function)\s+parent\b/.test(source)) {
-    out = out.replace(
-      /([=(:,?&|]\s*|return\s+)parent\b(?!\s*(?::(?!\/)|\??\.\s*postMessage\b))/g,
-      "$1window.__elainaVirtualParentWindow",
-    );
+
+  // For bare `parent` (only when NOT locally bound as a var/let/const/param/catch/destructuring):
+  // rewrite ONLY `parent.<allowlistedWindowProp>` and non-parameter boolean/comparison checks
+  // like `(parent && parent.window)` or `parent !== window` — never DOM methods (`parent.appendChild`)
+  // and never parameter lists (`, parent)`).
+  if (!hasLocalIdentifierBinding(codeForBindingCheck, "parent")) {
+    out = out
+      .replace(/(?<![.\w$])parent\??\.document\b/g, "window.__elainaVirtualParentDoc")
+      .replace(/(?<![.\w$])parent\??\.SillyTavern\b/g, "window.SillyTavern")
+      .replace(/(?<![.\w$])parent\??\.HTMLTextAreaElement\b/g, "window.HTMLTextAreaElement")
+      .replace(/(?<![.\w$])parent\??\.Event\b/g, "window.Event")
+      .replace(BARE_PARENT_ALLOWLIST_RE, "window.__elainaVirtualParentWindow")
+      .replace(
+        /(?<![.\w$])parent\b(?=\s*(?:&&|\|\||===|!==|==|!=|\?(?!\.)))/g,
+        "window.__elainaVirtualParentWindow",
+      )
+      .replace(
+        /((?:===|!==|==|!=)\s*)parent\b(?!\s*(?:\??\.|:))/g,
+        "$1window.__elainaVirtualParentWindow",
+      );
   }
-  return out;
+
+  if (!hasLocalIdentifierBinding(codeForBindingCheck, "top")) {
+    out = out
+      .replace(/(?<![.\w$])top\??\.document\b/g, "window.__elainaVirtualParentDoc")
+      .replace(/(?<![.\w$])top\??\.SillyTavern\b/g, "window.SillyTavern")
+      .replace(/(?<![.\w$])top\??\.HTMLTextAreaElement\b/g, "window.HTMLTextAreaElement")
+      .replace(/(?<![.\w$])top\??\.Event\b/g, "window.Event")
+      .replace(BARE_TOP_ALLOWLIST_RE, "window.__elainaVirtualParentWindow");
+  }
+
+  return restore(out);
 }
 
 function renderLoadError(
@@ -361,14 +1098,1347 @@ function renderLoadError(
   reportHeight(rpc);
 }
 
-function hasTopLevelEsmSyntax(source: string): boolean {
+const EXECUTABLE_JS_SCRIPT_TYPES = new Set([
+  "text/javascript",
+  "application/javascript",
+  "application/ecmascript",
+  "text/ecmascript",
+  "application/x-javascript",
+  "text/x-javascript",
+  "text/x-ecmascript",
+  "text/jscript",
+  "text/livescript",
+  "text/javascript1.0",
+  "text/javascript1.1",
+  "text/javascript1.2",
+  "text/javascript1.3",
+  "text/javascript1.4",
+  "text/javascript1.5",
+  "module",
+]);
+
+function isExecutableScriptElement(scriptEl: HTMLScriptElement): boolean {
+  const rawType = (scriptEl.getAttribute("type") || "").trim().toLowerCase();
+  if (!rawType) return true;
+  const mime = rawType.split(";")[0].trim();
+  return EXECUTABLE_JS_SCRIPT_TYPES.has(mime);
+}
+
+const HOST_REGEX_PREFIX_KEYWORDS = new Set([
+  "return",
+  "case",
+  "throw",
+  "delete",
+  "void",
+  "typeof",
+  "yield",
+  "await",
+  "in",
+  "instanceof",
+  "of",
+  "new",
+  "else",
+  "do",
+  "export",
+  "default",
+]);
+const HOST_CONTROL_PAREN_KEYWORDS = new Set(["if", "while", "for", "with"]);
+
+interface MaskedJsResult {
+  masked: string;
+  tokens: string[];
+  prefix: string;
+  commentPlaceholderRe: RegExp;
+  restore: (text: string) => string;
+}
+
+/**
+ * Lexes JS comments, string literals, template literal static chunks, and regex literals.
+ * In `mask` mode, replaces each literal/comment with a collision-free placeholder and returns
+ * a verbatim `restore` function; in `strip` mode, replaces them with neutral tokens (`""`/spaces)
+ * for syntax inspection such as `hasTopLevelEsmSyntax`.
+ */
+function scanJsCommentsStringsAndRegex(source: string, mode: "strip"): string;
+function scanJsCommentsStringsAndRegex(source: string, mode: "mask"): MaskedJsResult;
+function scanJsCommentsStringsAndRegex(
+  source: string,
+  mode: "strip" | "mask",
+): string | MaskedJsResult {
+  const out: string[] = [];
+  const tokens: string[] = [];
+  let prefix = "__ELAINA_MSK_";
+  if (mode === "mask") {
+    while (source.includes(prefix)) {
+      prefix += "_";
+    }
+  }
+  const pushMaskedLiteral = (raw: string) => {
+    const id = tokens.length;
+    tokens.push(raw);
+    out.push(`${prefix}${id}__`);
+  };
+  const pushMaskedComment = (raw: string) => {
+    const id = tokens.length;
+    tokens.push(raw);
+    out.push(`/*${prefix}${id}__*/`);
+  };
+
+  const len = source.length;
+  let i = 0;
+  const templateBraceStack: number[] = [];
+  const parenIsControlStack: boolean[] = [];
+  let canStartRegex = true;
+  let lastIdentWasControl = false;
+
+  const scanTemplateChunk = (scanFrom: number, chunkStart: number): number => {
+    let j = scanFrom;
+    while (j < len) {
+      const ch = source[j];
+      if (ch === "\\") {
+        j += 2;
+        continue;
+      }
+      if (ch === "`") {
+        if (mode === "mask") {
+          pushMaskedLiteral(source.slice(chunkStart, j + 1));
+        } else {
+          out.push('""');
+        }
+        canStartRegex = false;
+        lastIdentWasControl = false;
+        return j + 1;
+      }
+      if (ch === "$" && j + 1 < len && source[j + 1] === "{") {
+        if (mode === "mask") {
+          pushMaskedLiteral(source.slice(chunkStart, j));
+        }
+        out.push("${");
+        templateBraceStack.push(0);
+        canStartRegex = true;
+        lastIdentWasControl = false;
+        return j + 2;
+      }
+      j += 1;
+    }
+    if (mode === "mask") {
+      pushMaskedLiteral(source.slice(chunkStart, len));
+    } else {
+      out.push('""');
+    }
+    canStartRegex = false;
+    lastIdentWasControl = false;
+    return len;
+  };
+
+  while (i < len) {
+    const ch = source[i];
+    const next = i + 1 < len ? source[i + 1] : "";
+
+    if (ch === "/" && next === "/") {
+      let j = i + 2;
+      while (j < len && source[j] !== "\n" && source[j] !== "\r") j += 1;
+      if (mode === "mask") {
+        pushMaskedComment(source.slice(i, j));
+      } else {
+        out.push(" ");
+      }
+      i = j;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      let j = i + 2;
+      let hadNewline = false;
+      while (j + 1 < len && !(source[j] === "*" && source[j + 1] === "/")) {
+        if (source[j] === "\n") hadNewline = true;
+        j += 1;
+      }
+      j = j + 1 < len ? j + 2 : len;
+      if (mode === "mask") {
+        pushMaskedComment(source.slice(i, j));
+      } else {
+        out.push(hadNewline ? "\n" : " ");
+      }
+      i = j;
+      continue;
+    }
+    if (ch === "/" && canStartRegex) {
+      let j = i + 1;
+      let inCharClass = false;
+      let closed = false;
+      while (j < len) {
+        const c = source[j];
+        if (c === "\\") {
+          if (j + 1 >= len || source[j + 1] === "\n" || source[j + 1] === "\r") break;
+          j += 2;
+          continue;
+        }
+        if (c === "\n" || c === "\r") break;
+        if (c === "[") {
+          inCharClass = true;
+          j += 1;
+          continue;
+        }
+        if (c === "]") {
+          inCharClass = false;
+          j += 1;
+          continue;
+        }
+        if (c === "/" && !inCharClass) {
+          j += 1;
+          while (j < len && /[A-Za-z]/.test(source[j])) j += 1;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (closed) {
+        if (mode === "mask") {
+          pushMaskedLiteral(source.slice(i, j));
+        } else {
+          out.push('""');
+        }
+        canStartRegex = false;
+        lastIdentWasControl = false;
+        i = j;
+        continue;
+      }
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < len) {
+        if (source[j] === "\\") {
+          if (source[j + 1] === "\r" && source[j + 2] === "\n") {
+            j += 3;
+          } else {
+            j += 2;
+          }
+          continue;
+        }
+        if (source[j] === quote || source[j] === "\n") {
+          if (source[j] === quote) j += 1;
+          break;
+        }
+        j += 1;
+      }
+      if (mode === "mask") {
+        pushMaskedLiteral(source.slice(i, j));
+      } else {
+        out.push('""');
+      }
+      canStartRegex = false;
+      lastIdentWasControl = false;
+      i = j;
+      continue;
+    }
+    if (ch === "`") {
+      i = scanTemplateChunk(i + 1, i);
+      continue;
+    }
+    if (templateBraceStack.length > 0) {
+      if (ch === "{") {
+        templateBraceStack[templateBraceStack.length - 1] += 1;
+        out.push(ch);
+        canStartRegex = true;
+        lastIdentWasControl = false;
+        i += 1;
+        continue;
+      }
+      if (ch === "}") {
+        const depth = templateBraceStack[templateBraceStack.length - 1];
+        if (depth === 0) {
+          templateBraceStack.pop();
+          out.push("}");
+          i = scanTemplateChunk(i + 1, i + 1);
+          continue;
+        }
+        templateBraceStack[templateBraceStack.length - 1] = depth - 1;
+        out.push(ch);
+        canStartRegex = true;
+        lastIdentWasControl = false;
+        i += 1;
+        continue;
+      }
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[\w$]/.test(source[j])) j += 1;
+      const ident = source.slice(i, j);
+      out.push(ident);
+      lastIdentWasControl = HOST_CONTROL_PAREN_KEYWORDS.has(ident);
+      canStartRegex = HOST_REGEX_PREFIX_KEYWORDS.has(ident);
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[\w.]/.test(source[j])) j += 1;
+      out.push(source.slice(i, j));
+      canStartRegex = false;
+      lastIdentWasControl = false;
+      i = j;
+      continue;
+    }
+    if (ch === "(") {
+      parenIsControlStack.push(lastIdentWasControl);
+      lastIdentWasControl = false;
+      canStartRegex = true;
+    } else if (ch === ")") {
+      canStartRegex = parenIsControlStack.pop() ?? false;
+      lastIdentWasControl = false;
+    } else if (ch === "]") {
+      canStartRegex = false;
+      lastIdentWasControl = false;
+    } else if (ch === "+" && next === "+") {
+      out.push("++");
+      lastIdentWasControl = false;
+      i += 2;
+      continue;
+    } else if (ch === "-" && next === "-") {
+      out.push("--");
+      lastIdentWasControl = false;
+      i += 2;
+      continue;
+    } else if (!/\s/.test(ch)) {
+      canStartRegex = true;
+      lastIdentWasControl = false;
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  const joined = out.join("");
+  if (mode === "strip") return joined;
+  const commentPlaceholderRe = new RegExp(`/\\*${prefix}(\\d+)__\\*/`, "g");
+  const restoreRe = new RegExp(`/\\*${prefix}(\\d+)__\\*/|${prefix}(\\d+)__`, "g");
+  return {
+    masked: joined,
+    tokens,
+    prefix,
+    commentPlaceholderRe,
+    restore: (text: string) =>
+      text.replace(restoreRe, (_m, cmtIdx?: string, litIdx?: string) => {
+        const idx = Number(cmtIdx ?? litIdx);
+        return tokens[idx] ?? "";
+      }),
+  };
+}
+
+function maskJsLiteralsAndComments(source: string): MaskedJsResult {
+  return scanJsCommentsStringsAndRegex(source, "mask");
+}
+
+function stripJsCommentsStringsAndRegex(source: string): string {
+  return scanJsCommentsStringsAndRegex(source, "strip");
+}
+
+export function hasTopLevelEsmSyntax(source: string): boolean {
   if (!source) return false;
+  const stripped = stripJsCommentsStringsAndRegex(source);
   return (
-    /(?:^|[\r\n;])[ \t]*import[ \t]+(?:['"]|[*{\w$])/.test(source) ||
-    /(?:^|[\r\n;])[ \t]*export[ \t]+(?:default|const|let|var|async[ \t]+function|function|class|\{)/.test(
-      source,
+    /(?:^|[\r\n;}])[ \t]*import(?:\s*(?:\{|\*|['"])|\s+[A-Za-z_$])/.test(stripped) ||
+    /(?:^|[\r\n;}])[ \t]*export(?:\s*(?:\{|\*)|\s+(?:default|const|let|var|async\s+function|function|class)\b)/.test(
+      stripped,
     )
   );
+}
+
+// ── Offline ESM Module Shims & Static Module Rewriter ──
+
+const RE_ST_EXTENSIONS_JS = /(?:^|\/)scripts\/extensions\.js(?:[?#]|$)/i;
+const RE_ST_SCRIPT_JS = /(?:^|\/)script\.js(?:[?#]|$)/i;
+const RE_MVU_MODULE = /(?:MagVarUpdate|mvu[_-]?zod|MVU-offline|mvu[_-]?bundle)/i;
+const RE_PINIA_MODULE = /(?:^|\/)pinia(?:@[^/]+)?(?:\/|$|\+|#|\?)/i;
+const RE_ASYNC_WAIT_UNTIL_MODULE = /(?:^|\/)async-wait-until(?:@[^/]+)?(?:\/|$|\+|#|\?)/i;
+const RE_VUE_MODULE =
+  /(?:^|\/)vue(?:@[^/]+)?(?:\/\+esm|\/index\.js|\/dist\/[^/?#]+)?(?:[?#]|$)/i;
+const RE_ZOD_V4_CORE_MODULE = /(?:^|\/)zod(?:@[^/]+)?\/v4\/core(?:\/|$|\+|#|\?)/i;
+const RE_ZOD_MODULE = /(?:^|\/)zod(?:@[^/]+)?(?:\/v4)?(?:\/\+esm)?(?:\/|$|\+|#|\?)/i;
+const RE_KLONA_MODULE = /(?:^|\/)klona(?:@[^/]+)?(?:\/(?:full|lite|json))?(?:\/|$|\+|#|\?)/i;
+const RE_BIRPC_MODULE = /(?:^|\/)birpc(?:@[^/]+)?(?:\/|$|\+|#|\?)/i;
+
+export function isOfflineShimmableModuleSpecifier(rawSpecifier: string): boolean {
+  const raw = String(rawSpecifier || "").trim();
+  if (!raw) return false;
+  return (
+    RE_ST_EXTENSIONS_JS.test(raw) ||
+    RE_ST_SCRIPT_JS.test(raw) ||
+    RE_MVU_MODULE.test(raw) ||
+    RE_PINIA_MODULE.test(raw) ||
+    RE_ASYNC_WAIT_UNTIL_MODULE.test(raw) ||
+    RE_VUE_MODULE.test(raw) ||
+    RE_ZOD_V4_CORE_MODULE.test(raw) ||
+    RE_ZOD_MODULE.test(raw) ||
+    RE_KLONA_MODULE.test(raw) ||
+    RE_BIRPC_MODULE.test(raw)
+  );
+}
+
+function unquoteJsStringLiteral(lit: string): string {
+  const trimmed = lit.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed[0] === "'" && trimmed[trimmed.length - 1] === "'") ||
+      (trimmed[0] === '"' && trimmed[trimmed.length - 1] === '"') ||
+      (trimmed[0] === "`" && trimmed[trimmed.length - 1] === "`"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function convertModuleNamedSpecifiers(specBlock: string): string {
+  return specBlock.replace(
+    /([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)/g,
+    "$1: $2",
+  );
+}
+
+function escapeRegExpChars(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Rewrites offline-shimmable static ES module `import` statements (and dynamic `import(...)`
+ * expressions) inside inline or dynamically appended `<script type="module">` widgets into
+ * `await window.__elainaSafeDynamicImport(...)` wrapped in an async IIFE so Vue/Pinia/Zod/
+ * async-wait-until/klona and SillyTavern `/scripts/extensions.js` + `/script.js` widgets
+ * execute cleanly offline without failing on jsDelivr `/+esm` root-relative re-exports.
+ */
+export function rewriteOfflineEsmModuleScript(source: string): {
+  code: string;
+  rewritten: boolean;
+  wrappedInAsyncIife: boolean;
+  needsVue: boolean;
+} {
+  if (!source || !source.includes("import")) {
+    return { code: source, rewritten: false, wrappedInAsyncIife: false, needsVue: false };
+  }
+
+  const { masked, tokens, prefix, restore } = maskJsLiteralsAndComments(source);
+  const escapedPrefix = escapeRegExpChars(prefix);
+  const tokenIndexFromPlaceholder = (ph: string): number => {
+    const m = ph.match(new RegExp(`^${escapedPrefix}(\\d+)__$`));
+    return m ? Number(m[1]) : -1;
+  };
+  const specFromPlaceholder = (ph: string): string => {
+    const idx = tokenIndexFromPlaceholder(ph);
+    return idx >= 0 && idx < tokens.length ? unquoteJsStringLiteral(tokens[idx]) : "";
+  };
+
+  let hasShimmableStaticImport = false;
+  let hasShimmableDynamicImport = false;
+  let needsVue = false;
+
+  const checkSpec = (rawSpec: string, isDynamic: boolean) => {
+    if (!isOfflineShimmableModuleSpecifier(rawSpec)) return;
+    if (isDynamic) hasShimmableDynamicImport = true;
+    else hasShimmableStaticImport = true;
+    if (RE_VUE_MODULE.test(rawSpec) || RE_PINIA_MODULE.test(rawSpec)) {
+      needsVue = true;
+    }
+  };
+
+  const SPEC_PH = `(${escapedPrefix}\\d+__)`;
+  const CMT_PH = `/\\*${escapedPrefix}\\d+__\\*/`;
+  const STMT_LEAD = `(?<=^|[\\r\\n;{}])((?:[ \\t]|${CMT_PH})*)`;
+
+  // Detect static imports referencing offline-shimmable specifiers.
+  const staticImportProbeRe = new RegExp(
+    `${STMT_LEAD}import(?:\\s*${SPEC_PH}|[\\s\\S]*?from\\s*${SPEC_PH})`,
+    "g",
+  );
+  let probe: RegExpExecArray | null;
+  while ((probe = staticImportProbeRe.exec(masked)) !== null) {
+    const ph = probe[2] || probe[3];
+    if (ph) checkSpec(specFromPlaceholder(ph), false);
+  }
+
+  // Detect dynamic `import('...')` referencing offline-shimmable specifiers.
+  const dynImportProbeRe = new RegExp(
+    `(?<![.\\w$])import\\s*\\(\\s*${SPEC_PH}\\s*\\)`,
+    "g",
+  );
+  while ((probe = dynImportProbeRe.exec(masked)) !== null) {
+    if (probe[1]) checkSpec(specFromPlaceholder(probe[1]), true);
+  }
+
+  if (!hasShimmableStaticImport && !hasShimmableDynamicImport) {
+    return { code: source, rewritten: false, wrappedInAsyncIife: false, needsVue: false };
+  }
+
+  // Dynamic-only offline import inside a classic script (no top-level static `import`/`export`):
+  // rewrite `import(...)` in place so top-level declarations stay in their original scope.
+  if (!hasShimmableStaticImport && !hasTopLevelEsmSyntax(source)) {
+    const dynRewritten = masked.replace(
+      /(?<![.\w$])import\s*\(/g,
+      "window.__elainaSafeDynamicImport(",
+    );
+    return {
+      code: restore(dynRewritten),
+      rewritten: true,
+      wrappedInAsyncIife: false,
+      needsVue,
+    };
+  }
+
+  let transformed = masked;
+  let impSeq = 0;
+
+  // 1. Default + named: `import def, { a, b as c } from 'url';`
+  transformed = transformed.replace(
+    new RegExp(
+      `${STMT_LEAD}import\\s+([A-Za-z_$][\\w$]*)\\s*,\\s*\\{([\\s\\S]*?)\\}\\s*from\\s*${SPEC_PH}[ \\t]*;?`,
+      "g",
+    ),
+    (_m, lead: string, defId: string, named: string, spec: string) => {
+      const tmp = `__elainaMod_${impSeq++}`;
+      const destruct = convertModuleNamedSpecifiers(named);
+      return `${lead}const ${tmp} = await window.__elainaSafeDynamicImport(${spec}); const ${defId} = (${tmp} && "default" in ${tmp}) ? ${tmp}.default : ${tmp}; const {${destruct}} = ${tmp} || {};`;
+    },
+  );
+
+  // 2. Default + namespace: `import def, * as ns from 'url';`
+  transformed = transformed.replace(
+    new RegExp(
+      `${STMT_LEAD}import\\s+([A-Za-z_$][\\w$]*)\\s*,\\s*\\*\\s*as\\s+([A-Za-z_$][\\w$]*)\\s+from\\s*${SPEC_PH}[ \\t]*;?`,
+      "g",
+    ),
+    (_m, lead: string, defId: string, nsId: string, spec: string) =>
+      `${lead}const ${nsId} = await window.__elainaSafeDynamicImport(${spec}); const ${defId} = (${nsId} && "default" in ${nsId}) ? ${nsId}.default : ${nsId};`,
+  );
+
+  // 3. Namespace: `import * as ns from 'url';`
+  transformed = transformed.replace(
+    new RegExp(
+      `${STMT_LEAD}import\\s*\\*\\s*as\\s+([A-Za-z_$][\\w$]*)\\s+from\\s*${SPEC_PH}[ \\t]*;?`,
+      "g",
+    ),
+    (_m, lead: string, nsId: string, spec: string) =>
+      `${lead}const ${nsId} = await window.__elainaSafeDynamicImport(${spec});`,
+  );
+
+  // 4. Named (handles multiline & minified `import{a as b}from'url';`)
+  transformed = transformed.replace(
+    new RegExp(
+      `${STMT_LEAD}import\\s*\\{([\\s\\S]*?)\\}\\s*from\\s*${SPEC_PH}[ \\t]*;?`,
+      "g",
+    ),
+    (_m, lead: string, named: string, spec: string) => {
+      const destruct = convertModuleNamedSpecifiers(named);
+      return `${lead}const {${destruct}} = (await window.__elainaSafeDynamicImport(${spec})) || {};`;
+    },
+  );
+
+  // 5. Default only: `import Foo from 'url';`
+  transformed = transformed.replace(
+    new RegExp(
+      `${STMT_LEAD}import\\s+([A-Za-z_$][\\w$]*)\\s+from\\s*${SPEC_PH}[ \\t]*;?`,
+      "g",
+    ),
+    (_m, lead: string, defId: string, spec: string) => {
+      const tmp = `__elainaMod_${impSeq++}`;
+      return `${lead}const ${tmp} = await window.__elainaSafeDynamicImport(${spec}); const ${defId} = (${tmp} && "default" in ${tmp}) ? ${tmp}.default : ${tmp};`;
+    },
+  );
+
+  // 6. Side-effect only: `import 'url';`
+  transformed = transformed.replace(
+    new RegExp(`${STMT_LEAD}import\\s*${SPEC_PH}[ \\t]*;?`, "g"),
+    (_m, lead: string, spec: string) =>
+      `${lead}await window.__elainaSafeDynamicImport(${spec});`,
+  );
+
+  // 7. Dynamic `import(...)` and `import.meta`
+  transformed = transformed
+    .replace(/(?<![.\w$])import\s*\.\s*meta\b/g, "({ url: window.location.href, env: {} })")
+    .replace(/(?<![.\w$])import\s*\(/g, "window.__elainaSafeDynamicImport(");
+
+  // 8. Strip top-level ESM `export` keywords so the rewritten async IIFE parses as classic JS
+  transformed = transformed
+    .replace(
+      new RegExp(`${STMT_LEAD}export\\s*\\{[\\s\\S]*?\\}\\s*from\\s*${SPEC_PH}[ \\t]*;?`, "g"),
+      (_m, lead: string, spec: string) =>
+        `${lead}await window.__elainaSafeDynamicImport(${spec});`,
+    )
+    .replace(
+      new RegExp(
+        `${STMT_LEAD}export\\s*\\*(?:\\s*as\\s+[A-Za-z_$][\\w$]*\\s+|\\s*)from\\s*${SPEC_PH}[ \\t]*;?`,
+        "g",
+      ),
+      (_m, lead: string, spec: string) =>
+        `${lead}await window.__elainaSafeDynamicImport(${spec});`,
+    )
+    .replace(
+      new RegExp(
+        `${STMT_LEAD}export\\s+default(?:\\s+|(?=[{\\[('"\\+\\-!~\`]|${escapedPrefix}\\d+__))`,
+        "g",
+      ),
+      (_m, lead: string) => `${lead}const __elainaDefaultExport_${impSeq++} = `,
+    )
+    .replace(
+      new RegExp(
+        `${STMT_LEAD}export\\s+(?=(?:async\\s+function|function|class|const|let|var)\\b)`,
+        "g",
+      ),
+      "$1",
+    )
+    .replace(new RegExp(`${STMT_LEAD}export\\s*\\{[\\s\\S]*?\\}[ \\t]*;?`, "g"), "$1");
+
+  const restoredBody = restore(transformed);
+  const wrapped = `(async function () {\n"use strict";\n${restoredBody}\n})().catch(function (err) {\n  console.error("[elaina-sandbox module]", err);\n  if (typeof window.__elainaReportScriptError === "function") {\n    window.__elainaReportScriptError("inline-module", err);\n  }\n});`;
+  return { code: wrapped, rewritten: true, wrappedInAsyncIife: true, needsVue };
+}
+
+class OfflineWaitUntilTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TimeoutError";
+  }
+}
+
+const OFFLINE_WAIT_FOREVER = Number.POSITIVE_INFINITY;
+
+function createOfflineAsyncWaitUntilModule(): Record<string, unknown> {
+  const waitUntil = async <T = unknown>(
+    predicate: () => T | Promise<T>,
+    optionsOrTimeout?:
+      | number
+      | { timeout?: number; intervalBetweenAttempts?: number; interval?: number },
+    intervalArg?: number,
+  ): Promise<T> => {
+    let timeout = 5000;
+    let interval = 50;
+    if (typeof optionsOrTimeout === "number") {
+      timeout = optionsOrTimeout;
+      if (typeof intervalArg === "number") interval = intervalArg;
+    } else if (optionsOrTimeout && typeof optionsOrTimeout === "object") {
+      if (typeof optionsOrTimeout.timeout === "number") timeout = optionsOrTimeout.timeout;
+      if (typeof optionsOrTimeout.intervalBetweenAttempts === "number") {
+        interval = optionsOrTimeout.intervalBetweenAttempts;
+      } else if (typeof optionsOrTimeout.interval === "number") {
+        interval = optionsOrTimeout.interval;
+      }
+    }
+    const safeInterval = Number.isFinite(interval) && interval > 0 ? Math.max(5, interval) : 50;
+    const unlimited = !Number.isFinite(timeout) || timeout <= 0;
+    const deadline = unlimited ? Number.POSITIVE_INFINITY : Date.now() + timeout;
+
+    while (true) {
+      const result = await predicate();
+      if (result) return result;
+      if (!unlimited && Date.now() >= deadline) {
+        throw new OfflineWaitUntilTimeoutError(
+          `Timed out after waiting for ${timeout} ms`,
+        );
+      }
+      const remaining = unlimited ? safeInterval : Math.max(1, deadline - Date.now());
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.min(safeInterval, remaining)),
+      );
+    }
+  };
+
+  return {
+    default: waitUntil,
+    waitUntil,
+    TimeoutError: OfflineWaitUntilTimeoutError,
+    WAIT_FOREVER: OFFLINE_WAIT_FOREVER,
+  };
+}
+
+function createOfflinePiniaModule(): Record<string, unknown> {
+  type VueLike = {
+    reactive?: <T extends object>(obj: T) => T;
+    ref?: <T>(v: T) => { value: T };
+    computed?: <T>(fn: () => T) => { value: T };
+    effectScope?: (detached?: boolean) => { run: <T>(fn: () => T) => T; stop: () => void };
+    toRaw?: <T>(v: T) => T;
+    isRef?: (v: unknown) => boolean;
+    isReactive?: (v: unknown) => boolean;
+    toRef?: (obj: Record<string, unknown>, key: string) => { value: unknown };
+    watch?: (src: unknown, cb: (...args: unknown[]) => void, opts?: unknown) => () => void;
+  };
+  type PiniaLike = {
+    _s: Map<string, Record<string, unknown>>;
+    _p: Array<(ctx: { pinia: PiniaLike; store: Record<string, unknown>; options: unknown }) => void>;
+    state: { value: Record<string, unknown> };
+    use: (plugin: (ctx: { pinia: PiniaLike; store: Record<string, unknown>; options: unknown }) => void) => PiniaLike;
+    install: (app: { provide?: (k: unknown, v: unknown) => void; config?: { globalProperties?: Record<string, unknown> } }) => void;
+  };
+
+  const getVue = (): VueLike | null => {
+    const v = (globalThis as unknown as { Vue?: VueLike }).Vue;
+    return v && typeof v === "object" ? v : null;
+  };
+
+  let activePinia: PiniaLike | null = null;
+  const setActivePinia = (pinia: PiniaLike | null) => {
+    activePinia = pinia;
+    return pinia;
+  };
+  const getActivePinia = () => activePinia;
+
+  const createPinia = (): PiniaLike => {
+    const vue = getVue();
+    const stateRef = vue?.ref ? vue.ref<Record<string, unknown>>({}) : { value: {} };
+    const pinia: PiniaLike = {
+      _s: new Map(),
+      _p: [],
+      state: stateRef,
+      use(plugin) {
+        if (typeof plugin === "function") pinia._p.push(plugin);
+        return pinia;
+      },
+      install(app) {
+        setActivePinia(pinia);
+        if (app && typeof app.provide === "function") {
+          app.provide("pinia", pinia);
+        }
+        if (app?.config?.globalProperties) {
+          app.config.globalProperties.$pinia = pinia;
+        }
+      },
+    };
+    setActivePinia(pinia);
+    return pinia;
+  };
+
+  const defineStore = (
+    idOrOptions: string | Record<string, unknown>,
+    setupOrOptions?: unknown,
+    maybeSetupOptions?: Record<string, unknown>,
+  ) => {
+    const id =
+      typeof idOrOptions === "string"
+        ? idOrOptions
+        : String((idOrOptions as { id?: unknown })?.id ?? "default");
+    const isSetup = typeof setupOrOptions === "function";
+    const options =
+      typeof idOrOptions === "string"
+        ? isSetup
+          ? maybeSetupOptions ?? {}
+          : ((setupOrOptions ?? {}) as Record<string, unknown>)
+        : idOrOptions;
+
+    const useStore = (pinia?: PiniaLike) => {
+      const targetPinia = pinia || activePinia || createPinia();
+      if (targetPinia._s.has(id)) {
+        return targetPinia._s.get(id)!;
+      }
+
+      const vue = getVue();
+      const scope = vue?.effectScope ? vue.effectScope(true) : null;
+      const subscribers = new Set<(mutation: Record<string, unknown>, state: Record<string, unknown>) => void>();
+      const actionListeners = new Set<(ctx: Record<string, unknown>) => void>();
+      let storeObj: Record<string, unknown>;
+
+      const buildRawStore = (): Record<string, unknown> => {
+        if (isSetup) {
+          const setupFn = setupOrOptions as () => Record<string, unknown>;
+          const result = (setupFn() ?? {}) as Record<string, unknown>;
+          return vue?.reactive ? vue.reactive(result) : result;
+        }
+        const initialState =
+          typeof options.state === "function"
+            ? ((options.state as () => Record<string, unknown>)() ?? {})
+            : {};
+        const reactiveState = vue?.reactive ? vue.reactive(initialState) : initialState;
+        const getters = (options.getters ?? {}) as Record<string, (s: Record<string, unknown>) => unknown>;
+        for (const [gName, gFn] of Object.entries(getters)) {
+          if (typeof gFn !== "function") continue;
+          if (vue?.computed) {
+            const comp = vue.computed(() => gFn.call(reactiveState, reactiveState));
+            Object.defineProperty(reactiveState, gName, {
+              enumerable: true,
+              configurable: true,
+              get: () => comp.value,
+            });
+          } else {
+            Object.defineProperty(reactiveState, gName, {
+              enumerable: true,
+              configurable: true,
+              get: () => gFn.call(reactiveState, reactiveState),
+            });
+          }
+        }
+        const actions = (options.actions ?? {}) as Record<string, (...a: unknown[]) => unknown>;
+        for (const [aName, aFn] of Object.entries(actions)) {
+          if (typeof aFn !== "function") continue;
+          reactiveState[aName] = (...args: unknown[]) => aFn.apply(reactiveState, args);
+        }
+        return reactiveState;
+      };
+
+      storeObj = scope ? scope.run(buildRawStore) : buildRawStore();
+
+      const notifySubscribers = (type: string) => {
+        const mutation = { storeId: id, type };
+        for (const cb of subscribers) {
+          try {
+            cb(mutation, storeObj);
+          } catch {
+            // ignore subscriber error
+          }
+        }
+      };
+
+      const defineMeta = (key: string, descriptor: PropertyDescriptor) => {
+        try {
+          Object.defineProperty(storeObj, key, {
+            enumerable: false,
+            configurable: true,
+            ...descriptor,
+          });
+        } catch {
+          // ignore non-configurable target
+        }
+      };
+
+      defineMeta("$id", { value: id, writable: false });
+      defineMeta("$patch", {
+        value: (partialOrMutator: unknown) => {
+          if (typeof partialOrMutator === "function") {
+            (partialOrMutator as (s: Record<string, unknown>) => void)(storeObj);
+            notifySubscribers("patch function");
+          } else if (partialOrMutator && typeof partialOrMutator === "object") {
+            Object.assign(storeObj, partialOrMutator);
+            notifySubscribers("patch object");
+          }
+        },
+      });
+      defineMeta("$reset", {
+        value: () => {
+          if (!isSetup && typeof options.state === "function") {
+            const fresh = (options.state as () => Record<string, unknown>)() ?? {};
+            Object.assign(storeObj, fresh);
+            notifySubscribers("direct");
+          }
+        },
+      });
+      defineMeta("$subscribe", {
+        value: (cb: (mutation: Record<string, unknown>, state: Record<string, unknown>) => void) => {
+          if (typeof cb !== "function") return () => {};
+          subscribers.add(cb);
+          const stopWatch = vue?.watch
+            ? vue.watch(
+                () => storeObj,
+                () => cb({ storeId: id, type: "direct" }, storeObj),
+                { deep: true },
+              )
+            : null;
+          return () => {
+            subscribers.delete(cb);
+            stopWatch?.();
+          };
+        },
+      });
+      defineMeta("$onAction", {
+        value: (cb: (ctx: Record<string, unknown>) => void) => {
+          if (typeof cb === "function") actionListeners.add(cb);
+          return () => actionListeners.delete(cb);
+        },
+      });
+      defineMeta("$dispose", {
+        value: () => {
+          subscribers.clear();
+          actionListeners.clear();
+          scope?.stop();
+          targetPinia._s.delete(id);
+        },
+      });
+      defineMeta("$state", {
+        get: () => storeObj,
+        set: (nextState: Record<string, unknown>) => {
+          if (nextState && typeof nextState === "object") {
+            Object.assign(storeObj, nextState);
+            notifySubscribers("patch object");
+          }
+        },
+      });
+
+      targetPinia._s.set(id, storeObj);
+      if (targetPinia.state?.value && typeof targetPinia.state.value === "object") {
+        targetPinia.state.value[id] = storeObj;
+      }
+      for (const plugin of targetPinia._p) {
+        try {
+          plugin({ pinia: targetPinia, store: storeObj, options });
+        } catch {
+          // ignore plugin error
+        }
+      }
+      return storeObj;
+    };
+
+    (useStore as unknown as { $id: string }).$id = id;
+    return useStore;
+  };
+
+  const storeToRefs = (store: Record<string, unknown>): Record<string, unknown> => {
+    const vue = getVue();
+    const out: Record<string, unknown> = {};
+    if (!store || typeof store !== "object") return out;
+    const raw = vue?.toRaw ? vue.toRaw(store) : store;
+    for (const key of Object.keys(raw)) {
+      if (key.startsWith("$")) continue;
+      const val = raw[key];
+      if (typeof val === "function") continue;
+      if (vue?.toRef) {
+        out[key] = vue.toRef(store, key);
+      } else {
+        out[key] = {
+          get value() {
+            return store[key];
+          },
+          set value(next: unknown) {
+            store[key] = next;
+          },
+        };
+      }
+    }
+    return out;
+  };
+
+  const piniaExports: Record<string, unknown> = {
+    createPinia,
+    defineStore,
+    storeToRefs,
+    setActivePinia,
+    getActivePinia,
+    acceptHMRUpdate: () => () => {},
+  };
+  piniaExports.default = piniaExports;
+  return piniaExports;
+}
+
+function buildSillyTavernExtensionsModule(): Record<string, unknown> {
+  const getCtx = (): Record<string, unknown> => {
+    const st = (globalThis as unknown as {
+      SillyTavern?: { getContext?: () => Record<string, unknown> };
+    }).SillyTavern;
+    if (st && typeof st.getContext === "function") {
+      return st.getContext() ?? {};
+    }
+    return (st as unknown as Record<string, unknown>) ?? {};
+  };
+  const mod: Record<string, unknown> = {
+    getContext: getCtx,
+    saveMetadata: (...args: unknown[]) => {
+      const fn = getCtx().saveMetadata as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : Promise.resolve(true);
+    },
+    saveMetadataDebounced: (...args: unknown[]) => {
+      const fn = getCtx().saveMetadataDebounced as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : undefined;
+    },
+    saveSettingsDebounced: (...args: unknown[]) => {
+      const fn = getCtx().saveSettingsDebounced as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : undefined;
+    },
+    renderExtensionTemplateAsync: async () => "",
+    doExtrasFetch: async () => new Response("{}"),
+    modules: [],
+  };
+  Object.defineProperties(mod, {
+    extension_settings: {
+      enumerable: true,
+      get: () => getCtx().extensionSettings ?? {},
+    },
+    extensionSettings: {
+      enumerable: true,
+      get: () => getCtx().extensionSettings ?? {},
+    },
+  });
+  mod.default = mod;
+  return mod;
+}
+
+function buildSillyTavernScriptModule(): Record<string, unknown> {
+  const getCtx = (): Record<string, unknown> => {
+    const st = (globalThis as unknown as {
+      SillyTavern?: { getContext?: () => Record<string, unknown> };
+    }).SillyTavern;
+    if (st && typeof st.getContext === "function") {
+      return st.getContext() ?? {};
+    }
+    return (st as unknown as Record<string, unknown>) ?? {};
+  };
+  const mod: Record<string, unknown> = {
+    saveSettingsDebounced: (...args: unknown[]) => {
+      const fn = getCtx().saveSettingsDebounced as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : undefined;
+    },
+    saveSettings: (...args: unknown[]) => {
+      const fn = getCtx().saveSettings as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : Promise.resolve(true);
+    },
+    saveMetadata: (...args: unknown[]) => {
+      const fn = getCtx().saveMetadata as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : Promise.resolve(true);
+    },
+    saveMetadataDebounced: (...args: unknown[]) => {
+      const fn = getCtx().saveMetadataDebounced as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : undefined;
+    },
+    saveChat: (...args: unknown[]) => {
+      const fn = getCtx().saveChat as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : Promise.resolve(true);
+    },
+    saveChatConditional: (...args: unknown[]) => {
+      const fn = getCtx().saveChat as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : Promise.resolve(true);
+    },
+    substituteParams: (...args: unknown[]) => {
+      const fn = getCtx().substituteParams as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : String(args[0] ?? "");
+    },
+    substituteParamsExtended: (...args: unknown[]) => {
+      const fn = getCtx().substituteParams as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : String(args[0] ?? "");
+    },
+    generateQuietPrompt: async (opts: unknown) => {
+      const th = (globalThis as unknown as {
+        TavernHelper?: { generateRaw?: (o: unknown) => Promise<string> };
+      }).TavernHelper;
+      if (th && typeof th.generateRaw === "function") {
+        return th.generateRaw(typeof opts === "string" ? { user_input: opts } : opts);
+      }
+      return "";
+    },
+    generateRaw: async (opts: unknown) => {
+      const th = (globalThis as unknown as {
+        TavernHelper?: { generateRaw?: (o: unknown) => Promise<string> };
+      }).TavernHelper;
+      return th && typeof th.generateRaw === "function" ? th.generateRaw(opts) : "";
+    },
+    stopGeneration: (...args: unknown[]) => {
+      const fn = getCtx().stopGeneration as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : Promise.resolve(false);
+    },
+    reloadCurrentChat: (...args: unknown[]) => {
+      const fn = getCtx().reloadCurrentChat as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : Promise.resolve(true);
+    },
+    getRequestHeaders: (...args: unknown[]) => {
+      const fn = getCtx().getRequestHeaders as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : { "Content-Type": "application/json" };
+    },
+    getCurrentChatId: (...args: unknown[]) => {
+      const fn = getCtx().getCurrentChatId as ((...a: unknown[]) => unknown) | undefined;
+      return typeof fn === "function" ? fn(...args) : "";
+    },
+    getContext: getCtx,
+  };
+  Object.defineProperties(mod, {
+    extension_settings: { enumerable: true, get: () => getCtx().extensionSettings ?? {} },
+    extensionSettings: { enumerable: true, get: () => getCtx().extensionSettings ?? {} },
+    chat: { enumerable: true, get: () => getCtx().chat ?? [] },
+    characters: { enumerable: true, get: () => getCtx().characters ?? [] },
+    this_chid: { enumerable: true, get: () => getCtx().this_chid ?? 0 },
+    name1: { enumerable: true, get: () => getCtx().name1 ?? "" },
+    name2: { enumerable: true, get: () => getCtx().name2 ?? "" },
+    chat_metadata: { enumerable: true, get: () => getCtx().chatMetadata ?? {} },
+    chatMetadata: { enumerable: true, get: () => getCtx().chatMetadata ?? {} },
+    power_user: { enumerable: true, get: () => getCtx().powerUserSettings ?? {} },
+    eventSource: { enumerable: true, get: () => getCtx().eventSource },
+    event_types: { enumerable: true, get: () => getCtx().event_types ?? {} },
+    online_status: { enumerable: true, get: () => getCtx().onlineStatus ?? "online" },
+  });
+  mod.default = mod;
+  return mod;
+}
+
+function createOfflineKlonaModule(): Record<string, unknown> {
+  const fallbackClone = (val: unknown, seen?: WeakMap<object, unknown>): unknown => {
+    if (val === null || typeof val !== "object") return val;
+    if (val instanceof Date) return new Date(val.getTime());
+    if (val instanceof RegExp) return new RegExp(val.source, val.flags);
+    const map = seen ?? new WeakMap<object, unknown>();
+    if (map.has(val as object)) return map.get(val as object);
+    if (Array.isArray(val)) {
+      const arr = new Array(val.length);
+      map.set(val, arr);
+      for (let i = 0; i < val.length; i++) arr[i] = fallbackClone(val[i], map);
+      return arr;
+    }
+    if (val instanceof Map) {
+      const copyMap = new Map();
+      map.set(val, copyMap);
+      val.forEach((v, k) => copyMap.set(fallbackClone(k, map), fallbackClone(v, map)));
+      return copyMap;
+    }
+    if (val instanceof Set) {
+      const copySet = new Set();
+      map.set(val, copySet);
+      val.forEach((v) => copySet.add(fallbackClone(v, map)));
+      return copySet;
+    }
+    const copy: Record<string, unknown> = {};
+    map.set(val as object, copy);
+    for (const k of Object.keys(val as Record<string, unknown>)) {
+      copy[k] = fallbackClone((val as Record<string, unknown>)[k], map);
+    }
+    return copy;
+  };
+  const klona = <T>(val: T): T => {
+    if (val === null || typeof val !== "object") return val;
+    if (typeof structuredClone === "function") {
+      try {
+        return structuredClone(val);
+      } catch {
+        // Fall through for non-structuredCloneable objects (proxies/functions)
+      }
+    }
+    return fallbackClone(val) as T;
+  };
+  return { default: klona, klona };
+}
+
+function createOfflineZodCoreModule(): Record<string, unknown> {
+  const toDotPath = (path: unknown): string => {
+    if (!Array.isArray(path) || path.length === 0) return "";
+    let out = "";
+    for (let i = 0; i < path.length; i++) {
+      const seg = path[i];
+      const key =
+        seg && typeof seg === "object" && "key" in (seg as Record<string, unknown>)
+          ? (seg as { key: unknown }).key
+          : seg;
+      if (typeof key === "number") {
+        out += `[${key}]`;
+      } else {
+        const s = String(key);
+        if (/^[A-Za-z_$][\w$]*$/.test(s)) {
+          out += `${out ? "." : ""}${s}`;
+        } else {
+          out += `[${JSON.stringify(s)}]`;
+        }
+      }
+    }
+    return out;
+  };
+  return { default: { toDotPath }, toDotPath };
+}
+
+export interface SafeDynamicImportOptions {
+  ensureVueVendor?: () => Promise<boolean>;
+  resolveUrl?: (raw: string) => string;
+  onError?: (specifier: string, err: unknown) => void;
+}
+
+/**
+ * Creates the offline-first `window.__elainaSafeDynamicImport` resolver used across BOTH
+ * `TheaterSessionScriptHost` and regular `<script type="module">` card widgets.
+ */
+export function createSafeDynamicImport(
+  options?: SafeDynamicImportOptions,
+): (specifier: string) => Promise<Record<string, unknown>> {
+  let cachedPinia: Record<string, unknown> | null = null;
+  let cachedWaitUntil: Record<string, unknown> | null = null;
+  let cachedKlona: Record<string, unknown> | null = null;
+  let cachedZodCore: Record<string, unknown> | null = null;
+
+  return async function elainaSafeDynamicImport(
+    specifier: string,
+  ): Promise<Record<string, unknown>> {
+    const raw = String(specifier || "").trim();
+    if (!raw) return {};
+
+    // 1. SillyTavern internal core modules (`/scripts/extensions.js`, `/script.js`)
+    if (RE_ST_EXTENSIONS_JS.test(raw)) {
+      return buildSillyTavernExtensionsModule();
+    }
+    if (RE_ST_SCRIPT_JS.test(raw)) {
+      return buildSillyTavernScriptModule();
+    }
+
+    // 2. MVU / mvu_zod / NLKASHEI MVU-offline shim
+    if (RE_MVU_MODULE.test(raw)) {
+      const g = globalThis as unknown as Record<string, unknown>;
+      const regFn =
+        typeof g.__elainaRegisterMvuSchema === "function"
+          ? g.__elainaRegisterMvuSchema
+          : typeof g.registerMvuSchema === "function"
+            ? g.registerMvuSchema
+            : () => true;
+      return {
+        default: (g.Mvu as Record<string, unknown>) || {},
+        Mvu: (g.Mvu as Record<string, unknown>) || {},
+        registerMvuSchema: regFn,
+      };
+    }
+
+    // 3. `async-wait-until`
+    if (RE_ASYNC_WAIT_UNTIL_MODULE.test(raw)) {
+      if (!cachedWaitUntil) cachedWaitUntil = createOfflineAsyncWaitUntilModule();
+      return cachedWaitUntil;
+    }
+
+    // 4. `pinia` (ensure local Vue vendor first so Pinia stores are reactive)
+    if (RE_PINIA_MODULE.test(raw)) {
+      const g = globalThis as unknown as { Vue?: unknown };
+      if (!g.Vue && options?.ensureVueVendor) {
+        try {
+          await options.ensureVueVendor();
+        } catch {
+          // continue with plain-object fallback
+        }
+      }
+      if (!cachedPinia) cachedPinia = createOfflinePiniaModule();
+      return cachedPinia;
+    }
+
+    // 5. `vue` ESM re-export over local `window.Vue`
+    if (RE_VUE_MODULE.test(raw)) {
+      const g = globalThis as unknown as { Vue?: Record<string, unknown> };
+      if (!g.Vue && options?.ensureVueVendor) {
+        try {
+          await options.ensureVueVendor();
+        } catch {
+          // ignore
+        }
+      }
+      const vueObj = g.Vue && typeof g.Vue === "object" ? g.Vue : {};
+      return { default: vueObj, ...vueObj };
+    }
+
+    // 6. `zod/v4/core` (`toDotPath`)
+    if (RE_ZOD_V4_CORE_MODULE.test(raw)) {
+      if (!cachedZodCore) cachedZodCore = createOfflineZodCoreModule();
+      return cachedZodCore;
+    }
+
+    // 7. `zod` / `zod/v4`
+    if (RE_ZOD_MODULE.test(raw)) {
+      const g = globalThis as unknown as { z?: Record<string, unknown> };
+      const zObj = g.z && typeof g.z === "object" ? g.z : createZodShim();
+      return { default: zObj, z: zObj, zod: zObj, ...zObj };
+    }
+
+    // 8. `klona`
+    if (RE_KLONA_MODULE.test(raw)) {
+      if (!cachedKlona) cachedKlona = createOfflineKlonaModule();
+      return cachedKlona;
+    }
+
+    // 9. `birpc` (Vue DevTools RPC side-effect/helper import — offline no-op shim)
+    if (RE_BIRPC_MODULE.test(raw)) {
+      const noop = () => ({});
+      return {
+        default: { createBirpc: noop, createBirpcGroup: noop },
+        createBirpc: noop,
+        createBirpcGroup: noop,
+      };
+    }
+
+    try {
+      const resolveUrl =
+        options?.resolveUrl ??
+        (globalThis as unknown as { __elainaResolveSandboxUrl?: (u: string) => string })
+          .__elainaResolveSandboxUrl;
+      const target =
+        typeof resolveUrl === "function" && /^https?:\/\//i.test(raw)
+          ? resolveUrl(raw)
+          : raw;
+      return (await import(/* @vite-ignore */ target)) as Record<string, unknown>;
+    } catch (err) {
+      console.warn("[elaina-sandbox] remote import fallback:", raw, err);
+      if (options?.onError) {
+        options.onError(raw, err);
+      } else {
+        const g = globalThis as unknown as {
+          __elainaReportScriptError?: (name: string, e: unknown) => void;
+        };
+        if (typeof g.__elainaReportScriptError === "function") {
+          g.__elainaReportScriptError(`dynamicImport:${raw}`, err);
+        }
+      }
+      return {};
+    }
+  };
+}
+
+let dynamicModuleHookInstalled = false;
+
+const HOST_HTML_ENCODED_JS_OP_RE = /&(?:amp;(?=&amp;|=)|lt;=|gt;=)/;
+
+function decodeHtmlEncodedJsScriptInSandbox(source: string): string {
+  if (!source || !HOST_HTML_ENCODED_JS_OP_RE.test(source)) return source;
+  if (!HOST_HTML_ENCODED_JS_OP_RE.test(stripJsCommentsStringsAndRegex(source))) return source;
+  return source
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function maybeRewriteDynamicModuleNode(node: unknown): void {
+  if (typeof HTMLScriptElement === "undefined") return;
+  if (node instanceof DocumentFragment) {
+    for (const child of Array.from(node.querySelectorAll("script"))) {
+      maybeRewriteDynamicModuleNode(child);
+    }
+    return;
+  }
+  if (!(node instanceof HTMLScriptElement)) return;
+  if (node.getAttribute("src")) return;
+  if (node.dataset.elainaEsmRewritten === "1") return;
+  const rawType = (node.type || node.getAttribute("type") || "").trim().toLowerCase();
+  const rawBody = decodeHtmlEncodedJsScriptInSandbox(node.textContent || "");
+  if (!rawBody) return;
+  if (rawType !== "module" && !rawBody.includes("import")) return;
+  const legacyFixed = rewriteLegacyParentDomScript(rawBody);
+  const res = rewriteOfflineEsmModuleScript(legacyFixed);
+  if (!res.rewritten) return;
+  node.dataset.elainaEsmRewritten = "1";
+  if (res.wrappedInAsyncIife) {
+    node.removeAttribute("type");
+    node.type = "";
+  }
+  node.textContent = res.code;
+}
+
+/**
+ * Installs a lightweight DOM insertion hook so cards that decode base64 HTML via `atob` and
+ * dynamically append `<script type="module">` (e.g. `侠名成相` via `document.head.append(script)`)
+ * have their offline-shimmable ESM imports transparently rewritten to `window.__elainaSafeDynamicImport`.
+ */
+function installDynamicModuleScriptHook(): void {
+  if (dynamicModuleHookInstalled || typeof Node === "undefined") return;
+  dynamicModuleHookInstalled = true;
+
+  const origAppendChild = Node.prototype.appendChild;
+  Node.prototype.appendChild = function patchedAppendChild<T extends Node>(this: Node, child: T): T {
+    maybeRewriteDynamicModuleNode(child);
+    return origAppendChild.call(this, child) as T;
+  };
+
+  const origInsertBefore = Node.prototype.insertBefore;
+  Node.prototype.insertBefore = function patchedInsertBefore<T extends Node>(
+    this: Node,
+    newNode: T,
+    refNode: Node | null,
+  ): T {
+    maybeRewriteDynamicModuleNode(newNode);
+    return origInsertBefore.call(this, newNode, refNode) as T;
+  };
+
+  if (typeof Element !== "undefined" && typeof Element.prototype.append === "function") {
+    const origAppend = Element.prototype.append;
+    Element.prototype.append = function patchedAppend(
+      this: Element,
+      ...nodes: Array<Node | string>
+    ): void {
+      for (const n of nodes) {
+        if (typeof n !== "string") maybeRewriteDynamicModuleNode(n);
+      }
+      origAppend.apply(this, nodes);
+    };
+  }
 }
 
 async function mountHtmlFragmentInto(
@@ -407,7 +2477,9 @@ async function mountHtmlFragmentInto(
       }
     } else {
       const st = document.createElement("style");
-      st.textContent = rewriteCssUrls(node.textContent || "", proxyConfig, baseUrl);
+      st.textContent = rewriteViewportHeightUnitsInCss(
+        rewriteCssUrls(node.textContent || "", proxyConfig, baseUrl),
+      );
       document.head.appendChild(st);
     }
   }
@@ -433,21 +2505,34 @@ async function mountHtmlFragmentInto(
     }
     if (el.hasAttribute("style")) {
       const rawStyle = el.getAttribute("style");
-      if (rawStyle && rawStyle.includes("url(")) {
-        const rewrittenStyle = rewriteCssUrls(rawStyle, proxyConfig, baseUrl);
+      if (rawStyle) {
+        let rewrittenStyle = rawStyle;
+        if (rewrittenStyle.includes("url(")) {
+          rewrittenStyle = rewriteCssUrls(rewrittenStyle, proxyConfig, baseUrl);
+        }
+        if (/(?:d|s|l)?vh\b/i.test(rewrittenStyle)) {
+          rewrittenStyle = rewriteViewportHeightUnitsInCss(rewrittenStyle);
+        }
         if (rewrittenStyle !== rawStyle) el.setAttribute("style", rewrittenStyle);
       }
     }
   }
 
-  // Collect all scripts in document order (head + body) so they execute after DOM mount.
+  // Collect ONLY executable JS scripts in document order (head + body) so they execute after DOM mount.
+  // Non-executable data blocks (`<script type="application/json">`, `type="text/template"`, etc.)
+  // stay untouched in the DOM so card scripts can read them verbatim.
   const scripts: HTMLScriptElement[] = [];
   if (doc.head) {
     for (const s of Array.from(doc.head.querySelectorAll("script"))) {
-      scripts.push(s);
+      if (isExecutableScriptElement(s)) {
+        scripts.push(s);
+      } else {
+        document.head.appendChild(document.importNode(s, true));
+      }
     }
   }
   for (const s of Array.from(container.querySelectorAll("script"))) {
+    if (!isExecutableScriptElement(s)) continue;
     scripts.push(s);
     s.parentNode?.removeChild(s);
   }
@@ -466,6 +2551,7 @@ async function mountHtmlFragmentInto(
 
   // Execute scripts sequentially in original document order.
   for (const orig of scripts) {
+    if (!isExecutableScriptElement(orig)) continue;
     const rawSrc = orig.getAttribute("src");
     if (rawSrc) {
       const rewritten = rewriteSandboxResourceUrl(rawSrc, proxyConfig, baseUrl);
@@ -499,23 +2585,38 @@ async function mountHtmlFragmentInto(
         document.body.appendChild(el);
       });
     } else {
-      const rawBody = orig.textContent || "";
-      const body = rewriteLegacyParentDomScript(rawBody);
-      if (/\bVue\b/.test(body)) {
+      const rawBody = decodeHtmlEncodedJsScriptInSandbox(orig.textContent || "");
+      const legacyFixed = rewriteLegacyParentDomScript(rawBody);
+      const origType = (orig.getAttribute("type") || "").trim().toLowerCase();
+      const esmRewrite =
+        origType === "module" || legacyFixed.includes("import")
+          ? rewriteOfflineEsmModuleScript(legacyFixed)
+          : { code: legacyFixed, rewritten: false, wrappedInAsyncIife: false, needsVue: false };
+      const body = esmRewrite.code;
+      if (/\bVue\b/.test(body) || esmRewrite.needsVue) {
         await ensureSandboxVendorLoaded("vue", proxyConfig.vendorBasePath, diagnostics);
       }
       const el = document.createElement("script");
       for (const attr of Array.from(orig.attributes)) {
+        if (esmRewrite.wrappedInAsyncIife && attr.name.toLowerCase() === "type") continue;
         el.setAttribute(attr.name, attr.value);
       }
-      const normalizedType = (el.type || "").trim().toLowerCase();
-      if (
-        (!normalizedType ||
-          normalizedType === "text/javascript" ||
-          normalizedType === "application/javascript") &&
-        hasTopLevelEsmSyntax(body)
-      ) {
-        el.type = "module";
+      if (esmRewrite.rewritten) {
+        el.dataset.elainaEsmRewritten = "1";
+      }
+      if (esmRewrite.wrappedInAsyncIife) {
+        el.removeAttribute("type");
+        el.type = "";
+      } else {
+        const normalizedType = (el.type || "").trim().toLowerCase();
+        if (
+          (!normalizedType ||
+            normalizedType === "text/javascript" ||
+            normalizedType === "application/javascript") &&
+          hasTopLevelEsmSyntax(body)
+        ) {
+          el.type = "module";
+        }
       }
       el.textContent = body;
       try {
@@ -595,6 +2696,14 @@ function isCompactImageBox(img: HTMLImageElement): boolean {
   return false;
 }
 
+function hasAuthorHidingOnErrorAttr(img: HTMLImageElement): boolean {
+  const attr = img.getAttribute("onerror");
+  if (!attr) return false;
+  return /(?:style\s*\.\s*display\s*=\s*['"]none['"]|\.\s*remove\s*\(\s*\)|\.hidden\s*=\s*true\b)/i.test(
+    attr,
+  );
+}
+
 function bindSandboxImageElement(
   img: HTMLImageElement,
   proxyConfig: SandboxProxyConfig,
@@ -628,41 +2737,72 @@ function bindSandboxImageElement(
 
   img.addEventListener("error", () => {
     const activeSrc = img.getAttribute("src") || "";
-    if (activeSrc) diagnostics.recordFailedUrl(resolveRemoteUrl(activeSrc, baseUrl));
-    const compact = isCompactImageBox(img);
-    img.style.display = "none";
-    if (img.nextElementSibling?.getAttribute("data-elaina-sandbox-img-retry") === "1") return;
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.setAttribute("data-elaina-sandbox-img-retry", "1");
-    if (compact) {
-      chip.setAttribute("data-elaina-sandbox-img-retry-compact", "1");
-      chip.title = "加载失败，点击重试";
-      chip.setAttribute("aria-label", "加载失败，点击重试");
-      chip.textContent = "↻";
-      chip.style.cssText =
-        "display:inline-flex;align-items:center;justify-content:center;width:100%;height:100%;min-width:20px;min-height:20px;max-width:64px;max-height:64px;margin:0;padding:0;border-radius:9999px;border:1px solid rgba(197,162,101,0.52);background:rgba(250,243,228,0.88);color:#7A542E;font-size:14px;line-height:1;cursor:pointer;box-sizing:border-box;";
-    } else {
-      chip.title = "加载失败，点击重试";
-      chip.textContent = `▲ 立绘加载超时${img.alt ? `（${img.alt}）` : ""} · 点击重试`;
-      chip.style.cssText =
-        "display:inline-flex;align-items:center;gap:4px;margin:4px;padding:4px 8px;border-radius:6px;border:1px solid rgba(197,162,101,0.55);background:rgba(250,243,228,0.92);color:#7A542E;font-size:11px;cursor:pointer;";
+    if (hasAuthorHidingOnErrorAttr(img)) {
+      reportHeight(rpc);
+      return;
     }
-    chip.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      retryAttempt += 1;
-      chip.remove();
-      img.style.display = "";
-      const retryBase = (img.getAttribute("src") || activeSrc).replace(/[?&]_r=\d+_\d+$/i, "");
-      if (retryBase) {
-        const sep = retryBase.includes("?") ? "&" : "?";
-        const nextUrl = `${retryBase}${sep}_r=${Date.now()}_${retryAttempt}`;
-        img.dataset.elainaRewrittenSrc = nextUrl;
-        img.setAttribute("src", nextUrl);
+    queueMicrotask(() => {
+      if (!img.isConnected) {
+        reportHeight(rpc);
+        return;
       }
+      // If author's error handler swapped `src` to a fallback image, do not suppress/chip it.
+      if ((img.getAttribute("src") || "") !== activeSrc) {
+        reportHeight(rpc);
+        return;
+      }
+      const imgHidden =
+        img.hidden ||
+        img.style.display === "none" ||
+        window.getComputedStyle(img).display === "none";
+      const parent = img.parentElement;
+      const parentHidden =
+        !parent ||
+        !parent.isConnected ||
+        parent.hidden ||
+        parent.style.display === "none" ||
+        window.getComputedStyle(parent).display === "none";
+      if (imgHidden || parentHidden) {
+        reportHeight(rpc);
+        return;
+      }
+
+      if (activeSrc) diagnostics.recordFailedUrl(resolveRemoteUrl(activeSrc, baseUrl));
+      const compact = isCompactImageBox(img);
+      img.style.display = "none";
+      if (img.nextElementSibling?.getAttribute("data-elaina-sandbox-img-retry") === "1") return;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.setAttribute("data-elaina-sandbox-img-retry", "1");
+      if (compact) {
+        chip.setAttribute("data-elaina-sandbox-img-retry-compact", "1");
+        chip.title = "加载失败，点击重试";
+        chip.setAttribute("aria-label", "加载失败，点击重试");
+        chip.textContent = "↻";
+        chip.style.cssText =
+          "display:inline-flex;align-items:center;justify-content:center;width:100%;height:100%;min-width:20px;min-height:20px;max-width:64px;max-height:64px;margin:0;padding:0;border-radius:9999px;border:1px solid rgba(197,162,101,0.52);background:rgba(250,243,228,0.88);color:#7A542E;font-size:14px;line-height:1;cursor:pointer;box-sizing:border-box;";
+      } else {
+        chip.title = "加载失败，点击重试";
+        chip.textContent = `▲ 立绘加载超时${img.alt ? `（${img.alt}）` : ""} · 点击重试`;
+        chip.style.cssText =
+          "display:inline-flex;align-items:center;gap:4px;margin:4px;padding:4px 8px;border-radius:6px;border:1px solid rgba(197,162,101,0.55);background:rgba(250,243,228,0.92);color:#7A542E;font-size:11px;cursor:pointer;";
+      }
+      chip.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        retryAttempt += 1;
+        chip.remove();
+        img.style.display = "";
+        const retryBase = (img.getAttribute("src") || activeSrc).replace(/[?&]_r=\d+_\d+$/i, "");
+        if (retryBase) {
+          const sep = retryBase.includes("?") ? "&" : "?";
+          const nextUrl = `${retryBase}${sep}_r=${Date.now()}_${retryAttempt}`;
+          img.dataset.elainaRewrittenSrc = nextUrl;
+          img.setAttribute("src", nextUrl);
+        }
+      });
+      img.parentElement?.insertBefore(chip, img.nextSibling);
+      reportHeight(rpc);
     });
-    img.parentElement?.insertBefore(chip, img.nextSibling);
-    reportHeight(rpc);
   });
 }
 
@@ -672,15 +2812,46 @@ function rewriteElementInlineStyleAttr(
   baseUrl: string | undefined,
 ): void {
   const rawStyle = el.getAttribute("style");
-  if (!rawStyle || !rawStyle.includes("url(")) return;
+  if (!rawStyle) return;
+  const hasUrl = rawStyle.includes("url(");
+  const hasVh = /(?:d|s|l)?vh\b/i.test(rawStyle);
+  if (!hasUrl && !hasVh) return;
   if (el.dataset.elainaRewrittenStyle === rawStyle) return;
-  const rewritten = rewriteCssUrls(rawStyle, proxyConfig, baseUrl);
+  let rewritten = rawStyle;
+  if (hasUrl) {
+    rewritten = rewriteCssUrls(rewritten, proxyConfig, baseUrl);
+  }
+  if (hasVh) {
+    rewritten = rewriteViewportHeightUnitsInCss(rewritten);
+  }
   if (rewritten !== rawStyle) {
     el.dataset.elainaRewrittenStyle = rewritten;
     el.setAttribute("style", rewritten);
   } else {
     el.dataset.elainaRewrittenStyle = rawStyle;
   }
+}
+
+function rewriteStyleElementContent(
+  st: HTMLStyleElement,
+  proxyConfig: SandboxProxyConfig,
+  baseUrl: string | undefined,
+): void {
+  const rawCss = st.textContent || "";
+  if (!rawCss) return;
+  const hasUrl = rawCss.includes("url(");
+  const hasVh = /(?:d|s|l)?vh\b/i.test(rawCss);
+  if (!hasUrl && !hasVh) return;
+  if (st.dataset.elainaRewrittenCss === rawCss) return;
+  let nextCss = rawCss;
+  if (hasUrl) {
+    nextCss = rewriteCssUrls(nextCss, proxyConfig, baseUrl);
+  }
+  if (hasVh) {
+    nextCss = rewriteViewportHeightUnitsInCss(nextCss);
+  }
+  st.dataset.elainaRewrittenCss = nextCss;
+  if (nextCss !== rawCss) st.textContent = nextCss;
 }
 
 function scanSandboxMediaSubtree(
@@ -693,12 +2864,7 @@ function scanSandboxMediaSubtree(
   if (container instanceof HTMLImageElement) {
     bindSandboxImageElement(container, proxyConfig, baseUrl, diagnostics, rpc);
   } else if (container instanceof HTMLStyleElement) {
-    const rawCss = container.textContent || "";
-    if (rawCss.includes("url(") && container.dataset.elainaRewrittenCss !== rawCss) {
-      const nextCss = rewriteCssUrls(rawCss, proxyConfig, baseUrl);
-      container.dataset.elainaRewrittenCss = nextCss;
-      if (nextCss !== rawCss) container.textContent = nextCss;
-    }
+    rewriteStyleElementContent(container, proxyConfig, baseUrl);
   } else if (container instanceof HTMLElement && container.hasAttribute("style")) {
     rewriteElementInlineStyleAttr(container, proxyConfig, baseUrl);
   }
@@ -713,12 +2879,7 @@ function scanSandboxMediaSubtree(
     }
     for (const st of Array.from(container.querySelectorAll("style"))) {
       if (st instanceof HTMLStyleElement) {
-        const rawCss = st.textContent || "";
-        if (rawCss.includes("url(") && st.dataset.elainaRewrittenCss !== rawCss) {
-          const nextCss = rewriteCssUrls(rawCss, proxyConfig, baseUrl);
-          st.dataset.elainaRewrittenCss = nextCss;
-          if (nextCss !== rawCss) st.textContent = nextCss;
-        }
+        rewriteStyleElementContent(st, proxyConfig, baseUrl);
       }
     }
   }
@@ -736,16 +2897,34 @@ export function bootSandboxHost(): void {
   // Security hardening: strip/neutralize any Tauri globals injected into WebView2 subframes
   // before any card markup or script ever executes.
   const win = window as unknown as Record<string, unknown>;
+  win.__elainaReportScriptError = (scriptName: string, err: unknown) => {
+    diagnostics.reportError(String(scriptName || "script"), err);
+  };
   const tauriLeak = neutralizeTauriGlobals();
   diagnostics.markTauriLeak(tauriLeak);
 
   let bridge: InstalledTavernBridge | null = null;
+  let scriptsReady = false;
+  const pendingBusMessages: Array<
+    Extract<HostToSandboxMessage, { type: "elaina_sandbox_host_event" | "elaina_sandbox_peer_message" }>
+  > = [];
   let activeStageTheme: TheaterStageSurfaceTheme | undefined;
   let activeCardAccent: CardAccentPalette | null | undefined;
   let activeProxyConfig: SandboxProxyConfig = {
     proxyAvailable: false,
     vendorBasePath: "/vendor",
   };
+
+  // Expose offline-first ESM module shim resolver (`pinia`, `async-wait-until`, `vue`,
+  // `zod`/`zod/v4`/`zod/v4/core`, `klona`, `/scripts/extensions.js`, `/script.js`)
+  // and hook dynamic `<script type="module">` appends across ALL sandbox widgets.
+  win.__elainaSafeDynamicImport = createSafeDynamicImport({
+    ensureVueVendor: () =>
+      ensureSandboxVendorLoaded("vue", activeProxyConfig.vendorBasePath, diagnostics),
+    resolveUrl: (rawUrl) => rewriteSandboxResourceUrl(rawUrl, activeProxyConfig).url || rawUrl,
+    onError: (spec, err) => diagnostics.reportError(`dynamicImport:${spec}`, err),
+  });
+  installDynamicModuleScriptHook();
   let resizeObserver: ResizeObserver | null = null;
   let mutationObserver: MutationObserver | null = null;
   let heightRafPending = false;
@@ -757,16 +2936,151 @@ export function bootSandboxHost(): void {
       reportHeight(rpc);
     });
   };
-  const root = document.getElementById("elaina-sandbox-root") ?? document.body;
+  const overlayPinner = createFixedOverlayPinner();
+
+  // Unified right-click bridge: suppress Chromium's default web context menu inside every sandbox
+  // iframe and delegate to Theater's themed context menu (while preserving Shift+Right-Click for
+  // dev tools and any card script that explicitly handles contextmenu with preventDefault).
+  const SANDBOX_TEXT_INPUT_TYPES = new Set([
+    "",
+    "text",
+    "search",
+    "url",
+    "tel",
+    "email",
+    "password",
+    "number",
+  ]);
+  type SandboxTextControl = HTMLInputElement | HTMLTextAreaElement;
+  let lastContextEdit: {
+    el: HTMLElement;
+    control: SandboxTextControl | null;
+    range: [number, number] | null;
+    savedRange: Range | null;
+  } | null = null;
+
+  const resolveSandboxEditable = (target: EventTarget | null): HTMLElement | null => {
+    if (!(target instanceof Element)) return null;
+    const el = target.closest<HTMLElement>("input, textarea, [contenteditable]");
+    if (!el) return null;
+    if (el instanceof HTMLInputElement) {
+      return SANDBOX_TEXT_INPUT_TYPES.has(el.type.toLowerCase()) ? el : null;
+    }
+    if (el instanceof HTMLTextAreaElement) return el;
+    return el.isContentEditable ? el : null;
+  };
+
+  window.addEventListener("contextmenu", (event: MouseEvent) => {
+    if (event.shiftKey || event.defaultPrevented) return;
+    event.preventDefault();
+
+    const el = resolveSandboxEditable(event.target);
+    const control =
+      el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
+    let range: [number, number] | null = null;
+    if (control) {
+      try {
+        if (control.selectionStart !== null && control.selectionEnd !== null) {
+          range = [control.selectionStart, control.selectionEnd];
+        }
+      } catch {
+        range = null;
+      }
+    }
+    const sel = window.getSelection();
+    const savedRange =
+      !control && sel && sel.rangeCount > 0 ? sel.getRangeAt(0).cloneRange() : null;
+    const selectedText = control
+      ? range
+        ? control.value.slice(range[0], range[1])
+        : ""
+      : sel && !sel.isCollapsed
+        ? sel.toString().trim()
+        : "";
+    const readOnly = control ? control.readOnly || control.disabled : false;
+
+    lastContextEdit = el ? { el, control, range, savedRange } : null;
+
+    const targetEl = event.target instanceof Element ? event.target : null;
+    const imgEl = targetEl ? targetEl.closest("img") : null;
+    const linkEl = targetEl ? targetEl.closest("a[href]") : null;
+    let rawImgSrc = imgEl ? imgEl.currentSrc || imgEl.src || "" : "";
+    if (rawImgSrc && rawImgSrc.includes("/proxy?")) {
+      try {
+        const parsed = new URL(rawImgSrc, window.location.href);
+        const orig = parsed.searchParams.get("url");
+        if (orig) rawImgSrc = orig;
+      } catch {
+        // keep rawImgSrc
+      }
+    }
+    const imageSrc = rawImgSrc.trim() || undefined;
+    const imageAlt = imgEl?.alt?.trim() || undefined;
+    const linkHref = linkEl?.getAttribute("href")?.trim() || undefined;
+
+    rpc.post({
+      type: "elaina_sandbox_contextmenu",
+      clientX: Math.round(event.clientX),
+      clientY: Math.round(event.clientY),
+      editable: Boolean(el),
+      readOnly,
+      hasSelection: selectedText.length > 0,
+      selectedText: selectedText.slice(0, 4000),
+      imageSrc,
+      imageAlt,
+      linkHref,
+    });
+  });
+
+  // Notify parent when user clicks/taps inside the iframe so any open host context menu
+  // dismisses immediately instead of sticking open when focus stays in the sandbox.
+  const notifyParentPointerDown = () => {
+    rpc.post({
+      type: "elaina_sandbox_custom_event",
+      eventName: "__elaina_sandbox_pointerdown",
+      payload: null,
+    });
+  };
+  window.addEventListener("pointerdown", notifyParentPointerDown, true);
+  window.addEventListener("mousedown", notifyParentPointerDown, true);
+
+  if (typeof MutationObserver !== "undefined") {
+    // Document-level: cards may append overlays to <body> outside the mount root.
+    // Feed ONLY newly added or style/class-mutated elements to `overlayPinner` so animated
+    // Vue/React cards never trigger O(N) `querySelectorAll("*")` forced reflows.
+    new MutationObserver((mutations) => {
+      const candidates: HTMLElement[] = [];
+      for (const m of mutations) {
+        if (m.type === "attributes" && m.target instanceof HTMLElement) {
+          candidates.push(m.target);
+        } else if (m.type === "childList") {
+          for (const added of Array.from(m.addedNodes)) {
+            if (added instanceof HTMLElement) {
+              candidates.push(added);
+            }
+          }
+        }
+      }
+      if (candidates.length > 0) {
+        overlayPinner.schedule(candidates, false);
+      }
+    }).observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style", "class", "open", "hidden"],
+    });
+  }
 
   diagnostics.installGlobalTraps((msg) => {
+    const liveRoot = getLiveMountRoot();
     if (
-      root &&
-      !root.innerText.trim() &&
-      !root.querySelector("img, svg, canvas")
+      liveRoot &&
+      !liveRoot.innerText.trim() &&
+      !liveRoot.querySelector("img, svg, canvas")
     ) {
       // Non-destructively append diagnostic banner (preserving `#app` for async mounts) and report health.
-      if (!root.querySelector("[data-elaina-error-banner='1']")) {
+      if (!liveRoot.querySelector("[data-elaina-error-banner='1']")) {
         const snap = diagnostics.getSnapshot();
         const banner = document.createElement("div");
         banner.setAttribute("data-elaina-error-banner", "1");
@@ -775,12 +3089,12 @@ export function bootSandboxHost(): void {
         banner.textContent = `▲ 卡内前端脚本异常：${msg}${
           snap.failedUrls.length > 0 ? `（未加载资源：${snap.failedUrls.join(", ")}）` : ""
         }`;
-        root.appendChild(banner);
+        liveRoot.appendChild(banner);
       }
       reportHeight(rpc);
       rpc.post({
         type: "elaina_sandbox_health",
-        health: measureSandboxHealth(root, diagnostics, "early"),
+        health: measureSandboxHealth(liveRoot, diagnostics, "early"),
       });
     }
   });
@@ -844,12 +3158,44 @@ export function bootSandboxHost(): void {
     };
   };
 
+  const deliverBusMessage = (
+    msg: Extract<
+      HostToSandboxMessage,
+      { type: "elaina_sandbox_host_event" | "elaina_sandbox_peer_message" }
+    >,
+  ) => {
+    if (msg.type === "elaina_sandbox_host_event") {
+      bridge?.emitEvent(msg.eventName, msg.payload, msg.args);
+      if (msg.eventName && !msg.eventName.startsWith("__elaina_")) {
+        try {
+          const ev = new CustomEvent(msg.eventName, { detail: msg.payload });
+          (ev as unknown as { __elainaRelayed?: boolean }).__elainaRelayed = true;
+          window.dispatchEvent(ev);
+        } catch {
+          // ignore invalid custom event names
+        }
+      }
+    } else if (msg.type === "elaina_sandbox_peer_message") {
+      try {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: msg.payload,
+            origin: window.location.origin,
+          }),
+        );
+      } catch (err) {
+        diagnostics.reportError("peer_message", err);
+      }
+    }
+  };
+
   const handleMount = async (
     html: string,
     seed: SandboxSeedContext,
     proxyAvailable: boolean,
     vendorBasePath: string,
   ) => {
+    scriptsReady = false;
     activeProxyConfig = {
       proxyAvailable,
       vendorBasePath,
@@ -867,24 +3213,46 @@ export function bootSandboxHost(): void {
       bridge.patchSeed(seed);
     }
 
-    await mountHtmlFragmentInto(
-      root,
-      html,
-      undefined,
-      activeProxyConfig,
-      diagnostics,
-      rpc,
-      patchJqueryLoad,
-    );
+    const initialMountTarget = getLiveMountRoot();
+    if (initialMountTarget) {
+      await mountHtmlFragmentInto(
+        initialMountTarget,
+        html,
+        undefined,
+        activeProxyConfig,
+        diagnostics,
+        rpc,
+        patchJqueryLoad,
+      );
+    }
 
-    if (typeof ResizeObserver !== "undefined" && !resizeObserver && root) {
+    // Flush one microtask turn so async IIFEs inside mounted scripts finish registering listeners.
+    await Promise.resolve();
+    const postMountRoot = getLiveMountRoot();
+    if (postMountRoot && postMountRoot !== initialMountTarget) {
+      // A widget script replaced `document.body.innerHTML` (detaching `#elaina-sandbox-root`);
+      // rescan the new live subtree so media proxy and vh rewrites apply to the replaced DOM.
+      scanSandboxMediaSubtree(postMountRoot, activeProxyConfig, undefined, diagnostics, rpc);
+      reportHeight(rpc);
+    }
+    scriptsReady = true;
+    while (pendingBusMessages.length > 0) {
+      const queued = pendingBusMessages.shift();
+      if (queued) deliverBusMessage(queued);
+    }
+    rpc.post({ type: "elaina_sandbox_scripts_ready" });
+
+    if (typeof ResizeObserver !== "undefined" && !resizeObserver) {
       resizeObserver = new ResizeObserver(scheduleReportHeight);
-      resizeObserver.observe(root);
-      if (document.body && document.body !== root) {
+      if (postMountRoot) {
+        resizeObserver.observe(postMountRoot);
+      }
+      if (document.body && document.body !== postMountRoot) {
         resizeObserver.observe(document.body);
       }
     }
-    if (typeof MutationObserver !== "undefined" && !mutationObserver && root) {
+    const mutationObserveTarget = document.body ?? postMountRoot;
+    if (typeof MutationObserver !== "undefined" && !mutationObserver && mutationObserveTarget) {
       mutationObserver = new MutationObserver((mutations) => {
         for (const m of mutations) {
           if (m.type === "attributes" && m.target instanceof HTMLElement) {
@@ -903,7 +3271,7 @@ export function bootSandboxHost(): void {
         }
         scheduleReportHeight();
       });
-      mutationObserver.observe(root, {
+      mutationObserver.observe(mutationObserveTarget, {
         childList: true,
         subtree: true,
         attributes: true,
@@ -914,19 +3282,27 @@ export function bootSandboxHost(): void {
     window.setTimeout(() => {
       rpc.post({
         type: "elaina_sandbox_health",
-        health: measureSandboxHealth(root, diagnostics, "early"),
+        health: measureSandboxHealth(getLiveMountRoot(), diagnostics, "early"),
       });
     }, 900);
     window.setTimeout(() => {
       rpc.post({
         type: "elaina_sandbox_health",
-        health: measureSandboxHealth(root, diagnostics, "settled"),
+        health: measureSandboxHealth(getLiveMountRoot(), diagnostics, "settled"),
       });
     }, 4500);
   };
 
+  let hasReceivedMount = false;
+  let readyRetryTimer = 0;
+
   rpc.listen((msg: HostToSandboxMessage) => {
     if (msg.type === "elaina_sandbox_mount") {
+      hasReceivedMount = true;
+      if (readyRetryTimer) {
+        window.clearInterval(readyRetryTimer);
+        readyRetryTimer = 0;
+      }
       void handleMount(msg.html, msg.seed, msg.proxyAvailable, msg.vendorBasePath);
     } else if (msg.type === "elaina_sandbox_patch_state") {
       if (msg.seed.stageTheme !== undefined || "cardAccent" in msg.seed) {
@@ -943,14 +3319,84 @@ export function bootSandboxHost(): void {
             localGallery: msg.seed.localGallery ?? null,
           };
           configureSandboxProxyRouter(activeProxyConfig);
-          if (root) {
-            scanSandboxMediaSubtree(root, activeProxyConfig, undefined, diagnostics, rpc);
+          const liveRoot = getLiveMountRoot();
+          if (liveRoot) {
+            scanSandboxMediaSubtree(liveRoot, activeProxyConfig, undefined, diagnostics, rpc);
           }
         }
       }
       bridge?.patchSeed(msg.seed, Boolean(msg.partial));
-    } else if (msg.type === "elaina_sandbox_host_event") {
-      bridge?.emitEvent(msg.eventName, msg.payload);
+    } else if (
+      msg.type === "elaina_sandbox_host_event" ||
+      msg.type === "elaina_sandbox_peer_message"
+    ) {
+      if (!scriptsReady) {
+        if (pendingBusMessages.length < 64) {
+          pendingBusMessages.push(msg);
+        }
+      } else {
+        deliverBusMessage(msg);
+      }
+    } else if (msg.type === "elaina_sandbox_visible_viewport") {
+      if (Number.isFinite(msg.top) && Number.isFinite(msg.height)) {
+        overlayPinner.setViewport({ top: msg.top, height: msg.height });
+      }
+      if (typeof msg.stageHeight === "number" && Number.isFinite(msg.stageHeight) && msg.stageHeight > 0) {
+        const clampedStageVh = Math.max(460, Math.min(700, Math.round(msg.stageHeight - 72)));
+        const nextVal = `${clampedStageVh}px`;
+        if (document.documentElement.style.getPropertyValue("--elaina-stage-vh") !== nextVal) {
+          document.documentElement.style.setProperty("--elaina-stage-vh", nextVal);
+          scheduleReportHeight();
+        }
+      }
+    } else if (msg.type === "elaina_sandbox_edit_action") {
+      const ctx = lastContextEdit;
+      if (!ctx || !ctx.el.isConnected) return;
+      const restoreEditSelection = () => {
+        ctx.el.focus({ preventScroll: true });
+        if (ctx.control && ctx.range) {
+          try {
+            ctx.control.setSelectionRange(ctx.range[0], ctx.range[1]);
+          } catch {
+            // ignore inputs without selection API
+          }
+        } else if (ctx.savedRange) {
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(ctx.savedRange);
+        }
+      };
+      const exec = (cmd: string, val?: string) => {
+        try {
+          return document.execCommand(cmd, false, val);
+        } catch {
+          return false;
+        }
+      };
+      if (msg.action === "selectAll") {
+        ctx.el.focus({ preventScroll: true });
+        if (ctx.control) ctx.control.select();
+        else window.getSelection()?.selectAllChildren(ctx.el);
+      } else if (msg.action === "paste") {
+        restoreEditSelection();
+        if (typeof msg.text === "string" && msg.text.length > 0) {
+          if (!exec("insertText", msg.text) && ctx.control) {
+            const s = ctx.control.selectionStart ?? ctx.control.value.length;
+            const e = ctx.control.selectionEnd ?? ctx.control.value.length;
+            ctx.control.setRangeText(msg.text, s, e, "end");
+            ctx.control.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        }
+      } else if (msg.action === "cut") {
+        restoreEditSelection();
+        if (!exec("cut")) exec("delete");
+      } else if (msg.action === "copy") {
+        restoreEditSelection();
+        exec("copy");
+      } else if (msg.action === "undo" || msg.action === "redo") {
+        restoreEditSelection();
+        exec(msg.action);
+      }
     } else if (msg.type === "elaina_sandbox_prompt_ready_request") {
       const reqId = msg.requestId;
       const fallbackChat = Array.isArray(msg.payload?.chat) ? msg.payload.chat : [];
@@ -985,4 +3431,20 @@ export function bootSandboxHost(): void {
     type: "elaina_sandbox_ready",
     tauriLeakDetected: tauriLeak,
   });
+
+  // Bounded handshake retry in case a fast-cached local iframe emits `ready`
+  // before the parent finishes attaching its message listener.
+  let readyRetries = 0;
+  readyRetryTimer = window.setInterval(() => {
+    if (hasReceivedMount || readyRetries >= 4) {
+      window.clearInterval(readyRetryTimer);
+      readyRetryTimer = 0;
+      return;
+    }
+    readyRetries += 1;
+    rpc.post({
+      type: "elaina_sandbox_ready",
+      tauriLeakDetected: tauriLeak,
+    });
+  }, 150);
 }

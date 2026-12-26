@@ -105,8 +105,15 @@ impl super::super::AppRuntime {
     ) -> Option<Result<serde_json::Value>> {
         match action {
             "set_proactive_mode" => {
-                let mode = payload_str(command, "mode").ok()?;
-                let mode = ProactiveModeId::from_wire(mode)?;
+                let mode = match payload_str(command, "mode") {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let Some(mode) = ProactiveModeId::from_wire(mode) else {
+                    return Some(Err(crate::AppError::Parse(format!(
+                        "Invalid proactive mode: '{mode}'"
+                    ))));
+                };
                 if let Ok(mut guard) = self.proactive_mode.write() {
                     *guard = mode;
                 }
@@ -209,8 +216,7 @@ impl super::super::AppRuntime {
                 let service = crate::service::weather::WeatherService::new();
                 match service.query_current(lat, lon, imperial).await {
                     Ok(conditions) => {
-                        let result = serde_json::to_value(&conditions).ok()?;
-                        Some(Ok(result))
+                        Some(serde_json::to_value(&conditions).map_err(crate::AppError::from))
                     }
                     Err(e) => Some(Err(e)),
                 }

@@ -1,0 +1,710 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  theaterApi,
+  type TheaterSyncReport,
+  type TheaterSyncStatusResponse,
+} from "../../../Service/theaterApi";
+import { GrimoireButton, GrimoireCheckbox } from "../../Grimoire/GrimoireControls";
+import { theaterFoley } from "../theaterFoley";
+import { buildQrSvgPath, encodeQrMatrix } from "../utils/miniQrSvg";
+
+export const SyncArrowsIcon: React.FC<{ className?: string; spinning?: boolean }> = ({
+  className = "h-3.5 w-3.5",
+  spinning = false,
+}) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={`${className} ${spinning ? "animate-spin" : ""}`}
+  >
+    <path d="M13 6.25A5.25 5.25 0 0 0 3.9 4.5" />
+    <polyline points="13 3.25 13 6.25 10 6.25" />
+    <path d="M3 9.75A5.25 5.25 0 0 0 12.1 11.5" />
+    <polyline points="3 12.75 3 9.75 6 9.75" />
+  </svg>
+);
+
+const WifiServerIcon: React.FC<{ className?: string }> = ({ className = "h-3.5 w-3.5" }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    <path d="M2.5 6.25a8 8 0 0 1 11 0" />
+    <path d="M4.75 8.75a4.75 4.75 0 0 1 6.5 0" />
+    <circle cx="8" cy="11.75" r="1" fill="currentColor" />
+  </svg>
+);
+
+const CloudSyncIcon: React.FC<{ className?: string }> = ({ className = "h-3.5 w-3.5" }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    <path d="M4.5 12.25h7.25a2.5 2.5 0 0 0 .35-4.97 3.75 3.75 0 0 0-7.2-.95A2.75 2.75 0 0 0 4.5 12.25Z" />
+  </svg>
+);
+
+const CopyLinearIcon: React.FC<{ className?: string }> = ({ className = "h-3 w-3" }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.25" />
+    <path d="M10.5 5.5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v5.5a1 1 0 0 0 1 1h1.5" />
+  </svg>
+);
+
+const CloseLinearIcon: React.FC<{ className?: string }> = ({ className = "h-3.5 w-3.5" }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    <line x1="4.25" y1="4.25" x2="11.75" y2="11.75" />
+    <line x1="11.75" y1="4.25" x2="4.25" y2="11.75" />
+  </svg>
+);
+
+export function parseElainaSyncPairingUri(raw: string): { url: string; token: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const normalized = trimmed.replace(/^elaina-sync:\/\//i, "http://");
+    const parsed = new URL(normalized);
+    const url = parsed.searchParams.get("url")?.trim() ?? "";
+    const token = parsed.searchParams.get("token")?.trim() ?? "";
+    if (!url && !token) return null;
+    return { url, token };
+  } catch {
+    return null;
+  }
+}
+
+export interface TheaterSyncModalProps {
+  open: boolean;
+  isMobileRuntime: boolean;
+  onClose: () => void;
+  onSyncCompleted: () => void;
+  onShowNotice: (msg: string) => void;
+}
+
+/**
+ * PC <-> Android Bidirectional Story-Tree Sync & Offline SVG QR Pairing Modal.
+ * Supports LAN / Tailscale direct HTTP pairing and WebDAV cloud incremental sync.
+ */
+export const TheaterSyncModal: React.FC<TheaterSyncModalProps> = ({
+  open,
+  isMobileRuntime,
+  onClose,
+  onSyncCompleted,
+  onShowNotice,
+}) => {
+  const [tab, setTab] = useState<"lan" | "webdav">("lan");
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [status, setStatus] = useState<TheaterSyncStatusResponse | null>(null);
+  const [lastReport, setLastReport] = useState<TheaterSyncReport | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  // Form drafts
+  const [lanPortDraft, setLanPortDraft] = useState(17865);
+  const [pairingPasteDraft, setPairingPasteDraft] = useState("");
+  const [lanUrlDraft, setLanUrlDraft] = useState("");
+  const [lanTokenDraft, setLanTokenDraft] = useState("");
+  const [includeAvatars, setIncludeAvatars] = useState(true);
+  const [includeApiKeys, setIncludeApiKeys] = useState(false);
+  const [webdavUrlDraft, setWebdavUrlDraft] = useState("");
+  const [webdavUserDraft, setWebdavUserDraft] = useState("");
+  const [webdavPassDraft, setWebdavPassDraft] = useState("");
+  const [autoSyncDraft, setAutoSyncDraft] = useState(false);
+
+  const hydrateFromStatus = useCallback((res: TheaterSyncStatusResponse) => {
+    setStatus(res);
+    setLanPortDraft(res.config?.lanPort || 17865);
+    setLanUrlDraft(res.config?.lanUrl || "");
+    setLanTokenDraft(res.config?.lanToken || "");
+    setIncludeApiKeys(Boolean(res.config?.syncApiKeys));
+    setWebdavUrlDraft(res.config?.webdavUrl || "");
+    setWebdavUserDraft(res.config?.webdavUsername || "");
+    setWebdavPassDraft("");
+    setAutoSyncDraft(Boolean(res.config?.autoSyncOnFinish));
+  }, []);
+
+  const refreshStatus = useCallback(async () => {
+    setLoading(true);
+    setErrorText(null);
+    try {
+      const res = await theaterApi.getSyncStatus();
+      if (res && typeof res === "object" && res.config) {
+        hydrateFromStatus(res);
+      }
+    } catch (err) {
+      setErrorText(`获取同步状态失败：${String(err)}`);
+    } finally {
+      setLoading(false);
+    }
+  }, [hydrateFromStatus]);
+
+  useEffect(() => {
+    if (!open) return;
+    void refreshStatus();
+  }, [open, refreshStatus]);
+
+  const effectivePairingUri = useMemo(() => {
+    if (status?.lanServer?.pairingUri) return status.lanServer.pairingUri;
+    const primaryUrl = status?.lanServer?.urls?.[0] || lanUrlDraft;
+    const token = status?.lanServer?.pairingToken || status?.config?.lanToken || lanTokenDraft;
+    if (!primaryUrl || !token) return "";
+    return `elaina-sync://pair?url=${encodeURIComponent(primaryUrl)}&token=${encodeURIComponent(token)}`;
+  }, [status, lanUrlDraft, lanTokenDraft]);
+
+  const qrSvg = useMemo(() => {
+    if (!effectivePairingUri) return null;
+    const matrix = encodeQrMatrix(effectivePairingUri, "L");
+    return buildQrSvgPath(matrix.modules, 2);
+  }, [effectivePairingUri]);
+
+  if (!open) return null;
+
+  const handleToggleLanServer = async (nextEnabled: boolean) => {
+    setSaving(true);
+    setErrorText(null);
+    try {
+      const res = await theaterApi.updateSyncConfig({
+        lanEnabled: nextEnabled,
+        lanPort: lanPortDraft,
+      });
+      if (res?.config) hydrateFromStatus(res);
+      onShowNotice(nextEnabled ? "已开启 PC 局域网同步服务" : "已关闭 PC 局域网同步服务");
+    } catch (err) {
+      setErrorText(`切换 PC 同步服务失败：${String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRegenerateToken = async () => {
+    setSaving(true);
+    setErrorText(null);
+    try {
+      const res = await theaterApi.updateSyncConfig({ regenerateToken: true });
+      if (res?.config) hydrateFromStatus(res);
+      onShowNotice("已刷新配对密钥，旧二维码已失效");
+    } catch (err) {
+      setErrorText(`刷新配对密钥失败：${String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopyText = async (text: string, notice: string) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      onShowNotice(notice);
+    } catch {
+      onShowNotice("复制失败，请手动选中复制");
+    }
+  };
+
+  const handlePairingPaste = (raw: string) => {
+    setPairingPasteDraft(raw);
+    const parsed = parseElainaSyncPairingUri(raw);
+    if (parsed) {
+      if (parsed.url) setLanUrlDraft(parsed.url);
+      if (parsed.token) setLanTokenDraft(parsed.token);
+      onShowNotice("已自动解析配对码并填入地址与密钥");
+    }
+  };
+
+  const handleRunLanSync = async () => {
+    const targetUrl = lanUrlDraft.trim();
+    const targetToken = lanTokenDraft.trim();
+    if (!targetUrl || !targetToken) {
+      setErrorText("请先填写对方设备的同步地址与配对密钥（或粘贴 elaina-sync:// 配对码）");
+      return;
+    }
+    setSyncing(true);
+    setErrorText(null);
+    try {
+      await theaterApi.updateSyncConfig({
+        lanUrl: targetUrl,
+        lanToken: targetToken,
+        syncApiKeys: includeApiKeys,
+      });
+      const report = await theaterApi.syncNow({
+        target: "lan",
+        lanUrl: targetUrl,
+        pairingToken: targetToken,
+        includeAvatars,
+        includeApiKeys,
+      });
+      setLastReport(report);
+      onShowNotice(report.message || "局域网双向同步完成");
+      onSyncCompleted();
+      void refreshStatus();
+    } catch (err) {
+      setErrorText(`局域网同步失败：${String(err)}`);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleSaveWebdavConfig = async () => {
+    setSaving(true);
+    setErrorText(null);
+    try {
+      const res = await theaterApi.updateSyncConfig({
+        webdavEnabled: Boolean(webdavUrlDraft.trim()),
+        webdavUrl: webdavUrlDraft.trim(),
+        webdavUsername: webdavUserDraft.trim(),
+        ...(webdavPassDraft ? { webdavPassword: webdavPassDraft } : {}),
+        syncApiKeys: includeApiKeys,
+        autoSyncOnFinish: autoSyncDraft,
+      });
+      if (res?.config) hydrateFromStatus(res);
+      onShowNotice("已保存 WebDAV 云端同步配置");
+    } catch (err) {
+      setErrorText(`保存 WebDAV 配置失败：${String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRunWebdavSync = async () => {
+    if (!webdavUrlDraft.trim()) {
+      setErrorText("请先填写 WebDAV 服务地址");
+      return;
+    }
+    setSyncing(true);
+    setErrorText(null);
+    try {
+      await theaterApi.updateSyncConfig({
+        webdavEnabled: true,
+        webdavUrl: webdavUrlDraft.trim(),
+        webdavUsername: webdavUserDraft.trim(),
+        ...(webdavPassDraft ? { webdavPassword: webdavPassDraft } : {}),
+        syncApiKeys: includeApiKeys,
+        autoSyncOnFinish: autoSyncDraft,
+      });
+      const report = await theaterApi.syncNow({
+        target: "webdav",
+        includeAvatars,
+        includeApiKeys,
+      });
+      setLastReport(report);
+      onShowNotice(report.message || "WebDAV 云端增量同步完成");
+      onSyncCompleted();
+      void refreshStatus();
+    } catch (err) {
+      setErrorText(`WebDAV 同步失败：${String(err)}`);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="PC 与 Android 跨端故事树同步"
+      data-testid="theater-sync-modal"
+      onClick={onClose}
+      className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-[#18151B]/52 p-0 sm:p-4 backdrop-blur-[2px]"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="grimoire-sheet theater-subpanel flex max-h-[92dvh] w-full max-w-full sm:max-w-[548px] flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[#C5A265]/70 bg-[#FAF4E8] text-[#2F2418] shadow-[0_22px_54px_rgba(32,20,10,0.34)]"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/70 px-4 py-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[14px] font-semibold">
+              <SyncArrowsIcon className="h-4 w-4 shrink-0" spinning={syncing} />
+              <span className="truncate">跨端故事树同步</span>
+            </div>
+            <div className="mt-0.5 text-[10.5px] opacity-75 truncate">
+              CRDT 分支树无损合并 · 本地 {status?.localCounts.cards ?? 0} 卡 /{" "}
+              {status?.localCounts.sessions ?? 0} 篇 / {status?.localCounts.presets ?? 0} 预设
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              onClose();
+            }}
+            aria-label="关闭同步窗口"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg opacity-75 hover:opacity-100 hover:bg-black/5 cursor-pointer"
+          >
+            <CloseLinearIcon />
+          </button>
+        </div>
+
+        {/* Mode Tabs */}
+        <div className="grimoire-subtab-bar px-4 pt-1.5 bg-[#F8F1E2]/75">
+          <button
+            type="button"
+            data-testid="sync-tab-lan"
+            onClick={() => setTab("lan")}
+            className={`grimoire-subtab ${tab === "lan" ? "active" : ""}`}
+          >
+            <WifiServerIcon />
+            <span>局域网 / Tailscale 直连</span>
+          </button>
+          <button
+            type="button"
+            data-testid="sync-tab-webdav"
+            onClick={() => setTab("webdav")}
+            className={`grimoire-subtab ${tab === "webdav" ? "active" : ""}`}
+          >
+            <CloudSyncIcon />
+            <span>云端 WebDAV 增量</span>
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5 text-[12px]">
+          {loading && !status && (
+            <div className="py-6 text-center text-[11.5px] opacity-75">正在读取同步状态…</div>
+          )}
+
+          {errorText && (
+            <div className="rounded-lg border border-[#9E3B49]/45 bg-[#9E3B49]/10 px-3 py-2 text-[11.5px] text-[#7A2A34]">
+              {errorText}
+            </div>
+          )}
+
+          {tab === "lan" ? (
+            <div className="space-y-3.5">
+              {/* PC Host Server & Offline SVG QR Pairing */}
+              {!isMobileRuntime && (
+                <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/85 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <GrimoireCheckbox
+                        checked={Boolean(status?.config.lanEnabled || status?.lanServer?.running)}
+                        disabled={saving}
+                        ariaLabel="开启 PC 同步服务"
+                        onChange={(next) => void handleToggleLanServer(next)}
+                      />
+                      <span className="font-semibold text-[12.5px]">开启 PC 同步服务</span>
+                    </label>
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <span className="opacity-75">端口</span>
+                      <input
+                        type="number"
+                        min={1024}
+                        max={65535}
+                        value={lanPortDraft}
+                        onChange={(e) => setLanPortDraft(Number(e.target.value) || 17865)}
+                        className="grimoire-ledger-input !w-[76px] !py-0.5 text-[11px] tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  {effectivePairingUri && qrSvg ? (
+                    <div className="flex flex-col sm:flex-row items-center gap-3.5 pt-1">
+                      <div className="shrink-0 rounded-xl border border-slate-200 bg-white p-2 shadow-xs">
+                        <svg
+                          data-testid="sync-qr-svg"
+                          viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
+                          shapeRendering="crispEdges"
+                          className="h-[136px] w-[136px]"
+                          role="img"
+                          aria-label="PC 与 Android 配对二维码"
+                        >
+                          <rect
+                            width={qrSvg.viewBoxSize}
+                            height={qrSvg.viewBoxSize}
+                            fill="#ffffff"
+                          />
+                          <path d={qrSvg.pathData} fill="#111827" />
+                        </svg>
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-2 w-full">
+                        <div className="text-[11px] opacity-80">
+                          手机端打开《妮可冒险谭》点击「同步」粘贴配对码或扫码即可局域网/Tailscale 极速双向同步：
+                        </div>
+                        {status?.lanServer?.urls && status.lanServer.urls.length > 0 && (
+                          <div className="space-y-1">
+                            {status.lanServer.urls.map((u) => (
+                              <div
+                                key={u}
+                                className="truncate rounded border border-[#DECBA8]/75 bg-[#FFFDF8]/80 px-2 py-0.5 font-mono text-[10.5px]"
+                              >
+                                {u}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <GrimoireButton
+                            variant="parchment"
+                            size="xs"
+                            onClick={() =>
+                              void handleCopyText(effectivePairingUri, "已复制 elaina-sync:// 配对码")
+                            }
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              <CopyLinearIcon />
+                              <span>复制配对码</span>
+                            </span>
+                          </GrimoireButton>
+                          <GrimoireButton
+                            variant="parchment"
+                            size="xs"
+                            disabled={saving}
+                            onClick={() => void handleRegenerateToken()}
+                          >
+                            刷新密钥
+                          </GrimoireButton>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] opacity-75">
+                      勾选「开启 PC 同步服务」后将自动生成本机局域网 / Tailscale 地址与离线配对二维码。
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Connect to Peer & Bidirectional Sync */}
+              <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/75 p-3 space-y-2.5">
+                <div className="font-semibold text-[12px]">
+                  {isMobileRuntime ? "连接 PC 同步服务" : "连接另一台设备双向同步"}
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] opacity-80">快捷粘贴配对码</span>
+                  <input
+                    type="text"
+                    value={pairingPasteDraft}
+                    onChange={(e) => handlePairingPaste(e.target.value)}
+                    placeholder="粘贴 elaina-sync://pair?url=...&token=... 自动填入"
+                    aria-label="粘贴配对码"
+                    className="grimoire-ledger-input w-full !py-1.5 font-mono text-[11px]"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] opacity-80">对端地址 (LAN / Tailscale)</span>
+                    <input
+                      type="text"
+                      value={lanUrlDraft}
+                      onChange={(e) => setLanUrlDraft(e.target.value)}
+                      placeholder="http://192.168.1.100:17865"
+                      aria-label="同步服务地址"
+                      className="grimoire-ledger-input w-full !py-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] opacity-80">配对密钥 (Token)</span>
+                    <input
+                      type="text"
+                      value={lanTokenDraft}
+                      onChange={(e) => setLanTokenDraft(e.target.value)}
+                      placeholder="32 位安全密钥"
+                      aria-label="配对密钥"
+                      className="grimoire-ledger-input w-full !py-1.5 font-mono text-[11px]"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 pt-0.5">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11.5px]">
+                    <GrimoireCheckbox
+                      checked={includeAvatars}
+                      ariaLabel="同步卡片头像"
+                      onChange={setIncludeAvatars}
+                    />
+                    <span>同步卡片头像</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11.5px]">
+                    <GrimoireCheckbox
+                      checked={includeApiKeys}
+                      ariaLabel="同步 API 密钥"
+                      onChange={setIncludeApiKeys}
+                    />
+                    <span>同步 API 密钥</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-end pt-1">
+                  <GrimoireButton
+                    variant="seal"
+                    size="sm"
+                    disabled={syncing}
+                    onClick={() => void handleRunLanSync()}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <SyncArrowsIcon className="h-3.5 w-3.5" spinning={syncing} />
+                      <span>{syncing ? "双向同步中…" : "立即双向同步"}</span>
+                    </span>
+                  </GrimoireButton>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div data-testid="sync-webdav-panel" className="space-y-3">
+              <div className="rounded-xl border border-[#D4BD95]/80 bg-[#FBF6EA]/75 p-3 space-y-2.5">
+                <div className="text-[11px] opacity-80 leading-relaxed">
+                  支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV 网盘，PC 关机时也能跨端接续剧情与分支树。
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] opacity-80">WebDAV 地址</span>
+                  <input
+                    type="text"
+                    value={webdavUrlDraft}
+                    onChange={(e) => setWebdavUrlDraft(e.target.value)}
+                    placeholder="https://dav.jianguoyun.com/dav/"
+                    aria-label="WebDAV 地址"
+                    className="grimoire-ledger-input w-full !py-1.5 font-mono text-[11px]"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] opacity-80">用户名</span>
+                    <input
+                      type="text"
+                      value={webdavUserDraft}
+                      onChange={(e) => setWebdavUserDraft(e.target.value)}
+                      placeholder="账号 / 邮箱"
+                      aria-label="WebDAV 用户名"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[11px]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] opacity-80">应用密码</span>
+                    <input
+                      type="password"
+                      value={webdavPassDraft}
+                      onChange={(e) => setWebdavPassDraft(e.target.value)}
+                      placeholder={
+                        status?.config.webdavPasswordSet
+                          ? "已保存密码（留空保持不变）"
+                          : "输入应用专用密码"
+                      }
+                      aria-label="WebDAV 密码"
+                      className="grimoire-ledger-input w-full !py-1.5 text-[11px]"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 pt-0.5">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11.5px]">
+                    <GrimoireCheckbox
+                      checked={autoSyncDraft}
+                      ariaLabel="自动同步"
+                      onChange={setAutoSyncDraft}
+                    />
+                    <span>回合后自动同步</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11.5px]">
+                    <GrimoireCheckbox
+                      checked={includeAvatars}
+                      ariaLabel="WebDAV 同步卡片头像"
+                      onChange={setIncludeAvatars}
+                    />
+                    <span>同步卡片头像</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11.5px]">
+                    <GrimoireCheckbox
+                      checked={includeApiKeys}
+                      ariaLabel="WebDAV 同步 API 密钥"
+                      onChange={setIncludeApiKeys}
+                    />
+                    <span>同步 API 密钥</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <GrimoireButton
+                    variant="parchment"
+                    size="sm"
+                    disabled={saving || syncing}
+                    onClick={() => void handleSaveWebdavConfig()}
+                  >
+                    {saving ? "保存中…" : "保存配置"}
+                  </GrimoireButton>
+                  <GrimoireButton
+                    variant="seal"
+                    size="sm"
+                    disabled={syncing}
+                    onClick={() => void handleRunWebdavSync()}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <SyncArrowsIcon className="h-3.5 w-3.5" spinning={syncing} />
+                      <span>{syncing ? "云端同步中…" : "立即云端同步"}</span>
+                    </span>
+                  </GrimoireButton>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Merge Summary Report */}
+          {lastReport && (
+            <div
+              data-testid="sync-merge-report"
+              className="rounded-xl border border-[#38487E]/35 bg-[#38487E]/8 p-3 space-y-1.5 text-[11.5px]"
+            >
+              <div className="font-semibold">
+                最近一次同步结果（{lastReport.target.toUpperCase()}）
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px] tabular-nums">
+                <span>拉取卡片：{lastReport.pulledCards}</span>
+                <span>推送卡片：{lastReport.pushedCards}</span>
+                <span>同步头像：{lastReport.pulledAvatars}</span>
+                <span>合并存档：{lastReport.mergedSessions}</span>
+                <span>保留双端分支：{lastReport.preservedBranches}</span>
+                <span>预设/世界书：{lastReport.syncedConfigBundle ? "已同步" : "未变更"}</span>
+              </div>
+              {lastReport.message && <div className="text-[11px] opacity-85">{lastReport.message}</div>}
+            </div>
+          )}
+
+          {status?.config.lastSyncAt && !lastReport && (
+            <div className="text-[10.5px] opacity-70 text-right">
+              上次同步：{status.config.lastSyncAt}
+              {status.config.lastSyncSummary ? ` · ${status.config.lastSyncSummary}` : ""}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

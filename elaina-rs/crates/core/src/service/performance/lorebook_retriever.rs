@@ -125,6 +125,79 @@ impl HybridLorebookRetriever {
         .await
     }
 
+    /// Compute E5 cosine similarity scores for non-constant enabled entries in `entries`
+    /// without running the matcher yet, enabling unified cross-book matching in a single pass.
+    pub async fn compute_semantic_scores(
+        &self,
+        entries: &[LorebookEntry],
+        turn_texts: &[String],
+        current_user_text: &str,
+        default_scan_depth: Option<usize>,
+    ) -> HashMap<String, f32> {
+        let mut semantic_scores = HashMap::new();
+        let Some(embedder) = &self.local_e5 else {
+            return semantic_scores;
+        };
+        let query_slice = match default_scan_depth.filter(|&d| d > 0) {
+            Some(depth) if depth < turn_texts.len() => &turn_texts[turn_texts.len() - depth..],
+            _ => turn_texts,
+        };
+        let mut query_parts = Vec::with_capacity(query_slice.len() + 1);
+        for part in query_slice {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                query_parts.push(trimmed);
+            }
+        }
+        let user_trimmed = current_user_text.trim();
+        if !user_trimmed.is_empty() {
+            query_parts.push(user_trimmed);
+        }
+        let combined_query = query_parts.join("\n");
+        if embedder.is_ready() && !combined_query.is_empty() && !entries.is_empty() {
+            let active: Vec<&LorebookEntry> = entries
+                .iter()
+                .filter(|e| e.enabled && !e.constant && !e.content.trim().is_empty())
+                .collect();
+            if !active.is_empty() {
+                let mut cached_vecs: HashMap<&str, Vec<f32>> = HashMap::new();
+                let mut missing: Vec<(&LorebookEntry, u64)> = Vec::new();
+                for entry in &active {
+                    let trimmed = entry.content.trim();
+                    let hash = lore_content_hash(trimmed);
+                    if let Some(vec) = self.cache.as_ref().and_then(|c| c.get(&entry.id, hash)) {
+                        cached_vecs.insert(entry.id.as_str(), vec);
+                    } else {
+                        missing.push((entry, hash));
+                    }
+                }
+
+                let mut texts = Vec::with_capacity(missing.len() + 1);
+                texts.push(format!("query: {combined_query}"));
+                for (entry, _) in &missing {
+                    texts.push(format!("passage: {}", entry.content.trim()));
+                }
+                if let Ok(vectors) = embedder.embed_batch(&texts).await {
+                    if vectors.len() == texts.len() {
+                        let query_vec = &vectors[0];
+                        for ((entry, hash), vec) in missing.iter().zip(vectors[1..].iter()) {
+                            let score = cosine_similarity(query_vec, vec);
+                            semantic_scores.insert(entry.id.clone(), score);
+                            if let Some(cache) = &self.cache {
+                                cache.insert(entry.id.clone(), *hash, vec.clone());
+                            }
+                        }
+                        for (entry_id, vec) in &cached_vecs {
+                            let score = cosine_similarity(query_vec, vec);
+                            semantic_scores.insert((*entry_id).to_string(), score);
+                        }
+                    }
+                }
+            }
+        }
+        semantic_scores
+    }
+
     pub async fn retrieve_with_options(
         &self,
         entries: &[LorebookEntry],
@@ -134,74 +207,17 @@ impl HybridLorebookRetriever {
         options: LorebookMatchOptions,
         temporal_state: Option<&mut LorebookTemporalState>,
     ) -> Vec<LorebookMatch> {
-        let mut semantic_scores = HashMap::new();
-        if options.use_semantic {
-            if let Some(embedder) = &self.local_e5 {
-                let query_slice = match options.default_scan_depth.filter(|&d| d > 0) {
-                    Some(depth) if depth < turn_texts.len() => {
-                        &turn_texts[turn_texts.len() - depth..]
-                    }
-                    _ => turn_texts,
-                };
-                let mut query_parts = Vec::with_capacity(query_slice.len() + 1);
-                for part in query_slice {
-                    let trimmed = part.trim();
-                    if !trimmed.is_empty() {
-                        query_parts.push(trimmed);
-                    }
-                }
-                let user_trimmed = current_user_text.trim();
-                if !user_trimmed.is_empty() {
-                    query_parts.push(user_trimmed);
-                }
-                let combined_query = query_parts.join("\n");
-                if embedder.is_ready() && !combined_query.is_empty() && !entries.is_empty() {
-                    let active: Vec<&LorebookEntry> = entries
-                        .iter()
-                        .filter(|e| e.enabled && !e.constant && !e.content.trim().is_empty())
-                        .collect();
-                    if !active.is_empty() {
-                        let mut cached_vecs: HashMap<&str, Vec<f32>> = HashMap::new();
-                        let mut missing: Vec<(&LorebookEntry, u64)> = Vec::new();
-                        for entry in &active {
-                            let trimmed = entry.content.trim();
-                            let hash = lore_content_hash(trimmed);
-                            if let Some(vec) =
-                                self.cache.as_ref().and_then(|c| c.get(&entry.id, hash))
-                            {
-                                cached_vecs.insert(entry.id.as_str(), vec);
-                            } else {
-                                missing.push((entry, hash));
-                            }
-                        }
-
-                        let mut texts = Vec::with_capacity(missing.len() + 1);
-                        texts.push(format!("query: {combined_query}"));
-                        for (entry, _) in &missing {
-                            texts.push(format!("passage: {}", entry.content.trim()));
-                        }
-                        if let Ok(vectors) = embedder.embed_batch(&texts).await {
-                            if vectors.len() == texts.len() {
-                                let query_vec = &vectors[0];
-                                for ((entry, hash), vec) in
-                                    missing.iter().zip(vectors[1..].iter())
-                                {
-                                    let score = cosine_similarity(query_vec, vec);
-                                    semantic_scores.insert(entry.id.clone(), score);
-                                    if let Some(cache) = &self.cache {
-                                        cache.insert(entry.id.clone(), *hash, vec.clone());
-                                    }
-                                }
-                                for (entry_id, vec) in &cached_vecs {
-                                    let score = cosine_similarity(query_vec, vec);
-                                    semantic_scores.insert((*entry_id).to_string(), score);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let semantic_scores = if options.use_semantic {
+            self.compute_semantic_scores(
+                entries,
+                turn_texts,
+                current_user_text,
+                options.default_scan_depth,
+            )
+            .await
+        } else {
+            HashMap::new()
+        };
         match_lorebook_entries_with_options(
             entries,
             turn_texts,

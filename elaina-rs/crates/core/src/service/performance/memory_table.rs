@@ -243,6 +243,233 @@ pub fn format_memory_tables_for_prompt(
     sections.join("\n\n")
 }
 
+/// Hard character cap for the read-only MVU `stat_data` summary injected into Memory Ledger
+/// prompts and sidecar backfill calls so MVU awareness stays compact and token-bounded.
+pub const MAX_MVU_LEDGER_CONTEXT_CHARS: usize = 1500;
+const MAX_MVU_LEAF_STRING_CHARS: usize = 80;
+const MAX_MVU_ARRAY_ITEMS: usize = 6;
+const MAX_MVU_ITEMS_PER_SECTION: usize = 16;
+const MAX_MVU_WALK_DEPTH: usize = 6;
+
+fn is_internal_mvu_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    trimmed.is_empty() || trimmed.starts_with('$') || trimmed.starts_with('_')
+}
+
+fn compact_mvu_scalar_string(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = collapsed.chars().count();
+    if count <= max_chars {
+        collapsed
+    } else {
+        let keep = max_chars.saturating_sub(1);
+        let clipped: String = collapsed.chars().take(keep).collect();
+        format!("{}…", clipped.trim_end())
+    }
+}
+
+fn format_mvu_array_preview(arr: &[Value]) -> Option<String> {
+    if arr.is_empty() {
+        return None;
+    }
+    // MVU commonly stores `[numeric_or_bool_value, "documentation string"]` 2-element tuples.
+    if arr.len() == 2 && matches!(&arr[0], Value::Number(_) | Value::Bool(_)) && arr[1].is_string() {
+        return match &arr[0] {
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(b) => Some(if *b { "true" } else { "false" }.to_string()),
+            _ => None,
+        };
+    }
+
+    let mut items = Vec::new();
+    for elem in arr.iter().take(MAX_MVU_ARRAY_ITEMS) {
+        match elem {
+            Value::Null => {}
+            Value::Bool(b) => items.push(if *b { "true" } else { "false" }.to_string()),
+            Value::Number(n) => items.push(n.to_string()),
+            Value::String(s) => {
+                let c = compact_mvu_scalar_string(s, 40);
+                if !c.is_empty() {
+                    items.push(c);
+                }
+            }
+            Value::Object(map) => {
+                let mut pairs = Vec::new();
+                for (k, v) in map {
+                    if is_internal_mvu_key(k) {
+                        continue;
+                    }
+                    let val_str = match v {
+                        Value::Number(n) => n.to_string(),
+                        Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+                        Value::String(s) => compact_mvu_scalar_string(s, 24),
+                        _ => continue,
+                    };
+                    if !val_str.is_empty() {
+                        pairs.push(format!("{k}={val_str}"));
+                    }
+                    if pairs.len() >= 3 {
+                        break;
+                    }
+                }
+                if !pairs.is_empty() {
+                    items.push(format!("{{{}}}", pairs.join(", ")));
+                }
+            }
+            Value::Array(_) => {}
+        }
+    }
+    if items.is_empty() {
+        return None;
+    }
+    if arr.len() > MAX_MVU_ARRAY_ITEMS {
+        items.push(format!("…+{}", arr.len() - MAX_MVU_ARRAY_ITEMS));
+    }
+    Some(format!("[{}]", items.join(", ")))
+}
+
+fn collect_mvu_section_leaves(
+    prefix: &str,
+    val: &Value,
+    out: &mut Vec<String>,
+    truncated_section: &mut bool,
+    depth: usize,
+) {
+    if depth > MAX_MVU_WALK_DEPTH {
+        *truncated_section = true;
+        return;
+    }
+    if out.len() >= MAX_MVU_ITEMS_PER_SECTION {
+        *truncated_section = true;
+        return;
+    }
+    let push_entry = |out: &mut Vec<String>, prefix: &str, formatted: String| {
+        if prefix.is_empty() {
+            out.push(formatted);
+        } else {
+            out.push(format!("{prefix}={formatted}"));
+        }
+    };
+    match val {
+        Value::Null => {}
+        Value::Bool(b) => push_entry(out, prefix, if *b { "true" } else { "false" }.to_string()),
+        Value::Number(n) => push_entry(out, prefix, n.to_string()),
+        Value::String(s) => {
+            let compact = compact_mvu_scalar_string(s, MAX_MVU_LEAF_STRING_CHARS);
+            if !compact.is_empty() {
+                push_entry(out, prefix, compact);
+            }
+        }
+        Value::Array(arr) => {
+            if let Some(preview) = format_mvu_array_preview(arr) {
+                push_entry(out, prefix, preview);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if is_internal_mvu_key(k) {
+                    continue;
+                }
+                if out.len() >= MAX_MVU_ITEMS_PER_SECTION {
+                    *truncated_section = true;
+                    break;
+                }
+                let next = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                collect_mvu_section_leaves(&next, v, out, truncated_section, depth + 1);
+            }
+        }
+    }
+}
+
+/// Format an active MVU `stat_data` JSON object into a concise, bounded read-only summary
+/// (capped at `MAX_MVU_LEDGER_CONTEXT_CHARS`, i.e. 1500 chars) suitable for Memory Ledger
+/// protocols and sidecar extraction prompts.
+///
+/// Strips `$meta` / `$schema` / `_...` internal keys, skips empty sections, and returns an
+/// empty string when `stat_data` is null, non-object, or contains no visible user keys.
+pub fn format_mvu_readonly_context_for_ledger(stat_data: &Value) -> String {
+    let Some(root) = stat_data.as_object() else {
+        return String::new();
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for (section, val) in root {
+        if is_internal_mvu_key(section) {
+            continue;
+        }
+        let mut leaves = Vec::new();
+        let mut truncated_section = false;
+        collect_mvu_section_leaves("", val, &mut leaves, &mut truncated_section, 0);
+        if leaves.is_empty() {
+            continue;
+        }
+        let mut summary = leaves.join("; ");
+        if truncated_section {
+            summary.push_str("; …");
+        }
+        lines.push(format!("- {section}: {summary}"));
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+
+    const TRUNC_SUFFIX: &str = "…(已截断)";
+    let suffix_len = TRUNC_SUFFIX.chars().count();
+    let mut out = String::new();
+    let mut used_chars = 0usize;
+
+    for line in lines {
+        let sep_len = usize::from(!out.is_empty());
+        let line_len = line.chars().count();
+        if used_chars + sep_len + line_len <= MAX_MVU_LEDGER_CONTEXT_CHARS {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&line);
+            used_chars += sep_len + line_len;
+        } else {
+            let budget = MAX_MVU_LEDGER_CONTEXT_CHARS.saturating_sub(used_chars + sep_len + suffix_len);
+            if budget >= 12 {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                let clipped: String = line.chars().take(budget).collect();
+                out.push_str(clipped.trim_end());
+                out.push_str(TRUNC_SUFFIX);
+            } else if !out.is_empty() {
+                if used_chars + 1 + suffix_len <= MAX_MVU_LEDGER_CONTEXT_CHARS {
+                    out.push('\n');
+                    out.push_str(TRUNC_SUFFIX);
+                } else {
+                    let keep = MAX_MVU_LEDGER_CONTEXT_CHARS.saturating_sub(suffix_len);
+                    let clipped: String = out.chars().take(keep).collect();
+                    out = format!("{}{}", clipped.trim_end(), TRUNC_SUFFIX);
+                }
+            } else {
+                let keep = MAX_MVU_LEDGER_CONTEXT_CHARS.saturating_sub(suffix_len);
+                let clipped: String = line.chars().take(keep).collect();
+                out = format!("{}{}", clipped.trim_end(), TRUNC_SUFFIX);
+            }
+            break;
+        }
+    }
+    out
+}
+
+/// Non-duplication guidance instructing the model not to duplicate raw MVU numeric stats,
+/// attributes, or inventory counters in `tbl_characters` / `tbl_items` when an MVU status
+/// panel is already active on the card.
+pub fn build_mvu_ledger_non_duplication_instruction() -> &'static str {
+    "【MVU 状态面板防重分工约束】当前角色卡已启用 MVU `stat_data` 状态变量面板，\
+     请**切勿**在「人物与实时状态（tbl_characters）」或「背包与物品（tbl_items）」中重复抄录 MVU 已维护的原始数值属性、基础数值面板或纯数量计数器；\
+     请将 6 联记忆表册聚焦于 MVU 无法覆盖的连续性事实：\
+     空间与场景连续性（时空与场景）、地点连通与地图拓扑（地图与区域）、角色当前衣装/体态/位置与关系里程碑/信息差（人物与实时状态）、\
+     关键叙事物品的存放处与来历线索（背包与物品）、双方承诺与任务推进（任务与约定）、关键剧情事件与未解伏笔（重要事件与伏笔）。"
+}
+
 /// Concise output protocol appended when automatic per-turn memory-table extraction is enabled.
 pub fn build_memory_table_update_protocol(tables: &[TheaterMemoryTable]) -> String {
     let schema_hints: Vec<String> = tables
@@ -269,6 +496,33 @@ pub fn build_memory_table_update_protocol(tables: &[TheaterMemoryTable]) -> Stri
          支持 op：`patch`（按列名局部修改已有行，最推荐，不覆盖未变动事实）、`add`（新增行）、`update`（整行更新，留空列自动保留原值）、`delete`（按 index 删除）。不要在正文中提及该标签。",
         schema_hints.join("\n")
     )
+}
+
+/// MVU-aware variant of `build_memory_table_update_protocol`.
+///
+/// When `mvu_active` is false and `mvu_context` is `None`/blank, returns the exact output of
+/// `build_memory_table_update_protocol(tables)`. Otherwise appends the MVU non-duplication
+/// guidance (and optional bounded read-only MVU summary).
+pub fn build_memory_table_update_protocol_with_mvu(
+    tables: &[TheaterMemoryTable],
+    mvu_active: bool,
+    mvu_context: Option<&str>,
+) -> String {
+    let base = build_memory_table_update_protocol(tables);
+    if base.is_empty() {
+        return base;
+    }
+    let trimmed_ctx = mvu_context.map(str::trim).filter(|s| !s.is_empty());
+    if !mvu_active && trimmed_ctx.is_none() {
+        return base;
+    }
+    let mut out = format!("{base}\n{}", build_mvu_ledger_non_duplication_instruction());
+    if let Some(ctx) = trimmed_ctx {
+        let bounded: String = ctx.chars().take(MAX_MVU_LEDGER_CONTEXT_CHARS).collect();
+        out.push_str("\n当前 MVU 只读摘要（仅作对齐与防重参考，勿重复抄录原始数值）：\n");
+        out.push_str(&bounded);
+    }
+    out
 }
 
 /// Extract and apply `<MemoryTableUpdate>...</MemoryTableUpdate>` operations to `tables`,
@@ -549,13 +803,39 @@ pub fn build_memory_table_backfill_messages(
     char_name: &str,
     user_name: &str,
 ) -> Vec<Value> {
+    build_memory_table_backfill_messages_with_mvu(
+        tables,
+        chapter_excerpts,
+        char_name,
+        user_name,
+        None,
+    )
+}
+
+/// MVU-aware variant of `build_memory_table_backfill_messages`.
+///
+/// When `mvu_stat_data` contains active MVU variables, injects a bounded read-only MVU summary
+/// alongside the non-duplication rule so sidecar extraction complements MVU `stat_data` instead
+/// of duplicating raw numeric stats, attributes, or inventory counters.
+/// For non-MVU cards (`None` or empty `stat_data`), output is identical to
+/// `build_memory_table_backfill_messages`.
+pub fn build_memory_table_backfill_messages_with_mvu(
+    tables: &[TheaterMemoryTable],
+    chapter_excerpts: &[String],
+    char_name: &str,
+    user_name: &str,
+    mvu_stat_data: Option<&Value>,
+) -> Vec<Value> {
     let current_md = format_memory_tables_for_prompt(tables, true);
     let schema_list: Vec<String> = tables
         .iter()
         .map(|t| format!("- 「{}」（列：{}）", t.name, t.columns.join(" / ")))
         .collect();
+    let mvu_summary = mvu_stat_data
+        .map(format_mvu_readonly_context_for_ledger)
+        .filter(|s| !s.is_empty());
 
-    let system = format!(
+    let mut system = format!(
         "你是一位极其注重客观事实准确性的长篇互动小说世界账簿书记官。请通读近期剧情正文，对当前结构化记忆表册输出高精度增量更新。\n\
          主角/搭档：{char_name}；玩家角色：{user_name}。\n\
          请只输出一个合法的 JSON 数组（不要输出多余解释或 Markdown 包裹），数组中每项支持：\n\
@@ -575,10 +855,19 @@ pub fn build_memory_table_backfill_messages(
         schema_list.join("\n")
     );
 
-    let user = format!(
-        "# 当前记忆表册\n{current_md}\n\n# 近期剧情记录\n{}\n\n请输出增量更新 JSON 数组：",
-        chapter_excerpts.join("\n\n---\n\n")
-    );
+    let user = if let Some(summary) = mvu_summary {
+        system.push_str("\n7. ");
+        system.push_str(build_mvu_ledger_non_duplication_instruction());
+        format!(
+            "# 当前记忆表册\n{current_md}\n\n# 当前 MVU 状态变量只读摘要（stat_data，仅供对齐与防重，切勿重复抄录原始数值/属性/背包计数）\n{summary}\n\n# 近期剧情记录\n{}\n\n请输出增量更新 JSON 数组：",
+            chapter_excerpts.join("\n\n---\n\n")
+        )
+    } else {
+        format!(
+            "# 当前记忆表册\n{current_md}\n\n# 近期剧情记录\n{}\n\n请输出增量更新 JSON 数组：",
+            chapter_excerpts.join("\n\n---\n\n")
+        )
+    };
 
     vec![
         json!({ "role": "system", "content": system }),
@@ -810,5 +1099,136 @@ mod tests {
         assert!(sys.contains("去修辞原则"));
         assert!(sys.contains("感官形容词"));
         assert!(sys.contains("比喻"));
+    }
+
+    #[test]
+    fn format_mvu_readonly_context_strips_meta_handles_empty_and_respects_bound() {
+        // Empty, null, non-object, and $meta-only objects all yield empty string
+        assert_eq!(format_mvu_readonly_context_for_ledger(&Value::Null), "");
+        assert_eq!(format_mvu_readonly_context_for_ledger(&json!({})), "");
+        assert_eq!(format_mvu_readonly_context_for_ledger(&json!([1, 2, 3])), "");
+        assert_eq!(
+            format_mvu_readonly_context_for_ledger(&json!({
+                "$meta": { "extensible": true, "strictTemplate": false },
+                "$schema": "mvu-v1",
+                "__internal": { "version": 2 },
+                "_hidden": "secret"
+            })),
+            ""
+        );
+
+        // Normal MVU tree strips nested $meta/_ keys and unwraps MVU [val, "doc"] tuples
+        let stat = json!({
+            "$meta": { "extensible": true },
+            "角色属性": {
+                "$meta": { "comment": "internal" },
+                "_debug": 999,
+                "好感度": [72, "0-100范围"],
+                "体力": 85,
+                "当前心情": "略显警惕"
+            },
+            "背包": {
+                "金币": 340,
+                "随身物": ["魔杖", "旅途笔记"]
+            }
+        });
+        let summary = format_mvu_readonly_context_for_ledger(&stat);
+        assert!(summary.contains("角色属性"));
+        assert!(summary.contains("好感度=72"));
+        assert!(!summary.contains("0-100范围"));
+        assert!(summary.contains("体力=85"));
+        assert!(summary.contains("金币=340"));
+        assert!(summary.contains("[魔杖, 旅途笔记]"));
+        assert!(!summary.contains("$meta"));
+        assert!(!summary.contains("_debug"));
+        assert!(summary.chars().count() <= MAX_MVU_LEDGER_CONTEXT_CHARS);
+
+        // Oversized stat_data is strictly bounded within MAX_MVU_LEDGER_CONTEXT_CHARS (1500)
+        let mut huge = serde_json::Map::new();
+        for i in 0..80 {
+            huge.insert(
+                format!("分区_{i:02}"),
+                json!({
+                    "$meta": { "drop": true },
+                    "数值": i * 10,
+                    "状态": format!("这是一段较长的状态描述文本用于触发截断上限校验_{i:02}")
+                }),
+            );
+        }
+        let bounded = format_mvu_readonly_context_for_ledger(&Value::Object(huge));
+        assert!(!bounded.is_empty());
+        assert!(bounded.chars().count() <= MAX_MVU_LEDGER_CONTEXT_CHARS);
+        assert!(bounded.ends_with("…(已截断)"));
+        assert!(!bounded.contains("$meta"));
+    }
+
+    #[test]
+    fn mvu_aware_protocol_and_backfill_include_non_duplication_and_preserve_non_mvu_compat() {
+        let tables = default_theater_memory_tables();
+        let base_proto = build_memory_table_update_protocol(&tables);
+
+        // Non-MVU call matches base protocol identically
+        assert_eq!(
+            build_memory_table_update_protocol_with_mvu(&tables, false, None),
+            base_proto
+        );
+        assert_eq!(
+            build_memory_table_update_protocol_with_mvu(&tables, false, Some("   ")),
+            base_proto
+        );
+
+        // MVU active without context still appends non-duplication instruction
+        let active_proto = build_memory_table_update_protocol_with_mvu(&tables, true, None);
+        assert!(active_proto.starts_with(&base_proto));
+        assert!(active_proto.contains("MVU"));
+        assert!(active_proto.contains("tbl_characters"));
+        assert!(active_proto.contains("tbl_items"));
+        assert!(active_proto.contains("切勿"));
+        assert!(active_proto.contains("地图拓扑"));
+        assert!(active_proto.contains("任务推进"));
+
+        // MVU active with read-only context embeds summary cleanly
+        let stat = json!({
+            "$meta": { "extensible": true },
+            "伊蕾娜": { "好感度": [65, "关系值"], "魔力": 120 }
+        });
+        let mvu_ctx = format_mvu_readonly_context_for_ledger(&stat);
+        let proto_with_ctx =
+            build_memory_table_update_protocol_with_mvu(&tables, true, Some(&mvu_ctx));
+        assert!(proto_with_ctx.contains("好感度=65"));
+        assert!(proto_with_ctx.contains("魔力=120"));
+
+        // Backfill messages: non-MVU / empty stat_data stays byte-identical
+        let legacy_msgs = build_memory_table_backfill_messages(
+            &tables,
+            &["【伊蕾娜】走进书房。".into()],
+            "伊蕾娜",
+            "旅人",
+        );
+        let empty_mvu_msgs = build_memory_table_backfill_messages_with_mvu(
+            &tables,
+            &["【伊蕾娜】走进书房。".into()],
+            "伊蕾娜",
+            "旅人",
+            Some(&json!({ "$meta": { "extensible": true } })),
+        );
+        assert_eq!(legacy_msgs, empty_mvu_msgs);
+
+        // Backfill messages with real MVU stat_data inject non-duplication rule + read-only summary
+        let mvu_msgs = build_memory_table_backfill_messages_with_mvu(
+            &tables,
+            &["【伊蕾娜】走进书房。".into()],
+            "伊蕾娜",
+            "旅人",
+            Some(&stat),
+        );
+        let sys = mvu_msgs[0]["content"].as_str().unwrap_or("");
+        let usr = mvu_msgs[1]["content"].as_str().unwrap_or("");
+        assert!(sys.contains("MVU"));
+        assert!(sys.contains("tbl_characters"));
+        assert!(sys.contains("tbl_items"));
+        assert!(usr.contains("当前 MVU 状态变量只读摘要"));
+        assert!(usr.contains("好感度=65"));
+        assert!(!usr.contains("$meta"));
     }
 }

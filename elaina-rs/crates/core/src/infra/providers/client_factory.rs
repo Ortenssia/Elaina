@@ -99,6 +99,9 @@ pub fn build_client_for_provider(
     provider: &str,
 ) -> Option<OpenAiCompatClient> {
     let provider = config.providers.get(provider)?;
+    if provider.api_type == crate::infra::loader::config::ProviderApiType::ComfyUi {
+        return None;
+    }
     Some(
         OpenAiCompatClient::new(
             provider.base_url.clone(),

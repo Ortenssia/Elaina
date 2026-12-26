@@ -686,7 +686,7 @@ fn select_lore_within_budget(entries: &[LoreEntry], budget: &LoreBudget) -> Vec<
         if selected.len() >= budget.max_entries {
             break;
         }
-        let entry_chars = entry.value.len() + entry.key.len() + 20;
+        let entry_chars = entry.value.chars().count() + entry.key.chars().count() + 20;
         if total_chars + entry_chars > budget.max_chars {
             continue;
         }
@@ -750,6 +750,19 @@ mod tests {
         let entry = make_entry("魔女", "substring", false);
         let keywords = vec!["学生".to_string(), "日常".to_string()];
         assert!(!is_lore_triggered_by_keywords(&entry, &keywords));
+    }
+
+    #[test]
+    fn select_lore_within_budget_counts_unicode_chars_not_utf8_bytes() {
+        let mut entry = make_entry("旅途记录", "substring", false);
+        entry.value = "灰之魔女的旅途见闻".repeat(5); // 45 chars (135 UTF-8 bytes)
+        // entry_chars = 45 + 4 + 20 = 69 chars, whereas byte length would be 135 + 12 + 20 = 167.
+        let budget = LoreBudget {
+            max_chars: 80,
+            max_entries: 5,
+        };
+        let selected = select_lore_within_budget(&[entry], &budget);
+        assert_eq!(selected.len(), 1);
     }
 
     #[test]

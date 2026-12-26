@@ -162,7 +162,14 @@ fn resolve_kokoro_voice_expr(params: Option<&Value>, configured_model: &str) -> 
     {
         return cfg.to_string();
     }
-    elaina_tts_native::KOKORO_DEFAULT_NARRATOR_VOICE.to_string()
+    #[cfg(feature = "local-tts")]
+    {
+        elaina_tts_native::KOKORO_DEFAULT_NARRATOR_VOICE.to_string()
+    }
+    #[cfg(not(feature = "local-tts"))]
+    {
+        crate::infra::providers::tts_kokoro_zh::KOKORO_DEFAULT_NARRATOR_VOICE.to_string()
+    }
 }
 
 fn build_tts_cache_seed(
@@ -401,22 +408,28 @@ impl TtsService {
         if !is_native_tts_provider(&config.tts_primary.provider) {
             return;
         }
+        #[cfg(feature = "local-tts")]
         crate::infra::providers::tts_elaina_native::shared_native_tts_actor().prewarm_async();
     }
 
     pub async fn release_idle_managed_services(&self) -> TtsResourceRelease {
         prune_tts_cache(&self.cache_dir, MAX_CACHE_FILES, MAX_CACHE_BYTES);
+        #[allow(unused_mut)]
         let mut services_stopped = 0usize;
+        #[allow(unused_mut)]
         let mut errors = Vec::new();
-        let actor = crate::infra::providers::tts_elaina_native::shared_native_tts_actor();
-        let was_loaded = actor
-            .status()
-            .map(|s| s.power_state != elaina_tts_native::PowerState::L2DeepSleep)
-            .unwrap_or(false);
-        if was_loaded {
-            match actor.unload_l2() {
-                Ok(()) => services_stopped += 1,
-                Err(err) => errors.push(err.to_string()),
+        #[cfg(feature = "local-tts")]
+        {
+            let actor = crate::infra::providers::tts_elaina_native::shared_native_tts_actor();
+            let was_loaded = actor
+                .status()
+                .map(|s| s.power_state != elaina_tts_native::PowerState::L2DeepSleep)
+                .unwrap_or(false);
+            if was_loaded {
+                match actor.unload_l2() {
+                    Ok(()) => services_stopped += 1,
+                    Err(err) => errors.push(err.to_string()),
+                }
             }
         }
         if crate::infra::providers::tts_kokoro_zh::unload_shared_kokoro_zh() {
@@ -669,45 +682,67 @@ impl TtsService {
         }
 
         let bytes = if is_indextts25 {
-            if !ref_audio.is_file() {
-                return Err(crate::AppError::NotFound(format!(
-                    "IndexTTS-2.5 reference audio not found at {}",
-                    ref_audio.display()
-                )));
+            #[cfg(feature = "local-tts")]
+            {
+                if !ref_audio.is_file() {
+                    return Err(crate::AppError::NotFound(format!(
+                        "IndexTTS-2.5 reference audio not found at {}",
+                        ref_audio.display()
+                    )));
+                }
+                let engine =
+                    Arc::clone(crate::infra::providers::tts_indextts25::shared_indextts25_engine());
+                let mut req =
+                    elaina_tts_native::IndexTts25Request::new(clean.clone(), ref_audio.clone());
+                req.lang = match voice_lang.as_str() {
+                    "en" => "en".into(),
+                    "ja" => "ja".into(),
+                    _ => "zh".into(),
+                };
+                req.emo_vector = emo_vector;
+                req.emo_alpha = emo_alpha;
+                req.emo_audio_path = emo_audio_path.clone();
+                req.speed = synthesis_speed.unwrap_or(1.0).clamp(0.6, 1.6) as f32;
+                let cancel = cancellation_flag.clone();
+                let out = tokio::task::spawn_blocking(move || engine.synthesize(&req, cancel))
+                    .await
+                    .map_err(|error| {
+                        crate::AppError::Api(format!("IndexTTS-2.5 TTS join error: {error}"))
+                    })?
+                    .map_err(|error| crate::AppError::Api(error.to_string()))?;
+                out.wav_bytes
             }
-            let engine =
-                Arc::clone(crate::infra::providers::tts_indextts25::shared_indextts25_engine());
-            let mut req = elaina_tts_native::IndexTts25Request::new(clean.clone(), ref_audio.clone());
-            req.lang = match voice_lang.as_str() {
-                "en" => "en".into(),
-                "ja" => "ja".into(),
-                _ => "zh".into(),
-            };
-            req.emo_vector = emo_vector;
-            req.emo_alpha = emo_alpha;
-            req.emo_audio_path = emo_audio_path.clone();
-            req.speed = synthesis_speed.unwrap_or(1.0).clamp(0.6, 1.6) as f32;
-            let cancel = cancellation_flag.clone();
-            let out = tokio::task::spawn_blocking(move || engine.synthesize(&req, cancel))
+            #[cfg(not(feature = "local-tts"))]
+            {
+                return Err(crate::AppError::Unsupported(
+                    "Local TTS disabled on mobile build".into(),
+                ));
+            }
+        } else if is_kokoro_zh {
+            #[cfg(feature = "local-tts")]
+            {
+                let engine =
+                    Arc::clone(crate::infra::providers::tts_kokoro_zh::shared_kokoro_zh_engine());
+                let clean_owned = clean.clone();
+                let voice_expr_owned = model_identity.clone();
+                let speed_f32 = synthesis_speed.unwrap_or(1.0).clamp(0.6, 1.6) as f32;
+                let cancel = cancellation_flag.clone();
+                let out = tokio::task::spawn_blocking(move || {
+                    engine.synthesize(&clean_owned, &voice_expr_owned, speed_f32, cancel)
+                })
                 .await
                 .map_err(|error| {
-                    crate::AppError::Api(format!("IndexTTS-2.5 TTS join error: {error}"))
+                    crate::AppError::Api(format!("Kokoro ZH TTS join error: {error}"))
                 })?
                 .map_err(|error| crate::AppError::Api(error.to_string()))?;
-            out.wav_bytes
-        } else if is_kokoro_zh {
-            let engine = Arc::clone(crate::infra::providers::tts_kokoro_zh::shared_kokoro_zh_engine());
-            let clean_owned = clean.clone();
-            let voice_expr_owned = model_identity.clone();
-            let speed_f32 = synthesis_speed.unwrap_or(1.0).clamp(0.6, 1.6) as f32;
-            let cancel = cancellation_flag.clone();
-            let out = tokio::task::spawn_blocking(move || {
-                engine.synthesize(&clean_owned, &voice_expr_owned, speed_f32, cancel)
-            })
-            .await
-            .map_err(|error| crate::AppError::Api(format!("Kokoro ZH TTS join error: {error}")))?
-            .map_err(|error| crate::AppError::Api(error.to_string()))?;
-            out.wav_bytes
+                out.wav_bytes
+            }
+            #[cfg(not(feature = "local-tts"))]
+            {
+                return Err(crate::AppError::Unsupported(
+                    "Local TTS disabled on mobile build".into(),
+                ));
+            }
         } else if is_native {
             let provider_id = format!("provider.{NATIVE_TTS_PROVIDER_ID}");
             let obj = self
@@ -876,14 +911,23 @@ impl TtsService {
 
     pub async fn get_tts_provider_matrix(&self) -> Vec<TtsProviderMatrixEntry> {
         let mut entries = Vec::new();
-        let native_status = crate::infra::providers::tts_elaina_native::shared_native_tts_actor()
-            .status()
-            .ok();
-        let native_online = native_status.as_ref().is_some_and(|s| s.bundle_ready);
-        let native_error = native_status
-            .as_ref()
-            .filter(|s| !s.bundle_ready)
-            .map(|s| s.capability.reason.clone());
+        #[cfg(feature = "local-tts")]
+        let (native_online, native_error) = {
+            let native_status = crate::infra::providers::tts_elaina_native::shared_native_tts_actor()
+                .status()
+                .ok();
+            let online = native_status.as_ref().is_some_and(|s| s.bundle_ready);
+            let err = native_status
+                .as_ref()
+                .filter(|s| !s.bundle_ready)
+                .map(|s| s.capability.reason.clone());
+            (online, err)
+        };
+        #[cfg(not(feature = "local-tts"))]
+        let (native_online, native_error) = (
+            false,
+            Some("Local TTS disabled on mobile build".to_string()),
+        );
         entries.push(TtsProviderMatrixEntry {
             capability: TtsProviderCapability {
                 id: NATIVE_TTS_PROVIDER_ID.into(),
@@ -906,17 +950,26 @@ impl TtsService {
             },
         });
 
-        let kokoro_status =
-            crate::infra::providers::tts_kokoro_zh::shared_kokoro_zh_engine().bundle_status();
-        let kokoro_online = kokoro_status.ready;
-        let kokoro_error = if kokoro_online {
-            None
-        } else {
-            Some(format!(
-                "Kokoro-82M-v1.1-zh bundle missing: {}",
-                kokoro_status.missing_files.join(", ")
-            ))
+        #[cfg(feature = "local-tts")]
+        let (kokoro_online, kokoro_error) = {
+            let kokoro_status =
+                crate::infra::providers::tts_kokoro_zh::shared_kokoro_zh_engine().bundle_status();
+            let online = kokoro_status.ready;
+            let err = if online {
+                None
+            } else {
+                Some(format!(
+                    "Kokoro-82M-v1.1-zh bundle missing: {}",
+                    kokoro_status.missing_files.join(", ")
+                ))
+            };
+            (online, err)
         };
+        #[cfg(not(feature = "local-tts"))]
+        let (kokoro_online, kokoro_error) = (
+            false,
+            Some("Local TTS disabled on mobile build".to_string()),
+        );
         entries.push(TtsProviderMatrixEntry {
             capability: TtsProviderCapability {
                 id: KOKORO_ZH_PROVIDER_ID.into(),
@@ -939,17 +992,26 @@ impl TtsService {
             },
         });
 
-        let index_status =
-            crate::infra::providers::tts_indextts25::shared_indextts25_engine().bundle_status();
-        let index_online = index_status.ready;
-        let index_error = if index_online {
-            None
-        } else {
-            Some(format!(
-                "IndexTTS-2.5 bundle missing: {}",
-                index_status.missing_files.join(", ")
-            ))
+        #[cfg(feature = "local-tts")]
+        let (index_online, index_error) = {
+            let index_status =
+                crate::infra::providers::tts_indextts25::shared_indextts25_engine().bundle_status();
+            let online = index_status.ready;
+            let err = if online {
+                None
+            } else {
+                Some(format!(
+                    "IndexTTS-2.5 bundle missing: {}",
+                    index_status.missing_files.join(", ")
+                ))
+            };
+            (online, err)
         };
+        #[cfg(not(feature = "local-tts"))]
+        let (index_online, index_error) = (
+            false,
+            Some("Local TTS disabled on mobile build".to_string()),
+        );
         entries.push(TtsProviderMatrixEntry {
             capability: TtsProviderCapability {
                 id: INDEXTTS25_PROVIDER_ID.into(),
@@ -1006,16 +1068,56 @@ impl TtsService {
     }
 
     pub fn get_tts_service_status(&self) -> Vec<TtsServiceStatus> {
-        let native_status = crate::infra::providers::tts_elaina_native::shared_native_tts_actor()
-            .status()
-            .ok();
-        let native_ready = native_status.as_ref().is_some_and(|s| s.bundle_ready);
-        let kokoro_status =
-            crate::infra::providers::tts_kokoro_zh::shared_kokoro_zh_engine().bundle_status();
-        let kokoro_ready = kokoro_status.ready;
-        let index_status =
-            crate::infra::providers::tts_indextts25::shared_indextts25_engine().bundle_status();
-        let index_ready = index_status.ready;
+        #[cfg(feature = "local-tts")]
+        let (native_ready, native_error, kokoro_ready, kokoro_error, index_ready, index_error) = {
+            let native_status =
+                crate::infra::providers::tts_elaina_native::shared_native_tts_actor()
+                    .status()
+                    .ok();
+            let native_ready = native_status.as_ref().is_some_and(|s| s.bundle_ready);
+            let native_error = native_status
+                .filter(|s| !s.bundle_ready)
+                .map(|s| s.capability.reason);
+            let kokoro_status =
+                crate::infra::providers::tts_kokoro_zh::shared_kokoro_zh_engine().bundle_status();
+            let kokoro_ready = kokoro_status.ready;
+            let kokoro_error = if kokoro_ready {
+                None
+            } else {
+                Some(format!(
+                    "Missing files: {}",
+                    kokoro_status.missing_files.join(", ")
+                ))
+            };
+            let index_status =
+                crate::infra::providers::tts_indextts25::shared_indextts25_engine().bundle_status();
+            let index_ready = index_status.ready;
+            let index_error = if index_ready {
+                None
+            } else {
+                Some(format!(
+                    "Missing files: {}",
+                    index_status.missing_files.join(", ")
+                ))
+            };
+            (
+                native_ready,
+                native_error,
+                kokoro_ready,
+                kokoro_error,
+                index_ready,
+                index_error,
+            )
+        };
+        #[cfg(not(feature = "local-tts"))]
+        let (native_ready, native_error, kokoro_ready, kokoro_error, index_ready, index_error) = (
+            false,
+            Some("Local TTS disabled on mobile build".to_string()),
+            false,
+            Some("Local TTS disabled on mobile build".to_string()),
+            false,
+            Some("Local TTS disabled on mobile build".to_string()),
+        );
         vec![
             TtsServiceStatus {
                 service: NATIVE_TTS_PROVIDER_ID.into(),
@@ -1024,9 +1126,7 @@ impl TtsService {
                 online: native_ready,
                 supervisor_status: if native_ready { "in_process" } else { "unconfigured" }.into(),
                 model_status: if native_ready { "ready" } else { "missing_bundle" }.into(),
-                last_error: native_status
-                    .filter(|s| !s.bundle_ready)
-                    .map(|s| s.capability.reason),
+                last_error: native_error,
                 managed_pid: None,
                 restart_attempts: Some(0),
                 max_restart_attempts: Some(0),
@@ -1040,14 +1140,7 @@ impl TtsService {
                 online: kokoro_ready,
                 supervisor_status: if kokoro_ready { "in_process" } else { "unconfigured" }.into(),
                 model_status: if kokoro_ready { "ready" } else { "missing_bundle" }.into(),
-                last_error: if kokoro_ready {
-                    None
-                } else {
-                    Some(format!(
-                        "Missing files: {}",
-                        kokoro_status.missing_files.join(", ")
-                    ))
-                },
+                last_error: kokoro_error,
                 managed_pid: None,
                 restart_attempts: Some(0),
                 max_restart_attempts: Some(0),
@@ -1061,14 +1154,7 @@ impl TtsService {
                 online: index_ready,
                 supervisor_status: if index_ready { "in_process" } else { "unconfigured" }.into(),
                 model_status: if index_ready { "ready" } else { "missing_bundle" }.into(),
-                last_error: if index_ready {
-                    None
-                } else {
-                    Some(format!(
-                        "Missing files: {}",
-                        index_status.missing_files.join(", ")
-                    ))
-                },
+                last_error: index_error,
                 managed_pid: None,
                 restart_attempts: Some(0),
                 max_restart_attempts: Some(0),

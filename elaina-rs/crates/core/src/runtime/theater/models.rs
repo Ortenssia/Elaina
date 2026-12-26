@@ -7,11 +7,38 @@ pub const PERSONA_CARD_NATIVE_ID: &str = "__card_native__";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TheaterInlineIllustration {
+    pub id: String,
+    #[serde(default)]
+    pub anchor_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_path: Option<String>,
+    #[serde(default = "default_inline_cg_status")]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn default_inline_cg_status() -> String {
+    "planned".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TheaterTurn {
     pub id: String,
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_input: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_attachments: Vec<String>,
     #[serde(default)]
     pub beats: Vec<StageBeat>,
     #[serde(default)]
@@ -20,6 +47,10 @@ pub struct TheaterTurn {
     pub background_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cg_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cg_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_illustrations: Vec<TheaterInlineIllustration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,6 +72,8 @@ pub struct TheaterStoryNode {
     pub parent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_input: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_attachments: Vec<String>,
     pub stage_turn: TheaterTurn,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stat_data: Option<Value>,
@@ -50,6 +83,8 @@ pub struct TheaterStoryNode {
     pub variables: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lorebook_state: Option<LorebookTemporalState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_metadata: Option<serde_json::Map<String, Value>>,
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, Value>,
     pub created_at: String,
@@ -155,6 +190,10 @@ impl Default for TheaterCompactionSettings {
     }
 }
 
+pub(super) fn default_prompt_template() -> String {
+    "natural_prose".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TheaterDrawingConfig {
@@ -168,12 +207,34 @@ pub struct TheaterDrawingConfig {
     pub quality: Option<String>,
     #[serde(default)]
     pub style_prefix: String,
+    #[serde(default = "default_prompt_template")]
+    pub prompt_template: String,
+    #[serde(default)]
+    pub custom_distill_prompt: String,
+    #[serde(default)]
+    pub negative_prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comfy_workflow_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatu8_preset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatu8_image_count: Option<u32>,
     #[serde(default = "default_true")]
     pub distill_prompt_with_llm: bool,
     #[serde(default = "default_true")]
     pub use_card_reference: bool,
+    #[serde(default = "default_true")]
+    pub use_visual_continuity: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub visual_dna_map: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distill_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distill_model: Option<String>,
     #[serde(default)]
     pub auto_backdrop: bool,
+    #[serde(default)]
+    pub auto_cg: bool,
 }
 
 impl Default for TheaterDrawingConfig {
@@ -184,9 +245,20 @@ impl Default for TheaterDrawingConfig {
             size: Some("1536x1024".into()),
             quality: Some("auto".into()),
             style_prefix: String::new(),
+            prompt_template: default_prompt_template(),
+            custom_distill_prompt: String::new(),
+            negative_prompt: String::new(),
+            comfy_workflow_id: None,
+            chatu8_preset_id: None,
+            chatu8_image_count: Some(3),
             distill_prompt_with_llm: true,
             use_card_reference: true,
+            use_visual_continuity: true,
+            visual_dna_map: BTreeMap::new(),
+            distill_provider: None,
+            distill_model: None,
             auto_backdrop: false,
+            auto_cg: false,
         }
     }
 }
@@ -194,11 +266,13 @@ impl Default for TheaterDrawingConfig {
 #[derive(Debug, Clone, Default)]
 pub struct TheaterGenerateCgOptions {
     pub prompt: Option<String>,
+    pub negative_prompt: Option<String>,
     pub force: bool,
     pub size: Option<String>,
     pub quality: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
+    pub comfy_workflow_id: Option<String>,
     pub use_card_reference: Option<bool>,
 }
 
@@ -281,17 +355,285 @@ pub struct TheaterSession {
     pub persona_analyzer_config: Option<TheaterPersonaAnalyzerConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_persona_dossiers: BTreeMap<String, TheaterBranchPersonaState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guest_card_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub speaker_voice_map: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_prompt_trace: Option<PromptAssemblyTrace>,
     pub updated_at: String,
 }
 
+/// Zero-copy persistence view of `TheaterTurn` inside a `TheaterStoryNode` that omits
+/// `stat_data` because `TheaterStoryNode.stat_data` is the single persisted source of truth.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TheaterTurnDiskRef<'a> {
+    pub id: &'a str,
+    pub role: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_input: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub user_attachments: &'a [String],
+    pub beats: &'a [StageBeat],
+    pub suggested_actions: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cg_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cg_prompt: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub inline_illustrations: &'a [TheaterInlineIllustration],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_text: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<&'a TheaterTurnMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_output: Option<&'a str>,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: &'a serde_json::Map<String, Value>,
+    pub created_at: &'a str,
+}
+
+impl<'a> TheaterTurnDiskRef<'a> {
+    fn from_turn_without_stat_data(t: &'a TheaterTurn) -> Self {
+        Self {
+            id: &t.id,
+            role: &t.role,
+            user_input: t.user_input.as_deref(),
+            user_attachments: &t.user_attachments,
+            beats: &t.beats,
+            suggested_actions: &t.suggested_actions,
+            background_path: t.background_path.as_deref(),
+            cg_path: t.cg_path.as_deref(),
+            cg_prompt: t.cg_prompt.as_deref(),
+            inline_illustrations: &t.inline_illustrations,
+            thinking_text: t.thinking_text.as_deref(),
+            metrics: t.metrics.as_ref(),
+            raw_output: t.raw_output.as_deref(),
+            extra: &t.extra,
+            created_at: &t.created_at,
+        }
+    }
+}
+
+/// Zero-copy persistence view of `TheaterStoryNode` that persists `stat_data` strictly once on
+/// the node itself (never duplicated inside `stage_turn.stat_data`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TheaterStoryNodeDiskRef<'a> {
+    pub id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_input: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub user_attachments: &'a [String],
+    pub stage_turn: TheaterTurnDiskRef<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stat_data: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_tables: Option<&'a [TheaterMemoryTable]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variables: Option<&'a BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lorebook_state: Option<&'a LorebookTemporalState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_metadata: Option<&'a serde_json::Map<String, Value>>,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: &'a serde_json::Map<String, Value>,
+    pub created_at: &'a str,
+}
+
+impl<'a> TheaterStoryNodeDiskRef<'a> {
+    fn from_node(n: &'a TheaterStoryNode) -> Self {
+        Self {
+            id: &n.id,
+            parent_id: n.parent_id.as_deref(),
+            user_input: n.user_input.as_deref(),
+            user_attachments: &n.user_attachments,
+            stage_turn: TheaterTurnDiskRef::from_turn_without_stat_data(&n.stage_turn),
+            stat_data: n.stat_data.as_ref().or(n.stage_turn.stat_data.as_ref()),
+            memory_tables: n.memory_tables.as_deref(),
+            variables: n.variables.as_ref(),
+            lorebook_state: n.lorebook_state.as_ref(),
+            chat_metadata: n.chat_metadata.as_ref(),
+            extra: &n.extra,
+            created_at: &n.created_at,
+        }
+    }
+}
+
+/// Zero-copy persistence view of `TheaterSession` that omits derived `turns` (when
+/// `story_nodes` is non-empty), deduplicates `stage_turn.stat_data` under `story_nodes`, and
+/// omits transient in-memory `last_prompt_trace` so session files on disk shrink by ~45-50%
+/// while staying 100% backward compatible on load.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TheaterSessionDiskRef<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub card_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub greeting_index: Option<usize>,
+    pub memory_scope: MemoryScope,
+    pub flowback_opt_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_scene_tag: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_lighting: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_bgm_mood: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_background_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub turns: &'a [TheaterTurn],
+    pub story_nodes: Vec<TheaterStoryNodeDiskRef<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_leaf_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persona_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_name_override: Option<&'a str>,
+    pub author_note: &'a str,
+    pub author_note_depth: usize,
+    pub author_note_role: PromptRole,
+    pub story_summary: &'a str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_summaries: &'a BTreeMap<String, String>,
+    pub chronicles: &'a [TheaterChronicleEntry],
+    pub memory_tables: &'a [TheaterMemoryTable],
+    pub memory_table_enabled: bool,
+    pub memory_table_auto_extract: bool,
+    pub memory_table_update_mode: TheaterMemoryTableUpdateMode,
+    pub compaction: &'a TheaterCompactionSettings,
+    pub stream_output: bool,
+    pub drawing: &'a TheaterDrawingConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_override: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<&'a str>,
+    pub worldbook_ids: &'a [String],
+    pub variables: &'a BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub chat_metadata: &'a serde_json::Map<String, Value>,
+    pub hidden_turn_ids: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_window_anchor_node_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_history_window_anchors: &'a BTreeMap<String, String>,
+    pub persona_analyzer_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persona_analyzer_config: Option<&'a TheaterPersonaAnalyzerConfig>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_persona_dossiers: &'a BTreeMap<String, TheaterBranchPersonaState>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub guest_card_ids: &'a [String],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub speaker_voice_map: &'a BTreeMap<String, String>,
+    pub updated_at: &'a str,
+}
+
+impl<'a> TheaterSessionDiskRef<'a> {
+    pub(super) fn from_session(s: &'a TheaterSession) -> Self {
+        Self {
+            id: &s.id,
+            title: &s.title,
+            card_id: &s.card_id,
+            greeting_index: s.greeting_index,
+            memory_scope: s.memory_scope,
+            flowback_opt_in: s.flowback_opt_in,
+            current_scene_tag: s.current_scene_tag.as_deref(),
+            current_lighting: s.current_lighting.as_deref(),
+            current_bgm_mood: s.current_bgm_mood.as_deref(),
+            current_background_path: s.current_background_path.as_deref(),
+            // Omit derived `turns` on disk whenever `story_nodes` is present; keep for legacy
+            // sessions that only have `turns`.
+            turns: if s.story_nodes.is_empty() {
+                &s.turns
+            } else {
+                &[]
+            },
+            story_nodes: s
+                .story_nodes
+                .iter()
+                .map(TheaterStoryNodeDiskRef::from_node)
+                .collect(),
+            active_leaf_id: s.active_leaf_id.as_deref(),
+            preset_id: s.preset_id.as_deref(),
+            persona_id: s.persona_id.as_deref(),
+            user_name_override: s.user_name_override.as_deref(),
+            author_note: &s.author_note,
+            author_note_depth: s.author_note_depth,
+            author_note_role: s.author_note_role,
+            story_summary: &s.story_summary,
+            branch_summaries: &s.branch_summaries,
+            chronicles: &s.chronicles,
+            memory_tables: &s.memory_tables,
+            memory_table_enabled: s.memory_table_enabled,
+            memory_table_auto_extract: s.memory_table_auto_extract,
+            memory_table_update_mode: s.memory_table_update_mode,
+            compaction: &s.compaction,
+            stream_output: s.stream_output,
+            drawing: &s.drawing,
+            provider_override: s.provider_override.as_deref(),
+            model_override: s.model_override.as_deref(),
+            worldbook_ids: &s.worldbook_ids,
+            variables: &s.variables,
+            chat_metadata: &s.chat_metadata,
+            hidden_turn_ids: &s.hidden_turn_ids,
+            history_window_anchor_node_id: s.history_window_anchor_node_id.as_deref(),
+            branch_history_window_anchors: &s.branch_history_window_anchors,
+            persona_analyzer_enabled: s.persona_analyzer_enabled,
+            persona_analyzer_config: s.persona_analyzer_config.as_ref(),
+            branch_persona_dossiers: &s.branch_persona_dossiers,
+            guest_card_ids: &s.guest_card_ids,
+            speaker_voice_map: &s.speaker_voice_map,
+            updated_at: &s.updated_at,
+        }
+    }
+}
+
 impl TheaterSession {
-    /// Auto-hydrates legacy linear sessions into a linked Story Tree without losing history.
+    /// Canonicalize `stat_data` onto `TheaterStoryNode.stat_data` and strip redundant copies
+    /// from `node.stage_turn.stat_data` so persisted story nodes store `stat_data` only once.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn strip_redundant_node_turn_stat_data(&mut self) {
+        for node in &mut self.story_nodes {
+            if node.stat_data.is_none() {
+                node.stat_data = node.stage_turn.stat_data.take();
+            } else {
+                node.stage_turn.stat_data = None;
+            }
+        }
+    }
+
+    /// Prepare session state for compact storage (deduplicates `stage_turn.stat_data`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn prepare_for_storage(&mut self) {
+        self.strip_redundant_node_turn_stat_data();
+    }
+
+    /// Auto-hydrates legacy linear sessions into a linked Story Tree without losing history,
+    /// backfills `node.stat_data` from legacy `stage_turn.stat_data` when needed,
+    /// and hydrates derived `turns` from `story_nodes` when omitted on disk.
     pub fn ensure_story_tree(&mut self) {
         if !self.story_nodes.is_empty() {
+            for node in &mut self.story_nodes {
+                if node.stat_data.is_none() {
+                    if let Some(legacy_stat) = node.stage_turn.stat_data.clone() {
+                        node.stat_data = Some(legacy_stat);
+                    }
+                }
+            }
             if self.active_leaf_id.is_none() {
                 self.active_leaf_id = self.story_nodes.last().map(|n| n.id.clone());
+            }
+            if self.turns.is_empty() {
+                self.turns = self.turns_for_node_path(self.active_leaf_id.as_deref());
             }
             return;
         }
@@ -301,6 +643,7 @@ impl TheaterSession {
         }
         let mut parent_id: Option<String> = None;
         let mut pending_user: Option<String> = None;
+        let mut pending_user_attachments: Vec<String> = Vec::new();
         let mut pending_user_extra: serde_json::Map<String, Value> = serde_json::Map::new();
         for turn in &self.turns {
             if turn.role == "user" {
@@ -310,18 +653,23 @@ impl TheaterSession {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned);
+                pending_user_attachments = turn.user_attachments.clone();
                 pending_user_extra = turn.extra.clone();
             } else if turn.role == "stage" {
                 let node_id = turn.id.clone();
+                let mut stage_turn = turn.clone();
+                let stat_data = stage_turn.stat_data.take();
                 self.story_nodes.push(TheaterStoryNode {
                     id: node_id.clone(),
                     parent_id: parent_id.clone(),
                     user_input: pending_user.take(),
-                    stage_turn: turn.clone(),
-                    stat_data: turn.stat_data.clone(),
+                    user_attachments: std::mem::take(&mut pending_user_attachments),
+                    stage_turn,
+                    stat_data,
                     memory_tables: None,
                     variables: None,
                     lorebook_state: None,
+                    chat_metadata: None,
                     extra: std::mem::take(&mut pending_user_extra),
                     created_at: turn.created_at.clone(),
                 });
@@ -354,15 +702,18 @@ impl TheaterSession {
     pub fn turns_for_node_path(&self, leaf_id: Option<&str>) -> Vec<TheaterTurn> {
         let mut out = Vec::new();
         for node in self.path_to_node(leaf_id) {
-            if let Some(prompt) = &node.user_input {
+            if node.user_input.is_some() || !node.user_attachments.is_empty() {
                 out.push(TheaterTurn {
                     id: format!("user_{}", node.id),
                     role: "user".into(),
-                    user_input: Some(prompt.clone()),
+                    user_input: node.user_input.clone(),
+                    user_attachments: node.user_attachments.clone(),
                     beats: Vec::new(),
                     suggested_actions: Vec::new(),
                     background_path: node.stage_turn.background_path.clone(),
                     cg_path: None,
+                    cg_prompt: None,
+                    inline_illustrations: Vec::new(),
                     thinking_text: None,
                     metrics: None,
                     stat_data: None,
@@ -372,6 +723,7 @@ impl TheaterSession {
                 });
             }
             let mut stage = node.stage_turn;
+            stage.stat_data = node.stat_data.clone().or(stage.stat_data);
             if stage.extra.is_empty() && node.user_input.is_none() && !node.extra.is_empty() {
                 stage.extra = node.extra;
             }
@@ -442,19 +794,41 @@ impl TheaterSession {
     }
 
     pub fn resolve_branch_memory_tables(&self, leaf_id: Option<&str>) -> Vec<TheaterMemoryTable> {
-        self.path_to_node(leaf_id)
+        if let Some(found) = self
+            .path_to_node(leaf_id)
             .into_iter()
             .rev()
             .find_map(|n| n.memory_tables)
-            .unwrap_or_else(|| self.memory_tables.clone())
+        {
+            return found;
+        }
+        // If branch-scoped snapshots exist anywhere in the story tree, an ancestor-less branch
+        // must NOT inherit another branch's session-level `memory_tables`.
+        if self.story_nodes.iter().any(|n| n.memory_tables.is_some()) {
+            return if self.memory_table_enabled {
+                default_theater_memory_tables()
+            } else {
+                Vec::new()
+            };
+        }
+        self.memory_tables.clone()
     }
 
     pub fn resolve_branch_variables(&self, leaf_id: Option<&str>) -> BTreeMap<String, String> {
-        self.path_to_node(leaf_id)
+        if let Some(found) = self
+            .path_to_node(leaf_id)
             .into_iter()
             .rev()
             .find_map(|n| n.variables)
-            .unwrap_or_else(|| self.variables.clone())
+        {
+            return found;
+        }
+        // If branch-scoped variable snapshots exist in the tree, switching to a fresh/root branch
+        // with no ancestor snapshot must reset cleanly instead of leaking another branch's variables.
+        if self.story_nodes.iter().any(|n| n.variables.is_some()) {
+            return BTreeMap::new();
+        }
+        self.variables.clone()
     }
 
     pub fn resolve_branch_lorebook_state(&self, leaf_id: Option<&str>) -> LorebookTemporalState {
@@ -463,6 +837,29 @@ impl TheaterSession {
             .rev()
             .find_map(|n| n.lorebook_state)
             .unwrap_or_default()
+    }
+
+    /// Resolve the active branch's `chat_metadata` snapshot by walking ancestry from `leaf_id`.
+    /// When any story node carries a branch-scoped `chat_metadata` snapshot, an ancestor-less
+    /// branch resets cleanly to an empty map instead of leaking another branch's metadata;
+    /// otherwise falls back to legacy session-level `self.chat_metadata`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn resolve_branch_chat_metadata(
+        &self,
+        leaf_id: Option<&str>,
+    ) -> serde_json::Map<String, Value> {
+        if let Some(found) = self
+            .path_to_node(leaf_id)
+            .into_iter()
+            .rev()
+            .find_map(|n| n.chat_metadata)
+        {
+            return found;
+        }
+        if self.story_nodes.iter().any(|n| n.chat_metadata.is_some()) {
+            return serde_json::Map::new();
+        }
+        self.chat_metadata.clone()
     }
 
     /// Resolve the active branch's dynamic persona dossier state by walking ancestry from
@@ -508,13 +905,30 @@ impl TheaterSession {
             .find_map(|t| t.background_path.clone());
         if let Some(branch_tables) = path.iter().rev().find_map(|n| n.memory_tables.clone()) {
             self.memory_tables = branch_tables;
+        } else {
+            self.memory_tables = if self.memory_table_enabled {
+                default_theater_memory_tables()
+            } else {
+                Vec::new()
+            };
         }
         if let Some(branch_vars) = path.iter().rev().find_map(|n| n.variables.clone()) {
             self.variables = branch_vars;
+        } else {
+            self.variables.clear();
         }
-        if !self.branch_summaries.is_empty() {
-            self.story_summary = self.resolve_branch_story_summary(self.active_leaf_id.as_deref());
+        if self.story_nodes.iter().any(|n| n.chat_metadata.is_some()) {
+            self.chat_metadata = path
+                .iter()
+                .rev()
+                .find_map(|n| n.chat_metadata.clone())
+                .unwrap_or_default();
         }
+        self.story_summary = path
+            .iter()
+            .rev()
+            .find_map(|n| self.branch_summaries.get(&n.id).cloned())
+            .unwrap_or_default();
         let ordered_ids: Vec<&str> = path.iter().map(|n| n.id.as_str()).collect();
         if !self.branch_history_window_anchors.is_empty() || self.history_window_anchor_node_id.is_some() {
             self.history_window_anchor_node_id = self
@@ -774,13 +1188,44 @@ pub(super) fn hash_json_streaming<T: Serialize>(value: &T) -> u64 {
     w.0
 }
 
+pub(super) fn is_windows_reserved_stem(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or(stem);
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub(super) fn safe_entity_filename(id: &str) -> String {
-    let mut slug = String::with_capacity(id.len().min(64));
-    let mut exact_safe = !id.is_empty() && id.len() <= 64;
+    let mut slug = String::with_capacity(id.len().min(48));
+    let mut exact_safe = !id.is_empty() && id.len() <= 48;
     for ch in id.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' {
             if slug.len() < 48 {
                 slug.push(ch);
+            } else {
+                exact_safe = false;
             }
         } else {
             exact_safe = false;
@@ -792,6 +1237,9 @@ pub(super) fn safe_entity_filename(id: &str) -> String {
     if slug.is_empty() || slug == "." || slug == ".." || slug.ends_with('.') {
         exact_safe = false;
         slug = "item".to_string();
+    } else if is_windows_reserved_stem(&slug) {
+        exact_safe = false;
+        slug = format!("_{slug}");
     }
     if exact_safe {
         format!("{slug}.json")
@@ -802,21 +1250,92 @@ pub(super) fn safe_entity_filename(id: &str) -> String {
     }
 }
 
+static ATOMIC_TMP_NONCE: AtomicU64 = AtomicU64::new(1);
+
+fn unique_atomic_tmp_path(path: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let nonce = ATOMIC_TMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let mut file_name = path
+        .file_name()
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| std::ffi::OsString::from("data.json"));
+    file_name.push(format!(".{pid}.{nonce}.tmp"));
+    path.with_file_name(file_name)
+}
+
 pub(super) fn write_atomic_compact_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
-    let tmp = path.with_extension("json.tmp");
+    let tmp = unique_atomic_tmp_path(path);
     std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
+}
+
+pub(super) fn write_atomic_compact_json_hashed<T: Serialize>(path: &Path, value: &T) -> Result<u64> {
+    let bytes = serde_json::to_vec(value)?;
+    let hash = fnv1a_bytes(&bytes);
+    let tmp = unique_atomic_tmp_path(path);
+    std::fs::write(&tmp, bytes)?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    Ok(hash)
 }
 
 #[derive(Debug, Default)]
 pub(super) struct SplitStorageTracker {
     pub(super) migrated: bool,
     pub(super) meta_hash: Option<u64>,
-    pub(super) card_hashes: std::collections::HashMap<String, (String, u64)>,
-    pub(super) session_hashes: std::collections::HashMap<String, (String, u64)>,
-    pub(super) preset_hashes: std::collections::HashMap<String, (String, u64)>,
+    pub(super) card_files: std::collections::HashMap<String, (String, u64)>,
+    pub(super) session_files: std::collections::HashMap<String, (String, u64)>,
+    pub(super) preset_files: std::collections::HashMap<String, (String, u64)>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(super) struct DirtyCatalogSet {
+    pub(super) dirty_card_ids: std::collections::HashSet<String>,
+    pub(super) dirty_session_ids: std::collections::HashSet<String>,
+    pub(super) dirty_preset_ids: std::collections::HashSet<String>,
+    pub(super) meta_dirty: bool,
+    pub(super) full_rescan: bool,
+}
+
+impl DirtyCatalogSet {
+    pub(super) fn is_empty(&self) -> bool {
+        !self.full_rescan
+            && !self.meta_dirty
+            && self.dirty_card_ids.is_empty()
+            && self.dirty_session_ids.is_empty()
+            && self.dirty_preset_ids.is_empty()
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.dirty_card_ids.clear();
+        self.dirty_session_ids.clear();
+        self.dirty_preset_ids.clear();
+        self.meta_dirty = false;
+        self.full_rescan = false;
+    }
+
+    pub(super) fn merge_from(&mut self, other: DirtyCatalogSet) {
+        self.dirty_card_ids.extend(other.dirty_card_ids);
+        self.dirty_session_ids.extend(other.dirty_session_ids);
+        self.dirty_preset_ids.extend(other.dirty_preset_ids);
+        self.meta_dirty |= other.meta_dirty;
+        self.full_rescan |= other.full_rescan;
+    }
+}
+
+pub(super) struct DirtyCatalogSnapshot {
+    pub(super) cards: Vec<(String, Option<CharacterCard>)>,
+    pub(super) sessions: Vec<(String, Option<TheaterSession>)>,
+    pub(super) presets: Vec<(String, Option<TheaterPreset>)>,
+    pub(super) meta: Option<TheaterCatalogMetaOwned>,
+    pub(super) full_catalog: Option<TheaterCatalog>,
 }
 
 #[derive(Debug, Clone)]
@@ -876,7 +1395,7 @@ impl<'a> TheaterCatalogMetaRef<'a> {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TheaterCatalogMetaOwned {
     #[serde(default)]
@@ -888,9 +1407,9 @@ pub(super) struct TheaterCatalogMetaOwned {
     #[serde(default)]
     pub(super) preset_order: Vec<String>,
     /// Legacy inline presets array kept for automatic one-shot migration into `presets/<id>.json`.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub(super) presets: Vec<TheaterPreset>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) active_preset_id: Option<String>,
     #[serde(default)]
     pub(super) worldbooks: Vec<Worldbook>,
@@ -900,7 +1419,7 @@ pub(super) struct TheaterCatalogMetaOwned {
     pub(super) model_profiles: Vec<TheaterModelProfile>,
     #[serde(default)]
     pub(super) personas: Vec<UserPersona>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) default_persona_id: Option<String>,
     #[serde(default)]
     pub(super) card_persona_prefs: BTreeMap<String, TheaterCardPersonaPref>,
@@ -918,6 +1437,32 @@ pub(super) struct TheaterCatalogMetaOwned {
     pub(super) global_vars: BTreeMap<String, String>,
     #[serde(default)]
     pub(super) subscriptions: Vec<TheaterAssetSubscription>,
+}
+
+impl TheaterCatalogMetaOwned {
+    pub(super) fn from_catalog(catalog: &TheaterCatalog) -> Self {
+        Self {
+            version: catalog.version,
+            card_order: catalog.cards.iter().map(|c| c.id.clone()).collect(),
+            session_order: catalog.sessions.iter().map(|s| s.id.clone()).collect(),
+            preset_order: catalog.presets.iter().map(|p| p.id.clone()).collect(),
+            presets: Vec::new(),
+            active_preset_id: catalog.active_preset_id.clone(),
+            worldbooks: catalog.worldbooks.clone(),
+            regex_scripts: catalog.regex_scripts.clone(),
+            model_profiles: catalog.model_profiles.clone(),
+            personas: catalog.personas.clone(),
+            default_persona_id: catalog.default_persona_id.clone(),
+            card_persona_prefs: catalog.card_persona_prefs.clone(),
+            card_worldbook_prefs: catalog.card_worldbook_prefs.clone(),
+            card_render_mode_prefs: catalog.card_render_mode_prefs.clone(),
+            card_gallery_dirs: catalog.card_gallery_dirs.clone(),
+            inject_typography_guide: catalog.inject_typography_guide,
+            card_vars: catalog.card_vars.clone(),
+            global_vars: catalog.global_vars.clone(),
+            subscriptions: catalog.subscriptions.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -1062,6 +1607,222 @@ fn wrap_fallback_tool_field(val: &str, tag: Option<&str>) -> String {
     format!("<{tag}>\n{trimmed}\n</{tag}>")
 }
 
+const FALLBACK_TOOL_CALL_FIELDS: &[(&str, Option<&str>)] = &[
+    ("think_nya", Some("think_nya")),
+    ("game_content", Some("game")),
+    ("game", Some("game")),
+    ("story_body", Some("game")),
+    ("content", None),
+    ("reply", None),
+    ("text", None),
+    ("extra", None),
+    ("options", Some("options")),
+    ("summary", Some("summary")),
+    ("comment", Some("comment")),
+];
+
+/// Decode a JSON string literal starting immediately after its opening `"` quote,
+/// stopping at either the closing unescaped `"` or EOF (for mid-stream truncated tool calls).
+/// Returns `(decoded_string, next_byte_index_after_closing_quote_or_len)`.
+fn decode_partial_json_string(raw: &str, start: usize) -> (String, usize) {
+    let bytes = raw.as_bytes();
+    let mut i = start;
+    let mut out = String::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            return (out, i + 1);
+        }
+        if b == b'\\' {
+            i += 1;
+            if i >= bytes.len() {
+                // Truncated mid-escape at EOF; drop dangling backslash cleanly.
+                break;
+            }
+            match bytes[i] {
+                b'"' => {
+                    out.push('"');
+                    i += 1;
+                }
+                b'\\' => {
+                    out.push('\\');
+                    i += 1;
+                }
+                b'/' => {
+                    out.push('/');
+                    i += 1;
+                }
+                b'b' => {
+                    out.push('\u{0008}');
+                    i += 1;
+                }
+                b'f' => {
+                    out.push('\u{000C}');
+                    i += 1;
+                }
+                b'n' => {
+                    out.push('\n');
+                    i += 1;
+                }
+                b'r' => {
+                    out.push('\r');
+                    i += 1;
+                }
+                b't' => {
+                    out.push('\t');
+                    i += 1;
+                }
+                b'u' => {
+                    if i + 5 > bytes.len() {
+                        // Truncated mid-\uXXXX at EOF; stop cleanly.
+                        break;
+                    }
+                    let hex_str = &raw[i + 1..i + 5];
+                    if let Ok(code) = u16::from_str_radix(hex_str, 16) {
+                        i += 5;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            // High surrogate: look ahead for \uXXXX low surrogate.
+                            if i + 6 <= bytes.len()
+                                && bytes[i] == b'\\'
+                                && bytes[i + 1] == b'u'
+                            {
+                                if let Ok(low) = u16::from_str_radix(&raw[i + 2..i + 6], 16) {
+                                    if (0xDC00..=0xDFFF).contains(&low) {
+                                        if let Some(Ok(ch)) =
+                                            char::decode_utf16([code, low]).next()
+                                        {
+                                            out.push(ch);
+                                        }
+                                        i += 6;
+                                        continue;
+                                    }
+                                }
+                            } else {
+                                // Truncated surrogate pair at EOF.
+                                break;
+                            }
+                        } else if let Some(ch) = char::from_u32(u32::from(code)) {
+                            out.push(ch);
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                _ => {
+                    // Unknown escape: consume next full UTF-8 char.
+                    let ch = raw[i..].chars().next().unwrap_or_default();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap_or_default();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    (out, bytes.len())
+}
+
+/// Skip a non-string JSON value (object, array, number, bool, null) starting at `start`,
+/// returning the byte index immediately after it (or `raw.len()` if truncated).
+fn skip_partial_json_non_string_value(raw: &str, start: usize) -> usize {
+    let bytes = raw.as_bytes();
+    let mut i = start;
+    if i >= bytes.len() {
+        return bytes.len();
+    }
+    match bytes[i] {
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut in_str = false;
+            let mut escaped = false;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if in_str {
+                    if escaped {
+                        escaped = false;
+                    } else if b == b'\\' {
+                        escaped = true;
+                    } else if b == b'"' {
+                        in_str = false;
+                    }
+                } else {
+                    match b {
+                        b'"' => in_str = true,
+                        b'{' | b'[' => depth += 1,
+                        b'}' | b']' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                return i + 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                i += 1;
+            }
+            bytes.len()
+        }
+        _ => {
+            while i < bytes.len() && !matches!(bytes[i], b',' | b'}' | b']') {
+                i += 1;
+            }
+            i
+        }
+    }
+}
+
+/// Extract top-level string fields from a potentially truncated streaming JSON object
+/// (e.g. `{"think_nya":"...","game_content":"prose...` interrupted mid-stream).
+pub(super) fn extract_partial_json_string_fields(raw: &str) -> Vec<(String, String)> {
+    let mut fields = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'{' {
+        return fields;
+    }
+    i += 1;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'}' {
+            break;
+        }
+        if bytes[i] != b'"' {
+            break;
+        }
+        let (key, after_key) = decode_partial_json_string(raw, i + 1);
+        i = after_key;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b':' {
+            // Key itself was truncated before `:`.
+            break;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'"' {
+            let (val, after_val) = decode_partial_json_string(raw, i + 1);
+            fields.push((key, val));
+            i = after_val;
+        } else {
+            i = skip_partial_json_non_string_value(raw, i);
+        }
+    }
+    fields
+}
+
 pub(super) fn fallback_extract_tool_call_text(calls: &[Value]) -> String {
     let mut parts = Vec::new();
     for call in calls {
@@ -1071,17 +1832,7 @@ pub(super) fn fallback_extract_tool_call_text(calls: &[Value]) -> String {
             .and_then(Value::as_str)
             .unwrap_or("");
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw_args) {
-            for (key, tag) in [
-                ("think_nya", Some("think_nya")),
-                ("game_content", Some("game")),
-                ("game", Some("game")),
-                ("story_body", Some("game")),
-                ("content", None),
-                ("extra", None),
-                ("options", Some("options")),
-                ("summary", Some("summary")),
-                ("comment", Some("comment")),
-            ] {
+            for &(key, tag) in FALLBACK_TOOL_CALL_FIELDS {
                 if let Some(val) = map.get(key).and_then(Value::as_str) {
                     let wrapped = wrap_fallback_tool_field(val, tag);
                     if !wrapped.is_empty() {
@@ -1089,8 +1840,26 @@ pub(super) fn fallback_extract_tool_call_text(calls: &[Value]) -> String {
                     }
                 }
             }
-        } else if !raw_args.trim().is_empty() {
-            parts.push(raw_args.trim().to_string());
+        } else {
+            let trimmed = raw_args.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with('{') {
+                // Mid-stream cancelled / truncated JSON tool-call arguments: extract decoded
+                // string fields cleanly and never leak raw JSON syntax into raw_output/beats.
+                let partial_fields = extract_partial_json_string_fields(trimmed);
+                for &(key, tag) in FALLBACK_TOOL_CALL_FIELDS {
+                    if let Some((_, val)) = partial_fields.iter().find(|(k, _)| k == key) {
+                        let wrapped = wrap_fallback_tool_field(val, tag);
+                        if !wrapped.is_empty() {
+                            parts.push(wrapped);
+                        }
+                    }
+                }
+            } else {
+                parts.push(trimmed.to_string());
+            }
         }
     }
     parts.join("\n\n")
@@ -1119,6 +1888,7 @@ pub(super) struct CachedPreparedTurn {
     pub session_id: String,
     pub mode: String,
     pub assembled: crate::service::performance::AssembledPrompt,
+    pub initial_local_vars: BTreeMap<String, String>,
     pub local_vars: BTreeMap<String, String>,
     pub global_vars: BTreeMap<String, String>,
     pub lorebook_state: LorebookTemporalState,
@@ -1208,29 +1978,94 @@ pub(super) fn parse_prepared_request_override(payload: &Value) -> Option<Theater
             .filter(|v| !v.is_null());
         let response_format = obj.get("response_format").cloned().filter(|v| !v.is_null());
         let json_schema = obj.get("json_schema").cloned().filter(|v| !v.is_null());
-        let reasoning_effort = obj
-            .get("reasoning_effort")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        let stop: Vec<String> = obj
-            .get("stop")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let explicit_effort_cleared = obj
+            .get("reasoning_effort_cleared")
+            .or_else(|| obj.get("__elaina_reasoning_effort_cleared"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let (reasoning_effort, reasoning_effort_cleared) = match obj.get("reasoning_effort") {
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    (None, true)
+                } else {
+                    (Some(trimmed.to_string()), false)
+                }
+            }
+            Some(Value::Null) => (None, true),
+            Some(_) => (None, explicit_effort_cleared),
+            None => {
+                // `prepare_turn` populates `request.reasoning_effort` alongside `model` and
+                // `chat_completion_source` whenever the preset defines `reasoning_effort`.
+                // When a full prepared request comes back without `reasoning_effort` (e.g.
+                // Meowssiah FRP executing `delete request.reasoning_effort`), treat it as
+                // explicitly cleared so `apply_sampling_params` does not re-inject it.
+                let is_full_prepared_request = obj.contains_key("chat_completion_source")
+                    || obj.contains_key("model")
+                    || out.prepare_token.is_some();
+                (None, explicit_effort_cleared || is_full_prepared_request)
+            }
+        };
+        let stop: Vec<String> = match obj.get("stop") {
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect(),
+            Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
+            _ => Vec::new(),
+        };
+        let temperature = obj
+            .get("temperature")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite());
+        let top_p = obj
+            .get("top_p")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite());
+        let top_k = obj
+            .get("top_k")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0);
+        let max_tokens = obj
+            .get("max_tokens")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0);
+        let frequency_penalty = obj
+            .get("frequency_penalty")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite());
+        let presence_penalty = obj
+            .get("presence_penalty")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite());
+        let repetition_penalty = obj
+            .get("repetition_penalty")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0);
+        let min_p = obj
+            .get("min_p")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0);
         if tools.is_some()
             || tool_choice.is_some()
             || tool_config.is_some()
             || response_format.is_some()
             || json_schema.is_some()
             || reasoning_effort.is_some()
+            || reasoning_effort_cleared
             || !stop.is_empty()
+            || temperature.is_some()
+            || top_p.is_some()
+            || top_k.is_some()
+            || max_tokens.is_some()
+            || frequency_penalty.is_some()
+            || presence_penalty.is_some()
+            || repetition_penalty.is_some()
+            || min_p.is_some()
         {
             out.extras = Some(TheaterRequestExtras {
                 tools,
@@ -1239,7 +2074,16 @@ pub(super) fn parse_prepared_request_override(payload: &Value) -> Option<Theater
                 response_format,
                 json_schema,
                 reasoning_effort,
+                reasoning_effort_cleared,
                 stop,
+                temperature,
+                top_p,
+                top_k,
+                max_tokens,
+                frequency_penalty,
+                presence_penalty,
+                repetition_penalty,
+                min_p,
             });
         }
     }
@@ -1250,6 +2094,7 @@ pub(super) struct PendingSendFinalization {
     pub(super) session_id: String,
     pub(super) preset_id: String,
     pub(super) user_text: String,
+    pub(super) user_attachments: Vec<String>,
     pub(super) turn_id: String,
     pub(super) session: TheaterSession,
     pub(super) card: CharacterCard,
@@ -1261,11 +2106,13 @@ pub(super) struct PendingSendFinalization {
     pub(super) voice_lang: String,
     pub(super) context_turns: Vec<TheaterTurn>,
     pub(super) branch_memory_tables: Vec<TheaterMemoryTable>,
+    pub(super) initial_local_vars: BTreeMap<String, String>,
     pub(super) local_vars: BTreeMap<String, String>,
     pub(super) initial_global_vars: BTreeMap<String, String>,
     pub(super) global_vars: BTreeMap<String, String>,
     pub(super) chat_metadata_update: Option<serde_json::Map<String, Value>>,
     pub(super) chat_extra_updates: BTreeMap<String, serde_json::Map<String, Value>>,
+    pub(super) pending_storage_mutations: BTreeMap<String, Option<String>>,
     pub(super) next_history_window_anchor_node_id: Option<String>,
     pub(super) lorebook_state: LorebookTemporalState,
     pub(super) merged_regex: Vec<RegexScript>,
@@ -1307,11 +2154,13 @@ pub(super) struct PendingContinueFinalization {
     pub(super) existing_thinking: Option<String>,
     pub(super) context_turns: Vec<TheaterTurn>,
     pub(super) branch_memory_tables: Vec<TheaterMemoryTable>,
+    pub(super) initial_local_vars: BTreeMap<String, String>,
     pub(super) local_vars: BTreeMap<String, String>,
     pub(super) initial_global_vars: BTreeMap<String, String>,
     pub(super) global_vars: BTreeMap<String, String>,
     pub(super) chat_metadata_update: Option<serde_json::Map<String, Value>>,
     pub(super) chat_extra_updates: BTreeMap<String, serde_json::Map<String, Value>>,
+    pub(super) pending_storage_mutations: BTreeMap<String, Option<String>>,
     pub(super) next_history_window_anchor_node_id: Option<String>,
     pub(super) lorebook_state: LorebookTemporalState,
     pub(super) merged_regex: Vec<RegexScript>,
@@ -1331,5 +2180,611 @@ pub(super) struct PendingContinueFinalization {
 pub(super) enum PendingTurnFinalization {
     Send(Box<PendingSendFinalization>),
     Continue(Box<PendingContinueFinalization>),
+}
+
+pub(super) struct PendingFinalizationEntry {
+    pub(super) session_id: String,
+    pub(super) payload: PendingTurnFinalization,
+    pub(super) _flight_guard: SessionInFlightGuard,
+    pub(super) created_at: std::time::Instant,
+}
+
+#[cfg(test)]
+mod disk_persistence_tests {
+    use super::*;
+
+    #[test]
+    fn session_disk_ref_omits_derived_turns_and_prompt_trace_and_hydrates_on_load() {
+        let now = Utc::now().to_rfc3339();
+        let stage_turn = TheaterTurn {
+            id: "node_1".into(),
+            role: "stage".into(),
+            user_input: None,
+            user_attachments: Vec::new(),
+            beats: vec![StageBeat {
+                schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                sequence: 1,
+                surface: StageSurface::Theater,
+                speaker_id: "Elaina".into(),
+                display_text: "夜风拂过石桥。".into(),
+                speech_text: String::new(),
+                speech_language: "zh".into(),
+                emotion: "calm".into(),
+                motion: "none".into(),
+                posture: None,
+                pause_after_ms: 0,
+                presence_level: PresenceLevel::L3Dialogue,
+                camera: None,
+                scene_directive: None,
+                final_beat: true,
+            }],
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            cg_prompt: None,
+            inline_illustrations: Vec::new(),
+            thinking_text: None,
+            metrics: None,
+            stat_data: None,
+            raw_output: Some("夜风拂过石桥。".into()),
+            extra: serde_json::Map::new(),
+            created_at: now.clone(),
+        };
+        let mut sess = TheaterSession {
+            id: "sess_disk_1".into(),
+            title: "磁盘精简测试".into(),
+            card_id: "card_1".into(),
+            greeting_index: None,
+            memory_scope: MemoryScope::Isolated,
+            flowback_opt_in: false,
+            current_scene_tag: Some("bridge".into()),
+            current_lighting: None,
+            current_bgm_mood: None,
+            current_background_path: None,
+            turns: vec![stage_turn.clone()],
+            story_nodes: vec![TheaterStoryNode {
+                id: "node_1".into(),
+                parent_id: None,
+                user_input: Some("你好".into()),
+                user_attachments: vec!["Data/Theater/Attachments/sess_disk_1/sample.png".into()],
+                stage_turn,
+                stat_data: None,
+                memory_tables: None,
+                variables: None,
+                lorebook_state: None,
+                chat_metadata: None,
+                extra: serde_json::Map::new(),
+                created_at: now.clone(),
+            }],
+            active_leaf_id: Some("node_1".into()),
+            preset_id: None,
+            persona_id: None,
+            user_name_override: None,
+            author_note: String::new(),
+            author_note_depth: 4,
+            author_note_role: PromptRole::System,
+            story_summary: String::new(),
+            branch_summaries: BTreeMap::new(),
+            chronicles: Vec::new(),
+            memory_tables: Vec::new(),
+            memory_table_enabled: false,
+            memory_table_auto_extract: true,
+            memory_table_update_mode: TheaterMemoryTableUpdateMode::Sidecar,
+            compaction: TheaterCompactionSettings::default(),
+            stream_output: true,
+            drawing: TheaterDrawingConfig::default(),
+            provider_override: None,
+            model_override: None,
+            worldbook_ids: Vec::new(),
+            variables: BTreeMap::new(),
+            chat_metadata: serde_json::Map::new(),
+            hidden_turn_ids: Vec::new(),
+            history_window_anchor_node_id: None,
+            branch_history_window_anchors: BTreeMap::new(),
+            persona_analyzer_enabled: false,
+            persona_analyzer_config: None,
+            branch_persona_dossiers: BTreeMap::new(),
+            guest_card_ids: vec!["guest_1".into()],
+            speaker_voice_map: BTreeMap::from([("酒保".into(), "zm_yunxi".into())]),
+            last_prompt_trace: Some(PromptAssemblyTrace {
+                preset_id: "p1".into(),
+                preset_name: "P".into(),
+                output_mode: OutputProtocolMode::DirectNarrative,
+                total_chars: 100,
+                estimated_tokens: 50,
+                context_budget_tokens: 4000,
+                history_turns_included: 1,
+                lorebook_hits: Vec::new(),
+                applied_regex_names: Vec::new(),
+                warnings: Vec::new(),
+                messages: Vec::new(),
+            }),
+            updated_at: now,
+        };
+        sess.rebuild_active_turns();
+        assert_eq!(sess.turns.len(), 2);
+
+        let disk_json = serde_json::to_value(TheaterSessionDiskRef::from_session(&sess)).unwrap();
+        assert!(disk_json.get("turns").is_none(), "derived turns must be omitted on disk");
+        assert!(
+            disk_json.get("lastPromptTrace").is_none(),
+            "lastPromptTrace must be omitted on disk"
+        );
+
+        let mut loaded: TheaterSession = serde_json::from_value(disk_json).unwrap();
+        assert!(loaded.turns.is_empty());
+        loaded.ensure_story_tree();
+        assert_eq!(loaded.turns.len(), 2);
+        assert_eq!(loaded.turns[0].user_input.as_deref(), Some("你好"));
+        assert_eq!(
+            loaded.turns[0].user_attachments,
+            vec!["Data/Theater/Attachments/sess_disk_1/sample.png".to_string()]
+        );
+        assert_eq!(loaded.guest_card_ids, vec!["guest_1".to_string()]);
+        assert_eq!(
+            loaded.speaker_voice_map.get("酒保").map(String::as_str),
+            Some("zm_yunxi")
+        );
+        assert_eq!(loaded.turns[1].id, "node_1");
+    }
+
+    #[test]
+    fn safe_entity_filename_avoids_truncation_collisions_and_windows_reserved_names() {
+        let prefix = "a".repeat(48);
+        let id_a = format!("{prefix}_alpha_suffix");
+        let id_b = format!("{prefix}_beta_suffix");
+        assert!(id_a.len() <= 64 && id_b.len() <= 64);
+        let f_a = safe_entity_filename(&id_a);
+        let f_b = safe_entity_filename(&id_b);
+        assert_ne!(
+            f_a, f_b,
+            "IDs of length 49..=64 sharing a 48-char prefix must not collide: {f_a} vs {f_b}"
+        );
+
+        // Short exact-safe ID stays human-readable without hash suffix.
+        assert_eq!(safe_entity_filename("card_elaina_01"), "card_elaina_01.json");
+
+        // Windows reserved device stems must be prefixed and hashed regardless of case or extension.
+        for reserved in ["CON", "con", "PRN", "aux", "NUL", "COM1", "com9", "LPT1", "lpt9", "CON.foo"] {
+            let f = safe_entity_filename(reserved);
+            assert!(
+                f.starts_with('_') && f.ends_with(".json"),
+                "reserved ID '{reserved}' must be safely prefixed & hashed, got '{f}'"
+            );
+            assert!(!is_windows_reserved_stem(f.strip_suffix(".json").unwrap()));
+        }
+    }
+
+    #[test]
+    fn rebuild_active_turns_resets_stale_branch_state_when_active_path_has_no_snapshots() {
+        let now = Utc::now().to_rfc3339();
+        let stage_turn = TheaterTurn {
+            id: "root".into(),
+            role: "stage".into(),
+            user_input: None,
+            user_attachments: Vec::new(),
+            beats: Vec::new(),
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            cg_prompt: None,
+            inline_illustrations: Vec::new(),
+            thinking_text: None,
+            metrics: None,
+            stat_data: None,
+            raw_output: None,
+            extra: serde_json::Map::new(),
+            created_at: now.clone(),
+        };
+        let mut stale_tables = default_theater_memory_tables();
+        stale_tables[0].rows.push(vec!["deleted_branch_row".into()]);
+        let mut stale_vars = BTreeMap::new();
+        stale_vars.insert("branch_key".into(), "stale_value".into());
+
+        let mut sess = TheaterSession {
+            id: "sess_reset_test".into(),
+            title: "t".into(),
+            card_id: "c".into(),
+            greeting_index: None,
+            memory_scope: MemoryScope::Isolated,
+            flowback_opt_in: false,
+            current_scene_tag: None,
+            current_lighting: None,
+            current_bgm_mood: None,
+            current_background_path: None,
+            turns: Vec::new(),
+            story_nodes: vec![TheaterStoryNode {
+                id: "root".into(),
+                parent_id: None,
+                user_input: None,
+                user_attachments: Vec::new(),
+                stage_turn,
+                stat_data: None,
+                memory_tables: None,
+                variables: None,
+                lorebook_state: None,
+                chat_metadata: None,
+                extra: serde_json::Map::new(),
+                created_at: now.clone(),
+            }],
+            active_leaf_id: Some("root".into()),
+            preset_id: None,
+            persona_id: None,
+            user_name_override: None,
+            author_note: String::new(),
+            author_note_depth: 4,
+            author_note_role: PromptRole::System,
+            story_summary: "stale summary from deleted branch".into(),
+            branch_summaries: BTreeMap::new(),
+            chronicles: Vec::new(),
+            memory_tables: stale_tables,
+            memory_table_enabled: true,
+            memory_table_auto_extract: true,
+            memory_table_update_mode: TheaterMemoryTableUpdateMode::Sidecar,
+            compaction: TheaterCompactionSettings::default(),
+            stream_output: true,
+            drawing: TheaterDrawingConfig::default(),
+            provider_override: None,
+            model_override: None,
+            worldbook_ids: Vec::new(),
+            variables: stale_vars,
+            chat_metadata: serde_json::Map::new(),
+            hidden_turn_ids: Vec::new(),
+            history_window_anchor_node_id: None,
+            branch_history_window_anchors: BTreeMap::new(),
+            persona_analyzer_enabled: false,
+            persona_analyzer_config: None,
+            branch_persona_dossiers: BTreeMap::new(),
+            guest_card_ids: Vec::new(),
+            speaker_voice_map: BTreeMap::new(),
+            last_prompt_trace: None,
+            updated_at: now,
+        };
+
+        sess.rebuild_active_turns();
+        assert!(sess.story_summary.is_empty(), "stale story_summary must be cleared");
+        assert!(sess.variables.is_empty(), "stale variables must be cleared");
+        assert!(
+            sess.memory_tables.iter().all(|t| t.rows.is_empty()),
+            "stale memory_tables rows must be reset to clean defaults"
+        );
+    }
+
+    #[test]
+    fn fallback_extract_tool_call_text_recovers_partial_json_mid_stream() {
+        // 1. Mid-stream truncated JSON with escaped quotes, newlines, and trailing backslash
+        let truncated_call = json!({
+            "id": "call_1",
+            "name": "soliumbra_reply",
+            "arguments": "{\"think_nya\":\"先想一想\\n下一步\",\"game_content\":\"夜风微凉，她轻声说：\\\"别回头。\\\"\\n接着推开门\\"
+        });
+        let extracted = fallback_extract_tool_call_text(&[truncated_call]);
+        assert!(
+            extracted.contains("<think_nya>\n先想一想\n下一步\n</think_nya>"),
+            "decoded think_nya must be preserved: {extracted}"
+        );
+        assert!(
+            extracted.contains("<game>\n夜风微凉，她轻声说：\"别回头。\"\n接着推开门\n</game>"),
+            "truncated game_content must unescape cleanly without trailing backslash: {extracted}"
+        );
+        assert!(
+            !extracted.contains("\"game_content\""),
+            "must never leak raw truncated JSON syntax: {extracted}"
+        );
+
+        // 2. Truncated right inside the key name before any value -> returns empty, never raw JSON
+        let early_truncated = json!({
+            "id": "call_2",
+            "arguments": "{\"think_"
+        });
+        assert!(
+            fallback_extract_tool_call_text(&[early_truncated]).is_empty(),
+            "early truncated JSON key must not leak raw JSON"
+        );
+
+        // 3. Truncated `reply` / `text` with \uXXXX escapes
+        let reply_truncated = json!({
+            "arguments": "{\"meta\":{\"k\":1},\"reply\":\"Hello \\u4e16\\u754c\\nline2"
+        });
+        assert_eq!(
+            fallback_extract_tool_call_text(&[reply_truncated]),
+            "Hello 世界\nline2"
+        );
+    }
+
+    #[test]
+    fn parse_prepared_request_override_preserves_sampling_and_reasoning_effort_deletion() {
+        // 1. Meowssiah FRP deletes `request.reasoning_effort` and mutates sampling params
+        let payload = json!({
+            "prepare_token": "prep_123",
+            "prepared_request": {
+                "model": "gemini-4-hydrogen",
+                "chat_completion_source": "makersuite",
+                "messages": [{"role": "user", "content": "hi"}],
+                "temperature": 0.72,
+                "top_p": 0.88,
+                "top_k": 32,
+                "max_tokens": 6000,
+                "frequency_penalty": 0.25,
+                "presence_penalty": 0.3,
+                "repetition_penalty": 1.08,
+                "min_p": 0.04,
+                "stop": ["</game>"]
+            }
+        });
+        let ov = parse_prepared_request_override(&payload).expect("override parsed");
+        let ex = ov.extras.expect("extras populated");
+        assert!(
+            ex.reasoning_effort_cleared,
+            "missing reasoning_effort on full prepared_request must set reasoning_effort_cleared"
+        );
+        assert!(ex.reasoning_effort.is_none());
+        assert_eq!(ex.temperature, Some(0.72));
+        assert_eq!(ex.top_p, Some(0.88));
+        assert_eq!(ex.top_k, Some(32));
+        assert_eq!(ex.max_tokens, Some(6000));
+        assert_eq!(ex.frequency_penalty, Some(0.25));
+        assert_eq!(ex.presence_penalty, Some(0.3));
+        assert_eq!(ex.repetition_penalty, Some(1.08));
+        assert_eq!(ex.min_p, Some(0.04));
+        assert_eq!(ex.stop, vec!["</game>".to_string()]);
+
+        // 2. Explicit null or empty string clears reasoning_effort even on minimal payload
+        let null_payload = json!({
+            "prepared_request": {
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": null
+            }
+        });
+        let ov_null = parse_prepared_request_override(&null_payload).unwrap();
+        assert!(ov_null.extras.unwrap().reasoning_effort_cleared);
+
+        let empty_payload = json!({
+            "prepared_request": {
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "  "
+            }
+        });
+        let ov_empty = parse_prepared_request_override(&empty_payload).unwrap();
+        assert!(ov_empty.extras.unwrap().reasoning_effort_cleared);
+
+        // 3. Non-empty reasoning_effort stays intact and cleared == false
+        let kept_payload = json!({
+            "prepared_request": {
+                "model": "o3-mini",
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "medium"
+            }
+        });
+        let ov_kept = parse_prepared_request_override(&kept_payload).unwrap();
+        let ex_kept = ov_kept.extras.unwrap();
+        assert!(!ex_kept.reasoning_effort_cleared);
+        assert_eq!(ex_kept.reasoning_effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn stat_data_deduplicated_on_disk_and_hydrated_on_projection_and_legacy_backfill() {
+        let now = Utc::now().to_rfc3339();
+        let mvu = json!({ "hp": 100, "location": "钟楼广场" });
+        let stage_turn = TheaterTurn {
+            id: "node_mvu".into(),
+            role: "stage".into(),
+            user_input: None,
+            user_attachments: Vec::new(),
+            beats: Vec::new(),
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            cg_prompt: None,
+            inline_illustrations: Vec::new(),
+            thinking_text: None,
+            metrics: None,
+            stat_data: Some(mvu.clone()),
+            raw_output: Some("正文".into()),
+            extra: serde_json::Map::new(),
+            created_at: now.clone(),
+        };
+        let mut sess = TheaterSession {
+            id: "sess_stat_dedup".into(),
+            title: "stat_data dedup".into(),
+            card_id: "card_1".into(),
+            greeting_index: None,
+            memory_scope: MemoryScope::Isolated,
+            flowback_opt_in: false,
+            current_scene_tag: None,
+            current_lighting: None,
+            current_bgm_mood: None,
+            current_background_path: None,
+            turns: Vec::new(),
+            story_nodes: vec![TheaterStoryNode {
+                id: "node_mvu".into(),
+                parent_id: None,
+                user_input: Some("查看状态".into()),
+                user_attachments: Vec::new(),
+                stage_turn,
+                stat_data: Some(mvu.clone()),
+                memory_tables: None,
+                variables: None,
+                lorebook_state: None,
+                chat_metadata: None,
+                extra: serde_json::Map::new(),
+                created_at: now.clone(),
+            }],
+            active_leaf_id: Some("node_mvu".into()),
+            preset_id: None,
+            persona_id: None,
+            user_name_override: None,
+            author_note: String::new(),
+            author_note_depth: 4,
+            author_note_role: PromptRole::System,
+            story_summary: String::new(),
+            branch_summaries: BTreeMap::new(),
+            chronicles: Vec::new(),
+            memory_tables: Vec::new(),
+            memory_table_enabled: false,
+            memory_table_auto_extract: true,
+            memory_table_update_mode: TheaterMemoryTableUpdateMode::Sidecar,
+            compaction: TheaterCompactionSettings::default(),
+            stream_output: true,
+            drawing: TheaterDrawingConfig::default(),
+            provider_override: None,
+            model_override: None,
+            worldbook_ids: Vec::new(),
+            variables: BTreeMap::new(),
+            chat_metadata: serde_json::Map::new(),
+            hidden_turn_ids: Vec::new(),
+            history_window_anchor_node_id: None,
+            branch_history_window_anchors: BTreeMap::new(),
+            persona_analyzer_enabled: false,
+            persona_analyzer_config: None,
+            branch_persona_dossiers: BTreeMap::new(),
+            guest_card_ids: Vec::new(),
+            speaker_voice_map: BTreeMap::new(),
+            last_prompt_trace: None,
+            updated_at: now.clone(),
+        };
+
+        // 1. Disk view persists `statData` strictly on `storyNodes[0]`, never duplicated inside `stageTurn`.
+        let disk_json = serde_json::to_value(TheaterSessionDiskRef::from_session(&sess)).unwrap();
+        assert_eq!(disk_json["storyNodes"][0]["statData"], mvu);
+        assert!(
+            disk_json["storyNodes"][0]["stageTurn"].get("statData").is_none(),
+            "stageTurn.statData must be omitted on disk when persisted via storyNodes"
+        );
+
+        // 2. Loading from deduplicated disk JSON hydrates `turns[1].stat_data` identically.
+        let mut loaded: TheaterSession = serde_json::from_value(disk_json).unwrap();
+        assert_eq!(loaded.story_nodes[0].stat_data, Some(mvu.clone()));
+        assert_eq!(loaded.story_nodes[0].stage_turn.stat_data, None);
+        loaded.ensure_story_tree();
+        assert_eq!(loaded.turns.len(), 2);
+        assert_eq!(loaded.turns[1].stat_data, Some(mvu.clone()));
+
+        // 3. `prepare_for_storage()` strips redundant in-memory `stage_turn.stat_data` while projection still hydrates.
+        sess.prepare_for_storage();
+        assert_eq!(sess.story_nodes[0].stat_data, Some(mvu.clone()));
+        assert_eq!(sess.story_nodes[0].stage_turn.stat_data, None);
+        let projected = sess.turns_for_node_path(Some("node_mvu"));
+        assert_eq!(projected[1].stat_data, Some(mvu.clone()));
+
+        // 4. Legacy node with only `stage_turn.stat_data` backfills `node.stat_data` in `ensure_story_tree()`.
+        let legacy_mvu = json!({ "gold": 42 });
+        let mut legacy = sess.clone();
+        legacy.turns.clear();
+        legacy.story_nodes[0].stat_data = None;
+        legacy.story_nodes[0].stage_turn.stat_data = Some(legacy_mvu.clone());
+        legacy.ensure_story_tree();
+        assert_eq!(legacy.story_nodes[0].stat_data, Some(legacy_mvu.clone()));
+        assert_eq!(legacy.turns[1].stat_data, Some(legacy_mvu));
+    }
+
+    #[test]
+    fn branch_chat_metadata_snapshot_isolation_and_roundtrip() {
+        let now = Utc::now().to_rfc3339();
+        let mk_node = |id: &str, parent: Option<&str>, meta: Option<serde_json::Map<String, Value>>| {
+            TheaterStoryNode {
+                id: id.into(),
+                parent_id: parent.map(ToOwned::to_owned),
+                user_input: None,
+                user_attachments: Vec::new(),
+                stage_turn: TheaterTurn {
+                    id: id.into(),
+                    role: "stage".into(),
+                    user_input: None,
+                    user_attachments: Vec::new(),
+                    beats: Vec::new(),
+                    suggested_actions: Vec::new(),
+                    background_path: None,
+                    cg_path: None,
+                    cg_prompt: None,
+                    inline_illustrations: Vec::new(),
+                    thinking_text: None,
+                    metrics: None,
+                    stat_data: None,
+                    raw_output: None,
+                    extra: serde_json::Map::new(),
+                    created_at: now.clone(),
+                },
+                stat_data: None,
+                memory_tables: None,
+                variables: None,
+                lorebook_state: None,
+                chat_metadata: meta,
+                extra: serde_json::Map::new(),
+                created_at: now.clone(),
+            }
+        };
+
+        let meta_a = serde_json::Map::from_iter([("route".into(), json!("A"))]);
+        let meta_b = serde_json::Map::from_iter([("route".into(), json!("B"))]);
+        let mut sess = TheaterSession {
+            id: "sess_meta_branch".into(),
+            title: "meta".into(),
+            card_id: "card_1".into(),
+            greeting_index: None,
+            memory_scope: MemoryScope::Isolated,
+            flowback_opt_in: false,
+            current_scene_tag: None,
+            current_lighting: None,
+            current_bgm_mood: None,
+            current_background_path: None,
+            turns: Vec::new(),
+            story_nodes: vec![
+                mk_node("root", None, None),
+                mk_node("branch_a", Some("root"), Some(meta_a.clone())),
+                mk_node("branch_b", Some("root"), Some(meta_b.clone())),
+            ],
+            active_leaf_id: Some("branch_a".into()),
+            preset_id: None,
+            persona_id: None,
+            user_name_override: None,
+            author_note: String::new(),
+            author_note_depth: 4,
+            author_note_role: PromptRole::System,
+            story_summary: String::new(),
+            branch_summaries: BTreeMap::new(),
+            chronicles: Vec::new(),
+            memory_tables: Vec::new(),
+            memory_table_enabled: false,
+            memory_table_auto_extract: true,
+            memory_table_update_mode: TheaterMemoryTableUpdateMode::Sidecar,
+            compaction: TheaterCompactionSettings::default(),
+            stream_output: true,
+            drawing: TheaterDrawingConfig::default(),
+            provider_override: None,
+            model_override: None,
+            worldbook_ids: Vec::new(),
+            variables: BTreeMap::new(),
+            chat_metadata: serde_json::Map::new(),
+            hidden_turn_ids: Vec::new(),
+            history_window_anchor_node_id: None,
+            branch_history_window_anchors: BTreeMap::new(),
+            persona_analyzer_enabled: false,
+            persona_analyzer_config: None,
+            branch_persona_dossiers: BTreeMap::new(),
+            guest_card_ids: Vec::new(),
+            speaker_voice_map: BTreeMap::new(),
+            last_prompt_trace: None,
+            updated_at: now,
+        };
+
+        sess.rebuild_active_turns();
+        assert_eq!(sess.chat_metadata, meta_a);
+
+        // Switching to branch B swaps metadata cleanly; switching back to root resets to empty.
+        sess.active_leaf_id = Some("branch_b".into());
+        sess.rebuild_active_turns();
+        assert_eq!(sess.chat_metadata, meta_b);
+        assert!(sess.resolve_branch_chat_metadata(Some("root")).is_empty());
+
+        // Disk serialization preserves `chatMetadata` on nodes and roundtrips cleanly.
+        let disk = serde_json::to_value(TheaterSessionDiskRef::from_session(&sess)).unwrap();
+        assert!(disk["storyNodes"][0].get("chatMetadata").is_none());
+        assert_eq!(disk["storyNodes"][1]["chatMetadata"]["route"], "A");
+        assert_eq!(disk["storyNodes"][2]["chatMetadata"]["route"], "B");
+        let reloaded: TheaterSession = serde_json::from_value(disk).unwrap();
+        assert_eq!(reloaded.resolve_branch_chat_metadata(Some("branch_a")), meta_a);
+        assert_eq!(reloaded.resolve_branch_chat_metadata(Some("branch_b")), meta_b);
+    }
 }
 

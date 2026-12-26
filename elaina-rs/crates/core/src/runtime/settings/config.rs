@@ -758,7 +758,10 @@ impl super::super::AppRuntime {
                 })))
             }
             "clear_browser_page_cache" => {
-                let (path, removed_files) = clear_browser_page_cache().ok()?;
+                let (path, removed_files) = match clear_browser_page_cache() {
+                    Ok(result) => result,
+                    Err(error) => return Some(Err(AppError::from(error))),
+                };
                 Some(Ok(serde_json::json!({
                     "success": true,
                     "cache_path": path.display().to_string(),
@@ -771,7 +774,9 @@ impl super::super::AppRuntime {
                     .join("Runtime")
                     .join("first_run_state.json");
                 if let Some(parent) = state_path.parent() {
-                    std::fs::create_dir_all(parent).ok();
+                    if let Err(error) = std::fs::create_dir_all(parent) {
+                        return Some(Err(AppError::from(error)));
+                    }
                 }
                 let wizard_data = command
                     .payload
@@ -779,11 +784,13 @@ impl super::super::AppRuntime {
                     .cloned()
                     .unwrap_or_else(|| serde_json::json!({}));
                 let state = serde_json::json!({ "completed": true, "completed_at": chrono::Utc::now().to_rfc3339(), "wizard_data": wizard_data });
-                std::fs::write(
-                    &state_path,
-                    serde_json::to_string_pretty(&state).unwrap_or_default(),
-                )
-                .ok()?;
+                let serialized = match serde_json::to_string_pretty(&state) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(AppError::from(error))),
+                };
+                if let Err(error) = std::fs::write(&state_path, serialized) {
+                    return Some(Err(AppError::from(error)));
+                }
                 Some(Ok(
                     serde_json::json!({ "success": true, "state_path": state_path }),
                 ))

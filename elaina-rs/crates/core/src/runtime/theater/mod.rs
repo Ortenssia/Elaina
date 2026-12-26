@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use crate::domain::stage::{
     apply_model_profile_to_preset, build_theater_turn_metrics, can_read_companion_memory,
     default_direct_narrative_preset, default_director_ndjson_preset, default_user_persona,
-    match_lorebook_entries, resolve_memory_write_target, CharacterCard, CharacterVisualKind,
+    resolve_memory_write_target, CharacterCard, CharacterVisualKind,
     LorebookBudget, LorebookEntry, LorebookHitTrace, LorebookMatchOptions, LorebookSelectiveLogic,
     LorebookTemporalState, MemoryScope, MemoryWriteTarget, OutputProtocolMode, PrefillMode,
     PresenceLevel, PromptAssemblyTrace, PromptRole, RegexScript, SceneCacheKey, SceneVisualKind,
@@ -31,6 +31,7 @@ use crate::infra::database::MemoryRepo;
 use crate::infra::embedding::local_e5::LocalE5Embedder;
 use crate::infra::loader::config::{ProviderApiType, RuntimeConfig};
 use crate::infra::providers::client_factory::build_clients;
+use crate::infra::providers::comfyui_image;
 use crate::infra::providers::image_generation::{
     DrawingOptions, DrawingRoute, ReferenceImageInput,
 };
@@ -42,19 +43,21 @@ use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus}
 use crate::service::ndjson::complete_json_object_len;
 use crate::service::performance::{
     apply_memory_table_json_body, assemble_theater_prompt, build_memory_table_backfill_messages,
-    clean_opening_speech_text, combine_thinking_texts, compile_empty_stage_backdrop_prompt,
-    default_theater_memory_tables, expand_cbs_macros, export_sillytavern_worldbook_json,
+    chatu8_preset, clean_opening_speech_text, combine_thinking_texts,
+    compile_empty_stage_backdrop_prompt,
+    default_theater_memory_tables, detect_proxy_error,
+    expand_cbs_macros_stateful, export_sillytavern_worldbook_json,
     extract_and_apply_memory_table_updates, extract_and_apply_mvu_updates, extract_init_stat_data,
     extract_thinking_blocks, import_sillytavern_preset_json,
     import_worldbook_or_gvu_bundle_json,
     infer_weather_from_context, parse_direct_narrative_output, parse_imported_card_bytes,
-    recover_escaped_body_from_thinking_wrapper, resolve_scene_transition,
+    resolve_scene_transition, sanitize_output,
     strip_direct_narrative_tags_for_stream, strip_memory_table_tags,
     strip_mvu_tags_for_display_and_history, strip_status_blocks_for_prompt, AttributedLoreHit,
     AudioSurfaceLease, CbsContext, CbsRuntimeState, HistoryEmbeddingCache, HistoryRagBudget,
     HistoryRagCandidate, HistoryTurnPair, HybridHistoryRetriever, HybridLorebookRetriever,
-    LorebookEmbeddingCache, PromptAssemblyInput, SceneGenerationParams, SceneVisualService,
-    SceneVisualStatus,
+    LorebookEmbeddingCache, PromptAssemblyInput, ProxyErrorKind, SanitizeProfile,
+    SceneGenerationParams, SceneVisualService, SceneVisualStatus,
     AssetKind, PresetMergePolicy, TheaterAssetSubscription,
     StageBeatStreamParser, TheaterMemoryTable, upgrade_memory_tables_to_six_sheet_template,
     build_card_copilot_messages, encode_chara_card_png, export_card_workspace_dir,
@@ -64,16 +67,22 @@ use crate::service::performance::{
 use crate::{AppError, Result};
 
 
+mod archive_io;
+mod colab_comfy;
 mod dispatch;
 mod helpers;
 mod memory_ops;
 mod models;
 mod persona_analyzer;
+pub mod sync;
 mod turn_engine;
 mod workshop_ops;
 #[cfg(test)]
 mod tests;
 
+use colab_comfy::{
+    ColabComfyConfig, ColabComfyManager, MANAGED_COLAB_PROVIDER_ID, MANAGED_COLAB_WORKFLOW_ID,
+};
 use helpers::*;
 use models::*;
 use persona_analyzer::*;
@@ -83,6 +92,12 @@ pub use models::{
     TheaterGenerateCgOptions, TheaterMemoryTableUpdateMode, TheaterPreparedRequestOverride,
     TheaterRenderMode, TheaterSession, TheaterStoryNode, TheaterTurn, PERSONA_CARD_NATIVE_ID,
 };
+pub use sync::{
+    merge_theater_session, read_stripped_avatar_png, strip_png_text_chunks,
+    TheaterSyncCardSummary, TheaterSyncConfig, TheaterSyncConfigBundle, TheaterSyncConfigPatch,
+    TheaterSyncManifest, TheaterSyncPresetSummary, TheaterSyncReport, TheaterSyncSessionSummary,
+    TheaterSyncWorldbookSummary, DEFAULT_SYNC_LAN_PORT,
+};
 #[allow(unused_imports)]
 pub use persona_analyzer::{
     apply_format_protection, default_universal_persona_analyzer_config,
@@ -91,31 +106,37 @@ pub use persona_analyzer::{
     TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry, TheaterPersonaFormatProtection,
 };
 pub(crate) use helpers::{
-    collect_active_worldbooks, resolve_effective_persona, worldbook_matches_card_links,
+    collect_active_worldbooks, expand_opening_greeting_stateful, resolve_effective_persona,
+    worldbook_matches_card_links,
 };
 pub(crate) use models::{TheaterCancelToken, TheaterCatalog, BUILTIN_ELAINA_CARD_ID};
 pub(in crate::runtime) use dispatch::dispatch_theater_read_with_manager;
 
 pub struct TheaterManager {
+    pub(crate) project_root: PathBuf,
     pub(crate) theater_dir: PathBuf,
     catalog: Arc<Mutex<TheaterCatalog>>,
     catalog_loaded: Arc<AtomicBool>,
     storage_tracker: Arc<Mutex<SplitStorageTracker>>,
+    dirty_entities: Arc<Mutex<DirtyCatalogSet>>,
+    preset_storage_lock: Mutex<()>,
     catalog_dirty_version: Arc<AtomicU64>,
     catalog_flushed_version: Arc<AtomicU64>,
     catalog_disk_writes: Arc<AtomicU64>,
     catalog_flush_scheduled: Arc<AtomicBool>,
     archiving_sessions: Mutex<std::collections::HashSet<String>>,
     in_flight_sessions: Mutex<std::collections::HashMap<String, TheaterCancelToken>>,
-    pending_finalizations: Mutex<std::collections::HashMap<String, PendingTurnFinalization>>,
+    pending_finalizations: Mutex<std::collections::HashMap<String, PendingFinalizationEntry>>,
     prepared_turns: Mutex<std::collections::HashMap<String, CachedPreparedTurn>>,
     gallery_dir_index: std::sync::RwLock<BTreeMap<String, PathBuf>>,
     session_summary_cache: Mutex<std::collections::HashMap<String, CachedSessionSummary>>,
     lorebook_embedding_cache: LorebookEmbeddingCache,
     refreshing_memory_sessions: Mutex<std::collections::HashSet<String>>,
     analyzing_persona_sessions: Mutex<std::collections::HashSet<String>>,
+    generating_cg_sessions: Mutex<std::collections::HashSet<String>>,
     history_embedding_cache: HistoryEmbeddingCache,
     pub scene_visuals: Arc<SceneVisualService>,
+    pub colab_comfy: Arc<ColabComfyManager>,
     pub audio_lease: AudioSurfaceLease,
 }
 
@@ -153,10 +174,13 @@ impl TheaterManager {
         // Lazy catalog hydration: avoid parsing multi-MB Theater catalogs on desktop companion boot
         // when Theater is never opened. `lock_catalog()` hydrates on first access.
         Self {
+            project_root: project_root.to_path_buf(),
             theater_dir,
             catalog: Arc::new(Mutex::new(TheaterCatalog::default())),
             catalog_loaded: Arc::new(AtomicBool::new(false)),
             storage_tracker: Arc::new(Mutex::new(SplitStorageTracker::default())),
+            dirty_entities: Arc::new(Mutex::new(DirtyCatalogSet::default())),
+            preset_storage_lock: Mutex::new(()),
             catalog_dirty_version: Arc::new(AtomicU64::new(0)),
             catalog_flushed_version: Arc::new(AtomicU64::new(0)),
             catalog_disk_writes: Arc::new(AtomicU64::new(0)),
@@ -170,8 +194,10 @@ impl TheaterManager {
             lorebook_embedding_cache: LorebookEmbeddingCache::new(),
             refreshing_memory_sessions: Mutex::new(std::collections::HashSet::new()),
             analyzing_persona_sessions: Mutex::new(std::collections::HashSet::new()),
+            generating_cg_sessions: Mutex::new(std::collections::HashSet::new()),
             history_embedding_cache: HistoryEmbeddingCache::new(),
             scene_visuals: Arc::new(SceneVisualService::new(project_root)),
+            colab_comfy: Arc::new(ColabComfyManager::new(project_root)),
             audio_lease: AudioSurfaceLease::new(),
         }
     }
@@ -184,9 +210,9 @@ impl TheaterManager {
                     let mut tracker = SplitStorageTracker {
                         migrated: true,
                         meta_hash: None,
-                        card_hashes: std::collections::HashMap::new(),
-                        session_hashes: std::collections::HashMap::new(),
-                        preset_hashes: std::collections::HashMap::new(),
+                        card_files: std::collections::HashMap::new(),
+                        session_files: std::collections::HashMap::new(),
+                        preset_files: std::collections::HashMap::new(),
                     };
 
                     let mut cards_by_id: std::collections::HashMap<String, CharacterCard> =
@@ -205,10 +231,8 @@ impl TheaterManager {
                                         .and_then(|n| n.to_str())
                                         .map(ToOwned::to_owned)
                                         .unwrap_or_else(|| safe_entity_filename(&card.id));
-                                    // Hash the compact JSON bytes already read from disk directly
-                                    // instead of re-serializing all 44+ MB of cards on load.
                                     let h = fnv1a_bytes(&bytes);
-                                    tracker.card_hashes.insert(card.id.clone(), (file_name, h));
+                                    tracker.card_files.insert(card.id.clone(), (file_name, h));
                                     cards_by_id.insert(card.id.clone(), card);
                                 }
                             }
@@ -252,7 +276,7 @@ impl TheaterManager {
                                         fnv1a_bytes(&bytes)
                                     };
                                     tracker
-                                        .session_hashes
+                                        .session_files
                                         .insert(session.id.clone(), (file_name, h));
                                     sessions_by_id.insert(session.id.clone(), session);
                                 }
@@ -290,7 +314,7 @@ impl TheaterManager {
                                         .unwrap_or_else(|| safe_entity_filename(&preset.id));
                                     let h = fnv1a_bytes(&bytes);
                                     tracker
-                                        .preset_hashes
+                                        .preset_files
                                         .insert(preset.id.clone(), (file_name, h));
                                     presets_by_id.insert(preset.id.clone(), preset);
                                 }
@@ -498,6 +522,120 @@ impl TheaterManager {
         }
     }
 
+    pub(super) fn migrate_legacy_builtin_presets(presets: &mut [TheaterPreset]) -> usize {
+        use crate::domain::stage::{InjectionPosition, PromptBlock};
+
+        let mut migrated = 0usize;
+        for preset in presets.iter_mut() {
+            let is_builtin_target = preset.builtin
+                || preset.id == BUILTIN_PRESET_DIRECT_ID
+                || preset.id == BUILTIN_PRESET_DIRECTOR_ID;
+            if !is_builtin_target {
+                continue;
+            }
+            let mut changed = false;
+            if preset.lorebook_max_entries <= 12 {
+                preset.lorebook_max_entries = 32;
+                changed = true;
+            }
+            if preset.lorebook_max_chars <= 4_800 {
+                preset.lorebook_max_chars = 24_000;
+                changed = true;
+            }
+            if preset.sampling.context_budget_chars <= 24_000 {
+                preset.sampling.context_budget_chars = 192_000;
+                if preset.sampling.context_budget_tokens.is_none() {
+                    preset.sampling.context_budget_tokens = Some(64_000);
+                }
+                changed = true;
+            }
+            let has_persona_block = preset.prompts.iter().any(|p| {
+                matches!(
+                    p.identifier.as_str(),
+                    "personaDescription" | "persona_description" | "userPersona"
+                )
+            });
+            if !has_persona_block {
+                let persona_block = PromptBlock {
+                    id: "blk_persona_desc".into(),
+                    name: "玩家人设档案 (Persona)".into(),
+                    identifier: "personaDescription".into(),
+                    role: PromptRole::System,
+                    content: String::new(),
+                    enabled: true,
+                    marker: true,
+                    injection_position: InjectionPosition::Relative,
+                    injection_depth: 0,
+                    injection_order: 25,
+                    forbid_overrides: false,
+                };
+                if let Some(char_idx) = preset
+                    .prompts
+                    .iter()
+                    .position(|p| p.identifier == "charDescription")
+                {
+                    preset.prompts.insert(char_idx, persona_block);
+                } else if let Some(wi_idx) = preset
+                    .prompts
+                    .iter()
+                    .position(|p| p.identifier == "worldInfoBefore")
+                {
+                    preset.prompts.insert(wi_idx + 1, persona_block);
+                } else {
+                    preset.prompts.push(persona_block);
+                }
+                changed = true;
+            }
+            if preset.id == BUILTIN_PRESET_DIRECTOR_ID
+                || preset.output_mode == OutputProtocolMode::DirectorNdjson
+            {
+                if let Some(typo) = preset.prompts.iter_mut().find(|p| {
+                    p.id == "blk_typography_guide" || p.identifier == "typography_guide"
+                }) {
+                    if typo.enabled {
+                        typo.enabled = false;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                migrated += 1;
+            }
+        }
+        migrated
+    }
+
+    /// Restore external presets imported before `jailbreak` and `postHistory` were separated:
+    /// non-marker `postHistory` blocks carrying preset content or placed before `chatHistory`
+    /// hijack card `post_history_instructions` (UPHI). Restores their identifier to `"jailbreak"`.
+    pub(super) fn migrate_stale_post_history_blocks(presets: &mut [TheaterPreset]) -> usize {
+        let mut migrated = 0usize;
+        for preset in presets.iter_mut() {
+            if preset.builtin {
+                continue;
+            }
+            let chat_history_idx = preset
+                .prompts
+                .iter()
+                .position(|b| b.identifier == "chatHistory");
+            let mut changed = false;
+            for (idx, block) in preset.prompts.iter_mut().enumerate() {
+                if block.identifier == "postHistory"
+                    && !block.marker
+                    && (!block.content.trim().is_empty()
+                        || chat_history_idx.is_some_and(|ch_idx| idx < ch_idx))
+                {
+                    block.identifier = "jailbreak".into();
+                    changed = true;
+                }
+            }
+            if changed {
+                migrated += 1;
+            }
+        }
+        migrated
+    }
+
     pub(super) fn migrate_legacy_external_preset_caps(catalog: &mut TheaterCatalog) -> usize {
         let mut migrated = 0usize;
         for preset in &mut catalog.presets {
@@ -545,7 +683,7 @@ impl TheaterManager {
         }
     }
 
-    fn write_catalog_split(
+    fn write_catalog_split_full(
         theater_dir: &Path,
         catalog: &TheaterCatalog,
         tracker: &mut SplitStorageTracker,
@@ -560,61 +698,60 @@ impl TheaterManager {
         let live_card_ids: std::collections::HashSet<&str> =
             catalog.cards.iter().map(|c| c.id.as_str()).collect();
         let removed_cards: Vec<(String, String)> = tracker
-            .card_hashes
+            .card_files
             .iter()
             .filter(|(id, _)| !live_card_ids.contains(id.as_str()))
             .map(|(id, (file, _))| (id.clone(), file.clone()))
             .collect();
         for (id, file) in removed_cards {
             let _ = std::fs::remove_file(cards_dir.join(file));
-            tracker.card_hashes.remove(&id);
+            tracker.card_files.remove(&id);
         }
-
         for card in &catalog.cards {
             let h = hash_json_streaming(card);
             let unchanged = tracker
-                .card_hashes
+                .card_files
                 .get(&card.id)
                 .is_some_and(|(_, prev)| *prev == h);
             if !unchanged || !tracker.migrated {
                 let file_name = tracker
-                    .card_hashes
+                    .card_files
                     .get(&card.id)
                     .map(|(f, _)| f.clone())
                     .unwrap_or_else(|| safe_entity_filename(&card.id));
                 write_atomic_compact_json(&cards_dir.join(&file_name), card)?;
-                tracker.card_hashes.insert(card.id.clone(), (file_name, h));
+                tracker.card_files.insert(card.id.clone(), (file_name, h));
             }
         }
 
         let live_session_ids: std::collections::HashSet<&str> =
             catalog.sessions.iter().map(|s| s.id.as_str()).collect();
         let removed_sessions: Vec<(String, String)> = tracker
-            .session_hashes
+            .session_files
             .iter()
             .filter(|(id, _)| !live_session_ids.contains(id.as_str()))
             .map(|(id, (file, _))| (id.clone(), file.clone()))
             .collect();
         for (id, file) in removed_sessions {
             let _ = std::fs::remove_file(sessions_dir.join(file));
-            tracker.session_hashes.remove(&id);
+            tracker.session_files.remove(&id);
         }
-
         for session in &catalog.sessions {
-            let h = hash_json_streaming(session);
+            let disk_view = TheaterSessionDiskRef::from_session(session);
+            let h = hash_json_streaming(&disk_view);
             let unchanged = tracker
-                .session_hashes
+                .session_files
                 .get(&session.id)
                 .is_some_and(|(_, prev)| *prev == h);
             if !unchanged || !tracker.migrated {
                 let file_name = tracker
-                    .session_hashes
+                    .session_files
                     .get(&session.id)
                     .map(|(f, _)| f.clone())
                     .unwrap_or_else(|| safe_entity_filename(&session.id));
-                write_atomic_compact_json(&sessions_dir.join(&file_name), session)?;
+                write_atomic_compact_json(&sessions_dir.join(&file_name), &disk_view)?;
                 tracker
-                    .session_hashes
+                    .session_files
                     .insert(session.id.clone(), (file_name, h));
             }
         }
@@ -622,31 +759,30 @@ impl TheaterManager {
         let live_preset_ids: std::collections::HashSet<&str> =
             catalog.presets.iter().map(|p| p.id.as_str()).collect();
         let removed_presets: Vec<(String, String)> = tracker
-            .preset_hashes
+            .preset_files
             .iter()
             .filter(|(id, _)| !live_preset_ids.contains(id.as_str()))
             .map(|(id, (file, _))| (id.clone(), file.clone()))
             .collect();
         for (id, file) in removed_presets {
             let _ = std::fs::remove_file(presets_dir.join(file));
-            tracker.preset_hashes.remove(&id);
+            tracker.preset_files.remove(&id);
         }
-
         for preset in &catalog.presets {
             let h = hash_json_streaming(preset);
             let unchanged = tracker
-                .preset_hashes
+                .preset_files
                 .get(&preset.id)
                 .is_some_and(|(_, prev)| *prev == h);
             if !unchanged || !tracker.migrated {
                 let file_name = tracker
-                    .preset_hashes
+                    .preset_files
                     .get(&preset.id)
                     .map(|(f, _)| f.clone())
                     .unwrap_or_else(|| safe_entity_filename(&preset.id));
                 write_atomic_compact_json(&presets_dir.join(&file_name), preset)?;
                 tracker
-                    .preset_hashes
+                    .preset_files
                     .insert(preset.id.clone(), (file_name, h));
             }
         }
@@ -673,7 +809,178 @@ impl TheaterManager {
         Ok(())
     }
 
-    pub fn get_preset_storage(&self, preset_id: &str) -> Result<BTreeMap<String, String>> {
+    fn write_catalog_split_dirty(
+        theater_dir: &Path,
+        catalog: &TheaterCatalog,
+        dirty: &DirtyCatalogSet,
+        tracker: &mut SplitStorageTracker,
+    ) -> Result<()> {
+        if !tracker.migrated || dirty.full_rescan {
+            return Self::write_catalog_split_full(theater_dir, catalog, tracker);
+        }
+
+        let mut need_meta = dirty.meta_dirty;
+
+        if !dirty.dirty_card_ids.is_empty() {
+            let cards_dir = theater_dir.join(CATALOG_CARDS_DIR);
+            std::fs::create_dir_all(&cards_dir)?;
+            for card_id in &dirty.dirty_card_ids {
+                if let Some(card) = catalog.cards.iter().find(|c| &c.id == card_id) {
+                    let is_new = !tracker.card_files.contains_key(card_id);
+                    let file_name = tracker
+                        .card_files
+                        .get(card_id)
+                        .map(|(f, _)| f.clone())
+                        .unwrap_or_else(|| safe_entity_filename(card_id));
+                    let h = write_atomic_compact_json_hashed(&cards_dir.join(&file_name), card)?;
+                    tracker.card_files.insert(card_id.clone(), (file_name, h));
+                    if is_new {
+                        need_meta = true;
+                    }
+                } else if let Some((file_name, _)) = tracker.card_files.remove(card_id) {
+                    let _ = std::fs::remove_file(cards_dir.join(file_name));
+                    need_meta = true;
+                }
+            }
+        }
+
+        if !dirty.dirty_session_ids.is_empty() {
+            let sessions_dir = theater_dir.join(CATALOG_SESSIONS_DIR);
+            std::fs::create_dir_all(&sessions_dir)?;
+            for session_id in &dirty.dirty_session_ids {
+                if let Some(session) = catalog.sessions.iter().find(|s| &s.id == session_id) {
+                    let is_new = !tracker.session_files.contains_key(session_id);
+                    let file_name = tracker
+                        .session_files
+                        .get(session_id)
+                        .map(|(f, _)| f.clone())
+                        .unwrap_or_else(|| safe_entity_filename(session_id));
+                    let disk_view = TheaterSessionDiskRef::from_session(session);
+                    let h =
+                        write_atomic_compact_json_hashed(&sessions_dir.join(&file_name), &disk_view)?;
+                    tracker
+                        .session_files
+                        .insert(session_id.clone(), (file_name, h));
+                    if is_new {
+                        need_meta = true;
+                    }
+                } else if let Some((file_name, _)) = tracker.session_files.remove(session_id) {
+                    let _ = std::fs::remove_file(sessions_dir.join(file_name));
+                    need_meta = true;
+                }
+            }
+        }
+
+        if !dirty.dirty_preset_ids.is_empty() {
+            let presets_dir = theater_dir.join(CATALOG_PRESETS_DIR);
+            std::fs::create_dir_all(&presets_dir)?;
+            for preset_id in &dirty.dirty_preset_ids {
+                if let Some(preset) = catalog.presets.iter().find(|p| &p.id == preset_id) {
+                    let is_new = !tracker.preset_files.contains_key(preset_id);
+                    let file_name = tracker
+                        .preset_files
+                        .get(preset_id)
+                        .map(|(f, _)| f.clone())
+                        .unwrap_or_else(|| safe_entity_filename(preset_id));
+                    let h =
+                        write_atomic_compact_json_hashed(&presets_dir.join(&file_name), preset)?;
+                    tracker
+                        .preset_files
+                        .insert(preset_id.clone(), (file_name, h));
+                    if is_new {
+                        need_meta = true;
+                    }
+                } else if let Some((file_name, _)) = tracker.preset_files.remove(preset_id) {
+                    let _ = std::fs::remove_file(presets_dir.join(file_name));
+                    need_meta = true;
+                }
+            }
+        }
+
+        if need_meta {
+            let meta_ref = TheaterCatalogMetaRef::from_catalog(catalog);
+            let meta_h =
+                write_atomic_compact_json_hashed(&theater_dir.join(CATALOG_META_FILE), &meta_ref)?;
+            tracker.meta_hash = Some(meta_h);
+        }
+        Ok(())
+    }
+
+    fn write_dirty_snapshot(
+        theater_dir: &Path,
+        snapshot: DirtyCatalogSnapshot,
+        tracker: &mut SplitStorageTracker,
+    ) -> Result<()> {
+        if let Some(full_catalog) = snapshot.full_catalog {
+            return Self::write_catalog_split_full(theater_dir, &full_catalog, tracker);
+        }
+
+        if !snapshot.cards.is_empty() {
+            let cards_dir = theater_dir.join(CATALOG_CARDS_DIR);
+            std::fs::create_dir_all(&cards_dir)?;
+            for (card_id, card_opt) in snapshot.cards {
+                if let Some(card) = card_opt {
+                    let file_name = tracker
+                        .card_files
+                        .get(&card_id)
+                        .map(|(f, _)| f.clone())
+                        .unwrap_or_else(|| safe_entity_filename(&card_id));
+                    let h = write_atomic_compact_json_hashed(&cards_dir.join(&file_name), &card)?;
+                    tracker.card_files.insert(card_id, (file_name, h));
+                } else if let Some((file_name, _)) = tracker.card_files.remove(&card_id) {
+                    let _ = std::fs::remove_file(cards_dir.join(file_name));
+                }
+            }
+        }
+
+        if !snapshot.sessions.is_empty() {
+            let sessions_dir = theater_dir.join(CATALOG_SESSIONS_DIR);
+            std::fs::create_dir_all(&sessions_dir)?;
+            for (session_id, session_opt) in snapshot.sessions {
+                if let Some(session) = session_opt {
+                    let file_name = tracker
+                        .session_files
+                        .get(&session_id)
+                        .map(|(f, _)| f.clone())
+                        .unwrap_or_else(|| safe_entity_filename(&session_id));
+                    let disk_view = TheaterSessionDiskRef::from_session(&session);
+                    let h =
+                        write_atomic_compact_json_hashed(&sessions_dir.join(&file_name), &disk_view)?;
+                    tracker.session_files.insert(session_id, (file_name, h));
+                } else if let Some((file_name, _)) = tracker.session_files.remove(&session_id) {
+                    let _ = std::fs::remove_file(sessions_dir.join(file_name));
+                }
+            }
+        }
+
+        if !snapshot.presets.is_empty() {
+            let presets_dir = theater_dir.join(CATALOG_PRESETS_DIR);
+            std::fs::create_dir_all(&presets_dir)?;
+            for (preset_id, preset_opt) in snapshot.presets {
+                if let Some(preset) = preset_opt {
+                    let file_name = tracker
+                        .preset_files
+                        .get(&preset_id)
+                        .map(|(f, _)| f.clone())
+                        .unwrap_or_else(|| safe_entity_filename(&preset_id));
+                    let h =
+                        write_atomic_compact_json_hashed(&presets_dir.join(&file_name), &preset)?;
+                    tracker.preset_files.insert(preset_id, (file_name, h));
+                } else if let Some((file_name, _)) = tracker.preset_files.remove(&preset_id) {
+                    let _ = std::fs::remove_file(presets_dir.join(file_name));
+                }
+            }
+        }
+
+        if let Some(meta) = snapshot.meta {
+            let meta_h =
+                write_atomic_compact_json_hashed(&theater_dir.join(CATALOG_META_FILE), &meta)?;
+            tracker.meta_hash = Some(meta_h);
+        }
+        Ok(())
+    }
+
+    fn get_preset_storage_unlocked(&self, preset_id: &str) -> Result<BTreeMap<String, String>> {
         let trimmed = preset_id.trim();
         if trimmed.is_empty() {
             return Ok(BTreeMap::new());
@@ -689,7 +996,7 @@ impl TheaterManager {
         Ok(serde_json::from_slice(&bytes).unwrap_or_default())
     }
 
-    pub fn set_preset_storage(
+    fn set_preset_storage_unlocked(
         &self,
         preset_id: &str,
         entries: BTreeMap<String, String>,
@@ -705,15 +1012,39 @@ impl TheaterManager {
         Ok(entries)
     }
 
+    pub fn get_preset_storage(&self, preset_id: &str) -> Result<BTreeMap<String, String>> {
+        let _guard = self
+            .preset_storage_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.get_preset_storage_unlocked(preset_id)
+    }
+
+    pub fn set_preset_storage(
+        &self,
+        preset_id: &str,
+        entries: BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>> {
+        let _guard = self
+            .preset_storage_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.set_preset_storage_unlocked(preset_id, entries)
+    }
+
     pub fn apply_preset_storage_mutations(
         &self,
         preset_id: &str,
         mutations: &BTreeMap<String, Option<String>>,
     ) -> Result<BTreeMap<String, String>> {
+        let _guard = self
+            .preset_storage_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         if mutations.is_empty() || preset_id.trim().is_empty() {
-            return self.get_preset_storage(preset_id);
+            return self.get_preset_storage_unlocked(preset_id);
         }
-        let mut current = self.get_preset_storage(preset_id)?;
+        let mut current = self.get_preset_storage_unlocked(preset_id)?;
         for (k, v) in mutations {
             match v {
                 Some(val) => {
@@ -724,7 +1055,7 @@ impl TheaterManager {
                 }
             }
         }
-        self.set_preset_storage(preset_id, current)
+        self.set_preset_storage_unlocked(preset_id, current)
     }
 
     pub(crate) fn save_catalog(&self, catalog: &TheaterCatalog) -> Result<()> {
@@ -733,56 +1064,285 @@ impl TheaterManager {
             .storage_tracker
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        let pending_dirty = {
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut *d)
+        };
         let ver = self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst) + 1;
-        Self::write_catalog_split(&self.theater_dir, catalog, &mut tracker)?;
+        // Always perform a full split write so untracked mutations (e.g. newly authored/duplicated
+        // cards) are never silently skipped when unrelated entities are pending in `dirty_entities`.
+        if let Err(err) = Self::write_catalog_split_full(&self.theater_dir, catalog, &mut tracker) {
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.merge_from(pending_dirty);
+            d.full_rescan = true;
+            return Err(err);
+        }
         self.catalog_flushed_version.store(ver, Ordering::SeqCst);
         self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
-    /// Fast O(1) persistence path for single-session turn updates: writes ONLY the mutated
-    /// `sessions/<id>.json` file without touching unchanged cards or `catalog_meta.json`.
+    /// Fast O(1) persistence path for single-session mutations: writes ONLY `sessions/<id>.json`
+    /// (plus `catalog_meta.json` if the session is brand-new or deleted) without hashing or touching
+    /// any unchanged cards, presets, or other sessions, and without degrading to full `save_catalog`
+    /// when unrelated entities are pending debounced flush.
     pub(crate) fn save_single_session(&self, catalog: &TheaterCatalog, session_id: &str) -> Result<()> {
-        let has_pending_dirty = self.catalog_dirty_version.load(Ordering::SeqCst)
-            > self.catalog_flushed_version.load(Ordering::SeqCst);
-        if has_pending_dirty {
-            return self.save_catalog(catalog);
-        }
         let mut tracker = self
             .storage_tracker
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if !tracker.migrated || !tracker.session_hashes.contains_key(session_id) {
-            Self::write_catalog_split(&self.theater_dir, catalog, &mut tracker)?;
-            let ver = self.catalog_dirty_version.load(Ordering::SeqCst);
+        let ver = self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst) + 1;
+        if !tracker.migrated {
+            Self::write_catalog_split_full(&self.theater_dir, catalog, &mut tracker)?;
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.clear();
             self.catalog_flushed_version.store(ver, Ordering::SeqCst);
             self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
             return Ok(());
         }
-        if let Some(session) = catalog.sessions.iter().find(|s| s.id == session_id) {
-            let sessions_dir = self.theater_dir.join(CATALOG_SESSIONS_DIR);
-            std::fs::create_dir_all(&sessions_dir)?;
-            let file_name = tracker
-                .session_hashes
-                .get(session_id)
-                .map(|(f, _)| f.clone())
-                .unwrap_or_else(|| safe_entity_filename(session_id));
-            let h = hash_json_streaming(session);
-            write_atomic_compact_json(&sessions_dir.join(&file_name), session)?;
-            tracker
-                .session_hashes
-                .insert(session.id.clone(), (file_name, h));
-            self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
-            return Ok(());
+        let mut dirty = DirtyCatalogSet::default();
+        dirty.dirty_session_ids.insert(session_id.to_string());
+        Self::write_catalog_split_dirty(&self.theater_dir, catalog, &dirty, &mut tracker)?;
+        let pending_empty = {
+            let mut pending = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            pending.dirty_session_ids.remove(session_id);
+            pending.is_empty()
+        };
+        if pending_empty && !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
         }
-        Self::write_catalog_split(&self.theater_dir, catalog, &mut tracker)?;
         self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
-    /// Marks the in-memory catalog dirty and schedules a single `400ms` idle debounced flush
-    /// (at most 1 physical write per burst window) without blocking bridge mutations or Tokio workers.
+    pub(crate) fn save_session_and_meta(
+        &self,
+        catalog: &TheaterCatalog,
+        session_id: &str,
+    ) -> Result<()> {
+        self.sync_gallery_dir_index(catalog);
+        let mut tracker = self
+            .storage_tracker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let ver = self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst) + 1;
+        if !tracker.migrated {
+            Self::write_catalog_split_full(&self.theater_dir, catalog, &mut tracker)?;
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.clear();
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
+            self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        let mut dirty = DirtyCatalogSet {
+            meta_dirty: true,
+            ..Default::default()
+        };
+        dirty.dirty_session_ids.insert(session_id.to_string());
+        Self::write_catalog_split_dirty(&self.theater_dir, catalog, &dirty, &mut tracker)?;
+        let pending_empty = {
+            let mut pending = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            pending.dirty_session_ids.remove(session_id);
+            pending.meta_dirty = false;
+            pending.is_empty()
+        };
+        if pending_empty && !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
+        }
+        self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub(crate) fn save_single_card(&self, catalog: &TheaterCatalog, card_id: &str) -> Result<()> {
+        self.sync_gallery_dir_index(catalog);
+        let mut tracker = self
+            .storage_tracker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let ver = self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst) + 1;
+        if !tracker.migrated {
+            Self::write_catalog_split_full(&self.theater_dir, catalog, &mut tracker)?;
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.clear();
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
+            self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        let mut dirty = DirtyCatalogSet::default();
+        dirty.dirty_card_ids.insert(card_id.to_string());
+        Self::write_catalog_split_dirty(&self.theater_dir, catalog, &dirty, &mut tracker)?;
+        let pending_empty = {
+            let mut pending = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            pending.dirty_card_ids.remove(card_id);
+            pending.is_empty()
+        };
+        if pending_empty && !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
+        }
+        self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub(crate) fn save_single_preset(
+        &self,
+        catalog: &TheaterCatalog,
+        preset_id: &str,
+    ) -> Result<()> {
+        let mut tracker = self
+            .storage_tracker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let ver = self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst) + 1;
+        if !tracker.migrated {
+            Self::write_catalog_split_full(&self.theater_dir, catalog, &mut tracker)?;
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.clear();
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
+            self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        let mut dirty = DirtyCatalogSet::default();
+        dirty.dirty_preset_ids.insert(preset_id.to_string());
+        Self::write_catalog_split_dirty(&self.theater_dir, catalog, &dirty, &mut tracker)?;
+        let pending_empty = {
+            let mut pending = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            pending.dirty_preset_ids.remove(preset_id);
+            pending.is_empty()
+        };
+        if pending_empty && !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
+        }
+        self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub(crate) fn save_meta_only(&self, catalog: &TheaterCatalog) -> Result<()> {
+        self.sync_gallery_dir_index(catalog);
+        let mut tracker = self
+            .storage_tracker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let ver = self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst) + 1;
+        if !tracker.migrated {
+            Self::write_catalog_split_full(&self.theater_dir, catalog, &mut tracker)?;
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.clear();
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
+            self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        let dirty = DirtyCatalogSet {
+            meta_dirty: true,
+            ..Default::default()
+        };
+        Self::write_catalog_split_dirty(&self.theater_dir, catalog, &dirty, &mut tracker)?;
+        let pending_empty = {
+            let mut pending = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            pending.meta_dirty = false;
+            pending.is_empty()
+        };
+        if pending_empty && !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
+        }
+        self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub(crate) fn mark_session_dirty(&self, session_id: &str) {
+        {
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.dirty_session_ids.insert(session_id.to_string());
+        }
+        self.schedule_debounced_flush();
+    }
+
+    pub(crate) fn mark_card_dirty(&self, card_id: &str) {
+        {
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.dirty_card_ids.insert(card_id.to_string());
+        }
+        self.schedule_debounced_flush();
+    }
+
+    pub(crate) fn mark_preset_dirty(&self, preset_id: &str) {
+        {
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.dirty_preset_ids.insert(preset_id.to_string());
+        }
+        self.schedule_debounced_flush();
+    }
+
+    pub(crate) fn mark_meta_dirty(&self) {
+        {
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.meta_dirty = true;
+        }
+        self.schedule_debounced_flush();
+    }
+
+    /// Marks the entire catalog for a debounced flush (legacy fallback; prefer entity-specific
+    /// `mark_session_dirty` / `mark_card_dirty` / `mark_preset_dirty` / `mark_meta_dirty`).
+    #[allow(dead_code)]
     pub(crate) fn mark_catalog_dirty(&self) {
+        {
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.full_rescan = true;
+        }
+        self.schedule_debounced_flush();
+    }
+
+    fn schedule_debounced_flush(&self) {
         self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst);
         if self
             .catalog_flush_scheduled
@@ -798,6 +1358,7 @@ impl TheaterManager {
         let theater_dir = self.theater_dir.clone();
         let catalog = Arc::clone(&self.catalog);
         let tracker = Arc::clone(&self.storage_tracker);
+        let dirty_entities = Arc::clone(&self.dirty_entities);
         let dirty = Arc::clone(&self.catalog_dirty_version);
         let flushed = Arc::clone(&self.catalog_flushed_version);
         let writes = Arc::clone(&self.catalog_disk_writes);
@@ -812,38 +1373,120 @@ impl TheaterManager {
                     continue;
                 }
                 if latest > flushed.load(Ordering::SeqCst) {
-                    let snapshot = {
+                    let (snapshot_opt, taken_dirty) = {
                         let guard = catalog.lock().unwrap_or_else(|p| p.into_inner());
-                        guard.clone()
+                        let migrated = tracker
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .migrated;
+                        let mut d_guard = dirty_entities
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        if d_guard.is_empty() {
+                            (None, DirtyCatalogSet::default())
+                        } else {
+                            let taken = std::mem::take(&mut *d_guard);
+                            let snap = if !migrated || taken.full_rescan {
+                                DirtyCatalogSnapshot {
+                                    cards: Vec::new(),
+                                    sessions: Vec::new(),
+                                    presets: Vec::new(),
+                                    meta: None,
+                                    full_catalog: Some(guard.clone()),
+                                }
+                            } else {
+                                let cards: Vec<(String, Option<CharacterCard>)> = taken
+                                    .dirty_card_ids
+                                    .iter()
+                                    .map(|id| {
+                                        (
+                                            id.clone(),
+                                            guard.cards.iter().find(|c| &c.id == id).cloned(),
+                                        )
+                                    })
+                                    .collect();
+                                let sessions: Vec<(String, Option<TheaterSession>)> = taken
+                                    .dirty_session_ids
+                                    .iter()
+                                    .map(|id| {
+                                        (
+                                            id.clone(),
+                                            guard.sessions.iter().find(|s| &s.id == id).cloned(),
+                                        )
+                                    })
+                                    .collect();
+                                let presets: Vec<(String, Option<TheaterPreset>)> = taken
+                                    .dirty_preset_ids
+                                    .iter()
+                                    .map(|id| {
+                                        (
+                                            id.clone(),
+                                            guard.presets.iter().find(|p| &p.id == id).cloned(),
+                                        )
+                                    })
+                                    .collect();
+                                let meta = taken
+                                    .meta_dirty
+                                    .then(|| TheaterCatalogMetaOwned::from_catalog(&guard));
+                                DirtyCatalogSnapshot {
+                                    cards,
+                                    sessions,
+                                    presets,
+                                    meta,
+                                    full_catalog: None,
+                                }
+                            };
+                            (Some(snap), taken)
+                        }
                     };
-                    let dir_clone = theater_dir.clone();
-                    let tracker_clone = Arc::clone(&tracker);
-                    let dirty_clone = Arc::clone(&dirty);
-                    let flushed_clone = Arc::clone(&flushed);
-                    let write_res = tokio::task::spawn_blocking(move || -> Result<bool> {
-                        let mut guard = tracker_clone.lock().unwrap_or_else(|p| p.into_inner());
-                        // Abort stale snapshot write if a newer synchronous save or mutation advanced dirty_version.
-                        if dirty_clone.load(Ordering::SeqCst) != latest
-                            || flushed_clone.load(Ordering::SeqCst) >= latest
-                        {
-                            return Ok(false);
+                    if let Some(snapshot) = snapshot_opt {
+                        let dir_clone = theater_dir.clone();
+                        let tracker_clone = Arc::clone(&tracker);
+                        let dirty_clone = Arc::clone(&dirty);
+                        let flushed_clone = Arc::clone(&flushed);
+                        let write_res = tokio::task::spawn_blocking(move || -> Result<bool> {
+                            let mut guard = tracker_clone.lock().unwrap_or_else(|p| p.into_inner());
+                            // Abort stale snapshot write if a newer synchronous save or mutation advanced dirty_version.
+                            if dirty_clone.load(Ordering::SeqCst) != latest
+                                || flushed_clone.load(Ordering::SeqCst) >= latest
+                            {
+                                return Ok(false);
+                            }
+                            Self::write_dirty_snapshot(&dir_clone, snapshot, &mut guard)?;
+                            flushed_clone.store(latest, Ordering::SeqCst);
+                            Ok(true)
+                        })
+                        .await;
+                        match write_res {
+                            Ok(Ok(true)) => {
+                                writes.fetch_add(1, Ordering::SeqCst);
+                            }
+                            Ok(Ok(false)) => {
+                                // Re-merge taken dirty IDs if a newer mutation superseded this flush.
+                                if flushed.load(Ordering::SeqCst) < dirty.load(Ordering::SeqCst) {
+                                    let mut d_guard = dirty_entities
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner());
+                                    d_guard.merge_from(taken_dirty);
+                                }
+                            }
+                            Ok(Err(err)) => {
+                                let mut d_guard = dirty_entities
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                d_guard.merge_from(taken_dirty);
+                                tracing::warn!("Debounced Theater catalog flush failed: {err}");
+                            }
+                            Err(err) => {
+                                let mut d_guard = dirty_entities
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                d_guard.merge_from(taken_dirty);
+                                tracing::warn!("Debounced Theater catalog flush join error: {err}");
+                            }
                         }
-                        Self::write_catalog_split(&dir_clone, &snapshot, &mut guard)?;
-                        flushed_clone.store(latest, Ordering::SeqCst);
-                        Ok(true)
-                    })
-                    .await;
-                    match write_res {
-                        Ok(Ok(true)) => {
-                            writes.fetch_add(1, Ordering::SeqCst);
-                        }
-                        Ok(Ok(false)) => {}
-                        Ok(Err(err)) => {
-                            tracing::warn!("Debounced Theater catalog flush failed: {err}");
-                        }
-                        Err(err) => {
-                            tracing::warn!("Debounced Theater catalog flush join error: {err}");
-                        }
+                    } else {
+                        flushed.store(latest, Ordering::SeqCst);
                     }
                 }
                 scheduled.store(false, Ordering::SeqCst);
@@ -879,8 +1522,33 @@ impl TheaterManager {
             .storage_tracker
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        Self::write_catalog_split(&self.theater_dir, &guard, &mut tracker)?;
-        self.catalog_flushed_version.store(latest, Ordering::SeqCst);
+        let pending_dirty = {
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut *d)
+        };
+        if pending_dirty.is_empty() {
+            if !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
+                self.catalog_flushed_version.store(latest, Ordering::SeqCst);
+            }
+            return Ok(false);
+        }
+        let ver = self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Err(err) =
+            Self::write_catalog_split_dirty(&self.theater_dir, &guard, &pending_dirty, &mut tracker)
+        {
+            let mut d = self
+                .dirty_entities
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            d.merge_from(pending_dirty);
+            return Err(err);
+        }
+        if !self.catalog_flush_scheduled.load(Ordering::SeqCst) {
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
+        }
         self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
         Ok(true)
     }
@@ -914,7 +1582,11 @@ impl TheaterManager {
             let (mut loaded, mut loaded_tracker) = Self::load_catalog(&self.theater_dir);
             Self::ensure_builtin_companion_card(&mut loaded);
             Self::ensure_builtin_presets(&mut loaded);
+            let migrated_builtin_presets =
+                Self::migrate_legacy_builtin_presets(&mut loaded.presets);
             let migrated_presets = Self::migrate_legacy_external_preset_caps(&mut loaded);
+            let migrated_post_history_presets =
+                Self::migrate_stale_post_history_blocks(&mut loaded.presets);
             let healed_lore_entries = Self::heal_legacy_at_depth_lorebook_entries(&mut loaded);
             Self::ensure_builtin_personas(&mut loaded);
             let backfilled = Self::backfill_card_tavern_helper_scripts_from_avatars(
@@ -927,20 +1599,34 @@ impl TheaterManager {
             );
             if backfilled > 0
                 || backfilled_ruby > 0
+                || migrated_builtin_presets > 0
                 || migrated_presets > 0
+                || migrated_post_history_presets > 0
                 || healed_lore_entries > 0
             {
                 if let Err(err) =
-                    Self::write_catalog_split(&self.theater_dir, &loaded, &mut loaded_tracker)
+                    Self::write_catalog_split_full(&self.theater_dir, &loaded, &mut loaded_tracker)
                 {
                     tracing::warn!(
-                        "Failed to persist migrated presets ({migrated_presets}) / healed lore entries ({healed_lore_entries}) / backfilled scripts ({backfilled}) / backfilled ruby ({backfilled_ruby}): {err}"
+                        "Failed to persist migrated builtins ({migrated_builtin_presets}) / migrated presets ({migrated_presets}) / migrated postHistory ({migrated_post_history_presets}) / healed lore entries ({healed_lore_entries}) / backfilled scripts ({backfilled}) / backfilled ruby ({backfilled_ruby}): {err}"
                     );
                 } else {
+                    if migrated_builtin_presets > 0 {
+                        tracing::info!(
+                            migrated_builtin_presets,
+                            "Migrated legacy builtin Theater presets (caps, 64k context budget, personaDescription marker, NDJSON typography disable)"
+                        );
+                    }
                     if migrated_presets > 0 {
                         tracing::info!(
                             migrated_presets,
                             "Migrated legacy external Theater preset worldbook caps (<=4800 chars -> 24000, <=12 entries -> 32)"
+                        );
+                    }
+                    if migrated_post_history_presets > 0 {
+                        tracing::info!(
+                            migrated_post_history_presets,
+                            "Migrated stale non-marker external preset postHistory blocks back to jailbreak"
                         );
                     }
                     if healed_lore_entries > 0 {
@@ -1278,6 +1964,8 @@ impl TheaterManager {
                     "turnCount": s.turns.len(),
                     "currentSceneTag": s.current_scene_tag,
                     "currentBackgroundPath": s.current_background_path,
+                    "guestCardIds": s.guest_card_ids,
+                    "speakerVoiceMap": s.speaker_voice_map,
                     "updatedAt": s.updated_at,
                 })
             })
@@ -1364,7 +2052,7 @@ impl TheaterManager {
         } else {
             catalog.cards.push(card.clone());
         }
-        self.save_catalog(&catalog)?;
+        self.save_single_card(&catalog, &card.id)?;
         Ok(card)
     }
 
@@ -1383,7 +2071,7 @@ impl TheaterManager {
             card.voice_binding = voice_binding;
             card.clone()
         };
-        self.save_catalog(&catalog)?;
+        self.save_single_card(&catalog, card_id)?;
         Ok(updated)
     }
 
@@ -1618,7 +2306,7 @@ impl TheaterManager {
                     catalog.card_gallery_dirs.remove(card_id);
                 }
             }
-            self.save_catalog(&catalog)?;
+            self.save_meta_only(&catalog)?;
         }
         self.list_card_gallery_files(card_id)
     }
@@ -1984,7 +2672,8 @@ impl TheaterManager {
             catalog.card_gallery_dirs.remove(card_id);
             catalog.card_vars.remove(card_id);
             catalog.subscriptions.retain(|s| s.target_id != card_id);
-            self.save_catalog(&catalog)?;
+            self.save_single_card(&catalog, card_id)?;
+            self.save_meta_only(&catalog)?;
         }
         Ok(removed)
     }
@@ -2008,14 +2697,14 @@ impl TheaterManager {
                 .insert(card_id.to_string(), mode);
         }
         let prefs = catalog.card_render_mode_prefs.clone();
-        self.save_catalog(&catalog)?;
+        self.save_meta_only(&catalog)?;
         Ok(prefs)
     }
 
     pub fn set_typography_guide(&self, enabled: bool) -> Result<bool> {
         let mut catalog = self.lock_catalog();
         catalog.inject_typography_guide = enabled;
-        self.save_catalog(&catalog)?;
+        self.save_meta_only(&catalog)?;
         Ok(enabled)
     }
 
@@ -2081,17 +2770,22 @@ impl TheaterManager {
             inherited_name_override.as_deref(),
         );
         let init_stat_data = extract_init_stat_data(&card.lorebook);
+        let mut init_local_vars = BTreeMap::new();
+        let initial_global_vars_snapshot = catalog.global_vars.clone();
+        let card_vars_snapshot = catalog.card_vars.get(&card.id).cloned();
         let mut turns = Vec::new();
         if !raw_greeting.trim().is_empty() {
-            let cbs_ctx = CbsContext {
-                char_name: &card.name,
-                user_name: &active_persona.name,
-                session_id: &session_id,
-                turn_index: 0,
-            };
-            let expanded_greeting = expand_cbs_macros(raw_greeting, &cbs_ctx);
-            let cleaned_greeting = strip_mvu_tags_for_display_and_history(&expanded_greeting);
-            let opening_speech = clean_opening_speech_text(&cleaned_greeting);
+            let (expanded_greeting, cleaned_greeting, opening_speech) =
+                expand_opening_greeting_stateful_with_card_vars(
+                    raw_greeting,
+                    &card,
+                    &active_persona.name,
+                    &session_id,
+                    init_stat_data.as_ref(),
+                    &mut init_local_vars,
+                    card_vars_snapshot.as_ref(),
+                    &mut catalog.global_vars,
+                );
             let voice_lang = card
                 .voice_binding
                 .as_ref()
@@ -2102,6 +2796,7 @@ impl TheaterManager {
                 id: new_protocol_id("turn"),
                 role: "stage".into(),
                 user_input: None,
+                user_attachments: Vec::new(),
                 beats: vec![StageBeat {
                     schema_id: STAGE_BEAT_SCHEMA_ID.into(),
                     sequence: 1,
@@ -2122,6 +2817,8 @@ impl TheaterManager {
                 suggested_actions: Vec::new(),
                 background_path: None,
                 cg_path: None,
+                cg_prompt: None,
+                inline_illustrations: Vec::new(),
                 thinking_text: None,
                 metrics: None,
                 stat_data: init_stat_data,
@@ -2130,6 +2827,7 @@ impl TheaterManager {
                 created_at: now.clone(),
             });
         }
+        let global_vars_changed = catalog.global_vars != initial_global_vars_snapshot;
 
         let inherited_worldbook_ids: Vec<String> = catalog
             .card_worldbook_prefs
@@ -2141,13 +2839,13 @@ impl TheaterManager {
                     .collect()
             })
             .unwrap_or_default();
+        // Ordinary sessions follow the global active preset (`preset_id: None`) unless
+        // explicitly pinned via `update_session_settings`; the native Elaina companion card
+        // defaults to the NDJSON visual-novel director preset.
         let default_preset_id = if card.id == BUILTIN_ELAINA_CARD_ID {
             Some(BUILTIN_PRESET_DIRECTOR_ID.to_string())
         } else {
-            catalog
-                .active_preset_id
-                .clone()
-                .or_else(|| Some(BUILTIN_PRESET_DIRECT_ID.to_string()))
+            None
         };
         let mut session = TheaterSession {
             id: session_id,
@@ -2186,7 +2884,7 @@ impl TheaterManager {
             provider_override: None,
             model_override: None,
             worldbook_ids: inherited_worldbook_ids,
-            variables: BTreeMap::new(),
+            variables: init_local_vars.clone(),
             chat_metadata: serde_json::Map::new(),
             hidden_turn_ids: Vec::new(),
             history_window_anchor_node_id: None,
@@ -2197,12 +2895,22 @@ impl TheaterManager {
                 .is_some_and(|cfg| cfg.enabled_by_default || !cfg.tasks.is_empty()),
             persona_analyzer_config: card.ruby_analyzer_config.clone(),
             branch_persona_dossiers: BTreeMap::new(),
+            guest_card_ids: Vec::new(),
+            speaker_voice_map: BTreeMap::new(),
             last_prompt_trace: None,
             updated_at: now,
         };
         session.ensure_story_tree();
+        if let Some(root) = session.story_nodes.first_mut() {
+            root.variables = Some(init_local_vars);
+        }
+        let new_session_id = session.id.clone();
         catalog.sessions.insert(0, session.clone());
-        self.save_catalog(&catalog)?;
+        if global_vars_changed {
+            self.save_session_and_meta(&catalog, &new_session_id)?;
+        } else {
+            self.save_single_session(&catalog, &new_session_id)?;
+        }
         Ok(session)
     }
 
@@ -2215,7 +2923,7 @@ impl TheaterManager {
             if let Ok(mut cache) = self.session_summary_cache.lock() {
                 cache.remove(session_id);
             }
-            self.save_catalog(&catalog)?;
+            self.save_single_session(&catalog, session_id)?;
         }
         Ok(removed)
     }
@@ -2261,10 +2969,11 @@ impl TheaterManager {
         if let Some(pid_opt) = preset_id {
             match pid_opt {
                 Some(pid) if !pid.trim().is_empty() => {
-                    if !valid_preset_ids.iter().any(|existing| existing == &pid) {
-                        return Err(AppError::NotFound(format!("Preset '{pid}' not found")));
+                    let trimmed = pid.trim().to_string();
+                    if !valid_preset_ids.iter().any(|existing| existing == &trimmed) {
+                        return Err(AppError::NotFound(format!("Preset '{trimmed}' not found")));
                     }
-                    session.preset_id = Some(pid);
+                    session.preset_id = Some(trimmed);
                 }
                 _ => {
                     session.preset_id = None;
@@ -2295,14 +3004,21 @@ impl TheaterManager {
         }
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        if let Some((cid, wbs)) = remember_worldbooks {
+        let meta_changed = if let Some((cid, wbs)) = remember_worldbooks {
             if wbs.is_empty() {
                 catalog.card_worldbook_prefs.remove(&cid);
             } else {
                 catalog.card_worldbook_prefs.insert(cid, wbs);
             }
+            true
+        } else {
+            false
+        };
+        if meta_changed {
+            self.save_session_and_meta(&catalog, session_id)?;
+        } else {
+            self.save_single_session(&catalog, session_id)?;
         }
-        self.save_catalog(&catalog)?;
         Ok(updated)
     }
 
@@ -2320,7 +3036,7 @@ impl TheaterManager {
         session.title = trimmed.chars().take(80).collect();
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_catalog(&catalog)?;
+        self.save_single_session(&catalog, session_id)?;
         Ok(updated)
     }
 
@@ -2397,8 +3113,10 @@ impl TheaterManager {
                     },
                 );
             }
+            self.save_session_and_meta(&catalog, session_id)?;
+        } else {
+            self.save_single_session(&catalog, session_id)?;
         }
-        self.save_catalog(&catalog)?;
         Ok(updated)
     }
 
@@ -2438,7 +3156,7 @@ impl TheaterManager {
         session.compaction = compaction;
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_catalog(&catalog)?;
+        self.save_single_session(&catalog, session_id)?;
         Ok(updated)
     }
 
@@ -2456,7 +3174,7 @@ impl TheaterManager {
         session.stream_output = stream_output;
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_catalog(&catalog)?;
+        self.save_single_session(&catalog, session_id)?;
         Ok(updated)
     }
 
@@ -2482,6 +3200,28 @@ impl TheaterManager {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         drawing.style_prefix = drawing.style_prefix.trim().chars().take(600).collect();
+        drawing.distill_provider = drawing
+            .distill_provider
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        drawing.distill_model = drawing
+            .distill_model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        drawing.visual_dna_map = drawing
+            .visual_dna_map
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let name: String = k.trim().chars().take(64).collect();
+                let dna: String = v.trim().chars().take(500).collect();
+                if name.is_empty() || dna.is_empty() {
+                    None
+                } else {
+                    Some((name, dna))
+                }
+            })
+            .take(32)
+            .collect();
 
         let mut catalog = self.lock_catalog();
         let session = catalog
@@ -2492,7 +3232,260 @@ impl TheaterManager {
         session.drawing = drawing;
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_catalog(&catalog)?;
+        self.save_single_session(&catalog, session_id)?;
+        Ok(updated)
+    }
+
+    /// Persist user-uploaded image attachments (`data:image/(png|jpeg|jpg|webp|gif);base64,...`)
+    /// to `Data/Theater/Attachments/<safe_session_id>/<id>.<ext>` and return portable relative paths.
+    pub fn save_turn_attachments(
+        &self,
+        session_id: &str,
+        data_urls: &[String],
+    ) -> Result<Vec<String>> {
+        const MAX_ATTACHMENTS: usize = 4;
+        const MAX_ATTACHMENT_BYTES: usize = 8 * 1024 * 1024;
+        const MAX_B64_CHARS: usize = (MAX_ATTACHMENT_BYTES * 4 / 3) + 64;
+
+        let non_empty: Vec<&str> = data_urls
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if non_empty.is_empty() {
+            return Ok(Vec::new());
+        }
+        if non_empty.len() > MAX_ATTACHMENTS {
+            return Err(AppError::Parse(format!(
+                "单轮最多上传 {MAX_ATTACHMENTS} 张图片附件（当前提交了 {} 张）",
+                non_empty.len()
+            )));
+        }
+
+        let safe_session_slug = safe_entity_filename(session_id);
+        let safe_session_dir = safe_session_slug
+            .strip_suffix(".json")
+            .unwrap_or(&safe_session_slug);
+        let target_dir = self
+            .theater_dir
+            .join("Attachments")
+            .join(safe_session_dir);
+        std::fs::create_dir_all(&target_dir)?;
+
+        let mut saved_paths = Vec::with_capacity(non_empty.len());
+        for (idx, raw_url) in non_empty.into_iter().enumerate() {
+            let Some((header, b64_raw)) = raw_url.split_once(";base64,") else {
+                return Err(AppError::Parse(format!(
+                    "第 {} 张附件格式无效：仅支持 data:image/(png|jpeg|jpg|webp|gif);base64,... 格式",
+                    idx + 1
+                )));
+            };
+            let header_lower = header.trim().to_ascii_lowercase();
+            let declared_ext = match header_lower.as_str() {
+                "data:image/png" => "png",
+                "data:image/jpeg" | "data:image/jpg" => "jpg",
+                "data:image/webp" => "webp",
+                "data:image/gif" => "gif",
+                _ => {
+                    return Err(AppError::Parse(format!(
+                        "第 {} 张附件类型不支持：仅允许 PNG/JPEG/WebP/GIF 图片",
+                        idx + 1
+                    )));
+                }
+            };
+            let b64_clean: String = b64_raw.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            if b64_clean.is_empty() {
+                return Err(AppError::Parse(format!("第 {} 张附件内容为空", idx + 1)));
+            }
+            if b64_clean.len() > MAX_B64_CHARS {
+                return Err(AppError::Parse(format!(
+                    "第 {} 张附件超出单张 8 MiB 体积限制",
+                    idx + 1
+                )));
+            }
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(&b64_clean)
+                .map_err(|e| {
+                    AppError::Parse(format!("第 {} 张附件 Base64 解码失败: {e}", idx + 1))
+                })?;
+            if decoded.is_empty() || decoded.len() > MAX_ATTACHMENT_BYTES {
+                return Err(AppError::Parse(format!(
+                    "第 {} 张附件体积无效（单张上限 8 MiB）",
+                    idx + 1
+                )));
+            }
+            let ext = match Self::detect_image_magic_ext(&decoded) {
+                Some(detected @ ("png" | "jpg" | "webp" | "gif")) => detected,
+                _ => {
+                    return Err(AppError::Parse(format!(
+                        "第 {} 张附件不是有效的 PNG/JPEG/WebP/GIF 图片文件",
+                        idx + 1
+                    )));
+                }
+            };
+            let _ = declared_ext;
+            let file_name = format!("{}.{ext}", new_protocol_id("att"));
+            let disk_path = target_dir.join(&file_name);
+            std::fs::write(&disk_path, &decoded)?;
+            saved_paths.push(format!(
+                "Data/Theater/Attachments/{safe_session_dir}/{file_name}"
+            ));
+        }
+
+        Ok(saved_paths)
+    }
+
+    /// Path-traversal-safe loader that reads a persisted attachment under
+    /// `Data/Theater/Attachments/` and re-encodes it into a `data:image/...;base64,...` URL.
+    pub fn load_attachment_data_url(&self, rel_path: &str) -> Option<String> {
+        const MAX_ATTACHMENT_BYTES: u64 = 8 * 1024 * 1024;
+
+        let normalized = rel_path.trim().replace('\\', "/");
+        let trimmed = normalized.trim_start_matches('/');
+        if trimmed.is_empty()
+            || trimmed.contains("..")
+            || trimmed.contains('\0')
+            || trimmed.contains(':')
+        {
+            return None;
+        }
+        let sub_path = trimmed
+            .strip_prefix("Data/Theater/Attachments/")
+            .or_else(|| trimmed.strip_prefix("Attachments/"))?;
+        if sub_path.is_empty() || sub_path.starts_with('/') {
+            return None;
+        }
+
+        let attachments_root = self.theater_dir.join("Attachments");
+        let canon_root = std::fs::canonicalize(&attachments_root).ok()?;
+        let candidate = canon_root.join(sub_path);
+        let canon_file = std::fs::canonicalize(&candidate).ok()?;
+        if !canon_file.starts_with(&canon_root) || !canon_file.is_file() {
+            return None;
+        }
+
+        let meta = std::fs::metadata(&canon_file).ok()?;
+        if meta.len() == 0 || meta.len() > MAX_ATTACHMENT_BYTES {
+            return None;
+        }
+        let bytes = std::fs::read(&canon_file).ok()?;
+        let mime = match Self::detect_image_magic_ext(&bytes) {
+            Some("png") => "image/png",
+            Some("jpg") => "image/jpeg",
+            Some("webp") => "image/webp",
+            Some("gif") => "image/gif",
+            _ => match canon_file
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("png") => "image/png",
+                Some("jpg") | Some("jpeg") => "image/jpeg",
+                Some("webp") => "image/webp",
+                Some("gif") => "image/gif",
+                _ => return None,
+            },
+        };
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Some(format!("data:{mime};base64,{b64}"))
+    }
+
+    /// Attach persisted relative image paths to an existing story node and rebuild active turns.
+    #[allow(dead_code)]
+    pub fn set_turn_attachments_on_node(
+        &self,
+        session_id: &str,
+        node_id: &str,
+        rel_paths: Vec<String>,
+    ) -> Result<()> {
+        let mut catalog = self.lock_catalog();
+        let session = catalog
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
+        session.ensure_story_tree();
+        let node = session
+            .story_nodes
+            .iter_mut()
+            .find(|n| n.id == node_id)
+            .ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "Story node '{node_id}' not found in session '{session_id}'"
+                ))
+            })?;
+        node.user_attachments = rel_paths;
+        session.rebuild_active_turns();
+        session.updated_at = Utc::now().to_rfc3339();
+        self.save_single_session(&catalog, session_id)?;
+        Ok(())
+    }
+
+    /// Update multi-character guest cast (`guest_card_ids`, max 3, excluding primary card &
+    /// nonexistent cards) and/or multi-speaker voice map (`speaker_voice_map`).
+    pub fn update_session_cast(
+        &self,
+        session_id: &str,
+        guest_card_ids: Option<Vec<String>>,
+        speaker_voice_map: Option<BTreeMap<String, String>>,
+    ) -> Result<TheaterSession> {
+        const MAX_GUEST_CARDS: usize = 3;
+        const MAX_VOICE_MAP_ENTRIES: usize = 64;
+
+        let mut catalog = self.lock_catalog();
+        let valid_card_ids: std::collections::HashSet<String> =
+            catalog.cards.iter().map(|c| c.id.clone()).collect();
+        let session = catalog
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
+
+        if let Some(ids) = guest_card_ids {
+            let primary_id = session.card_id.clone();
+            let mut seen = std::collections::HashSet::new();
+            let mut filtered = Vec::new();
+            for raw in ids {
+                let id = raw.trim().to_string();
+                if id.is_empty()
+                    || id == primary_id
+                    || !valid_card_ids.contains(&id)
+                    || !seen.insert(id.clone())
+                {
+                    continue;
+                }
+                filtered.push(id);
+                if filtered.len() >= MAX_GUEST_CARDS {
+                    break;
+                }
+            }
+            session.guest_card_ids = filtered;
+        }
+
+        if let Some(voice_map) = speaker_voice_map {
+            session.speaker_voice_map = voice_map
+                .into_iter()
+                .filter_map(|(k, v)| {
+                    let speaker: String = k.trim().chars().take(64).collect();
+                    let voice_id: String = v.trim().chars().take(128).collect();
+                    if speaker.is_empty() || voice_id.is_empty() {
+                        None
+                    } else {
+                        Some((speaker, voice_id))
+                    }
+                })
+                .take(MAX_VOICE_MAP_ENTRIES)
+                .collect();
+        }
+
+        session.updated_at = Utc::now().to_rfc3339();
+        let updated = session.clone();
+        self.save_single_session(&catalog, session_id)?;
         Ok(updated)
     }
 
@@ -2533,7 +3526,7 @@ impl TheaterManager {
         }
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_catalog(&catalog)?;
+        self.save_single_session(&catalog, session_id)?;
         Ok(updated)
     }
 
@@ -2553,7 +3546,7 @@ impl TheaterManager {
         }
         session.updated_at = Utc::now().to_rfc3339();
         let updated = session.clone();
-        self.save_catalog(&catalog)?;
+        self.save_single_session(&catalog, session_id)?;
         Ok(updated)
     }
 
@@ -2651,6 +3644,8 @@ impl TheaterManager {
                 id: wb_id.clone(),
                 name: wb_name,
                 description: "由剧场卷宗小结固化的长期记忆词条（默认关键词精准触发，可按需开启语义检索）。".into(),
+                scope_tag: "卷宗固化记忆".into(),
+                tags: Vec::new(),
                 enabled_globally: false,
                 use_semantic: false,
                 scan_depth: 10,
@@ -2670,7 +3665,7 @@ impl TheaterManager {
         invalidate_session_catgod_oracle_ledger(session);
         session.updated_at = now;
         let session_clone = session.clone();
-        self.save_catalog(&catalog)?;
+        self.save_session_and_meta(&catalog, session_id)?;
 
         Ok(json!({
             "session": session_clone,
@@ -2699,7 +3694,7 @@ impl TheaterManager {
         if catalog.default_persona_id.is_none() {
             catalog.default_persona_id = Some(persona.id.clone());
         }
-        self.save_catalog(&catalog)?;
+        self.save_meta_only(&catalog)?;
         Ok(persona)
     }
 
@@ -2717,12 +3712,25 @@ impl TheaterManager {
             if catalog.default_persona_id.as_deref() == Some(persona_id) {
                 catalog.default_persona_id = catalog.personas.first().map(|p| p.id.clone());
             }
+            let mut dirty_sessions = Vec::new();
             for s in &mut catalog.sessions {
                 if s.persona_id.as_deref() == Some(persona_id) {
                     s.persona_id = None;
+                    dirty_sessions.push(s.id.clone());
                 }
             }
-            self.save_catalog(&catalog)?;
+            for pref in catalog.card_persona_prefs.values_mut() {
+                if pref.persona_id.as_deref() == Some(persona_id) {
+                    pref.persona_id = None;
+                }
+            }
+            catalog
+                .card_persona_prefs
+                .retain(|_, pref| pref.persona_id.is_some() || pref.user_name_override.is_some());
+            for sid in &dirty_sessions {
+                self.save_single_session(&catalog, sid)?;
+            }
+            self.save_meta_only(&catalog)?;
         }
         Ok(removed)
     }
@@ -2733,7 +3741,7 @@ impl TheaterManager {
             return Err(AppError::NotFound(format!("Persona '{persona_id}' not found")));
         }
         catalog.default_persona_id = Some(persona_id.to_string());
-        self.save_catalog(&catalog)?;
+        self.save_meta_only(&catalog)?;
         Ok(persona_id.to_string())
     }
 
@@ -2756,7 +3764,7 @@ impl TheaterManager {
             preset.builtin = false;
             catalog.presets.push(preset.clone());
         }
-        self.save_catalog(&catalog)?;
+        self.save_single_preset(&catalog, &preset.id)?;
         Ok(preset)
     }
 
@@ -2774,13 +3782,19 @@ impl TheaterManager {
             if catalog.active_preset_id.as_deref() == Some(preset_id) {
                 catalog.active_preset_id = Some(BUILTIN_PRESET_DIRECT_ID.to_string());
             }
+            let mut dirty_sessions = Vec::new();
             for s in &mut catalog.sessions {
                 if s.preset_id.as_deref() == Some(preset_id) {
                     s.preset_id = None;
+                    dirty_sessions.push(s.id.clone());
                 }
             }
             catalog.subscriptions.retain(|s| s.target_id != preset_id);
-            self.save_catalog(&catalog)?;
+            for sid in &dirty_sessions {
+                self.save_single_session(&catalog, sid)?;
+            }
+            self.save_single_preset(&catalog, preset_id)?;
+            self.save_meta_only(&catalog)?;
         }
         Ok(removed)
     }
@@ -2791,7 +3805,7 @@ impl TheaterManager {
             return Err(AppError::NotFound(format!("Preset '{preset_id}' not found")));
         }
         catalog.active_preset_id = Some(preset_id.to_string());
-        self.save_catalog(&catalog)?;
+        self.save_meta_only(&catalog)?;
         Ok(preset_id.to_string())
     }
 
@@ -2821,7 +3835,7 @@ impl TheaterManager {
             catalog.worldbooks.push(wb.clone());
         }
         Self::invalidate_catgod_ledger_for_worldbook(&mut catalog, &wb, was_enabled_globally);
-        self.save_catalog(&catalog)?;
+        self.save_meta_only(&catalog)?;
         Ok(wb)
     }
 
@@ -2835,15 +3849,23 @@ impl TheaterManager {
             if let Some(ref wb) = removed_wb {
                 Self::invalidate_catgod_ledger_for_worldbook(&mut catalog, wb, wb.enabled_globally);
             }
+            let mut dirty_sessions = Vec::new();
             for s in &mut catalog.sessions {
+                let before_len = s.worldbook_ids.len();
                 s.worldbook_ids.retain(|id| id != wb_id);
+                if s.worldbook_ids.len() < before_len {
+                    dirty_sessions.push(s.id.clone());
+                }
             }
             for prefs in catalog.card_worldbook_prefs.values_mut() {
                 prefs.retain(|id| id != wb_id);
             }
             catalog.card_worldbook_prefs.retain(|_, v| !v.is_empty());
             catalog.subscriptions.retain(|s| s.target_id != wb_id);
-            self.save_catalog(&catalog)?;
+            for sid in &dirty_sessions {
+                self.save_single_session(&catalog, sid)?;
+            }
+            self.save_meta_only(&catalog)?;
         }
         Ok(removed)
     }
@@ -2882,7 +3904,7 @@ impl TheaterManager {
                 catalog.regex_scripts.push(rx);
             }
         }
-        self.save_catalog(&catalog)?;
+        self.save_meta_only(&catalog)?;
         Ok(primary)
     }
 
@@ -2898,43 +3920,90 @@ impl TheaterManager {
 
     pub fn test_worldbook(&self, wb_id: &str, sample_text: &str) -> Result<Vec<LorebookHitTrace>> {
         let catalog = self.lock_catalog();
-        let (wb_name, entries, max_entries, max_chars) = if let Some(card_id) =
-            wb_id.strip_prefix("card:")
-        {
-            let card = catalog
-                .cards
-                .iter()
-                .find(|c| c.id == card_id)
-                .ok_or_else(|| AppError::NotFound(format!("Card '{card_id}' not found")))?;
-            (
-                format!("{} · 内嵌世界书", card.name),
-                card.lorebook.clone(),
-                12usize,
-                4800usize,
-            )
-        } else {
-            let wb = catalog
-                .worldbooks
-                .iter()
-                .find(|w| w.id == wb_id)
-                .ok_or_else(|| AppError::NotFound(format!("Worldbook '{wb_id}' not found")))?;
-            (
-                wb.name.clone(),
-                wb.entries.clone(),
-                wb.max_entries,
-                wb.max_chars,
-            )
-        };
-        let hits = match_lorebook_entries(
+        let active_preset = catalog
+            .active_preset_id
+            .as_deref()
+            .and_then(|pid| catalog.presets.iter().find(|p| p.id == pid))
+            .or_else(|| catalog.presets.first());
+        let preset_max_entries = active_preset
+            .map(|p| p.lorebook_max_entries.max(1))
+            .unwrap_or(32);
+        let preset_max_chars = active_preset
+            .map(|p| p.lorebook_max_chars.max(400))
+            .unwrap_or(24_000);
+        let preset_sem_threshold = active_preset
+            .map(|p| {
+                p.lorebook_semantic_threshold
+                    .max(crate::domain::stage::lorebook::MIN_SEMANTIC_ACTIVATION_THRESHOLD)
+            })
+            .unwrap_or(crate::domain::stage::lorebook::MIN_SEMANTIC_ACTIVATION_THRESHOLD);
+        let preset_rec_depth = active_preset
+            .map(|p| p.lorebook_recursive_depth)
+            .unwrap_or(2);
+        let preset_scan_depth = active_preset
+            .map(|p| p.lorebook_scan_depth.max(1))
+            .unwrap_or(4);
+        let default_persona = resolve_effective_persona(&catalog, None);
+
+        let (wb_name, entries, max_entries, max_chars, scan_depth, char_name) =
+            if let Some(card_id) = wb_id.strip_prefix("card:") {
+                let card = catalog
+                    .cards
+                    .iter()
+                    .find(|c| c.id == card_id)
+                    .ok_or_else(|| AppError::NotFound(format!("Card '{card_id}' not found")))?;
+                (
+                    format!("{} · 内嵌世界书", card.name),
+                    card.lorebook.clone(),
+                    preset_max_entries,
+                    preset_max_chars,
+                    preset_scan_depth,
+                    Some(card.name.clone()),
+                )
+            } else {
+                let wb = catalog
+                    .worldbooks
+                    .iter()
+                    .find(|w| w.id == wb_id)
+                    .ok_or_else(|| AppError::NotFound(format!("Worldbook '{wb_id}' not found")))?;
+                let linked_char = catalog
+                    .cards
+                    .iter()
+                    .find(|c| worldbook_matches_card_links(wb, c))
+                    .map(|c| c.name.clone());
+                let wb_scan_depth = if wb.scan_depth > 0 {
+                    wb.scan_depth
+                } else {
+                    preset_scan_depth
+                };
+                (
+                    wb.name.clone(),
+                    wb.entries.clone(),
+                    wb.max_entries.min(preset_max_entries).max(1),
+                    wb.max_chars.min(preset_max_chars).max(400),
+                    wb_scan_depth,
+                    linked_char,
+                )
+            };
+        let hits = crate::domain::stage::match_lorebook_entries_with_options(
             &entries,
+            &[],
             sample_text,
             &std::collections::HashMap::new(),
             LorebookBudget {
                 max_entries,
                 max_chars,
-                semantic_threshold: 0.42,
-                recursive_depth: 2,
+                semantic_threshold: preset_sem_threshold,
+                recursive_depth: preset_rec_depth,
             },
+            LorebookMatchOptions {
+                default_scan_depth: Some(scan_depth),
+                use_semantic: false,
+                char_name,
+                user_name: Some(default_persona.name),
+                ..Default::default()
+            },
+            None,
         );
         Ok(hits
             .into_iter()
@@ -2976,7 +4045,7 @@ impl TheaterManager {
         card.lorebook = entries;
         let updated = card.clone();
         Self::invalidate_catgod_ledger_for_card(&mut catalog, card_id);
-        self.save_catalog(&catalog)?;
+        self.save_single_card(&catalog, card_id)?;
         Ok(updated)
     }
 
@@ -2993,7 +4062,7 @@ impl TheaterManager {
             .ok_or_else(|| AppError::NotFound(format!("Card '{card_id}' not found")))?;
         card.regex_scripts = scripts;
         let updated = card.clone();
-        self.save_catalog(&catalog)?;
+        self.save_single_card(&catalog, card_id)?;
         Ok(updated)
     }
 
@@ -3007,7 +4076,7 @@ impl TheaterManager {
         } else {
             catalog.regex_scripts.push(script.clone());
         }
-        self.save_catalog(&catalog)?;
+        self.save_meta_only(&catalog)?;
         Ok(script)
     }
 
@@ -3017,7 +4086,7 @@ impl TheaterManager {
         catalog.regex_scripts.retain(|r| r.id != script_id);
         let removed = catalog.regex_scripts.len() < before;
         if removed {
-            self.save_catalog(&catalog)?;
+            self.save_meta_only(&catalog)?;
         }
         Ok(removed)
     }
@@ -3046,7 +4115,7 @@ impl TheaterManager {
         } else {
             catalog.model_profiles.push(profile.clone());
         }
-        self.save_catalog(&catalog)?;
+        self.save_meta_only(&catalog)?;
         Ok(profile)
     }
 
@@ -3056,9 +4125,336 @@ impl TheaterManager {
         catalog.model_profiles.retain(|p| p.id != profile_id);
         let removed = catalog.model_profiles.len() < before;
         if removed {
-            self.save_catalog(&catalog)?;
+            self.save_meta_only(&catalog)?;
         }
         Ok(removed)
     }
 
+}
+
+#[cfg(test)]
+mod storage_integrity_tests {
+    use super::*;
+
+    #[test]
+    fn save_catalog_persists_new_card_even_when_unrelated_session_is_dirty() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_save_catalog_dirty_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+        let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+
+        // Mark an unrelated session dirty so `dirty_entities` is non-empty.
+        mgr.mark_session_dirty(&sess.id);
+
+        // Save a brand-new card via `save_authored_card` (which calls `save_catalog`).
+        let card: CharacterCard = serde_json::from_value(json!({
+            "id": "card_must_not_be_dropped",
+            "name": "测试新卡",
+            "description": "d",
+            "firstMes": "hello"
+        }))
+        .unwrap();
+        mgr.save_authored_card(card, None).unwrap();
+
+        // Reload from disk in a fresh manager: the newly authored card MUST survive!
+        let reloaded = TheaterManager::new(&root);
+        let snap = reloaded.snapshot().unwrap();
+        let cards = snap["cards"].as_array().unwrap();
+        assert!(
+            cards.iter().any(|c| c["id"] == "card_must_not_be_dropped"),
+            "save_catalog must not drop untracked card mutations when dirty_entities is non-empty"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_save_bumps_dirty_version_and_flush_restores_dirty_flags_on_error() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_sync_version_test_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+        let sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+
+        let ver_before = mgr.catalog_dirty_version.load(Ordering::SeqCst);
+        {
+            let mut cat = mgr.lock_catalog();
+            cat.sessions[0].title = "同步版本更新".into();
+            mgr.save_single_session(&cat, &sess.id).unwrap();
+        }
+        let ver_after = mgr.catalog_dirty_version.load(Ordering::SeqCst);
+        assert!(
+            ver_after > ver_before,
+            "save_single_session must advance catalog_dirty_version so stale debounced snapshots abort"
+        );
+
+        // Simulate disk write failure by placing a regular file where `sessions` dir should be
+        // (or testing `flush_catalog_now` failure path via a blocked directory).
+        let bad_root = std::env::temp_dir().join(format!(
+            "elaina_flush_err_restore_{}",
+            new_protocol_id("t")
+        ));
+        let bad_mgr = TheaterManager::new(&bad_root);
+        let s2 = bad_mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+        // Replace sessions directory with a file so writing the session file fails.
+        let sessions_dir = bad_root.join("Data").join("Theater").join(CATALOG_SESSIONS_DIR);
+        let _ = std::fs::remove_dir_all(&sessions_dir);
+        std::fs::write(&sessions_dir, b"blocker").unwrap();
+
+        bad_mgr.mark_session_dirty(&s2.id);
+        assert!(bad_mgr.flush_catalog_now().is_err());
+        {
+            let d = bad_mgr.dirty_entities.lock().unwrap();
+            assert!(
+                d.dirty_session_ids.contains(&s2.id),
+                "flush_catalog_now must restore pending_dirty when disk write fails"
+            );
+        }
+
+        // Remove blocker and verify subsequent flush succeeds.
+        let _ = std::fs::remove_file(&sessions_dir);
+        assert!(bad_mgr.flush_catalog_now().unwrap());
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&bad_root);
+    }
+
+    #[test]
+    fn preset_storage_concurrent_mutations_preserve_all_keys() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_preset_storage_conc_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = Arc::new(TheaterManager::new(&root));
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let m = Arc::clone(&mgr);
+            handles.push(std::thread::spawn(move || {
+                for j in 0..5 {
+                    let mut muts = BTreeMap::new();
+                    muts.insert(format!("t{i}_k{j}"), Some(format!("v{i}_{j}")));
+                    m.apply_preset_storage_mutations("preset_conc", &muts).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let final_map = mgr.get_preset_storage("preset_conc").unwrap();
+        assert_eq!(final_map.len(), 40);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migrate_legacy_builtin_presets_upgrades_caps_budget_persona_and_ndjson_typography_idempotently()
+    {
+        let mut direct = default_direct_narrative_preset();
+        direct.lorebook_max_entries = 12;
+        direct.lorebook_max_chars = 4_800;
+        direct.sampling.context_budget_chars = 24_000;
+        direct.sampling.context_budget_tokens = None;
+        direct
+            .prompts
+            .retain(|p| p.identifier != "personaDescription");
+
+        let mut director = default_director_ndjson_preset();
+        director.lorebook_max_entries = 12;
+        director.lorebook_max_chars = 4_800;
+        director.sampling.context_budget_chars = 24_000;
+        director.sampling.context_budget_tokens = None;
+        director
+            .prompts
+            .retain(|p| p.identifier != "personaDescription");
+        director
+            .prompts
+            .iter_mut()
+            .find(|p| p.id == "blk_typography_guide")
+            .unwrap()
+            .enabled = true;
+
+        let mut presets = vec![direct, director];
+        let count_first = TheaterManager::migrate_legacy_builtin_presets(&mut presets);
+        assert_eq!(count_first, 2);
+
+        for p in &presets {
+            assert_eq!(p.lorebook_max_entries, 32);
+            assert_eq!(p.lorebook_max_chars, 24_000);
+            assert_eq!(p.sampling.context_budget_chars, 192_000);
+            assert_eq!(p.sampling.context_budget_tokens, Some(64_000));
+            let persona_idx = p
+                .prompts
+                .iter()
+                .position(|b| b.identifier == "personaDescription" && b.marker && b.enabled)
+                .expect("personaDescription marker inserted");
+            let char_idx = p
+                .prompts
+                .iter()
+                .position(|b| b.identifier == "charDescription")
+                .unwrap();
+            assert_eq!(persona_idx + 1, char_idx);
+        }
+        assert!(
+            presets[0]
+                .prompts
+                .iter()
+                .find(|b| b.id == "blk_typography_guide")
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            !presets[1]
+                .prompts
+                .iter()
+                .find(|b| b.id == "blk_typography_guide")
+                .unwrap()
+                .enabled
+        );
+
+        let count_second = TheaterManager::migrate_legacy_builtin_presets(&mut presets);
+        assert_eq!(count_second, 0, "builtin migration must be idempotent");
+    }
+
+    #[test]
+    fn migrate_stale_post_history_blocks_restores_external_jailbreak_and_preserves_builtin_marker()
+    {
+        use crate::domain::stage::{InjectionPosition, PromptBlock};
+
+        let builtin = default_direct_narrative_preset();
+        let mut trans_am = default_direct_narrative_preset();
+        trans_am.id = "preset_trans_am".into();
+        trans_am.builtin = false;
+        trans_am.prompts = vec![
+            PromptBlock {
+                id: "blk_posthistory_4".into(),
+                name: "格式与控制权".into(),
+                identifier: "postHistory".into(),
+                role: PromptRole::System,
+                content: "control rules".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 4,
+                injection_order: 100,
+                forbid_overrides: false,
+            },
+            PromptBlock {
+                id: "blk_history".into(),
+                name: "Chat History".into(),
+                identifier: "chatHistory".into(),
+                role: PromptRole::System,
+                content: String::new(),
+                enabled: true,
+                marker: true,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 100,
+                forbid_overrides: false,
+            },
+        ];
+
+        let mut ny_gemini = default_direct_narrative_preset();
+        ny_gemini.id = "preset_ny_gemini".into();
+        ny_gemini.builtin = false;
+        ny_gemini.prompts = vec![
+            PromptBlock {
+                id: "blk_history".into(),
+                name: "Chat History".into(),
+                identifier: "chatHistory".into(),
+                role: PromptRole::System,
+                content: String::new(),
+                enabled: true,
+                marker: true,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 100,
+                forbid_overrides: false,
+            },
+            PromptBlock {
+                id: "blk_posthistory_3".into(),
+                name: "NY预设".into(),
+                identifier: "postHistory".into(),
+                role: PromptRole::User,
+                content: "【Reply directly】".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 4,
+                injection_order: 100,
+                forbid_overrides: false,
+            },
+        ];
+
+        let mut presets = vec![builtin, trans_am, ny_gemini];
+        let count_first = TheaterManager::migrate_stale_post_history_blocks(&mut presets);
+        assert_eq!(count_first, 2);
+        assert!(presets[0]
+            .prompts
+            .iter()
+            .any(|b| b.identifier == "postHistory" && b.marker));
+        assert_eq!(presets[1].prompts[0].identifier, "jailbreak");
+        assert_eq!(presets[2].prompts[1].identifier, "jailbreak");
+
+        let count_second = TheaterManager::migrate_stale_post_history_blocks(&mut presets);
+        assert_eq!(count_second, 0, "postHistory migration must be idempotent");
+    }
+
+    #[test]
+    fn ordinary_sessions_follow_global_preset_and_can_unpin_to_none() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_session_preset_follow_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+
+        // Builtin Elaina card preserves director preset default.
+        let elaina_sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+        assert_eq!(
+            elaina_sess.preset_id.as_deref(),
+            Some(BUILTIN_PRESET_DIRECTOR_ID)
+        );
+
+        // External card session leaves preset_id = None so it follows global active_preset_id.
+        let card_json = json!({
+            "spec": "chara_card_v2",
+            "data": { "name": "Saya", "first_mes": "Hello!" }
+        })
+        .to_string();
+        let card = mgr.import_card_bytes(card_json.as_bytes()).unwrap();
+        let sess = mgr.create_session(&card.id, None, None).unwrap();
+        assert_eq!(sess.preset_id, None);
+
+        // Explicitly pinning and then clearing with "" restores preset_id = None.
+        let pinned = mgr
+            .update_session_settings(
+                &sess.id,
+                None,
+                None,
+                Some(Some(BUILTIN_PRESET_DIRECT_ID.to_string())),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            pinned.preset_id.as_deref(),
+            Some(BUILTIN_PRESET_DIRECT_ID)
+        );
+
+        let cleared = mgr
+            .update_session_settings(
+                &sess.id,
+                None,
+                None,
+                Some(Some(String::new())),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(cleared.preset_id, None);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

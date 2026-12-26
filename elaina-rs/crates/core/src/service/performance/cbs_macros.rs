@@ -1,7 +1,8 @@
 //! Single-pass, non-backtracking SillyTavern CBS (Curly Braced Syntax) macro expander.
 //!
 //! Supports `{{char}}`, `{{user}}`, `{{pick::A::B}}`, `{{random::A::B}}`,
-//! `{{roll:NdM}}`, `{{// comment}}`, `{{time}}`, `{{date}}`, `{{newline}}`,
+//! `{{roll:NdM}}`, `{{roll::NdM}}`, `{{roll NdM}}`, `{{lastGenerationType}}`,
+//! `{{// comment}}`, `{{time}}`, `{{date}}`, `{{newline}}`,
 //! `{{trim}}`, `{{lastUserMessage}}`, `{{lastCharMessage}}`, and stateful
 //! local/global variables (`{{setvar::k::v}}`, `{{getvar::k}}`, `{{addvar::k::n}}`,
 //! `{{incvar::k}}`, `{{decvar::k}}`, `{{setglobalvar::k::v}}`, `{{getglobalvar::k}}`).
@@ -22,6 +23,7 @@ pub struct CbsContext<'a> {
 
 pub struct CbsRuntimeState<'a> {
     pub local_vars: &'a mut BTreeMap<String, String>,
+    pub card_vars: Option<&'a BTreeMap<String, String>>,
     pub global_vars: &'a mut BTreeMap<String, String>,
     pub last_user_message: &'a str,
     pub last_char_message: &'a str,
@@ -38,6 +40,7 @@ pub fn expand_cbs_macros(input: &str, ctx: &CbsContext<'_>) -> String {
     let mut global = BTreeMap::new();
     let mut state = CbsRuntimeState {
         local_vars: &mut local,
+        card_vars: None,
         global_vars: &mut global,
         last_user_message: "",
         last_char_message: "",
@@ -136,6 +139,116 @@ fn find_balanced_macro_end(after_open: &str) -> Option<usize> {
     None
 }
 
+fn strip_block_macro_header<'a>(token: &'a str, tag: &str) -> Option<&'a str> {
+    let rest = strip_macro_prefix(token, tag)?;
+    if let Some(after_colons) = rest.strip_prefix("::") {
+        Some(after_colons.trim())
+    } else if rest.is_empty() {
+        Some("")
+    } else if rest.chars().next().is_some_and(char::is_whitespace) {
+        Some(rest.trim())
+    } else {
+        None
+    }
+}
+
+/// Match a Macro 2.0 block-macro opener with or without leading `#`:
+/// - `{{#if ...}}` and `{{if ...}}` (always treated as block openers)
+/// - `{{#setvar key}}` and `{{setvar key}}` (and `setglobalvar` / `addvar` / `addglobalvar`),
+///   excluding inline two-argument forms such as `{{setvar::key::value}}` so inline mutations
+///   nested inside a block macro never skew block depth matching.
+fn strip_block_open_header<'a>(token: &'a str, tag: &str) -> Option<&'a str> {
+    let hash_tag = format!("#{tag}");
+    if let Some(arg) = strip_block_macro_header(token, &hash_tag) {
+        return Some(arg);
+    }
+    let rest = strip_macro_prefix(token, tag)?;
+    if let Some(after_colons) = rest.strip_prefix("::") {
+        if !tag.eq_ignore_ascii_case("if") && after_colons.contains("::") {
+            // Inline `{{setvar::k::v}}` / `{{addvar::k::n}}`, not a block opener.
+            return None;
+        }
+        Some(after_colons.trim())
+    } else if rest.is_empty() {
+        Some("")
+    } else if rest.chars().next().is_some_and(char::is_whitespace) {
+        Some(rest.trim())
+    } else {
+        None
+    }
+}
+
+/// Find the matching `{{/<tag>}}` for a block macro starting right after the opening `}}`,
+/// respecting nested `{{#<tag>...}}`/`{{<tag>...}}` blocks and balanced inner `{{...}}` macros.
+/// Returns `(body_slice, remaining_after_close)`.
+fn find_matching_block_close<'a>(after_open_tag: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
+    let close_token = format!("/{tag}");
+    let mut depth = 1usize;
+    let mut cursor = 0usize;
+
+    while let Some(rel_start) = after_open_tag[cursor..].find("{{") {
+        let abs_start = cursor + rel_start;
+        let inner_after = &after_open_tag[abs_start + 2..];
+        let Some(inner_end) = find_balanced_macro_end(inner_after) else {
+            break;
+        };
+        let tok = inner_after[..inner_end].trim();
+        let after_tok = abs_start + 2 + inner_end + 2;
+        if strip_block_open_header(tok, tag).is_some() {
+            depth += 1;
+        } else if tok.eq_ignore_ascii_case(&close_token) {
+            depth -= 1;
+            if depth == 0 {
+                return Some((&after_open_tag[..abs_start], &after_open_tag[after_tok..]));
+            }
+        }
+        cursor = after_tok;
+    }
+    None
+}
+
+/// Split an `{{#if ...}}` / `{{if ...}}` body at the top-level `{{else}}`
+/// (depth 0 with respect to nested `{{#if}}` and `{{if}}`).
+fn split_top_level_else(body: &str) -> (&str, Option<&str>) {
+    let mut depth = 0usize;
+    let mut cursor = 0usize;
+    while let Some(rel_start) = body[cursor..].find("{{") {
+        let abs_start = cursor + rel_start;
+        let inner_after = &body[abs_start + 2..];
+        let Some(inner_end) = find_balanced_macro_end(inner_after) else {
+            break;
+        };
+        let tok = inner_after[..inner_end].trim();
+        let after_tok = abs_start + 2 + inner_end + 2;
+        if strip_block_open_header(tok, "if").is_some() {
+            depth += 1;
+        } else if tok.eq_ignore_ascii_case("/if") {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && tok.eq_ignore_ascii_case("else") {
+            return (&body[..abs_start], Some(&body[after_tok..]));
+        }
+        cursor = after_tok;
+    }
+    (body, None)
+}
+
+fn is_cbs_condition_truthy(cond: &str) -> bool {
+    let trimmed = cond.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some((lhs, rhs)) = trimmed.split_once("!=") {
+        return lhs.trim().trim_matches(['"', '\'']) != rhs.trim().trim_matches(['"', '\'']);
+    }
+    if let Some((lhs, rhs)) = trimmed.split_once("==") {
+        return lhs.trim().trim_matches(['"', '\'']) == rhs.trim().trim_matches(['"', '\'']);
+    }
+    !matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "false" | "0" | "null" | "undefined" | "no" | "off" | "nan"
+    )
+}
+
 fn expand_cbs_macros_inner(
     input: &str,
     ctx: &CbsContext<'_>,
@@ -167,10 +280,11 @@ fn expand_cbs_macros_inner(
             continue;
         };
         let raw_inner = &after_open[..end];
+        let after_macro = &after_open[end + 2..];
         if raw_inner.trim_start().starts_with("//") {
             // Comment macro `{{// ...}}` (including nested `{{user}}` examples inside comment):
             // strip the entire balanced comment span without evaluating its contents.
-            rest = &after_open[end + 2..];
+            rest = after_macro;
             continue;
         }
         let expanded_inner = if raw_inner.contains("{{") && depth < MAX_MACRO_NESTING_DEPTH {
@@ -179,6 +293,70 @@ fn expand_cbs_macros_inner(
             raw_inner.to_string()
         };
         let token = expanded_inner.trim();
+
+        // SillyTavern Macro 2.0 block macros (`{{#if ...}}` / `{{if ...}}...{{else}}...{{/if}}`
+        // and `{{#setvar key}}` / `{{setvar key}}...{{/setvar}}`, used heavily by Prime-1.18 / 命定之诗
+        // & 命定·织梦 v1.0.0).
+        if let Some(cond_expr) = strip_block_open_header(token, "if") {
+            if let Some((body, after_close)) = find_matching_block_close(after_macro, "if") {
+                let (then_branch, else_branch) = split_top_level_else(body);
+                let chosen = if is_cbs_condition_truthy(cond_expr) {
+                    Some(then_branch)
+                } else {
+                    else_branch
+                };
+                if let Some(branch) = chosen {
+                    if depth < MAX_MACRO_NESTING_DEPTH {
+                        let rendered =
+                            expand_cbs_macros_inner(branch, ctx, state, roll_seq, depth + 1);
+                        out.push_str(&rendered);
+                    } else {
+                        out.push_str(branch);
+                    }
+                }
+                rest = after_close;
+                continue;
+            }
+        }
+        let mut handled_block_var = false;
+        for (block_tag, is_global, is_add) in [
+            ("setvar", false, false),
+            ("setglobalvar", true, false),
+            ("addvar", false, true),
+            ("addglobalvar", true, true),
+        ] {
+            if let Some(var_name) = strip_block_open_header(token, block_tag) {
+                if let Some((body, after_close)) = find_matching_block_close(after_macro, block_tag)
+                {
+                    let val = if depth < MAX_MACRO_NESTING_DEPTH {
+                        expand_cbs_macros_inner(body, ctx, state, roll_seq, depth + 1)
+                    } else {
+                        body.to_string()
+                    };
+                    let key = var_name.trim();
+                    if !key.is_empty() {
+                        let map = if is_global {
+                            &mut *state.global_vars
+                        } else {
+                            &mut *state.local_vars
+                        };
+                        if is_add {
+                            apply_addvar(map, key, val.trim());
+                        } else {
+                            map.insert(key.to_string(), val);
+                        }
+                    }
+                    rest = after_close;
+                    trim_next = false;
+                    handled_block_var = true;
+                    break;
+                }
+            }
+        }
+        if handled_block_var {
+            continue;
+        }
+
         if token.eq_ignore_ascii_case("trim") {
             let trimmed_len = out.trim_end().len();
             out.truncate(trimmed_len);
@@ -190,7 +368,7 @@ fn expand_cbs_macros_inner(
             out.push_str(&expanded_inner);
             out.push_str("}}");
         }
-        rest = &after_open[end + 2..];
+        rest = after_macro;
     }
     if trim_next {
         out.push_str(rest.trim_start());
@@ -209,8 +387,15 @@ fn evaluate_macro_token(
     if token.starts_with("//") {
         return Some(String::new());
     }
-    if token.eq_ignore_ascii_case("char") {
+    if token.eq_ignore_ascii_case("char") || token.eq_ignore_ascii_case("charIfNotGroup") {
         return Some(ctx.char_name.to_string());
+    }
+    if token.eq_ignore_ascii_case("destined_prompt_noise")
+        || token.eq_ignore_ascii_case("general_prompt_noise")
+        || token.eq_ignore_ascii_case("else")
+        || token.eq_ignore_ascii_case("/if")
+    {
+        return Some(String::new());
     }
     if token.eq_ignore_ascii_case("user") {
         return Some(ctx.user_name.to_string());
@@ -335,8 +520,9 @@ fn evaluate_macro_token(
         let val = state
             .local_vars
             .get(k)
-            .or_else(|| state.global_vars.get(k))
             .filter(|v| !v.is_empty())
+            .or_else(|| state.card_vars.and_then(|m| m.get(k)).filter(|v| !v.is_empty()))
+            .or_else(|| state.global_vars.get(k).filter(|v| !v.is_empty()))
             .cloned()
             .unwrap_or_else(|| def.to_string());
         return Some(val);
@@ -356,7 +542,11 @@ fn evaluate_macro_token(
     }
     if let Some(key) = strip_macro_prefix(token, "hasvar::") {
         let k = key.trim();
-        let exists = state.local_vars.get(k).is_some_and(|v| !v.is_empty());
+        let exists = state.local_vars.get(k).is_some_and(|v| !v.is_empty())
+            || state
+                .card_vars
+                .and_then(|m| m.get(k))
+                .is_some_and(|v| !v.is_empty());
         return Some(if exists { "true" } else { "false" }.to_string());
     }
     if let Some(key) = strip_macro_prefix(token, "hasglobalvar::") {
@@ -394,6 +584,8 @@ fn evaluate_macro_token(
                 .local_vars
                 .get(k)
                 .filter(|v| !v.is_empty())
+                .or_else(|| state.card_vars.and_then(|m| m.get(k)).filter(|v| !v.is_empty()))
+                .or_else(|| state.global_vars.get(k).filter(|v| !v.is_empty()))
                 .cloned()
                 .unwrap_or_else(|| def.to_string()),
         );
@@ -467,8 +659,12 @@ fn evaluate_macro_token(
         );
         return Some(items[idx].to_string());
     }
-    if let Some(dice_raw) = strip_macro_prefix(token, "roll:")
-        .or_else(|| strip_macro_prefix(token, "roll "))
+    if let Some(dice_raw) = strip_macro_prefix(token, "roll::")
+        .or_else(|| strip_macro_prefix(token, "roll:"))
+        .or_else(|| {
+            strip_macro_prefix(token, "roll")
+                .filter(|rest| rest.chars().next().is_some_and(char::is_whitespace))
+        })
     {
         let seq = *roll_seq;
         *roll_seq = roll_seq.wrapping_add(1);
@@ -534,14 +730,21 @@ fn format_number(val: f64) -> String {
 
 fn roll_dice(expr: &str, ctx: &CbsContext<'_>, seq: usize) -> Option<u64> {
     let lower = expr.to_ascii_lowercase();
-    let (count_str, sides_str) = lower.split_once('d')?;
+    let (count_str, sides_and_mod) = lower.split_once('d')?;
     let count: u64 = if count_str.trim().is_empty() {
         1
     } else {
         count_str.trim().parse().ok()?
     };
+    let (sides_str, modifier): (&str, i64) = if let Some((s, m)) = sides_and_mod.split_once('+') {
+        (s, m.trim().parse::<i64>().ok()?)
+    } else if let Some((s, m)) = sides_and_mod.split_once('-') {
+        (s, -m.trim().parse::<i64>().ok()?)
+    } else {
+        (sides_and_mod, 0)
+    };
     let sides: u64 = sides_str.trim().parse().ok()?;
-    if !(1..=20).contains(&count) || !(2..=1000).contains(&sides) {
+    if !(1..=20).contains(&count) || !(2..=1000).contains(&sides) || modifier.abs() > 10_000 {
         return None;
     }
     let mut sum = 0u64;
@@ -553,7 +756,8 @@ fn roll_dice(expr: &str, ctx: &CbsContext<'_>, seq: usize) -> Option<u64> {
         let val = u64::from_str_radix(&seed[..12], 16).unwrap_or(0) % sides + 1;
         sum = sum.saturating_add(val);
     }
-    Some(sum)
+    let total = (i128::from(sum) + i128::from(modifier)).max(0) as u64;
+    Some(total)
 }
 
 fn stable_index(seed_input: &str, len: usize) -> usize {
@@ -600,6 +804,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "早安",
             last_char_message: "你好呀",
@@ -634,6 +839,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "",
             last_char_message: "",
@@ -667,6 +873,7 @@ mod tests {
         // Normal turn with non-empty user input -> {{lastMessage}} is last_user_message
         let mut normal_state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "本轮玩家输入",
             last_char_message: "上轮角色回复",
@@ -682,6 +889,7 @@ mod tests {
         // Normal turn with empty user input -> falls back to last_char_message
         let mut empty_user_state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "",
             last_char_message: "上轮角色回复",
@@ -697,6 +905,7 @@ mod tests {
         // Continue turn -> {{lastMessage}} returns last_char_message
         let mut continue_state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "上轮玩家输入",
             last_char_message: "待续写的角色回复",
@@ -737,6 +946,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "",
             last_char_message: "",
@@ -817,6 +1027,240 @@ mod tests {
         assert_eq!(
             expand_cbs_macros("她搂着<user>胳膊的手臂松开", &ctx),
             "她搂着林澄胳膊的手臂松开"
+        );
+    }
+
+    #[test]
+    fn supports_block_setvar_nested_if_else_and_prime_extension_macros() {
+        let ctx = CbsContext {
+            char_name: "艾莉",
+            user_name: "旅人",
+            session_id: "sess_prime",
+            turn_index: 2,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            stat_data: None,
+            last_user_message: "",
+            last_char_message: "",
+            generation_type: "normal",
+            model_name: "gemini",
+        };
+        let tpl = concat!(
+            "{{destined_prompt_noise}}",
+            "{{#setvar 全局设定}}主角={{charIfNotGroup}}/{{user}}{{/setvar}}",
+            "{{#if {{getvar::本轮场外讨论}}}}",
+            "{{#setvar 误写入}}不应触发{{/setvar}}场外模式",
+            "{{else}}",
+            "{{#if {{getvar::全局设定}}}}正文模式:{{getvar::全局设定}}{{else}}空{{/if}}",
+            "{{/if}}"
+        );
+        let out = expand_cbs_macros_stateful(tpl, &ctx, &mut state);
+        assert_eq!(out, "正文模式:主角=艾莉/旅人");
+        assert_eq!(
+            local.get("全局设定").map(String::as_str),
+            Some("主角=艾莉/旅人")
+        );
+        assert!(
+            !local.contains_key("误写入"),
+            "untaken {{#if}} branch must NOT mutate variables"
+        );
+    }
+
+    #[test]
+    fn supports_macro_2_0_bare_if_and_setvar_blocks_for_prime_and_v1_presets() {
+        let ctx = CbsContext {
+            char_name: "艾莉",
+            user_name: "旅人",
+            session_id: "sess_macro2",
+            turn_index: 4,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        local.insert("VOID_after_protocols".into(), "true".into());
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            stat_data: None,
+            last_user_message: "",
+            last_char_message: "",
+            generation_type: "normal",
+            model_name: "gemini",
+        };
+
+        // Prime-1.18 pattern: outer `{{#if}}` containing inner bare `{{if}}...{{else}}...{{/if}}`
+        let prime_tpl = concat!(
+            "{{#if {{getvar::本轮场外讨论}}}}",
+            "场外讨论模板",
+            "{{else}}",
+            "正文开始|",
+            "{{if {{getvar::VOID_after_protocols}}}}",
+            "启用VOID协议",
+            "{{else}}",
+            "默认协议",
+            "{{/if}}",
+            "|正文结束",
+            "{{/if}}"
+        );
+        let prime_out = expand_cbs_macros_stateful(prime_tpl, &ctx, &mut state);
+        assert_eq!(prime_out, "正文开始|启用VOID协议|正文结束");
+        assert!(!prime_out.contains("{{"));
+        assert!(!prime_out.contains("}}"));
+
+        // v1.0.0 pattern: top-level bare `{{if}}` + nested bare `{{if}}` + untaken `{{#setvar}}`
+        let mut local2 = BTreeMap::new();
+        let mut global2 = BTreeMap::new();
+        local2.insert("额外变量启用".into(), "1".into());
+        let mut state2 = CbsRuntimeState {
+            local_vars: &mut local2,
+            card_vars: None,
+            global_vars: &mut global2,
+            stat_data: None,
+            last_user_message: "",
+            last_char_message: "",
+            generation_type: "normal",
+            model_name: "gemini",
+        };
+        let v1_tpl = concat!(
+            "{{if {{getvar::主变量启用}}}}",
+            "{{#setvar 变量规划}}主协议{{/setvar}}主分支",
+            "{{else}}",
+            "{{if {{getvar::额外变量启用}}}}",
+            "{{setvar 额外协议}}{{setvar::内联标记::ok}}仅额外协议{{/setvar}}",
+            "额外分支:{{getvar::额外协议}}/{{getvar::内联标记}}",
+            "{{/if}}",
+            "{{/if}}"
+        );
+        let v1_out = expand_cbs_macros_stateful(v1_tpl, &ctx, &mut state2);
+        assert_eq!(v1_out, "额外分支:仅额外协议/ok");
+        assert!(!local2.contains_key("变量规划"));
+        assert_eq!(local2.get("额外协议").map(String::as_str), Some("仅额外协议"));
+        assert_eq!(local2.get("内联标记").map(String::as_str), Some("ok"));
+    }
+
+    #[test]
+    fn getvar_falls_back_through_local_card_and_global_vars_with_strict_precedence() {
+        let ctx = CbsContext {
+            char_name: "Elaina",
+            user_name: "旅人",
+            session_id: "sess_card_vars",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::from([("shared".into(), "from_local".into())]);
+        let card = BTreeMap::from([
+            ("shared".into(), "from_card".into()),
+            ("card_only".into(), "card_val".into()),
+            ("card_over_global".into(), "card_wins".into()),
+        ]);
+        let mut global = BTreeMap::from([
+            ("shared".into(), "from_global".into()),
+            ("card_over_global".into(), "global_loses".into()),
+            ("global_only".into(), "global_val".into()),
+        ]);
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: Some(&card),
+            global_vars: &mut global,
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let out = expand_cbs_macros_stateful(
+            "s={{getvar::shared}}|c={{getvar::card_only}}|cg={{getvar::card_over_global}}|g={{getvar::global_only}}|d={{getvar::missing::fallback}}|has={{hasvar::card_only}}/{{hasvar::missing}}",
+            &ctx,
+            &mut state,
+        );
+        assert_eq!(
+            out,
+            "s=from_local|c=card_val|cg=card_wins|g=global_val|d=fallback|has=true/false"
+        );
+    }
+
+    #[test]
+    fn roll_macros_support_space_single_colon_and_double_colon_syntax() {
+        let ctx = CbsContext {
+            char_name: "Elaina",
+            user_name: "旅人",
+            session_id: "sess_roll_variants",
+            turn_index: 4,
+        };
+        let out = expand_cbs_macros(
+            "sp={{roll 1d100}}|dc={{roll::1d100}}|sc={{roll:1d100}}|ws={{roll  1d6}}|mod={{roll 1d20+5}}",
+            &ctx,
+        );
+        assert!(!out.contains("{{roll"), "no raw roll macro should remain: {out}");
+        let parts: BTreeMap<&str, u64> = out
+            .split('|')
+            .map(|seg| {
+                let (k, v) = seg.split_once('=').unwrap();
+                (k, v.parse::<u64>().expect("numeric roll output"))
+            })
+            .collect();
+        assert!((1..=100).contains(&parts["sp"]));
+        assert!((1..=100).contains(&parts["dc"]));
+        assert!((1..=100).contains(&parts["sc"]));
+        assert!((1..=6).contains(&parts["ws"]));
+        assert!((6..=25).contains(&parts["mod"]));
+    }
+
+    #[test]
+    fn last_generation_type_and_stray_else_tags_expand_cleanly() {
+        let ctx = CbsContext {
+            char_name: "Elaina",
+            user_name: "旅人",
+            session_id: "sess_gen_else",
+            turn_index: 1,
+        };
+        // Default stateless helper returns "normal"
+        assert_eq!(
+            expand_cbs_macros("mode={{lastGenerationType}}/{{lastgenerationtype}}", &ctx),
+            "mode=normal/normal"
+        );
+
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut empty_gen_state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "   ",
+            model_name: "",
+        };
+        assert_eq!(
+            expand_cbs_macros_stateful("{{lastGenerationType}}", &ctx, &mut empty_gen_state),
+            "normal"
+        );
+
+        let mut swipe_state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "swipe",
+            model_name: "",
+        };
+        assert_eq!(
+            expand_cbs_macros_stateful("gen={{lastGenerationType}}", &ctx, &mut swipe_state),
+            "gen=swipe"
+        );
+
+        // Stray {{else}} and {{/if}} outside an active conditional block must not leak raw tags
+        assert_eq!(
+            expand_cbs_macros("前缀{{else}}中间{{/if}}后缀", &ctx),
+            "前缀中间后缀"
         );
     }
 }

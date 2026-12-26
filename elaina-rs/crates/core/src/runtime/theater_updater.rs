@@ -7,6 +7,9 @@ use serde_json::{json, Value};
 use crate::domain::stage::{CharacterCard, CharacterVisualKind, TheaterPreset, Worldbook};
 use crate::interface::new_protocol_id;
 use crate::runtime::theater::TheaterManager;
+use crate::service::performance::asset_updater::{
+    discover_updatable_assets, resolve_manifest_asset_url, DiscoveredUpdateSource,
+};
 use crate::service::performance::{
     apply_mirror_prefix, fetch_remote_bytes_ssrf_safe, import_sillytavern_preset_json,
     import_worldbook_or_gvu_bundle_json, list_asset_backups, merge_card_in_place,
@@ -99,6 +102,9 @@ impl TheaterManager {
                 if sub.name.is_empty() {
                     sub.name = preset.name.clone();
                 }
+                if sub.installed_version.trim().is_empty() && !preset.version.trim().is_empty() {
+                    sub.installed_version = preset.version.trim().to_string();
+                }
             }
         }
 
@@ -123,6 +129,18 @@ impl TheaterManager {
             self.save_catalog(&catalog)?;
         }
         Ok(removed)
+    }
+
+    /// Read-only scan of all currently installed cards, worldbooks & presets for directly
+    /// subscribable auto-update sources and reference/companion links (no re-import required).
+    pub fn discover_update_sources(&self) -> Vec<DiscoveredUpdateSource> {
+        let catalog = self.lock_catalog();
+        discover_updatable_assets(
+            &catalog.cards,
+            &catalog.worldbooks,
+            &catalog.presets,
+            &catalog.subscriptions,
+        )
     }
 
     pub async fn check_subscriptions(
@@ -215,55 +233,88 @@ impl TheaterManager {
                 let manifest = parse_asset_manifest_json(&raw)?;
                 let mut items = Vec::new();
                 if let Some(card) = &manifest.card {
-                    items.push(BundleUpdatePreviewItem {
-                        kind: AssetKind::Card,
-                        name: if card.name.is_empty() {
-                            format!("{}（角色卡）", sub.name)
-                        } else {
-                            card.name.clone()
-                        },
-                        source_url: apply_mirror_prefix(&card.url, sub.mirror_prefix.as_deref()),
-                        sha256: card.sha256.clone(),
-                        selected: true,
-                    });
+                    if let Some(resolved) = resolve_manifest_asset_url(
+                        &sub.source,
+                        Some(&card.url),
+                        card.file.as_deref(),
+                    ) {
+                        items.push(BundleUpdatePreviewItem {
+                            kind: AssetKind::Card,
+                            name: if card.name.is_empty() {
+                                format!("{}（角色卡）", sub.name)
+                            } else {
+                                card.name.clone()
+                            },
+                            source_url: apply_mirror_prefix(
+                                &resolved,
+                                sub.mirror_prefix.as_deref(),
+                            ),
+                            sha256: card.sha256.clone(),
+                            selected: true,
+                        });
+                    }
                 }
                 for wb in &manifest.worldbooks {
-                    items.push(BundleUpdatePreviewItem {
-                        kind: AssetKind::Worldbook,
-                        name: if wb.name.is_empty() {
-                            "关联世界书".into()
-                        } else {
-                            wb.name.clone()
-                        },
-                        source_url: apply_mirror_prefix(&wb.url, sub.mirror_prefix.as_deref()),
-                        sha256: wb.sha256.clone(),
-                        selected: true,
-                    });
+                    if let Some(resolved) =
+                        resolve_manifest_asset_url(&sub.source, Some(&wb.url), wb.file.as_deref())
+                    {
+                        items.push(BundleUpdatePreviewItem {
+                            kind: AssetKind::Worldbook,
+                            name: if wb.name.is_empty() {
+                                "关联世界书".into()
+                            } else {
+                                wb.name.clone()
+                            },
+                            source_url: apply_mirror_prefix(
+                                &resolved,
+                                sub.mirror_prefix.as_deref(),
+                            ),
+                            sha256: wb.sha256.clone(),
+                            selected: true,
+                        });
+                    }
                 }
                 if let Some(preset) = &manifest.preset {
-                    items.push(BundleUpdatePreviewItem {
-                        kind: AssetKind::Preset,
-                        name: if preset.name.is_empty() {
-                            "配套预设".into()
-                        } else {
-                            preset.name.clone()
-                        },
-                        source_url: apply_mirror_prefix(&preset.url, sub.mirror_prefix.as_deref()),
-                        sha256: preset.sha256.clone(),
-                        selected: true,
-                    });
+                    if let Some(resolved) = resolve_manifest_asset_url(
+                        &sub.source,
+                        Some(&preset.url),
+                        preset.file.as_deref(),
+                    ) {
+                        items.push(BundleUpdatePreviewItem {
+                            kind: AssetKind::Preset,
+                            name: if preset.name.is_empty() {
+                                "配套预设".into()
+                            } else {
+                                preset.name.clone()
+                            },
+                            source_url: apply_mirror_prefix(
+                                &resolved,
+                                sub.mirror_prefix.as_deref(),
+                            ),
+                            sha256: preset.sha256.clone(),
+                            selected: true,
+                        });
+                    }
                 }
                 if items.is_empty() {
-                    if let Some(single_url) = &manifest.url {
+                    if let Some(resolved) = resolve_manifest_asset_url(
+                        &sub.source,
+                        manifest.url.as_deref(),
+                        manifest.file.as_deref(),
+                    ) {
                         items.push(BundleUpdatePreviewItem {
                             kind: if sub.asset_kind == AssetKind::Bundle {
                                 AssetKind::Card
                             } else {
                                 sub.asset_kind
                             },
-                            name: sub.name.clone(),
+                            name: if !manifest.name.trim().is_empty() {
+                                manifest.name.trim().to_string()
+                            } else {
+                                sub.name.clone()
+                            },
                             source_url: apply_mirror_prefix(
-                                single_url,
+                                &resolved,
                                 sub.mirror_prefix.as_deref(),
                             ),
                             sha256: manifest.sha256.clone(),
@@ -276,10 +327,13 @@ impl TheaterManager {
                 } else {
                     fetched.sha256[..12.min(fetched.sha256.len())].to_string()
                 };
-                let has_update = if !sub.installed_version.trim().is_empty()
-                    && !manifest.version.trim().is_empty()
-                {
-                    sub.installed_version.trim() != manifest.version.trim()
+                let norm_installed = sub
+                    .installed_version
+                    .trim()
+                    .trim_start_matches(['v', 'V']);
+                let norm_manifest = manifest.version.trim().trim_start_matches(['v', 'V']);
+                let has_update = if !norm_installed.is_empty() && !norm_manifest.is_empty() {
+                    norm_installed != norm_manifest
                 } else {
                     sub.installed_sha256 != fetched.sha256
                 };
@@ -449,6 +503,134 @@ impl TheaterManager {
                     sub.asset_pattern.as_deref(),
                     max_bytes,
                 )?;
+                if sub.asset_kind == AssetKind::Bundle {
+                    let raw = String::from_utf8(bytes)
+                        .map_err(|e| AppError::Parse(format!("本地清单非 UTF-8 编码: {e}")))?;
+                    let manifest = parse_asset_manifest_json(&raw)?;
+                    let base_dir = resolved_path
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("."));
+                    let resolve_local_ref = |raw_ref: &str| -> String {
+                        let p = std::path::Path::new(raw_ref.trim());
+                        if p.is_absolute() {
+                            p.to_string_lossy().to_string()
+                        } else {
+                            base_dir.join(p).to_string_lossy().to_string()
+                        }
+                    };
+                    let mut items = Vec::new();
+                    if let Some(card) = &manifest.card {
+                        let raw_ref = if !card.url.trim().is_empty() {
+                            Some(card.url.as_str())
+                        } else {
+                            card.file.as_deref()
+                        };
+                        if let Some(r) = raw_ref.filter(|s| !s.trim().is_empty()) {
+                            items.push(BundleUpdatePreviewItem {
+                                kind: AssetKind::Card,
+                                name: if card.name.is_empty() {
+                                    format!("{}（角色卡）", sub.name)
+                                } else {
+                                    card.name.clone()
+                                },
+                                source_url: resolve_local_ref(r),
+                                sha256: card.sha256.clone(),
+                                selected: true,
+                            });
+                        }
+                    }
+                    for wb in &manifest.worldbooks {
+                        let raw_ref = if !wb.url.trim().is_empty() {
+                            Some(wb.url.as_str())
+                        } else {
+                            wb.file.as_deref()
+                        };
+                        if let Some(r) = raw_ref.filter(|s| !s.trim().is_empty()) {
+                            items.push(BundleUpdatePreviewItem {
+                                kind: AssetKind::Worldbook,
+                                name: if wb.name.is_empty() {
+                                    "关联世界书".into()
+                                } else {
+                                    wb.name.clone()
+                                },
+                                source_url: resolve_local_ref(r),
+                                sha256: wb.sha256.clone(),
+                                selected: true,
+                            });
+                        }
+                    }
+                    if let Some(preset) = &manifest.preset {
+                        let raw_ref = if !preset.url.trim().is_empty() {
+                            Some(preset.url.as_str())
+                        } else {
+                            preset.file.as_deref()
+                        };
+                        if let Some(r) = raw_ref.filter(|s| !s.trim().is_empty()) {
+                            items.push(BundleUpdatePreviewItem {
+                                kind: AssetKind::Preset,
+                                name: if preset.name.is_empty() {
+                                    "配套预设".into()
+                                } else {
+                                    preset.name.clone()
+                                },
+                                source_url: resolve_local_ref(r),
+                                sha256: preset.sha256.clone(),
+                                selected: true,
+                            });
+                        }
+                    }
+                    if items.is_empty() {
+                        let raw_ref = manifest
+                            .url
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| manifest.file.as_deref().filter(|s| !s.trim().is_empty()));
+                        if let Some(r) = raw_ref {
+                            items.push(BundleUpdatePreviewItem {
+                                kind: AssetKind::Card,
+                                name: if !manifest.name.trim().is_empty() {
+                                    manifest.name.trim().to_string()
+                                } else {
+                                    sub.name.clone()
+                                },
+                                source_url: resolve_local_ref(r),
+                                sha256: manifest.sha256.clone(),
+                                selected: true,
+                            });
+                        }
+                    }
+                    let latest_ver = if !manifest.version.trim().is_empty() {
+                        manifest.version.trim().to_string()
+                    } else {
+                        format!("local:{}", &sha[..10.min(sha.len())])
+                    };
+                    let has_update = if !sub.installed_version.trim().is_empty()
+                        && !manifest.version.trim().is_empty()
+                    {
+                        sub.installed_version.trim() != manifest.version.trim()
+                    } else {
+                        sub.installed_sha256 != sha
+                    };
+                    let summary_lines = vec![
+                        format!("本地清单：{}", resolved_path.display()),
+                        format!("清单包含 {} 项资产", items.len()),
+                    ];
+                    return Ok(AssetUpdateCheckResult {
+                        subscription_id: sub.id.clone(),
+                        name: sub.name.clone(),
+                        asset_kind: sub.asset_kind,
+                        has_update,
+                        current_version: sub.installed_version.clone(),
+                        latest_version: latest_ver,
+                        changelog: manifest.changelog,
+                        remote_sha256: Some(sha),
+                        etag: None,
+                        last_modified: None,
+                        summary_lines,
+                        bundle_items: items,
+                        error: None,
+                    });
+                }
                 let has_update = sub.installed_sha256 != sha;
                 let mut summary_lines = vec![format!("本地源文件：{}", resolved_path.display())];
                 summary_lines.extend(self.preview_diff_for_bytes(sub, &bytes));
@@ -544,15 +726,17 @@ impl TheaterManager {
         let filter_set: Option<std::collections::HashSet<AssetKind>> =
             selected_kinds.map(|v| v.into_iter().collect());
 
-        let mut applied_summary: Vec<String> = Vec::new();
-        let mut backup_ids: Vec<String> = Vec::new();
-        let mut updated_sha = check.remote_sha256.clone().unwrap_or_default();
-
+        // Phase 1: Prefetch and verify ALL selected items before mutating catalog so a mid-flight
+        // network failure or SHA-256 mismatch cannot leave a half-upgraded bundle.
+        let mut prefetched: Vec<(&BundleUpdatePreviewItem, Vec<u8>, String)> = Vec::new();
         for item in &check.bundle_items {
             if let Some(set) = &filter_set {
                 if !set.contains(&item.kind) {
                     continue;
                 }
+            }
+            if item.kind == AssetKind::Bundle {
+                continue;
             }
             let max_bytes = if item.kind == AssetKind::Card {
                 MAX_REMOTE_CARD_BYTES
@@ -560,13 +744,32 @@ impl TheaterManager {
                 MAX_REMOTE_JSON_BYTES
             };
             let (bytes, sha) = if sub.source_kind == UpdateSourceKind::LocalPath {
-                let (_, b, s) = read_local_source_bytes(&item.source_url, item.kind, None, max_bytes)?;
+                let (_, b, s) =
+                    read_local_source_bytes(&item.source_url, item.kind, None, max_bytes)?;
+                if let Some(expected) = item
+                    .sha256
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !expected.eq_ignore_ascii_case(&s) {
+                        return Err(AppError::Parse(format!(
+                            "安全校验失败：「{}」SHA-256 不匹配（预期 {expected}，实际 {s}）",
+                            item.name
+                        )));
+                    }
+                }
                 (b, s)
             } else {
                 let fetched =
                     fetch_remote_bytes_ssrf_safe(&item.source_url, max_bytes, None, None, None)
                         .await?;
-                if let Some(expected) = item.sha256.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(expected) = item
+                    .sha256
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     if !expected.eq_ignore_ascii_case(&fetched.sha256) {
                         return Err(AppError::Parse(format!(
                             "安全校验失败：「{}」SHA-256 不匹配（预期 {expected}，实际 {}）",
@@ -576,10 +779,30 @@ impl TheaterManager {
                 }
                 (fetched.bytes, fetched.sha256)
             };
+            if matches!(item.kind, AssetKind::Worldbook | AssetKind::Preset) {
+                std::str::from_utf8(&bytes).map_err(|e| {
+                    AppError::Parse(format!("「{}」非有效 UTF-8 编码: {e}", item.name))
+                })?;
+            }
+            prefetched.push((item, bytes, sha));
+        }
+
+        if prefetched.is_empty() {
+            return Err(AppError::Parse("没有可应用的更新项（请先勾选至少一项资产）".into()));
+        }
+
+        // Phase 2: Apply verified assets in place and collect linked worldbook / preset IDs
+        // so future Bundle updates always merge in place instead of duplicating assets.
+        let mut applied_summary: Vec<String> = Vec::new();
+        let mut backup_ids: Vec<String> = Vec::new();
+        let mut updated_sha = check.remote_sha256.clone().unwrap_or_default();
+        let mut resolved_linked_wb_ids: Vec<String> = sub.linked_worldbook_ids.clone();
+        let mut resolved_linked_preset_id: Option<String> = sub.linked_preset_id.clone();
+
+        for (item, bytes, sha) in prefetched {
             if updated_sha.is_empty() {
                 updated_sha = sha;
             }
-
             match item.kind {
                 AssetKind::Card => {
                     let (summary, bak_id) =
@@ -595,11 +818,19 @@ impl TheaterManager {
                     } else {
                         self.find_matching_linked_worldbook(&sub, &item.name)
                     };
-                    let (summary, bak_opt) =
-                        self.apply_worldbook_json_in_place(target_wb_id.as_deref(), &raw, Some(&item.name))?;
+                    let (summary, bak_opt, applied_wb_id) = self.apply_worldbook_json_in_place(
+                        target_wb_id.as_deref(),
+                        &raw,
+                        Some(&item.name),
+                    )?;
                     applied_summary.extend(summary);
                     if let Some(bid) = bak_opt {
                         backup_ids.push(bid);
+                    }
+                    if sub.asset_kind == AssetKind::Bundle
+                        && !resolved_linked_wb_ids.contains(&applied_wb_id)
+                    {
+                        resolved_linked_wb_ids.push(applied_wb_id);
                     }
                 }
                 AssetKind::Preset => {
@@ -608,9 +839,9 @@ impl TheaterManager {
                     let target_preset_id = if sub.asset_kind == AssetKind::Preset {
                         Some(sub.target_id.clone())
                     } else {
-                        sub.linked_preset_id.clone()
+                        resolved_linked_preset_id.clone()
                     };
-                    let (summary, bak_opt) = self.apply_preset_json_in_place(
+                    let (summary, bak_opt, applied_preset_id) = self.apply_preset_json_in_place(
                         target_preset_id.as_deref(),
                         &raw,
                         Some(&item.name),
@@ -619,6 +850,9 @@ impl TheaterManager {
                     applied_summary.extend(summary);
                     if let Some(bid) = bak_opt {
                         backup_ids.push(bid);
+                    }
+                    if sub.asset_kind == AssetKind::Bundle {
+                        resolved_linked_preset_id = Some(applied_preset_id);
                     }
                 }
                 AssetKind::Bundle => {}
@@ -637,6 +871,16 @@ impl TheaterManager {
                 .iter_mut()
                 .find(|s| s.id == subscription_id)
                 .ok_or_else(|| AppError::NotFound(format!("未找到更新订阅 '{subscription_id}'")))?;
+            if slot.asset_kind == AssetKind::Bundle {
+                for wb_id in resolved_linked_wb_ids {
+                    if !slot.linked_worldbook_ids.contains(&wb_id) {
+                        slot.linked_worldbook_ids.push(wb_id);
+                    }
+                }
+                if let Some(pid) = resolved_linked_preset_id {
+                    slot.linked_preset_id = Some(pid);
+                }
+            }
             if !check.latest_version.is_empty() {
                 slot.installed_version = check.latest_version.clone();
                 slot.latest_version = Some(check.latest_version.clone());
@@ -742,7 +986,7 @@ impl TheaterManager {
         target_wb_id: Option<&str>,
         raw_json: &str,
         fallback_name: Option<&str>,
-    ) -> Result<(Vec<String>, Option<String>)> {
+    ) -> Result<(Vec<String>, Option<String>, String)> {
         let bundle = import_worldbook_or_gvu_bundle_json(raw_json, fallback_name)?;
         let incoming = bundle
             .worldbooks
@@ -761,18 +1005,21 @@ impl TheaterManager {
                     serde_json::to_value(&*existing)?,
                 )?;
                 let (merged, diff) = merge_worldbook_in_place(existing, incoming);
+                let applied_id = merged.id.clone();
                 *existing = merged;
                 self.save_catalog(&catalog)?;
-                return Ok((diff, Some(bak.backup_id)));
+                return Ok((diff, Some(bak.backup_id), applied_id));
             }
         }
         let name = incoming.name.clone();
         let count = incoming.entries.len();
+        let applied_id = incoming.id.clone();
         catalog.worldbooks.push(incoming);
         self.save_catalog(&catalog)?;
         Ok((
             vec![format!("已新增关联世界书「{name}」（共 {count} 条）")],
             None,
+            applied_id,
         ))
     }
 
@@ -782,7 +1029,7 @@ impl TheaterManager {
         raw_json: &str,
         fallback_name: Option<&str>,
         policy: PresetMergePolicy,
-    ) -> Result<(Vec<String>, Option<String>)> {
+    ) -> Result<(Vec<String>, Option<String>, String)> {
         let incoming = import_sillytavern_preset_json(raw_json, fallback_name)?;
         let mut catalog = self.lock_catalog();
         if let Some(tid) = target_preset_id {
@@ -796,15 +1043,17 @@ impl TheaterManager {
                     serde_json::to_value(&*existing)?,
                 )?;
                 let (merged, diff) = merge_preset_in_place(existing, incoming, policy);
+                let applied_id = merged.id.clone();
                 *existing = merged;
                 self.save_catalog(&catalog)?;
-                return Ok((diff, Some(bak.backup_id)));
+                return Ok((diff, Some(bak.backup_id), applied_id));
             }
         }
         let name = incoming.name.clone();
+        let applied_id = incoming.id.clone();
         catalog.presets.push(incoming);
         self.save_catalog(&catalog)?;
-        Ok((vec![format!("已新增配套预设「{name}」")], None))
+        Ok((vec![format!("已新增配套预设「{name}」")], None, applied_id))
     }
 
     pub fn list_backups_for_asset(
@@ -1010,6 +1259,209 @@ mod tests {
             assert_eq!(wb.entries.len(), 1);
             assert!(wb.entries[0].content.contains("木质灯塔"));
         }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn bundle_subscription_writes_back_linked_ids_and_updates_in_place_without_duplicates() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_theater_bundle_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mgr = TheaterManager::new(&root);
+
+        let bundle_dir = root.join("BundleSource");
+        std::fs::create_dir_all(&bundle_dir).unwrap();
+        let wb_file = bundle_dir.join("bundle_wb.json");
+        let preset_file = bundle_dir.join("bundle_preset.json");
+        let manifest_file = bundle_dir.join("manifest.json");
+
+        std::fs::write(
+            &wb_file,
+            r#"{
+                "name": "套装世界书",
+                "entries": {
+                    "0": { "uid": 0, "key": ["塔"], "comment": "高塔", "content": "v1 高塔" }
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &preset_file,
+            r#"{
+                "temperature": 0.9,
+                "prompts": [
+                    { "identifier": "main", "name": "Main", "role": "system", "content": "v1 preset prompt", "enabled": true }
+                ],
+                "prompt_order": [{ "character_id": 100001, "order": [{ "identifier": "main", "enabled": true }] }]
+            }"#,
+        )
+        .unwrap();
+        let manifest_v1 = json!({
+            "schemaVersion": 1,
+            "name": "测试全家桶",
+            "version": "1.0.0",
+            "worldbooks": [{ "name": "套装世界书", "url": wb_file.to_string_lossy() }],
+            "preset": { "name": "套装预设", "url": preset_file.to_string_lossy() }
+        });
+        std::fs::write(&manifest_file, serde_json::to_string_pretty(&manifest_v1).unwrap()).unwrap();
+
+        let sub = mgr
+            .save_subscription(TheaterAssetSubscription {
+                id: String::new(),
+                name: "测试全家桶订阅".into(),
+                asset_kind: AssetKind::Bundle,
+                target_id: BUILTIN_ELAINA_CARD_ID.into(),
+                linked_worldbook_ids: Vec::new(),
+                linked_preset_id: None,
+                source_kind: UpdateSourceKind::LocalPath,
+                source: manifest_file.to_string_lossy().to_string(),
+                mirror_prefix: None,
+                asset_pattern: None,
+                installed_version: String::new(),
+                installed_sha256: String::new(),
+                etag: None,
+                last_modified: None,
+                preset_merge_policy: PresetMergePolicy::PreserveUserToggles,
+                auto_check: true,
+                last_checked_at: None,
+                last_updated_at: None,
+                latest_version: None,
+                latest_changelog: None,
+                has_update: false,
+                last_error: None,
+            })
+            .unwrap();
+
+        // First apply: creates linked worldbook + preset and writes their IDs back onto subscription.
+        let presets_before = mgr.lock_catalog().presets.len();
+        let wbs_before = mgr.lock_catalog().worldbooks.len();
+        let res1 = mgr.apply_subscription(&sub.id, None, None).await.unwrap();
+        let sub_after_1: TheaterAssetSubscription =
+            serde_json::from_value(res1["subscription"].clone()).unwrap();
+        assert_eq!(sub_after_1.linked_worldbook_ids.len(), 1);
+        assert!(sub_after_1.linked_preset_id.is_some());
+        assert_eq!(mgr.lock_catalog().worldbooks.len(), wbs_before + 1);
+        assert_eq!(mgr.lock_catalog().presets.len(), presets_before + 1);
+
+        // Update both files to v2 and bump manifest version.
+        std::fs::write(
+            &wb_file,
+            r#"{
+                "name": "套装世界书",
+                "entries": {
+                    "0": { "uid": 0, "key": ["塔"], "comment": "高塔", "content": "v2 高塔更新" },
+                    "1": { "uid": 1, "key": ["钟"], "comment": "古钟", "content": "v2 新增词条" }
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &preset_file,
+            r#"{
+                "temperature": 0.9,
+                "prompts": [
+                    { "identifier": "main", "name": "Main", "role": "system", "content": "v2 preset prompt", "enabled": true }
+                ],
+                "prompt_order": [{ "character_id": 100001, "order": [{ "identifier": "main", "enabled": true }] }]
+            }"#,
+        )
+        .unwrap();
+        let manifest_v2 = json!({
+            "schemaVersion": 1,
+            "name": "测试全家桶",
+            "version": "2.0.0",
+            "worldbooks": [{ "name": "套装世界书", "url": wb_file.to_string_lossy() }],
+            "preset": { "name": "套装预设", "url": preset_file.to_string_lossy() }
+        });
+        std::fs::write(&manifest_file, serde_json::to_string_pretty(&manifest_v2).unwrap()).unwrap();
+
+        // Second apply: MUST merge in-place using written-back linked IDs without duplicating!
+        let _res2 = mgr.apply_subscription(&sub.id, None, None).await.unwrap();
+        {
+            let catalog = mgr.lock_catalog();
+            assert_eq!(
+                catalog.worldbooks.len(),
+                wbs_before + 1,
+                "Bundle re-apply must not duplicate worldbooks"
+            );
+            assert_eq!(
+                catalog.presets.len(),
+                presets_before + 1,
+                "Bundle re-apply must not duplicate presets"
+            );
+            let wb = catalog
+                .worldbooks
+                .iter()
+                .find(|w| w.id == sub_after_1.linked_worldbook_ids[0])
+                .expect("linked worldbook exists");
+            assert_eq!(wb.entries.len(), 2);
+            let preset = catalog
+                .presets
+                .iter()
+                .find(|p| Some(&p.id) == sub_after_1.linked_preset_id.as_ref())
+                .expect("linked preset exists");
+            assert!(preset.prompts[0].content.contains("v2 preset prompt"));
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discover_update_sources_dispatch_returns_camel_case_items_for_imported_hemini() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_theater_discover_dispatch_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mgr = TheaterManager::new(&root);
+
+        let hemini_json = r#"{
+            "name": "Hemini-1.1.5",
+            "prompts": [
+                { "identifier": "main", "name": "Main", "role": "system", "content": "System", "enabled": true },
+                { "identifier": "chatHistory", "name": "History", "marker": true, "enabled": true }
+            ],
+            "extensions": {
+                "tavern_helper": {
+                    "scripts": [{
+                        "id": "hemini_panel",
+                        "name": "Hemini 设置面板",
+                        "enabled": false,
+                        "content": "const PRESET_VER = '1.1.5';\nconst UPDATE_REPO = '360478712scy-gif/Hemini';\nconst UPDATE_BRANCH = 'main';\nfetch('manifest.json');"
+                    }]
+                }
+            }
+        }"#;
+        let imported = mgr.import_preset_json(hemini_json, None).unwrap();
+        assert_eq!(imported.version, "1.1.5");
+        assert_eq!(
+            imported.source_update_url.as_deref(),
+            Some("https://raw.githubusercontent.com/360478712scy-gif/Hemini/main/manifest.json")
+        );
+
+        let resp = crate::runtime::theater::dispatch_theater_read_with_manager(
+            &mgr,
+            "theater_discover_update_sources",
+            &json!({}),
+        )
+        .expect("dispatch handles theater_discover_update_sources")
+        .expect("dispatch succeeds");
+        let items = resp["items"].as_array().expect("items array");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["assetKind"], json!("preset"));
+        assert_eq!(items[0]["targetId"], json!(imported.id));
+        assert_eq!(items[0]["targetName"], json!("Hemini-1.1.5"));
+        assert_eq!(items[0]["currentVersion"], json!("1.1.5"));
+        assert_eq!(items[0]["discoveryKind"], json!("direct"));
+        assert_eq!(items[0]["sourceType"], json!("manifest_json"));
+        assert_eq!(
+            items[0]["sourceUrl"],
+            json!("https://raw.githubusercontent.com/360478712scy-gif/Hemini/main/manifest.json")
+        );
+        assert_eq!(items[0]["alreadySubscribed"], json!(false));
 
         let _ = std::fs::remove_dir_all(&root);
     }

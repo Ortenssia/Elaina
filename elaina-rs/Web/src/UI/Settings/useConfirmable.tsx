@@ -23,6 +23,11 @@ export function useConfirmable() {
 
   const confirmAction = useCallback(
     (message: string, options?: { confirmLabel?: string; danger?: boolean }): Promise<boolean> => {
+      if (resolverRef.current) {
+        const prevResolve = resolverRef.current;
+        resolverRef.current = null;
+        prevResolve(false);
+      }
       return new Promise<boolean>((resolve) => {
         resolverRef.current = resolve;
         setState({
@@ -35,6 +40,14 @@ export function useConfirmable() {
     },
     [],
   );
+
+  useEffect(() => () => {
+    if (resolverRef.current) {
+      const prevResolve = resolverRef.current;
+      resolverRef.current = null;
+      prevResolve(false);
+    }
+  }, []);
 
   const handleConfirm = useCallback(() => {
     setState((prev) => ({ ...prev, isOpen: false }));

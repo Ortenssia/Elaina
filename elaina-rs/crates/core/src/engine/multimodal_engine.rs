@@ -1,5 +1,5 @@
 use futures::StreamExt;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -10,12 +10,14 @@ use scheduling::{QueuedCommand, COMMAND_CAPACITY, PERCEPTION_CONCURRENCY};
 #[cfg(test)]
 mod scheduling_tests;
 
+use crate::domain::stage::StageSurface;
 use crate::interface::bus::EventBus;
 use crate::interface::event_types::{AppEvent, MultimodalEvent};
 use crate::interface::{
     new_protocol_id, AppCommand, AppObject, CommandHandler, CommandResult, CorrelationId,
     EventKind, ObjectEvent, ObjectMetadata, ObjectType, OperationStatus, ProtocolError,
 };
+use crate::service::performance::AudioSurfaceLease;
 use crate::service::speech::asr::AsrService;
 use crate::service::speech::tts::TtsService;
 use crate::service::speech::tts_incremental_planner::StableSentenceCommitter;
@@ -160,6 +162,7 @@ struct ActiveSpeech {
     voice_language: Option<String>,
     correlation_id: String,
     causation_id: String,
+    lease_token: Option<u64>,
 }
 
 struct ActiveSpeechStream {
@@ -169,6 +172,7 @@ struct ActiveSpeechStream {
     voice_language: String,
     correlation_id: String,
     causation_id: String,
+    lease_token: Option<u64>,
     pending: usize,
     committed: bool,
     lookahead: usize,
@@ -188,11 +192,14 @@ struct PendingSpeechBeat {
 }
 
 impl ActiveSpeechStream {
-    fn cancel(mut self, speech_id: String) -> SpeechCompletion {
+    fn cancel(mut self, speech_id: String, audio_lease: &AudioSurfaceLease) -> SpeechCompletion {
         self.cancel_flag
             .store(true, std::sync::atomic::Ordering::SeqCst);
         for (_, handle) in self.handles.drain() {
             handle.abort();
+        }
+        if let Some(token) = self.lease_token.take() {
+            audio_lease.release(StageSurface::Companion, token);
         }
         SpeechCompletion::Cancelled {
             speech_id,
@@ -208,9 +215,12 @@ impl ActiveSpeechStream {
 }
 
 impl ActiveSpeech {
-    fn cancel(self, speech_id: String) -> SpeechCompletion {
+    fn cancel(self, speech_id: String, audio_lease: &AudioSurfaceLease) -> SpeechCompletion {
         let _ = self.cancel_tx.send(true);
         self.join_handle.abort();
+        if let Some(token) = self.lease_token {
+            audio_lease.release(StageSurface::Companion, token);
+        }
         SpeechCompletion::Cancelled {
             speech_id,
             turn_id: self.turn_id,
@@ -222,6 +232,13 @@ impl ActiveSpeech {
             causation_id: self.causation_id,
         }
     }
+}
+
+fn is_companion_suppressed_by_theater(
+    audio_lease: &AudioSurfaceLease,
+    surface_mode: &str,
+) -> bool {
+    surface_mode == "companion" && audio_lease.active_surface() == Some(StageSurface::Theater)
 }
 
 /// MultimodalEngine handles TTS, ASR, and Vision as an independent actor.
@@ -239,6 +256,16 @@ impl MultimodalEngine {
         vision: Arc<VisionService>,
         event_bus: EventBus,
     ) -> Self {
+        Self::spawn_with_audio_lease(tts, asr, vision, event_bus, AudioSurfaceLease::new())
+    }
+
+    pub fn spawn_with_audio_lease(
+        tts: Arc<TtsService>,
+        asr: Arc<AsrService>,
+        vision: Arc<VisionService>,
+        event_bus: EventBus,
+        audio_lease: AudioSurfaceLease,
+    ) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<QueuedCommand>();
         let command_slots = Arc::new(tokio::sync::Semaphore::new(COMMAND_CAPACITY));
         let handle_bus = event_bus.clone();
@@ -248,6 +275,7 @@ impl MultimodalEngine {
             tracing::info!("MultimodalEngine actor started");
             let mut active_speech: HashMap<String, ActiveSpeech> = HashMap::new();
             let mut active_streams: HashMap<String, ActiveSpeechStream> = HashMap::new();
+            let mut suppressed_streams: HashSet<String> = HashSet::new();
             let mut perception_jobs = JoinSet::new();
 
             loop {
@@ -274,6 +302,25 @@ impl MultimodalEngine {
                             segment_text,
                             duration_ms,
                         } = &completion {
+                            let suppressed = active_speech.get(speech_id).is_some_and(|active| {
+                                is_companion_suppressed_by_theater(
+                                    &audio_lease,
+                                    &active.surface_mode,
+                                )
+                            });
+                            if suppressed {
+                                if let Some(active) = active_speech.remove(speech_id) {
+                                    tracing::info!(
+                                        speech_id = %speech_id,
+                                        "suppressing in-flight Companion incremental speech segment because Theater holds AudioSurfaceLease"
+                                    );
+                                    emit_speech_completion(
+                                        &event_bus,
+                                        active.cancel(speech_id.clone(), &audio_lease),
+                                    );
+                                }
+                                continue;
+                            }
                             if let Some(active) = active_speech.get(speech_id) {
                                 emit_routed_speech_event(
                                     &event_bus,
@@ -305,6 +352,26 @@ impl MultimodalEngine {
                             pause_after_ms,
                         } = &completion
                         {
+                            let suppressed = active_streams.get(speech_id).is_some_and(|active| {
+                                is_companion_suppressed_by_theater(
+                                    &audio_lease,
+                                    &active.surface_mode,
+                                )
+                            });
+                            if suppressed {
+                                if let Some(active) = active_streams.remove(speech_id) {
+                                    suppressed_streams.insert(speech_id.clone());
+                                    tracing::info!(
+                                        speech_id = %speech_id,
+                                        "suppressing in-flight Companion speech stream because Theater holds AudioSurfaceLease"
+                                    );
+                                    emit_speech_completion(
+                                        &event_bus,
+                                        active.cancel(speech_id.clone(), &audio_lease),
+                                    );
+                                }
+                                continue;
+                            }
                             let mut finish = false;
                             if let Some(active) = active_streams.get_mut(speech_id) {
                                 active.handles.remove(sequence);
@@ -343,6 +410,9 @@ impl MultimodalEngine {
                             }
                             if finish {
                                 if let Some(active) = active_streams.remove(speech_id) {
+                                    if let Some(token) = active.lease_token {
+                                        audio_lease.release(StageSurface::Companion, token);
+                                    }
                                     emit_stream_finished(&event_bus, speech_id, active);
                                 }
                             }
@@ -354,16 +424,24 @@ impl MultimodalEngine {
                                 for (_, handle) in active.handles.drain() {
                                     handle.abort();
                                 }
+                                if let Some(token) = active.lease_token.take() {
+                                    audio_lease.release(StageSurface::Companion, token);
+                                }
                                 emit_stream_failed(&event_bus, speech_id, &active, error.clone());
                             }
                             continue;
                         }
-                        if !claim_speech_completion(&mut active_speech, &completion) {
+                        let Some(claimed_active) =
+                            claim_speech_completion(&mut active_speech, &completion)
+                        else {
                             tracing::debug!(
                                 speech_id = %speech_id,
                                 "discarding late speech completion after terminal outcome"
                             );
                             continue;
+                        };
+                        if let Some(token) = claimed_active.lease_token {
+                            audio_lease.release(StageSurface::Companion, token);
                         }
                         match completion {
                             SpeechCompletion::IncrementalFinished {
@@ -376,6 +454,23 @@ impl MultimodalEngine {
                                 correlation_id,
                                 causation_id,
                             } => {
+                                if is_companion_suppressed_by_theater(&audio_lease, &surface_mode)
+                                {
+                                    emit_speech_completion(
+                                        &event_bus,
+                                        SpeechCompletion::Cancelled {
+                                            speech_id,
+                                            turn_id,
+                                            session_id: Some(session_id),
+                                            surface_mode: Some(surface_mode),
+                                            standalone: Some(standalone),
+                                            voice_language,
+                                            correlation_id,
+                                            causation_id,
+                                        },
+                                    );
+                                    continue;
+                                }
                                 emit_routed_speech_event(
                                     &event_bus,
                                     &speech_id,
@@ -411,6 +506,7 @@ impl MultimodalEngine {
                                 );
                             }
                             SpeechCompletion::Finished {
+                                speech_id,
                                 wav_path,
                                 turn_id,
                                 session_id,
@@ -419,8 +515,28 @@ impl MultimodalEngine {
                                 voice_language,
                                 correlation_id,
                                 causation_id,
-                                ..
                             } => {
+                                if is_companion_suppressed_by_theater(&audio_lease, &surface_mode)
+                                {
+                                    tracing::info!(
+                                        speech_id = %speech_id,
+                                        "suppressing completed Companion TTS because Theater acquired AudioSurfaceLease"
+                                    );
+                                    emit_speech_completion(
+                                        &event_bus,
+                                        SpeechCompletion::Cancelled {
+                                            speech_id,
+                                            turn_id,
+                                            session_id: Some(session_id),
+                                            surface_mode: Some(surface_mode),
+                                            standalone: Some(standalone),
+                                            voice_language,
+                                            correlation_id,
+                                            causation_id,
+                                        },
+                                    );
+                                    continue;
+                                }
                                 let op_bus = event_bus.with_dialogue_context(
                                     "engine.multimodal",
                                     Some("ui.frontend".into()),
@@ -542,6 +658,32 @@ impl MultimodalEngine {
                                 standalone,
                                 voice_language,
                             } => {
+                                if is_companion_suppressed_by_theater(&audio_lease, &surface_mode)
+                                {
+                                    tracing::info!(
+                                        speech_id = %correlation_id,
+                                        "suppressing Companion SynthesizeSpeech because Theater holds AudioSurfaceLease"
+                                    );
+                                    emit_speech_completion(
+                                        &event_bus,
+                                        SpeechCompletion::Cancelled {
+                                            speech_id: correlation_id.clone(),
+                                            turn_id,
+                                            session_id: Some(session_id),
+                                            surface_mode: Some(surface_mode),
+                                            standalone: Some(standalone),
+                                            voice_language,
+                                            correlation_id,
+                                            causation_id,
+                                        },
+                                    );
+                                    continue;
+                                }
+                                let lease_token = if surface_mode == "companion" {
+                                    Some(audio_lease.acquire(StageSurface::Companion))
+                                } else {
+                                    None
+                                };
                                 // Emit started lifecycle event
                                 let mut started_payload = serde_json::json!({
                                     "capability_id": "capability.speech_synthesis",
@@ -613,10 +755,10 @@ impl MultimodalEngine {
                                 let active_correlation_id = correlation_id.clone();
                                 let active_causation_id = causation_id.clone();
                                 let join_handle = tokio::spawn(async move {
+                                    let params = voice_language.as_ref().map(|language| {
+                                        serde_json::json!({ "language": language })
+                                    });
                                     if incremental {
-                                        let params = voice_language.as_ref().map(|language| {
-                                            serde_json::json!({ "language": language })
-                                        });
                                         let synthesis = futures::stream::iter(
                                             segments.into_iter().enumerate().map(
                                                 |(segment_id, segment_text)| {
@@ -640,11 +782,13 @@ impl MultimodalEngine {
                                         )
                                         .buffered(2);
                                         futures::pin_mut!(synthesis);
+                                        let mut emitted_sequence: u64 = 0;
                                         while let Some((segment_id, segment_text, result)) =
                                             synthesis.next().await
                                         {
                                             match result {
                                                 Ok(path) if !path.is_empty() => {
+                                                    emitted_sequence += 1;
                                                     let duration_ms =
                                                         TtsService::audio_duration_ms(
                                                             std::path::Path::new(&path),
@@ -656,10 +800,11 @@ impl MultimodalEngine {
                                                             turn_id: turn_id.clone(),
                                                             segment_id,
                                                             // All incremental speech streams use
-                                                            // one-based playback ordering. The
-                                                            // legacy segment_id remains zero-based
-                                                            // for diagnostics only.
-                                                            sequence: segment_id as u64 + 1,
+                                                            // contiguous one-based playback ordering
+                                                            // over emitted audio segments. The legacy
+                                                            // segment_id remains zero-based for
+                                                            // diagnostics only.
+                                                            sequence: emitted_sequence,
                                                             wav_path: path,
                                                             segment_text,
                                                             duration_ms,
@@ -701,7 +846,7 @@ impl MultimodalEngine {
                                         return;
                                     }
                                     let synth_result = tokio::select! {
-                                        result = tts.synthesize(&text, &mood, None, Some(cancel_flag_pass)) => Some(result),
+                                        result = tts.synthesize(&text, &mood, params, Some(cancel_flag_pass)) => Some(result),
                                         _ = async {
                                             let mut rx = cancel_rx;
                                             while rx.changed().await.is_ok() {
@@ -767,6 +912,7 @@ impl MultimodalEngine {
                                         voice_language: active_voice_language,
                                         correlation_id: active_correlation_id,
                                         causation_id: active_causation_id,
+                                        lease_token,
                                     },
                                 );
                             }
@@ -780,18 +926,46 @@ impl MultimodalEngine {
                                 voice_language,
                                 lookahead,
                             } => {
+                                suppressed_streams.remove(&correlation_id);
                                 if let Some(active) = active_speech.remove(&correlation_id) {
                                     emit_speech_completion(
                                         &event_bus,
-                                        active.cancel(correlation_id.clone()),
+                                        active.cancel(correlation_id.clone(), &audio_lease),
                                     );
                                 }
                                 if let Some(active) = active_streams.remove(&correlation_id) {
                                     emit_speech_completion(
                                         &event_bus,
-                                        active.cancel(correlation_id.clone()),
+                                        active.cancel(correlation_id.clone(), &audio_lease),
                                     );
                                 }
+                                if is_companion_suppressed_by_theater(&audio_lease, &surface_mode)
+                                {
+                                    tracing::info!(
+                                        speech_id = %correlation_id,
+                                        "suppressing Companion BeginSpeechStream because Theater holds AudioSurfaceLease"
+                                    );
+                                    suppressed_streams.insert(correlation_id.clone());
+                                    emit_speech_completion(
+                                        &event_bus,
+                                        SpeechCompletion::Cancelled {
+                                            speech_id: correlation_id.clone(),
+                                            turn_id: Some(turn_id),
+                                            session_id: Some(session_id),
+                                            surface_mode: Some(surface_mode),
+                                            standalone: Some(false),
+                                            voice_language: Some(voice_language),
+                                            correlation_id,
+                                            causation_id,
+                                        },
+                                    );
+                                    continue;
+                                }
+                                let lease_token = if surface_mode == "companion" {
+                                    Some(audio_lease.acquire(StageSurface::Companion))
+                                } else {
+                                    None
+                                };
                                 emit_multimodal_lifecycle(
                                     &event_bus,
                                     EventKind::CapabilityStarted,
@@ -831,6 +1005,7 @@ impl MultimodalEngine {
                                         voice_language,
                                         correlation_id,
                                         causation_id,
+                                        lease_token,
                                         pending: 0,
                                         committed: false,
                                         lookahead: lookahead.clamp(1, 3),
@@ -852,6 +1027,26 @@ impl MultimodalEngine {
                                 prosody_anchor,
                                 style_weight,
                             } => {
+                                if suppressed_streams.contains(&speech_id) {
+                                    continue;
+                                }
+                                let suppressed = active_streams.get(&speech_id).is_some_and(|a| {
+                                    is_companion_suppressed_by_theater(&audio_lease, &a.surface_mode)
+                                });
+                                if suppressed {
+                                    if let Some(active) = active_streams.remove(&speech_id) {
+                                        suppressed_streams.insert(speech_id.clone());
+                                        tracing::info!(
+                                            speech_id = %speech_id,
+                                            "cancelling Companion speech stream on AppendSpeechBeat because Theater holds AudioSurfaceLease"
+                                        );
+                                        emit_speech_completion(
+                                            &event_bus,
+                                            active.cancel(speech_id, &audio_lease),
+                                        );
+                                    }
+                                    continue;
+                                }
                                 let Some(active) = active_streams.get_mut(&speech_id) else {
                                     tracing::warn!(
                                         speech_id = %speech_id,
@@ -897,6 +1092,9 @@ impl MultimodalEngine {
                                 }
                             }
                             MultimodalCommand::CommitSpeechStream { speech_id } => {
+                                if suppressed_streams.remove(&speech_id) {
+                                    continue;
+                                }
                                 let finish = if let Some(active) = active_streams.get_mut(&speech_id) {
                                     active.committed = true;
                                     active.pending == 0
@@ -905,11 +1103,15 @@ impl MultimodalEngine {
                                 };
                                 if finish {
                                     if let Some(active) = active_streams.remove(&speech_id) {
+                                        if let Some(token) = active.lease_token {
+                                            audio_lease.release(StageSurface::Companion, token);
+                                        }
                                         emit_stream_finished(&event_bus, &speech_id, active);
                                     }
                                 }
                             }
                             MultimodalCommand::CancelSpeech { speech_id, turn_id, session_id, surface_mode } => {
+                                suppressed_streams.remove(&speech_id);
                                 let matches = |active_turn: Option<&str>, active_session: &str, active_surface: &str| {
                                     turn_id.as_deref().is_none_or(|turn| Some(turn) == active_turn)
                                         && session_id.as_deref().is_none_or(|session| session == active_session)
@@ -921,7 +1123,7 @@ impl MultimodalEngine {
                                     continue;
                                 }
                                 if let Some(active) = active_speech.remove(&speech_id) {
-                                    let completion = active.cancel(speech_id.clone());
+                                    let completion = active.cancel(speech_id.clone(), &audio_lease);
                                     emit_speech_completion(&event_bus, completion);
                                     tracing::info!(
                                         speech_id = %speech_id,
@@ -929,7 +1131,7 @@ impl MultimodalEngine {
                                         "speech operation cancelled"
                                     );
                                 } else if let Some(active) = active_streams.remove(&speech_id) {
-                                    let completion = active.cancel(speech_id.clone());
+                                    let completion = active.cancel(speech_id.clone(), &audio_lease);
                                     emit_speech_completion(&event_bus, completion);
                                     tracing::info!(
                                         speech_id = %speech_id,
@@ -1505,7 +1707,7 @@ fn emit_routed_speech_event(
 fn claim_speech_completion(
     active_speech: &mut HashMap<String, ActiveSpeech>,
     completion: &SpeechCompletion,
-) -> bool {
+) -> Option<ActiveSpeech> {
     let speech_id = match completion {
         SpeechCompletion::IncrementalFinished { speech_id, .. }
         | SpeechCompletion::Finished { speech_id, .. }
@@ -1513,9 +1715,9 @@ fn claim_speech_completion(
         | SpeechCompletion::Cancelled { speech_id, .. } => speech_id,
         SpeechCompletion::SegmentReady { .. }
         | SpeechCompletion::StreamSegmentReady { .. }
-        | SpeechCompletion::StreamSegmentFailed { .. } => return false,
+        | SpeechCompletion::StreamSegmentFailed { .. } => return None,
     };
-    active_speech.remove(speech_id).is_some()
+    active_speech.remove(speech_id)
 }
 
 fn emit_speech_completion(event_bus: &EventBus, completion: SpeechCompletion) {
@@ -1880,6 +2082,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let mut active_speech = HashMap::new();
+        let lease = AudioSurfaceLease::new();
         active_speech.insert(
             "task_42".to_string(),
             ActiveSpeech {
@@ -1892,13 +2095,14 @@ mod tests {
                 voice_language: Some("ja".to_string()),
                 correlation_id: "task_42".to_string(),
                 causation_id: "cmd_1".to_string(),
+                lease_token: None,
             },
         );
 
         let active = active_speech
             .remove("task_42")
             .expect("speech must be active before cancellation");
-        let cancelled = active.cancel("task_42".to_string());
+        let cancelled = active.cancel("task_42".to_string(), &lease);
         emit_speech_completion(&event_bus, cancelled);
 
         assert!(
@@ -1918,7 +2122,7 @@ mod tests {
             causation_id: "cmd_1".to_string(),
         };
         assert!(
-            !claim_speech_completion(&mut active_speech, &late_finished),
+            claim_speech_completion(&mut active_speech, &late_finished).is_none(),
             "late worker completion must lose the terminal race"
         );
 
@@ -1941,5 +2145,65 @@ mod tests {
             }
         }
         assert_eq!(terminal_count, 1);
+    }
+
+    #[tokio::test]
+    async fn audio_surface_lease_helper_and_cancel_respect_theater_ownership() {
+        let lease = AudioSurfaceLease::new();
+        assert!(!is_companion_suppressed_by_theater(&lease, "companion"));
+
+        // Companion acquires lease and releases it on cancel without disturbing unrelated owners.
+        let comp_token = lease.acquire(StageSurface::Companion);
+        assert_eq!(lease.active_surface(), Some(StageSurface::Companion));
+        assert!(!is_companion_suppressed_by_theater(&lease, "companion"));
+
+        let (cancel_tx, _cancel_rx) = watch::channel(false);
+        let worker = tokio::spawn(async {
+            std::future::pending::<()>().await;
+        });
+        let active = ActiveSpeech {
+            cancel_tx,
+            join_handle: worker,
+            turn_id: None,
+            session_id: "default".to_string(),
+            surface_mode: "companion".to_string(),
+            standalone: true,
+            voice_language: Some("zh".to_string()),
+            correlation_id: "speech_comp".to_string(),
+            causation_id: "cmd_comp".to_string(),
+            lease_token: Some(comp_token),
+        };
+        let _ = active.cancel("speech_comp".to_string(), &lease);
+        assert_eq!(lease.active_surface(), None);
+
+        // Once Theater acquires the lease, Companion is suppressed (while non-companion is not),
+        // and cancelling a stale Companion speech must NOT release Theater's lease.
+        let stale_comp_token = lease.acquire(StageSurface::Companion);
+        let theater_token = lease.acquire(StageSurface::Theater);
+        assert!(is_companion_suppressed_by_theater(&lease, "companion"));
+        assert!(!is_companion_suppressed_by_theater(&lease, "stardust"));
+
+        let (cancel_tx2, _cancel_rx2) = watch::channel(false);
+        let worker2 = tokio::spawn(async {
+            std::future::pending::<()>().await;
+        });
+        let stale_active = ActiveSpeech {
+            cancel_tx: cancel_tx2,
+            join_handle: worker2,
+            turn_id: None,
+            session_id: "default".to_string(),
+            surface_mode: "companion".to_string(),
+            standalone: true,
+            voice_language: Some("zh".to_string()),
+            correlation_id: "speech_stale".to_string(),
+            causation_id: "cmd_stale".to_string(),
+            lease_token: Some(stale_comp_token),
+        };
+        let _ = stale_active.cancel("speech_stale".to_string(), &lease);
+        assert!(lease.is_active(StageSurface::Theater, theater_token));
+        assert_eq!(lease.active_surface(), Some(StageSurface::Theater));
+
+        assert!(lease.release(StageSurface::Theater, theater_token));
+        assert!(!is_companion_suppressed_by_theater(&lease, "companion"));
     }
 }

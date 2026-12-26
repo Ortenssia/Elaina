@@ -223,11 +223,21 @@ impl MemoryService {
             .get_or_load(LORE_CACHE_TTL, || self.repo.get_all_lore_entries())
     }
 
+    fn resolve_session_id<'a>(config: &'a RuntimeConfig, session_id: &'a str) -> &'a str {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            &config.companion.session_id
+        } else {
+            trimmed
+        }
+    }
+
     /// Canned replies are limited to a fresh conversation. No embedding work
     /// is needed to avoid swallowing an answer to an unresolved recent question.
     pub async fn has_recent_dialogue(&self, session_id: &str) -> Result<bool> {
+        let config = self.current_config();
         let repo = self.repo.clone();
-        let session_id = session_id.to_owned();
+        let session_id = Self::resolve_session_id(&config, session_id).to_owned();
         blocking::run_async(move || async move {
             let turns = repo.get_recent_dialogue_turns(1, &session_id)?;
             Ok(turns.last().is_some_and(|turn| {
@@ -245,7 +255,17 @@ impl MemoryService {
         &self,
         user_query: &str,
     ) -> Result<crate::domain::memory::models::MemoryContext> {
-        self.get_memory_context_with_scope(user_query, &[]).await
+        self.get_memory_context_with_scope_for_session(user_query, &[], "")
+            .await
+    }
+
+    pub async fn get_memory_context_for_session(
+        &self,
+        user_query: &str,
+        session_id: &str,
+    ) -> Result<crate::domain::memory::models::MemoryContext> {
+        self.get_memory_context_with_scope_for_session(user_query, &[], session_id)
+            .await
     }
 
     pub async fn get_memory_context_with_scope(
@@ -253,12 +273,25 @@ impl MemoryService {
         user_query: &str,
         outfit_scope: &[String],
     ) -> Result<crate::domain::memory::models::MemoryContext> {
+        self.get_memory_context_with_scope_for_session(user_query, outfit_scope, "")
+            .await
+    }
+
+    pub async fn get_memory_context_with_scope_for_session(
+        &self,
+        user_query: &str,
+        outfit_scope: &[String],
+        session_id: &str,
+    ) -> Result<crate::domain::memory::models::MemoryContext> {
         let service = self.clone();
         let query = user_query.to_owned();
         let scope = outfit_scope.to_vec();
-        blocking::run_async(
-            move || async move { service.build_context_on_worker(&query, &scope).await },
-        )
+        let session_id = session_id.to_owned();
+        blocking::run_async(move || async move {
+            service
+                .build_context_on_worker(&query, &scope, &session_id)
+                .await
+        })
         .await
     }
 
@@ -266,8 +299,10 @@ impl MemoryService {
         &self,
         user_query: &str,
         outfit_scope: &[String],
+        session_id: &str,
     ) -> Result<crate::domain::memory::models::MemoryContext> {
         let config = self.current_config();
+        let effective_session_id = Self::resolve_session_id(&config, session_id);
         let embedding_model = std::env::var("ELAINA_EMBEDDING_MODEL")
             .unwrap_or_else(|_| config.memory.embedding_model.clone());
         let use_local = config.memory.effective_embedding_provider() == Some(LOCAL_E5_PROVIDER)
@@ -307,7 +342,7 @@ impl MemoryService {
             },
             &embedding_model,
             user_query,
-            &config.companion.session_id,
+            effective_session_id,
             &config.companion.skin,
             outfit_scope,
             WorkingMemoryBudget::from(&config.memory),
@@ -325,14 +360,26 @@ impl MemoryService {
         ja_text: String,
         zh_text: String,
     ) -> Result<()> {
+        self.consolidate_async_for_session(user_input, ja_text, zh_text, "")
+            .await
+    }
+
+    pub async fn consolidate_async_for_session(
+        self: &Arc<Self>,
+        user_input: String,
+        ja_text: String,
+        zh_text: String,
+        session_id: &str,
+    ) -> Result<()> {
         let config = self.current_config();
+        let effective_session_id = Self::resolve_session_id(&config, session_id).to_owned();
         let repo = self.repo.clone();
         let res = blocking::run(move || {
             repo.record_memory_exchange(
                 &user_input,
                 &ja_text,
                 &zh_text,
-                &config.companion.session_id,
+                &effective_session_id,
                 true,
             )
         })
@@ -348,13 +395,23 @@ impl MemoryService {
     /// Preserve Elaina's proactive speech without storing its internal
     /// instruction as a fabricated user message or extracting user facts.
     pub fn record_proactive_reply(&self, ja_text: &str, zh_text: &str) -> Result<()> {
+        self.record_proactive_reply_for_session(ja_text, zh_text, "")
+    }
+
+    pub fn record_proactive_reply_for_session(
+        &self,
+        ja_text: &str,
+        zh_text: &str,
+        session_id: &str,
+    ) -> Result<()> {
         let config = self.current_config();
+        let effective_session_id = Self::resolve_session_id(&config, session_id);
         self.repo.add_dialogue_turn(
             "elaina",
             zh_text,
             ja_text,
             "proactive",
-            &config.companion.session_id,
+            effective_session_id,
         )
     }
 
@@ -409,9 +466,23 @@ impl MemoryService {
     }
 
     pub async fn record_proactive_reply_async(&self, ja_text: &str, zh_text: &str) -> Result<()> {
-        let (ja_text, zh_text) = (ja_text.to_owned(), zh_text.to_owned());
+        self.record_proactive_reply_async_for_session(ja_text, zh_text, "")
+            .await
+    }
+
+    pub async fn record_proactive_reply_async_for_session(
+        &self,
+        ja_text: &str,
+        zh_text: &str,
+        session_id: &str,
+    ) -> Result<()> {
+        let (ja_text, zh_text, session_id) =
+            (ja_text.to_owned(), zh_text.to_owned(), session_id.to_owned());
         let service = self.clone();
-        blocking::run(move || service.record_proactive_reply(&ja_text, &zh_text)).await
+        blocking::run(move || {
+            service.record_proactive_reply_for_session(&ja_text, &zh_text, &session_id)
+        })
+        .await
     }
 
     pub fn repo(&self) -> &dyn MemoryRepo {
@@ -665,5 +736,57 @@ mod tests {
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].sender, "user");
         assert_eq!(turns[1].sender, "elaina");
+    }
+
+    #[tokio::test]
+    async fn session_scoped_memory_methods_isolate_sessions_and_fallback_when_empty() {
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+        let mut config = RuntimeConfig::default();
+        config.providers.clear();
+        config.companion.session_id = "companion-default".into();
+        let service = Arc::new(MemoryService::new(repo.clone(), config));
+
+        service
+            .consolidate_async_for_session(
+                "自定义会话问题".into(),
+                "カスタム".into(),
+                "自定义会话回复".into(),
+                "custom-session",
+            )
+            .await
+            .expect("custom session consolidation");
+        service
+            .record_proactive_reply_async_for_session("プロアクティブ", "主动打招呼", "custom-session")
+            .await
+            .expect("custom session proactive reply");
+        service
+            .consolidate_async_for_session(
+                "默认会话问题".into(),
+                "デフォルト".into(),
+                "默认会话回复".into(),
+                "   ",
+            )
+            .await
+            .expect("empty session falls back to companion default");
+
+        let custom_ctx = service
+            .get_memory_context_for_session("继续", "custom-session")
+            .await
+            .expect("custom session context");
+        assert_eq!(custom_ctx.short_term_history.len(), 3);
+        assert!(custom_ctx
+            .short_term_history
+            .iter()
+            .all(|t| !t.zh_text.contains("默认会话")));
+
+        let default_ctx = service
+            .get_memory_context_for_session("继续", "")
+            .await
+            .expect("default session context");
+        assert_eq!(default_ctx.short_term_history.len(), 2);
+        assert!(default_ctx
+            .short_term_history
+            .iter()
+            .all(|t| !t.zh_text.contains("自定义会话")));
     }
 }

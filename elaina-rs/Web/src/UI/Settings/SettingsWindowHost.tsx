@@ -46,11 +46,15 @@ export default function SettingsWindowHost({
     showSystemNotice: showSettingsNotice,
     confirmAction,
   });
+  const settingsControllerRef = React.useRef(settingsController);
+  settingsControllerRef.current = settingsController;
 
   useEffect(() => () => {
     if (noticeTimerRef.current !== undefined) {
       window.clearTimeout(noticeTimerRef.current);
     }
+    void settingsControllerRef.current.appearance.flushWardrobeChanges();
+    void settingsControllerRef.current.autoSave.flush();
   }, []);
 
   // Unified close coordinator: all close entry points (header ×, footer 合上书本,
@@ -102,6 +106,14 @@ export default function SettingsWindowHost({
     snapshot: runtime.snapshot,
   });
 
+  const {
+    setWardrobeStatus,
+    setWardrobeStatusText,
+    setHasWardrobePreview,
+    setWardrobePreviewToken,
+    setWardrobePreviewRevision,
+  } = settingsController.appearance;
+
   useEffect(() => {
     let disposed = false;
     let unlistenSkin: (() => void) | undefined;
@@ -121,11 +133,11 @@ export default function SettingsWindowHost({
               }
             : current,
         );
-        settingsController.appearance.setWardrobeStatus("committed");
-        settingsController.appearance.setWardrobeStatusText("");
-        settingsController.appearance.setHasWardrobePreview(false);
-        settingsController.appearance.setWardrobePreviewToken(null);
-        settingsController.appearance.setWardrobePreviewRevision(null);
+        setWardrobeStatus("committed");
+        setWardrobeStatusText("");
+        setHasWardrobePreview(false);
+        setWardrobePreviewToken(null);
+        setWardrobePreviewRevision(null);
       }
     }).then((cleanup) => {
       if (disposed) {
@@ -148,11 +160,11 @@ export default function SettingsWindowHost({
             }
           : current,
       );
-      settingsController.appearance.setWardrobeStatus("conflict");
-      settingsController.appearance.setWardrobeStatusText("代理人更换了装扮");
-      settingsController.appearance.setHasWardrobePreview(false);
-      settingsController.appearance.setWardrobePreviewToken(null);
-      settingsController.appearance.setWardrobePreviewRevision(null);
+      setWardrobeStatus("conflict");
+      setWardrobeStatusText("代理人更换了装扮");
+      setHasWardrobePreview(false);
+      setWardrobePreviewToken(null);
+      setWardrobePreviewRevision(null);
     }).then((cleanup) => {
       if (disposed) {
         cleanup();
@@ -165,7 +177,16 @@ export default function SettingsWindowHost({
       unlistenSkin?.();
       unlistenConflict?.();
     };
-  }, [setCurrentSkinPath, setRuntimeConfig, setSelectedSkinPath, settingsController.appearance]);
+  }, [
+    setCurrentSkinPath,
+    setRuntimeConfig,
+    setSelectedSkinPath,
+    setWardrobeStatus,
+    setWardrobeStatusText,
+    setHasWardrobePreview,
+    setWardrobePreviewToken,
+    setWardrobePreviewRevision,
+  ]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

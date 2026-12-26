@@ -30,6 +30,10 @@ use crate::infra::loader::config::{
 use super::key_pool;
 use protocol::streaming::Decoder;
 
+fn is_false_bool(v: &bool) -> bool {
+    !*v
+}
+
 /// Optional provider-level request overrides injected by Theater presets (e.g. SPreset
 /// `FinalRequestProcessing` / `ToolBindings`).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -47,8 +51,28 @@ pub struct TheaterRequestExtras {
     pub json_schema: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    /// True when SPreset explicitly deleted `request.reasoning_effort` or set it to null/empty,
+    /// preventing `apply_sampling_params` from re-injecting `preset.sampling.reasoning_effort`.
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub reasoning_effort_cleared: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repetition_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f64>,
 }
 
 /// Non-streaming multi-turn completion reply preserving reasoning, tool calls & native usage metadata.
@@ -558,16 +582,14 @@ impl OpenAiCompatClient {
                 let err_lower = err.to_string().to_ascii_lowercase();
                 let mut fallback_body = body;
                 let mut changed = false;
-                if added_stream_options
-                    && !err_lower.contains("tool_choice")
-                    && !err_lower.contains("reasoning_content")
-                {
+                if added_stream_options && is_stream_options_fallback_error(&err_lower) {
                     if let Some(obj) = fallback_body.as_object_mut() {
                         obj.remove("stream_options");
                         changed = true;
                     }
                 }
-                if err_lower.contains("tool_choice")
+                if (err_lower.contains("http 400") || err_lower.contains("http 422"))
+                    && err_lower.contains("tool_choice")
                     && fallback_body.get("tool_choice").is_some_and(|v| v != "auto")
                 {
                     fallback_body["tool_choice"] = json!("auto");
@@ -590,7 +612,7 @@ impl OpenAiCompatClient {
         let allow_tool_calls = extras
             .and_then(|ex| ex.tools.as_ref())
             .is_some_and(|t| !t.is_empty());
-        let idle_timeout_secs = self.timeout_seconds_for(model);
+        let idle_timeout_secs = self.timeout_seconds_for(model).max(120);
         let source = Box::pin(resp.bytes_stream());
         let stream = stream::unfold(
             (
@@ -627,7 +649,12 @@ impl OpenAiCompatClient {
                         Ok(Some(Ok(bytes))) => match decoder.push(&bytes) {
                             Ok(tokens) => {
                                 ready.extend(tokens.into_iter().map(Ok));
-                                terminal = decoder.is_done();
+                                if let Some(err) = decoder.take_pending_error() {
+                                    ready.push_back(Err(err));
+                                    terminal = true;
+                                } else {
+                                    terminal = decoder.is_done();
+                                }
                             }
                             Err(error) => {
                                 terminal = true;
@@ -651,7 +678,12 @@ impl OpenAiCompatClient {
                         Ok(None) => {
                             terminal = true;
                             match decoder.finish() {
-                                Ok(tokens) => ready.extend(tokens.into_iter().map(Ok)),
+                                Ok(tokens) => {
+                                    ready.extend(tokens.into_iter().map(Ok));
+                                    if let Some(err) = decoder.take_pending_error() {
+                                        ready.push_back(Err(err));
+                                    }
+                                }
                                 Err(error) => {
                                     return Some((
                                         Err(error),
@@ -747,7 +779,7 @@ impl OpenAiCompatClient {
         }
         let resp = self.send_chat(body, "Streaming chat").await?;
 
-        let idle_timeout_secs = self.timeout_seconds_for(model);
+        let idle_timeout_secs = self.timeout_seconds_for(model).max(120);
         let source = Box::pin(resp.bytes_stream());
         let stream = stream::unfold(
             (
@@ -785,7 +817,12 @@ impl OpenAiCompatClient {
                         Ok(Some(Ok(bytes))) => match decoder.push(&bytes) {
                             Ok(tokens) => {
                                 ready.extend(tokens.into_iter().map(Ok));
-                                terminal = decoder.is_done();
+                                if let Some(err) = decoder.take_pending_error() {
+                                    ready.push_back(Err(err));
+                                    terminal = true;
+                                } else {
+                                    terminal = decoder.is_done();
+                                }
                             }
                             Err(error) => {
                                 terminal = true;
@@ -809,7 +846,12 @@ impl OpenAiCompatClient {
                         Ok(None) => {
                             terminal = true;
                             match decoder.finish() {
-                                Ok(tokens) => ready.extend(tokens.into_iter().map(Ok)),
+                                Ok(tokens) => {
+                                    ready.extend(tokens.into_iter().map(Ok));
+                                    if let Some(err) = decoder.take_pending_error() {
+                                        ready.push_back(Err(err));
+                                    }
+                                }
                                 Err(error) => {
                                     return Some((
                                         Err(error),
@@ -968,6 +1010,33 @@ impl OpenAiCompatClient {
 
 // ── Helpers ─────────────────────────────────────────────────────
 
+fn is_stream_options_fallback_error(err_lower: &str) -> bool {
+    let is_http_400_or_422 =
+        err_lower.contains("http 400") || err_lower.contains("http 422");
+    let mentions_unsupported_param = err_lower.contains("stream_options")
+        || err_lower.contains("include_usage")
+        || err_lower.contains("unsupported parameter")
+        || err_lower.contains("unknown field")
+        || err_lower.contains("unrecognized request argument")
+        || err_lower.contains("extra inputs are not permitted")
+        || err_lower.contains("additional properties are not allowed");
+    if !is_http_400_or_422 && !mentions_unsupported_param {
+        return false;
+    }
+    let is_non_stream_options_error = err_lower.contains("tool_choice")
+        || err_lower.contains("reasoning_content")
+        || err_lower.contains("context_length")
+        || err_lower.contains("maximum context")
+        || err_lower.contains("insufficient_quota")
+        || err_lower.contains("billing")
+        || err_lower.contains("http 401")
+        || err_lower.contains("http 403")
+        || err_lower.contains("http 429")
+        || err_lower.contains("http 5")
+        || err_lower.contains("[timeout]");
+    !is_non_stream_options_error
+}
+
 fn apply_sampling_params(body: &mut Value, s: &crate::domain::stage::SamplingParams) {
     if let Some(top_p) = s.top_p {
         body["top_p"] = json!(top_p);
@@ -991,6 +1060,15 @@ fn apply_sampling_params(body: &mut Value, s: &crate::domain::stage::SamplingPar
     }
     if !s.stop.is_empty() {
         body["stop"] = json!(s.stop);
+    }
+    if let Some(ref effort) = s.reasoning_effort {
+        let trimmed = effort.trim();
+        if !trimmed.is_empty()
+            && !trimmed.eq_ignore_ascii_case("auto")
+            && !trimmed.eq_ignore_ascii_case("default")
+        {
+            body["reasoning_effort"] = json!(trimmed.to_ascii_lowercase());
+        }
     }
 }
 
@@ -1073,6 +1151,33 @@ fn parse_embeddings_batch_response(data: &Value, expected_len: usize) -> Result<
 }
 
 fn apply_theater_request_extras(body: &mut Value, extras: &TheaterRequestExtras) {
+    if let Some(temp) = extras.temperature.filter(|v| v.is_finite()) {
+        body["temperature"] = json!(temp);
+    }
+    if let Some(top_p) = extras.top_p.filter(|v| v.is_finite()) {
+        body["top_p"] = json!(top_p);
+    }
+    if let Some(top_k) = extras.top_k.filter(|v| *v > 0) {
+        body["top_k"] = json!(top_k);
+    }
+    if let Some(max_tokens) = extras.max_tokens.filter(|v| *v > 0) {
+        body["max_tokens"] = json!(max_tokens);
+    }
+    if let Some(fp) = extras.frequency_penalty.filter(|v| v.is_finite()) {
+        body["frequency_penalty"] = json!(fp);
+    }
+    if let Some(pp) = extras.presence_penalty.filter(|v| v.is_finite()) {
+        body["presence_penalty"] = json!(pp);
+    }
+    if let Some(rp) = extras.repetition_penalty.filter(|v| v.is_finite() && *v > 0.0) {
+        body["repetition_penalty"] = json!(rp);
+    }
+    if let Some(mp) = extras
+        .min_p
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
+    {
+        body["min_p"] = json!(mp);
+    }
     if let Some(ref tools) = extras.tools {
         if !tools.is_empty() {
             body["tools"] = json!(tools);
@@ -1098,9 +1203,14 @@ fn apply_theater_request_extras(body: &mut Value, extras: &TheaterRequestExtras)
             body["json_schema"] = js.clone();
         }
     }
-    if let Some(ref effort) = extras.reasoning_effort {
-        if !effort.trim().is_empty() {
-            body["reasoning_effort"] = json!(effort);
+    if extras.reasoning_effort_cleared {
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("reasoning_effort");
+        }
+    } else if let Some(ref effort) = extras.reasoning_effort {
+        let trimmed = effort.trim();
+        if !trimmed.is_empty() {
+            body["reasoning_effort"] = json!(trimmed);
         }
     }
     if !extras.stop.is_empty() {
@@ -1315,5 +1425,312 @@ mod tests {
             .expect("image data URL")
             .starts_with("data:image/png;base64,"));
         let _ = std::fs::remove_file(image_path);
+    }
+
+    #[test]
+    fn protocol_maps_reasoning_effort_and_guards_anthropic_and_openai_reasoning_models() {
+        use crate::infra::loader::config::ProviderApiType as Api;
+
+        // 1. OpenAI Responses maps reasoning_effort instead of hardcoding "medium"
+        let resp_in = json!({
+            "model": "o3-mini",
+            "max_tokens": 4096,
+            "temperature": 2.0,
+            "reasoning_effort": "high",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let (_, resp_out) =
+            super::protocol::request(Api::OpenaiResponses, "https://api.openai.com/v1", &resp_in)
+                .unwrap();
+        assert_eq!(resp_out["reasoning"]["effort"], json!("high"));
+        assert!(resp_out.get("temperature").is_none());
+
+        // 2. OpenAI Chat strips temperature: 2.0 / top_p for o1/o3/gpt-5 models
+        for model in ["o1-preview", "o3-mini", "gpt-5", "openai/gpt-5-pro"] {
+            let chat_in = json!({
+                "model": model,
+                "max_tokens": 4096,
+                "temperature": 2.0,
+                "top_p": 1.0,
+                "messages": [{"role": "user", "content": "hi"}]
+            });
+            let (_, chat_out) = super::protocol::request(
+                Api::OpenaiChat,
+                "https://relay.example.invalid/v1",
+                &chat_in,
+            )
+            .unwrap();
+            assert!(
+                chat_out.get("temperature").is_none(),
+                "{model} must strip temperature"
+            );
+            assert!(
+                chat_out.get("top_p").is_none(),
+                "{model} must strip top_p"
+            );
+        }
+
+        // 3. Native Anthropic never sends BOTH temperature and top_p together, and maps reasoning_effort
+        let anth_conflict = json!({
+            "model": "claude-sonnet-4-20250514",
+            "max_tokens": 4096,
+            "temperature": 2.0,
+            "top_p": 1.0,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let (_, anth_out) = super::protocol::request(
+            Api::Anthropic,
+            "https://api.anthropic.com",
+            &anth_conflict,
+        )
+        .unwrap();
+        assert_eq!(anth_out["temperature"], json!(1.0));
+        assert!(
+            anth_out.get("top_p").is_none(),
+            "Anthropic must not send both temperature and top_p"
+        );
+
+        let anth_effort = json!({
+            "model": "claude-sonnet-4-20250514",
+            "max_tokens": 8000,
+            "reasoning_effort": "high",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let (_, anth_effort_out) = super::protocol::request(
+            Api::Anthropic,
+            "https://api.anthropic.com",
+            &anth_effort,
+        )
+        .unwrap();
+        assert_eq!(anth_effort_out["thinking"]["type"], json!("enabled"));
+        assert_eq!(anth_effort_out["thinking"]["budget_tokens"], json!(6000));
+        assert!(anth_effort_out.get("temperature").is_none());
+        assert!(anth_effort_out.get("top_p").is_none());
+
+        // 4. Gemini 3/4 & Gemini 2.5 map reasoning_effort to thinkingLevel / thinkingBudget
+        let gem3_in = json!({
+            "model": "gemini-3-pro",
+            "max_tokens": 4096,
+            "reasoning_effort": "low",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let (_, gem3_out) = super::protocol::request(
+            Api::Gemini,
+            "https://generativelanguage.googleapis.com",
+            &gem3_in,
+        )
+        .unwrap();
+        assert_eq!(
+            gem3_out["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            json!("low")
+        );
+
+        let gem25_in = json!({
+            "model": "gemini-2.5-flash",
+            "max_tokens": 4096,
+            "reasoning_effort": "medium",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let (_, gem25_out) = super::protocol::request(
+            Api::VertexAi,
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1",
+            &gem25_in,
+        )
+        .unwrap();
+        assert_eq!(
+            gem25_out["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            json!(8192)
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_options_fallback_never_retries_on_401_429_500_but_retries_on_400() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        // 1. On 401, 429, 500 -> MUST NOT retry (exactly 1 HTTP request).
+        for status_line in [
+            "401 Unauthorized",
+            "429 Too Many Requests",
+            "500 Internal Server Error",
+        ] {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_srv = Arc::clone(&hits);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let status_owned = status_line.to_string();
+            let srv = tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let body = r#"{"error":{"message":"upstream failure"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 {status_owned}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                }
+            });
+
+            let client = OpenAiCompatClient::new(format!("http://{addr}"), "k".into(), 5, 128, 0.2);
+            let res = client
+                .chat_raw_messages_event_stream(
+                    "gpt-4o",
+                    &[json!({"role":"user","content":"hi"})],
+                    None,
+                    None,
+                )
+                .await;
+            assert!(res.is_err(), "{status_line} should return Err");
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                1,
+                "{status_line} must NOT trigger stream_options fallback retry"
+            );
+            srv.abort();
+        }
+
+        // 2. On 400 rejecting `stream_options` -> MUST retry once without `stream_options`.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let mut seen_bodies: Vec<serde_json::Value> = Vec::new();
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&req[..pos]).to_ascii_lowercase();
+                        let cl = headers
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if req.len() >= pos + 4 + cl {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&req);
+                seen_bodies.push(captured_json_body(&text));
+                if attempt == 0 {
+                    let body = r#"{"error":{"message":"Unknown field: stream_options"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(resp.as_bytes()).await.unwrap();
+                } else {
+                    let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    );
+                    socket.write_all(resp.as_bytes()).await.unwrap();
+                }
+            }
+            seen_bodies
+        });
+
+        let client = OpenAiCompatClient::new(format!("http://{addr}"), "k".into(), 5, 128, 0.2);
+        let mut stream = client
+            .chat_raw_messages_event_stream(
+                "gpt-4o",
+                &[json!({"role":"user","content":"hi"})],
+                None,
+                None,
+            )
+            .await
+            .expect("400 unsupported stream_options should retry and succeed");
+        let mut out = String::new();
+        while let Some(ev) = stream.next().await {
+            if let crate::infra::providers::openai_stream::ChatStreamEvent::ContentDelta {
+                text,
+                ..
+            } = ev.unwrap()
+            {
+                out.push_str(&text);
+            }
+        }
+        assert_eq!(out, "ok");
+        let bodies = srv.await.unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[0].get("stream_options").is_some());
+        assert!(bodies[1].get("stream_options").is_none());
+    }
+
+    #[test]
+    fn theater_request_extras_applies_sampling_overrides_and_honors_reasoning_effort_cleared() {
+        let sampling = crate::domain::stage::SamplingParams {
+            temperature: Some(0.9),
+            top_p: Some(0.95),
+            top_k: Some(40),
+            frequency_penalty: Some(0.1),
+            presence_penalty: Some(0.2),
+            repetition_penalty: Some(1.05),
+            min_p: Some(0.05),
+            max_tokens: Some(4096),
+            reasoning_effort: Some("high".into()),
+            stop: vec!["<END>".into()],
+            ..Default::default()
+        };
+        let mut body = json!({
+            "model": "gemini-4-hydrogen",
+            "max_tokens": 4096,
+            "temperature": 0.9,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        super::apply_sampling_params(&mut body, &sampling);
+        assert_eq!(body["reasoning_effort"], json!("high"));
+
+        let extras_cleared = super::TheaterRequestExtras {
+            temperature: Some(0.65),
+            top_p: Some(0.85),
+            top_k: Some(20),
+            max_tokens: Some(8192),
+            frequency_penalty: Some(0.35),
+            presence_penalty: Some(0.45),
+            repetition_penalty: Some(1.12),
+            min_p: Some(0.08),
+            stop: vec!["</game>".into()],
+            reasoning_effort: None,
+            reasoning_effort_cleared: true,
+            ..Default::default()
+        };
+        super::apply_theater_request_extras(&mut body, &extras_cleared);
+
+        assert!(
+            body.get("reasoning_effort").is_none(),
+            "explicitly cleared reasoning_effort must remove preset reasoning_effort"
+        );
+        assert_eq!(body["temperature"], json!(0.65));
+        assert_eq!(body["top_p"], json!(0.85));
+        assert_eq!(body["top_k"], json!(20));
+        assert_eq!(body["max_tokens"], json!(8192));
+        assert_eq!(body["frequency_penalty"], json!(0.35));
+        assert_eq!(body["presence_penalty"], json!(0.45));
+        assert_eq!(body["repetition_penalty"], json!(1.12));
+        assert_eq!(body["min_p"], json!(0.08));
+        assert_eq!(body["stop"], json!(["<END>", "</game>"]));
+
+        // When NOT cleared and an explicit effort override is supplied, apply it.
+        let mut body2 = json!({ "model": "o3-mini", "messages": [] });
+        super::apply_sampling_params(&mut body2, &sampling);
+        let extras_override = super::TheaterRequestExtras {
+            reasoning_effort: Some("low".into()),
+            reasoning_effort_cleared: false,
+            ..Default::default()
+        };
+        super::apply_theater_request_extras(&mut body2, &extras_override);
+        assert_eq!(body2["reasoning_effort"], json!("low"));
     }
 }

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useLayoutEffect, useMemo } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type {
   TheaterCharacterCard,
@@ -18,9 +18,19 @@ import type { CardAccentPalette, TheaterStageSurfaceTheme } from "../../Sandbox/
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
 import { theaterFoley } from "./theaterFoley";
 import type { TheaterTypographyConfig } from "./theaterTypography";
-import type { TheaterStatusBlock, TheaterWorldbookGlossTerm } from "./theaterRichText";
+import {
+  extractTheaterNativeSparks,
+  type TheaterStatusBlock,
+  type TheaterStatusExtractMode,
+  type TheaterWorldbookGlossTerm,
+} from "./theaterRichText";
+import { buildCanonicalTheaterTurn } from "./renderers/theaterTurnPipeline";
+import { useTheaterStreamSnapshot } from "./hooks/theaterStreamStore";
 import type { TheaterHtmlWidgetSeedContext } from "./TheaterHtmlWidget";
-import { TheaterSessionScriptHost } from "./TheaterSessionScriptHost";
+import {
+  TheaterSessionScriptHost,
+  type TheaterScriptShortcutItem,
+} from "./TheaterSessionScriptHost";
 import {
   TheaterCanvasStreamHistory,
   type TheaterStreamHistoryPage,
@@ -55,6 +65,12 @@ export interface TheaterManuscriptStageProps {
   onCancelEdit: () => void;
   onSaveEditCurrentPage: () => void;
   sessionHelperScripts: TheaterTavernHelperScript[];
+  scriptViewportExpanded?: boolean;
+  onSetScriptViewportExpanded?: (expanded: boolean) => void;
+  onScriptShortcutsChange?: (info: {
+    buttons: TheaterScriptShortcutItem[];
+    hasHostWidget: boolean;
+  }) => void;
   widgetSeedContext: TheaterHtmlWidgetSeedContext;
   tavernStreamMode: boolean;
   isViewingHistory: boolean;
@@ -62,9 +78,12 @@ export interface TheaterManuscriptStageProps {
   displayedPageNumber: number;
   streamHistoryPages: TheaterStreamHistoryPage[];
   tavernDisplayRegexScripts: TheaterRegexScript[];
+  mergedDisplayRegexScripts: TheaterRegexScript[];
+  statusExtractMode: TheaterStatusExtractMode;
   activeWorldbookGlossTerms: TheaterWorldbookGlossTerm[];
   displayedUserPrompt: string | null;
   effectiveThinkingText: string;
+  sending: boolean;
   isWaitingFirstStreamBeat: boolean;
   hasPresetManagedThinkingUi: boolean;
   thinkingExpanded: boolean | null;
@@ -72,6 +91,7 @@ export interface TheaterManuscriptStageProps {
   stopping: boolean;
   spresetPhase: "idle" | "preparing" | "streaming_tool" | "finalizing";
   onStopGeneration: () => void;
+  onStreamAutoScroll?: () => void;
   parsedRevealedBeats: GrimoireParsedBeat[];
   clampedBeatIndex: number;
   currentBeat: TheaterStageBeat | null;
@@ -94,6 +114,7 @@ export interface TheaterManuscriptStageProps {
   onOpenWideStatusModal: () => void;
   activeFloorDepth: number;
   preparedActiveTavernPage: TavernCompatPreparedPage | null;
+  canonicalNativeSparks?: string[];
   dockedStatusIframeActive: boolean;
   currentClassifiedOpening: ClassifiedOpeningGreeting | null;
   classifiedActiveOpeningsCount: number;
@@ -114,14 +135,437 @@ export interface TheaterManuscriptStageProps {
   onTriggerContinue: () => void;
   onStreamJumpToPage: (idx: number) => void;
   cgGenerating: boolean;
+  inlineCgBusyId?: string | null;
   drawingDraft: TheaterDrawingConfig;
   onOpenCgOverlay: (path: string) => void;
   onOpenCgStudio: () => void;
   onGenerateCg: (opts?: TheaterGenerateCgOptions) => void;
+  onRenderInlineIllustration?: (illustrationId: string, force?: boolean) => void;
+  onDeleteInlineIllustration?: (illustrationId: string) => void;
   activeReaderParagraphIndex?: number | null;
   readerPlaying?: boolean;
   onStartReadFromParagraph?: (paragraphIndex: number) => void;
 }
+
+interface TheaterRendererErrorBoundaryProps {
+  resetKey: string;
+  isDarkSurface: boolean;
+  onFallbackToGrimoire?: () => void;
+  children: React.ReactNode;
+}
+
+interface TheaterRendererErrorBoundaryState {
+  errorMessage: string | null;
+}
+
+class TheaterRendererErrorBoundary extends React.Component<
+  TheaterRendererErrorBoundaryProps,
+  TheaterRendererErrorBoundaryState
+> {
+  state: TheaterRendererErrorBoundaryState = { errorMessage: null };
+
+  static getDerivedStateFromError(error: unknown): TheaterRendererErrorBoundaryState {
+    return {
+      errorMessage: error instanceof Error ? error.message : String(error || "渲染发生异常"),
+    };
+  }
+
+  componentDidUpdate(prevProps: TheaterRendererErrorBoundaryProps): void {
+    if (this.state.errorMessage && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ errorMessage: null });
+    }
+  }
+
+  render(): React.ReactNode {
+    if (!this.state.errorMessage) {
+      return this.props.children;
+    }
+    const dark = this.props.isDarkSurface;
+    return (
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`my-2 rounded-[10px] border px-4 py-3 text-[12.5px] leading-relaxed ${
+          dark
+            ? "border-rose-400/35 bg-[#241B1E]/95 text-[#F3D8DC]"
+            : "border-[#C67B5C]/55 bg-[#FBF1EA]/95 text-[#5C2B1C]"
+        }`}
+      >
+        <div className="flex items-center gap-2 font-semibold">
+          <span>▲</span>
+          <span>当前书页渲染出现异常，已自动隔离故障</span>
+        </div>
+        <p className="mt-1 font-mono text-[11px] opacity-80 break-all">
+          {this.state.errorMessage}
+        </p>
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => this.setState({ errorMessage: null })}
+            className={`rounded-md border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer ${
+              dark
+                ? "border-white/20 bg-white/10 text-[#F3F4F6] hover:bg-white/15"
+                : "border-[#C5A265]/65 bg-[#FFFBF2] text-[#5C4426] hover:bg-[#F5EBD6]"
+            }`}
+          >
+            ↻ 重试渲染
+          </button>
+          {this.props.onFallbackToGrimoire && (
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ errorMessage: null });
+                this.props.onFallbackToGrimoire?.();
+              }}
+              className="rounded-md bg-[#38487E] px-2.5 py-1 text-[11.5px] font-medium text-[#FDF8EE] hover:bg-[#2C3A68] cursor-pointer"
+            >
+              切回「书卷视图」
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+}
+
+/**
+ * Leaf subscriber for live 31 FPS streaming CoT + prose updates so `TheaterWindow`
+ * never re-renders on individual `prose_delta` frames.
+ */
+const TheaterLiveStreamSection: React.FC<{
+  stageProps: TheaterManuscriptStageProps;
+}> = ({ stageProps: p }) => {
+  const stream = useTheaterStreamSnapshot();
+  const liveThinking = !p.isViewingHistory && stream.active ? stream.thinkingText.trim() : "";
+  const effectiveThinking = liveThinking || p.effectiveThinkingText;
+  const liveText =
+    stream.active && stream.displayText
+      ? stream.displayText
+      : p.activeTurnDisplayText;
+  const liveHasBeats =
+    p.isLiveStreamingTurn || (stream.active && !p.isViewingHistory && stream.displayText.length > 0);
+  const waitingFirstBeat = p.isWaitingFirstStreamBeat && !liveHasBeats;
+
+  useLayoutEffect(() => {
+    if (stream.active && !p.isViewingHistory) {
+      p.onStreamAutoScroll?.();
+    }
+  }, [stream.revision, stream.active, p.isViewingHistory, p.onStreamAutoScroll]);
+
+  const liveCanonicalStream = useMemo(() => {
+    if (!liveHasBeats) return null;
+    const beats: TheaterStageBeat[] =
+      stream.active && stream.beats.length > 0
+        ? stream.beats
+        : [
+            {
+              schemaId: "elaina.stage_beat.v1",
+              sequence: 1,
+              surface: "theater",
+              speakerId: stream.speakerId || "旁白",
+              displayText: liveText,
+              speechText: "",
+              speechLanguage: "zh",
+              emotion: "gentle",
+              motion: "none",
+              pauseAfterMs: 0,
+              camera: "focus_speaker",
+              finalBeat: false,
+            },
+          ];
+    const canonical = buildCanonicalTheaterTurn({
+      pipeline: p.effectiveRenderPipeline,
+      rawSource: beats.length === 1 ? beats[0].displayText : liveText,
+      beats,
+      externalThinkingText: effectiveThinking || null,
+      scripts:
+        p.effectiveRenderPipeline === "tavern_compat"
+          ? p.tavernDisplayRegexScripts
+          : p.mergedDisplayRegexScripts,
+      statData: p.activeNodeStatData,
+      statusExtractMode: p.statusExtractMode,
+      floorDepth: p.activeFloorDepth,
+      isStreaming: true,
+      macroNames: { userName: p.activePersonaName, charName: p.activeCard?.name },
+    });
+    return { beats, canonical };
+  }, [
+    liveHasBeats,
+    p.effectiveRenderPipeline,
+    stream.active,
+    stream.beats,
+    stream.speakerId,
+    liveText,
+    effectiveThinking,
+    p.tavernDisplayRegexScripts,
+    p.mergedDisplayRegexScripts,
+    p.activeNodeStatData,
+    p.statusExtractMode,
+    p.activeFloorDepth,
+    p.activePersonaName,
+    p.activeCard?.name,
+  ]);
+
+  const liveGrimoireBeats = useMemo<GrimoireParsedBeat[]>(() => {
+    if (p.effectiveRenderPipeline === "tavern_compat" || !liveCanonicalStream) return [];
+    const grimoireBeats = liveCanonicalStream.canonical.grimoireBeats ?? [];
+    return liveCanonicalStream.beats.map((beat, idx) => ({
+      beat,
+      extracted: grimoireBeats[idx]?.extracted ?? {
+        prose: beat.displayText,
+        statusBlocks: [],
+      },
+    }));
+  }, [p.effectiveRenderPipeline, liveCanonicalStream]);
+
+  const resolvedLiveThinking = liveCanonicalStream?.canonical.thinkingText || effectiveThinking;
+
+  const turnId = stream.turnId ?? p.displayedStageTurn?.id ?? "streaming_turn";
+
+  return (
+    <>
+      {p.typography.showThinkingPanel &&
+        resolvedLiveThinking &&
+        (waitingFirstBeat ||
+          p.effectiveRenderPipeline !== "tavern_compat" ||
+          !p.hasPresetManagedThinkingUi) &&
+        (() => {
+          const isThinkingOpen = p.thinkingExpanded ?? waitingFirstBeat;
+          if (!waitingFirstBeat && !isThinkingOpen) {
+            return (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className={`${
+                  p.effectiveRenderPipeline === "tavern_compat" ? "tavern-prose-column " : ""
+                }mb-2 flex justify-end`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    p.setThinkingExpanded(true);
+                  }}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                    p.isModernTavernSurface
+                      ? p.isDarkResolvedSurface
+                        ? "text-[#D1D5DB] hover:bg-white/10"
+                        : "text-[#374151] hover:bg-black/5"
+                      : "border-[#D4C09B]/80 bg-[#F6EFE0]/88 text-[#7A5E36] hover:bg-[#EFE4CE]/75"
+                  }`}
+                  style={
+                    p.isModernTavernSurface
+                      ? {
+                          borderColor: "var(--card-border, rgba(148, 163, 184, 0.30))",
+                          backgroundColor: "var(--card-tint, rgba(107, 114, 128, 0.06))",
+                          color: "var(--card-accent-ink, #374151)",
+                        }
+                      : undefined
+                  }
+                >
+                  <span className="text-[10px]">✦</span>
+                  <span>{`思绪折页 · ${resolvedLiveThinking.length} 字`}</span>
+                  <span className="text-[10px] opacity-80">展开 ▾</span>
+                </button>
+              </div>
+            );
+          }
+          return (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`${
+                p.effectiveRenderPipeline === "tavern_compat" ? "tavern-prose-column " : ""
+              }${
+                p.isModernTavernSurface
+                  ? `mb-3 rounded-[10px] border text-[12px] ${
+                      p.isDarkResolvedSurface ? "text-[#D1D5DB]" : "text-[#374151]"
+                    }`
+                  : "mb-3 rounded-[9px] border border-[#D4C09B]/80 bg-[#F6EFE0]/88 text-[12px] text-[#5D4C3B] shadow-[inset_0_1px_0_rgba(255,253,246,0.7)]"
+              }`}
+              style={
+                p.isModernTavernSurface
+                  ? {
+                      borderColor: "var(--card-border, rgba(148, 163, 184, 0.28))",
+                      backgroundColor: "var(--card-tint, rgba(107, 114, 128, 0.05))",
+                    }
+                  : undefined
+              }
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  p.setThinkingExpanded(!isThinkingOpen);
+                }}
+                className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left rounded-[9px] transition-colors cursor-pointer ${
+                  p.isModernTavernSurface ? "hover:bg-black/5" : "hover:bg-[#EFE4CE]/65"
+                }`}
+              >
+                <span
+                  className={`inline-flex items-center gap-1.5 font-medium ${
+                    p.isModernTavernSurface ? "" : "text-[#7A5E36]"
+                  }`}
+                  style={
+                    p.isModernTavernSurface
+                      ? { color: "var(--card-accent-ink, #374151)" }
+                      : undefined
+                  }
+                >
+                  <span
+                    className={`text-[11px] ${waitingFirstBeat ? "animate-pulse" : ""} ${
+                      !p.isModernTavernSurface && waitingFirstBeat ? "text-[#9E3B49]" : ""
+                    }`}
+                  >
+                    ✦
+                  </span>
+                  <span>
+                    {waitingFirstBeat
+                      ? `正在构思剧情……（已推演 ${resolvedLiveThinking.length} 字）`
+                      : `思绪折页 · 已收录 ${resolvedLiveThinking.length} 字推演`}
+                  </span>
+                </span>
+                <span className="shrink-0 text-[10.5px] opacity-85">
+                  {isThinkingOpen ? "收起 ▴" : "展开 ▾"}
+                </span>
+              </button>
+              {isThinkingOpen && (
+                <div
+                  className={`max-h-[200px] overflow-y-auto border-t px-3 py-2 font-serif text-[12px] leading-[1.7] whitespace-pre-wrap select-text ${
+                    p.isModernTavernSurface
+                      ? p.isDarkResolvedSurface
+                        ? "text-[#D1D5DB]"
+                        : "text-[#374151]"
+                      : "border-[#DFCFAF]/75 text-[#6B5947]"
+                  }`}
+                  style={
+                    p.isModernTavernSurface
+                      ? { borderColor: "var(--card-border, rgba(148, 163, 184, 0.22))" }
+                      : undefined
+                  }
+                >
+                  {resolvedLiveThinking}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+      {waitingFirstBeat ? (
+        resolvedLiveThinking ? null : (
+          <div
+            className={`flex flex-wrap items-center gap-3 ${
+              p.effectiveRenderPipeline === "tavern_compat" ? "tavern-prose-column" : ""
+            }`}
+          >
+            <p
+              className={`theater-manuscript-para newly-arrived ${
+                p.isDarkResolvedSurface ? "text-[#C5CCD6]" : "text-[#7B6452]"
+              }`}
+            >
+              {p.stopping
+                ? "正在收笔中止……"
+                : p.spresetPhase === "preparing"
+                  ? "正在经由 SPreset 隔离沙盒改写请求……"
+                  : p.spresetPhase === "finalizing"
+                    ? "正在经由 SPreset 整理虚拟工具与正文……"
+                    : p.spresetPhase === "streaming_tool"
+                      ? "正在接收虚拟工具正文流……"
+                      : (p.activeSession?.streamOutput ?? true)
+                        ? "正在翻开这一页旅途……"
+                        : "正在一次性生成整页手稿，请稍候……"}
+            </p>
+            <button
+              type="button"
+              disabled={p.stopping}
+              onClick={p.onStopGeneration}
+              className={`rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition disabled:opacity-50 ${
+                p.isDarkResolvedSurface
+                  ? "border-rose-400/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                  : "border-[#9E3B49]/40 bg-[#9E3B49]/8 text-[#8B2B39] hover:bg-[#9E3B49]/16"
+              }`}
+              title="立即中止本次生成 (Esc)"
+            >
+              {p.stopping ? "收笔中…" : "■ 停笔中止"}
+            </button>
+          </div>
+        )
+      ) : p.effectiveRenderPipeline === "tavern_compat" ? (
+        <TheaterRendererErrorBoundary
+          resetKey={`live:tavern:${turnId}`}
+          isDarkSurface={p.isDarkResolvedSurface}
+          onFallbackToGrimoire={() => p.onSetCardRenderMode("grimoire")}
+        >
+          <TavernCompatRenderer
+            sessionId={p.activeSession?.id ?? null}
+            turnId={turnId}
+            rawSource={liveText}
+            streamingPreviewText={liveText}
+            isLiveStreamingTurn={true}
+            revealNonce={p.revealNonce}
+            onBeatRevealDone={p.onBeatRevealDone}
+            onStartEditCurrentPage={p.onStartEditCurrentPage}
+            mergedDisplayRegexScripts={p.tavernDisplayRegexScripts}
+            activeNodeStatData={p.activeNodeStatData}
+            widgetSeedContext={p.widgetSeedContext}
+            typography={p.typography}
+            activeWorldbookGlossTerms={p.activeWorldbookGlossTerms}
+            frontispieceStatusBlocks={p.frontispieceStatusBlocks}
+            totalFrontispieceStatusFields={p.totalFrontispieceStatusFields}
+            showStatusDossierBar={false}
+            statusExpanded={p.leftStatusExpanded}
+            dossierView={p.leftDossierView}
+            wideWidgetModalOpen={p.wideWidgetModalOpen}
+            stageTheme={p.activeStageTheme}
+            cardAccent={p.isModernTavernSurface ? p.cardAccentPalette : null}
+            floorDepth={p.activeFloorDepth}
+            precomputedPage={null}
+            dockedStatusIframeActive={p.dockedStatusIframeActive}
+            onToggleStatusExpanded={p.onToggleStatusExpanded}
+            onChangeDossierView={p.onChangeDossierView}
+            onOpenWideStatusModal={p.onOpenWideStatusModal}
+            onSwitchToGrimoireMode={() => p.onSetCardRenderMode("grimoire")}
+            onUpdateStatData={p.onUpdateStatData}
+            onSetMessage={p.onSetMessage}
+            onCreateMessages={p.onCreateMessages}
+            onSendText={p.onSendText}
+            onSetInput={p.onSetInput}
+            onNotice={p.onNotice}
+            onSessionUpdated={p.onSessionUpdated}
+            onWorldbooksUpdated={p.onWorldbooksUpdated}
+            onGlobalVarsUpdated={p.onGlobalVarsUpdated}
+            onPresetUpdated={p.onPresetUpdated}
+            onCardUpdated={p.onCardUpdated}
+            onGlobalRegexUpdated={p.onGlobalRegexUpdated}
+            onTriggerContinue={p.onTriggerContinue}
+          />
+        </TheaterRendererErrorBoundary>
+      ) : (
+        <TheaterRendererErrorBoundary
+          resetKey={`live:grimoire:${turnId}`}
+          isDarkSurface={p.isDarkResolvedSurface}
+        >
+          <GrimoirePageRenderer
+            turnId={turnId}
+            parsedRevealedBeats={liveGrimoireBeats}
+            isViewingHistory={false}
+            clampedBeatIndex={Math.max(0, liveGrimoireBeats.length - 1)}
+            isLiveStreamingTurn={true}
+            revealNonce={p.revealNonce}
+            onBeatRevealDone={p.onBeatRevealDone}
+            onStartEditCurrentPage={p.onStartEditCurrentPage}
+            typography={p.typography}
+            activeWorldbookGlossTerms={p.activeWorldbookGlossTerms}
+            frontispieceStatusBlocks={p.frontispieceStatusBlocks}
+            totalFrontispieceStatusFields={p.totalFrontispieceStatusFields}
+            showStatusDossierBar={false}
+            statusExpanded={p.leftStatusExpanded}
+            onToggleStatusExpanded={p.onToggleStatusExpanded}
+            onOpenWideStatusModal={p.onOpenWideStatusModal}
+            stageTheme={p.activeStageTheme}
+          />
+        </TheaterRendererErrorBoundary>
+      )}
+    </>
+  );
+};
 
 /**
  * Main manuscript reading surface inside the right folio page:
@@ -131,6 +575,13 @@ export interface TheaterManuscriptStageProps {
 export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage(
   p: TheaterManuscriptStageProps,
 ) {
+  const grimoireFallbackNativeOptions = useMemo(() => {
+    if (p.effectiveRenderPipeline !== "grimoire") return [];
+    if (p.canonicalNativeSparks) return p.canonicalNativeSparks;
+    if (!p.activeTurnRawSource) return [];
+    return extractTheaterNativeSparks(p.activeTurnRawSource);
+  }, [p.effectiveRenderPipeline, p.canonicalNativeSparks, p.activeTurnRawSource]);
+
   return (
     <>
       <div
@@ -155,48 +606,88 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
             className="flex-1 min-h-0 flex flex-col gap-2.5 pb-1 select-text"
           >
             {p.currentStoryNode.userInput !== undefined && (
-              <input
-                type="text"
+              <textarea
+                rows={Math.min(
+                  5,
+                  Math.max(
+                    2,
+                    p.editUserDraft.split("\n").length,
+                    Math.ceil((p.editUserDraft.length || 1) / 46),
+                  ),
+                )}
                 value={p.editUserDraft}
                 onChange={(e) => p.setEditUserDraft(e.target.value)}
-                placeholder="本页触发台词（可留空）"
-                className="grimoire-ledger-input shrink-0 font-serif !text-[13.5px] !text-[#5C4B3E]"
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Enter" && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    if (!p.savingEdit) p.onSaveEditCurrentPage();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    p.onCancelEdit();
+                  }
+                }}
+                placeholder="本页触发台词（可留空，Shift+Enter 换行）"
+                className="grimoire-ledger-area shrink-0 w-full min-h-[54px] max-h-[168px] overflow-y-auto px-3 py-2 font-serif !text-[13.5px] !leading-[1.65] !text-[#5C4B3E] resize-y"
               />
             )}
             <textarea
               value={p.editProseDraft}
               onChange={(e) => p.setEditProseDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Enter" && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  if (!p.savingEdit) p.onSaveEditCurrentPage();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  p.onCancelEdit();
+                }
+              }}
               className="grimoire-ledger-area flex-1 min-h-[380px] w-full p-3.5 font-serif !text-[15px] !leading-[1.85] text-[#2F231D] resize-y"
             />
-            <div className="flex shrink-0 items-center justify-end gap-2.5 pt-0.5 text-[12px]">
-              <GrimoireButton
-                variant="parchment"
-                size="sm"
-                onClick={() => {
-                  theaterFoley.playClick("soft");
-                  p.onCancelEdit();
-                }}
-              >
-                放弃
-              </GrimoireButton>
-              <GrimoireButton
-                variant="seal"
-                size="sm"
-                disabled={p.savingEdit}
-                onClick={p.onSaveEditCurrentPage}
-              >
-                {p.savingEdit ? "落笔中…" : "落笔保存"}
-              </GrimoireButton>
+            <div className="flex shrink-0 items-center justify-between gap-2.5 pt-0.5 text-[12px]">
+              <span className="text-[11px] opacity-65">
+                Enter 保存 · Shift+Enter 换行 · Esc 放弃
+              </span>
+              <div className="flex items-center gap-2.5">
+                <GrimoireButton
+                  variant="parchment"
+                  size="sm"
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    p.onCancelEdit();
+                  }}
+                >
+                  放弃
+                </GrimoireButton>
+                <GrimoireButton
+                  variant="seal"
+                  size="sm"
+                  disabled={p.savingEdit}
+                  onClick={p.onSaveEditCurrentPage}
+                >
+                  {p.savingEdit ? "落笔中…" : "落笔保存"}
+                </GrimoireButton>
+              </div>
             </div>
           </div>
         ) : (
           <>
-            {/* Isolated Session-Level Script Host (`extensions.tavern_helper` + dynamic `replaceScriptButtons`) */}
-            {p.effectiveRenderPipeline === "tavern_compat" && (
+            {/* Isolated Session-Level Script Host (`extensions.tavern_helper` + dynamic `replaceScriptButtons`):
+                mounted in BOTH Grimoire & TavernCompat so preset-level `CHAT_COMPLETION_PROMPT_READY`
+                scripts (e.g. `Prime-1.18`/`v1.0.0` `消息后处理`) execute regardless of view mode. */}
+            {p.sessionHelperScripts.length > 0 && (
               <TheaterSessionScriptHost
                 sessionId={p.activeSession?.id ?? null}
                 scripts={p.sessionHelperScripts}
                 seed={p.widgetSeedContext}
+                hideInlineBar={Boolean(p.onScriptShortcutsChange)}
+                panelExpanded={p.scriptViewportExpanded}
+                onSetPanelExpanded={p.onSetScriptViewportExpanded}
+                onScriptShortcutsChange={p.onScriptShortcutsChange}
                 onUpdateStatData={p.onUpdateStatData}
                 onSetMessage={p.onSetMessage}
                 onCreateMessages={p.onCreateMessages}
@@ -233,254 +724,251 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                 />
               )}
 
-            {p.displayedUserPrompt && (
-              <div
-                className={`${
-                  p.effectiveRenderPipeline === "tavern_compat" ? "tavern-prose-column " : ""
-                }${
-                  p.isModernTavernSurface
-                    ? `mb-3 pl-3 border-l-2 text-[13px] leading-relaxed select-text ${
-                        p.isDarkResolvedSurface ? "text-[#D1D5DB]" : "text-[#374151]"
-                      }`
-                    : "mb-3 pl-3 border-l-2 border-[#C5A265]/65 text-[13px] text-[#6E5B4C] leading-relaxed select-text"
-                }`}
-                style={
-                  p.isModernTavernSurface
-                    ? { borderColor: "var(--card-accent, #9CA3AF)" }
-                    : undefined
-                }
-              >
-                「{p.displayedUserPrompt}」
-              </div>
-            )}
+            {(() => {
+              const showCompactThinkingHeader =
+                !(
+                  !p.isViewingHistory &&
+                  (p.isWaitingFirstStreamBeat || p.isLiveStreamingTurn)
+                ) &&
+                p.typography.showThinkingPanel &&
+                Boolean(p.effectiveThinkingText) &&
+                (p.effectiveRenderPipeline !== "tavern_compat" ||
+                  !p.hasPresetManagedThinkingUi);
+              const isThinkingOpen = p.thinkingExpanded ?? false;
 
-            {/* Collapsible CoT Foldout (`✦ 思绪折页`) with memoized post-regex auto chrome de-duplication */}
-            {p.typography.showThinkingPanel &&
-              p.effectiveThinkingText &&
-              (p.isWaitingFirstStreamBeat ||
-                p.effectiveRenderPipeline !== "tavern_compat" ||
-                !p.hasPresetManagedThinkingUi) &&
-              (() => {
-                const isThinkingOpen = p.thinkingExpanded ?? p.isWaitingFirstStreamBeat;
-                return (
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className={`${
-                      p.effectiveRenderPipeline === "tavern_compat" ? "tavern-prose-column " : ""
-                    }${
-                      p.isModernTavernSurface
-                        ? `mb-3 rounded-[10px] border text-[12px] ${
-                            p.isDarkResolvedSurface ? "text-[#D1D5DB]" : "text-[#374151]"
-                          }`
-                        : "mb-3 rounded-[9px] border border-[#D4C09B]/80 bg-[#F6EFE0]/88 text-[12px] text-[#5D4C3B] shadow-[inset_0_1px_0_rgba(255,253,246,0.7)]"
-                    }`}
-                    style={
-                      p.isModernTavernSurface
-                        ? {
-                            borderColor: "var(--card-border, rgba(148, 163, 184, 0.28))",
-                            backgroundColor: "var(--card-tint, rgba(107, 114, 128, 0.05))",
-                          }
-                        : undefined
-                    }
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        theaterFoley.playClick("soft");
-                        p.setThinkingExpanded(!isThinkingOpen);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left rounded-[9px] transition-colors cursor-pointer ${
-                        p.isModernTavernSurface ? "hover:bg-black/5" : "hover:bg-[#EFE4CE]/65"
-                      }`}
-                    >
-                      <span
-                        className={`inline-flex items-center gap-1.5 font-medium ${
-                          p.isModernTavernSurface ? "" : "text-[#7A5E36]"
-                        }`}
-                        style={
-                          p.isModernTavernSurface
-                            ? { color: "var(--card-accent-ink, #374151)" }
-                            : undefined
-                        }
-                      >
-                        <span
-                          className={`text-[11px] ${
-                            p.isWaitingFirstStreamBeat ? "animate-pulse" : ""
-                          } ${!p.isModernTavernSurface && p.isWaitingFirstStreamBeat ? "text-[#9E3B49]" : ""}`}
-                        >
-                          ✦
-                        </span>
-                        <span>
-                          {p.isWaitingFirstStreamBeat
-                            ? `正在构思剧情……（已推演 ${p.effectiveThinkingText.length} 字）`
-                            : `思绪折页 · 已收录 ${p.effectiveThinkingText.length} 字推演`}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-[10.5px] opacity-85">
-                        {isThinkingOpen ? "收起 ▴" : "展开 ▾"}
-                      </span>
-                    </button>
-                    {isThinkingOpen && (
+              if (!p.displayedUserPrompt && !showCompactThinkingHeader) return null;
+
+              return (
+                <div
+                  className={`${
+                    p.effectiveRenderPipeline === "tavern_compat" ? "tavern-prose-column " : ""
+                  }mb-2.5`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {p.displayedUserPrompt ? (
                       <div
-                        className={`max-h-[200px] overflow-y-auto border-t px-3 py-2 font-serif text-[12px] leading-[1.7] whitespace-pre-wrap select-text ${
+                        className={`min-w-0 flex-1 pl-3 border-l-2 text-[13px] leading-relaxed whitespace-pre-wrap select-text ${
                           p.isModernTavernSurface
                             ? p.isDarkResolvedSurface
                               ? "text-[#D1D5DB]"
                               : "text-[#374151]"
-                            : "border-[#DFCFAF]/75 text-[#6B5947]"
+                            : "border-[#C5A265]/65 text-[#6E5B4C]"
                         }`}
                         style={
                           p.isModernTavernSurface
-                            ? { borderColor: "var(--card-border, rgba(148, 163, 184, 0.22))" }
+                            ? { borderColor: "var(--card-accent, #9CA3AF)" }
                             : undefined
                         }
                       >
-                        {p.effectiveThinkingText}
+                        「{p.displayedUserPrompt}」
                       </div>
+                    ) : (
+                      <span />
+                    )}
+                    {showCompactThinkingHeader && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          theaterFoley.playClick("soft");
+                          p.setThinkingExpanded(!isThinkingOpen);
+                        }}
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                          p.isModernTavernSurface
+                            ? p.isDarkResolvedSurface
+                              ? "text-[#D1D5DB] hover:bg-white/10"
+                              : "text-[#374151] hover:bg-black/5"
+                            : "border-[#D4C09B]/80 bg-[#F6EFE0]/88 text-[#7A5E36] hover:bg-[#EFE4CE]/75"
+                        }`}
+                        style={
+                          p.isModernTavernSurface
+                            ? {
+                                borderColor: "var(--card-border, rgba(148, 163, 184, 0.30))",
+                                backgroundColor: "var(--card-tint, rgba(107, 114, 128, 0.06))",
+                                color: "var(--card-accent-ink, #374151)",
+                              }
+                            : undefined
+                        }
+                        title="展开/收起模型思绪推演"
+                      >
+                        <span className="text-[10px]">✦</span>
+                        <span>{`思绪折页 · ${p.effectiveThinkingText!.length} 字`}</span>
+                        <span className="text-[10px] opacity-80">
+                          {isThinkingOpen ? "收起 ▴" : "展开 ▾"}
+                        </span>
+                      </button>
                     )}
                   </div>
-                );
-              })()}
-
-            {p.isWaitingFirstStreamBeat ? (
-              p.effectiveThinkingText ? null : (
-                <div
-                  className={`flex flex-wrap items-center gap-3 ${
-                    p.effectiveRenderPipeline === "tavern_compat" ? "tavern-prose-column" : ""
-                  }`}
-                >
-                  <p className="theater-manuscript-para newly-arrived text-[#7B6452]">
-                    {p.stopping
-                      ? "正在收笔中止……"
-                      : p.spresetPhase === "preparing"
-                        ? "正在经由 SPreset 隔离沙盒改写请求……"
-                        : p.spresetPhase === "finalizing"
-                          ? "正在经由 SPreset 整理虚拟工具与正文……"
-                          : p.spresetPhase === "streaming_tool"
-                            ? "正在接收虚拟工具正文流……"
-                            : (p.activeSession?.streamOutput ?? true)
-                              ? "正在翻开这一页旅途……"
-                              : "正在一次性生成整页手稿，请稍候……"}
-                  </p>
-                  <button
-                    type="button"
-                    disabled={p.stopping}
-                    onClick={p.onStopGeneration}
-                    className="rounded-full border border-[#9E3B49]/40 bg-[#9E3B49]/8 px-2.5 py-0.5 text-[11.5px] font-medium text-[#8B2B39] transition hover:bg-[#9E3B49]/16 disabled:opacity-50"
-                    title="立即中止本次生成 (Esc)"
-                  >
-                    {p.stopping ? "收笔中…" : "■ 停笔中止"}
-                  </button>
+                  {showCompactThinkingHeader && isThinkingOpen && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className={`mt-2 max-h-[200px] overflow-y-auto rounded-[9px] border px-3 py-2 font-serif text-[12px] leading-[1.7] whitespace-pre-wrap select-text ${
+                        p.isModernTavernSurface
+                          ? p.isDarkResolvedSurface
+                            ? "text-[#D1D5DB]"
+                            : "text-[#374151]"
+                          : "border-[#DFCFAF]/80 bg-[#F6EFE0]/88 text-[#6B5947]"
+                      }`}
+                      style={
+                        p.isModernTavernSurface
+                          ? {
+                              borderColor: "var(--card-border, rgba(148, 163, 184, 0.25))",
+                              backgroundColor: "var(--card-tint, rgba(107, 114, 128, 0.05))",
+                            }
+                          : undefined
+                      }
+                    >
+                      {p.effectiveThinkingText}
+                    </div>
+                  )}
                 </div>
-              )
-            ) : p.parsedRevealedBeats.length > 0 ? (
+              );
+            })()}
+
+            {/* Live streaming path routed through isolated leaf subscriber (`useTheaterStreamSnapshot`)
+                so 31 FPS `prose_delta` ticks never re-render `TheaterWindow` or sibling drawers/bars. */}
+            {!p.isViewingHistory && (p.isWaitingFirstStreamBeat || p.isLiveStreamingTurn) ? (
+              <TheaterLiveStreamSection stageProps={p} />
+            ) : (
+              <>
+
+            {p.parsedRevealedBeats.length > 0 ? (
               <>
                 {p.effectiveRenderPipeline === "tavern_compat" ? (
-                  <TavernCompatRenderer
-                    sessionId={p.activeSession?.id ?? null}
-                    turnId={p.displayedStageTurn?.id ?? "none"}
-                    rawSource={p.activeTurnRawSource}
-                    streamingPreviewText={p.activeTurnDisplayText}
-                    isLiveStreamingTurn={p.isLiveStreamingTurn}
-                    revealNonce={p.revealNonce}
-                    onBeatRevealDone={p.onBeatRevealDone}
-                    onStartEditCurrentPage={p.onStartEditCurrentPage}
-                    mergedDisplayRegexScripts={p.tavernDisplayRegexScripts}
-                    activeNodeStatData={p.activeNodeStatData}
-                    widgetSeedContext={p.widgetSeedContext}
-                    typography={p.typography}
-                    activeWorldbookGlossTerms={p.activeWorldbookGlossTerms}
-                    frontispieceStatusBlocks={p.frontispieceStatusBlocks}
-                    totalFrontispieceStatusFields={p.totalFrontispieceStatusFields}
-                    showStatusDossierBar={p.showWideFooterStatusBar}
-                    statusExpanded={p.leftStatusExpanded}
-                    dossierView={p.leftDossierView}
-                    wideWidgetModalOpen={p.wideWidgetModalOpen}
-                    stageTheme={p.activeStageTheme}
-                    cardAccent={p.isModernTavernSurface ? p.cardAccentPalette : null}
-                    floorDepth={p.activeFloorDepth}
-                    precomputedPage={p.preparedActiveTavernPage}
-                    dockedStatusIframeActive={p.dockedStatusIframeActive}
-                    onToggleStatusExpanded={p.onToggleStatusExpanded}
-                    onChangeDossierView={p.onChangeDossierView}
-                    onOpenWideStatusModal={p.onOpenWideStatusModal}
-                    onSwitchToGrimoireMode={() => p.onSetCardRenderMode("grimoire")}
-                    onUpdateStatData={p.onUpdateStatData}
-                    onSetMessage={p.onSetMessage}
-                    onCreateMessages={p.onCreateMessages}
-                    onSendText={p.onSendText}
-                    onSetInput={p.onSetInput}
-                    onNotice={p.onNotice}
-                    onSessionUpdated={p.onSessionUpdated}
-                    onWorldbooksUpdated={p.onWorldbooksUpdated}
-                    onGlobalVarsUpdated={p.onGlobalVarsUpdated}
-                    onPresetUpdated={p.onPresetUpdated}
-                    onCardUpdated={p.onCardUpdated}
-                    onGlobalRegexUpdated={p.onGlobalRegexUpdated}
-                    onTriggerContinue={p.onTriggerContinue}
-                    activeReaderParagraphIndex={p.activeReaderParagraphIndex}
-                    readerPlaying={p.readerPlaying}
-                    onStartReadFromParagraph={p.onStartReadFromParagraph}
-                    unsupportedPlaceholderBanner={
-                      p.displayedPageNumber === 1 &&
-                      (p.currentClassifiedOpening?.kind === "unsupported_placeholder" ||
-                        p.currentClassifiedOpening?.kind === "prompt_seed") &&
-                      p.activeCard
-                        ? {
-                            kind: p.currentClassifiedOpening.kind,
-                            rawSnippet: p.currentClassifiedOpening.rawSnippet,
-                            hasAlternativeOpenings: p.classifiedActiveOpeningsCount > 1,
-                            onOpenOpeningPicker: () => p.onOpenOpeningPicker(p.activeCard!),
-                            onGeneratePromptSeed: p.onTriggerContinue,
-                          }
-                        : null
-                    }
-                  />
+                  <TheaterRendererErrorBoundary
+                    resetKey={`static:tavern:${p.displayedStageTurn?.id ?? "none"}`}
+                    isDarkSurface={p.isDarkResolvedSurface}
+                    onFallbackToGrimoire={() => p.onSetCardRenderMode("grimoire")}
+                  >
+                    <TavernCompatRenderer
+                      sessionId={p.activeSession?.id ?? null}
+                      turnId={p.displayedStageTurn?.id ?? "none"}
+                      rawSource={p.activeTurnRawSource}
+                      streamingPreviewText={p.activeTurnDisplayText}
+                      isLiveStreamingTurn={false}
+                      revealNonce={p.revealNonce}
+                      onBeatRevealDone={p.onBeatRevealDone}
+                      onStartEditCurrentPage={p.onStartEditCurrentPage}
+                      mergedDisplayRegexScripts={p.tavernDisplayRegexScripts}
+                      activeNodeStatData={p.activeNodeStatData}
+                      widgetSeedContext={p.widgetSeedContext}
+                      typography={p.typography}
+                      activeWorldbookGlossTerms={p.activeWorldbookGlossTerms}
+                      frontispieceStatusBlocks={p.frontispieceStatusBlocks}
+                      totalFrontispieceStatusFields={p.totalFrontispieceStatusFields}
+                      showStatusDossierBar={p.showWideFooterStatusBar}
+                      statusExpanded={p.leftStatusExpanded}
+                      dossierView={p.leftDossierView}
+                      wideWidgetModalOpen={p.wideWidgetModalOpen}
+                      stageTheme={p.activeStageTheme}
+                      cardAccent={p.isModernTavernSurface ? p.cardAccentPalette : null}
+                      floorDepth={p.activeFloorDepth}
+                      precomputedPage={p.preparedActiveTavernPage}
+                      dockedStatusIframeActive={p.dockedStatusIframeActive}
+                      onToggleStatusExpanded={p.onToggleStatusExpanded}
+                      onChangeDossierView={p.onChangeDossierView}
+                      onOpenWideStatusModal={p.onOpenWideStatusModal}
+                      onSwitchToGrimoireMode={() => p.onSetCardRenderMode("grimoire")}
+                      onUpdateStatData={p.onUpdateStatData}
+                      onSetMessage={p.onSetMessage}
+                      onCreateMessages={p.onCreateMessages}
+                      onSendText={p.onSendText}
+                      onSetInput={p.onSetInput}
+                      onNotice={p.onNotice}
+                      onSessionUpdated={p.onSessionUpdated}
+                      onWorldbooksUpdated={p.onWorldbooksUpdated}
+                      onGlobalVarsUpdated={p.onGlobalVarsUpdated}
+                      onPresetUpdated={p.onPresetUpdated}
+                      onCardUpdated={p.onCardUpdated}
+                      onGlobalRegexUpdated={p.onGlobalRegexUpdated}
+                      onTriggerContinue={p.onTriggerContinue}
+                      activeReaderParagraphIndex={p.activeReaderParagraphIndex}
+                      readerPlaying={p.readerPlaying}
+                      onStartReadFromParagraph={p.onStartReadFromParagraph}
+                      inlineIllustrations={p.displayedStageTurn?.inlineIllustrations}
+                      inlineCgBusyId={p.inlineCgBusyId}
+                      onOpenCgOverlay={p.onOpenCgOverlay}
+                      onRenderInlineIllustration={p.onRenderInlineIllustration}
+                      onDeleteInlineIllustration={p.onDeleteInlineIllustration}
+                      unsupportedPlaceholderBanner={
+                        p.displayedPageNumber === 1 &&
+                        (p.currentClassifiedOpening?.kind === "unsupported_placeholder" ||
+                          p.currentClassifiedOpening?.kind === "prompt_seed") &&
+                        p.activeCard
+                          ? {
+                              kind: p.currentClassifiedOpening.kind,
+                              rawSnippet: p.currentClassifiedOpening.rawSnippet,
+                              hasAlternativeOpenings: p.classifiedActiveOpeningsCount > 1,
+                              onOpenOpeningPicker: () => p.onOpenOpeningPicker(p.activeCard!),
+                              onGeneratePromptSeed: p.onTriggerContinue,
+                            }
+                          : null
+                      }
+                    />
+                  </TheaterRendererErrorBoundary>
                 ) : (
-                  <GrimoirePageRenderer
-                    turnId={p.displayedStageTurn?.id ?? "none"}
-                    parsedRevealedBeats={p.parsedRevealedBeats}
-                    isViewingHistory={p.isViewingHistory}
-                    clampedBeatIndex={p.clampedBeatIndex}
-                    isLiveStreamingTurn={p.isLiveStreamingTurn}
-                    revealNonce={p.revealNonce}
-                    onBeatRevealDone={p.onBeatRevealDone}
-                    onStartEditCurrentPage={p.onStartEditCurrentPage}
-                    typography={p.typography}
-                    activeWorldbookGlossTerms={p.activeWorldbookGlossTerms}
-                    frontispieceStatusBlocks={p.frontispieceStatusBlocks}
-                    totalFrontispieceStatusFields={p.totalFrontispieceStatusFields}
-                    showStatusDossierBar={p.showWideFooterStatusBar}
-                    statusExpanded={p.leftStatusExpanded}
-                    onToggleStatusExpanded={p.onToggleStatusExpanded}
-                    onOpenWideStatusModal={p.onOpenWideStatusModal}
-                    activeReaderParagraphIndex={p.activeReaderParagraphIndex}
-                    readerPlaying={p.readerPlaying}
-                    onStartReadFromParagraph={p.onStartReadFromParagraph}
-                    emptyPlaceholderGuard={
-                      p.displayedPageNumber === 1 &&
-                      p.currentClassifiedOpening &&
-                      p.currentClassifiedOpening.kind !== "narrative" &&
-                      p.activeCard
-                        ? {
-                            kind: p.currentClassifiedOpening.kind,
-                            widgetName: p.currentClassifiedOpening.matchedWidgetName,
-                            rawSnippet: p.currentClassifiedOpening.rawSnippet,
-                            hasAlternativeOpenings: p.classifiedActiveOpeningsCount > 1,
-                            onSwitchToTavernCompat: () => p.onSetCardRenderMode("tavern_compat"),
-                            onOpenOpeningPicker: () => p.onOpenOpeningPicker(p.activeCard!),
-                            onGeneratePromptSeed: p.onTriggerContinue,
-                          }
-                        : null
-                    }
-                  />
+                  <TheaterRendererErrorBoundary
+                    resetKey={`static:grimoire:${p.displayedStageTurn?.id ?? "none"}`}
+                    isDarkSurface={p.isDarkResolvedSurface}
+                  >
+                    <GrimoirePageRenderer
+                      turnId={p.displayedStageTurn?.id ?? "none"}
+                      parsedRevealedBeats={p.parsedRevealedBeats}
+                      isViewingHistory={p.isViewingHistory}
+                      clampedBeatIndex={p.clampedBeatIndex}
+                      isLiveStreamingTurn={false}
+                      revealNonce={p.revealNonce}
+                      onBeatRevealDone={p.onBeatRevealDone}
+                      onStartEditCurrentPage={p.onStartEditCurrentPage}
+                      typography={p.typography}
+                      activeWorldbookGlossTerms={p.activeWorldbookGlossTerms}
+                      frontispieceStatusBlocks={p.frontispieceStatusBlocks}
+                      totalFrontispieceStatusFields={p.totalFrontispieceStatusFields}
+                      showStatusDossierBar={p.showWideFooterStatusBar}
+                      statusExpanded={p.leftStatusExpanded}
+                      onToggleStatusExpanded={p.onToggleStatusExpanded}
+                      onOpenWideStatusModal={p.onOpenWideStatusModal}
+                      activeReaderParagraphIndex={p.activeReaderParagraphIndex}
+                      readerPlaying={p.readerPlaying}
+                      onStartReadFromParagraph={p.onStartReadFromParagraph}
+                      inlineIllustrations={p.displayedStageTurn?.inlineIllustrations}
+                      inlineCgBusyId={p.inlineCgBusyId}
+                      onOpenCgOverlay={p.onOpenCgOverlay}
+                      onRenderInlineIllustration={p.onRenderInlineIllustration}
+                      onDeleteInlineIllustration={p.onDeleteInlineIllustration}
+                      onSelectOption={p.onSetInput}
+                      onSendOption={!p.isViewingHistory ? p.onSendText : undefined}
+                      fallbackNativeOptions={grimoireFallbackNativeOptions}
+                      stageTheme={p.activeStageTheme}
+                      emptyPlaceholderGuard={
+                        p.displayedPageNumber === 1 &&
+                        p.currentClassifiedOpening &&
+                        p.currentClassifiedOpening.kind !== "narrative" &&
+                        p.activeCard
+                          ? {
+                              kind: p.currentClassifiedOpening.kind,
+                              widgetName: p.currentClassifiedOpening.matchedWidgetName,
+                              rawSnippet: p.currentClassifiedOpening.rawSnippet,
+                              hasAlternativeOpenings: p.classifiedActiveOpeningsCount > 1,
+                              onSwitchToTavernCompat: () => p.onSetCardRenderMode("tavern_compat"),
+                              onOpenOpeningPicker: () => p.onOpenOpeningPicker(p.activeCard!),
+                              onGeneratePromptSeed: p.onTriggerContinue,
+                            }
+                          : null
+                      }
+                    />
+                  </TheaterRendererErrorBoundary>
                 )}
 
                 {/* Inline Light-Novel Event CG Illustration Plate embedded permanently on this page */}
                 {p.displayedStageTurn?.cgPath && (
                   <figure
                     onClick={(e) => e.stopPropagation()}
-                    className="my-3.5 rounded-[11px] border border-[#C5A265]/58 bg-[#FBF6EB] p-2 shadow-[inset_0_0_0_1px_rgba(255,253,246,0.85),0_6px_18px_rgba(72,54,34,0.10)]"
+                    className={`my-3.5 rounded-[11px] border p-2 ${
+                      p.isDarkResolvedSurface
+                        ? "border-white/15 bg-[#1C1F26]/95 shadow-[0_6px_18px_rgba(0,0,0,0.35)]"
+                        : "border-[#C5A265]/58 bg-[#FBF6EB] shadow-[inset_0_0_0_1px_rgba(255,253,246,0.85),0_6px_18px_rgba(72,54,34,0.10)]"
+                    }`}
                   >
                     <button
                       type="button"
@@ -491,7 +979,11 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                         }
                       }}
                       title="点击全屏鉴赏本幕插画"
-                      className="group relative block w-full overflow-hidden rounded-[7px] border border-[#C5A265]/38 bg-[#EFE5D1] cursor-zoom-in"
+                      className={`group relative block w-full overflow-hidden rounded-[7px] border cursor-zoom-in ${
+                        p.isDarkResolvedSurface
+                          ? "border-white/12 bg-[#14171D]"
+                          : "border-[#C5A265]/38 bg-[#EFE5D1]"
+                      }`}
                     >
                       <img
                         src={convertFileSrc(p.displayedStageTurn.cgPath)}
@@ -502,7 +994,11 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                         点击全屏赏阅
                       </span>
                     </button>
-                    <figcaption className="mt-1.5 flex items-center justify-between px-1 text-[10.5px] text-[#826C4F]">
+                    <figcaption
+                      className={`mt-1.5 flex items-center justify-between px-1 text-[10.5px] ${
+                        p.isDarkResolvedSurface ? "text-[#A8B0BC]" : "text-[#826C4F]"
+                      }`}
+                    >
                       <span className="italic">
                         ✦ CAPUT {toRomanNumeral(p.displayedPageNumber)} · 本幕剧情插画
                       </span>
@@ -511,7 +1007,11 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                           type="button"
                           disabled={p.cgGenerating}
                           onClick={p.onOpenCgStudio}
-                          className="hover:text-[#7A2A34] disabled:opacity-45 cursor-pointer"
+                          className={`disabled:opacity-45 cursor-pointer ${
+                            p.isDarkResolvedSurface
+                              ? "hover:text-[#F2A8B0]"
+                              : "hover:text-[#7A2A34]"
+                          }`}
                           title="在插画工坊调整提示词、画幅或模型后重绘"
                         >
                           调整重绘
@@ -529,7 +1029,11 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                               useCardReference: p.drawingDraft.useCardReference,
                             })
                           }
-                          className="hover:text-[#7A2A34] disabled:opacity-45 cursor-pointer"
+                          className={`disabled:opacity-45 cursor-pointer ${
+                            p.isDarkResolvedSurface
+                              ? "hover:text-[#F2A8B0]"
+                              : "hover:text-[#7A2A34]"
+                          }`}
                           title="直接按当前配置强制重新绘制一版插画"
                         >
                           {p.cgGenerating ? "重绘中…" : "直接重绘"}
@@ -542,7 +1046,9 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                               p.onOpenCgOverlay(p.displayedStageTurn.cgPath);
                             }
                           }}
-                          className="text-[#38487E] hover:underline cursor-pointer"
+                          className={`hover:underline cursor-pointer ${
+                            p.isDarkResolvedSurface ? "text-[#93B4F5]" : "text-[#38487E]"
+                          }`}
                         >
                           全屏
                         </button>
@@ -552,16 +1058,26 @@ export const TheaterManuscriptStage = React.memo(function TheaterManuscriptStage
                 )}
               </>
             ) : (
-              <p className="theater-manuscript-para drop-cap text-[#4A3B31]">
+              <p
+                className={`theater-manuscript-para drop-cap ${
+                  p.isDarkResolvedSurface ? "text-[#C5CCD6]" : "text-[#4A3B31]"
+                }`}
+              >
                 写下一句话或一个举动，翻开《妮可冒险谭》的新一页。
               </p>
+            )}
+              </>
             )}
           </>
         )}
       </div>
 
       {!p.isViewingHistory && p.currentBeat && p.clampedBeatIndex < p.currentBeatsLength - 1 && (
-        <div className="pt-2 text-right text-[11.5px] font-medium text-[#8B6A3A]">
+        <div
+          className={`pt-2 text-right text-[11.5px] font-medium ${
+            p.isDarkResolvedSurface ? "text-[#D8B986]" : "text-[#8B6A3A]"
+          }`}
+        >
           点击书页继续 ▾
         </div>
       )}

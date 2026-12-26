@@ -40,8 +40,12 @@ class TheaterPresetRuntimeHost {
 
   private readonly onMessage = (event: MessageEvent) => {
     if (!this.iframe || event.source !== this.iframe.contentWindow) return;
-    if (this.expectedOrigin && this.expectedOrigin !== "null" && event.origin !== this.expectedOrigin) {
-      return;
+    if (this.expectedOrigin) {
+      if (this.expectedOrigin === "null") {
+        if (event.origin !== "null" && event.origin !== "") return;
+      } else if (event.origin !== this.expectedOrigin) {
+        return;
+      }
     }
     const data = event.data;
     if (!data || typeof data !== "object" || data.channel !== PRESET_RUNTIME_CHANNEL) {
@@ -76,7 +80,12 @@ class TheaterPresetRuntimeHost {
       ? resolved.hostPath
       : `${resolved.origin}${resolved.hostPath}`;
     const sep = baseUrl.includes("?") ? "&" : "?";
-    const src = `${baseUrl}${sep}mode=preset`;
+    const query = new URLSearchParams({ mode: "preset" });
+    const hostOrigin = typeof window !== "undefined" ? window.location.origin : "";
+    if (hostOrigin && hostOrigin !== "null") {
+      query.set("parentOrigin", hostOrigin);
+    }
+    const src = `${baseUrl}${sep}${query.toString()}`;
     // When running under the cross-origin `elaina-sandbox` protocol, `allow-same-origin` keeps the
     // iframe on its own isolated `elaina-sandbox` origin (separate from `tauri.localhost`) so ES
     // module scripts (`bridge.js` + `presetRuntime-*.js`) satisfy `CORP: same-origin` and postMessage
@@ -130,6 +139,8 @@ class TheaterPresetRuntimeHost {
         reject,
         timer,
       });
+      const targetOrigin =
+        this.expectedOrigin && this.expectedOrigin !== "null" ? this.expectedOrigin : "*";
       win.postMessage(
         {
           channel: PRESET_RUNTIME_CHANNEL,
@@ -137,7 +148,7 @@ class TheaterPresetRuntimeHost {
           action,
           payload,
         },
-        "*",
+        targetOrigin,
       );
     });
   }

@@ -1,6 +1,9 @@
 pub mod handbook;
+pub(crate) mod memory_helpers;
 pub mod models;
+#[cfg(feature = "postgres")]
 pub mod postgres;
+#[cfg(feature = "postgres")]
 pub mod postgres_memory;
 pub mod sqlite_memory;
 

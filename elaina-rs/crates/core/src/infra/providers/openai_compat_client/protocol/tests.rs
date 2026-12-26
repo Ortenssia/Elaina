@@ -29,6 +29,7 @@ fn post_history_user_instruction_stays_after_current_input_in_all_protocols() {
             Api::OpenaiResponses => adapted["input"].to_string(),
             Api::Anthropic => adapted["messages"].to_string(),
             Api::Gemini | Api::VertexAi => adapted["contents"].to_string(),
+            Api::ComfyUi => unreachable!("ComfyUI is image-only"),
         };
         let input = material.find("CURRENT_INPUT").unwrap();
         let post = material.find("POST_INSTRUCTIONS").unwrap();
@@ -915,9 +916,19 @@ fn openai_strips_gemini_top_k_and_anthropic_forwards_sampling_params() {
     assert_eq!(openai_body["top_p"], json!(0.95));
 
     let (_, claude_body) = request(Api::Anthropic, "https://example.invalid", &payload).unwrap();
-    assert_eq!(claude_body["top_p"], json!(0.95));
+    // Anthropic Claude 4.x rejects simultaneous `temperature` + `top_p`; keep `temperature` when present.
+    assert_eq!(claude_body["temperature"], json!(0.9));
+    assert!(claude_body.get("top_p").is_none());
     assert_eq!(claude_body["top_k"], json!(64));
     assert_eq!(claude_body["stop_sequences"], json!(["</end>"]));
+
+    // When `temperature` is omitted, Anthropic forwards `top_p` cleanly without conflict.
+    let mut top_p_only = payload.clone();
+    top_p_only.as_object_mut().unwrap().remove("temperature");
+    let (_, claude_top_p_body) =
+        request(Api::Anthropic, "https://example.invalid", &top_p_only).unwrap();
+    assert!(claude_top_p_body.get("temperature").is_none());
+    assert_eq!(claude_top_p_body["top_p"], json!(0.95));
 
     let mut thinking_payload = payload.clone();
     thinking_payload["thinking"] = json!({"type": "enabled"});

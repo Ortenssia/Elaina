@@ -30,21 +30,42 @@ impl super::super::AppRuntime {
     ) -> Option<Result<serde_json::Value>> {
         match action {
             "enable_scheduler_job" => {
-                let id = payload_str(command, "id").ok()?;
-                let job = self.scheduler.set_enabled(id, true)?;
-                self.persist_scheduler_state().ok()?;
+                let id = match payload_str(command, "id") {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let Some(job) = self.scheduler.set_enabled(id, true) else {
+                    return Some(Err(AppError::NotFound(format!(
+                        "Scheduler job '{id}' not found"
+                    ))));
+                };
+                if let Err(error) = self.persist_scheduler_state() {
+                    return Some(Err(error));
+                }
                 self.emit_scheduler_event(command, &job, OperationStatus::Finished);
                 Some(serde_json::to_value(job).map_err(AppError::from))
             }
             "disable_scheduler_job" => {
-                let id = payload_str(command, "id").ok()?;
-                let job = self.scheduler.set_enabled(id, false)?;
-                self.persist_scheduler_state().ok()?;
+                let id = match payload_str(command, "id") {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let Some(job) = self.scheduler.set_enabled(id, false) else {
+                    return Some(Err(AppError::NotFound(format!(
+                        "Scheduler job '{id}' not found"
+                    ))));
+                };
+                if let Err(error) = self.persist_scheduler_state() {
+                    return Some(Err(error));
+                }
                 self.emit_scheduler_event(command, &job, OperationStatus::Cancelled);
                 Some(serde_json::to_value(job).map_err(AppError::from))
             }
             "run_scheduler_job" => {
-                let id = payload_str(command, "id").ok()?;
+                let id = match payload_str(command, "id") {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 let execute = command
                     .payload
                     .get("execute")

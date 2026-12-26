@@ -211,6 +211,7 @@ impl LumosDialogueService {
     async fn finish_direct_reply(
         &self,
         user_prompt: &str,
+        session_id: &str,
         zh: String,
         ja: String,
         config: &RuntimeConfig,
@@ -234,7 +235,12 @@ impl LumosDialogueService {
         }));
         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
         self.memory_service
-            .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone())
+            .consolidate_async_for_session(
+                user_prompt.to_string(),
+                ja.clone(),
+                zh.clone(),
+                session_id,
+            )
             .await?;
         let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
             display_zh: zh.clone(),
@@ -338,6 +344,7 @@ impl LumosDialogueService {
                 return self
                     .finish_direct_reply(
                         user_prompt,
+                        session_id,
                         zh,
                         ja,
                         &config,
@@ -410,6 +417,7 @@ impl LumosDialogueService {
             return self
                 .finish_direct_reply(
                     user_prompt,
+                    session_id,
                     zh,
                     ja,
                     &config,
@@ -506,6 +514,7 @@ impl LumosDialogueService {
             return self
                 .finish_direct_reply(
                     user_prompt,
+                    session_id,
                     zh,
                     ja,
                     &config,
@@ -528,7 +537,10 @@ impl LumosDialogueService {
         {
             let system_prompt = self.effective_system_prompt();
             let memory_started = std::time::Instant::now();
-            let mut mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
+            let mut mem_ctx = self
+                .memory_service
+                .get_memory_context_for_session(user_prompt, session_id)
+                .await?;
             mem_ctx.offline_travel_bridge = self
                 .offline_travel_bridge
                 .read()
@@ -993,14 +1005,19 @@ impl LumosDialogueService {
                     | crate::service::dialogue::turn_policy::DialogueTurnOrigin::LifeIntent
             ) {
                 self.memory_service
-                    .record_proactive_reply_async(&final_reply.ja_text, &final_reply.zh_text)
+                    .record_proactive_reply_async_for_session(
+                        &final_reply.ja_text,
+                        &final_reply.zh_text,
+                        session_id,
+                    )
                     .await?;
             } else {
                 self.memory_service
-                    .consolidate_async(
+                    .consolidate_async_for_session(
                         user_prompt.to_string(),
                         final_reply.ja_text.clone(),
                         final_reply.zh_text.clone(),
+                        session_id,
                     )
                     .await?;
             }
@@ -1698,6 +1715,7 @@ mod tests {
             service
                 .finish_direct_reply(
                     "测试输入",
+                    &config.companion.session_id,
                     " 你好。 ".into(),
                     "こんにちは。".into(),
                     &config,
@@ -1788,6 +1806,7 @@ mod tests {
         service
             .finish_direct_reply(
                 "不能丢失错误",
+                &config.companion.session_id,
                 "你好。".into(),
                 "こんにちは。".into(),
                 &config,

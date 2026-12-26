@@ -50,7 +50,12 @@ export interface UseTheaterKeyboardShortcutsParams {
   handleRegenerateCurrentPage: () => Promise<void>;
   handleSaveEditCurrentPage: () => Promise<void>;
   handleStartEditCurrentPage: () => void;
+  handleStopGeneration?: () => Promise<void>;
   handleSwitchSiblingDraft: (delta: -1 | 1) => void;
+  toggleSubPanel?: (
+    panel: "drawer" | "notes" | "codex" | "branchTree",
+    opts?: { codexSection?: CodexSection },
+  ) => void;
   isViewingHistory: boolean;
   jumpToPage: (idx: number) => void;
   lightboxState: { items: CardGalleryItem[]; index: number } | null;
@@ -65,6 +70,7 @@ export interface UseTheaterKeyboardShortcutsParams {
   selectionAnchor: TheaterSelectionAnchor | null;
   sending: boolean;
   shortcutsHelpOpen: boolean;
+  syncOpen: boolean;
   showNotice: (msg: string) => void;
   sparksPopoverOpen: boolean;
   storyNodesLength: number;
@@ -115,6 +121,7 @@ export interface UseTheaterKeyboardShortcutsParams {
   setSearchOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSelectionAnchor: React.Dispatch<React.SetStateAction<TheaterSelectionAnchor | null>>;
   setShortcutsHelpOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setSyncOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSparksPopoverOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setStopping: React.Dispatch<React.SetStateAction<boolean>>;
   setToolkitMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -197,6 +204,11 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         if (p.shortcutsHelpOpen) {
           e.preventDefault();
           p.setShortcutsHelpOpen(false);
+          return;
+        }
+        if (p.syncOpen) {
+          e.preventDefault();
+          p.setSyncOpen(false);
           return;
         }
         if (p.searchOpen) {
@@ -291,11 +303,19 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
           p.setDrawerOpen(false);
           return;
         }
-        if (p.sendingRef.current && !p.stoppingRef.current && p.activeSessionIdRef.current) {
+        if (p.sendingRef.current && p.activeSessionIdRef.current) {
           e.preventDefault();
-          p.stoppingRef.current = true;
-          p.setStopping(true);
-          void theaterApi.cancelTurn(p.activeSessionIdRef.current).catch(() => {});
+          if (p.handleStopGeneration) {
+            void p.handleStopGeneration();
+          } else if (!p.stoppingRef.current) {
+            p.stoppingRef.current = true;
+            p.setStopping(true);
+            void theaterApi.cancelTurn(p.activeSessionIdRef.current).catch((err) => {
+              p.stoppingRef.current = false;
+              p.setStopping(false);
+              p.showNotice(`停笔指令发送失败：${String(err)}`);
+            });
+          }
           return;
         }
         return;
@@ -304,31 +324,38 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
       // 3. Global Ctrl/Meta shortcuts
       if (ctrlOrMeta) {
         const keyLower = e.key.toLowerCase();
-        if (keyLower === "f" && !p.codexOpen && !p.cgStudioOpen) {
+        if (keyLower === "f" && !p.codexOpen && !p.cgStudioOpen && !p.workshopOpen) {
           e.preventDefault();
           p.setSearchOpen(true);
           return;
         }
         if (keyLower === "1") {
           e.preventDefault();
-          p.setDrawerOpen((v) => !v);
+          if (p.toggleSubPanel) p.toggleSubPanel("drawer");
+          else p.setDrawerOpen((v) => !v);
           return;
         }
         if (keyLower === "2") {
           e.preventDefault();
-          p.setNotesOpen((v) => !v);
+          if (p.toggleSubPanel) p.toggleSubPanel("notes");
+          else p.setNotesOpen((v) => !v);
           return;
         }
         if (keyLower === "3") {
           e.preventDefault();
-          p.setCodexInitialSection("presets");
           p.setCodexInitialPresetSubTab(undefined);
-          p.setCodexOpen((v) => !v);
+          if (p.toggleSubPanel) {
+            p.toggleSubPanel("codex", { codexSection: "presets" });
+          } else {
+            p.setCodexInitialSection("presets");
+            p.setCodexOpen((v) => !v);
+          }
           return;
         }
         if (keyLower === "4") {
           e.preventDefault();
-          p.setBacklogOpen((v) => !v);
+          if (p.toggleSubPanel) p.toggleSubPanel("branchTree");
+          else p.setBacklogOpen((v) => !v);
           return;
         }
         if (e.key === "=" || e.key === "+") {
@@ -348,6 +375,7 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         }
         const overlayOpen =
           p.codexOpen ||
+          p.workshopOpen ||
           p.cgStudioOpen ||
           p.cgOverlayPath !== null ||
           p.wideWidgetModalOpen ||
@@ -385,6 +413,7 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
       const modalBlocking =
         inEditable ||
         p.codexOpen ||
+        p.workshopOpen ||
         p.cgStudioOpen ||
         p.cgOverlayPath !== null ||
         p.wideWidgetModalOpen ||
@@ -533,7 +562,9 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
     p.handleRegenerateCurrentPage,
     p.handleSaveEditCurrentPage,
     p.handleStartEditCurrentPage,
+    p.handleStopGeneration,
     p.handleSwitchSiblingDraft,
+    p.toggleSubPanel,
     p.isViewingHistory,
     p.jumpToPage,
     p.metricsPopoverOpen,

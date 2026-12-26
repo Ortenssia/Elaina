@@ -21,9 +21,12 @@ export type TavernHostEventName =
 export interface SandboxSeedChatMessage {
   message_id: number;
   name: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system";
   is_user: boolean;
   message: string;
+  mes?: string;
+  is_hidden?: boolean;
+  hidden?: boolean;
   swipe_id?: number;
   swipes?: string[];
   data: { stat_data: Record<string, unknown> };
@@ -36,9 +39,11 @@ export interface SandboxLocalGalleryMap {
 }
 
 export interface SandboxSeedContext {
+  sessionId?: string | null;
   statData: Record<string, unknown>;
   variables: Record<string, string>;
   globalVars?: Record<string, string>;
+  charVars?: Record<string, string>;
   chatMessages: SandboxSeedChatMessage[];
   currentMessageId: number;
   lastMessageId: number;
@@ -144,6 +149,33 @@ export type HostToSandboxMessage =
       type: "elaina_sandbox_host_event";
       eventName: TavernHostEventName | string;
       payload?: unknown;
+      args?: unknown[];
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_sandbox_peer_message";
+      payload: unknown;
+    }
+  | {
+      /**
+       * Iframe-local slice currently visible inside the host scroll containers. The iframe is
+       * auto-sized to its content, so full-screen `position: fixed` overlays are pinned to this
+       * slice instead of spanning (and centering within) the whole iframe height.
+       */
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_sandbox_visible_viewport";
+      top: number;
+      height: number;
+      stageHeight?: number;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_sandbox_edit_action";
+      action: "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll";
+      text?: string;
     }
   | {
       channel: typeof SANDBOX_CHANNEL;
@@ -162,6 +194,11 @@ export type SandboxToHostMessage =
       instanceId: string;
       type: "elaina_sandbox_ready";
       tauriLeakDetected: boolean;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_sandbox_scripts_ready";
     }
   | {
       channel: typeof SANDBOX_CHANNEL;
@@ -187,6 +224,13 @@ export type SandboxToHostMessage =
       type: "elaina_sandbox_custom_event";
       eventName: string;
       payload?: unknown;
+      args?: unknown[];
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_sandbox_peer_message";
+      payload: unknown;
     }
   | {
       channel: typeof SANDBOX_CHANNEL;
@@ -228,6 +272,20 @@ export type SandboxToHostMessage =
       scriptId: string;
       scriptName: string;
       buttons: Array<{ name: string; visible: boolean }>;
+    }
+  | {
+      channel: typeof SANDBOX_CHANNEL;
+      instanceId: string;
+      type: "elaina_sandbox_contextmenu";
+      clientX: number;
+      clientY: number;
+      editable: boolean;
+      readOnly: boolean;
+      hasSelection: boolean;
+      selectedText: string;
+      imageSrc?: string;
+      imageAlt?: string;
+      linkHref?: string;
     }
   | {
       channel: typeof SANDBOX_CHANNEL;

@@ -1,4 +1,4 @@
-import { commandBus } from "./commandBus";
+import { commandBus, dispatchProtocolPayload } from "./commandBus";
 
 export type TheaterMemoryScope = "isolated" | "companion_shared";
 export type TheaterCameraCue = "center" | "focus_speaker" | "close_up" | "wide" | "shake";
@@ -46,7 +46,12 @@ export type TheaterRoleMergeStrategy =
   | "strict_alternating"
   | "single_user";
 export type TheaterPrefillMode = "disabled" | "assistant_message" | "fallback_user_hint";
-export type TheaterRegexPlacement = "user_input" | "ai_output" | "prompt_only";
+export type TheaterRegexPlacement =
+  | "user_input"
+  | "ai_output"
+  | "prompt_only"
+  | "world_info"
+  | "reasoning";
 export type TheaterRenderMode = "auto" | "grimoire" | "tavern_compat";
 export type TheaterResolvedRenderPipeline = "grimoire" | "tavern_compat";
 
@@ -94,6 +99,7 @@ export interface TheaterRegexScript {
   minDepth?: number | null;
   maxDepth?: number | null;
   trimStrings?: string[];
+  substituteRegex?: number;
 }
 
 export interface TheaterSamplingParams {
@@ -102,10 +108,15 @@ export interface TheaterSamplingParams {
   topK?: number | null;
   frequencyPenalty?: number | null;
   presencePenalty?: number | null;
+  repetitionPenalty?: number | null;
+  minP?: number | null;
   maxTokens?: number | null;
   contextBudgetChars: number;
+  contextBudgetTokens?: number | null;
   stop: string[];
   thinkingMode?: string | null;
+  reasoningEffort?: string | null;
+  includeStreamUsage?: boolean | null;
 }
 
 export interface TheaterPromptBlock {
@@ -119,6 +130,7 @@ export interface TheaterPromptBlock {
   injectionPosition: TheaterInjectionPosition;
   injectionDepth: number;
   injectionOrder: number;
+  forbidOverrides?: boolean;
 }
 
 export interface TheaterSPresetScriptHook {
@@ -198,11 +210,38 @@ export interface TheaterTavernHelperScript {
   dataJson?: string | null;
 }
 
+export interface TheaterPresetPromptCapabilities {
+  injectStageProtocol: boolean;
+  wrapMarkerHeaders: boolean;
+  preferRawHistory: boolean;
+  sinkDynamicLoreToTail: boolean;
+}
+
+export function resolveEffectivePresetCapabilities(
+  preset: Pick<TheaterPreset, "builtin" | "capabilities"> | null | undefined,
+): TheaterPresetPromptCapabilities {
+  if (preset?.capabilities) {
+    return { ...preset.capabilities };
+  }
+  const builtin = Boolean(preset?.builtin);
+  return {
+    injectStageProtocol: builtin,
+    wrapMarkerHeaders: builtin,
+    preferRawHistory: !builtin,
+    sinkDynamicLoreToTail: builtin,
+  };
+}
+
 export interface TheaterPreset {
   id: string;
   name: string;
+  version?: string;
+  sourceUpdateUrl?: string | null;
   description: string;
+  scopeTag?: string;
+  tags?: string[];
   builtin: boolean;
+  capabilities?: TheaterPresetPromptCapabilities | null;
   outputMode: TheaterOutputProtocolMode;
   roleMerge: TheaterRoleMergeStrategy;
   prefillMode: TheaterPrefillMode;
@@ -225,6 +264,8 @@ export interface TheaterWorldbook {
   id: string;
   name: string;
   description: string;
+  scopeTag?: string;
+  tags?: string[];
   enabledGlobally: boolean;
   useSemantic: boolean;
   scanDepth: number;
@@ -320,10 +361,13 @@ export interface TheaterTurn {
   id: string;
   role: "user" | "stage";
   userInput?: string | null;
+  userAttachments?: string[];
   beats: TheaterStageBeat[];
   suggestedActions: string[];
   backgroundPath?: string | null;
   cgPath?: string | null;
+  cgPrompt?: string | null;
+  inlineIllustrations?: TheaterInlineIllustration[];
   thinkingText?: string | null;
   metrics?: TheaterTurnMetrics | null;
   statData?: Record<string, unknown> | null;
@@ -356,6 +400,8 @@ export interface TheaterSessionSummary {
   turnCount: number;
   currentSceneTag?: string | null;
   currentBackgroundPath?: string | null;
+  guestCardIds?: string[];
+  speakerVoiceMap?: Record<string, string>;
   updatedAt: string;
 }
 
@@ -363,6 +409,7 @@ export interface TheaterStoryNode {
   id: string;
   parentId?: string | null;
   userInput?: string | null;
+  userAttachments?: string[];
   stageTurn: TheaterTurn;
   statData?: Record<string, unknown> | null;
   createdAt: string;
@@ -486,15 +533,155 @@ export interface TheaterCompactionSettings {
   customSummaryPrompt?: string | null;
 }
 
+export type TheaterDrawingPromptTemplate =
+  | "natural_prose"
+  | "anima3_hybrid"
+  | "moss_nl"
+  | "danbooru_tags"
+  | "custom";
+
+export interface TheaterInlineIllustration {
+  id: string;
+  anchorText: string;
+  title?: string | null;
+  prompt: string;
+  size?: string | null;
+  layoutJson?: string | null;
+  imagePath?: string | null;
+  status: "planned" | "generating" | "ready" | "error" | string;
+  error?: string | null;
+}
+
+export interface Chatu8PresetSummary {
+  id: string;
+  name: string;
+  presetKind: string;
+  updatedAt: string;
+  totalEntries: number;
+  enabledEntries: number;
+  alwaysEntries: number;
+  triggerEntries: number;
+}
+
 export interface TheaterDrawingConfig {
   provider?: string | null;
   model?: string | null;
   size?: string | null;
   quality?: string | null;
   stylePrefix: string;
+  promptTemplate?: TheaterDrawingPromptTemplate;
+  customDistillPrompt?: string;
+  negativePrompt?: string;
+  comfyWorkflowId?: string | null;
+  chatu8PresetId?: string | null;
+  chatu8ImageCount?: number | null;
   distillPromptWithLlm: boolean;
   useCardReference: boolean;
+  useVisualContinuity?: boolean;
+  visualDnaMap?: Record<string, string>;
+  distillProvider?: string | null;
+  distillModel?: string | null;
   autoBackdrop: boolean;
+  autoCg?: boolean;
+}
+
+export interface ComfyWorkflowSummary {
+  id: string;
+  name: string;
+  description: string;
+  updatedAt: string;
+  placeholders: string[];
+  nodeCount: number;
+}
+
+export interface ComfyAutoMapSummary {
+  alreadyTemplated: boolean;
+  mappedPositiveNode?: string | null;
+  mappedNegativeNode?: string | null;
+  mappedLatentNode?: string | null;
+  mappedSeedNodes: string[];
+  detectedReferenceNodes: string[];
+  placeholders: string[];
+}
+
+export const MANAGED_COLAB_PROVIDER_ID = "__colab_comfy__";
+export const MANAGED_COLAB_WORKFLOW_ID = "colab_anima_managed";
+
+export interface ColabAccountConfig {
+  name: string;
+  command: string;
+  enabled: boolean;
+}
+
+export interface ColabComfyConfig {
+  accounts: ColabAccountConfig[];
+  gpuPriority: string[];
+  sessionName: string;
+  localPort: number;
+  perAttemptTimeoutSecs: number;
+  maxRounds: number;
+  retryIntervalSecs: number;
+  autoGrabContinuously: boolean;
+  animaVariant: string;
+  driveCacheDir: string;
+  hfToken: string;
+  idleAutoStopMinutes: number;
+  stopVmOnAppExit: boolean;
+  customBootstrapScript: string;
+}
+
+export interface ColabGrabAttempt {
+  round: number;
+  account: string;
+  gpu: string;
+  startedAt: string;
+  finishedAt?: string | null;
+  outcome: "trying" | "allocated" | "failed" | "timeout" | "cancelled" | string;
+  detail: string;
+}
+
+export interface ColabRemoteSessionInfo {
+  name: string;
+  rawLine: string;
+  gpu?: string | null;
+}
+
+export interface ColabAccountUsage {
+  account: string;
+  command: string;
+  available: boolean;
+  usageSummary: string;
+  activeSessions: ColabRemoteSessionInfo[];
+  error?: string | null;
+}
+
+export interface ColabComfyStatusSnapshot {
+  phase: "idle" | "grabbing" | "bootstrapping" | "tunneling" | "ready" | "stopping" | "error" | string;
+  localUrl: string;
+  sshAvailable: boolean;
+  hasHfToken?: boolean;
+  activeAccount?: string | null;
+  activeCommand?: string | null;
+  activeSession?: string | null;
+  activeGpu?: string | null;
+  startedAt?: string | null;
+  lastActivityAt?: string | null;
+  idleRemainingSecs?: number | null;
+  lastError?: string | null;
+  comfyProbe?: ComfyProbeResult | null;
+  attempts: ColabGrabAttempt[];
+  logs: string[];
+  accountUsages: ColabAccountUsage[];
+}
+
+export interface ComfyProbeResult {
+  ok: boolean;
+  baseUrl: string;
+  comfyVersion?: string | null;
+  deviceName?: string | null;
+  vramTotalMb?: number | null;
+  vramFreeMb?: number | null;
+  error?: string | null;
 }
 
 export interface TheaterSession {
@@ -532,6 +719,8 @@ export interface TheaterSession {
   providerOverride?: string | null;
   modelOverride?: string | null;
   worldbookIds?: string[];
+  guestCardIds?: string[];
+  speakerVoiceMap?: Record<string, string>;
   variables?: Record<string, string>;
   lastPromptTrace?: TheaterPromptAssemblyTrace | null;
   updatedAt: string;
@@ -550,6 +739,7 @@ export interface TheaterModelProfile {
   presencePenalty?: number | null;
   maxTokens?: number | null;
   contextBudgetChars?: number | null;
+  contextBudgetTokens?: number | null;
   thinkingMode?: string | null;
   roleMergeStrategy?: TheaterRoleMergeStrategy | null;
   prefillMode?: TheaterPrefillMode | null;
@@ -613,6 +803,18 @@ export interface TheaterAssetSubscription {
   latestChangelog?: string | null;
   hasUpdate: boolean;
   lastError?: string | null;
+}
+
+export interface TheaterDiscoveredUpdateSource {
+  assetKind: "card" | "preset";
+  targetId: string;
+  targetName: string;
+  currentVersion: string;
+  discoveryKind: "direct" | "reference";
+  sourceType: "manifest_json" | "github_release" | "direct_url";
+  sourceUrl: string;
+  label: string;
+  alreadySubscribed: boolean;
 }
 
 export interface TheaterBundleUpdatePreviewItem {
@@ -807,9 +1009,38 @@ export interface TheaterSendTurnResponse {
   memoryWriteTarget: "companion_shared" | "theater_isolated";
 }
 
+export interface TheaterSlashExecuteResponse {
+  pipeOutput: string;
+  echoes: string[];
+  setInput?: string | null;
+  queuedSends: string[];
+  d0Injections?: string[];
+  triggerRequested: boolean;
+  variablesMutated: boolean;
+  messagesMutated: boolean;
+  unsupportedCommands: string[];
+  session: TheaterSession;
+  turnResponse?: TheaterSendTurnResponse | null;
+}
+
+export interface TheaterExportJsonlResult {
+  filename: string;
+  content: string;
+  turnCount: number;
+}
+
+export interface TheaterExportLightNovelResult {
+  format: "markdown" | "html" | string;
+  filename: string;
+  content: string;
+  chapterCount: number;
+  imageCount: number;
+}
+
 export interface TheaterDraftCgPromptResponse {
   prompt: string;
   usedLlm: boolean;
+  warning?: string | null;
   effectiveProvider?: string | null;
   effectiveModel?: string | null;
   effectiveApiType?: string | null;
@@ -819,11 +1050,13 @@ export interface TheaterDraftCgPromptResponse {
 
 export interface TheaterGenerateCgOptions {
   prompt?: string;
+  negativePrompt?: string;
   force?: boolean;
   size?: string;
   quality?: string;
   provider?: string | null;
   model?: string | null;
+  comfyWorkflowId?: string | null;
   useCardReference?: boolean;
 }
 
@@ -1127,6 +1360,57 @@ export interface TheaterTtsVoicesResponse {
   indexTts25?: TheaterIndexTts25Metadata;
 }
 
+export interface TheaterSyncConfig {
+  deviceId: string;
+  lanEnabled: boolean;
+  lanPort: number;
+  lanUrl: string;
+  lanToken: string;
+  webdavEnabled: boolean;
+  webdavUrl: string;
+  webdavUsername: string;
+  webdavPassword?: string;
+  webdavPasswordSet?: boolean;
+  syncApiKeys: boolean;
+  autoSyncOnFinish: boolean;
+  lastSyncAt?: string | null;
+  lastSyncSummary?: string | null;
+}
+
+export interface TheaterLanSyncServerStatus {
+  running: boolean;
+  port: number;
+  pairingToken: string;
+  urls: string[];
+  pairingUri: string;
+}
+
+export interface TheaterSyncStatusResponse {
+  ok: boolean;
+  deviceId: string;
+  config: TheaterSyncConfig;
+  lanServer?: TheaterLanSyncServerStatus | null;
+  localCounts: {
+    cards: number;
+    sessions: number;
+    presets: number;
+    worldbooks: number;
+  };
+}
+
+export interface TheaterSyncReport {
+  ok: boolean;
+  target: string;
+  pulledCards: number;
+  pushedCards: number;
+  pulledAvatars: number;
+  mergedSessions: number;
+  preservedBranches: number;
+  syncedConfigBundle: boolean;
+  syncedAt: string;
+  message: string;
+}
+
 export const theaterApi = {
   getState: (opts?: { slim?: boolean; activeCardId?: string | null }) =>
     commandBus.getTheaterState<TheaterStateSnapshot>(opts),
@@ -1319,6 +1603,8 @@ export const theaterApi = {
     parentNodeId?: string | null;
     nodeId?: string | null;
     guidedInstruction?: string | null;
+    attachments?: string[];
+    extraD0Injections?: string[];
   }) => commandBus.prepareTheaterTurn<TheaterPreparedTurnResponse>(params),
   finalizeTurn: (params: {
     pendingToken: string;
@@ -1336,6 +1622,8 @@ export const theaterApi = {
       chatMetadata?: Record<string, unknown>;
       deferOutputPreprocess?: boolean;
       prepareToken?: string;
+      attachments?: string[];
+      extraD0Injections?: string[];
     },
   ) =>
     commandBus.sendTheaterTurn<TheaterSendTurnResponse>(
@@ -1373,6 +1661,23 @@ export const theaterApi = {
     commandBus.deleteTheaterSubscription(subscriptionId),
   checkSubscriptions: (subscriptionId?: string) =>
     commandBus.checkTheaterSubscriptions<TheaterAssetUpdateCheckResult[]>(subscriptionId),
+  discoverUpdateSources: async (): Promise<{ items: TheaterDiscoveredUpdateSource[] }> => {
+    try {
+      const res = await dispatchProtocolPayload<{ items?: TheaterDiscoveredUpdateSource[] }>(
+        "runtime.elaina",
+        "settings_write",
+        { action: "theater_discover_update_sources" },
+      );
+      return { items: Array.isArray(res?.items) ? res.items : [] };
+    } catch {
+      const res = await dispatchProtocolPayload<{ items?: TheaterDiscoveredUpdateSource[] }>(
+        "runtime.elaina",
+        "settings_read",
+        { scope: "theater_discover_update_sources" },
+      );
+      return { items: Array.isArray(res?.items) ? res.items : [] };
+    }
+  },
   applySubscription: (
     subscriptionId: string,
     opts?: { selectedKinds?: TheaterAssetKind[]; mergePolicy?: TheaterPresetMergePolicy },
@@ -1422,6 +1727,27 @@ export const theaterApi = {
     delete?: boolean;
   }) =>
     commandBus.updateTheaterPersonaDossierEntry<{ ok: boolean; session: TheaterSession }>(payload),
+  getSyncStatus: () => commandBus.getTheaterSyncStatus<TheaterSyncStatusResponse>(),
+  updateSyncConfig: (patch: {
+    lanEnabled?: boolean;
+    lanPort?: number;
+    lanUrl?: string;
+    lanToken?: string;
+    regenerateToken?: boolean;
+    webdavEnabled?: boolean;
+    webdavUrl?: string;
+    webdavUsername?: string;
+    webdavPassword?: string;
+    syncApiKeys?: boolean;
+    autoSyncOnFinish?: boolean;
+  }) => commandBus.updateTheaterSyncConfig<TheaterSyncStatusResponse>(patch),
+  syncNow: (payload: {
+    target: "lan" | "webdav";
+    lanUrl?: string;
+    pairingToken?: string;
+    includeAvatars?: boolean;
+    includeApiKeys?: boolean;
+  }) => commandBus.runTheaterSyncNow<TheaterSyncReport>(payload),
   saveCard: (card: TheaterCharacterCard, avatarBase64?: string | null) =>
     commandBus.saveTheaterCard<TheaterCharacterCard>(card, avatarBase64),
   duplicateCard: (cardId: string, newName?: string | null) =>
@@ -1456,6 +1782,18 @@ export const theaterApi = {
     commandBus.selectTheaterNode<TheaterSession>(sessionId, nodeId, followLatestDescendant),
   deleteNode: (sessionId: string, nodeId: string, mode: "prune" | "single" = "prune") =>
     commandBus.deleteTheaterNode<TheaterSession>(sessionId, nodeId, mode),
+  forkSession: (sessionId: string, nodeId: string, title?: string | null) =>
+    commandBus.forkTheaterSession<TheaterSession>(sessionId, nodeId, title),
+  exportSessionJsonl: (sessionId: string) =>
+    commandBus.exportTheaterSessionJsonl<TheaterExportJsonlResult>(sessionId),
+  importSessionJsonl: (cardId: string, jsonlContent: string, title?: string | null) =>
+    commandBus.importTheaterSessionJsonl<TheaterSession>(cardId, jsonlContent, title),
+  exportSessionLightNovel: (sessionId: string, format: "markdown" | "html" = "markdown") =>
+    commandBus.exportTheaterSessionLightNovel<TheaterExportLightNovelResult>(sessionId, format),
+  updateSessionCast: (
+    sessionId: string,
+    payload: { guestCardIds?: string[]; speakerVoiceMap?: Record<string, string> },
+  ) => commandBus.updateTheaterSessionCast<TheaterSession>(sessionId, payload),
   regenerateNode: (
     sessionId: string,
     nodeId: string,
@@ -1538,22 +1876,112 @@ export const theaterApi = {
       globalRegexScripts?: TheaterRegexScript[];
     }>(sessionId, regexes),
   executeSlash: (sessionId: string, command: string, executeGeneration = false) =>
-    commandBus.executeTheaterSlash<{
-      pipeOutput: string;
-      echoes: string[];
-      setInput?: string | null;
-      queuedSends: string[];
-      triggerRequested: boolean;
-      variablesMutated: boolean;
-      messagesMutated: boolean;
-      unsupportedCommands: string[];
-      session: TheaterSession;
-      turnResponse?: TheaterSendTurnResponse | null;
-    }>(sessionId, command, executeGeneration),
-  draftCgPrompt: (sessionId: string, turnId: string) =>
-    commandBus.draftTheaterCgPrompt<TheaterDraftCgPromptResponse>(sessionId, turnId),
+    commandBus.executeTheaterSlash<TheaterSlashExecuteResponse>(
+      sessionId,
+      command,
+      executeGeneration,
+    ),
+  draftCgPrompt: (
+    sessionId: string,
+    turnId: string,
+    opts?: {
+      promptTemplate?: string;
+      stylePrefix?: string;
+      customDistillPrompt?: string;
+    },
+  ) => commandBus.draftTheaterCgPrompt<TheaterDraftCgPromptResponse>(sessionId, turnId, opts),
   generateCg: (sessionId: string, turnId: string, opts?: TheaterGenerateCgOptions) =>
     commandBus.generateTheaterCg<TheaterGenerateCgResponse>(sessionId, turnId, opts),
+  listComfyWorkflows: () =>
+    commandBus.listTheaterComfyWorkflows<{ workflows: ComfyWorkflowSummary[] }>(),
+  importComfyWorkflow: (payload: {
+    name: string;
+    description?: string;
+    rawJson?: string;
+    starterTemplate?: "anima3";
+    workflowId?: string;
+    autoMap?: boolean;
+  }) =>
+    commandBus.importTheaterComfyWorkflow<{
+      workflow: ComfyWorkflowSummary;
+      autoMapSummary: ComfyAutoMapSummary;
+    }>(payload),
+  deleteComfyWorkflow: (workflowId: string) =>
+    commandBus.deleteTheaterComfyWorkflow<{ deleted: boolean }>(workflowId),
+  probeComfyUi: (payload: { provider?: string; baseUrl?: string }) =>
+    commandBus.probeTheaterComfyUi<ComfyProbeResult>(payload),
+  listChatu8Presets: () =>
+    commandBus.listTheaterChatu8Presets<{ presets: Chatu8PresetSummary[] }>(),
+  importChatu8Preset: (payload: { rawJson: string; name?: string; presetId?: string }) =>
+    commandBus.importTheaterChatu8Preset<{ preset: Chatu8PresetSummary }>(payload),
+  deleteChatu8Preset: (presetId: string) =>
+    commandBus.deleteTheaterChatu8Preset<{ deleted: boolean }>(presetId),
+  planInlineIllustrations: (
+    sessionId: string,
+    turnId: string,
+    opts?: { presetId?: string; imageCount?: number; userRequirement?: string },
+  ) =>
+    commandBus.planTheaterInlineIllustrations<{
+      session: TheaterSession;
+      illustrations: TheaterInlineIllustration[];
+      activeEntries: number;
+      triggeredEntries: number;
+    }>(sessionId, turnId, opts),
+  renderInlineIllustration: (
+    sessionId: string,
+    turnId: string,
+    illustrationId: string,
+    opts?: TheaterGenerateCgOptions,
+  ) =>
+    commandBus.renderTheaterInlineIllustration<{
+      session: TheaterSession;
+      illustration?: TheaterInlineIllustration;
+      rendered?: number;
+      failed?: number;
+    }>(sessionId, turnId, illustrationId, opts),
+  deleteInlineIllustration: (sessionId: string, turnId: string, illustrationId: string) =>
+    commandBus.deleteTheaterInlineIllustration<TheaterSession>(
+      sessionId,
+      turnId,
+      illustrationId,
+    ),
+  extractVisualDna: (sessionId: string) =>
+    commandBus.extractTheaterVisualDna<{
+      visualDnaMap: Record<string, string>;
+      extractedCount: number;
+      model?: string;
+      session: TheaterSession;
+    }>(sessionId),
+  getColabState: () =>
+    commandBus.getTheaterColabState<{
+      config: ColabComfyConfig;
+      status: ColabComfyStatusSnapshot;
+    }>(),
+  saveColabConfig: (
+    config: ColabComfyConfig,
+    opts?: { clearHfToken?: boolean },
+  ) =>
+    commandBus.saveTheaterColabConfig<{
+      config: ColabComfyConfig;
+      status: ColabComfyStatusSnapshot;
+    }>(config as unknown as Record<string, unknown>, opts),
+  refreshColabAccounts: () =>
+    commandBus.refreshTheaterColabAccounts<{
+      accountUsages: ColabAccountUsage[];
+      status: ColabComfyStatusSnapshot;
+    }>(),
+  startColabGrab: () =>
+    commandBus.startTheaterColabGrab<{ status: ColabComfyStatusSnapshot }>(),
+  cancelColabGrab: () =>
+    commandBus.cancelTheaterColabGrab<{ status: ColabComfyStatusSnapshot }>(),
+  attachColabSession: (payload: {
+    command: string;
+    account?: string;
+    sessionName: string;
+    gpu?: string;
+  }) => commandBus.attachTheaterColabSession<{ status: ColabComfyStatusSnapshot }>(payload),
+  stopColab: (opts?: { stopRemoteVm?: boolean; command?: string; sessionName?: string }) =>
+    commandBus.stopTheaterColab<{ status: ColabComfyStatusSnapshot }>(opts),
   listCardGalleryFiles: (cardId: string) =>
     commandBus.listTheaterCardGalleryFiles<TheaterCardGalleryScan>(cardId),
   setCardGalleryDir: (cardId: string, dirPath: string | null) =>

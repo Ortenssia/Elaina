@@ -761,6 +761,11 @@ pub async fn fetch_provider_models_with_api_type(
             "Azure 模型路由使用部署名称，请在模型列表中手动添加部署名称".into(),
         ));
     }
+    if api_type == ProviderApiType::ComfyUi {
+        return Err(AppError::Unsupported(
+            "ComfyUI 使用工作流 JSON 模板而非 /models 列表，请在「本幕插画工坊」导入并选择工作流".into(),
+        ));
+    }
     let endpoint = protocol::base(api_type, &trimmed);
     let url = format!(
         "{endpoint}/{}",

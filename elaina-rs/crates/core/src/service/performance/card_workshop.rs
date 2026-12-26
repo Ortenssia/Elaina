@@ -347,17 +347,71 @@ fn generate_fallback_parchment_png() -> Result<Vec<u8>> {
     Ok(png)
 }
 
+/// Validate or transcode an uploaded/stored cover image (PNG, JPEG, WebP) into a standard PNG.
+/// Returns an explicit error if the bytes are empty, corrupted, or an unsupported format —
+/// never silently discards a user's cover image.
+pub fn ensure_png_cover_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+    if bytes.is_empty() {
+        return Err(AppError::Parse(
+            "封面图片数据为空，无法编码为 PNG 角色卡。".into(),
+        ));
+    }
+    if bytes.len() > 16 && bytes.starts_with(PNG_SIGNATURE) {
+        // Quick structural check of chunk framing before passing through raw PNG bytes.
+        let mut offset = PNG_SIGNATURE.len();
+        let mut saw_iend = false;
+        while offset + 12 <= bytes.len() {
+            let len = u32::from_be_bytes([
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ]) as usize;
+            let chunk_type = &bytes[offset + 4..offset + 8];
+            let chunk_end = offset.saturating_add(12).saturating_add(len);
+            if chunk_end > bytes.len() {
+                return Err(AppError::Parse("封面 PNG 文件结构损坏（区块越界）。".into()));
+            }
+            if chunk_type == b"IEND" {
+                saw_iend = true;
+                break;
+            }
+            offset = chunk_end;
+        }
+        if !saw_iend {
+            return Err(AppError::Parse("封面 PNG 文件缺少 IEND 结束区块。".into()));
+        }
+        return Ok(bytes.to_vec());
+    }
+
+    let decoded = image::load_from_memory(bytes).map_err(|e| {
+        AppError::Parse(format!(
+            "封面图片解码失败（支持 PNG/JPG/WebP，请确认文件未损坏）：{e}"
+        ))
+    })?;
+    let mut png_buf = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut png_buf);
+    decoded
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .map_err(|e| AppError::Other(format!("封面图片转码为 PNG 失败：{e}")))?;
+    if !png_buf.starts_with(PNG_SIGNATURE) {
+        return Err(AppError::Other("封面图片转码后的 PNG 头无效。".into()));
+    }
+    Ok(png_buf)
+}
+
 /// Encode `CharacterCard` into a standard SillyTavern PNG containing both `chara` (V2 base64)
-/// and `ccv3` (V3 base64) `tEXt` metadata chunks. If `cover_png_bytes` is a valid PNG, preserves
-/// its image chunks while replacing any stale card metadata; otherwise synthesizes a clean
-/// parchment cover PNG automatically.
+/// and `ccv3` (V3 base64) `tEXt` metadata chunks.
+/// - If `cover_image_bytes` is `Some(bytes)`, preserves valid PNG bytes or transcodes JPG/WebP to
+///   standard PNG (returning an explicit error if decoding fails — never silently substituting).
+/// - If `cover_image_bytes` is `None`, synthesizes a clean parchment cover PNG automatically.
 pub fn encode_chara_card_png(
     card: &CharacterCard,
-    cover_png_bytes: Option<&[u8]>,
+    cover_image_bytes: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
-    let base_png: Vec<u8> = match cover_png_bytes {
-        Some(bytes) if bytes.len() > 16 && bytes.starts_with(PNG_SIGNATURE) => bytes.to_vec(),
-        _ => generate_fallback_parchment_png()?,
+    let base_png: Vec<u8> = match cover_image_bytes {
+        Some(bytes) => ensure_png_cover_bytes(bytes)?,
+        None => generate_fallback_parchment_png()?,
     };
 
     let v2_json = serde_json::to_string(&build_chara_card_spec_value(card, false))
@@ -1156,10 +1210,17 @@ pub fn import_card_workspace_dir(
         });
     }
 
-    let regex_scripts: Vec<RegexScript> = std::fs::read_to_string(dir.join("regex.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+    let regex_path = dir.join("regex.json");
+    let regex_scripts: Vec<RegexScript> = if regex_path.is_file() {
+        let raw = std::fs::read_to_string(&regex_path)?;
+        serde_json::from_str(&raw).map_err(|e| {
+            AppError::Parse(format!(
+                "工作区 regex.json 解析失败（已阻断导入以防清空卡内正则脚本）：{e}"
+            ))
+        })?
+    } else {
+        Vec::new()
+    };
 
     let id = meta
         .get("id")
@@ -1429,6 +1490,67 @@ mod tests {
         let err = export_card_workspace_dir(&card, &dir).expect_err("must reject unrelated non-empty dir");
         assert!(err.to_string().contains("card.json"));
         assert!(dir.join("unrelated.txt").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transcodes_jpeg_and_webp_covers_to_png_and_rejects_corrupted_cover() {
+        let card = sample_workshop_card();
+        let img = image::RgbImage::from_fn(4, 4, |x, y| {
+            image::Rgb([(x * 60) as u8, (y * 60) as u8, 128])
+        });
+        let dyn_img = image::DynamicImage::ImageRgb8(img);
+
+        // 1. JPEG cover -> transcoded to valid PNG with embedded V2/V3 metadata
+        let mut jpg_bytes = Vec::new();
+        dyn_img
+            .write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .expect("encode jpeg");
+        assert!(jpg_bytes.starts_with(&[0xff, 0xd8]));
+
+        let png_from_jpg = encode_chara_card_png(&card, Some(&jpg_bytes)).expect("transcode jpg");
+        assert!(png_from_jpg.starts_with(PNG_SIGNATURE));
+        let decoded_jpg_png = image::load_from_memory(&png_from_jpg).expect("valid transcoded png");
+        assert_eq!(decoded_jpg_png.width(), 4);
+        assert_eq!(decoded_jpg_png.height(), 4);
+        let parsed_jpg = parse_imported_card_bytes(&png_from_jpg).expect("round-trip jpg card");
+        assert_eq!(parsed_jpg.card.name, card.name);
+
+        // 2. WebP cover -> transcoded to valid PNG with embedded metadata
+        let mut webp_bytes = Vec::new();
+        dyn_img
+            .write_to(&mut std::io::Cursor::new(&mut webp_bytes), image::ImageFormat::WebP)
+            .expect("encode webp");
+        assert!(webp_bytes.starts_with(b"RIFF"));
+
+        let png_from_webp =
+            encode_chara_card_png(&card, Some(&webp_bytes)).expect("transcode webp");
+        assert!(png_from_webp.starts_with(PNG_SIGNATURE));
+        let decoded_webp_png =
+            image::load_from_memory(&png_from_webp).expect("valid transcoded webp png");
+        assert_eq!(decoded_webp_png.width(), 4);
+        assert_eq!(decoded_webp_png.height(), 4);
+        let parsed_webp = parse_imported_card_bytes(&png_from_webp).expect("round-trip webp card");
+        assert_eq!(parsed_webp.card.name, card.name);
+
+        // 3. Corrupted cover bytes -> explicit error (NEVER silently fall back to parchment!)
+        let err = encode_chara_card_png(&card, Some(b"not-a-valid-image-payload"))
+            .expect_err("corrupted cover must error explicitly");
+        assert!(err.to_string().contains("封面图片解码失败"));
+    }
+
+    #[test]
+    fn import_card_workspace_returns_error_on_corrupted_regex_json() {
+        let card = sample_workshop_card();
+        let dir = std::env::temp_dir().join(format!("elaina_ws_bad_regex_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        export_card_workspace_dir(&card, &dir).expect("export workspace");
+
+        // Corrupt regex.json with a syntax error (e.g. trailing comma)
+        std::fs::write(dir.join("regex.json"), "[{\"id\": \"rx1\",}]").expect("write broken regex");
+        let err = import_card_workspace_dir(&dir, Some(&card))
+            .expect_err("corrupted regex.json must block import");
+        assert!(err.to_string().contains("regex.json"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

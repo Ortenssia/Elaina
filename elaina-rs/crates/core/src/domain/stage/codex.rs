@@ -132,16 +132,20 @@ pub struct SamplingParams {
     pub max_tokens: Option<u32>,
     #[serde(default = "default_context_budget_chars")]
     pub context_budget_chars: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_budget_tokens: Option<usize>,
     #[serde(default)]
     pub stop: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_stream_usage: Option<bool>,
 }
 
 fn default_context_budget_chars() -> usize {
-    24_000
+    192_000
 }
 
 impl Default for SamplingParams {
@@ -156,8 +160,10 @@ impl Default for SamplingParams {
             min_p: None,
             max_tokens: Some(2400),
             context_budget_chars: default_context_budget_chars(),
+            context_budget_tokens: None,
             stop: Vec::new(),
             thinking_mode: None,
+            reasoning_effort: None,
             include_stream_usage: None,
         }
     }
@@ -190,6 +196,8 @@ pub struct TheaterModelProfile {
     pub max_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_budget_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_budget_tokens: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,9 +244,14 @@ pub fn apply_model_profile_to_preset(
     if let Some(v) = profile.max_tokens {
         out.sampling.max_tokens = Some(v);
     }
-    if let Some(v) = profile.context_budget_chars {
+    if let Some(v) = profile.context_budget_tokens {
+        if v >= 1_024 {
+            out.sampling.context_budget_tokens = Some(v);
+        }
+    } else if let Some(v) = profile.context_budget_chars {
         if v >= 2000 {
             out.sampling.context_budget_chars = v;
+            out.sampling.context_budget_tokens = None;
         }
     }
     if let Some(ref mode) = profile.thinking_mode {
@@ -309,6 +322,10 @@ fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 fn default_true() -> bool {
     true
 }
@@ -341,6 +358,10 @@ pub struct PromptBlock {
     pub injection_depth: usize,
     #[serde(default = "default_order")]
     pub injection_order: i32,
+    /// SillyTavern `forbid_overrides`: when true, prevents character card `system_prompt` /
+    /// `post_history_instructions` from overriding this preset block.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forbid_overrides: bool,
 }
 
 fn default_order() -> i32 {
@@ -409,6 +430,22 @@ pub struct SPresetChatSquash {
     pub enable_squashed_separator: bool,
     #[serde(default)]
     pub squashed_separator_string: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub separate_chat_history: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub user_role_system: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix_system: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub suffix_system: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub conditional_enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub conditional_tag: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub squashed_post_script_enable: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub squashed_post_script: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -444,6 +481,33 @@ impl TheaterSPresetConfig {
             || !self.final_request_processing.script.trim().is_empty()
             || !self.output_preprocessing.script.trim().is_empty()
             || !self.output_preprocessing.tool_call_formatter.script.trim().is_empty()
+            || self.effective_forced_role_merge().is_some()
+    }
+
+    pub fn effective_forced_role_merge(&self) -> Option<RoleMergeStrategy> {
+        if !self.forced_post_processing.enabled {
+            return None;
+        }
+        match self
+            .forced_post_processing
+            .mode
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "strict" | "strict-tools" | "strict_alternating" => {
+                Some(RoleMergeStrategy::StrictAlternating)
+            }
+            // ST `merge`/`merge-tools` merges adjacent same-role without converting mid-chat system;
+            // mapped to the closest supported `MergeConsecutive` strategy while keeping the 4-variant enum intact.
+            "semi" | "semi-tools" | "merge" | "merge-tools" | "merge_consecutive" => {
+                Some(RoleMergeStrategy::MergeConsecutive)
+            }
+            "single" | "single-tools" | "single_user" => Some(RoleMergeStrategy::SingleUser),
+            // In SillyTavern, empty string `""` is the canonical value for "None" (`RoleMergeStrategy::Native`).
+            "" | "none" | "native" => Some(RoleMergeStrategy::Native),
+            _ => None,
+        }
     }
 
     pub fn is_request_hook_active(&self) -> bool {
@@ -616,15 +680,69 @@ fn parse_single_tavern_helper_script(
     })
 }
 
+/// Explicit prompt-assembly capabilities for a `TheaterPreset`.
+/// Replaces scattered `if preset.builtin` checks across prompt assembly and history projection
+/// while preserving 100% behavioral isolation between builtin and external SillyTavern presets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetPromptCapabilities {
+    /// Governs `# 舞台直出协议`, `# 当前舞台状态 (@D1)`, and builtin continue nudge/anchor.
+    pub inject_stage_protocol: bool,
+    /// Governs synthetic `# 角色档案` / `# 世界观设定` headers around marker blocks.
+    pub wrap_marker_headers: bool,
+    /// Governs feeding `raw_output` vs clean `display_text` in history & `continue`.
+    pub prefer_raw_history: bool,
+    /// Governs sinking non-constant `BeforeChar`/`AfterChar` lorebooks to `@D1`.
+    pub sink_dynamic_lore_to_tail: bool,
+}
+
+impl PresetPromptCapabilities {
+    pub fn for_builtin() -> Self {
+        Self {
+            inject_stage_protocol: true,
+            wrap_marker_headers: true,
+            prefer_raw_history: false,
+            sink_dynamic_lore_to_tail: true,
+        }
+    }
+
+    pub fn for_external() -> Self {
+        Self {
+            inject_stage_protocol: false,
+            wrap_marker_headers: false,
+            prefer_raw_history: true,
+            sink_dynamic_lore_to_tail: false,
+        }
+    }
+
+    pub fn default_for_builtin(builtin: bool) -> Self {
+        if builtin {
+            Self::for_builtin()
+        } else {
+            Self::for_external()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TheaterPreset {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_update_url: Option<String>,
     #[serde(default)]
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope_tag: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(default)]
     pub builtin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<PresetPromptCapabilities>,
     #[serde(default)]
     pub output_mode: OutputProtocolMode,
     #[serde(default)]
@@ -659,6 +777,30 @@ pub struct TheaterPreset {
     pub updated_at: String,
 }
 
+impl TheaterPreset {
+    /// Resolve effective prompt-assembly capabilities, falling back to builtin/external defaults
+    /// when `capabilities` is `None` (including legacy persisted presets).
+    pub fn effective_capabilities(&self) -> PresetPromptCapabilities {
+        self.capabilities
+            .clone()
+            .unwrap_or_else(|| PresetPromptCapabilities::default_for_builtin(self.builtin))
+    }
+
+    /// Effective `RoleMergeStrategy`, honoring SPreset `ForcedPostProcessing` when active.
+    pub fn effective_role_merge(&self) -> RoleMergeStrategy {
+        if self.spreset_enabled {
+            if let Some(forced) = self
+                .spreset
+                .as_ref()
+                .and_then(TheaterSPresetConfig::effective_forced_role_merge)
+            {
+                return forced;
+            }
+        }
+        self.role_merge
+    }
+}
+
 fn default_lore_max_entries() -> usize {
     32
 }
@@ -668,7 +810,7 @@ fn default_lore_max_chars() -> usize {
 }
 
 fn default_lore_semantic_threshold() -> f32 {
-    0.42
+    crate::domain::stage::lorebook::MIN_SEMANTIC_ACTIVATION_THRESHOLD
 }
 
 fn default_lore_recursive_depth() -> usize {
@@ -686,6 +828,10 @@ pub struct Worldbook {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope_tag: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(default)]
     pub enabled_globally: bool,
     #[serde(default)]
@@ -995,16 +1141,24 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
     TheaterPreset {
         id: BUILTIN_PRESET_DIRECT_ID.to_string(),
         name: "酒馆叙事直出（默认）".to_string(),
+        version: String::new(),
+        source_update_url: None,
         description: "自然长文直出，完整兼容酒馆角色卡、富文本与状态栏，末尾附轻量舞台标签驱动表情与切景。".to_string(),
+        scope_tag: "通用内置".to_string(),
+        tags: Vec::new(),
         builtin: true,
+        capabilities: None,
         output_mode: OutputProtocolMode::DirectNarrative,
         role_merge: RoleMergeStrategy::MergeConsecutive,
         prefill_mode: PrefillMode::Disabled,
         assistant_prefill: String::new(),
-        sampling: SamplingParams::default(),
+        sampling: SamplingParams {
+            context_budget_tokens: Some(64_000),
+            ..SamplingParams::default()
+        },
         lorebook_max_entries: 32,
         lorebook_max_chars: 24_000,
-        lorebook_semantic_threshold: 0.42,
+        lorebook_semantic_threshold: crate::domain::stage::lorebook::MIN_SEMANTIC_ACTIVATION_THRESHOLD,
         lorebook_recursive_depth: 2,
         lorebook_scan_depth: 4,
         prompts: vec![
@@ -1019,6 +1173,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 10,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_typography_guide".into(),
@@ -1031,6 +1186,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 15,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_wi_before".into(),
@@ -1043,6 +1199,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 20,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_persona_desc".into(),
@@ -1055,6 +1212,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 25,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_char_desc".into(),
@@ -1067,6 +1225,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 30,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_char_pers".into(),
@@ -1079,6 +1238,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 40,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_scenario".into(),
@@ -1091,6 +1251,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 50,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_wi_after".into(),
@@ -1103,6 +1264,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 60,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_examples".into(),
@@ -1115,6 +1277,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 70,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_history".into(),
@@ -1127,6 +1290,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 80,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_post_history".into(),
@@ -1139,6 +1303,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::InChat,
                 injection_depth: 0,
                 injection_order: 90,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "blk_author_tail".into(),
@@ -1151,6 +1316,7 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::InChat,
                 injection_depth: 0,
                 injection_order: 100,
+                forbid_overrides: false,
             },
         ],
         regex_scripts: Vec::new(),
@@ -1166,9 +1332,18 @@ pub fn default_director_ndjson_preset() -> TheaterPreset {
     preset.id = BUILTIN_PRESET_DIRECTOR_ID.to_string();
     preset.name = "视觉小说导演（NDJSON 多节拍）".to_string();
     preset.description = "结构化 NDJSON 多节拍演出协议，适合原生伊蕾娜伴侣剧场与精细镜头/TTS 节拍编排。".to_string();
+    preset.scope_tag = "原生伊蕾娜专用".to_string();
     preset.output_mode = OutputProtocolMode::DirectorNdjson;
     preset.sampling.temperature = Some(0.82);
     preset.sampling.max_tokens = Some(1400);
+    // NDJSON director output must not receive Markdown punctuation/typography prose instructions.
+    if let Some(typo) = preset
+        .prompts
+        .iter_mut()
+        .find(|p| p.id == "blk_typography_guide" || p.identifier == "typography_guide")
+    {
+        typo.enabled = false;
+    }
     preset
 }
 
@@ -1208,5 +1383,230 @@ mod tests {
             .expect("deserialize legacy SamplingParams");
         assert_eq!(legacy.repetition_penalty, None);
         assert_eq!(legacy.min_p, None);
+        assert_eq!(legacy.context_budget_tokens, None);
+    }
+
+    #[test]
+    fn context_budget_tokens_roundtrips_and_model_profile_precedence_works() {
+        let params = SamplingParams {
+            context_budget_tokens: Some(128_000),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&params).expect("serialize SamplingParams");
+        assert_eq!(encoded["contextBudgetTokens"], serde_json::json!(128_000));
+        let decoded: SamplingParams =
+            serde_json::from_value(encoded).expect("deserialize SamplingParams");
+        assert_eq!(decoded.context_budget_tokens, Some(128_000));
+
+        let mut preset = default_direct_narrative_preset();
+        preset.sampling.context_budget_tokens = Some(128_000);
+
+        let prof_tokens: TheaterModelProfile = serde_json::from_value(serde_json::json!({
+            "id": "mp_tok",
+            "provider": "openai",
+            "model": "gpt-4.1",
+            "contextBudgetTokens": 64000
+        }))
+        .expect("deserialize profile with tokens");
+        let applied_tok = apply_model_profile_to_preset(&preset, &prof_tokens);
+        assert_eq!(applied_tok.sampling.context_budget_tokens, Some(64_000));
+
+        let prof_chars: TheaterModelProfile = serde_json::from_value(serde_json::json!({
+            "id": "mp_chars",
+            "provider": "openai",
+            "model": "gpt-4.1",
+            "contextBudgetChars": 48000
+        }))
+        .expect("deserialize profile with chars");
+        let applied_chars = apply_model_profile_to_preset(&preset, &prof_chars);
+        assert_eq!(applied_chars.sampling.context_budget_chars, 48_000);
+        assert_eq!(applied_chars.sampling.context_budget_tokens, None);
+    }
+
+    #[test]
+    fn builtin_presets_use_64k_budget_and_disable_typography_in_ndjson() {
+        let direct = default_direct_narrative_preset();
+        assert_eq!(direct.sampling.context_budget_chars, 192_000);
+        assert_eq!(direct.sampling.context_budget_tokens, Some(64_000));
+        assert!(direct
+            .prompts
+            .iter()
+            .any(|p| p.identifier == "personaDescription" && p.marker && p.enabled));
+        let direct_typo = direct
+            .prompts
+            .iter()
+            .find(|p| p.id == "blk_typography_guide")
+            .unwrap();
+        assert!(direct_typo.enabled);
+
+        let director = default_director_ndjson_preset();
+        assert_eq!(director.sampling.context_budget_chars, 192_000);
+        assert_eq!(director.sampling.context_budget_tokens, Some(64_000));
+        let director_typo = director
+            .prompts
+            .iter()
+            .find(|p| p.id == "blk_typography_guide")
+            .unwrap();
+        assert!(
+            !director_typo.enabled,
+            "NDJSON director preset must not enable Markdown typography guide by default"
+        );
+    }
+
+    #[test]
+    fn spreset_forced_post_processing_empty_mode_maps_to_native() {
+        let cfg = TheaterSPresetConfig {
+            forced_post_processing: SPresetForcedPostProcessing {
+                enabled: true,
+                mode: String::new(),
+            },
+            ..Default::default()
+        };
+        assert!(cfg.has_any_feature());
+        assert_eq!(
+            cfg.effective_forced_role_merge(),
+            Some(RoleMergeStrategy::Native)
+        );
+
+        let mut preset = default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::StrictAlternating;
+        preset.spreset = Some(cfg);
+        preset.spreset_enabled = true;
+        assert_eq!(preset.effective_role_merge(), RoleMergeStrategy::Native);
+
+        let disabled_cfg = TheaterSPresetConfig {
+            forced_post_processing: SPresetForcedPostProcessing {
+                enabled: false,
+                mode: String::new(),
+            },
+            ..Default::default()
+        };
+        assert!(!disabled_cfg.has_any_feature());
+        assert_eq!(disabled_cfg.effective_forced_role_merge(), None);
+    }
+
+    #[test]
+    fn prompt_block_forbid_overrides_defaults_false_and_roundtrips() {
+        let legacy: PromptBlock = serde_json::from_value(serde_json::json!({
+            "id": "blk_main",
+            "name": "Main",
+            "identifier": "main"
+        }))
+        .expect("deserialize legacy PromptBlock");
+        assert!(!legacy.forbid_overrides);
+        let serialized_false = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized_false.get("forbidOverrides").is_none());
+
+        let mut strict = legacy;
+        strict.forbid_overrides = true;
+        let serialized_true = serde_json::to_value(&strict).unwrap();
+        assert_eq!(serialized_true["forbidOverrides"], serde_json::json!(true));
+        let decoded: PromptBlock = serde_json::from_value(serialized_true).unwrap();
+        assert!(decoded.forbid_overrides);
+    }
+
+    #[test]
+    fn preset_prompt_capabilities_serde_roundtrip_and_effective_fallback() {
+        assert_eq!(
+            PresetPromptCapabilities::default_for_builtin(true),
+            PresetPromptCapabilities {
+                inject_stage_protocol: true,
+                wrap_marker_headers: true,
+                prefer_raw_history: false,
+                sink_dynamic_lore_to_tail: true,
+            }
+        );
+        assert_eq!(
+            PresetPromptCapabilities::default_for_builtin(false),
+            PresetPromptCapabilities {
+                inject_stage_protocol: false,
+                wrap_marker_headers: false,
+                prefer_raw_history: true,
+                sink_dynamic_lore_to_tail: false,
+            }
+        );
+
+        // Legacy JSON without `capabilities` deserializes cleanly with `None` and falls back by `builtin`.
+        let legacy_builtin: TheaterPreset = serde_json::from_value(serde_json::json!({
+            "id": "p_legacy_builtin",
+            "name": "Legacy Builtin",
+            "builtin": true
+        }))
+        .expect("deserialize legacy builtin preset");
+        assert_eq!(legacy_builtin.capabilities, None);
+        assert_eq!(
+            legacy_builtin.effective_capabilities(),
+            PresetPromptCapabilities::for_builtin()
+        );
+        let serialized_none = serde_json::to_value(&legacy_builtin).unwrap();
+        assert!(
+            serialized_none.get("capabilities").is_none(),
+            "capabilities=None must be omitted when serializing"
+        );
+
+        let legacy_external: TheaterPreset = serde_json::from_value(serde_json::json!({
+            "id": "p_legacy_ext",
+            "name": "Legacy External",
+            "builtin": false
+        }))
+        .expect("deserialize legacy external preset");
+        assert_eq!(legacy_external.capabilities, None);
+        assert_eq!(
+            legacy_external.effective_capabilities(),
+            PresetPromptCapabilities::for_external()
+        );
+
+        // Explicit capabilities override `builtin` default and roundtrip in camelCase.
+        let custom = PresetPromptCapabilities {
+            inject_stage_protocol: false,
+            wrap_marker_headers: true,
+            prefer_raw_history: true,
+            sink_dynamic_lore_to_tail: false,
+        };
+        let mut overridden = default_direct_narrative_preset();
+        overridden.capabilities = Some(custom.clone());
+        let encoded = serde_json::to_value(&overridden).unwrap();
+        assert_eq!(
+            encoded["capabilities"],
+            serde_json::json!({
+                "injectStageProtocol": false,
+                "wrapMarkerHeaders": true,
+                "preferRawHistory": true,
+                "sinkDynamicLoreToTail": false
+            })
+        );
+        let decoded: TheaterPreset = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.capabilities, Some(custom.clone()));
+        assert_eq!(decoded.effective_capabilities(), custom);
+    }
+
+    #[test]
+    fn preset_update_metadata_is_backward_compatible_and_roundtrips() {
+        let legacy: TheaterPreset = serde_json::from_value(serde_json::json!({
+            "id": "preset_legacy",
+            "name": "Old Preset"
+        }))
+        .expect("legacy preset JSON without version/sourceUpdateUrl must deserialize");
+        assert!(legacy.version.is_empty());
+        assert_eq!(legacy.source_update_url, None);
+        let encoded_empty = serde_json::to_value(&legacy).unwrap();
+        assert!(encoded_empty.get("version").is_none());
+        assert!(encoded_empty.get("sourceUpdateUrl").is_none());
+
+        let mut with_meta = legacy;
+        with_meta.version = "1.1.5".into();
+        with_meta.source_update_url =
+            Some("https://raw.githubusercontent.com/360478712scy-gif/Hemini/main/manifest.json".into());
+        let encoded = serde_json::to_value(&with_meta).unwrap();
+        assert_eq!(encoded["version"], serde_json::json!("1.1.5"));
+        assert_eq!(
+            encoded["sourceUpdateUrl"],
+            serde_json::json!(
+                "https://raw.githubusercontent.com/360478712scy-gif/Hemini/main/manifest.json"
+            )
+        );
+        let decoded: TheaterPreset = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.version, "1.1.5");
+        assert_eq!(decoded.source_update_url, with_meta.source_update_url);
     }
 }

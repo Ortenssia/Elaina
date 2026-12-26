@@ -264,6 +264,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   const nativeSyncedLayoutPathRef = useRef<string | null>(
     initialNativeReady && initialPrewarm ? resolveModelLayoutPath(initialPrewarm.layout.cache_dir) : null,
   );
+  const mountEpochRef = useRef<number>(0);
   const nativeLastRectRef = useRef<{ left: number; top: number; width: number; height: number; dpr: number } | null>(null);
   const nativeMouthRef = useRef<{ open: number; form: number; active: boolean; nonce: number }>({
     open: 0,
@@ -349,10 +350,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   useEffect(() => {
     if (!syncRender || !layout) return;
     const mountToken = ++activeNativeStageMountToken;
+    mountEpochRef.current = mountToken;
     const scheduleStaleSafeHide = () => {
       queueMicrotask(() => {
         if (activeNativeStageMountToken === mountToken && nativeMaskRef.current) {
-          void commandBus.hideNativeMascotStage();
+          void commandBus.hideNativeMascotStage(mountToken);
         }
       });
     };
@@ -383,6 +385,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         speech_text: speechText,
         mouth_open: 0,
         client_known_revision: 0,
+        mount_epoch: mountToken,
       })
       .then((reply) => {
         if (disposed) return;
@@ -1310,6 +1313,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           css_height: rect.height,
           css_pixel_ratio: dpr,
           client_known_revision: mask.revision,
+          ...(mountEpochRef.current > 0 ? { mount_epoch: mountEpochRef.current } : {}),
         })
         .then((reply) => {
           if (!disposed && reply && reply.status !== "supported") {
@@ -1447,6 +1451,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         ambient_posture: ambientPosture,
         ...(nextSpeech ? { speech_text: nextSpeech } : {}),
         client_known_revision: mask?.revision ?? 0,
+        ...(mountEpochRef.current > 0 ? { mount_epoch: mountEpochRef.current } : {}),
       })
       .catch(() => {});
   }, [nativeStageMode, syncRender, mood, motionGroup, ambientPosture, speechText]);
@@ -1480,6 +1485,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           css_pixel_ratio: window.devicePixelRatio || 1,
           ...patch,
           client_known_revision: mask?.revision ?? 0,
+          ...(mountEpochRef.current > 0 ? { mount_epoch: mountEpochRef.current } : {}),
         })
         .catch(() => {});
     };
@@ -1686,11 +1692,50 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     return () => canvas.removeEventListener("wheel", wheel);
   }, [nativeStageMode, loading, interactionEnabled, onZoomBy]);
 
+  const onHoverChangeRef = useRef(onHoverChange);
+  onHoverChangeRef.current = onHoverChange;
+
   const updateHover = (hovered: boolean) => {
     if (isMouseOverMascotRef.current === hovered) return;
     isMouseOverMascotRef.current = hovered;
-    onHoverChange?.(hovered);
+    onHoverChangeRef.current?.(hovered);
   };
+
+  // Reset hover & gaze state when click-through, window blur, or an in-place modal
+  // hides the mascot without firing a DOM pointerleave event.
+  useEffect(() => {
+    let disposed = false;
+    let unlistenPointerLeft: (() => void) | undefined;
+    let unlistenModalChanged: (() => void) | undefined;
+    const clearHover = () => {
+      if (!isMouseOverMascotRef.current) return;
+      isMouseOverMascotRef.current = false;
+      onHoverChangeRef.current?.(false);
+    };
+    window.addEventListener("blur", clearHover);
+    void safeListen("companion-pointer-left", clearHover)
+      .then((cleanup) => {
+        if (disposed) cleanup();
+        else unlistenPointerLeft = cleanup;
+      })
+      .catch(() => {});
+    void safeListen<{ open?: boolean }>("in-place-modal-changed", (event) => {
+      if (event.payload?.open) {
+        clearHover();
+      }
+    })
+      .then((cleanup) => {
+        if (disposed) cleanup();
+        else unlistenModalChanged = cleanup;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      window.removeEventListener("blur", clearHover);
+      unlistenPointerLeft?.();
+      unlistenModalChanged?.();
+    };
+  }, [isMouseOverMascotRef]);
   const rubTrackerRef = useRef<{
     part: string | null;
     lastX: number;
@@ -1802,6 +1847,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
               css_height: rect.height,
               css_pixel_ratio: dpr,
               client_known_revision: mask.revision,
+              ...(mountEpochRef.current > 0 ? { mount_epoch: mountEpochRef.current } : {}),
             })
             .catch(() => {});
         });

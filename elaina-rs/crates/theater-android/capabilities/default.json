@@ -1,0 +1,9 @@
+{
+  "identifier": "default",
+  "description": "Default mobile capabilities for 妮可冒险谭",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "opener:default"
+  ]
+}

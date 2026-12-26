@@ -15,7 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::domain::memory::rules::{clamp_intimacy, classify_intimacy_level};
 use crate::infra::database::models::*;
-use crate::infra::database::postgres_memory::{
+use crate::infra::database::memory_helpers::{
     clean_dialogue_query, escape_like_pattern, is_lore_triggered, parse_dt, query_patterns,
     rank_dialogue_turn_ids, time_decay,
 };

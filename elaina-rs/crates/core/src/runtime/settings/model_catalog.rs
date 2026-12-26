@@ -166,7 +166,7 @@ impl super::super::AppRuntime {
                 provider,
                 model,
                 &config.base_url,
-                &config.api_key,
+                config.primary_api_key(),
                 config.api_type,
             )?,
             None => self.model_catalog.upsert_manual(provider, model)?,
@@ -201,7 +201,11 @@ impl super::super::AppRuntime {
         let mut targets = BTreeSet::new();
         for (name, provider) in config.providers.iter() {
             if provider.base_url.trim().is_empty()
-                || provider.api_type == crate::infra::loader::config::ProviderApiType::AzureOpenai
+                || matches!(
+                    provider.api_type,
+                    crate::infra::loader::config::ProviderApiType::AzureOpenai
+                        | crate::infra::loader::config::ProviderApiType::ComfyUi
+                )
             {
                 continue;
             }
@@ -212,7 +216,7 @@ impl super::super::AppRuntime {
                     entry.source_id
                         != catalog_source_id_with_api_type(
                             &provider.base_url,
-                            &provider.api_key,
+                            provider.primary_api_key(),
                             provider.api_type,
                         )
                 })
@@ -233,5 +237,27 @@ impl super::super::AppRuntime {
         for provider in self.model_catalog_refresh_targets() {
             let _ = self.refresh_one_provider(&provider).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primary_api_key_falls_back_to_first_non_empty_pool_key() {
+        let mut config: ProviderConfig = serde_json::from_value(serde_json::json!({
+            "api_key": "   ",
+            "api_keys": ["", "  sk-pool-first  ", "sk-pool-second"]
+        }))
+        .unwrap();
+        assert_eq!(config.primary_api_key(), "sk-pool-first");
+
+        config.api_key = " sk-primary ".into();
+        assert_eq!(config.primary_api_key(), "sk-primary");
+
+        config.api_key.clear();
+        config.api_keys.clear();
+        assert_eq!(config.primary_api_key(), "");
     }
 }

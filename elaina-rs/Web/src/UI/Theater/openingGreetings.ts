@@ -1,8 +1,13 @@
 import type {
   TheaterCharacterCard,
   TheaterRegexScript,
+  TheaterTavernHelperScript,
 } from "../../Service/theaterApi";
 import { scriptProducesHtmlSkinWidget } from "./renderers/tavernCompatPipeline";
+import {
+  sanitizeTheaterProtocolOutput,
+  stripScriptCgTags,
+} from "./theaterProtocolSanitizer";
 
 export type OpeningGreetingKind =
   | "narrative"
@@ -57,21 +62,21 @@ function compileRegex(raw: string): RegExp | null {
  */
 export function extractReadableOpeningProse(raw: string): string {
   if (!raw) return "";
-  let s = raw
+  const sanitized = sanitizeTheaterProtocolOutput(raw, {
+    stripVariableUpdates: true,
+  });
+  let s = stripScriptCgTags(sanitized.prose)
     .replace(/\r\n/g, "\n")
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/\{\{\/\/[\s\S]*?\}\}/g, "")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<(?:Global)?UpdateVariable\b[^>]*>[\s\S]*?<\/(?:Global)?UpdateVariable>/gi, "")
     .replace(/<initvar\b[^>]*>[\s\S]*?<\/initvar>/gi, "")
-    .replace(/<JSONPatch\b[^>]*>[\s\S]*?<\/JSONPatch>/gi, "")
-    .replace(/<status\b[^>]*>[\s\S]*?<\/status>/gi, "")
-    .replace(/<think(?:ing|_nya)?\b[^>]*>[\s\S]*?<\/think(?:ing|_nya)?>/gi, "")
+    .replace(/<(?:status|status_block|status_panel|status_bar|option_list)\b[^>]*>[\s\S]*?<\/(?:status|status_block|status_panel|status_bar|option_list)\s*>/gi, "")
     .replace(/```(?:html|htm|xml|yaml|yml|json|css|js|javascript)?[\s\S]*?```/gi, "")
     .replace(/<(?:StatusPlaceHolderImpl|OpeningPlaceHolder|OpeningPagePlaceHolder|MesuOpeningPagePlaceHolder|LineSelectPlaceHolder|IdentityMenu|IdentityPick)\b[^>]*\/?>/gi, "")
     .replace(/<\/?(?:正文|剧情|内容|开场白|开场|故事|序章)\s*>/g, "\n")
-    .replace(/<\/?(?:game|content|main|body|html|div|section|article|header|footer|p|br|span|font|center|b|strong|i|em|u|s|del|blockquote|hr|ul|ol|li|h[1-6]|table|tr|td|th|thead|tbody|details|summary|a|img)\b[^>]*>/gi, "\n")
+    .replace(/<\/?(?:game|game_content|maintext|story_body|content|main|body|html|div|section|article|header|footer|p|br|span|font|center|b|strong|i|em|u|s|del|blockquote|hr|ul|ol|li|h[1-6]|table|tr|td|th|thead|tbody|details|summary|a|img)\b[^>]*>/gi, "\n")
     .replace(/<[A-Za-z][A-Za-z0-9_-]*(?:\s[^>]*)?\/?>/g, "")
     .replace(/<\/[A-Za-z][A-Za-z0-9_-]*>/g, "")
     .replace(/&nbsp;/gi, " ")
@@ -154,6 +159,128 @@ function findMatchedHtmlWidget(
   return fallbackStatus ? { script: fallbackStatus, isStatusOnly: true } : null;
 }
 
+/**
+ * Detects SillyTavern cards whose opening greeting is a host-DOM script marker (e.g. `[[GF_OPENING]]`)
+ * handled by an enabled `tavernHelperScripts` entry that scans `#chat .mes` and mounts an interactive UI.
+ */
+export function findMatchingHostOpeningScript(
+  raw: string,
+  helperScripts?: TheaterTavernHelperScript[] | null,
+): { marker: string; script: TheaterTavernHelperScript } | null {
+  if (!raw || !Array.isArray(helperScripts) || helperScripts.length === 0) return null;
+  const markerMatch = raw.match(/\[\[[A-Za-z0-9_:-]{3,64}\]\]/);
+  if (!markerMatch) return null;
+  const marker = markerMatch[0];
+  for (const sc of helperScripts) {
+    if (!sc?.enabled || !sc.content) continue;
+    if (!sc.content.includes(marker)) continue;
+    // Must actually mount UI DOM rather than merely skipping the marker during message counting.
+    const mountsUi =
+      /(?:createElement|innerHTML|appendChild|insertAdjacentHTML)\b/.test(sc.content) &&
+      /(?:querySelectorAll|querySelector)\s*\([^)]*(?:\.mes|mesid|#chat)/i.test(sc.content);
+    if (mountsUi) {
+      return { marker, script: sc };
+    }
+  }
+  return null;
+}
+
+const HOST_STATUS_EXPLICIT_NAME_RE =
+  /状态栏|状态面板|状态卡|status[_ -]?(?:bar|panel|hud)|\bhud\b/i;
+
+const HOST_STATUS_SECONDARY_NAME_RE =
+  /原生渲染|原生流式前端引擎|前端引擎|核心/i;
+
+const HOST_STATUS_NON_STATUS_NAME_RE =
+  /(?:^mvu\b|\bmvu\s*\(|变量结构|变量管理|变量初始化|schema|var_update|开局|选角|主页增强|小手机|悬浮手机|手机悬浮窗|悬浮球|图库|立绘联动|头像注入|对白美化|正文美化|全局界面美化|世界书wiki|数据库|可视化前端|商城与任务|狗链)/i;
+
+/**
+ * Detects an enabled `tavernHelperScripts` entry that implements a native host-DOM status bar / HUD
+ * mounted into `#chat`, `.mes_text`, `#ntr-hud-preview-host`, or a Shadow DOM host when the card has
+ * no HTML status regex. Strictly excludes pure MVU variable-schema / `var_update` / opening-only /
+ * floating-phone / gallery helper scripts.
+ */
+export function findMatchingHostStatusScript(
+  helperScripts?: TheaterTavernHelperScript[] | null,
+): TheaterTavernHelperScript | null {
+  if (!Array.isArray(helperScripts) || helperScripts.length === 0) return null;
+
+  let bestScript: TheaterTavernHelperScript | null = null;
+  let bestScore = -1;
+
+  for (const sc of helperScripts) {
+    if (!sc?.enabled || !sc.content) continue;
+    const content = sc.content;
+    if (content.length < 400) continue;
+
+    const name = (sc.name ?? "").trim();
+    const hasExplicitStatusName = HOST_STATUS_EXPLICIT_NAME_RE.test(name);
+
+    // Reject pure MVU schema / variable-update / opening-only / phone / gallery scripts unless
+    // explicitly named as a status bar.
+    if (!hasExplicitStatusName && HOST_STATUS_NON_STATUS_NAME_RE.test(name)) {
+      continue;
+    }
+
+    // Reject pure MVU schema registration scripts that do not implement a host HUD.
+    if (
+      /register(?:Mvu|Variable)Schema\b/.test(content) &&
+      !hasExplicitStatusName &&
+      !/(?:ntr-hud-preview-host|mountHUD|status_panel)/i.test(content)
+    ) {
+      continue;
+    }
+
+    // Reject opening-only marker scripts (e.g. `[[GF_OPENING]]`).
+    if (
+      !hasExplicitStatusName &&
+      /\[\[[A-Z0-9_:-]{3,64}\]\]/.test(content) &&
+      !/mountHUD|status_panel|ntr-hud-preview-host/i.test(content)
+    ) {
+      continue;
+    }
+
+    // Must actively create/mount DOM UI.
+    const createsDom =
+      /(?:createElement|innerHTML|appendChild|insertAdjacentHTML|attachShadow)\b/.test(content);
+    if (!createsDom) continue;
+
+    // Must target SillyTavern host chat/message containers or a dedicated HUD preview host.
+    const targetsHostChatDom =
+      /(?:#chat\b|getElementById\s*\(\s*['"](?:chat|ntr-hud-preview-host)['"]\s*\)|\.mes_text\b|querySelector(?:All)?\s*\([^)]*(?:#chat|\.mes\b|\.mes_text))/i.test(
+        content,
+      );
+    if (!targetsHostChatDom) continue;
+
+    const hasPreviewHost = /ntr-hud-preview-host/i.test(content);
+    const hasShadowDom = /attachShadow\s*\(/.test(content);
+    const hasHudContentSignal =
+      /(?:mountHUD|status_panel|ntr-hud-preview-host|shwy-sc-box|shwy-sc-mount|tw-bar-holder|status[_-]?bar|状态栏)/i.test(
+        content,
+      );
+    const hasSecondaryName = HOST_STATUS_SECONDARY_NAME_RE.test(name);
+
+    if (!hasExplicitStatusName && !hasHudContentSignal && !hasSecondaryName) {
+      continue;
+    }
+
+    // Score candidates so explicit status bar scripts always win over secondary interaction scripts.
+    let score = 0;
+    if (hasExplicitStatusName) score += 100;
+    if (hasPreviewHost) score += 40;
+    if (hasHudContentSignal) score += 30;
+    if (hasSecondaryName) score += 20;
+    if (hasShadowDom) score += 10;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestScript = sc;
+    }
+  }
+
+  return bestScript;
+}
+
 function inferOpeningTitle(
   readable: string,
   ordinal: number,
@@ -218,11 +345,15 @@ export function classifyCardOpenings(
     const rawTrimmed = raw.trim();
     const rawSnippet = rawTrimmed.replace(/\s+/g, " ").slice(0, 120);
     const matchedWidget = findMatchedHtmlWidget(raw, allRegexScripts);
+    const matchedHostOpening =
+      !matchedWidget || matchedWidget.isStatusOnly
+        ? findMatchingHostOpeningScript(raw, card.tavernHelperScripts)
+        : null;
     const hasInlineHtml = rawContainsInlineHtmlUi(raw);
     const isShortPlaceholder =
       compactReadable.length < 28 || looksLikePlaceholderTokenOnly(compactReadable);
     const isExplicitInteractiveLauncher =
-      Boolean(matchedWidget && !matchedWidget.isStatusOnly) &&
+      (Boolean(matchedWidget && !matchedWidget.isStatusOnly) || Boolean(matchedHostOpening)) &&
       (isShortPlaceholder ||
         /^【(?:跳转页|主页|开局|选角|菜单|选择|首页)】/.test(rawTrimmed));
 
@@ -233,7 +364,7 @@ export function classifyCardOpenings(
       kind = "interactive_launcher";
     } else if (!isShortPlaceholder) {
       kind = "narrative";
-    } else if (matchedWidget || hasInlineHtml) {
+    } else if (matchedWidget || matchedHostOpening || hasInlineHtml) {
       kind = "interactive_launcher";
     } else if (!isTechnicalPlaceholder && compactReadable.length >= 2) {
       kind = "prompt_seed";
@@ -250,7 +381,9 @@ export function classifyCardOpenings(
             ? "AI 触发开局"
             : "仅占位符·无正文";
 
-    const title = inferOpeningTitle(readable, ordinal, kind, matchedWidget?.script.name);
+    const effectiveWidgetName =
+      matchedHostOpening?.script.name || matchedWidget?.script.name;
+    const title = inferOpeningTitle(readable, ordinal, kind, effectiveWidgetName);
 
     let previewSnippet: string;
     if (kind === "narrative") {
@@ -277,7 +410,7 @@ export function classifyCardOpenings(
       previewSnippet,
       fullReadableText: readable,
       rawSnippet,
-      matchedWidgetName: matchedWidget?.script.name,
+      matchedWidgetName: effectiveWidgetName,
       proseCharCount: compactReadable.length,
     };
   });

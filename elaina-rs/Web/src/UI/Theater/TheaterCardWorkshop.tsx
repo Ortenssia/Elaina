@@ -207,6 +207,8 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
     JSON.parse(JSON.stringify(initialCard)),
   );
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  const cardLoadSeqRef = useRef(0);
   const [section, setSection] = useState<WorkshopSection>("basic");
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -234,8 +236,11 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   useEffect(() => {
     if (!draft.id || !draft.isSummary || !onEnsureFullCard) return;
     let cancelled = false;
+    const seq = ++cardLoadSeqRef.current;
     void onEnsureFullCard(draft.id).then((full) => {
-      if (cancelled || !full || full.isSummary) return;
+      if (cancelled || seq !== cardLoadSeqRef.current || dirtyRef.current || !full || full.isSummary) {
+        return;
+      }
       setDraft(JSON.parse(JSON.stringify(full)));
       setSelectedLoreId(full.lorebook[0]?.id ?? "");
       setSelectedRegexId(full.regexScripts?.[0]?.id ?? "");
@@ -280,6 +285,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   const mutateDraft = useCallback(
     (updater: (prev: TheaterCharacterCard) => TheaterCharacterCard) => {
       setDraft((prev) => updater(prev));
+      dirtyRef.current = true;
       setDirty(true);
     },
     [],
@@ -311,6 +317,8 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   }, [copilotTurns]);
 
   const loadCardIntoEditor = (card: TheaterCharacterCard) => {
+    cardLoadSeqRef.current += 1;
+    dirtyRef.current = false;
     setDraft(JSON.parse(JSON.stringify(card)));
     setPendingAvatarB64(null);
     setDirty(false);
@@ -319,6 +327,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
   };
 
   useEffect(() => {
+    dirtyRef.current = dirty;
     onDirtyChange?.(dirty);
     return () => {
       onDirtyChange?.(false);
@@ -829,7 +838,9 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
               const found = cards.find((c) => c.id === id);
               if (found && confirmDiscardIfDirty(`切换到「${found.name}」`)) {
                 if (found.isSummary && onEnsureFullCard) {
+                  const seq = ++cardLoadSeqRef.current;
                   void onEnsureFullCard(found.id).then((full) => {
+                    if (seq !== cardLoadSeqRef.current) return;
                     loadCardIntoEditor(full ?? found);
                   });
                 } else {

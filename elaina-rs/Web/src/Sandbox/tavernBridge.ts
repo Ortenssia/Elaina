@@ -41,32 +41,43 @@ function deepMerge(
   return target;
 }
 
-function extractScope(
-  option?: unknown,
-): { scope: "global" | "chat" | "message" | "character" | "all"; messageId?: number } {
-  if (!option || typeof option !== "object") return { scope: "chat" };
-  const obj = option as Record<string, unknown>;
-  const rawType = String(obj.type ?? obj.scope ?? "chat").trim().toLowerCase();
-  const messageId =
-    typeof obj.message_id === "number"
-      ? obj.message_id
-      : typeof obj.messageId === "number"
-        ? obj.messageId
-        : undefined;
-  if (rawType === "all") return { scope: "all", messageId };
-  if (rawType === "global") return { scope: "global" };
-  if (rawType === "character" || rawType === "char" || rawType === "card") {
-    return { scope: "character" };
+/**
+ * Projects validated/coerced values from `state` back onto ONLY the keys present in `delta`
+ * so targeted `merge` RPCs never overwrite unrelated sibling fields with a full `statData` snapshot.
+ */
+function projectPatchFromState(
+  delta: Record<string, unknown>,
+  state: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, dv] of Object.entries(delta)) {
+    if (!(k in state)) {
+      out[k] = deepClone(dv);
+      continue;
+    }
+    const sv = state[k];
+    if (
+      dv &&
+      typeof dv === "object" &&
+      !Array.isArray(dv) &&
+      sv &&
+      typeof sv === "object" &&
+      !Array.isArray(sv)
+    ) {
+      out[k] = projectPatchFromState(
+        dv as Record<string, unknown>,
+        sv as Record<string, unknown>,
+      );
+    } else {
+      out[k] = deepClone(sv);
+    }
   }
-  if (rawType === "message" || rawType === "floor") {
-    return { scope: "message", messageId };
-  }
-  return { scope: "chat", messageId };
+  return out;
 }
 
 export interface InstalledTavernBridge {
   patchSeed: (nextSeed: Partial<SandboxSeedContext>, partial?: boolean) => void;
-  emitEvent: (name: string, ...args: unknown[]) => void;
+  emitEvent: (name: string, payload?: unknown, args?: unknown[]) => void;
   runPromptReadyHook: (payload: {
     chat: Array<Record<string, unknown>>;
     dryRun?: boolean;
@@ -111,7 +122,7 @@ export function installTavernBridge(
     seed.statData && typeof seed.statData === "object" ? deepClone(seed.statData) : {};
   let localVars: Record<string, unknown> = hydrateVarRecord(seed.variables);
   let globalVarsCache: Record<string, unknown> = hydrateVarRecord(seed.globalVars);
-  let charVarsCache: Record<string, unknown> = {};
+  let charVarsCache: Record<string, unknown> = hydrateVarRecord(seed.charVars);
   let chatMessages: SandboxSeedChatMessage[] = Array.isArray(seed.chatMessages)
     ? deepClone(seed.chatMessages)
     : [];
@@ -123,6 +134,36 @@ export function installTavernBridge(
     typeof seed.lastMessageId === "number"
       ? seed.lastMessageId
       : Math.max(0, chatMessages.length - 1);
+
+  const resolveRawMessageId = (raw: unknown): number | undefined => {
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    if (typeof raw === "string") {
+      const trimmed = raw.trim().toLowerCase();
+      if (trimmed === "latest" || trimmed === "last") return lastMessageId;
+      if (trimmed === "current") return currentMessageId;
+      if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
+    }
+    return undefined;
+  };
+
+  const extractScope = (
+    option?: unknown,
+  ): { scope: "global" | "chat" | "message" | "character" | "all"; messageId?: number } => {
+    if (!option || typeof option !== "object") return { scope: "chat" };
+    const obj = option as Record<string, unknown>;
+    const rawType = String(obj.type ?? obj.scope ?? "chat").trim().toLowerCase();
+    const messageId =
+      resolveRawMessageId(obj.message_id) ?? resolveRawMessageId(obj.messageId);
+    if (rawType === "all") return { scope: "all", messageId };
+    if (rawType === "global") return { scope: "global" };
+    if (rawType === "character" || rawType === "char" || rawType === "card") {
+      return { scope: "character" };
+    }
+    if (rawType === "message" || rawType === "floor") {
+      return { scope: "message", messageId };
+    }
+    return { scope: "chat", messageId };
+  };
 
   const listeners = new Map<string, EventCallback[]>();
 
@@ -153,6 +194,197 @@ export function installTavernBridge(
 
   let inFlightGlobalWrites = 0;
   let inFlightLocalWrites = 0;
+  let hasDeferredLocalSeedSync = false;
+  let hasDeferredGlobalSeedSync = false;
+
+  const reconcileLocalVarsFromSeed = () => {
+    let varsChanged = false;
+    let statChanged = false;
+    const prevStat = deepClone(statData);
+    if (seed.statData && typeof seed.statData === "object") {
+      let nextStat = deepClone(seed.statData);
+      const applied = applyRegisteredMvuSchemas(nextStat);
+      if (applied.changed) nextStat = applied.next;
+      if (JSON.stringify(nextStat) !== JSON.stringify(statData)) {
+        statData = nextStat;
+        statChanged = true;
+      }
+    }
+    if (seed.variables && typeof seed.variables === "object") {
+      const nextLocal = hydrateVarRecord(seed.variables);
+      if (JSON.stringify(nextLocal) !== JSON.stringify(localVars)) {
+        localVars = nextLocal;
+        varsChanged = true;
+      }
+    }
+    if (varsChanged || statChanged) {
+      emitFromHost("variables_updated", buildVarEnvelope("chat"));
+    }
+    if (statChanged) {
+      emitMvuUpdateEnded(statData, prevStat, false);
+    }
+  };
+
+  const reconcileGlobalVarsFromSeed = () => {
+    if (seed.globalVars && typeof seed.globalVars === "object") {
+      const nextGlobal = hydrateVarRecord(seed.globalVars);
+      if (JSON.stringify(nextGlobal) !== JSON.stringify(globalVarsCache)) {
+        globalVarsCache = nextGlobal;
+        emitFromHost("variables_updated", buildVarEnvelope("global"));
+      }
+    }
+  };
+
+  const absorbVariablesBatchResult = (res: unknown) => {
+    if (!res || typeof res !== "object") return;
+    const obj = res as {
+      activeStatData?: Record<string, unknown>;
+      session?: { variables?: Record<string, string> };
+      globalVars?: Record<string, string>;
+    };
+    if (obj.activeStatData && typeof obj.activeStatData === "object") {
+      seed.statData = deepClone(obj.activeStatData);
+      hasDeferredLocalSeedSync = true;
+    }
+    if (obj.session?.variables && typeof obj.session.variables === "object") {
+      seed.variables = deepClone(obj.session.variables);
+      hasDeferredLocalSeedSync = true;
+    }
+    if (obj.globalVars && typeof obj.globalVars === "object") {
+      seed.globalVars = deepClone(obj.globalVars);
+      hasDeferredGlobalSeedSync = true;
+    }
+  };
+
+  const finishLocalWrite = () => {
+    inFlightLocalWrites = Math.max(0, inFlightLocalWrites - 1);
+    if (inFlightLocalWrites === 0 && hasDeferredLocalSeedSync) {
+      hasDeferredLocalSeedSync = false;
+      reconcileLocalVarsFromSeed();
+    }
+  };
+
+  const finishGlobalWrite = () => {
+    inFlightGlobalWrites = Math.max(0, inFlightGlobalWrites - 1);
+    if (inFlightGlobalWrites === 0 && hasDeferredGlobalSeedSync) {
+      hasDeferredGlobalSeedSync = false;
+      reconcileGlobalVarsFromSeed();
+    }
+  };
+
+  const resolveMessageIndex = (messageId?: number): number | undefined => {
+    if (typeof messageId !== "number" || !Number.isFinite(messageId)) return undefined;
+    return messageId < 0 ? chatMessages.length + messageId : messageId;
+  };
+
+  type RegisteredMvuSchema = {
+    parse?: (input: unknown) => unknown;
+    safeParse?: (
+      input: unknown,
+    ) => { success: true; data: unknown } | { success: false; error?: unknown };
+    shape?: Record<string, unknown>;
+    _shape?: Record<string, unknown>;
+    _minNum?: number;
+    _maxNum?: number;
+    _hasCatch?: boolean;
+  };
+  const registeredMvuSchemas: RegisteredMvuSchema[] = [];
+
+  const applySchemaResilient = (
+    schema: RegisteredMvuSchema,
+    input: Record<string, unknown>,
+  ): Record<string, unknown> => {
+    if (typeof schema.safeParse === "function") {
+      const direct = schema.safeParse(input);
+      if (direct?.success && direct.data && typeof direct.data === "object" && !Array.isArray(direct.data)) {
+        return deepClone(direct.data as Record<string, unknown>);
+      }
+    }
+    const shape = schema.shape ?? schema._shape;
+    if (!shape || typeof shape !== "object") {
+      return input;
+    }
+    const out: Record<string, unknown> = { ...input };
+    for (const [key, rawField] of Object.entries(shape)) {
+      const field = rawField as RegisteredMvuSchema | undefined;
+      if (!field || typeof field.safeParse !== "function") continue;
+      const curVal = out[key];
+      const res = field.safeParse(curVal);
+      if (res?.success) {
+        if (res.data !== undefined || key in out) {
+          out[key] = deepClone(res.data);
+        }
+        continue;
+      }
+      // Graceful MVU recovery: clamp out-of-range numbers when `.min/.max` failed without `.catch()`
+      if (
+        typeof curVal === "number" &&
+        Number.isFinite(curVal) &&
+        !field._hasCatch &&
+        (field._minNum !== undefined || field._maxNum !== undefined)
+      ) {
+        let clamped = curVal;
+        if (field._minNum !== undefined) clamped = Math.max(field._minNum, clamped);
+        if (field._maxNum !== undefined) clamped = Math.min(field._maxNum, clamped);
+        const recheck = field.safeParse(clamped);
+        out[key] = recheck?.success ? recheck.data : clamped;
+        continue;
+      }
+      const nestedShape = field.shape ?? field._shape;
+      if (nestedShape && curVal && typeof curVal === "object" && !Array.isArray(curVal)) {
+        out[key] = applySchemaResilient(field, curVal as Record<string, unknown>);
+        continue;
+      }
+      if (curVal === undefined) {
+        const defRes = field.safeParse(undefined);
+        if (defRes?.success && defRes.data !== undefined) {
+          out[key] = deepClone(defRes.data);
+        }
+      }
+    }
+    return out;
+  };
+
+  const applyRegisteredMvuSchemas = (
+    current: Record<string, unknown>,
+  ): { next: Record<string, unknown>; changed: boolean } => {
+    if (registeredMvuSchemas.length === 0) {
+      return { next: current, changed: false };
+    }
+    const beforeJson = JSON.stringify(current);
+    let working = deepClone(current);
+    for (const schema of registeredMvuSchemas) {
+      try {
+        working = applySchemaResilient(schema, working);
+      } catch (err) {
+        diagnostics.reportError("registerMvuSchema", err);
+      }
+    }
+    const afterJson = JSON.stringify(working);
+    return { next: working, changed: afterJson !== beforeJson };
+  };
+
+  const emitMvuUpdateEnded = (
+    afterStat: Record<string, unknown>,
+    beforeStat: Record<string, unknown>,
+    relay = false,
+  ) => {
+    const afterEnvelope = {
+      stat_data: deepClone(afterStat),
+      display_data: deepClone(afterStat),
+      delta_data: {},
+    };
+    const beforeEnvelope = {
+      stat_data: deepClone(beforeStat),
+    };
+    if (relay) {
+      eventEmit("mvu_variable_update_ended", afterEnvelope, beforeEnvelope);
+      eventEmit("mag_variable_update_ended", afterEnvelope, beforeEnvelope);
+    } else {
+      emitFromHost("mvu_variable_update_ended", afterEnvelope, [afterEnvelope, beforeEnvelope]);
+      emitFromHost("mag_variable_update_ended", afterEnvelope, [afterEnvelope, beforeEnvelope]);
+    }
+  };
 
   const eventEmit = (name: string, ...args: unknown[]) => {
     const list = listeners.get(name)?.slice() ?? [];
@@ -160,9 +392,7 @@ export function installTavernBridge(
       try {
         cb(...args);
       } catch (err) {
-        diagnostics.recordScriptError(
-          `Event '${name}' listener error: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        diagnostics.reportError(`Event:${name}`, err);
       }
     }
     // Relay card-defined custom events (e.g. `rong_yan_portrait_versions_changed`) across sibling iframes.
@@ -170,25 +400,31 @@ export function installTavernBridge(
       name &&
       name !== "variables_updated" &&
       name !== "mvu_variable_update_ended" &&
+      name !== "mag_variable_update_ended" &&
       name !== "lorebook_updated"
     ) {
       rpc.post({
         type: "elaina_sandbox_custom_event",
         eventName: name,
         payload: args.length <= 1 ? args[0] : args,
+        args,
       });
     }
   };
 
-  const emitFromHost = (name: string, payload?: unknown) => {
+  const emitFromHost = (name: string, payload?: unknown, args?: unknown[]) => {
     const list = listeners.get(name)?.slice() ?? [];
     for (const cb of list) {
       try {
-        cb(payload);
+        if (Array.isArray(args)) {
+          cb(...args);
+        } else if (payload !== undefined) {
+          cb(payload);
+        } else {
+          cb();
+        }
       } catch (err) {
-        diagnostics.recordScriptError(
-          `Event '${name}' listener error: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        diagnostics.reportError(`Event:${name}`, err);
       }
     }
   };
@@ -241,18 +477,37 @@ export function installTavernBridge(
   const replaceVariables = (vars: Record<string, unknown>, option?: unknown) => {
     const { scope, messageId } = extractScope(option);
     if (vars && typeof vars === "object") {
-      let touchesStatData = false;
+      const prevStat = deepClone(statData);
+      const resolvedMsgIdx = resolveMessageIndex(messageId);
+      const targetsActiveMessage =
+        resolvedMsgIdx === undefined || resolvedMsgIdx === currentMessageId;
+      let touchesActiveStatData = false;
+      let messageTargetStat: Record<string, unknown> | null = null;
+
       if (scope === "global") {
         globalVarsCache = deepClone(vars);
         inFlightGlobalWrites += 1;
       } else if (scope === "character") {
         charVarsCache = deepClone(vars);
       } else if (scope === "message") {
-        statData =
+        const nextMsgStat =
           vars.stat_data && typeof vars.stat_data === "object"
             ? deepClone(vars.stat_data as Record<string, unknown>)
             : deepClone(vars);
-        touchesStatData = true;
+        const applied = applyRegisteredMvuSchemas(nextMsgStat);
+        const finalMsgStat = applied.changed ? applied.next : nextMsgStat;
+        messageTargetStat = finalMsgStat;
+        if (targetsActiveMessage) {
+          statData = finalMsgStat;
+          touchesActiveStatData = true;
+        }
+        const targetIdx = resolvedMsgIdx ?? currentMessageId;
+        if (chatMessages[targetIdx]) {
+          chatMessages[targetIdx].data = {
+            ...(chatMessages[targetIdx].data ?? {}),
+            stat_data: deepClone(finalMsgStat),
+          };
+        }
         inFlightLocalWrites += 1;
       } else {
         // Chat scope: non-`stat_data` keys live in `localVars`; only explicit `stat_data` updates MVU statData.
@@ -260,19 +515,41 @@ export function installTavernBridge(
         for (const [k, v] of Object.entries(vars)) {
           if (k === "stat_data" && v && typeof v === "object") {
             statData = deepClone(v as Record<string, unknown>);
-            touchesStatData = true;
+            touchesActiveStatData = true;
           } else if (k !== "stat_data") {
             localVars[k] = deepClone(v);
           }
         }
+        if (touchesActiveStatData) {
+          const applied = applyRegisteredMvuSchemas(statData);
+          if (applied.changed) {
+            statData = applied.next;
+          }
+          if (resolvedMsgIdx !== undefined && chatMessages[resolvedMsgIdx]) {
+            chatMessages[resolvedMsgIdx].data = {
+              ...(chatMessages[resolvedMsgIdx].data ?? {}),
+              stat_data: deepClone(statData),
+            };
+          }
+        }
         inFlightLocalWrites += 1;
       }
+
+      const rpcVars =
+        touchesActiveStatData && scope === "chat"
+          ? { ...deepClone(vars), stat_data: deepClone(statData) }
+          : scope === "message" && messageTargetStat
+            ? { stat_data: deepClone(messageTargetStat) }
+            : deepClone(vars);
       void rpc
         .request("variables.batch", {
-          ops: [{ op: "replace", scope, messageId, vars: deepClone(vars) }],
+          ops: [{ op: "replace", scope, messageId, vars: rpcVars }],
+        })
+        .then((res) => {
+          absorbVariablesBatchResult(res);
         })
         .catch(() => {
-          if (touchesStatData) {
+          if (touchesActiveStatData) {
             rpc.post({
               type: "elaina_th_update_vars",
               statData: deepClone(statData),
@@ -281,78 +558,136 @@ export function installTavernBridge(
           }
         })
         .finally(() => {
-          if (scope === "global") inFlightGlobalWrites = Math.max(0, inFlightGlobalWrites - 1);
+          if (scope === "global") finishGlobalWrite();
           else if (scope === "chat" || scope === "message") {
-            inFlightLocalWrites = Math.max(0, inFlightLocalWrites - 1);
+            finishLocalWrite();
           }
         });
-      eventEmit("variables_updated", buildVarEnvelope(scope));
-      if (touchesStatData) {
-        eventEmit("mvu_variable_update_ended", { stat_data: deepClone(statData) });
+      eventEmit("variables_updated", buildVarEnvelope(scope, messageId));
+      if (touchesActiveStatData) {
+        emitMvuUpdateEnded(statData, prevStat, false);
       }
     }
-    return buildVarEnvelope(scope);
+    return buildVarEnvelope(scope, messageId);
   };
 
   const insertOrAssignVariables = (patch: Record<string, unknown>, option?: unknown) => {
     const { scope, messageId } = extractScope(option);
     if (patch && typeof patch === "object") {
-      let touchesStatData = false;
+      const prevStat = deepClone(statData);
+      const resolvedMsgIdx = resolveMessageIndex(messageId);
+      const targetsActiveMessage =
+        resolvedMsgIdx === undefined || resolvedMsgIdx === currentMessageId;
+      let touchesActiveStatData = false;
+      let deltaStatPatch: Record<string, unknown> | null = null;
+
       if (scope === "global") {
         deepMerge(globalVarsCache, deepClone(patch));
         inFlightGlobalWrites += 1;
       } else if (scope === "character") {
         deepMerge(charVarsCache, deepClone(patch));
       } else if (scope === "message") {
-        const nextPatch =
+        const rawDelta =
           patch.stat_data && typeof patch.stat_data === "object"
-            ? (patch.stat_data as Record<string, unknown>)
-            : patch;
-        deepMerge(statData, nextPatch);
-        touchesStatData = true;
+            ? deepClone(patch.stat_data as Record<string, unknown>)
+            : deepClone(patch);
+        if (targetsActiveMessage) {
+          deepMerge(statData, rawDelta);
+          const applied = applyRegisteredMvuSchemas(statData);
+          if (applied.changed) statData = applied.next;
+          touchesActiveStatData = true;
+          deltaStatPatch = projectPatchFromState(rawDelta, statData);
+          const targetIdx = resolvedMsgIdx ?? currentMessageId;
+          if (chatMessages[targetIdx]) {
+            chatMessages[targetIdx].data = {
+              ...(chatMessages[targetIdx].data ?? {}),
+              stat_data: deepClone(statData),
+            };
+          }
+        } else {
+          const baseMsgStat = resolveMessageStatData(messageId);
+          deepMerge(baseMsgStat, rawDelta);
+          const applied = applyRegisteredMvuSchemas(baseMsgStat);
+          const finalMsgStat = applied.changed ? applied.next : baseMsgStat;
+          deltaStatPatch = projectPatchFromState(rawDelta, finalMsgStat);
+          if (resolvedMsgIdx !== undefined && chatMessages[resolvedMsgIdx]) {
+            chatMessages[resolvedMsgIdx].data = {
+              ...(chatMessages[resolvedMsgIdx].data ?? {}),
+              stat_data: deepClone(finalMsgStat),
+            };
+          }
+        }
         inFlightLocalWrites += 1;
       } else {
         for (const [k, v] of Object.entries(patch)) {
           if (k === "stat_data" && v && typeof v === "object") {
-            deepMerge(statData, deepClone(v as Record<string, unknown>));
-            touchesStatData = true;
+            const rawDelta = deepClone(v as Record<string, unknown>);
+            deepMerge(statData, rawDelta);
+            touchesActiveStatData = true;
+            deltaStatPatch = rawDelta;
           } else if (k !== "stat_data") {
             localVars[k] = deepClone(v);
           }
         }
+        if (touchesActiveStatData && deltaStatPatch) {
+          const applied = applyRegisteredMvuSchemas(statData);
+          if (applied.changed) {
+            statData = applied.next;
+          }
+          deltaStatPatch = projectPatchFromState(deltaStatPatch, statData);
+          if (resolvedMsgIdx !== undefined && chatMessages[resolvedMsgIdx]) {
+            chatMessages[resolvedMsgIdx].data = {
+              ...(chatMessages[resolvedMsgIdx].data ?? {}),
+              stat_data: deepClone(statData),
+            };
+          }
+        }
         inFlightLocalWrites += 1;
       }
+
+      const rpcVars =
+        scope === "chat" && deltaStatPatch
+          ? { ...deepClone(patch), stat_data: deltaStatPatch }
+          : scope === "message" && deltaStatPatch
+            ? { stat_data: deltaStatPatch }
+            : deepClone(patch);
       void rpc
         .request("variables.batch", {
-          ops: [{ op: "merge", scope, messageId, vars: deepClone(patch) }],
+          ops: [{ op: "merge", scope, messageId, vars: rpcVars }],
+        })
+        .then((res) => {
+          absorbVariablesBatchResult(res);
         })
         .catch(() => {
-          if (touchesStatData) {
+          if (touchesActiveStatData && deltaStatPatch) {
             rpc.post({
               type: "elaina_th_update_vars",
-              statData: deepClone(statData),
+              statData: deltaStatPatch,
               merge: true,
             });
           }
         })
         .finally(() => {
-          if (scope === "global") inFlightGlobalWrites = Math.max(0, inFlightGlobalWrites - 1);
+          if (scope === "global") finishGlobalWrite();
           else if (scope === "chat" || scope === "message") {
-            inFlightLocalWrites = Math.max(0, inFlightLocalWrites - 1);
+            finishLocalWrite();
           }
         });
-      eventEmit("variables_updated", buildVarEnvelope(scope));
-      if (touchesStatData) {
-        eventEmit("mvu_variable_update_ended", { stat_data: deepClone(statData) });
+      eventEmit("variables_updated", buildVarEnvelope(scope, messageId));
+      if (touchesActiveStatData) {
+        emitMvuUpdateEnded(statData, prevStat, false);
       }
     }
-    return buildVarEnvelope(scope);
+    return buildVarEnvelope(scope, messageId);
   };
 
   const deleteVariable = (path: string, option?: unknown): boolean => {
     const { scope, messageId } = extractScope(option);
     if (typeof path !== "string" || !path) return false;
     let deletedLocally = false;
+    const resolvedMsgIdx = resolveMessageIndex(messageId);
+    const targetsActiveMessage =
+      resolvedMsgIdx === undefined || resolvedMsgIdx === currentMessageId;
     if (scope === "global") {
       deletedLocally = path in globalVarsCache;
       delete globalVarsCache[path];
@@ -367,7 +702,11 @@ export function installTavernBridge(
     ) {
       const clean = path.replace(/^stat_data[./]/, "");
       const segs = clean.split(/[./]/).filter(Boolean);
-      let cur: Record<string, unknown> | undefined = statData;
+      const targetRoot: Record<string, unknown> | undefined =
+        scope === "message" && !targetsActiveMessage && resolvedMsgIdx !== undefined
+          ? (chatMessages[resolvedMsgIdx]?.data?.stat_data as Record<string, unknown> | undefined)
+          : statData;
+      let cur: Record<string, unknown> | undefined = targetRoot;
       for (let i = 0; i < segs.length - 1; i++) {
         if (!cur || typeof cur !== "object") break;
         cur = cur[segs[i]] as Record<string, unknown> | undefined;
@@ -386,11 +725,14 @@ export function installTavernBridge(
       .request("variables.batch", {
         ops: [{ op: "delete", scope, messageId, key: path }],
       })
+      .then((res) => {
+        absorbVariablesBatchResult(res);
+      })
       .catch(() => {})
       .finally(() => {
-        if (scope === "global") inFlightGlobalWrites = Math.max(0, inFlightGlobalWrites - 1);
+        if (scope === "global") finishGlobalWrite();
         else if (scope === "chat" || scope === "message") {
-          inFlightLocalWrites = Math.max(0, inFlightLocalWrites - 1);
+          finishLocalWrite();
         }
       });
     return deletedLocally;
@@ -423,11 +765,36 @@ export function installTavernBridge(
   const getCurrentMessageId = () => currentMessageId;
   const getLastMessageId = () => lastMessageId;
 
-  const getChatMessages = (range?: number | string, _options?: unknown): SandboxSeedChatMessage[] => {
+  const formatMessageOut = (m: SandboxSeedChatMessage): SandboxSeedChatMessage => {
+    const cloned = deepClone(m);
+    const isHidden = Boolean(cloned.is_hidden ?? cloned.hidden ?? false);
+    return {
+      ...cloned,
+      mes: cloned.message,
+      is_hidden: isHidden,
+      hidden: isHidden,
+    };
+  };
+
+  const getChatMessages = (range?: number | string, options?: unknown): SandboxSeedChatMessage[] => {
+    const opt = options && typeof options === "object" ? (options as Record<string, unknown>) : null;
+    const roleFilter = typeof opt?.role === "string" ? opt.role.toLowerCase() : null;
+    const hideFilter = typeof opt?.hide_state === "string" ? opt.hide_state.toLowerCase() : null;
+
+    const filterSlice = (list: SandboxSeedChatMessage[]) =>
+      list
+        .map(formatMessageOut)
+        .filter((m) => {
+          if (roleFilter && roleFilter !== "all" && m.role !== roleFilter) return false;
+          if (hideFilter === "hidden" && !m.is_hidden) return false;
+          if (hideFilter === "unhidden" && m.is_hidden) return false;
+          return true;
+        });
+
     if (typeof range === "number") {
       const idx = range < 0 ? chatMessages.length + range : range;
       const msg = chatMessages[idx];
-      return msg ? [deepClone(msg)] : [];
+      return msg ? filterSlice([msg]) : [];
     }
     if (typeof range === "string") {
       const trimmed = range
@@ -436,7 +803,7 @@ export function installTavernBridge(
         .replace(/\{\{currentMessageId\}\}/gi, String(currentMessageId));
       // Handle single positive or negative numeric index (e.g. "-1", "0", "3") before range split!
       if (/^-?\d+$/.test(trimmed)) {
-        return getChatMessages(Number(trimmed), _options);
+        return getChatMessages(Number(trimmed), options);
       }
       const rangeMatch = trimmed.match(/^(-?\d+)\s*-\s*(-?\d+)$/);
       if (rangeMatch) {
@@ -445,10 +812,10 @@ export function installTavernBridge(
         const lo = Math.max(0, rawLo < 0 ? chatMessages.length + rawLo : rawLo);
         const hi = Math.min(chatMessages.length - 1, rawHi < 0 ? chatMessages.length + rawHi : rawHi);
         if (lo > hi) return [];
-        return deepClone(chatMessages.slice(lo, hi + 1));
+        return filterSlice(chatMessages.slice(lo, hi + 1));
       }
     }
-    return deepClone(chatMessages);
+    return filterSlice(chatMessages);
   };
 
   const setChatMessage = async (
@@ -456,42 +823,75 @@ export function installTavernBridge(
     messageId?: number | string,
     options?: Record<string, unknown>,
   ): Promise<void> => {
-    let targetId =
-      typeof messageId === "number"
-        ? messageId
-        : typeof messageId === "string" && Number.isFinite(Number(messageId))
-          ? Number(messageId)
-          : currentMessageId;
-    let nextText = "";
+    let targetId = resolveRawMessageId(messageId) ?? currentMessageId;
+    let nextText: string | undefined;
     let swipeId =
       options && typeof options === "object" && typeof options.swipe_id === "number"
         ? options.swipe_id
         : undefined;
+    let hiddenFlag: boolean | undefined;
+    let nextStatData: Record<string, unknown> | undefined;
+    let nextSwipes: string[] | undefined;
     if (typeof messageOrFields === "string") {
       nextText = messageOrFields;
     } else if (messageOrFields && typeof messageOrFields === "object") {
       if (typeof messageOrFields.message === "string") nextText = messageOrFields.message;
       else if (typeof messageOrFields.mes === "string") nextText = messageOrFields.mes;
       if (typeof messageOrFields.swipe_id === "number") swipeId = messageOrFields.swipe_id;
+      if (typeof messageOrFields.is_hidden === "boolean") hiddenFlag = messageOrFields.is_hidden;
+      else if (typeof messageOrFields.hidden === "boolean") hiddenFlag = messageOrFields.hidden;
+      if (Array.isArray(messageOrFields.swipes)) {
+        nextSwipes = messageOrFields.swipes.map(String);
+      }
+      const rawData = messageOrFields.data as { stat_data?: unknown } | undefined;
+      if (rawData?.stat_data && typeof rawData.stat_data === "object") {
+        nextStatData = deepClone(rawData.stat_data as Record<string, unknown>);
+      } else if (messageOrFields.stat_data && typeof messageOrFields.stat_data === "object") {
+        nextStatData = deepClone(messageOrFields.stat_data as Record<string, unknown>);
+      }
     }
     if (targetId < 0) targetId = Math.max(0, chatMessages.length + targetId);
     if (chatMessages[targetId]) {
-      if (nextText) chatMessages[targetId].message = nextText;
+      if (nextText !== undefined) {
+        chatMessages[targetId].message = nextText;
+        chatMessages[targetId].mes = nextText;
+      }
       if (typeof swipeId === "number") chatMessages[targetId].swipe_id = swipeId;
+      if (nextSwipes) chatMessages[targetId].swipes = nextSwipes;
+      if (hiddenFlag !== undefined) {
+        chatMessages[targetId].is_hidden = hiddenFlag;
+        chatMessages[targetId].hidden = hiddenFlag;
+      }
+      if (nextStatData) {
+        chatMessages[targetId].data = {
+          ...(chatMessages[targetId].data ?? {}),
+          stat_data: nextStatData,
+        };
+      }
     }
     try {
       await rpc.request("messages.batch", {
-        ops: [{ op: "set", messageId: targetId, message: nextText, swipeId }],
+        ops: [
+          {
+            op: "set",
+            messageId: targetId,
+            ...(nextText !== undefined ? { message: nextText } : {}),
+            ...(typeof swipeId === "number" ? { swipeId } : {}),
+            ...(hiddenFlag !== undefined ? { hidden: hiddenFlag } : {}),
+            ...(nextStatData ? { statData: nextStatData } : {}),
+          },
+        ],
       });
     } catch {
       rpc.post({
         type: "elaina_th_set_message",
         messageId: targetId,
-        message: nextText,
+        message: nextText ?? "",
         swipeId,
       });
     }
     eventEmit("message_edited", targetId);
+    eventEmit("message_updated", targetId);
     if (typeof swipeId === "number") eventEmit("message_swiped", targetId);
   };
 
@@ -500,24 +900,74 @@ export function installTavernBridge(
     options?: Record<string, unknown>,
   ): Promise<void> => {
     if (!Array.isArray(updates) || updates.length === 0) return;
-    const ops = updates
-      .filter((item) => item && typeof item === "object")
-      .map((item) => {
-        const mid = typeof item.message_id === "number" ? item.message_id : currentMessageId;
-        const msg =
-          typeof item.message === "string"
-            ? item.message
-            : typeof item.mes === "string"
-              ? item.mes
-              : undefined;
-        const swipeId =
-          typeof item.swipe_id === "number"
-            ? item.swipe_id
-            : typeof options?.swipe_id === "number"
-              ? (options.swipe_id as number)
-              : undefined;
-        return { op: "set", messageId: mid, message: msg, swipeId };
+    const ops: Array<Record<string, unknown>> = [];
+    const editedIds: number[] = [];
+    const swipedIds: number[] = [];
+    for (const item of updates) {
+      if (!item || typeof item !== "object") continue;
+      let mid = typeof item.message_id === "number" ? item.message_id : currentMessageId;
+      if (mid < 0) mid = Math.max(0, chatMessages.length + mid);
+      const msg =
+        typeof item.message === "string"
+          ? item.message
+          : typeof item.mes === "string"
+            ? item.mes
+            : undefined;
+      const swipeId =
+        typeof item.swipe_id === "number"
+          ? item.swipe_id
+          : typeof options?.swipe_id === "number"
+            ? (options.swipe_id as number)
+            : undefined;
+      const hidden =
+        typeof item.is_hidden === "boolean"
+          ? item.is_hidden
+          : typeof item.hidden === "boolean"
+            ? item.hidden
+            : undefined;
+      const swipes = Array.isArray(item.swipes) ? item.swipes.map(String) : undefined;
+      const rawData = item.data as { stat_data?: unknown } | undefined;
+      const statPatch =
+        rawData?.stat_data && typeof rawData.stat_data === "object"
+          ? deepClone(rawData.stat_data as Record<string, unknown>)
+          : item.stat_data && typeof item.stat_data === "object"
+            ? deepClone(item.stat_data as Record<string, unknown>)
+            : undefined;
+      if (chatMessages[mid]) {
+        if (msg !== undefined) {
+          chatMessages[mid].message = msg;
+          chatMessages[mid].mes = msg;
+        }
+        if (typeof swipeId === "number") chatMessages[mid].swipe_id = swipeId;
+        if (swipes) chatMessages[mid].swipes = swipes;
+        if (hidden !== undefined) {
+          chatMessages[mid].is_hidden = hidden;
+          chatMessages[mid].hidden = hidden;
+        }
+        if (statPatch) {
+          chatMessages[mid].data = {
+            ...(chatMessages[mid].data ?? {}),
+            stat_data: statPatch,
+          };
+          if (mid === lastMessageId || mid === currentMessageId) {
+            statData = deepClone(statPatch);
+          }
+        }
+        if (typeof item.name === "string" && item.name.trim()) {
+          chatMessages[mid].name = item.name.trim();
+        }
+      }
+      editedIds.push(mid);
+      if (typeof swipeId === "number") swipedIds.push(mid);
+      ops.push({
+        op: "set",
+        messageId: mid,
+        ...(msg !== undefined ? { message: msg } : {}),
+        ...(typeof swipeId === "number" ? { swipeId } : {}),
+        ...(hidden !== undefined ? { hidden } : {}),
+        ...(statPatch ? { statData: statPatch } : {}),
       });
+    }
     if (ops.length > 0) {
       try {
         await rpc.request("messages.batch", { ops });
@@ -526,6 +976,14 @@ export function installTavernBridge(
           const mid = typeof item.message_id === "number" ? item.message_id : currentMessageId;
           await setChatMessage(item, mid, options);
         }
+        return;
+      }
+      for (const mid of editedIds) {
+        eventEmit("message_edited", mid);
+        eventEmit("message_updated", mid);
+      }
+      for (const mid of swipedIds) {
+        eventEmit("message_swiped", mid);
       }
     }
   };
@@ -537,11 +995,27 @@ export function installTavernBridge(
     const list = Array.isArray(messages) ? messages : messages ? [messages] : [];
     const normalized = list
       .filter((item) => item && typeof item === "object" && typeof item.message === "string")
-      .map((item) => ({
-        role: (item.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
-        message: String(item.message),
-      }));
+      .map((item) => {
+        const customName =
+          typeof item.name === "string" && item.name.trim() ? item.name.trim() : undefined;
+        return {
+          role: (item.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
+          message: String(item.message),
+          ...(customName ? { name: customName } : {}),
+        };
+      });
     if (normalized.length === 0) return;
+    const explicitUserName = normalized.find(
+      (m) =>
+        m.role === "user" &&
+        m.name &&
+        m.name !== "user" &&
+        m.name !== "User" &&
+        m.name !== "主角",
+    )?.name;
+    if (explicitUserName) {
+      seed.personaName = explicitUserName;
+    }
     try {
       await rpc.request("messages.batch", {
         ops: [{ op: "create", messages: normalized }],
@@ -564,6 +1038,110 @@ export function installTavernBridge(
   };
 
   // ── 3. Dynamic Worldbook CRUD (lorebook.batch) ──
+
+  const normalizeWbName = (name?: string | null): string =>
+    String(name ?? "").trim().toLowerCase();
+
+  const localLorebookEntriesCache = new Map<string, Array<Record<string, unknown>>>();
+
+  const ensureWorldbookNameInSeed = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    const norm = normalizeWbName(clean);
+    if (!Array.isArray(seed.worldbookNames)) {
+      seed.worldbookNames = [];
+    }
+    if (!seed.worldbookNames.some((n) => normalizeWbName(n) === norm)) {
+      seed.worldbookNames.push(clean);
+    }
+  };
+
+  const removeWorldbookNameFromSeed = (name: string) => {
+    const norm = normalizeWbName(name);
+    if (!norm) return;
+    if (Array.isArray(seed.worldbookNames)) {
+      seed.worldbookNames = seed.worldbookNames.filter((n) => normalizeWbName(n) !== norm);
+    }
+    if (seed.charWorldbookNames) {
+      const nextAdditional = (seed.charWorldbookNames.additional ?? []).filter(
+        (n) => normalizeWbName(n) !== norm,
+      );
+      const nextPrimary =
+        normalizeWbName(seed.charWorldbookNames.primary) === norm
+          ? (nextAdditional.shift() ?? null)
+          : seed.charWorldbookNames.primary;
+      seed.charWorldbookNames = {
+        primary: nextPrimary,
+        additional: nextAdditional,
+      };
+    }
+    if (Array.isArray(seed.lorebookEntries)) {
+      seed.lorebookEntries = seed.lorebookEntries.filter((e) => normalizeWbName(e.book) !== norm);
+    }
+    localLorebookEntriesCache.delete(norm);
+  };
+
+  const syncSeedLorebookEntries = (
+    worldbookName: string,
+    entries: Array<Record<string, unknown>>,
+  ) => {
+    const clean = worldbookName.trim();
+    if (!clean) return;
+    const norm = normalizeWbName(clean);
+    const cloned = deepClone(entries);
+    localLorebookEntriesCache.set(norm, cloned);
+    const existing = Array.isArray(seed.lorebookEntries) ? seed.lorebookEntries : [];
+    const retained = existing.filter((e) => normalizeWbName(e.book) !== norm);
+    const mapped = cloned.map((e) => ({
+      book: clean,
+      name: String(e?.name ?? e?.comment ?? ""),
+      content: String(e?.content ?? ""),
+    }));
+    seed.lorebookEntries = [...retained, ...mapped];
+  };
+
+  const getCachedLorebookEntries = (
+    worldbookName?: string,
+  ): Array<Record<string, unknown>> => {
+    const targetNorm = normalizeWbName(worldbookName);
+    if (targetNorm && localLorebookEntriesCache.has(targetNorm)) {
+      return deepClone(localLorebookEntriesCache.get(targetNorm)!);
+    }
+    const seedList = Array.isArray(seed.lorebookEntries) ? seed.lorebookEntries : [];
+    if (seedList.length === 0) return [];
+
+    const cardAliases = new Set<string>();
+    const addAlias = (n?: string | null) => {
+      const norm = normalizeWbName(n);
+      if (norm) cardAliases.add(norm);
+    };
+    addAlias(seed.charData?.name);
+    addAlias(seed.charWorldbookNames?.primary);
+    for (const extra of seed.charWorldbookNames?.additional ?? []) {
+      addAlias(extra);
+    }
+
+    const targetIsCardAlias = Boolean(targetNorm && cardAliases.has(targetNorm));
+    const matched = !targetNorm
+      ? seedList
+      : seedList.filter((e) => {
+          const entryBook = normalizeWbName(e.book);
+          if (entryBook === targetNorm) return true;
+          if (targetIsCardAlias && entryBook && cardAliases.has(entryBook)) return true;
+          return false;
+        });
+
+    return matched.map((e, idx) => ({
+      uid: idx,
+      id: `seed_${idx}`,
+      name: e.name,
+      comment: e.name,
+      content: e.content,
+      enabled: true,
+      keys: [],
+      book: e.book,
+    }));
+  };
 
   const getCharWorldbookNames = (
     _charName?: string,
@@ -618,24 +1196,229 @@ export function installTavernBridge(
     return primary ? [primary] : [];
   };
 
+  const getChatWorldbookName = (_scope?: unknown): string | null => {
+    const primary = seed.charWorldbookNames?.primary;
+    if (typeof primary === "string" && primary.trim()) return primary;
+    const first = seed.worldbookNames?.[0];
+    if (typeof first === "string" && first.trim()) return first;
+    return null;
+  };
+
+  const getGlobalWorldbookNames = (): string[] =>
+    Array.isArray(seed.worldbookNames) ? [...seed.worldbookNames] : [];
+
   const getLorebookEntries = async (
     worldbookName?: string,
   ): Promise<Array<Record<string, unknown>>> => {
-    const res = await rpc.request<{ results?: Array<Array<Record<string, unknown>>> }>(
-      "lorebook.batch",
-      { ops: [{ op: "get_entries", worldbookName }] },
-    );
-    return Array.isArray(res?.results?.[0]) ? res.results[0] : [];
+    try {
+      const res = await rpc.request<{ results?: Array<Array<Record<string, unknown>>> }>(
+        "lorebook.batch",
+        { ops: [{ op: "get_entries", worldbookName }] },
+      );
+      const fromRpc = Array.isArray(res?.results?.[0]) ? res.results[0] : [];
+      if (fromRpc.length > 0) {
+        return fromRpc;
+      }
+    } catch {
+      // Fall back to local seed/cache below
+    }
+    return getCachedLorebookEntries(worldbookName);
   };
 
   const setLorebookEntries = async (
     worldbookName: string,
     entries: Array<Record<string, unknown>>,
   ): Promise<void> => {
+    const cleanEntries = Array.isArray(entries) ? deepClone(entries) : [];
+    if (worldbookName && worldbookName.trim()) {
+      ensureWorldbookNameInSeed(worldbookName);
+      syncSeedLorebookEntries(worldbookName, cleanEntries);
+    }
     await rpc.request("lorebook.batch", {
-      ops: [{ op: "set_entries", worldbookName, entries }],
+      ops: [{ op: "set_entries", worldbookName, entries: cleanEntries }],
     });
     eventEmit("lorebook_updated", { worldbookName });
+  };
+
+  const createWorldbook = async (
+    name: string,
+    entries?: Array<Record<string, unknown>>,
+  ): Promise<boolean> => {
+    const cleanName = String(name ?? "").trim();
+    if (!cleanName) return false;
+    ensureWorldbookNameInSeed(cleanName);
+    const hasEntries = Array.isArray(entries) && entries.length > 0;
+    const cleanEntries = hasEntries ? deepClone(entries!) : [];
+    if (hasEntries) {
+      syncSeedLorebookEntries(cleanName, cleanEntries);
+    } else if (!localLorebookEntriesCache.has(normalizeWbName(cleanName))) {
+      localLorebookEntriesCache.set(normalizeWbName(cleanName), []);
+    }
+    const ops: Array<Record<string, unknown>> = [
+      { op: "create_worldbook", worldbookName: cleanName },
+    ];
+    if (hasEntries) {
+      ops.push({ op: "set_entries", worldbookName: cleanName, entries: cleanEntries });
+    }
+    try {
+      await rpc.request("lorebook.batch", { ops });
+    } catch {
+      // Local cache already updated for degraded/offline environments
+    }
+    eventEmit("lorebook_updated", { worldbookName: cleanName });
+    return true;
+  };
+
+  const deleteWorldbook = async (name: string): Promise<boolean> => {
+    const cleanName = String(name ?? "").trim();
+    if (!cleanName) return false;
+    removeWorldbookNameFromSeed(cleanName);
+    try {
+      await rpc.request("lorebook.batch", {
+        ops: [{ op: "delete_worldbook", worldbookName: cleanName }],
+      });
+    } catch {
+      // Local cache already cleaned
+    }
+    eventEmit("lorebook_updated", { worldbookName: cleanName, deleted: true });
+    return true;
+  };
+
+  const createOrReplaceWorldbook = async (
+    name: string,
+    entries?: Array<Record<string, unknown>>,
+  ): Promise<boolean> => {
+    const cleanName = String(name ?? "").trim();
+    if (!cleanName) return false;
+    const cleanEntries = Array.isArray(entries) ? deepClone(entries) : [];
+    ensureWorldbookNameInSeed(cleanName);
+    syncSeedLorebookEntries(cleanName, cleanEntries);
+    const ops: Array<Record<string, unknown>> = [
+      { op: "create_worldbook", worldbookName: cleanName },
+      { op: "set_entries", worldbookName: cleanName, entries: cleanEntries },
+    ];
+    try {
+      await rpc.request("lorebook.batch", { ops });
+    } catch {
+      // Local cache already updated
+    }
+    eventEmit("lorebook_updated", { worldbookName: cleanName });
+    return true;
+  };
+
+  const rebindChatWorldbook = async (
+    scopeOrName: unknown,
+    maybeName?: string | null,
+  ): Promise<boolean> => {
+    const rawTarget =
+      maybeName !== undefined
+        ? maybeName
+        : typeof scopeOrName === "string" &&
+            scopeOrName.trim().toLowerCase() !== "current" &&
+            scopeOrName.trim().toLowerCase() !== "chat"
+          ? scopeOrName
+          : null;
+    const targetName =
+      typeof rawTarget === "string" && rawTarget.trim() ? rawTarget.trim() : null;
+
+    const prevPrimary = seed.charWorldbookNames?.primary ?? null;
+    const prevAdditional = Array.isArray(seed.charWorldbookNames?.additional)
+      ? [...seed.charWorldbookNames.additional]
+      : [];
+
+    if (targetName) {
+      const targetNorm = normalizeWbName(targetName);
+      const nextAdditional: string[] = [];
+      const pushExtra = (n?: string | null) => {
+        const trimmed = (n ?? "").trim();
+        if (!trimmed) return;
+        const norm = normalizeWbName(trimmed);
+        if (norm === targetNorm) return;
+        if (!nextAdditional.some((x) => normalizeWbName(x) === norm)) {
+          nextAdditional.push(trimmed);
+        }
+      };
+      pushExtra(prevPrimary);
+      for (const extra of prevAdditional) pushExtra(extra);
+      seed.charWorldbookNames = {
+        primary: targetName,
+        additional: nextAdditional,
+      };
+      ensureWorldbookNameInSeed(targetName);
+    } else {
+      seed.charWorldbookNames = {
+        primary: null,
+        additional: prevAdditional,
+      };
+    }
+
+    try {
+      await rpc.request("lorebook.batch", {
+        ops: [{ op: "rebind_chat_worldbook", worldbookName: targetName ?? "" }],
+      });
+    } catch {
+      // Local cache already updated
+    }
+    eventEmit("lorebook_updated", { worldbookName: targetName });
+    return true;
+  };
+
+  const rebindCharWorldbooks = async (
+    scopeOrNames: unknown,
+    maybeNames?:
+      | string[]
+      | { primary?: string | null; additional?: string[] }
+      | null,
+  ): Promise<{ primary: string | null; additional: string[] }> => {
+    const spec = maybeNames !== undefined ? maybeNames : scopeOrNames;
+    let primary: string | null = null;
+    const additional: string[] = [];
+    const pushExtra = (n?: string | null) => {
+      const trimmed = (n ?? "").trim();
+      if (!trimmed) return;
+      const norm = normalizeWbName(trimmed);
+      if (primary && normalizeWbName(primary) === norm) return;
+      if (!additional.some((x) => normalizeWbName(x) === norm)) {
+        additional.push(trimmed);
+      }
+    };
+
+    if (Array.isArray(spec)) {
+      const cleaned = spec.map((s) => String(s ?? "").trim()).filter(Boolean);
+      primary = cleaned[0] ?? null;
+      for (let i = 1; i < cleaned.length; i++) pushExtra(cleaned[i]);
+    } else if (spec && typeof spec === "object") {
+      const obj = spec as { primary?: unknown; additional?: unknown };
+      if (typeof obj.primary === "string" && obj.primary.trim()) {
+        primary = obj.primary.trim();
+      }
+      if (Array.isArray(obj.additional)) {
+        for (const item of obj.additional) pushExtra(String(item ?? ""));
+      }
+    } else if (typeof spec === "string" && spec.trim()) {
+      primary = spec.trim();
+    }
+
+    seed.charWorldbookNames = { primary, additional };
+    if (primary) ensureWorldbookNameInSeed(primary);
+    for (const extra of additional) ensureWorldbookNameInSeed(extra);
+
+    const ops: Array<Record<string, unknown>> = [];
+    for (const extra of additional) {
+      ops.push({ op: "create_worldbook", worldbookName: extra });
+    }
+    if (primary) {
+      ops.push({ op: "rebind_chat_worldbook", worldbookName: primary });
+    }
+    if (ops.length > 0) {
+      try {
+        await rpc.request("lorebook.batch", { ops });
+      } catch {
+        // Local cache already updated
+      }
+    }
+    eventEmit("lorebook_updated", { primary, additional });
+    return { primary, additional: [...additional] };
   };
 
   const updateWorldbookWith = async (
@@ -658,22 +1441,94 @@ export function installTavernBridge(
     worldbookName: string,
     entries: Array<Record<string, unknown>>,
   ): Promise<string[]> => {
+    const cleanEntries = Array.isArray(entries) ? deepClone(entries) : [];
     const res = await rpc.request<{ results?: Array<{ createdIds?: string[] }> }>(
       "lorebook.batch",
-      { ops: [{ op: "create_entries", worldbookName, entries }] },
+      { ops: [{ op: "create_entries", worldbookName, entries: cleanEntries }] },
     );
+    const createdIds = Array.isArray(res?.results?.[0]?.createdIds)
+      ? res.results[0].createdIds
+      : [];
+    if (worldbookName && worldbookName.trim() && cleanEntries.length > 0) {
+      ensureWorldbookNameInSeed(worldbookName);
+      const existing = getCachedLorebookEntries(worldbookName);
+      const appended = cleanEntries.map((entry, idx) => ({
+        ...entry,
+        ...(createdIds[idx] ? { id: createdIds[idx] } : {}),
+      }));
+      syncSeedLorebookEntries(worldbookName, [...existing, ...appended]);
+    }
     eventEmit("lorebook_updated", { worldbookName });
-    return Array.isArray(res?.results?.[0]?.createdIds) ? res.results[0].createdIds : [];
+    return createdIds;
   };
 
   const deleteLorebookEntries = async (
     worldbookName: string,
-    entryIds: Array<string | number>,
-  ): Promise<void> => {
+    entryIdsOrPredicate:
+      | Array<string | number>
+      | string
+      | number
+      | ((
+          entry: Record<string, unknown>,
+          index: number,
+          entries: Array<Record<string, unknown>>,
+        ) => unknown)
+      | null
+      | undefined,
+  ): Promise<{
+    worldbook: Array<Record<string, unknown>>;
+    deleted_entries: Array<Record<string, unknown>>;
+  }> => {
+    if (typeof entryIdsOrPredicate === "function") {
+      const current = await getLorebookEntries(worldbookName);
+      const deleted: Array<Record<string, unknown>> = [];
+      const remaining: Array<Record<string, unknown>> = [];
+      for (let i = 0; i < current.length; i += 1) {
+        const entry = current[i];
+        const matched = await entryIdsOrPredicate(entry, i, current);
+        if (matched) deleted.push(entry);
+        else remaining.push(entry);
+      }
+      if (deleted.length === 0) {
+        return { worldbook: current, deleted_entries: [] };
+      }
+      const ids = deleted
+        .map((e) => String(e.id ?? e.uid ?? ""))
+        .filter((id) => id.length > 0);
+      if (ids.length === deleted.length && ids.length > 0) {
+        await rpc.request("lorebook.batch", {
+          ops: [{ op: "delete_entries", worldbookName, entryIds: ids }],
+        });
+        if (worldbookName && worldbookName.trim()) {
+          syncSeedLorebookEntries(worldbookName, remaining);
+        }
+        eventEmit("lorebook_updated", { worldbookName });
+      } else {
+        await setLorebookEntries(worldbookName, remaining);
+      }
+      return { worldbook: remaining, deleted_entries: deleted };
+    }
+
+    const ids = Array.isArray(entryIdsOrPredicate)
+      ? entryIdsOrPredicate.map(String).filter((id) => id.length > 0)
+      : typeof entryIdsOrPredicate === "string" || typeof entryIdsOrPredicate === "number"
+        ? [String(entryIdsOrPredicate)].filter((id) => id.length > 0)
+        : [];
+    if (ids.length === 0) {
+      return { worldbook: getCachedLorebookEntries(worldbookName), deleted_entries: [] };
+    }
     await rpc.request("lorebook.batch", {
-      ops: [{ op: "delete_entries", worldbookName, entryIds: entryIds.map(String) }],
+      ops: [{ op: "delete_entries", worldbookName, entryIds: ids }],
     });
+    const idSet = new Set(ids);
+    const cachedBefore = getCachedLorebookEntries(worldbookName);
+    const deleted = cachedBefore.filter((e) => idSet.has(String(e.id ?? e.uid ?? "")));
+    const remaining = cachedBefore.filter((e) => !idSet.has(String(e.id ?? e.uid ?? "")));
+    if (worldbookName && worldbookName.trim()) {
+      syncSeedLorebookEntries(worldbookName, remaining);
+    }
     eventEmit("lorebook_updated", { worldbookName });
+    return { worldbook: remaining, deleted_entries: deleted };
   };
 
   // ── 4. Structured ST Slash Command Engine (slash.exec) ──
@@ -693,10 +1548,244 @@ export function installTavernBridge(
 
   const getCurrentPersonaName = () => String(seed.personaName || "旅人");
   const getCharData = () => deepClone(seed.charData || { name: "" });
-  const substitudeMacros = (text: string) =>
-    String(text || "")
-      .replace(/\{\{user\}\}/gi, getCurrentPersonaName())
-      .replace(/\{\{char\}\}/gi, String(seed.charData?.name || ""));
+
+  const resolveNestedVarPath = (root: unknown, rawPath: string): unknown => {
+    const clean = rawPath.trim().replace(/^stat_data[./]/, "");
+    if (!clean) return undefined;
+    const segs = clean.split(/[./]/).filter(Boolean);
+    let cur: unknown = root;
+    for (const seg of segs) {
+      if (cur === null || cur === undefined) return undefined;
+      if (Array.isArray(cur)) {
+        const idx = Number(seg);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
+        cur = cur[idx];
+      } else if (typeof cur === "object") {
+        if (!(seg in (cur as Record<string, unknown>))) return undefined;
+        cur = (cur as Record<string, unknown>)[seg];
+      } else {
+        return undefined;
+      }
+    }
+    return cur;
+  };
+
+  const formatMacroVarValue = (val: unknown): string => {
+    if (val === undefined || val === null) return "";
+    if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+      return String(val);
+    }
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return String(val);
+    }
+  };
+
+  const rollDiceSpec = (spec: string): string => {
+    const trimmed = spec.trim();
+    const m = trimmed.match(/^(\d*)[dD](\d+)\s*([+-]\s*\d+)?$/);
+    if (!m) {
+      if (/^\d+$/.test(trimmed)) {
+        const sides = Math.min(100000, Math.max(1, Number(trimmed)));
+        return String(Math.floor(Math.random() * sides) + 1);
+      }
+      return "0";
+    }
+    const count = Math.min(100, Math.max(1, m[1] ? Number(m[1]) : 1));
+    const sides = Math.min(100000, Math.max(1, Number(m[2])));
+    const bonus = m[3] ? Number(m[3].replace(/\s+/g, "")) : 0;
+    let total = bonus;
+    for (let i = 0; i < count; i++) {
+      total += Math.floor(Math.random() * sides) + 1;
+    }
+    return String(total);
+  };
+  let lastGenerationType = "normal";
+
+  const customMacros = new Map<string, string | (() => unknown)>();
+  const registerMacro = (key: string, value: string | (() => unknown)) => {
+    const k = String(key || "").trim().toLowerCase();
+    if (!k) return;
+    customMacros.set(k, value);
+  };
+  const unregisterMacro = (key: string) => {
+    const k = String(key || "").trim().toLowerCase();
+    if (k) customMacros.delete(k);
+  };
+
+  type CustomMacroLikeEntry = {
+    key: string;
+    raw: RegExp | string;
+    regex: RegExp;
+    replace: string | ((...args: unknown[]) => unknown);
+  };
+  const customMacroLikes: CustomMacroLikeEntry[] = [];
+  const macroLikeKey = (regex: RegExp | string): string =>
+    regex instanceof RegExp ? `rx:${regex.source}\0${regex.flags}` : `str:${String(regex)}`;
+
+  const registerMacroLike = (
+    regex: RegExp | string,
+    replace: string | ((...args: unknown[]) => unknown),
+  ) => {
+    if (!(regex instanceof RegExp) && (typeof regex !== "string" || !regex)) return;
+    if (typeof replace !== "string" && typeof replace !== "function") return;
+    let compiled: RegExp;
+    if (regex instanceof RegExp) {
+      compiled = new RegExp(regex.source, regex.flags);
+    } else {
+      try {
+        compiled = new RegExp(regex, "g");
+      } catch {
+        compiled = new RegExp(regex.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
+      }
+    }
+    const key = macroLikeKey(regex);
+    const existingIdx = customMacroLikes.findIndex((item) => item.key === key);
+    const nextEntry: CustomMacroLikeEntry = { key, raw: regex, regex: compiled, replace };
+    if (existingIdx >= 0) {
+      customMacroLikes[existingIdx] = nextEntry;
+    } else {
+      customMacroLikes.push(nextEntry);
+    }
+  };
+
+  const unregisterMacroLike = (regex: RegExp | string) => {
+    if (!(regex instanceof RegExp) && typeof regex !== "string") return;
+    const key = macroLikeKey(regex);
+    for (let i = customMacroLikes.length - 1; i >= 0; i--) {
+      if (customMacroLikes[i].raw === regex || customMacroLikes[i].key === key) {
+        customMacroLikes.splice(i, 1);
+      }
+    }
+  };
+
+  const substitudeMacros = (text: string) => {
+    let out = String(text ?? "");
+    const userName = getCurrentPersonaName();
+    const charName = String(seed.charData?.name || "");
+    if (out.includes("{{")) {
+      out = out.replace(/\{\{([\s\S]*?)\}\}/g, (whole, inner: string) => {
+        const tok = String(inner || "").trim();
+        const low = tok.toLowerCase();
+        if (tok.startsWith("//")) return "";
+        if (customMacros.has(low)) {
+          const entry = customMacros.get(low);
+          try {
+            const val = typeof entry === "function" ? entry() : entry;
+            return formatMacroVarValue(val);
+          } catch {
+            return "";
+          }
+        }
+        if (low === "user") return userName;
+        if (low === "char") return charName;
+        if (low === "newline") return "\n";
+        if (low === "trim") return "__ELAINA_MACRO_TRIM__";
+        if (low === "lastgenerationtype") return String(lastGenerationType || "normal");
+        if (low === "lastmessageid") return String(lastMessageId);
+        if (low === "lastmessage") {
+          return String(chatMessages[chatMessages.length - 1]?.message ?? "");
+        }
+        if (low === "lastusermessage") {
+          for (let i = chatMessages.length - 1; i >= 0; i--) {
+            if (chatMessages[i]?.is_user || chatMessages[i]?.role === "user") {
+              return String(chatMessages[i].message ?? "");
+            }
+          }
+          return "";
+        }
+        if (low === "lastcharmessage") {
+          for (let i = chatMessages.length - 1; i >= 0; i--) {
+            if (chatMessages[i] && !chatMessages[i].is_user && chatMessages[i].role !== "user") {
+              return String(chatMessages[i].message ?? "");
+            }
+          }
+          return "";
+        }
+        if (low.startsWith("getvar::")) {
+          const rest = tok.slice("getvar::".length);
+          const parts = rest.split("::");
+          const key = parts[0].trim();
+          const fallback = parts.length > 1 ? parts.slice(1).join("::") : "";
+          const found =
+            key in localVars
+              ? localVars[key]
+              : resolveNestedVarPath(statData, key);
+          return found !== undefined && found !== null ? formatMacroVarValue(found) : fallback;
+        }
+        if (low.startsWith("getglobalvar::")) {
+          const rest = tok.slice("getglobalvar::".length);
+          const parts = rest.split("::");
+          const key = parts[0].trim();
+          const fallback = parts.length > 1 ? parts.slice(1).join("::") : "";
+          const found = key in globalVarsCache ? globalVarsCache[key] : undefined;
+          return found !== undefined && found !== null ? formatMacroVarValue(found) : fallback;
+        }
+        if (
+          low.startsWith("get_message_variable::") ||
+          low.startsWith("format_message_variable::")
+        ) {
+          const rest = tok.slice(tok.indexOf("::") + 2).trim();
+          const curMsgStat = resolveMessageStatData(currentMessageId);
+          const found =
+            rest === "stat_data"
+              ? curMsgStat
+              : resolveNestedVarPath(curMsgStat, rest) ??
+                (rest in localVars ? localVars[rest] : undefined);
+          return formatMacroVarValue(found);
+        }
+        if (low.startsWith("random::")) {
+          const opts = tok.slice("random::".length).split("::");
+          return opts.length > 0 ? opts[Math.floor(Math.random() * opts.length)] : "";
+        }
+        if (low.startsWith("random:")) {
+          const opts = tok
+            .slice("random:".length)
+            .split(",")
+            .map((s) => s.trim());
+          return opts.length > 0 ? opts[Math.floor(Math.random() * opts.length)] : "";
+        }
+        if (low.startsWith("roll::") || low.startsWith("roll:")) {
+          const spec = tok.slice(tok.indexOf(":") + (low.startsWith("roll::") ? 2 : 1));
+          return rollDiceSpec(spec);
+        }
+        if (/^roll\s+/i.test(tok)) {
+          const spec = tok.replace(/^roll\s+/i, "");
+          return rollDiceSpec(spec);
+        }
+        return whole;
+      });
+      if (out.includes("__ELAINA_MACRO_TRIM__")) {
+        out = out.replace(/[ \t\r\n]*__ELAINA_MACRO_TRIM__[ \t\r\n]*/g, "");
+      }
+    }
+    if (out.includes("<")) {
+      out = out.replace(/<user>/gi, userName).replace(/<char>/gi, charName);
+    }
+    if (customMacroLikes.length > 0) {
+      for (const entry of customMacroLikes) {
+        try {
+          const rx = new RegExp(entry.regex.source, entry.regex.flags);
+          if (typeof entry.replace === "function") {
+            const replacer = entry.replace;
+            out = out.replace(rx, (...args: unknown[]) => {
+              try {
+                return formatMacroVarValue(replacer(...args));
+              } catch {
+                return String(args[0] ?? "");
+              }
+            });
+          } else {
+            out = out.replace(rx, entry.replace);
+          }
+        } catch {
+          // ignore malformed custom macro regex
+        }
+      }
+    }
+    return out;
+  };
 
   const eventClearEvent = (name: string) => {
     listeners.delete(name);
@@ -778,6 +1867,13 @@ export function installTavernBridge(
     bgm: null,
     ambient: null,
   };
+  const audioSettings: Record<
+    "bgm" | "ambient",
+    { volume: number; muted: boolean; loop: boolean; mode?: string }
+  > = {
+    bgm: { volume: 0.6, muted: false, loop: true },
+    ambient: { volume: 0.6, muted: false, loop: true },
+  };
 
   const cleanupAudioPlayers = () => {
     for (const ch of ["bgm", "ambient"] as const) {
@@ -800,16 +1896,99 @@ export function installTavernBridge(
     // ignore
   }
 
+  const initializeGlobal = (name: string, val: unknown) => {
+    const key = String(name || "").trim();
+    if (!key) return val;
+    (window as unknown as Record<string, unknown>)[key] = val;
+    eventEmit(`global_initialized_${key}`, val);
+    return val;
+  };
+
+  const setVar = (name: string, val: unknown, option?: unknown) => {
+    const key = String(name || "").trim();
+    if (!key) return val;
+    if (key === "stat_data" && val && typeof val === "object") {
+      insertOrAssignVariables({ stat_data: deepClone(val) }, option ?? { type: "chat" });
+      return val;
+    }
+    if (key.startsWith("stat_data.") || key.startsWith("stat_data/")) {
+      const segs = key
+        .replace(/^stat_data[./]/, "")
+        .split(/[./]/)
+        .filter(Boolean);
+      if (segs.length > 0) {
+        const delta: Record<string, unknown> = {};
+        let cur = delta;
+        for (let i = 0; i < segs.length - 1; i++) {
+          cur[segs[i]] = {};
+          cur = cur[segs[i]] as Record<string, unknown>;
+        }
+        cur[segs[segs.length - 1]] = deepClone(val);
+        insertOrAssignVariables({ stat_data: delta }, option ?? { type: "chat" });
+        return val;
+      }
+    }
+    insertOrAssignVariables({ [key]: deepClone(val) }, option ?? { type: "chat" });
+    return val;
+  };
+
   const getGlobalVariable = (key: string) => globalVarsCache[String(key ?? "")];
   const setGlobalVariable = (key: string, value: unknown) => {
     const k = String(key ?? "");
     if (!k) return;
     globalVarsCache[k] = deepClone(value);
+    inFlightGlobalWrites += 1;
     void rpc
       .request("variables.batch", {
         ops: [{ op: "merge", scope: "global", vars: { [k]: deepClone(value) } }],
       })
-      .catch(() => {});
+      .then((res) => {
+        absorbVariablesBatchResult(res);
+      })
+      .catch(() => {})
+      .finally(() => {
+        finishGlobalWrite();
+      });
+  };
+
+  const getAudioSettings = (type?: string) => {
+    const channel: "bgm" | "ambient" =
+      String(type || "bgm").toLowerCase() === "ambient" ? "ambient" : "bgm";
+    return { ...audioSettings[channel] };
+  };
+  const setAudioSettings = (
+    type?: string,
+    settings?: Record<string, unknown>,
+  ) => {
+    const channel: "bgm" | "ambient" =
+      String(type || "bgm").toLowerCase() === "ambient" ? "ambient" : "bgm";
+    const cfg = audioSettings[channel];
+    if (settings && typeof settings === "object") {
+      if (typeof settings.volume === "number" && Number.isFinite(settings.volume)) {
+        cfg.volume = Math.max(0, Math.min(1, settings.volume));
+      }
+      if (typeof settings.muted === "boolean") {
+        cfg.muted = settings.muted;
+      }
+      if (typeof settings.loop === "boolean") {
+        cfg.loop = settings.loop;
+      }
+      if (typeof settings.mode === "string") {
+        cfg.mode = settings.mode;
+        if (settings.mode === "repeat") cfg.loop = true;
+      }
+    }
+    const player = audioPlayers[channel];
+    if (player) {
+      try {
+        player.volume = cfg.volume;
+        player.muted = cfg.muted;
+        player.loop = cfg.loop;
+      } catch {
+        // ignore audio property assignment errors
+      }
+    }
+    return { ...cfg };
   };
 
   const getAudioList = (type?: string) =>
@@ -817,17 +1996,22 @@ export function installTavernBridge(
   const playAudio = async (type?: string, audio?: unknown): Promise<boolean> => {
     const channel: "bgm" | "ambient" =
       String(type || "bgm").toLowerCase() === "ambient" ? "ambient" : "bgm";
+    const cfg = audioSettings[channel];
     let rawUrl = "";
-    let loop = true;
-    let volume = 0.6;
+    let loop = cfg.loop;
+    let volume = cfg.volume;
     if (typeof audio === "string") {
       rawUrl = audio.trim();
     } else if (audio && typeof audio === "object") {
       const obj = audio as Record<string, unknown>;
       rawUrl = String(obj.url ?? obj.src ?? "").trim();
-      if (typeof obj.loop === "boolean") loop = obj.loop;
+      if (typeof obj.loop === "boolean") {
+        loop = obj.loop;
+        cfg.loop = loop;
+      }
       if (typeof obj.volume === "number" && Number.isFinite(obj.volume)) {
         volume = Math.max(0, Math.min(1, obj.volume));
+        cfg.volume = volume;
       }
     } else {
       const list = channel === "ambient" ? audioAmbientList : audioBgmList;
@@ -852,23 +2036,31 @@ export function installTavernBridge(
       window as unknown as { __elainaResolveSandboxUrl?: (u: string) => string }
     ).__elainaResolveSandboxUrl;
     const resolvedUrl =
-      typeof resolveUrl === "function" && /^https?:\/\//i.test(rawUrl)
+      typeof resolveUrl === "function" && !/^(?:data|blob):/i.test(rawUrl)
         ? resolveUrl(rawUrl)
         : rawUrl;
+    let normalizedTargetHref = resolvedUrl;
+    try {
+      normalizedTargetHref = new URL(resolvedUrl, window.location.href).href;
+    } catch {
+      // keep resolvedUrl fallback
+    }
     try {
       let player = audioPlayers[channel];
       if (!player) {
         player = new Audio();
         audioPlayers[channel] = player;
       }
-      if (player.src !== resolvedUrl) {
+      if (player.src !== normalizedTargetHref) {
         player.src = resolvedUrl;
       }
       player.loop = loop;
       player.volume = volume;
+      player.muted = cfg.muted;
       await player.play();
       return true;
-    } catch {
+    } catch (err) {
+      diagnostics.reportError(`playAudio(${channel})`, err);
       return false;
     }
   };
@@ -929,6 +2121,8 @@ export function installTavernBridge(
 
   const getPresetNames = () =>
     Array.isArray(seed.presetNames) ? deepClone(seed.presetNames) : [];
+  const getLoadedPresetName = () => String(seed.activePreset?.name ?? "");
+  const getTavernVersion = () => "1.13.0";
   const getPreset = (_name?: string) => {
     if (seed.activePreset) {
       const prompts = deepClone(seed.activePreset.prompts ?? []);
@@ -986,6 +2180,13 @@ export function installTavernBridge(
   const getScriptName = () => String(seed.charData?.name || getIframeName());
   const getScriptInfo = () => ({ id: getScriptId(), name: getScriptName(), info: "" });
   const getScriptButtonsFor = (sid: string) => deepClone(scriptButtonsById.get(sid) ?? []);
+  const seedScriptButtonsFor = (
+    sid: string,
+    buttons: Array<Record<string, unknown>>,
+  ) => {
+    if (!sid || scriptButtonsById.has(sid) || !Array.isArray(buttons)) return;
+    scriptButtonsById.set(sid, deepClone(buttons));
+  };
   const replaceScriptButtonsFor = (
     sid: string,
     sname: string,
@@ -1006,11 +2207,473 @@ export function installTavernBridge(
       buttons: normalized,
     });
   };
+  const appendInexistentScriptButtonsFor = (
+    sid: string,
+    sname: string,
+    additions: Array<Record<string, unknown>>,
+  ) => {
+    if (!Array.isArray(additions) || additions.length === 0) return;
+    const existing = getScriptButtonsFor(sid);
+    const seen = new Set(
+      existing
+        .map((b) => String(b?.name ?? "").trim())
+        .filter((n) => n.length > 0),
+    );
+    let changed = false;
+    for (const item of additions) {
+      const name = String(item?.name ?? "").trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      existing.push(deepClone(item));
+      changed = true;
+    }
+    if (changed || existing.length > 0) {
+      replaceScriptButtonsFor(sid, sname, existing);
+    }
+  };
   const getScriptButtons = () => getScriptButtonsFor(getScriptId());
   const replaceScriptButtons = (next: Array<Record<string, unknown>>) => {
     replaceScriptButtonsFor(getScriptId(), getScriptName(), next);
   };
+  const appendInexistentScriptButtons = (additions: Array<Record<string, unknown>>) => {
+    appendInexistentScriptButtonsFor(getScriptId(), getScriptName(), additions);
+  };
+  const updateScriptButtonsWithFor = (
+    sid: string,
+    sname: string,
+    updater: (
+      buttons: Array<Record<string, unknown>>,
+    ) =>
+      | Array<Record<string, unknown>>
+      | void
+      | Promise<Array<Record<string, unknown>> | void>,
+  ) => {
+    const current = getScriptButtonsFor(sid);
+    if (typeof updater !== "function") return current;
+    const result = updater(current);
+    if (result && typeof (result as Promise<unknown>).then === "function") {
+      return (result as Promise<Array<Record<string, unknown>> | void>).then((resolved) => {
+        const next = Array.isArray(resolved) ? resolved : current;
+        replaceScriptButtonsFor(sid, sname, next);
+        return next;
+      });
+    }
+    const next = Array.isArray(result) ? result : current;
+    replaceScriptButtonsFor(sid, sname, next);
+    return next;
+  };
+  const updateScriptButtonsWith = (
+    updater: (
+      buttons: Array<Record<string, unknown>>,
+    ) =>
+      | Array<Record<string, unknown>>
+      | void
+      | Promise<Array<Record<string, unknown>> | void>,
+  ) => updateScriptButtonsWithFor(getScriptId(), getScriptName(), updater);
   const getButtonEvent = (name: string) => `button_clicked_${String(name || "")}`;
+  const eventOnButton = (name: string, fn: EventCallback) => eventOn(getButtonEvent(name), fn);
+  const getTavernHelperVersion = () => "3.6.0";
+  const getOrCreateChatWorldbook = async (name?: string) => {
+    const existing = getChatWorldbookName();
+    if (!name && existing) return existing;
+    const target =
+      (typeof name === "string" && name.trim()) ||
+      existing ||
+      String(seed.charData?.name || "default");
+    if (!getWorldbookNames().some((n) => normalizeWbName(n) === normalizeWbName(target))) {
+      await createWorldbook(target);
+    }
+    if (!existing || (name && normalizeWbName(existing) !== normalizeWbName(target))) {
+      await rebindChatWorldbook("current", target);
+    }
+    return target;
+  };
+
+  // Guard opaque-origin sandboxes where `window.localStorage` throws SecurityError
+  // before hydrating card-scoped extension settings / metadata.
+  const fallbackMemStorage = new Map<string, string>();
+  const ensureSafeLocalStorage = (): Storage | null => {
+    try {
+      void window.localStorage.length;
+      return window.localStorage;
+    } catch {
+      const fallbackStorage: Storage = {
+        get length() {
+          return fallbackMemStorage.size;
+        },
+        clear: () => fallbackMemStorage.clear(),
+        getItem: (k: string) =>
+          fallbackMemStorage.has(String(k)) ? fallbackMemStorage.get(String(k))! : null,
+        key: (i: number) => Array.from(fallbackMemStorage.keys())[i] ?? null,
+        removeItem: (k: string) => {
+          fallbackMemStorage.delete(String(k));
+        },
+        setItem: (k: string, v: string) => {
+          fallbackMemStorage.set(String(k), String(v));
+        },
+      };
+      try {
+        Object.defineProperty(window, "localStorage", {
+          value: fallbackStorage,
+          configurable: true,
+        });
+      } catch {
+        // ignore if non-configurable
+      }
+      return fallbackStorage;
+    }
+  };
+  const safeLocalStorage = ensureSafeLocalStorage();
+
+  const getCardStorageScope = (): string => {
+    const cardName = String(seed.charData?.name || "").trim();
+    if (cardName) return cardName;
+    const sid = String(seed.sessionId || "").trim();
+    return sid || "default";
+  };
+  const getExtSettingsStorageKey = () => `elaina_st_ext_settings::${getCardStorageScope()}`;
+  const getChatMetadataStorageKey = () => `elaina_st_chat_meta::${getCardStorageScope()}`;
+
+  const readJsonFromStorage = (key: string): Record<string, unknown> => {
+    if (!safeLocalStorage) return {};
+    try {
+      const raw = safeLocalStorage.getItem(key);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const writeJsonToStorage = (key: string, value: Record<string, unknown>): boolean => {
+    if (!safeLocalStorage) return false;
+    try {
+      safeLocalStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const extensionSettingsCache: Record<string, unknown> = readJsonFromStorage(
+    getExtSettingsStorageKey(),
+  );
+  const chatMetadataStore: Record<string, unknown> = readJsonFromStorage(
+    getChatMetadataStorageKey(),
+  );
+
+  const ensureDefaultExtensionSettings = () => {
+    const activeModel = String(seed.activePreset?.name || "default");
+    const defaultProfile = {
+      id: "elaina_active",
+      name: "Elaina Active Model",
+      api: "custom",
+      model: activeModel,
+    };
+    const cm = extensionSettingsCache.connectionManager;
+    if (!cm || typeof cm !== "object" || Array.isArray(cm)) {
+      extensionSettingsCache.connectionManager = { profiles: [defaultProfile] };
+      return;
+    }
+    const cmObj = cm as { profiles?: Array<Record<string, unknown>> };
+    if (!Array.isArray(cmObj.profiles) || cmObj.profiles.length === 0) {
+      cmObj.profiles = [defaultProfile];
+    } else {
+      const activeIdx = cmObj.profiles.findIndex((p) => p && p.id === "elaina_active");
+      if (activeIdx >= 0) {
+        cmObj.profiles[activeIdx] = {
+          ...cmObj.profiles[activeIdx],
+          model: activeModel,
+        };
+      }
+    }
+  };
+  ensureDefaultExtensionSettings();
+
+  const powerUserSettings: Record<string, unknown> = {
+    reasoning: {
+      auto_parse: true,
+      auto_expand: false,
+      show_hidden: false,
+      add_to_prompts: false,
+      prefix: "<think>",
+      suffix: "</think>",
+      separator: "\n",
+      name: "default",
+    },
+    persona_description: "",
+    user_prompt_bias: "",
+    auto_swipe: false,
+    auto_continue: { enabled: false },
+    prefer_markdown: true,
+    markdown_escape_strings: "",
+    waifuMode: false,
+    movingUI: false,
+    ...(extensionSettingsCache.__elaina_power_user &&
+    typeof extensionSettingsCache.__elaina_power_user === "object" &&
+    !Array.isArray(extensionSettingsCache.__elaina_power_user)
+      ? deepClone(extensionSettingsCache.__elaina_power_user as Record<string, unknown>)
+      : {}),
+  };
+
+  const persistExtensionSettings = (): boolean => {
+    ensureDefaultExtensionSettings();
+    try {
+      const payload: Record<string, unknown> = {
+        ...extensionSettingsCache,
+        __elaina_power_user: powerUserSettings,
+      };
+      return writeJsonToStorage(getExtSettingsStorageKey(), payload);
+    } catch {
+      return false;
+    }
+  };
+
+  const persistChatMetadata = (): boolean => {
+    try {
+      const snapshot: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(chatMetadataStore)) {
+        if (k === "variables") continue;
+        snapshot[k] = v;
+      }
+      const okMeta = writeJsonToStorage(getChatMetadataStorageKey(), snapshot);
+      const okExt = persistExtensionSettings();
+      return okMeta || okExt;
+    } catch {
+      return false;
+    }
+  };
+
+  const saveSettingsDebounced = () => {
+    persistExtensionSettings();
+  };
+  const saveSettings = async () => persistExtensionSettings();
+  const saveMetadata = async () => persistChatMetadata();
+  const saveMetadataDebounced = () => {
+    persistChatMetadata();
+  };
+  const getModelList = async (): Promise<string[]> => {
+    const active = String(seed.activePreset?.name ?? "").trim();
+    return active ? [active] : ["default"];
+  };
+  const setLorebookSettings = async () => true;
+
+  // Session-scoped ephemeral prompt injection store (`injectPrompts` / `uninjectPrompts`)
+  type InjectedPromptRecord = {
+    id: string;
+    content: string;
+    position: string;
+    depth: number;
+    role: string;
+    should_scan?: boolean;
+    once?: boolean;
+    order?: number;
+    [key: string]: unknown;
+  };
+  const injectedPromptsMap = new Map<string, InjectedPromptRecord>();
+  let injectSeq = 0;
+
+  const getInjectedPrompts = (): InjectedPromptRecord[] =>
+    Array.from(injectedPromptsMap.values()).map((entry) => deepClone(entry));
+
+  const syncInjectedPromptsState = (
+    action: "inject" | "uninject",
+    extra?: Record<string, unknown>,
+  ) => {
+    const snapshot = getInjectedPrompts();
+    try {
+      (window as unknown as Record<string, unknown>).__elainaInjectedPrompts = snapshot;
+    } catch {
+      // ignore
+    }
+    try {
+      rpc.post({
+        type: "elaina_sandbox_custom_event",
+        eventName: "elaina_prompt_injections_updated",
+        payload: {
+          action,
+          prompts: snapshot,
+          ...(extra ?? {}),
+        },
+      });
+    } catch {
+      // ignore transport errors
+    }
+    emitFromHost("prompt_injections_updated", { action, prompts: snapshot, ...(extra ?? {}) });
+  };
+
+  const injectPrompts = (
+    prompts: unknown,
+    options?: Record<string, unknown> | null,
+  ): InjectedPromptRecord[] => {
+    try {
+      const items = Array.isArray(prompts) ? prompts : prompts ? [prompts] : [];
+      const opt = options && typeof options === "object" ? options : null;
+      const added: InjectedPromptRecord[] = [];
+      for (const rawItem of items) {
+        if (rawItem === null || rawItem === undefined) continue;
+        if (typeof rawItem === "string") {
+          const id = rawItem.trim();
+          if (!id) continue;
+          const existing = injectedPromptsMap.get(id);
+          if (existing) {
+            added.push(deepClone(existing));
+          }
+          continue;
+        }
+        if (typeof rawItem !== "object") continue;
+        const item = rawItem as Record<string, unknown>;
+        const id =
+          typeof item.id === "string" && item.id.trim()
+            ? item.id.trim()
+            : `elaina_inj_${++injectSeq}`;
+        const depthNum = Number(item.depth ?? opt?.depth ?? 0);
+        const record: InjectedPromptRecord = {
+          ...deepClone(item),
+          id,
+          content: String(item.content ?? ""),
+          position: String(item.position ?? opt?.position ?? "in_chat"),
+          depth: Number.isFinite(depthNum) ? Math.max(0, Math.floor(depthNum)) : 0,
+          role: String(item.role ?? opt?.role ?? "system"),
+          ...(typeof item.should_scan === "boolean"
+            ? { should_scan: item.should_scan }
+            : typeof opt?.should_scan === "boolean"
+              ? { should_scan: opt.should_scan }
+              : {}),
+          once: Boolean(item.once ?? opt?.once ?? false),
+        };
+        injectedPromptsMap.set(id, record);
+        added.push(deepClone(record));
+      }
+      syncInjectedPromptsState("inject", {
+        options: opt ? deepClone(opt) : null,
+      });
+      return added;
+    } catch (err) {
+      diagnostics.reportError("injectPrompts", err);
+      return [];
+    }
+  };
+
+  const uninjectPrompts = (ids?: unknown): string[] => {
+    try {
+      const removed: string[] = [];
+      if (ids === undefined || ids === null) {
+        for (const key of injectedPromptsMap.keys()) removed.push(key);
+        injectedPromptsMap.clear();
+      } else {
+        const list = Array.isArray(ids) ? ids : [ids];
+        for (const item of list) {
+          const id =
+            typeof item === "string"
+              ? item.trim()
+              : item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string"
+                ? String((item as { id: string }).id).trim()
+                : "";
+          if (!id) continue;
+          if (injectedPromptsMap.delete(id)) {
+            removed.push(id);
+          }
+        }
+      }
+      syncInjectedPromptsState("uninject", { ids: removed });
+      return removed;
+    } catch (err) {
+      diagnostics.reportError("uninjectPrompts", err);
+      return [];
+    }
+  };
+
+  // SlashCommandParser & registerSlashCommand compatibility shims
+  const registeredSlashCommands: Record<string, Record<string, unknown>> = {};
+  const SlashCommandParser = {
+    commands: registeredSlashCommands,
+    addCommandObject(cmd: Record<string, unknown> | null | undefined) {
+      if (!cmd || typeof cmd !== "object") return cmd;
+      const name = String(cmd.name ?? "").trim();
+      if (name) {
+        registeredSlashCommands[name] = cmd;
+      }
+      if (Array.isArray(cmd.aliases)) {
+        for (const alias of cmd.aliases) {
+          const a = String(alias ?? "").trim();
+          if (a) registeredSlashCommands[a] = cmd;
+        }
+      }
+      return cmd;
+    },
+  };
+  const registerSlashCommand = (
+    name: string,
+    callback: unknown,
+    aliases?: string[],
+    helpString?: string,
+    ...rest: unknown[]
+  ) => {
+    const cleanName = String(name ?? "").trim();
+    if (!cleanName) return null;
+    const cmdObj: Record<string, unknown> = {
+      name: cleanName,
+      callback: typeof callback === "function" ? callback : () => "",
+      aliases: Array.isArray(aliases) ? [...aliases] : [],
+      helpString: String(helpString ?? ""),
+      ...(rest.length > 0 ? { returns: rest[0] } : {}),
+    };
+    return SlashCommandParser.addCommandObject(cmdObj);
+  };
+
+  // QuickReply compatibility shim
+  const quickReplyEntries = new Map<string, { label: string; message: string }>();
+  const quickReplyHelper = {
+    isAvailable: true,
+    list: () => {
+      const out: Array<{ label: string; message: string }> = [];
+      for (const item of quickReplyEntries.values()) out.push({ ...item });
+      for (const btns of scriptButtonsById.values()) {
+        for (const b of btns) {
+          const lbl = String(b?.name ?? "").trim();
+          if (lbl && !quickReplyEntries.has(lbl)) {
+            out.push({ label: lbl, message: lbl });
+          }
+        }
+      }
+      return out;
+    },
+    getQuickReplySets: () => ["default"],
+    createQuickReply: (label: string, message?: string) => {
+      const cleanLabel = String(label ?? "").trim();
+      if (!cleanLabel) return false;
+      quickReplyEntries.set(cleanLabel, {
+        label: cleanLabel,
+        message: String(message ?? cleanLabel),
+      });
+      return true;
+    },
+    deleteQuickReply: (label: string) => quickReplyEntries.delete(String(label ?? "").trim()),
+    execute: async (labelOrText: string) => {
+      const raw = String(labelOrText ?? "").trim();
+      if (!raw) return "";
+      const stored = quickReplyEntries.get(raw);
+      const targetText = stored ? stored.message : raw;
+      // If a matching script button listener exists, dispatch the button event first.
+      const btnEvent = getButtonEvent(raw);
+      if ((listeners.get(btnEvent)?.length ?? 0) > 0 || (listeners.get(raw)?.length ?? 0) > 0) {
+        eventEmit(btnEvent, { button: raw });
+        eventEmit(raw, { button: raw });
+        return targetText;
+      }
+      if (targetText.startsWith("/")) {
+        return triggerSlash(targetText);
+      }
+      return triggerSlash(`/send ${targetText}`);
+    },
+    executeQuickReply: async (setOrText: string, label?: string) =>
+      quickReplyHelper.execute(label !== undefined ? label : setOrText),
+    run: async (labelOrText: string) => quickReplyHelper.execute(labelOrText),
+  };
   const getTavernRegexes = () =>
     Array.isArray(seed.tavernRegexes) ? deepClone(seed.tavernRegexes) : [];
   const replaceTavernRegexes = async (
@@ -1090,14 +2753,26 @@ export function installTavernBridge(
   const tavernEvents = {
     MESSAGE_RECEIVED: "message_received",
     MESSAGE_SENT: "message_sent",
+    MESSAGE_UPDATED: "message_updated",
+    MESSAGE_DELETED: "message_deleted",
+    CHARACTER_MESSAGE_RENDERED: "character_message_rendered",
     CHAT_CHANGED: "chat_changed",
+    CHAT_CREATED: "chat_created",
     MESSAGE_EDITED: "message_edited",
     MESSAGE_SWIPED: "message_swiped",
     GENERATION_STARTED: "generation_started",
+    GENERATION_STOPPED: "generation_stopped",
     GENERATION_ENDED: "generation_ended",
+    GENERATION_AFTER_COMMANDS: "generation_after_commands",
+    GENERATE_AFTER_DATA: "generate_after_data",
+    STREAM_TOKEN_RECEIVED: "stream_token_received",
     CHAT_COMPLETION_PROMPT_READY: "chat_completion_prompt_ready",
+    CHAT_COMPLETION_SETTINGS_READY: "chat_completion_settings_ready",
+    OAI_PRESET_CHANGED_AFTER: "oai_preset_changed_after",
     VARIABLES_UPDATED: "variables_updated",
     LOREBOOK_UPDATED: "lorebook_updated",
+    WORLDINFO_UPDATED: "worldinfo_updated",
+    WORLD_INFO_ACTIVATED: "world_info_activated",
   };
 
   const iframeEvents = {
@@ -1109,6 +2784,72 @@ export function installTavernBridge(
     GENERATION_ENDED: "generation_ended",
   };
 
+  const registerMvuSchema = (schema: unknown): boolean => {
+    if (!schema || typeof schema !== "object") return false;
+    const typed = schema as RegisteredMvuSchema;
+    if (!registeredMvuSchemas.includes(typed)) {
+      registeredMvuSchemas.push(typed);
+    }
+    const prevStat = deepClone(statData);
+    const applied = applyRegisteredMvuSchemas(statData);
+    if (applied.changed) {
+      statData = applied.next;
+      inFlightLocalWrites += 1;
+      void rpc
+        .request("variables.batch", {
+          ops: [{ op: "merge", scope: "chat", vars: { stat_data: deepClone(statData) } }],
+        })
+        .then((res) => {
+          absorbVariablesBatchResult(res);
+        })
+        .catch(() => {
+          rpc.post({
+            type: "elaina_th_update_vars",
+            statData: deepClone(statData),
+            merge: true,
+          });
+        })
+        .finally(() => {
+          finishLocalWrite();
+        });
+      emitFromHost("variables_updated", buildVarEnvelope("chat"));
+      emitMvuUpdateEnded(statData, prevStat, false);
+    }
+    const initPayload = { stat_data: deepClone(statData) };
+    emitFromHost("mvu_variable_initialized", initPayload);
+    emitFromHost("mag_variable_initialized", initPayload);
+    return true;
+  };
+
+  const unwrapStatDataSchema = (schema: unknown): unknown => {
+    if (!schema || typeof schema !== "object") return schema;
+    const obj = schema as {
+      shape?: Record<string, unknown>;
+      _shape?: Record<string, unknown>;
+      def?: { shape?: Record<string, unknown> };
+      _def?: { shape?: Record<string, unknown> | (() => Record<string, unknown>) };
+      stat_data?: unknown;
+    };
+    const rawDefShape =
+      typeof obj._def?.shape === "function" ? obj._def.shape() : obj._def?.shape;
+    const shape = obj.shape ?? obj._shape ?? obj.def?.shape ?? rawDefShape;
+    if (
+      shape &&
+      typeof shape === "object" &&
+      shape.stat_data &&
+      typeof shape.stat_data === "object"
+    ) {
+      return shape.stat_data;
+    }
+    if (obj.stat_data && typeof obj.stat_data === "object") {
+      return obj.stat_data;
+    }
+    return schema;
+  };
+
+  const registerVariableSchema = (schema: unknown, _option?: unknown): boolean =>
+    registerMvuSchema(unwrapStatDataSchema(schema));
+
   const rawTavernHelper: Record<string, unknown> = {
     getAllVariables,
     getVariables,
@@ -1117,6 +2858,10 @@ export function installTavernBridge(
     insertVariables: insertOrAssignVariables,
     updateVariablesWith,
     deleteVariable,
+    setVar,
+    initializeGlobal,
+    registerMvuSchema,
+    registerVariableSchema,
     getChatMessages,
     setChatMessage,
     setChatMessages,
@@ -1125,12 +2870,26 @@ export function installTavernBridge(
     getCurrentMessageId,
     getLastMessageId,
     getCharWorldbookNames,
+    getCharLorebooks: getCharWorldbookNames,
     getWorldbookNames,
+    getLorebooks: getWorldbookNames,
+    getChatWorldbookName,
+    getGlobalWorldbookNames,
+    getOrCreateChatWorldbook,
+    createWorldbook,
+    deleteWorldbook,
+    createOrReplaceWorldbook,
+    rebindChatWorldbook,
+    rebindCharWorldbooks,
     getLorebookEntries,
     setLorebookEntries,
     createLorebookEntries,
     deleteLorebookEntries,
     getLorebookSettings,
+    setLorebookSettings,
+    injectPrompts,
+    uninjectPrompts,
+    getInjectedPrompts,
     getWorldbook: getLorebookEntries,
     replaceWorldbook: setLorebookEntries,
     createWorldbookEntries: createLorebookEntries,
@@ -1145,7 +2904,12 @@ export function installTavernBridge(
     stopAudio,
     insertAudioList,
     replaceAudioList,
+    setAudioSettings,
+    getAudioSettings,
     getPresetNames,
+    getLoadedPresetName,
+    getTavernVersion,
+    getTavernHelperVersion,
     getPreset,
     replacePreset,
     updatePresetWith,
@@ -1154,7 +2918,11 @@ export function installTavernBridge(
     getScriptInfo,
     getScriptButtons,
     replaceScriptButtons,
+    appendInexistentScriptButtons,
+    updateScriptButtonsWith,
     getButtonEvent,
+    eventOnButton,
+    QuickReply: quickReplyHelper,
     getTavernRegexes,
     replaceTavernRegexes,
     updateTavernRegexesWith,
@@ -1184,9 +2952,17 @@ export function installTavernBridge(
     reloadIframe,
     getCurrentPersonaName,
     getCharData,
+    getCharacter: getCharData,
+    registerMacro,
+    unregisterMacro,
+    registerMacroLike,
+    unregisterMacroLike,
     substitudeMacros,
     substituteMacros: substitudeMacros,
     substituteParams: substitudeMacros,
+    getContext: () => buildSillyTavernContext(),
+    saveMetadata,
+    getModelList,
   };
 
   const tavernHelperProxy = wrapApiWithDiagnostics(rawTavernHelper, "TavernHelper", diagnostics);
@@ -1194,10 +2970,15 @@ export function installTavernBridge(
   const rawMvu: Record<string, unknown> = {
     events: {
       VARIABLE_INITIALIZED: "mvu_variable_initialized",
+      BEFORE_MESSAGE_UPDATE: "mvu_before_message_update",
       VARIABLE_UPDATE_STARTED: "mvu_variable_update_started",
       VARIABLE_UPDATE_ENDED: "mvu_variable_update_ended",
       SINGLE_VARIABLE_UPDATED: "mvu_single_variable_updated",
+      COMMAND_PARSED: "mvu_command_parsed",
     },
+    registerMvuSchema,
+    registerVariableSchema,
+    isDuringExtraAnalysis: () => false,
     getMvuData: (option?: unknown) => {
       const { messageId } = extractScope(option);
       const resolved = resolveMessageStatData(messageId);
@@ -1207,9 +2988,9 @@ export function installTavernBridge(
         delta_data: {},
       };
     },
-    replaceMvuData: (nextData: Record<string, unknown>) => {
+    replaceMvuData: (nextData: Record<string, unknown>, option?: unknown) => {
       if (nextData && typeof nextData === "object") {
-        replaceVariables(nextData.stat_data ? nextData : { stat_data: nextData });
+        replaceVariables(nextData.stat_data ? nextData : { stat_data: nextData }, option);
       }
       return Promise.resolve(true);
     },
@@ -1234,6 +3015,8 @@ export function installTavernBridge(
       mvuData: { stat_data?: Record<string, unknown> } | null | undefined,
       path: string,
       value: unknown,
+      _reason?: unknown,
+      _isRecursive?: unknown,
     ) => {
       const root = mvuData?.stat_data ? mvuData.stat_data : statData;
       const segs = String(path || "")
@@ -1247,8 +3030,12 @@ export function installTavernBridge(
         if (!cur[seg] || typeof cur[seg] !== "object") cur[seg] = {};
         cur = cur[seg] as Record<string, unknown>;
       }
+      const oldVal = cur[segs[segs.length - 1]];
       cur[segs[segs.length - 1]] = deepClone(value);
       replaceVariables({ stat_data: root });
+      const singlePayload = { stat_data: deepClone(statData), path, old_value: oldVal, new_value: deepClone(value) };
+      emitFromHost("mvu_single_variable_updated", singlePayload);
+      emitFromHost("mag_variable_updated", singlePayload);
       return true;
     },
     parseMessage: async () => ({
@@ -1261,41 +3048,136 @@ export function installTavernBridge(
 
   const mvuProxy = wrapApiWithDiagnostics(rawMvu, "Mvu", diagnostics);
 
-  const extensionSettingsCache: Record<string, unknown> = {};
-  const saveSettingsDebounced = () => {};
-  const saveSettings = async () => true;
-  const saveMetadataDebounced = () => {};
+  const getCurrentChatId = () => String(seed.sessionId || "elaina_theater");
+  const getRequestHeaders = () => ({ "Content-Type": "application/json" });
+  const getCurrentLocale = () =>
+    typeof navigator !== "undefined" && navigator.language ? navigator.language : "zh-CN";
+  const getChatCompletionModel = () => String(seed.activePreset?.name ?? "");
+  const getCharacterCardFields = () => ({
+    system: "",
+    personality: String(seed.charData?.personality || ""),
+    description: String(seed.charData?.description || ""),
+    scenario: String(seed.charData?.scenario || ""),
+    persona: "",
+    mesExamples: "",
+    version: "2",
+  });
+  const loadWorldInfo = async (worldbookName?: string) => {
+    const entries = await getLorebookEntries(worldbookName);
+    const entriesMap: Record<string, unknown> = {};
+    entries.forEach((entry, idx) => {
+      const key = String(entry.id ?? entry.uid ?? idx);
+      entriesMap[key] = entry;
+    });
+    return { entries: entriesMap };
+  };
+  const deleteLastMessage = async () => {
+    if (chatMessages.length > 0) {
+      await deleteChatMessages(chatMessages.length - 1);
+    }
+  };
+  const stopGeneration = async () => stopAllGeneration();
+  const POPUP_TYPE = { TEXT: 1, CONFIRM: 2, INPUT: 3, DISPLAY: 4 } as const;
+  const POPUP_RESULT = { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null } as const;
+  const callGenericPopup = async () => null;
+  const registeredTools = new Map<string, unknown>();
+  const unregisterFunctionTool = (name: string) => {
+    const key = String(name || "").trim();
+    if (key) registeredTools.delete(key);
+  };
+  const ToolManager = {
+    registerFunctionTool: (spec: { name?: string } | null | undefined) => {
+      const key = String(spec?.name || "").trim();
+      if (key) registeredTools.set(key, spec);
+    },
+    unregisterFunctionTool,
+    isToolCallingSupported: () => false,
+    hasTool: (name: string) => registeredTools.has(String(name || "").trim()),
+  };
+  const libsShim = {
+    get lodash() {
+      return (window as unknown as Record<string, unknown>)._;
+    },
+    get jQuery() {
+      return (window as unknown as Record<string, unknown>).jQuery;
+    },
+  };
+  const eventSourceObj = {
+    on: eventOn,
+    once: eventOnce,
+    emit: eventEmit,
+    removeListener: eventRemoveListener,
+    off: eventRemoveListener,
+  };
+  const getFormattedContextChat = () =>
+    chatMessages.map((m) => {
+      const cloned = deepClone(m);
+      const isHidden = Boolean(cloned.is_hidden ?? cloned.hidden ?? false);
+      return {
+        ...cloned,
+        mes: cloned.message,
+        is_hidden: isHidden,
+        is_system: isHidden,
+      };
+    });
 
-  const rawSillyTavern: Record<string, unknown> = {
-    saveSettingsDebounced,
-    saveSettings,
-    saveMetadataDebounced,
-    getContext: () => ({
-      name1: getCurrentPersonaName(),
-      name2: String(seed.charData?.name || ""),
+  const buildSillyTavernContext = () => {
+    const ctx: Record<string, unknown> = {
       characterId: 0,
       this_chid: 0,
-      chatId: "elaina_theater",
       groupId: null,
       onlineStatus: "online",
-      getCurrentChatId: () => "elaina_theater",
+      generating: false,
+      getCurrentChatId,
+      getRequestHeaders,
+      getCurrentLocale,
+      getChatCompletionModel,
+      getCharacterCardFields,
+      loadWorldInfo,
+      registerMacro,
+      unregisterMacro,
+      registerMacroLike,
+      unregisterMacroLike,
+      deleteLastMessage,
+      ToolManager,
+      unregisterFunctionTool,
       substituteParams: substitudeMacros,
-      setExtensionPrompt: () => {},
-      characters: [deepClone(seed.charData || { name: "" })],
-      chat: deepClone(chatMessages),
-      chatMetadata: { variables: buildVarEnvelope("chat") },
+      setExtensionPrompt: (key: string, value: string, position?: number, depth?: number) => {
+        const cleanKey = String(key ?? "").trim();
+        if (!cleanKey) return;
+        const text = String(value ?? "");
+        if (!text) {
+          uninjectPrompts([cleanKey]);
+        } else {
+          injectPrompts([
+            {
+              id: cleanKey,
+              content: text,
+              position: position === 1 ? "in_chat" : "in_chat",
+              depth: typeof depth === "number" && Number.isFinite(depth) ? depth : 0,
+              role: "system",
+            },
+          ]);
+        }
+      },
       extensionSettings: extensionSettingsCache,
+      extension_settings: extensionSettingsCache,
+      powerUserSettings,
+      power_user: powerUserSettings,
+      SlashCommandParser,
+      registerSlashCommand,
+      QuickReply: quickReplyHelper,
       saveSettingsDebounced,
       saveSettings,
       saveMetadataDebounced,
-      eventSource: {
-        on: eventOn,
-        once: eventOnce,
-        emit: eventEmit,
-        removeListener: eventRemoveListener,
-        off: eventRemoveListener,
-      },
+      saveChat: async () => true,
+      stopGeneration,
+      POPUP_TYPE,
+      POPUP_RESULT,
+      callGenericPopup,
+      eventSource: eventSourceObj,
       event_types: tavernEvents,
+      libs: libsShim,
       generate: async () => {
         const virtualWin = window as unknown as {
           __elainaConsumeVirtualComposer?: () => string;
@@ -1307,12 +3189,156 @@ export function installTavernBridge(
           await triggerSlash("/trigger");
         }
       },
+      triggerSlash,
+      sendMessage: async (text: string, _options?: unknown) => {
+        const clean = String(text ?? "").trim();
+        if (!clean) return "";
+        return triggerSlash(`/send ${clean}`);
+      },
       executeSlashCommands: (cmd: string) => triggerSlash(cmd),
       executeSlashCommandsWithOptions: (cmd: string) => triggerSlash(cmd),
-      saveMetadata: async () => true,
+      saveMetadata,
       reloadCurrentChat: async () => true,
-    }),
+    };
+    Object.defineProperties(ctx, {
+      name1: {
+        enumerable: true,
+        get: () => getCurrentPersonaName(),
+        set: (v: unknown) => {
+          const next = String(v ?? "").trim();
+          if (next) seed.personaName = next;
+        },
+      },
+      name2: {
+        enumerable: true,
+        get: () => String(seed.charData?.name || ""),
+      },
+      chatId: {
+        enumerable: true,
+        get: () => getCurrentChatId(),
+      },
+      characters: {
+        enumerable: true,
+        get: () => [deepClone(seed.charData || { name: "" })],
+      },
+      chat: {
+        enumerable: true,
+        get: () => getFormattedContextChat(),
+      },
+      chatMetadata: {
+        enumerable: true,
+        get: () => {
+          chatMetadataStore.variables = buildVarEnvelope("chat");
+          return chatMetadataStore;
+        },
+      },
+      chat_metadata: {
+        enumerable: true,
+        get: () => {
+          chatMetadataStore.variables = buildVarEnvelope("chat");
+          return chatMetadataStore;
+        },
+      },
+      chatCompletionSettings: {
+        enumerable: true,
+        get: () => ({
+          ...getPreset(),
+          temp: 1,
+          max_tokens: 2048,
+        }),
+      },
+    });
+    return ctx;
   };
+
+  const rawSillyTavern: Record<string, unknown> = {
+    saveSettingsDebounced,
+    saveSettings,
+    saveMetadataDebounced,
+    saveChat: async () => true,
+    stopGeneration,
+    deleteLastMessage,
+    getCurrentChatId,
+    getRequestHeaders,
+    getCurrentLocale,
+    getChatCompletionModel,
+    getCharacterCardFields,
+    loadWorldInfo,
+    registerMacro,
+    unregisterMacro,
+    registerMacroLike,
+    unregisterMacroLike,
+    triggerSlash,
+    sendMessage: async (text: string, _options?: unknown) => {
+      const clean = String(text ?? "").trim();
+      if (!clean) return "";
+      return triggerSlash(`/send ${clean}`);
+    },
+    saveMetadata,
+    ToolManager,
+    unregisterFunctionTool,
+    POPUP_TYPE,
+    POPUP_RESULT,
+    callGenericPopup,
+    extensionSettings: extensionSettingsCache,
+    extension_settings: extensionSettingsCache,
+    powerUserSettings,
+    power_user: powerUserSettings,
+    SlashCommandParser,
+    registerSlashCommand,
+    QuickReply: quickReplyHelper,
+    eventSource: eventSourceObj,
+    event_types: tavernEvents,
+    substituteParams: substitudeMacros,
+    generating: false,
+    libs: libsShim,
+    getContext: buildSillyTavernContext,
+  };
+  Object.defineProperties(rawSillyTavern, {
+    name1: {
+      enumerable: true,
+      get: () => getCurrentPersonaName(),
+      set: (v: unknown) => {
+        const next = String(v ?? "").trim();
+        if (next) seed.personaName = next;
+      },
+    },
+    name2: {
+      enumerable: true,
+      get: () => String(seed.charData?.name || ""),
+    },
+    chatId: {
+      enumerable: true,
+      get: () => getCurrentChatId(),
+    },
+    characterId: {
+      enumerable: true,
+      get: () => 0,
+    },
+    characters: {
+      enumerable: true,
+      get: () => [deepClone(seed.charData || { name: "" })],
+    },
+    chat: {
+      enumerable: true,
+      get: () => getFormattedContextChat(),
+    },
+    chatMetadata: {
+      enumerable: true,
+      get: () => {
+        chatMetadataStore.variables = buildVarEnvelope("chat");
+        return chatMetadataStore;
+      },
+    },
+    chatCompletionSettings: {
+      enumerable: true,
+      get: () => ({
+        ...getPreset(),
+        temp: 1,
+        max_tokens: 2048,
+      }),
+    },
+  });
   const sillyTavernProxy = wrapApiWithDiagnostics(rawSillyTavern, "SillyTavern", diagnostics);
 
   const ejsTemplate = createEjsTemplateRuntime({
@@ -1323,10 +3349,32 @@ export function installTavernBridge(
           ? { stat_data: deepClone(statData) }
           : { ...deepClone(localVars), stat_data: deepClone(statData) },
     setVariable: (path, value, scope) => {
+      const key = String(path || "").trim();
+      if (!key) return;
       if (scope === "global") {
-        setGlobalVariable(path, value);
+        setGlobalVariable(key, value);
+      } else if (key === "stat_data" && value && typeof value === "object") {
+        statData = deepClone(value as Record<string, unknown>);
+        insertOrAssignVariables({ stat_data: statData }, { type: "chat" });
+      } else if (key.startsWith("stat_data.") || key.startsWith("stat_data/")) {
+        const segs = key
+          .slice("stat_data.".length)
+          .split(/[./]/)
+          .filter(Boolean);
+        if (segs.length > 0) {
+          let cur: Record<string, unknown> = statData;
+          for (let i = 0; i < segs.length - 1; i++) {
+            const seg = segs[i];
+            if (!cur[seg] || typeof cur[seg] !== "object" || Array.isArray(cur[seg])) {
+              cur[seg] = {};
+            }
+            cur = cur[seg] as Record<string, unknown>;
+          }
+          cur[segs[segs.length - 1]] = deepClone(value);
+          insertOrAssignVariables({ stat_data: deepClone(statData) }, { type: "chat" });
+        }
       } else {
-        insertOrAssignVariables({ [path]: value }, { type: "chat" });
+        insertOrAssignVariables({ [key]: value }, { type: "chat" });
       }
     },
     getStatData: () => deepClone(statData),
@@ -1361,6 +3409,9 @@ export function installTavernBridge(
       );
       return found ? found.content : "";
     },
+    onError: (err, phase) => {
+      diagnostics.reportError(`EjsTemplate:${phase}`, err);
+    },
   });
 
   const createScopedScriptBridge = (scriptId: string, scriptName: string) => {
@@ -1373,6 +3424,17 @@ export function installTavernBridge(
     const scopedReplaceScriptButtons = (next: Array<Record<string, unknown>>) => {
       replaceScriptButtonsFor(sid, sname, next);
     };
+    const scopedAppendInexistentScriptButtons = (additions: Array<Record<string, unknown>>) => {
+      appendInexistentScriptButtonsFor(sid, sname, additions);
+    };
+    const scopedUpdateScriptButtonsWith = (
+      updater: (
+        buttons: Array<Record<string, unknown>>,
+      ) =>
+        | Array<Record<string, unknown>>
+        | void
+        | Promise<Array<Record<string, unknown>> | void>,
+    ) => updateScriptButtonsWithFor(sid, sname, updater);
     const scopedRaw: Record<string, unknown> = {
       ...rawTavernHelper,
       getScriptId: scopedGetScriptId,
@@ -1380,6 +3442,8 @@ export function installTavernBridge(
       getScriptInfo: scopedGetScriptInfo,
       getScriptButtons: scopedGetScriptButtons,
       replaceScriptButtons: scopedReplaceScriptButtons,
+      appendInexistentScriptButtons: scopedAppendInexistentScriptButtons,
+      updateScriptButtonsWith: scopedUpdateScriptButtonsWith,
     };
     const scopedHelper = wrapApiWithDiagnostics(scopedRaw, "TavernHelper", diagnostics);
     return {
@@ -1389,12 +3453,20 @@ export function installTavernBridge(
       getScriptInfo: scopedGetScriptInfo,
       getScriptButtons: scopedGetScriptButtons,
       replaceScriptButtons: scopedReplaceScriptButtons,
+      appendInexistentScriptButtons: scopedAppendInexistentScriptButtons,
+      updateScriptButtonsWith: scopedUpdateScriptButtonsWith,
       getButtonEvent,
     };
   };
 
   const win = window as unknown as Record<string, unknown>;
   win.__elainaCreateScopedScriptBridge = createScopedScriptBridge;
+  win.__elainaSeedScriptButtons = seedScriptButtonsFor;
+  win.__elainaRegisterMvuSchema = registerMvuSchema;
+  win.registerMvuSchema = registerMvuSchema;
+  win.registerVariableSchema = registerVariableSchema;
+  win.initializeGlobal = initializeGlobal;
+  win.setVar = setVar;
   win.TavernHelper = tavernHelperProxy;
   win.tavernHelper = tavernHelperProxy;
   win.EjsTemplate = ejsTemplate;
@@ -1417,12 +3489,30 @@ export function installTavernBridge(
   win.getCurrentMessageId = getCurrentMessageId;
   win.getLastMessageId = getLastMessageId;
   win.getCharWorldbookNames = getCharWorldbookNames;
+  win.getCharLorebooks = getCharWorldbookNames;
   win.getWorldbookNames = getWorldbookNames;
+  win.getLorebooks = getWorldbookNames;
+  win.getChatWorldbookName = getChatWorldbookName;
+  win.getGlobalWorldbookNames = getGlobalWorldbookNames;
+  win.getOrCreateChatWorldbook = getOrCreateChatWorldbook;
+  win.createWorldbook = createWorldbook;
+  win.deleteWorldbook = deleteWorldbook;
+  win.createOrReplaceWorldbook = createOrReplaceWorldbook;
+  win.rebindChatWorldbook = rebindChatWorldbook;
+  win.rebindCharWorldbooks = rebindCharWorldbooks;
   win.getLorebookEntries = getLorebookEntries;
   win.setLorebookEntries = setLorebookEntries;
   win.createLorebookEntries = createLorebookEntries;
   win.deleteLorebookEntries = deleteLorebookEntries;
   win.getLorebookSettings = getLorebookSettings;
+  win.setLorebookSettings = setLorebookSettings;
+  win.injectPrompts = injectPrompts;
+  win.uninjectPrompts = uninjectPrompts;
+  win.getInjectedPrompts = getInjectedPrompts;
+  win.powerUserSettings = powerUserSettings;
+  win.SlashCommandParser = SlashCommandParser;
+  win.registerSlashCommand = registerSlashCommand;
+  win.QuickReply = quickReplyHelper;
   win.getWorldbook = getLorebookEntries;
   win.replaceWorldbook = setLorebookEntries;
   win.createWorldbookEntries = createLorebookEntries;
@@ -1437,7 +3527,14 @@ export function installTavernBridge(
   win.stopAudio = stopAudio;
   win.insertAudioList = insertAudioList;
   win.replaceAudioList = replaceAudioList;
+  win.setAudioSettings = setAudioSettings;
+  win.getAudioSettings = getAudioSettings;
+  win.saveMetadata = saveMetadata;
+  win.getModelList = getModelList;
   win.getPresetNames = getPresetNames;
+  win.getLoadedPresetName = getLoadedPresetName;
+  win.getTavernVersion = getTavernVersion;
+  win.getTavernHelperVersion = getTavernHelperVersion;
   win.getPreset = getPreset;
   win.replacePreset = replacePreset;
   win.updatePresetWith = updatePresetWith;
@@ -1446,7 +3543,10 @@ export function installTavernBridge(
   win.getScriptInfo = getScriptInfo;
   win.getScriptButtons = getScriptButtons;
   win.replaceScriptButtons = replaceScriptButtons;
+  win.appendInexistentScriptButtons = appendInexistentScriptButtons;
+  win.updateScriptButtonsWith = updateScriptButtonsWith;
   win.getButtonEvent = getButtonEvent;
+  win.eventOnButton = eventOnButton;
   win.getTavernRegexes = getTavernRegexes;
   win.replaceTavernRegexes = replaceTavernRegexes;
   win.updateTavernRegexesWith = updateTavernRegexesWith;
@@ -1457,6 +3557,8 @@ export function installTavernBridge(
   win.stopAllGeneration = stopAllGeneration;
   win.triggerSlash = triggerSlash;
   win.triggerSlashWithResult = triggerSlash;
+  win.STscript = triggerSlash;
+  win.stscript = triggerSlash;
   win.eventOn = eventOn;
   win.eventOnWithoutBeingBlocked = eventOn;
   win.eventOnce = eventOnce;
@@ -1474,6 +3576,11 @@ export function installTavernBridge(
   win.reloadIframe = reloadIframe;
   win.getCurrentPersonaName = getCurrentPersonaName;
   win.getCharData = getCharData;
+  win.getCharacter = getCharData;
+  win.registerMacro = registerMacro;
+  win.unregisterMacro = unregisterMacro;
+  win.registerMacroLike = registerMacroLike;
+  win.unregisterMacroLike = unregisterMacroLike;
   win.substitudeMacros = substitudeMacros;
   win.substituteMacros = substitudeMacros;
   win.substituteParams = substitudeMacros;
@@ -1487,32 +3594,6 @@ export function installTavernBridge(
       createIcons: () => {},
       icons: {},
     };
-  }
-
-  // Guard opaque-origin sandboxes where `window.localStorage` throws SecurityError.
-  try {
-    void window.localStorage.length;
-  } catch {
-    const memStore = new Map<string, string>();
-    const fallbackStorage = {
-      get length() {
-        return memStore.size;
-      },
-      clear: () => memStore.clear(),
-      getItem: (k: string) => (memStore.has(String(k)) ? memStore.get(String(k))! : null),
-      key: (i: number) => Array.from(memStore.keys())[i] ?? null,
-      removeItem: (k: string) => {
-        memStore.delete(String(k));
-      },
-      setItem: (k: string, v: string) => {
-        memStore.set(String(k), String(v));
-      },
-    };
-    try {
-      Object.defineProperty(window, "localStorage", { value: fallbackStorage, configurable: true });
-    } catch {
-      // ignore if non-configurable
-    }
   }
 
   if (typeof win.toastr === "undefined") {
@@ -1529,12 +3610,16 @@ export function installTavernBridge(
       } else {
         seed = deepClone(nextSeed as SandboxSeedContext);
       }
+      ensureDefaultExtensionSettings();
       let varsChanged = false;
       let statChanged = false;
+      const prevStat = deepClone(statData);
       if (inFlightLocalWrites === 0) {
         if ("statData" in nextSeed) {
-          const nextStat =
+          let nextStat =
             seed.statData && typeof seed.statData === "object" ? deepClone(seed.statData) : {};
+          const applied = applyRegisteredMvuSchemas(nextStat);
+          if (applied.changed) nextStat = applied.next;
           if (JSON.stringify(nextStat) !== JSON.stringify(statData)) {
             statData = nextStat;
             statChanged = true;
@@ -1547,17 +3632,25 @@ export function installTavernBridge(
             varsChanged = true;
           }
         }
+      } else if ("statData" in nextSeed || "variables" in nextSeed) {
+        hasDeferredLocalSeedSync = true;
       }
-      if (
-        inFlightGlobalWrites === 0 &&
-        "globalVars" in nextSeed &&
-        seed.globalVars &&
-        typeof seed.globalVars === "object"
-      ) {
-        const nextGlobal = hydrateVarRecord(seed.globalVars);
-        if (JSON.stringify(nextGlobal) !== JSON.stringify(globalVarsCache)) {
-          globalVarsCache = nextGlobal;
+      if ("charVars" in nextSeed && seed.charVars && typeof seed.charVars === "object") {
+        const nextChar = hydrateVarRecord(seed.charVars);
+        if (JSON.stringify(nextChar) !== JSON.stringify(charVarsCache)) {
+          charVarsCache = nextChar;
           varsChanged = true;
+        }
+      }
+      if ("globalVars" in nextSeed && seed.globalVars && typeof seed.globalVars === "object") {
+        if (inFlightGlobalWrites === 0) {
+          const nextGlobal = hydrateVarRecord(seed.globalVars);
+          if (JSON.stringify(nextGlobal) !== JSON.stringify(globalVarsCache)) {
+            globalVarsCache = nextGlobal;
+            varsChanged = true;
+          }
+        } else {
+          hasDeferredGlobalSeedSync = true;
         }
       }
       if ("chatMessages" in nextSeed) {
@@ -1579,25 +3672,70 @@ export function installTavernBridge(
         emitFromHost("variables_updated", buildVarEnvelope("chat"));
       }
       if (statChanged) {
-        emitFromHost("mvu_variable_update_ended", { stat_data: deepClone(statData) });
+        emitMvuUpdateEnded(statData, prevStat, false);
       }
     },
-    emitEvent: emitFromHost,
+    emitEvent: (name: string, payload?: unknown, args?: unknown[]) => {
+      if (name === "generation_started") {
+        if (typeof payload === "string" && payload.trim()) {
+          lastGenerationType = payload.trim();
+        } else if (
+          payload &&
+          typeof payload === "object" &&
+          typeof (payload as { type?: unknown }).type === "string"
+        ) {
+          lastGenerationType = String((payload as { type: string }).type).trim() || "normal";
+        }
+      }
+      emitFromHost(name, payload, args);
+    },
     async runPromptReadyHook(payload: {
       chat: Array<Record<string, unknown>>;
       dryRun?: boolean;
     }): Promise<Array<Record<string, unknown>>> {
-      const eventData: { chat: Array<Record<string, unknown>>; dryRun: boolean } = {
-        chat: Array.isArray(payload?.chat) ? deepClone(payload.chat) : [],
-        dryRun: Boolean(payload?.dryRun),
+      let currentMessages: Array<Record<string, unknown>> = Array.isArray(payload?.chat)
+        ? deepClone(payload.chat)
+        : [];
+      const dryRun = Boolean(payload?.dryRun);
+
+      // Apply session-scoped ephemeral `injectPrompts` records before prompt-ready listeners.
+      if (injectedPromptsMap.size > 0) {
+        const onceIds: string[] = [];
+        for (const inj of injectedPromptsMap.values()) {
+          if (!inj.content) continue;
+          const role =
+            inj.role === "user" || inj.role === "assistant" || inj.role === "system"
+              ? inj.role
+              : "system";
+          const entry = { role, content: inj.content };
+          if (inj.position === "before_prompt" || inj.position === "top") {
+            currentMessages.unshift(entry);
+          } else if (inj.position === "after_prompt" || inj.position === "bottom") {
+            currentMessages.push(entry);
+          } else {
+            const insertIdx = Math.max(0, currentMessages.length - Math.max(0, inj.depth));
+            currentMessages.splice(insertIdx, 0, entry);
+          }
+          if (inj.once && !dryRun) {
+            onceIds.push(inj.id);
+          }
+        }
+        if (onceIds.length > 0) {
+          uninjectPrompts(onceIds);
+        }
+      }
+
+      // Phase 1: CHAT_COMPLETION_PROMPT_READY (`{ chat, dryRun }`)
+      const promptReadyData: { chat: Array<Record<string, unknown>>; dryRun: boolean } = {
+        chat: currentMessages,
+        dryRun,
       };
-      const names = ["chat_completion_prompt_ready", "CHAT_COMPLETION_PROMPT_READY"];
-      for (const evName of names) {
+      for (const evName of ["chat_completion_prompt_ready", "CHAT_COMPLETION_PROMPT_READY"]) {
         const list = listeners.get(evName);
         if (!list || list.length === 0) continue;
         for (const fn of [...list]) {
           try {
-            const ret = fn(eventData);
+            const ret = fn(promptReadyData);
             if (ret && typeof (ret as Promise<unknown>).then === "function") {
               await ret;
             }
@@ -1607,7 +3745,79 @@ export function installTavernBridge(
           }
         }
       }
-      return Array.isArray(eventData.chat) ? eventData.chat : [];
+      if (Array.isArray(promptReadyData.chat)) {
+        currentMessages = promptReadyData.chat;
+      }
+
+      // Phase 2: GENERATE_AFTER_DATA (`(generate_data, dryRun)` with mutable `prompt`)
+      const afterDataNames = ["generate_after_data", "GENERATE_AFTER_DATA"];
+      if (afterDataNames.some((evName) => (listeners.get(evName)?.length ?? 0) > 0)) {
+        const generateData: {
+          prompt: Array<Record<string, unknown>>;
+          type: string;
+          dryRun: boolean;
+        } = {
+          prompt: currentMessages,
+          type: "normal",
+          dryRun,
+        };
+        for (const evName of afterDataNames) {
+          const list = listeners.get(evName);
+          if (!list || list.length === 0) continue;
+          for (const fn of [...list]) {
+            try {
+              const ret = fn(generateData, dryRun);
+              if (ret && typeof (ret as Promise<unknown>).then === "function") {
+                await ret;
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              diagnostics.recordScriptError(`generate_after_data(${evName}): ${msg}`);
+            }
+          }
+        }
+        if (Array.isArray(generateData.prompt)) {
+          currentMessages = generateData.prompt;
+        }
+      }
+
+      // Phase 3: CHAT_COMPLETION_SETTINGS_READY (`{ messages, type, dryRun }`,
+      // required by `命定之诗 Prime-1.18` / `命定·织梦 v1.0.0` message post-processor)
+      const settingsReadyNames = [
+        "chat_completion_settings_ready",
+        "CHAT_COMPLETION_SETTINGS_READY",
+      ];
+      if (settingsReadyNames.some((evName) => (listeners.get(evName)?.length ?? 0) > 0)) {
+        const settingsData: {
+          messages: Array<Record<string, unknown>>;
+          type: string;
+          dryRun: boolean;
+        } = {
+          messages: currentMessages,
+          type: "normal",
+          dryRun,
+        };
+        for (const evName of settingsReadyNames) {
+          const list = listeners.get(evName);
+          if (!list || list.length === 0) continue;
+          for (const fn of [...list]) {
+            try {
+              const ret = fn(settingsData);
+              if (ret && typeof (ret as Promise<unknown>).then === "function") {
+                await ret;
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              diagnostics.recordScriptError(`settings_ready(${evName}): ${msg}`);
+            }
+          }
+        }
+        if (Array.isArray(settingsData.messages)) {
+          currentMessages = settingsData.messages;
+        }
+      }
+
+      return Array.isArray(currentMessages) ? currentMessages : [];
     },
   };
 }

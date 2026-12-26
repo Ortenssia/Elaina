@@ -53,13 +53,65 @@ const VENDOR_SPECS: Record<SandboxVendorKey, VendorAssetSpec> = {
 
 const inFlightVendorLoads = new Map<SandboxVendorKey, Promise<boolean>>();
 
+const MAX_ATOB_BASE64_CHARS = 7 * 1024 * 1024;
+const MAX_ATOB_DECODED_BYTES_PER_PAYLOAD = 5 * 1024 * 1024;
+const MAX_ATOB_TOTAL_DECODED_BYTES = 12 * 1024 * 1024;
+
 /**
- * Pure detector returning only the vendor runtimes referenced by a card's HTML/scripts.
+ * Safely decodes base64-encoded UTF-8 HTML/JS payloads embedded inside `atob('...')` calls
+ * (e.g. `侠名成相（暂名）` statusbar widgets that inflate their real DOM + Vue/jQuery scripts
+ * via `atob` + `TextDecoder` + `DOMParser`). Bounded in size and skips binary payloads.
+ */
+function extractDecodedAtobPayloads(scriptSource: string): string[] {
+  if (!scriptSource || !scriptSource.includes("atob")) return [];
+  if (typeof globalThis.atob !== "function" || typeof TextDecoder === "undefined") return [];
+
+  const decodedPayloads: string[] = [];
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const atobRe = /atob\(\s*(['"`])([A-Za-z0-9+/=\s]{80,})\1\s*\)/g;
+  let totalDecodedBytes = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = atobRe.exec(scriptSource)) !== null) {
+    const cleaned = match[2].replace(/\s+/g, "");
+    if (cleaned.length < 80 || cleaned.length > MAX_ATOB_BASE64_CHARS) continue;
+    try {
+      const binary = globalThis.atob(cleaned);
+      if (
+        binary.length === 0 ||
+        binary.length > MAX_ATOB_DECODED_BYTES_PER_PAYLOAD ||
+        totalDecodedBytes + binary.length > MAX_ATOB_TOTAL_DECODED_BYTES
+      ) {
+        continue;
+      }
+      // Skip obvious binary payloads (PNG/ZIP/audio/etc. contain NUL bytes in header).
+      if (binary.slice(0, 512).includes("\0")) continue;
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      totalDecodedBytes += binary.length;
+      decodedPayloads.push(decoder.decode(bytes));
+    } catch {
+      // Ignore malformed base64 literals
+    }
+  }
+
+  return decodedPayloads;
+}
+
+/**
+ * Pure detector returning only the vendor runtimes referenced by a card's HTML/scripts
+ * (including base64 HTML/JS payloads decoded from `atob(...)` wrappers).
  * Ensures zero unrequested vendor JS is fetched or parsed.
  */
 export function detectRequiredVendors(htmlSource: string, scriptSources: string[]): SandboxVendorKey[] {
-  const combinedScripts = scriptSources.join("\n");
-  const combinedAll = `${htmlSource}\n${combinedScripts}`;
+  const rawCombinedScripts = scriptSources.join("\n");
+  const decodedPayloads = extractDecodedAtobPayloads(rawCombinedScripts);
+  const decodedBlock = decodedPayloads.length > 0 ? `\n${decodedPayloads.join("\n")}` : "";
+  const combinedScripts = `${rawCombinedScripts}${decodedBlock}`;
+  const combinedHtml = `${htmlSource}${decodedBlock}`;
+  const combinedAll = `${combinedHtml}\n${combinedScripts}`;
   const needed: SandboxVendorKey[] = [];
   const push = (k: SandboxVendorKey) => {
     if (!needed.includes(k)) needed.push(k);
@@ -71,7 +123,7 @@ export function detectRequiredVendors(htmlSource: string, scriptSources: string[
   if (/\bVue\b|v-if=|v-for=|v-model=|@click=/.test(combinedAll)) {
     push("vue");
   }
-  if (/(?:\b_\.(?:get|set|has|cloneDeep|merge|isEmpty|debounce|throttle|clamp|isEqual|pick|omit|uniq|groupBy|sortBy|map|filter|find)\b|\blodash\b)/.test(combinedScripts)) {
+  if (/(?:\b_\.[A-Za-z_$][\w$]*\s*\(|\blodash\b)/.test(combinedScripts)) {
     push("lodash");
   }
   if (/\btoastr\b/.test(combinedScripts)) {
@@ -84,7 +136,7 @@ export function detectRequiredVendors(htmlSource: string, scriptSources: string[
   if (/\bmarked\b/.test(combinedScripts)) {
     push("marked");
   }
-  if (/\bclass\s*=\s*["'][^"']*\bfa(?:s|r|b|-solid|-regular|-brands)?\s+fa-/i.test(htmlSource)) {
+  if (/\bclass\s*=\s*["'][^"']*\bfa(?:s|r|b|-solid|-regular|-brands)?\s+fa-/i.test(combinedHtml)) {
     push("icons");
   }
 

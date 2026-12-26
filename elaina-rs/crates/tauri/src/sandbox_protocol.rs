@@ -10,7 +10,8 @@ use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, State};
 
 const BROWSER_PROXY_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const BROWSER_PROXY_ACCEPT: &str = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8";
+const BROWSER_PROXY_ACCEPT: &str =
+    "image/avif,image/webp,image/apng,image/svg+xml,image/*,audio/*,video/*,*/*;q=0.8";
 
 /// Custom DNS resolver enforcing strict SSRF/DNS-rebinding IP checks inside a globally shared
 /// HTTP/2 + Keep-Alive `reqwest::Client`.
@@ -64,7 +65,7 @@ impl reqwest::dns::Resolve for SsrfSafeDnsResolver {
     }
 }
 
-fn shared_proxy_http_client() -> &'static reqwest::Client {
+fn shared_direct_proxy_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -76,8 +77,35 @@ fn shared_proxy_http_client() -> &'static reqwest::Client {
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(BROWSER_PROXY_USER_AGENT)
             .build()
-            .expect("Failed to initialize shared sandbox proxy HTTP client")
+            .expect("Failed to initialize shared direct sandbox proxy HTTP client")
     })
+}
+
+/// Dedicated HTTP client used only when an explicit `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`
+/// environment variable is configured. Uses the OS DNS resolver so hostname-based local/LAN
+/// proxies (e.g. `http://localhost:7890`, `http://proxy.local:7890`) are not rejected by
+/// `SsrfSafeDnsResolver`, while `validate_proxy_url_static` still guards target & redirect URLs.
+fn shared_env_proxy_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(PROXY_TIMEOUT_SECS))
+            .connect_timeout(Duration::from_secs(12))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(BROWSER_PROXY_USER_AGENT)
+            .build()
+            .expect("Failed to initialize shared env-proxy sandbox HTTP client")
+    })
+}
+
+fn shared_proxy_http_client(use_env_proxy: bool) -> &'static reqwest::Client {
+    if use_env_proxy {
+        shared_env_proxy_http_client()
+    } else {
+        shared_direct_proxy_http_client()
+    }
 }
 
 pub const SANDBOX_SCHEME: &str = "elaina-sandbox";
@@ -137,33 +165,51 @@ struct ProxyLruInner {
 }
 
 #[derive(Debug, Clone)]
+enum ProxyDiskDir {
+    Disabled,
+    Explicit(PathBuf),
+    /// Resolved lazily on first disk access from `get_project_root()` so
+    /// `SandboxProxyCache::default()` is safe before `.setup()` runs `configure_runtime_paths`.
+    LazyProjectRoot,
+}
+
+#[derive(Debug, Clone)]
+enum SingleflightState {
+    Pending,
+    Cached,
+    Error {
+        status: StatusCode,
+        content_type: String,
+        body: Arc<[u8]>,
+    },
+    Aborted,
+}
+
+#[derive(Debug, Clone)]
 pub struct SandboxProxyCache {
     inner: Arc<Mutex<ProxyLruInner>>,
-    disk_dir: Option<PathBuf>,
+    disk_dir: ProxyDiskDir,
     disk_total_bytes: Arc<AtomicU64>,
     disk_initialized: Arc<AtomicBool>,
     write_nonce: Arc<AtomicU64>,
     disk_evict_lock: Arc<Mutex<()>>,
-    in_flight: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<bool>>>>>,
+    in_flight:
+        Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<SingleflightState>>>>>,
 }
 
 impl Default for SandboxProxyCache {
     fn default() -> Self {
-        let disk_dir = elaina_core::infra::loader::paths::get_project_root()
-            .join("Data")
-            .join("Theater")
-            .join("proxy_cache");
-        Self::with_capacity_and_disk(
+        Self::new_inner(
             PROXY_CACHE_MAX_BYTES,
             Duration::from_secs(PROXY_CACHE_TTL_SECS),
-            Some(disk_dir),
+            ProxyDiskDir::LazyProjectRoot,
         )
     }
 }
 
 impl SandboxProxyCache {
     pub fn with_capacity(max_bytes: usize, ttl: Duration) -> Self {
-        Self::with_capacity_and_disk(max_bytes, ttl, None)
+        Self::new_inner(max_bytes, ttl, ProxyDiskDir::Disabled)
     }
 
     pub fn with_capacity_and_disk(
@@ -171,6 +217,14 @@ impl SandboxProxyCache {
         ttl: Duration,
         disk_dir: Option<PathBuf>,
     ) -> Self {
+        let mode = match disk_dir {
+            Some(dir) => ProxyDiskDir::Explicit(dir),
+            None => ProxyDiskDir::Disabled,
+        };
+        Self::new_inner(max_bytes, ttl, mode)
+    }
+
+    fn new_inner(max_bytes: usize, ttl: Duration, disk_dir: ProxyDiskDir) -> Self {
         Self {
             inner: Arc::new(Mutex::new(ProxyLruInner {
                 entries: HashMap::new(),
@@ -185,6 +239,19 @@ impl SandboxProxyCache {
             write_nonce: Arc::new(AtomicU64::new(1)),
             disk_evict_lock: Arc::new(Mutex::new(())),
             in_flight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn resolve_disk_dir(&self) -> Option<PathBuf> {
+        match &self.disk_dir {
+            ProxyDiskDir::Disabled => None,
+            ProxyDiskDir::Explicit(dir) => Some(dir.clone()),
+            ProxyDiskDir::LazyProjectRoot => Some(
+                elaina_core::infra::loader::paths::get_project_root()
+                    .join("Data")
+                    .join("Theater")
+                    .join("proxy_cache"),
+            ),
         }
     }
 
@@ -333,8 +400,8 @@ impl SandboxProxyCache {
         if let Some(hit) = self.get_memory_only(key) {
             return Some(hit);
         }
-        let disk_dir = self.disk_dir.as_deref()?;
-        let (bytes, content_type) = Self::read_disk_entry(disk_dir, key)?;
+        let disk_dir = self.resolve_disk_dir()?;
+        let (bytes, content_type) = Self::read_disk_entry(&disk_dir, key)?;
         let shared: Arc<[u8]> = Arc::from(bytes);
         self.insert_memory_only(key.to_string(), Arc::clone(&shared), content_type.clone());
         Some(CachedProxyEntry {
@@ -349,7 +416,7 @@ impl SandboxProxyCache {
         if let Some(hit) = self.get_memory_only(key) {
             return Some(hit);
         }
-        let disk_dir = self.disk_dir.clone()?;
+        let disk_dir = self.resolve_disk_dir()?;
         let key_owned = key.to_string();
         let disk_res = tokio::task::spawn_blocking(move || Self::read_disk_entry(&disk_dir, &key_owned))
             .await
@@ -398,8 +465,8 @@ impl SandboxProxyCache {
 
     pub fn insert(&self, key: String, bytes: impl Into<Arc<[u8]>>, content_type: String) {
         let bytes: Arc<[u8]> = bytes.into();
-        if let Some(disk_dir) = self.disk_dir.as_deref() {
-            self.write_disk_entry_tracked(disk_dir, &key, &bytes, &content_type);
+        if let Some(disk_dir) = self.resolve_disk_dir() {
+            self.write_disk_entry_tracked(&disk_dir, &key, &bytes, &content_type);
         }
         self.insert_memory_only(key, bytes, content_type);
     }
@@ -408,7 +475,7 @@ impl SandboxProxyCache {
     pub fn insert_async(&self, key: String, bytes: impl Into<Arc<[u8]>>, content_type: String) {
         let bytes: Arc<[u8]> = bytes.into();
         self.insert_memory_only(key.clone(), Arc::clone(&bytes), content_type.clone());
-        if let Some(disk_dir) = self.disk_dir.clone() {
+        if let Some(disk_dir) = self.resolve_disk_dir() {
             let cache_clone = self.clone();
             tokio::task::spawn_blocking(move || {
                 cache_clone.write_disk_entry_tracked(&disk_dir, &key, &bytes, &content_type);
@@ -432,9 +499,9 @@ impl SandboxProxyCache {
 
     pub fn purge(&self) -> usize {
         let freed = self.purge_memory();
-        if let Some(disk_dir) = self.disk_dir.as_deref() {
+        if let Some(disk_dir) = self.resolve_disk_dir() {
             let _guard = self.disk_evict_lock.lock().ok();
-            if let Ok(rd) = std::fs::read_dir(disk_dir) {
+            if let Ok(rd) = std::fs::read_dir(&disk_dir) {
                 for entry in rd.flatten() {
                     let _ = std::fs::remove_file(entry.path());
                 }
@@ -459,6 +526,69 @@ pub fn sandbox_purge_proxy_cache(cache: State<'_, SandboxProxyCache>) -> usize {
     freed
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRangeSpec {
+    Full,
+    Partial { start: usize, end: usize },
+    Unsatisfiable,
+}
+
+/// Parses an RFC 9110 `Range: bytes=...` header against a known `total_len`.
+/// Supports `bytes=start-end`, `bytes=start-`, and suffix `bytes=-suffix`.
+pub fn parse_http_byte_range(header_val: &str, total_len: usize) -> ByteRangeSpec {
+    let trimmed = header_val.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("bytes=")
+        .or_else(|| trimmed.strip_prefix("BYTES="))
+    else {
+        return ByteRangeSpec::Full;
+    };
+    let first_spec = rest.split(',').next().unwrap_or("").trim();
+    if first_spec.is_empty() {
+        return ByteRangeSpec::Full;
+    }
+    if total_len == 0 {
+        return ByteRangeSpec::Unsatisfiable;
+    }
+    let Some((start_str, end_str)) = first_spec.split_once('-') else {
+        return ByteRangeSpec::Full;
+    };
+    let start_s = start_str.trim();
+    let end_s = end_str.trim();
+    if start_s.is_empty() {
+        // Suffix-byte-range-spec: `bytes=-500`
+        let Ok(suffix) = end_s.parse::<usize>() else {
+            return ByteRangeSpec::Unsatisfiable;
+        };
+        if suffix == 0 {
+            return ByteRangeSpec::Unsatisfiable;
+        }
+        let len = suffix.min(total_len);
+        return ByteRangeSpec::Partial {
+            start: total_len - len,
+            end: total_len - 1,
+        };
+    }
+    let Ok(start) = start_s.parse::<usize>() else {
+        return ByteRangeSpec::Unsatisfiable;
+    };
+    if start >= total_len {
+        return ByteRangeSpec::Unsatisfiable;
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        let Ok(parsed_end) = end_s.parse::<usize>() else {
+            return ByteRangeSpec::Unsatisfiable;
+        };
+        if parsed_end < start {
+            return ByteRangeSpec::Unsatisfiable;
+        }
+        parsed_end.min(total_len - 1)
+    };
+    ByteRangeSpec::Partial { start, end }
+}
+
 fn build_response(
     status: StatusCode,
     content_type: &str,
@@ -473,6 +603,106 @@ fn build_response(
         .header("Cross-Origin-Resource-Policy", "same-origin")
         .body(body)
         .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+fn build_file_response(
+    status: StatusCode,
+    content_type: &str,
+    cache_control: &str,
+    content_length: u64,
+    body: Vec<u8>,
+) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, cache_control)
+        .header(header::CONTENT_LENGTH, content_length.to_string())
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cross-Origin-Resource-Policy", "same-origin")
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+fn proxy_cache_control_for_status(status: StatusCode) -> &'static str {
+    if status.is_success() {
+        "public, max-age=300"
+    } else {
+        "no-store"
+    }
+}
+
+pub fn build_media_or_ranged_response(
+    bytes: &[u8],
+    content_type: &str,
+    cache_control: &str,
+    range_header: Option<&str>,
+    is_head: bool,
+) -> Response<Vec<u8>> {
+    let total = bytes.len();
+    if let Some(rh) = range_header {
+        match parse_http_byte_range(rh, total) {
+            ByteRangeSpec::Partial { start, end } => {
+                let slice_len = end - start + 1;
+                let body = if is_head {
+                    Vec::new()
+                } else {
+                    bytes[start..=end].to_vec()
+                };
+                return Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_TYPE, content_type)
+                    .header(header::CACHE_CONTROL, cache_control)
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+                    .header(header::CONTENT_LENGTH, slice_len.to_string())
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Cross-Origin-Resource-Policy", "same-origin")
+                    .body(body)
+                    .unwrap_or_else(|_| Response::new(Vec::new()));
+            }
+            ByteRangeSpec::Unsatisfiable => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                    .header(header::CONTENT_LENGTH, "0")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Cross-Origin-Resource-Policy", "same-origin")
+                    .body(Vec::new())
+                    .unwrap_or_else(|_| Response::new(Vec::new()));
+            }
+            ByteRangeSpec::Full => {}
+        }
+    }
+    let body = if is_head { Vec::new() } else { bytes.to_vec() };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, cache_control)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, total.to_string())
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cross-Origin-Resource-Policy", "same-origin")
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+fn normalize_proxy_content_type(upstream_ct: Option<&str>, url_path: &str) -> String {
+    let raw = upstream_ct.map(str::trim).unwrap_or("");
+    let lower = raw.to_ascii_lowercase();
+    if !raw.is_empty() && !lower.starts_with("application/octet-stream") {
+        return raw.to_string();
+    }
+    let guessed = guess_mime_type(url_path, raw);
+    if guessed != "application/octet-stream" {
+        guessed.to_string()
+    } else if !raw.is_empty() {
+        raw.to_string()
+    } else {
+        "application/octet-stream".to_string()
+    }
 }
 
 fn text_error_response(status: StatusCode, message: impl Into<String>) -> Response<Vec<u8>> {
@@ -652,19 +882,19 @@ fn extract_query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         if k == key {
-            return percent_decode(v);
+            return percent_decode_query(v);
         }
     }
     None
 }
 
-fn percent_decode(input: &str) -> Option<String> {
+fn percent_decode_with_plus(input: &str, plus_as_space: bool) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'+' => {
+            b'+' if plus_as_space => {
                 out.push(b' ');
                 i += 1;
             }
@@ -683,6 +913,14 @@ fn percent_decode(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+fn percent_decode_query(input: &str) -> Option<String> {
+    percent_decode_with_plus(input, true)
+}
+
+fn percent_decode_path_segment(input: &str) -> Option<String> {
+    percent_decode_with_plus(input, false)
+}
+
 pub fn read_bounded_body(chunks: &[&[u8]], max_bytes: usize) -> Result<Vec<u8>, StatusCode> {
     let mut buf = Vec::new();
     for chunk in chunks {
@@ -697,6 +935,8 @@ pub fn read_bounded_body(chunks: &[&[u8]], max_bytes: usize) -> Result<Vec<u8>, 
 async fn fetch_proxy_url(
     raw_url: &str,
     cache: &SandboxProxyCache,
+    range_header: Option<&str>,
+    is_head: bool,
 ) -> Response<Vec<u8>> {
     let mut current_url = match validate_proxy_url_static(raw_url) {
         Ok(u) => u,
@@ -705,25 +945,176 @@ async fn fetch_proxy_url(
 
     let cache_key = current_url.as_str().to_string();
     if let Some(hit) = cache.get_async(&cache_key).await {
-        return build_response(
-            StatusCode::OK,
-            &hit.content_type,
+        let ct = normalize_proxy_content_type(Some(&hit.content_type), current_url.path());
+        return build_media_or_ranged_response(
+            &hit.bytes,
+            &ct,
             "public, max-age=300",
-            hit.bytes.to_vec(),
+            range_header,
+            is_head,
         );
+    }
+
+    // Fast SSRF-guarded HEAD probe on uncached resources without downloading the full payload.
+    // If upstream rejects HEAD (405/501), fall through cleanly to the cached GET path.
+    let use_env_proxy = has_explicit_env_proxy();
+    if is_head && range_header.is_none() {
+        let client = shared_proxy_http_client(use_env_proxy);
+        let mut head_url = current_url.clone();
+        let mut head_fallback_to_get = false;
+        for hop in 0..=PROXY_MAX_REDIRECTS {
+            if !use_env_proxy {
+                if let Err(err) = resolve_and_validate_proxy_target(&head_url).await {
+                    return match err {
+                        ProxyValidationError::DnsFailure(e) => text_error_response(
+                            StatusCode::BAD_GATEWAY,
+                            format!("Proxy DNS error: {e}"),
+                        ),
+                        other => text_error_response(StatusCode::FORBIDDEN, other.to_string()),
+                    };
+                }
+            }
+            let resp = match client
+                .head(head_url.clone())
+                .header(reqwest::header::ACCEPT, BROWSER_PROXY_ACCEPT)
+                .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) if e.is_timeout() => {
+                    return text_error_response(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "Proxy upstream timed out",
+                    );
+                }
+                Err(e) => {
+                    return text_error_response(
+                        StatusCode::BAD_GATEWAY,
+                        format!("Proxy upstream error: {e}"),
+                    );
+                }
+            };
+            let st = resp.status();
+            if st.is_redirection() {
+                if hop >= PROXY_MAX_REDIRECTS {
+                    return text_error_response(StatusCode::BAD_GATEWAY, "Too many redirects");
+                }
+                let Some(loc) = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                else {
+                    return text_error_response(
+                        StatusCode::BAD_GATEWAY,
+                        "Redirect missing Location",
+                    );
+                };
+                match resolve_redirect_url(&head_url, loc) {
+                    Ok(next) => {
+                        head_url = next;
+                        continue;
+                    }
+                    Err(err) => {
+                        return text_error_response(StatusCode::FORBIDDEN, err.to_string());
+                    }
+                }
+            }
+            if st == reqwest::StatusCode::METHOD_NOT_ALLOWED
+                || st == reqwest::StatusCode::NOT_IMPLEMENTED
+            {
+                head_fallback_to_get = true;
+                break;
+            }
+            let ct = normalize_proxy_content_type(
+                resp.headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                head_url.path(),
+            );
+            let status_code =
+                StatusCode::from_u16(st.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut builder = Response::builder()
+                .status(status_code)
+                .header(header::CONTENT_TYPE, ct)
+                .header(
+                    header::CACHE_CONTROL,
+                    proxy_cache_control_for_status(status_code),
+                )
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cross-Origin-Resource-Policy", "same-origin");
+            if let Some(len) = resp.content_length() {
+                builder = builder.header(header::CONTENT_LENGTH, len.to_string());
+            }
+            return builder
+                .body(Vec::new())
+                .unwrap_or_else(|_| Response::new(Vec::new()));
+        }
+        if !head_fallback_to_get {
+            return text_error_response(StatusCode::BAD_GATEWAY, "Proxy redirect resolution failed");
+        }
     }
 
     // Singleflight coalescing: when multiple widgets request the exact same uncached URL
     // simultaneously, only one task hits upstream while peers wait on a stateful watch channel
-    // (preventing lost wakeups if the leader completes between releasing `in_flight` and awaiting).
+    // carrying the leader's terminal outcome (cache hit or error status), preventing both
+    // lost wakeups and O(N * timeout) retry storms on upstream errors.
     struct InFlightGuard {
-        map: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<bool>>>>>,
+        map: Arc<
+            tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<SingleflightState>>>>,
+        >,
         key: String,
-        tx: Arc<tokio::sync::watch::Sender<bool>>,
+        tx: Arc<tokio::sync::watch::Sender<SingleflightState>>,
+        completed: bool,
+    }
+    impl InFlightGuard {
+        fn finish_cached(&mut self) {
+            self.completed = true;
+            let _ = self.tx.send(SingleflightState::Cached);
+        }
+
+        fn finish_error_response(
+            &mut self,
+            status: StatusCode,
+            content_type: &str,
+            body: Vec<u8>,
+            is_head: bool,
+        ) -> Response<Vec<u8>> {
+            self.completed = true;
+            let shared_body: Arc<[u8]> = Arc::from(body.as_slice());
+            let _ = self.tx.send(SingleflightState::Error {
+                status,
+                content_type: content_type.to_string(),
+                body: shared_body,
+            });
+            build_response(
+                status,
+                content_type,
+                proxy_cache_control_for_status(status),
+                if is_head { Vec::new() } else { body },
+            )
+        }
+
+        fn finish_text_error(
+            &mut self,
+            status: StatusCode,
+            message: impl Into<String>,
+            is_head: bool,
+        ) -> Response<Vec<u8>> {
+            self.finish_error_response(
+                status,
+                "text/plain; charset=utf-8",
+                message.into().into_bytes(),
+                is_head,
+            )
+        }
     }
     impl Drop for InFlightGuard {
         fn drop(&mut self) {
-            let _ = self.tx.send(true);
+            if !self.completed {
+                let _ = self.tx.send(SingleflightState::Aborted);
+            }
             let removed = if let Ok(mut guard) = self.map.try_lock() {
                 if guard
                     .get(&self.key)
@@ -752,13 +1143,16 @@ async fn fetch_proxy_url(
         }
     }
 
-    let _in_flight_guard = loop {
+    let mut in_flight_guard = loop {
         let state = {
             let mut map = cache.in_flight.lock().await;
-            if let Some(tx) = map.get(&cache_key).filter(|tx| !*tx.borrow()) {
+            if let Some(tx) = map
+                .get(&cache_key)
+                .filter(|tx| matches!(*tx.borrow(), SingleflightState::Pending))
+            {
                 Ok(tx.subscribe())
             } else {
-                let (tx, _rx) = tokio::sync::watch::channel(false);
+                let (tx, _rx) = tokio::sync::watch::channel(SingleflightState::Pending);
                 let tx = Arc::new(tx);
                 map.insert(cache_key.clone(), Arc::clone(&tx));
                 Err(tx)
@@ -766,44 +1160,79 @@ async fn fetch_proxy_url(
         };
         match state {
             Ok(mut rx) => {
-                let _ = tokio::time::timeout(
+                let outcome = match tokio::time::timeout(
                     Duration::from_secs(PROXY_TIMEOUT_SECS + 2),
-                    rx.wait_for(|done| *done),
+                    rx.wait_for(|s| !matches!(s, SingleflightState::Pending)),
                 )
-                .await;
-                if let Some(hit) = cache.get_async(&cache_key).await {
-                    return build_response(
-                        StatusCode::OK,
-                        &hit.content_type,
-                        "public, max-age=300",
-                        hit.bytes.to_vec(),
-                    );
+                .await
+                {
+                    Ok(Ok(guard)) => guard.clone(),
+                    _ => SingleflightState::Aborted,
+                };
+                match outcome {
+                    SingleflightState::Cached => {
+                        if let Some(hit) = cache.get_async(&cache_key).await {
+                            let ct = normalize_proxy_content_type(
+                                Some(&hit.content_type),
+                                current_url.path(),
+                            );
+                            return build_media_or_ranged_response(
+                                &hit.bytes,
+                                &ct,
+                                "public, max-age=300",
+                                range_header,
+                                is_head,
+                            );
+                        }
+                        continue;
+                    }
+                    SingleflightState::Error {
+                        status,
+                        content_type,
+                        body,
+                    } => {
+                        return build_response(
+                            status,
+                            &content_type,
+                            proxy_cache_control_for_status(status),
+                            if is_head { Vec::new() } else { body.to_vec() },
+                        );
+                    }
+                    SingleflightState::Pending | SingleflightState::Aborted => {
+                        continue;
+                    }
                 }
-                continue;
             }
             Err(tx) => {
                 break InFlightGuard {
                     map: Arc::clone(&cache.in_flight),
                     key: cache_key.clone(),
                     tx,
+                    completed: false,
                 };
             }
         }
     };
 
-    let client = shared_proxy_http_client();
+    let client = shared_proxy_http_client(use_env_proxy);
 
     for hop in 0..=PROXY_MAX_REDIRECTS {
         // Pre-validate DNS/IP before issuing request when connecting directly; when an explicit
         // env proxy is configured, `validate_proxy_url_static` already validated the public host
         // and the proxy performs remote DNS resolution.
-        if !has_explicit_env_proxy() {
+        if !use_env_proxy {
             if let Err(err) = resolve_and_validate_proxy_target(&current_url).await {
                 return match err {
-                    ProxyValidationError::DnsFailure(e) => {
-                        text_error_response(StatusCode::BAD_GATEWAY, format!("Proxy DNS error: {e}"))
-                    }
-                    other => text_error_response(StatusCode::FORBIDDEN, other.to_string()),
+                    ProxyValidationError::DnsFailure(e) => in_flight_guard.finish_text_error(
+                        StatusCode::BAD_GATEWAY,
+                        format!("Proxy DNS error: {e}"),
+                        is_head,
+                    ),
+                    other => in_flight_guard.finish_text_error(
+                        StatusCode::FORBIDDEN,
+                        other.to_string(),
+                        is_head,
+                    ),
                 };
             }
         }
@@ -817,12 +1246,17 @@ async fn fetch_proxy_url(
         {
             Ok(r) => r,
             Err(e) if e.is_timeout() => {
-                return text_error_response(StatusCode::GATEWAY_TIMEOUT, "Proxy upstream timed out");
+                return in_flight_guard.finish_text_error(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "Proxy upstream timed out",
+                    is_head,
+                );
             }
             Err(e) => {
-                return text_error_response(
+                return in_flight_guard.finish_text_error(
                     StatusCode::BAD_GATEWAY,
                     format!("Proxy upstream error: {e}"),
+                    is_head,
                 );
             }
         };
@@ -830,14 +1264,22 @@ async fn fetch_proxy_url(
         let status = resp.status();
         if status.is_redirection() {
             if hop >= PROXY_MAX_REDIRECTS {
-                return text_error_response(StatusCode::BAD_GATEWAY, "Too many redirects");
+                return in_flight_guard.finish_text_error(
+                    StatusCode::BAD_GATEWAY,
+                    "Too many redirects",
+                    is_head,
+                );
             }
             let Some(loc) = resp
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
             else {
-                return text_error_response(StatusCode::BAD_GATEWAY, "Redirect missing Location");
+                return in_flight_guard.finish_text_error(
+                    StatusCode::BAD_GATEWAY,
+                    "Redirect missing Location",
+                    is_head,
+                );
             };
             match resolve_redirect_url(&current_url, loc) {
                 Ok(next) => {
@@ -845,44 +1287,61 @@ async fn fetch_proxy_url(
                     continue;
                 }
                 Err(err) => {
-                    return text_error_response(StatusCode::FORBIDDEN, err.to_string());
+                    return in_flight_guard.finish_text_error(
+                        StatusCode::FORBIDDEN,
+                        err.to_string(),
+                        is_head,
+                    );
                 }
             }
         }
 
         if let Some(len) = resp.content_length() {
             if len as usize > PROXY_MAX_PAYLOAD_BYTES {
-                return text_error_response(
+                return in_flight_guard.finish_text_error(
                     StatusCode::PAYLOAD_TOO_LARGE,
-                    format!("Proxy payload exceeds {} MiB cap", PROXY_MAX_PAYLOAD_BYTES / (1024 * 1024)),
+                    format!(
+                        "Proxy payload exceeds {} MiB cap",
+                        PROXY_MAX_PAYLOAD_BYTES / (1024 * 1024)
+                    ),
+                    is_head,
                 );
             }
         }
 
-        let content_type = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("application/octet-stream")
-            .to_string();
+        let content_type = normalize_proxy_content_type(
+            resp.headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            current_url.path(),
+        );
 
         let mut body = Vec::new();
         while let Some(chunk) = match resp.chunk().await {
             Ok(c) => c,
             Err(e) if e.is_timeout() => {
-                return text_error_response(StatusCode::GATEWAY_TIMEOUT, "Proxy body read timed out");
+                return in_flight_guard.finish_text_error(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "Proxy body read timed out",
+                    is_head,
+                );
             }
             Err(e) => {
-                return text_error_response(
+                return in_flight_guard.finish_text_error(
                     StatusCode::BAD_GATEWAY,
                     format!("Proxy stream read error: {e}"),
+                    is_head,
                 );
             }
         } {
             if body.len().saturating_add(chunk.len()) > PROXY_MAX_PAYLOAD_BYTES {
-                return text_error_response(
+                return in_flight_guard.finish_text_error(
                     StatusCode::PAYLOAD_TOO_LARGE,
-                    format!("Proxy payload exceeds {} MiB cap", PROXY_MAX_PAYLOAD_BYTES / (1024 * 1024)),
+                    format!(
+                        "Proxy payload exceeds {} MiB cap",
+                        PROXY_MAX_PAYLOAD_BYTES / (1024 * 1024)
+                    ),
+                    is_head,
                 );
             }
             body.extend_from_slice(&chunk);
@@ -893,11 +1352,23 @@ async fn fetch_proxy_url(
         if status_code == StatusCode::OK {
             let shared: Arc<[u8]> = Arc::from(body.as_slice());
             cache.insert_async(cache_key, shared, content_type.clone());
+            in_flight_guard.finish_cached();
+            return build_media_or_ranged_response(
+                &body,
+                &content_type,
+                "public, max-age=300",
+                range_header,
+                is_head,
+            );
         }
-        return build_response(status_code, &content_type, "public, max-age=300", body);
+        return in_flight_guard.finish_error_response(status_code, &content_type, body, is_head);
     }
 
-    text_error_response(StatusCode::BAD_GATEWAY, "Proxy redirect resolution failed")
+    in_flight_guard.finish_text_error(
+        StatusCode::BAD_GATEWAY,
+        "Proxy redirect resolution failed",
+        is_head,
+    )
 }
 
 fn sanitize_asset_rel_path(raw_path: &str) -> Option<String> {
@@ -935,6 +1406,32 @@ fn guess_mime_type(path: &str, fallback: &str) -> &'static str {
         "image/gif"
     } else if lower.ends_with(".avif") {
         "image/avif"
+    } else if lower.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if lower.ends_with(".ogg") || lower.ends_with(".oga") || lower.ends_with(".opus") {
+        "audio/ogg"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else if lower.ends_with(".m4a") {
+        "audio/mp4"
+    } else if lower.ends_with(".weba") {
+        "audio/webm"
+    } else if lower.ends_with(".aac") {
+        "audio/aac"
+    } else if lower.ends_with(".flac") {
+        "audio/flac"
+    } else if lower.ends_with(".mp4") || lower.ends_with(".m4v") {
+        "video/mp4"
+    } else if lower.ends_with(".webm") {
+        "video/webm"
+    } else if lower.ends_with(".woff2") {
+        "font/woff2"
+    } else if lower.ends_with(".woff") {
+        "font/woff"
+    } else if lower.ends_with(".ttf") {
+        "font/ttf"
+    } else if lower.ends_with(".otf") {
+        "font/otf"
     } else if fallback.contains("javascript") {
         "text/javascript; charset=utf-8"
     } else if fallback.contains("css") {
@@ -982,7 +1479,12 @@ fn serve_embedded_sandbox_asset(app: &AppHandle, rel_path: &str) -> Response<Vec
     )
 }
 
-fn serve_local_gallery_image(app: &AppHandle, card_id: &str, rel_path: &str) -> Response<Vec<u8>> {
+async fn serve_local_gallery_image(
+    app: &AppHandle,
+    card_id: &str,
+    rel_path: &str,
+    is_head: bool,
+) -> Response<Vec<u8>> {
     let Some(state) = app.try_state::<crate::ManagedAppState>() else {
         return text_error_response(StatusCode::SERVICE_UNAVAILABLE, "App state not ready");
     };
@@ -993,23 +1495,50 @@ fn serve_local_gallery_image(app: &AppHandle, card_id: &str, rel_path: &str) -> 
     let Some(ctx) = app_context else {
         return text_error_response(StatusCode::SERVICE_UNAVAILABLE, "Runtime not ready");
     };
-    let Some(file_path) = ctx
-        .runtime
-        .resolve_theater_gallery_image_file(card_id, rel_path)
-    else {
-        return text_error_response(StatusCode::NOT_FOUND, "Gallery image not found");
-    };
-    let Ok(meta) = std::fs::metadata(&file_path) else {
-        return text_error_response(StatusCode::NOT_FOUND, "Gallery image unreadable");
-    };
-    if meta.len() as usize > PROXY_MAX_PAYLOAD_BYTES {
-        return text_error_response(StatusCode::PAYLOAD_TOO_LARGE, "Gallery image exceeds 25 MiB cap");
+    let card_id = card_id.to_string();
+    let rel_path = rel_path.to_string();
+    let result = tokio::task::spawn_blocking(move || {
+        let Some(file_path) = ctx
+            .runtime
+            .resolve_theater_gallery_image_file(&card_id, &rel_path)
+        else {
+            return Err((StatusCode::NOT_FOUND, "Gallery image not found"));
+        };
+        let Ok(meta) = std::fs::metadata(&file_path) else {
+            return Err((StatusCode::NOT_FOUND, "Gallery image unreadable"));
+        };
+        let content_len = meta.len();
+        if content_len as usize > PROXY_MAX_PAYLOAD_BYTES {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Gallery image exceeds 25 MiB cap",
+            ));
+        }
+        let mime = guess_mime_type(&file_path.to_string_lossy(), "application/octet-stream");
+        if is_head {
+            return Ok((Vec::new(), mime, content_len));
+        }
+        let Ok(bytes) = std::fs::read(&file_path) else {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to read gallery image",
+            ));
+        };
+        let actual_len = bytes.len() as u64;
+        Ok((bytes, mime, actual_len))
+    })
+    .await;
+
+    match result {
+        Ok(Ok((bytes, mime, content_len))) => {
+            build_file_response(StatusCode::OK, mime, "public, max-age=300", content_len, bytes)
+        }
+        Ok(Err((status, msg))) => text_error_response(status, msg),
+        Err(_) => text_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Gallery image read task failed",
+        ),
     }
-    let Ok(bytes) = std::fs::read(&file_path) else {
-        return text_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Failed to read gallery image");
-    };
-    let mime = guess_mime_type(&file_path.to_string_lossy(), "application/octet-stream");
-    build_response(StatusCode::OK, mime, "public, max-age=300", bytes)
 }
 
 fn font_mime_for_extension(ext: &str) -> Option<&'static str> {
@@ -1027,7 +1556,7 @@ pub fn resolve_local_font_file(
     fonts_dir: &Path,
     raw_filename: &str,
 ) -> Result<(PathBuf, &'static str), (StatusCode, &'static str)> {
-    let Some(decoded) = percent_decode(raw_filename) else {
+    let Some(decoded) = percent_decode_path_segment(raw_filename) else {
         return Err((StatusCode::BAD_REQUEST, "Invalid font filename encoding"));
     };
     let name = decoded.trim();
@@ -1069,43 +1598,73 @@ pub fn resolve_local_font_file(
     Ok((canonical_file, mime))
 }
 
-async fn serve_local_font(raw_filename: &str) -> Response<Vec<u8>> {
-    let fonts_dir = elaina_core::infra::loader::paths::get_project_root()
-        .join("Data")
-        .join("Fonts");
-    let raw_owned = raw_filename.to_string();
+async fn serve_local_font_from_dir(
+    fonts_dir: PathBuf,
+    raw_filename: String,
+    is_head: bool,
+) -> Response<Vec<u8>> {
     let result = tokio::task::spawn_blocking(move || {
-        let (file_path, mime) = resolve_local_font_file(&fonts_dir, &raw_owned)?;
+        let (file_path, mime) = resolve_local_font_file(&fonts_dir, &raw_filename)?;
+        let meta = std::fs::metadata(&file_path)
+            .map_err(|_| (StatusCode::NOT_FOUND, "Font file unreadable"))?;
+        let content_len = meta.len();
+        if content_len as usize > FONT_MAX_PAYLOAD_BYTES {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "Font file exceeds 32 MiB cap"));
+        }
+        if is_head {
+            return Ok::<(Vec<u8>, &'static str, u64), (StatusCode, &'static str)>((
+                Vec::new(),
+                mime,
+                content_len,
+            ));
+        }
         let bytes = std::fs::read(&file_path)
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read font file"))?;
-        Ok::<(Vec<u8>, &'static str), (StatusCode, &'static str)>((bytes, mime))
+        let actual_len = bytes.len() as u64;
+        Ok((bytes, mime, actual_len))
     })
     .await;
 
     match result {
-        Ok(Ok((bytes, mime))) => {
-            build_response(StatusCode::OK, mime, "public, max-age=86400", bytes)
+        Ok(Ok((bytes, mime, content_len))) => {
+            build_file_response(StatusCode::OK, mime, "public, max-age=86400", content_len, bytes)
         }
         Ok(Err((status, msg))) => text_error_response(status, msg),
         Err(_) => text_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Font read task failed"),
     }
 }
 
-/// Asynchronous `GET`-only handler for the `elaina-sandbox` custom URI scheme.
+async fn serve_local_font(raw_filename: &str, is_head: bool) -> Response<Vec<u8>> {
+    let fonts_dir = elaina_core::infra::loader::paths::get_project_root()
+        .join("Data")
+        .join("Fonts");
+    serve_local_font_from_dir(fonts_dir, raw_filename.to_string(), is_head).await
+}
+
+/// Asynchronous read-only (`GET` / `HEAD`) handler for the `elaina-sandbox` custom URI scheme.
 pub async fn handle_sandbox_request(
     app: &AppHandle,
     cache: &SandboxProxyCache,
     request: Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
-    // Hard GET-only contract (Android WebView shouldInterceptRequest does not forward POST bodies).
-    if request.method() != Method::GET {
-        return Response::builder()
-            .status(StatusCode::METHOD_NOT_ALLOWED)
-            .header(header::ALLOW, "GET")
-            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-            .body(b"elaina-sandbox protocol accepts GET requests only".to_vec())
-            .unwrap_or_else(|_| Response::new(Vec::new()));
-    }
+    // Hard read-only contract (Android WebView shouldInterceptRequest does not forward POST bodies).
+    let is_head = match *request.method() {
+        Method::GET => false,
+        Method::HEAD => true,
+        _ => {
+            return Response::builder()
+                .status(StatusCode::METHOD_NOT_ALLOWED)
+                .header(header::ALLOW, "GET, HEAD")
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .body(b"elaina-sandbox protocol accepts GET and HEAD requests only".to_vec())
+                .unwrap_or_else(|_| Response::new(Vec::new()));
+        }
+    };
+    let range_header = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
 
     let uri = request.uri();
     let path = uri.path();
@@ -1116,7 +1675,7 @@ pub async fn handle_sandbox_request(
         let Some(target) = extract_query_param(query, "url") else {
             return text_error_response(StatusCode::BAD_REQUEST, "Invalid or missing url parameter");
         };
-        return fetch_proxy_url(&target, cache).await;
+        return fetch_proxy_url(&target, cache, range_header.as_deref(), is_head).await;
     }
 
     if path == "/gallery" {
@@ -1129,14 +1688,26 @@ pub async fn handle_sandbox_request(
         ) else {
             return text_error_response(StatusCode::BAD_REQUEST, "Missing card or path parameter");
         };
-        return serve_local_gallery_image(app, &card_id, &rel_path);
+        let mut resp = serve_local_gallery_image(app, &card_id, &rel_path, is_head).await;
+        if is_head {
+            resp.body_mut().clear();
+        }
+        return resp;
     }
 
     if let Some(font_name) = path.strip_prefix("/fonts/") {
-        return serve_local_font(font_name).await;
+        let mut resp = serve_local_font(font_name, is_head).await;
+        if is_head {
+            resp.body_mut().clear();
+        }
+        return resp;
     }
 
-    serve_embedded_sandbox_asset(app, path)
+    let mut resp = serve_embedded_sandbox_asset(app, path);
+    if is_head {
+        resp.body_mut().clear();
+    }
+    resp
 }
 
 #[cfg(test)]
@@ -1294,7 +1865,7 @@ mod tests {
         let key = "https://files.catbox.moe/race.webp".to_string();
 
         // Leader inserts watch channel into in_flight map.
-        let (tx, _rx) = tokio::sync::watch::channel(false);
+        let (tx, _rx) = tokio::sync::watch::channel(SingleflightState::Pending);
         let tx = Arc::new(tx);
         {
             let mut map = cache.in_flight.lock().await;
@@ -1308,7 +1879,7 @@ mod tests {
         };
 
         // Leader finishes and broadcasts BEFORE peer polls `wait_for` (exact Notify race window).
-        let _ = tx.send(true);
+        let _ = tx.send(SingleflightState::Cached);
         {
             let mut map = cache.in_flight.lock().await;
             map.remove(&key);
@@ -1317,10 +1888,133 @@ mod tests {
         // Peer must wake immediately without waiting for timeout.
         let res = tokio::time::timeout(
             Duration::from_millis(100),
-            peer_rx.wait_for(|done| *done),
+            peer_rx.wait_for(|state| !matches!(state, SingleflightState::Pending)),
         )
         .await;
         assert!(res.is_ok(), "watch channel must not lose wakeup when leader finishes first");
+    }
+
+    #[tokio::test]
+    async fn singleflight_coalesced_waiter_receives_terminal_error_immediately() {
+        let cache = SandboxProxyCache::with_capacity(1024, Duration::from_secs(60));
+        let key = "https://example.com/missing.png".to_string();
+
+        let (tx, _rx) = tokio::sync::watch::channel(SingleflightState::Pending);
+        let tx = Arc::new(tx);
+        {
+            let mut map = cache.in_flight.lock().await;
+            map.insert(key.clone(), Arc::clone(&tx));
+        }
+
+        let mut peer_rx = {
+            let map = cache.in_flight.lock().await;
+            map.get(&key).expect("in_flight entry").subscribe()
+        };
+
+        let _ = tx.send(SingleflightState::Error {
+            status: StatusCode::NOT_FOUND,
+            content_type: "text/plain; charset=utf-8".into(),
+            body: Arc::from(&b"not found"[..]),
+        });
+
+        let state = tokio::time::timeout(
+            Duration::from_millis(100),
+            peer_rx.wait_for(|s| !matches!(s, SingleflightState::Pending)),
+        )
+        .await
+        .expect("waiter must wake immediately")
+        .expect("channel open")
+        .clone();
+        match state {
+            SingleflightState::Error { status, body, .. } => {
+                assert_eq!(status, StatusCode::NOT_FOUND);
+                assert_eq!(&*body, b"not found");
+            }
+            other => panic!("expected terminal error outcome, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn proxy_error_statuses_emit_no_store_cache_control() {
+        assert_eq!(
+            proxy_cache_control_for_status(StatusCode::OK),
+            "public, max-age=300"
+        );
+        assert_eq!(
+            proxy_cache_control_for_status(StatusCode::PARTIAL_CONTENT),
+            "public, max-age=300"
+        );
+        for err_status in [
+            StatusCode::NOT_FOUND,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert_eq!(proxy_cache_control_for_status(err_status), "no-store");
+        }
+    }
+
+    #[test]
+    fn sandbox_proxy_cache_default_resolves_disk_dir_lazily() {
+        let cache = SandboxProxyCache::default();
+        assert!(matches!(cache.disk_dir, ProxyDiskDir::LazyProjectRoot));
+        let resolved = cache.resolve_disk_dir().expect("lazy disk_dir");
+        assert!(resolved.ends_with(Path::new("Data").join("Theater").join("proxy_cache")));
+    }
+
+    #[tokio::test]
+    async fn local_font_head_sets_content_length_without_body_and_preserves_plus_in_path() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_sandbox_fonts_plus_head_{}",
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let fonts_dir = root.join("Fonts");
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        let payload = b"woff2-mplus-font-payload";
+        std::fs::write(fonts_dir.join("M+PLUS+1p-Regular.woff2"), payload).unwrap();
+
+        let head_resp = serve_local_font_from_dir(
+            fonts_dir.clone(),
+            "M+PLUS+1p-Regular.woff2".into(),
+            true,
+        )
+        .await;
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(
+            head_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "font/woff2"
+        );
+        assert_eq!(
+            head_resp.headers().get(header::CONTENT_LENGTH).unwrap(),
+            &payload.len().to_string()
+        );
+        assert!(head_resp.body().is_empty());
+
+        let get_resp = serve_local_font_from_dir(
+            fonts_dir.clone(),
+            "M+PLUS+1p-Regular.woff2".into(),
+            false,
+        )
+        .await;
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        assert_eq!(
+            get_resp.headers().get(header::CONTENT_LENGTH).unwrap(),
+            &payload.len().to_string()
+        );
+        assert_eq!(get_resp.body().as_slice(), payload);
+
+        // Query decoding still converts `+` to space, while path segment decoding preserves `+`.
+        assert_eq!(percent_decode_query("hello+world%21").as_deref(), Some("hello world!"));
+        assert_eq!(
+            percent_decode_path_segment("M+PLUS+1p%20Regular.woff2").as_deref(),
+            Some("M+PLUS+1p Regular.woff2")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1471,5 +2165,110 @@ mod tests {
         assert_eq!(reloaded.content_type, "font/woff2");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_byte_range_and_head_support_206_416_and_audio_video_mimes() {
+        let payload = b"0123456789abcdef";
+
+        // Bounded range `bytes=4-7` -> 206 Partial Content
+        let r206 = build_media_or_ranged_response(
+            payload,
+            "audio/mpeg",
+            "public, max-age=300",
+            Some("bytes=4-7"),
+            false,
+        );
+        assert_eq!(r206.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r206.headers().get(header::CONTENT_TYPE).unwrap(), "audio/mpeg");
+        assert_eq!(r206.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        assert_eq!(
+            r206.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes 4-7/16"
+        );
+        assert_eq!(r206.headers().get(header::CONTENT_LENGTH).unwrap(), "4");
+        assert_eq!(r206.body().as_slice(), b"4567");
+
+        // Open-ended range `bytes=12-` -> last 4 bytes
+        let r_open = build_media_or_ranged_response(
+            payload,
+            "video/mp4",
+            "public, max-age=300",
+            Some("bytes=12-"),
+            false,
+        );
+        assert_eq!(r_open.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            r_open.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes 12-15/16"
+        );
+        assert_eq!(r_open.body().as_slice(), b"cdef");
+
+        // Suffix range `bytes=-3` -> last 3 bytes
+        assert_eq!(
+            parse_http_byte_range("bytes=-3", 16),
+            ByteRangeSpec::Partial { start: 13, end: 15 }
+        );
+
+        // HEAD returns headers + Content-Length but empty body
+        let r_head = build_media_or_ranged_response(
+            payload,
+            "audio/ogg",
+            "public, max-age=300",
+            None,
+            true,
+        );
+        assert_eq!(r_head.status(), StatusCode::OK);
+        assert_eq!(r_head.headers().get(header::CONTENT_LENGTH).unwrap(), "16");
+        assert_eq!(r_head.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        assert!(r_head.body().is_empty());
+
+        // Out-of-bounds range -> 416 Range Not Satisfiable
+        let r416 = build_media_or_ranged_response(
+            payload,
+            "audio/wav",
+            "public, max-age=300",
+            Some("bytes=99-120"),
+            false,
+        );
+        assert_eq!(r416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            r416.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes */16"
+        );
+
+        // Media MIME normalization preserves explicit audio/video headers & infers from octet-stream
+        assert_eq!(
+            normalize_proxy_content_type(Some("application/octet-stream"), "/bgm/theme.mp3"),
+            "audio/mpeg"
+        );
+        assert_eq!(
+            normalize_proxy_content_type(Some("application/octet-stream"), "/sfx/rain.ogg"),
+            "audio/ogg"
+        );
+        assert_eq!(
+            normalize_proxy_content_type(Some("application/octet-stream"), "/voice/line.wav"),
+            "audio/wav"
+        );
+        assert_eq!(
+            normalize_proxy_content_type(Some("application/octet-stream"), "/bgm/track.m4a"),
+            "audio/mp4"
+        );
+        assert_eq!(
+            normalize_proxy_content_type(Some("application/octet-stream"), "/bgm/loop.weba"),
+            "audio/webm"
+        );
+        assert_eq!(
+            normalize_proxy_content_type(Some("application/octet-stream"), "/vid/op.mp4"),
+            "video/mp4"
+        );
+        assert_eq!(
+            normalize_proxy_content_type(Some("application/octet-stream"), "/vid/op.webm"),
+            "video/webm"
+        );
+        assert_eq!(
+            normalize_proxy_content_type(Some("audio/mpeg"), "/cdn/download?id=123"),
+            "audio/mpeg"
+        );
     }
 }

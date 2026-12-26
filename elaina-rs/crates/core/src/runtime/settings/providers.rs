@@ -71,6 +71,9 @@ fn merge_upsert(mut current: RuntimeConfig, request: &ProviderUpsert) -> Result<
     // and published snapshots remain usable for the next compare-and-swap.
     provider.base_url = env_expand(&provider.base_url);
     provider.api_key = env_expand(&provider.api_key);
+    for key in &mut provider.api_keys {
+        *key = env_expand(key);
+    }
     current.providers.insert(request.id.clone(), provider);
     current.validate_budgets()?;
     Ok(current)
@@ -200,7 +203,11 @@ mod tests {
         let initial = fixture.load();
         let upsert = parse_upsert(&json!({
             "provider_id":"resolved",
-            "provider":{"base_url":"${https://literal.invalid/v1}","api_key":"${sk-literal-fixture}"},
+            "provider":{
+                "base_url":"${https://literal.invalid/v1}",
+                "api_key":"${sk-literal-fixture}",
+                "api_keys":["${sk-pool-1}","${sk-pool-2}"]
+            },
             "expected_provider":null
         })).unwrap();
         let response = persist_upsert(&fixture.root, &fixture.vfs, upsert, |published| {
@@ -211,6 +218,10 @@ mod tests {
             assert_eq!(
                 published.providers["resolved"].api_key,
                 "sk-literal-fixture"
+            );
+            assert_eq!(
+                published.providers["resolved"].api_keys,
+                vec!["sk-pool-1".to_string(), "sk-pool-2".to_string()]
             );
         })
         .await

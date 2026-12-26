@@ -40,6 +40,8 @@ import {
 } from "./Service/capabilityBubbleLifecycle";
 import { normalizeEmotionDecorationStyle, normalizeMascotRenderScale } from "./Service/tts";
 import { invalidateDelayedProactiveDialogue } from "./Service/proactiveVisionRouting";
+import { isTheaterMobileRuntime } from "./UI/Theater/utils/mobileRuntime";
+export { isTheaterMobileRuntime };
 
 const ProviderSetupWindow = React.lazy(() => import("./UI/Settings/ProviderSetupWindow"));
 const SettingsWindow = React.lazy(() => import("./UI/Settings/SettingsWindowHost"));
@@ -298,7 +300,10 @@ function MainWindow() {
 
   const windowShell = useWindowShell({
     startupVisible: loadingVisible,
-    alwaysOnTop: runtimeConfig?.companion.always_on_top ?? true,
+    alwaysOnTop:
+      !settingsWindowOpen &&
+      !theaterWindowOpen &&
+      (runtimeConfig?.companion.always_on_top ?? true),
   });
 
   const mouthSignal = companionAudio.mouthSignal;
@@ -315,6 +320,7 @@ function MainWindow() {
 
   const inputMedia = useCompanionInputMedia({
     runtimeConfig,
+    suspended: settingsWindowOpen || theaterWindowOpen,
     onStopAudio: () => retireCompanionSpeechRef.current("input_media"),
     setStatusText,
     showSystemNotice,
@@ -342,6 +348,7 @@ function MainWindow() {
   const [visualRoastGrant, setVisualRoastGrant] =
     useState<ProactiveVisualRoastGrantState | null>(null);
   useEffect(() => {
+    if (settingsWindowOpen) return;
     let active = true;
     void commandBus
       .getProactiveVisualRoastGrant()
@@ -354,7 +361,7 @@ function MainWindow() {
     return () => {
       active = false;
     };
-  }, [runtimeConfig?.companion.proactive_companion]);
+  }, [runtimeConfig?.companion.proactive_companion, settingsWindowOpen]);
   const companionVoice = useCompanionVoice({
     audio: companionAudio,
     setStatusText,
@@ -474,6 +481,7 @@ function MainWindow() {
     clearAllCapabilityBubbles,
     voiceEnabled,
     companionAudioMuted: theaterWindowOpen,
+    inPlaceModalOpen: settingsWindowOpen || theaterWindowOpen,
     onSkinChanged: (path, _isPreview) => {
       // Update runtime snapshot so MascotCanvas remounts with the current effective skin
       invalidateMascotPrewarmCache();
@@ -541,6 +549,13 @@ function MainWindow() {
     void commandBus.interruptDialogue(request);
   };
 
+  // Clear stuck speech-bubble hover when an in-place modal hides CompanionStage via CSS.
+  useEffect(() => {
+    if (settingsWindowOpen || theaterWindowOpen) {
+      speechBubbles.setBubbleHovered(false);
+    }
+  }, [settingsWindowOpen, theaterWindowOpen, speechBubbles]);
+
   // Silence any active companion speech or pending proactive dialogue immediately
   // whenever Theater ("妮可冒险谭") opens in-place so companion voice never speaks over Theater.
   const prevTheaterWindowOpenRef = useRef(theaterWindowOpen);
@@ -550,9 +565,17 @@ function MainWindow() {
     if (!theaterWindowOpen || wasOpen) return;
     invalidateDelayedProactiveDialogue();
     const activeTurnId = dialogueStream.getCurrentTurnId();
+    const shouldInterrupt = Boolean(
+      activeTurnId || submissionLocked || companionAudio.hasActiveAudio(),
+    );
+    const request = shouldInterrupt
+      ? companionAudio.getInterruptionRequest("polite_stop")
+      : null;
+    if (request && !request.turn_id && activeTurnId) {
+      request.turn_id = activeTurnId;
+    }
     companionEventBridge.retireCompanionSpeech("window_change");
-    if (activeTurnId || submissionLocked) {
-      const request = companionAudio.getInterruptionRequest("polite_stop");
+    if (request) {
       void commandBus.interruptDialogue(request);
     }
   }, [theaterWindowOpen, companionAudio, companionEventBridge, dialogueStream, submissionLocked]);
@@ -771,6 +794,7 @@ function getWindowTargetFallback(): AppWindowTarget {
 }
 
 function resolveInitialWindowTargetSync(): AppWindowTarget | null {
+  if (isTheaterMobileRuntime()) return "theater";
   const injectedId = (window as Window & { __ELAINA_WINDOW_ID__?: string }).__ELAINA_WINDOW_ID__;
   if (injectedId && isManagedWindowId(injectedId)) return injectedId;
   if (injectedId === "main") return "main";
@@ -872,7 +896,20 @@ export default function App() {
       content = <AppErrorBoundary><ProviderSetupWindow /></AppErrorBoundary>;
       break;
     case "theater":
-      content = <AppErrorBoundary><TheaterWindow /></AppErrorBoundary>;
+      content = isTheaterMobileRuntime() ? (
+        <div
+          data-theater-mobile-root="1"
+          className="h-[100dvh] w-screen max-w-full overflow-hidden"
+        >
+          <AppErrorBoundary>
+            <TheaterWindow />
+          </AppErrorBoundary>
+        </div>
+      ) : (
+        <AppErrorBoundary>
+          <TheaterWindow />
+        </AppErrorBoundary>
+      );
       break;
     case "main":
       content = <MainWindow />;

@@ -1,0 +1,172 @@
+name: Build Android Theater APK (ARM64)
+
+on:
+  push:
+    tags:
+      - "android-v*"
+  workflow_dispatch:
+    inputs:
+      build_profile:
+        description: "Build profile (auto = release if keystore secrets are set, otherwise debug)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - debug
+          - release
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-latest
+    env:
+      ELAINA_SKIP_WEB_BUILD: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: elaina-rs/Web/package-lock.json
+
+      - name: Setup Rust stable + aarch64-linux-android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: elaina-rs -> target
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK & build tools
+        run: |
+          NDK_VERSION="27.2.12479018"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;${NDK_VERSION}"
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Cache & install tauri-cli (^2)
+        uses: actions/cache@v4
+        id: tauri-cli-cache
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: ${{ runner.os }}-tauri-cli-v2-latest
+
+      - name: Install cargo-tauri if not cached
+        if: steps.tauri-cli-cache.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Ensure ripgrep for frontend gates
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y ripgrep
+          fi
+
+      - name: Build frontend bundle (elaina-rs/Web/dist)
+        run: |
+          npm --prefix elaina-rs/Web ci
+          npm --prefix elaina-rs/Web run build
+
+      - name: Initialize Tauri Android project
+        working-directory: elaina-rs/crates/theater-android
+        run: |
+          cargo tauri android init --ci
+
+      - name: Build ARM64 APK
+        working-directory: elaina-rs/crates/theater-android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          BUILD_PROFILE: ${{ inputs.build_profile || 'auto' }}
+        run: |
+          set -euo pipefail
+          HAS_KEYSTORE=0
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${ANDROID_KEY_ALIAS:-}" && -n "${ANDROID_KEY_PASSWORD:-}" ]]; then
+            HAS_KEYSTORE=1
+          fi
+
+          USE_RELEASE=0
+          if [[ "${BUILD_PROFILE}" == "release" ]] || [[ "${BUILD_PROFILE}" == "auto" && "${HAS_KEYSTORE}" == "1" ]]; then
+            USE_RELEASE=1
+          fi
+
+          OUT_APK="${GITHUB_WORKSPACE}/Elaina-Theater-arm64.apk"
+          BUILD_TOOLS_DIR="${ANDROID_HOME}/build-tools/35.0.0"
+
+          if [[ "${USE_RELEASE}" == "1" ]]; then
+            echo "Building release ARM64 APK..."
+            cargo tauri android build --apk true --target aarch64
+            RAW_APK="$(find gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
+            if [[ -z "${RAW_APK}" ]]; then
+              echo "No APK found under gen/android/app/build/outputs/apk" >&2
+              exit 1
+            fi
+            if [[ "${HAS_KEYSTORE}" == "1" ]]; then
+              KEYSTORE_PATH="$(mktemp /tmp/elaina-release-XXXXXX.jks)"
+              trap 'rm -f "${KEYSTORE_PATH}"' EXIT
+              printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+              STORE_PASS="${ANDROID_STORE_PASSWORD:-$ANDROID_KEY_PASSWORD}"
+              ALIGNED_APK="/tmp/elaina-aligned.apk"
+              "${BUILD_TOOLS_DIR}/zipalign" -f -p 4 "${RAW_APK}" "${ALIGNED_APK}"
+              ANDROID_EFFECTIVE_STORE_PASS="${STORE_PASS}" \
+              ANDROID_EFFECTIVE_KEY_PASS="${ANDROID_KEY_PASSWORD}" \
+                "${BUILD_TOOLS_DIR}/apksigner" sign \
+                  --ks "${KEYSTORE_PATH}" \
+                  --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+                  --ks-pass env:ANDROID_EFFECTIVE_STORE_PASS \
+                  --key-pass env:ANDROID_EFFECTIVE_KEY_PASS \
+                  --out "${OUT_APK}" \
+                  "${ALIGNED_APK}"
+              "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${OUT_APK}"
+            else
+              echo "Release keystore secrets not configured; falling back to debug-signed installable APK..."
+              cargo tauri android build --apk true --debug --target aarch64
+              DEBUG_APK="$(find gen/android/app/build/outputs/apk -type f -name '*debug*.apk' | sort | head -n 1)"
+              cp "${DEBUG_APK}" "${OUT_APK}"
+            fi
+          else
+            echo "Building debug-signed installable ARM64 APK..."
+            cargo tauri android build --apk true --debug --target aarch64
+            DEBUG_APK="$(find gen/android/app/build/outputs/apk -type f -name '*.apk' | sort | head -n 1)"
+            if [[ -z "${DEBUG_APK}" ]]; then
+              echo "No debug APK found under gen/android/app/build/outputs/apk" >&2
+              exit 1
+            fi
+            cp "${DEBUG_APK}" "${OUT_APK}"
+          fi
+          ls -lh "${OUT_APK}"
+
+      - name: Upload Elaina-Theater-arm64.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Elaina-Theater-arm64
+          path: Elaina-Theater-arm64.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (on android-v* tag push)
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            Elaina-Theater-arm64.apk

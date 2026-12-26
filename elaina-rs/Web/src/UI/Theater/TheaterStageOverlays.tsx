@@ -13,6 +13,7 @@ import {
   type TheaterPersonaAnalyzerConfig,
   type TheaterPersonaDossierGroup,
   type TheaterPreset,
+  type TheaterRegexScript,
   type TheaterSession,
   type TheaterSessionSummary,
   type TheaterStateSnapshot,
@@ -21,7 +22,7 @@ import {
   type TheaterWeatherKind,
   type TheaterWorldbook,
 } from "../../Service/theaterApi";
-import type { CodexSection } from "./TheaterCodexView";
+import type { CodexSection, TheaterCodexWorldbookJump } from "./TheaterCodexView";
 import { theaterFoley } from "./theaterFoley";
 import {
   classifyCardOpenings,
@@ -94,6 +95,11 @@ const TheaterPresetTuningDrawer = React.lazy(() =>
     default: m.TheaterPresetTuningDrawer,
   })),
 );
+const TheaterSyncModal = React.lazy(() =>
+  import("./overlays/TheaterSyncModal").then((m) => ({
+    default: m.TheaterSyncModal,
+  })),
+);
 
 type CatalogDrawerProps = React.ComponentProps<typeof TheaterCatalogDrawer>;
 type NotesDrawerProps = React.ComponentProps<typeof TheaterNotesDrawer>;
@@ -155,16 +161,28 @@ export interface TheaterStageOverlaysProps {
   onRefreshCatalog: () => Promise<void>;
   onSelectSession: (sessionId: string) => Promise<void>;
   onCreateSessionForCard: (cardId: string, greetingIdx?: number) => Promise<void>;
+  onHotPlaytestCard: (card: TheaterCharacterCard) => Promise<boolean>;
   onEnsureFullCard?: (cardId: string) => Promise<TheaterCharacterCard | null>;
   onRenameSession: (sessionId: string) => Promise<void>;
   onDeleteSession: (sessionId: string) => Promise<void>;
   onDeleteCard: (cardId: string) => Promise<void>;
   onSaveCardVoice: (cardId: string) => Promise<void>;
+  onImportJsonlForCard?: (
+    cardId: string,
+    jsonlContent: string,
+    title?: string,
+  ) => void | Promise<void>;
+  onExportSessionJsonl?: (sessionId: string) => void | Promise<void>;
+  onExportSessionLightNovel?: (
+    sessionId: string,
+    format: "markdown" | "html",
+  ) => void | Promise<void>;
   // Branch tree
   backlogOpen: boolean;
   setBacklogOpen: React.Dispatch<React.SetStateAction<boolean>>;
   onBranchTreeSelect: (nodeId: string, previewOnly: boolean) => void;
   onBranchTreeDelete: (nodeId: string) => void;
+  onForkNode?: (nodeId: string) => void | Promise<void>;
   // Notes drawer
   notesOpen: boolean;
   setNotesOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -235,6 +253,13 @@ export interface TheaterStageOverlaysProps {
     extraKeys?: string[];
     delete?: boolean;
   }) => Promise<void>;
+  availableGuestCards?: TheaterCharacterCard[];
+  guestCardIds?: string[];
+  speakerVoiceMap?: Record<string, string>;
+  onUpdateSessionCast?: (payload: {
+    guestCardIds?: string[];
+    speakerVoiceMap?: Record<string, string>;
+  }) => void | Promise<void>;
   // Workshop & Codex
   workshopOpen: boolean;
   setWorkshopOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -262,6 +287,10 @@ export interface TheaterStageOverlaysProps {
   setCodexInitialWorldbookSeed: React.Dispatch<
     React.SetStateAction<{ id: number; name: string; content: string } | null>
   >;
+  codexInitialWorldbookJump?: TheaterCodexWorldbookJump | null;
+  setCodexInitialWorldbookJump?: React.Dispatch<
+    React.SetStateAction<TheaterCodexWorldbookJump | null>
+  >;
   codexInitialModelTarget: { provider: string; model: string } | null;
   setCodexInitialModelTarget: React.Dispatch<
     React.SetStateAction<{ provider: string; model: string } | null>
@@ -276,12 +305,32 @@ export interface TheaterStageOverlaysProps {
   cgPromptDraft: string;
   setCgPromptDraft: React.Dispatch<React.SetStateAction<string>>;
   cgPromptUsedLlm: boolean;
+  cgPromptWarning?: string | null;
   cgDraftingPrompt: boolean;
   cgGenerating: boolean;
   savingDrawingCfg: boolean;
-  onDraftCgPrompt: (explicitTurnId?: string) => Promise<void>;
-  onSaveDrawingConfig: () => Promise<void>;
+  extractingVisualDna?: boolean;
+  inlinePlanning?: boolean;
+  inlineRenderingAll?: boolean;
+  inlineIllustrationCount?: number;
+  inlinePendingCount?: number;
+  onDraftCgPrompt: (
+    explicitTurnId?: string,
+    overrides?: {
+      promptTemplate?: string;
+      stylePrefix?: string;
+      customDistillPrompt?: string;
+    },
+  ) => Promise<void>;
+  onSaveDrawingConfig: (silent?: boolean) => Promise<void>;
+  onExtractVisualDna?: () => Promise<void>;
   onGenerateCg: (opts?: TheaterGenerateCgOptions) => Promise<void>;
+  onPlanInlineIllustrations?: (opts?: {
+    presetId?: string;
+    imageCount?: number;
+    userRequirement?: string;
+  }) => Promise<void>;
+  onRenderAllInlineIllustrations?: () => Promise<void>;
   wideWidgetModalOpen: boolean;
   setWideWidgetModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   hasStatusDossierContent: boolean;
@@ -301,6 +350,9 @@ export interface TheaterStageOverlaysProps {
   onSessionUpdated: (nextSession: TheaterSession) => void;
   onWorldbooksUpdated: (nextWorldbooks: TheaterWorldbook[]) => void;
   onGlobalVarsUpdated: (nextGlobalVars: Record<string, string>) => void;
+  onPresetUpdated?: (nextPreset: TheaterPreset) => void;
+  onCardUpdated?: (nextCard: TheaterCharacterCard) => void;
+  onGlobalRegexUpdated?: (nextGlobalRegexes: TheaterRegexScript[]) => void;
   onTriggerContinue: () => void;
   // Interaction overlays
   selectionAnchor: TheaterSelectionAnchor | null;
@@ -357,8 +409,13 @@ export interface TheaterStageOverlaysProps {
   setPresetTuningOpen: React.Dispatch<React.SetStateAction<boolean>>;
   savingPresetTuning: boolean;
   setSavingPresetTuning: React.Dispatch<React.SetStateAction<boolean>>;
+  syncOpen: boolean;
+  setSyncOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  isMobileRuntime: boolean;
+  onSyncCompleted: () => void;
   cgOverlayPath: string | null;
   setCgOverlayPath: React.Dispatch<React.SetStateAction<string | null>>;
+  onOpenStatusDockFromNotes: () => void;
   showNotice: (msg: string) => void;
 }
 
@@ -428,6 +485,9 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
             onDeleteSession={p.onDeleteSession}
             onDeleteCard={p.onDeleteCard}
             onSaveCardVoice={p.onSaveCardVoice}
+            onImportJsonlForCard={p.onImportJsonlForCard}
+            onExportSessionJsonl={p.onExportSessionJsonl}
+            onExportSessionLightNovel={p.onExportSessionLightNovel}
             onShowNotice={p.showNotice}
           />
         </React.Suspense>
@@ -469,9 +529,10 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
               nodes={p.storyNodes}
               activeLeafId={p.activeSession.activeLeafId}
               currentPageNodeId={p.currentStoryNode?.id}
-              busy={p.sending}
+              busy={p.sending || p.deletingChapter}
               onSelectNode={p.onBranchTreeSelect}
               onDeleteNode={p.onBranchTreeDelete}
+              onForkNode={p.onForkNode}
             />
           </React.Suspense>
         </aside>
@@ -537,6 +598,12 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
             onUpdatePersonaAnalyzer={p.onUpdatePersonaAnalyzer}
             onRunPersonaAnalyzer={p.onRunPersonaAnalyzer}
             onUpdatePersonaDossierEntry={p.onUpdatePersonaDossierEntry}
+            hasCardStatusBar={p.hasStatusDossierContent}
+            onOpenStatusDock={p.onOpenStatusDockFromNotes}
+            availableGuestCards={p.availableGuestCards}
+            guestCardIds={p.guestCardIds}
+            speakerVoiceMap={p.speakerVoiceMap}
+            onUpdateSessionCast={p.onUpdateSessionCast}
             onShowNotice={p.showNotice}
           />
         </React.Suspense>
@@ -560,17 +627,11 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
               onRefreshState={p.onRefreshCatalog}
               onEnsureFullCard={p.onEnsureFullCard}
               onHotPlaytest={async (card) => {
-                const session = await theaterApi.createSession(card.id);
-                await p.onRefreshCatalog();
-                p.setActiveSession(session);
-                p.setStreamingTurn(null);
-                p.setLiveAtmosphere(null);
-                p.setViewingPageIndex(null);
-                p.setBeatIndex(0);
-                p.setWorkshopOpen(false);
-                p.workshopDirtyRef.current = false;
-                p.triggerPageFlip("chapter", true);
-                p.showNotice(`已用草稿「${card.name}」开启热试玩篇章`);
+                const ok = await p.onHotPlaytestCard(card);
+                if (ok) {
+                  p.setWorkshopOpen(false);
+                  p.workshopDirtyRef.current = false;
+                }
               }}
               onDirtyChange={(isDirty) => {
                 p.workshopDirtyRef.current = isDirty;
@@ -601,6 +662,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
               initialSection={p.codexInitialSection}
               initialPresetSubTab={p.codexInitialPresetSubTab}
               initialWorldbookSeed={p.codexInitialWorldbookSeed}
+              initialWorldbookJump={p.codexInitialWorldbookJump}
               initialModelTarget={p.codexInitialModelTarget}
               onRefreshState={p.onRefreshCatalog}
               onSessionUpdated={(updated) => p.setActiveSession(updated)}
@@ -609,6 +671,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
                 p.setCodexOpen(false);
                 p.setCodexInitialPresetSubTab(undefined);
                 p.setCodexInitialWorldbookSeed(null);
+                p.setCodexInitialWorldbookJump?.(null);
                 p.setCodexInitialModelTarget(null);
               }}
             />
@@ -625,16 +688,32 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
             drawingDraft={p.drawingDraft}
             setDrawingDraft={p.setDrawingDraft}
             compatibleDrawingProviders={p.compatibleDrawingProviders}
+            availableChatModelGroups={p.availableModelGroups}
+            summaryModelHint={
+              p.activeSession?.compaction?.summaryProvider &&
+              p.activeSession?.compaction?.summaryModel
+                ? `${p.activeSession.compaction.summaryProvider} / ${p.activeSession.compaction.summaryModel}`
+                : null
+            }
             globalImagePrimary={p.globalImagePrimary}
             cgPromptDraft={p.cgPromptDraft}
             setCgPromptDraft={p.setCgPromptDraft}
             cgPromptUsedLlm={p.cgPromptUsedLlm}
+            cgPromptWarning={p.cgPromptWarning}
             cgDraftingPrompt={p.cgDraftingPrompt}
             cgGenerating={p.cgGenerating}
             savingDrawingCfg={p.savingDrawingCfg}
+            extractingVisualDna={p.extractingVisualDna}
+            inlinePlanning={p.inlinePlanning}
+            inlineRenderingAll={p.inlineRenderingAll}
+            inlineIllustrationCount={p.inlineIllustrationCount}
+            inlinePendingCount={p.inlinePendingCount}
             onDraftPrompt={p.onDraftCgPrompt}
             onSaveConfig={p.onSaveDrawingConfig}
+            onExtractVisualDna={p.onExtractVisualDna}
             onGenerateCg={p.onGenerateCg}
+            onPlanInlineIllustrations={p.onPlanInlineIllustrations}
+            onRenderAllInlineIllustrations={p.onRenderAllInlineIllustrations}
             onClose={() => p.setCgStudioOpen(false)}
           />
         </React.Suspense>
@@ -670,6 +749,9 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
             onSessionUpdated={p.onSessionUpdated}
             onWorldbooksUpdated={p.onWorldbooksUpdated}
             onGlobalVarsUpdated={p.onGlobalVarsUpdated}
+            onPresetUpdated={p.onPresetUpdated}
+            onCardUpdated={p.onCardUpdated}
+            onGlobalRegexUpdated={p.onGlobalRegexUpdated}
             onTriggerContinue={p.onTriggerContinue}
           />
         </React.Suspense>
@@ -687,7 +769,9 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
         onRewriteWithDirector={p.onRewriteSelectionWithDirector}
         onAppendToNotes={(text) => void p.onAppendSelectionToNotes(text)}
         onAddToWorldbook={p.onAddSelectionToWorldbook}
-        onSpeakSnippet={(text) => void p.onSpeakSelectionSnippet(text)}
+        onSpeakSnippet={
+          p.isMobileRuntime ? undefined : (text) => void p.onSpeakSelectionSnippet(text)
+        }
       />
 
       {/* Semantic Sunlit-Parchment Context Menu (Shift+Right-Click preserves native menu) */}
@@ -772,6 +856,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
         <React.Suspense fallback={null}>
           <TheaterGalleryModal
             open={true}
+            lightboxOpen={Boolean(p.lightboxState)}
             cardName={p.activeCard.name}
             items={p.cardGalleryItems}
             localScan={p.localGalleryScan}
@@ -913,6 +998,19 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
         </React.Suspense>
       )}
 
+      {/* PC <-> Android Story-Tree Sync & Offline SVG QR Pairing Modal */}
+      {p.syncOpen && (
+        <React.Suspense fallback={null}>
+          <TheaterSyncModal
+            open={true}
+            isMobileRuntime={p.isMobileRuntime}
+            onClose={() => p.setSyncOpen(false)}
+            onSyncCompleted={p.onSyncCompleted}
+            onShowNotice={p.showNotice}
+          />
+        </React.Suspense>
+      )}
+
       {/* Full Event CG Overlay */}
       {p.cgOverlayPath && (
         <div
@@ -920,7 +1018,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
             theaterFoley.playClick("soft");
             p.setCgOverlayPath(null);
           }}
-          className="absolute inset-0 z-50 bg-[#17131C]/92 flex flex-col items-center justify-center p-8 cursor-pointer"
+          className="absolute inset-0 z-[92] bg-[#17131C]/92 flex flex-col items-center justify-center p-8 cursor-pointer"
         >
           <img
             src={convertFileSrc(p.cgOverlayPath)}

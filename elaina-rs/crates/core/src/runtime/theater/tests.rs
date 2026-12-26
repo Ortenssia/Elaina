@@ -50,6 +50,7 @@ fn theater_manager_seeds_companion_enforces_firewall_and_supports_rewind() {
     let mut global_vars = BTreeMap::new();
     let mut cbs_state = CbsRuntimeState {
         local_vars: &mut local_vars,
+        card_vars: None,
         global_vars: &mut global_vars,
         last_user_message: "",
         last_char_message: "",
@@ -89,6 +90,9 @@ fn theater_manager_seeds_companion_enforces_firewall_and_supports_rewind() {
             memory_table_auto_extract: false,
             recalled_memories: &[],
             inject_typography_guide: false,
+            current_user_attachments: &[],
+            extra_d0_injections: &[],
+            guest_character_bios: &[],
         },
         &cbs,
         &mut cbs_state,
@@ -184,10 +188,12 @@ fn story_tree_supports_edit_branch_select_and_prune() {
             id: id.into(),
             parent_id: Some(root_id.clone()),
             user_input: Some(prompt.into()),
+            user_attachments: Vec::new(),
             stage_turn: TheaterTurn {
                 id: id.into(),
                 role: "stage".into(),
                 user_input: None,
+                user_attachments: Vec::new(),
                 beats: vec![StageBeat {
                     schema_id: STAGE_BEAT_SCHEMA_ID.into(),
                     sequence: 1,
@@ -208,6 +214,8 @@ fn story_tree_supports_edit_branch_select_and_prune() {
                 suggested_actions: Vec::new(),
                 background_path: None,
                 cg_path: None,
+                cg_prompt: None,
+                inline_illustrations: Vec::new(),
                 thinking_text: None,
                 metrics: None,
                 stat_data: None,
@@ -219,6 +227,7 @@ fn story_tree_supports_edit_branch_select_and_prune() {
             memory_tables: None,
             variables: None,
             lorebook_state: None,
+            chat_metadata: None,
             extra: serde_json::Map::new(),
             created_at: Utc::now().to_rfc3339(),
         };
@@ -336,6 +345,7 @@ fn codex_presets_worldbooks_and_session_bindings_persist() {
             presence_penalty: None,
             max_tokens: Some(4096),
             context_budget_chars: Some(48_000),
+            context_budget_tokens: None,
             thinking_mode: Some("disabled".into()),
             role_merge_strategy: None,
             prefill_mode: None,
@@ -415,6 +425,7 @@ fn merge_continued_prose_deduplicates_seam_and_thinking_stays_out_of_history() {
         id: "turn_cot".into(),
         role: "stage".into(),
         user_input: None,
+        user_attachments: Vec::new(),
         beats: vec![StageBeat {
             schema_id: STAGE_BEAT_SCHEMA_ID.into(),
             sequence: 1,
@@ -435,6 +446,8 @@ fn merge_continued_prose_deduplicates_seam_and_thinking_stays_out_of_history() {
         suggested_actions: Vec::new(),
         background_path: None,
         cg_path: None,
+                cg_prompt: None,
+        inline_illustrations: Vec::new(),
         thinking_text: Some("隐藏思考链：这一句要保持轻快语气。".into()),
         metrics: None,
         stat_data: None,
@@ -622,10 +635,12 @@ fn chronicles_respect_branch_isolation_hide_covered_turns_and_promote_to_worldbo
         id: id.into(),
         parent_id: parent.map(ToOwned::to_owned),
         user_input: Some(format!("input_{id}")),
+        user_attachments: Vec::new(),
         stage_turn: TheaterTurn {
             id: id.into(),
             role: "stage".into(),
             user_input: None,
+            user_attachments: Vec::new(),
             beats: vec![StageBeat {
                 schema_id: "elaina.stage_beat.v1".into(),
                 sequence: 1,
@@ -646,6 +661,8 @@ fn chronicles_respect_branch_isolation_hide_covered_turns_and_promote_to_worldbo
             suggested_actions: Vec::new(),
             background_path: None,
             cg_path: None,
+                cg_prompt: None,
+            inline_illustrations: Vec::new(),
             thinking_text: None,
             metrics: None,
             stat_data: None,
@@ -657,6 +674,7 @@ fn chronicles_respect_branch_isolation_hide_covered_turns_and_promote_to_worldbo
         memory_tables: None,
         variables: None,
         lorebook_state: None,
+        chat_metadata: None,
         extra: serde_json::Map::new(),
         created_at: "2026-12-09T00:00:00Z".into(),
     };
@@ -830,14 +848,18 @@ fn branch_switch_restores_memory_tables_variables_and_lorebook_state_without_lea
             id: id.into(),
             parent_id: Some(root_id.clone()),
             user_input: Some(format!("go_{id}")),
+            user_attachments: Vec::new(),
             stage_turn: TheaterTurn {
                 id: id.into(),
                 role: "stage".into(),
                 user_input: None,
+                user_attachments: Vec::new(),
                 beats: Vec::new(),
                 suggested_actions: Vec::new(),
                 background_path: None,
                 cg_path: None,
+                cg_prompt: None,
+                inline_illustrations: Vec::new(),
                 thinking_text: None,
                 metrics: None,
                 stat_data: None,
@@ -849,6 +871,7 @@ fn branch_switch_restores_memory_tables_variables_and_lorebook_state_without_lea
             memory_tables: Some(tables),
             variables: Some(vars),
             lorebook_state: lb,
+            chat_metadata: None,
             extra: serde_json::Map::new(),
             created_at: Utc::now().to_rfc3339(),
         };
@@ -1687,10 +1710,13 @@ fn spreset_extra_roundtrip_and_sidecar_slim_excerpts_work() {
             id: format!("user_n{i}"),
             role: "user".into(),
             user_input: Some(format!("玩家行动{i}")),
+            user_attachments: Vec::new(),
             beats: Vec::new(),
             suggested_actions: Vec::new(),
             background_path: None,
             cg_path: None,
+                cg_prompt: None,
+            inline_illustrations: Vec::new(),
             thinking_text: None,
             metrics: None,
             stat_data: None,
@@ -1702,6 +1728,7 @@ fn spreset_extra_roundtrip_and_sidecar_slim_excerpts_work() {
             id: format!("n{i}"),
             role: "stage".into(),
             user_input: None,
+            user_attachments: Vec::new(),
             beats: vec![StageBeat {
                 schema_id: STAGE_BEAT_SCHEMA_ID.into(),
                 sequence: 1,
@@ -1722,6 +1749,8 @@ fn spreset_extra_roundtrip_and_sidecar_slim_excerpts_work() {
             suggested_actions: Vec::new(),
             background_path: None,
             cg_path: None,
+                cg_prompt: None,
+            inline_illustrations: Vec::new(),
             thinking_text: None,
             metrics: None,
             stat_data: None,
@@ -1898,6 +1927,7 @@ async fn last_user_message_macro_uses_current_input_and_falls_back_on_continue()
         injection_position: crate::domain::stage::InjectionPosition::Relative,
         injection_depth: 0,
         injection_order: 100,
+        forbid_overrides: false,
     });
     let saved_preset = mgr.save_preset(ext_preset).unwrap();
 
@@ -2110,6 +2140,7 @@ async fn continue_places_prose_before_post_history_avoids_double_append_and_rege
             injection_position: crate::domain::stage::InjectionPosition::Relative,
             injection_depth: 0,
             injection_order: 100,
+            forbid_overrides: false,
         },
         crate::domain::stage::PromptBlock {
             id: "wi_after".into(),
@@ -2122,6 +2153,7 @@ async fn continue_places_prose_before_post_history_avoids_double_append_and_rege
             injection_position: crate::domain::stage::InjectionPosition::Relative,
             injection_depth: 0,
             injection_order: 100,
+            forbid_overrides: false,
         },
         crate::domain::stage::PromptBlock {
             id: "chat_hist".into(),
@@ -2134,6 +2166,7 @@ async fn continue_places_prose_before_post_history_avoids_double_append_and_rege
             injection_position: crate::domain::stage::InjectionPosition::Relative,
             injection_depth: 0,
             injection_order: 100,
+            forbid_overrides: false,
         },
         crate::domain::stage::PromptBlock {
             id: "post_hist".into(),
@@ -2146,6 +2179,7 @@ async fn continue_places_prose_before_post_history_avoids_double_append_and_rege
             injection_position: crate::domain::stage::InjectionPosition::Relative,
             injection_depth: 0,
             injection_order: 100,
+            forbid_overrides: false,
         },
     ];
     let saved_preset = mgr.save_preset(ext_preset).unwrap();
@@ -3249,10 +3283,12 @@ fn persona_analyzer_cycle_scheduling_catchup_and_branch_isolation() {
         id: id.into(),
         parent_id: parent.map(ToOwned::to_owned),
         user_input: Some(format!("用户行动 {id}")),
+        user_attachments: Vec::new(),
         stage_turn: TheaterTurn {
             id: id.into(),
             role: "stage".into(),
             user_input: None,
+            user_attachments: Vec::new(),
             beats: vec![StageBeat {
                 schema_id: STAGE_BEAT_SCHEMA_ID.into(),
                 sequence: 1,
@@ -3273,6 +3309,8 @@ fn persona_analyzer_cycle_scheduling_catchup_and_branch_isolation() {
             suggested_actions: Vec::new(),
             background_path: None,
             cg_path: None,
+                cg_prompt: None,
+            inline_illustrations: Vec::new(),
             thinking_text: None,
             metrics: None,
             stat_data: None,
@@ -3284,6 +3322,7 @@ fn persona_analyzer_cycle_scheduling_catchup_and_branch_isolation() {
         memory_tables: None,
         variables: None,
         lorebook_state: None,
+        chat_metadata: None,
         extra: serde_json::Map::new(),
         created_at: "2026-01-01T00:00:00Z".into(),
     };
@@ -3420,16 +3459,19 @@ fn persona_analyzer_kv_safe_d2_injection_preserves_prefix_messages() {
             user_text: Some("第一句".into()),
             assistant_text: "第一幕回复".into(),
             node_id: Some("n1".into()),
+            attachments: Vec::new(),
         },
         HistoryTurnPair {
             user_text: Some("第二句".into()),
             assistant_text: "第二幕回复".into(),
             node_id: Some("n2".into()),
+            attachments: Vec::new(),
         },
         HistoryTurnPair {
             user_text: Some("第三句".into()),
             assistant_text: "第三幕回复".into(),
             node_id: Some("n3".into()),
+            attachments: Vec::new(),
         },
     ];
     let run_assemble = |lore_hits: &[AttributedLoreHit]| {
@@ -3443,6 +3485,7 @@ fn persona_analyzer_kv_safe_d2_injection_preserves_prefix_messages() {
         };
         let mut cbs_state = CbsRuntimeState {
             local_vars: &mut local_vars,
+            card_vars: None,
             global_vars: &mut global_vars,
             last_user_message: "第四句",
             last_char_message: "第三幕回复",
@@ -3481,6 +3524,9 @@ fn persona_analyzer_kv_safe_d2_injection_preserves_prefix_messages() {
                 memory_table_auto_extract: false,
                 recalled_memories: &[],
                 inject_typography_guide: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &cbs_ctx,
             &mut cbs_state,
@@ -3524,4 +3570,872 @@ fn persona_analyzer_cliche_sanitizer_and_format_protection_are_idempotent() {
     assert_eq!(wrapped1, "<story>\n她推开窗，听见雨声。\n</story>\n<footer/>");
     let wrapped2 = apply_format_protection(&wrapped1, &fp);
     assert_eq!(wrapped1, wrapped2, "format protection must be strictly idempotent");
+}
+
+#[test]
+fn history_rag_dedups_active_window_and_excludes_user_hidden_while_keeping_chronicle_archived() {
+    let make_stage_turn = |id: &str, text: &str| TheaterTurn {
+        id: id.into(),
+        role: "stage".into(),
+        user_input: None,
+        user_attachments: Vec::new(),
+        beats: vec![StageBeat {
+            schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+            sequence: 1,
+            surface: StageSurface::Theater,
+            speaker_id: "伊蕾娜".into(),
+            display_text: text.into(),
+            speech_text: String::new(),
+            speech_language: "zh".into(),
+            emotion: "calm".into(),
+            motion: "none".into(),
+            posture: None,
+            pause_after_ms: 0,
+            presence_level: PresenceLevel::L3Dialogue,
+            camera: None,
+            scene_directive: None,
+            final_beat: true,
+        }],
+        suggested_actions: Vec::new(),
+        background_path: None,
+        cg_path: None,
+        cg_prompt: None,
+        inline_illustrations: Vec::new(),
+        thinking_text: None,
+        metrics: None,
+        stat_data: None,
+        raw_output: None,
+        extra: serde_json::Map::new(),
+        created_at: String::new(),
+    };
+    let make_user_turn = |node_id: &str, text: &str| TheaterTurn {
+        id: format!("user_{node_id}"),
+        role: "user".into(),
+        user_input: Some(text.into()),
+        user_attachments: Vec::new(),
+        beats: Vec::new(),
+        suggested_actions: Vec::new(),
+        background_path: None,
+        cg_path: None,
+        cg_prompt: None,
+        inline_illustrations: Vec::new(),
+        thinking_text: None,
+        metrics: None,
+        stat_data: None,
+        raw_output: None,
+        extra: serde_json::Map::new(),
+        created_at: String::new(),
+    };
+
+    // 10-chapter timeline:
+    // - n1: chronicle-archived (hidden from visible_context_turns, NOT in hidden_turn_ids) -> MUST stay RAG-searchable!
+    // - n2: user-hidden (`hidden_turn_ids` contains "n2" and "user_n2") -> MUST NEVER resurrect in RAG!
+    // - n3: visible but BEFORE `history_window_anchor = Some("n4")` -> evicted from active prompt window, MUST be RAG-searchable!
+    // - n4..n10 (7 turns): inside active prompt window (>= anchor "n4") -> ALL 7 MUST be excluded from RAG (not just last 6)!
+    let mut context_turns = Vec::new();
+    for i in 1..=10 {
+        let nid = format!("n{i}");
+        context_turns.push(make_user_turn(&nid, &format!("玩家第{i}问")));
+        context_turns.push(make_stage_turn(&nid, &format!("第{i}幕关键剧情")));
+    }
+
+    let mut session = serde_json::from_value::<TheaterSession>(json!({
+        "id": "sess_rag_dedup",
+        "cardId": "card_1",
+        "title": "RAG Dedup Test",
+        "memoryScope": "isolated",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    session.hidden_turn_ids = vec!["n2".into(), "user_n2".into()];
+
+    // visible_context_turns excludes chronicle-archived `n1` and user-hidden `n2`.
+    let visible_context_turns: Vec<TheaterTurn> = context_turns
+        .iter()
+        .filter(|t| {
+            !matches!(t.id.as_str(), "n1" | "user_n1" | "n2" | "user_n2")
+        })
+        .cloned()
+        .collect();
+
+    // Case A: with history_window_anchor = Some("n4") -> only n1 (chronicle archived) and n3 (pre-anchor) are RAG candidates.
+    let candidates_anchored = collect_history_rag_candidates(
+        &session,
+        &context_turns,
+        &visible_context_turns,
+        Some("n4"),
+    );
+    let ids_anchored: Vec<&str> = candidates_anchored.iter().map(|c| c.node_id.as_str()).collect();
+    assert_eq!(ids_anchored, vec!["n1", "n3"]);
+
+    // Case B: with no history_window_anchor -> ALL visible_context_turns (n3..n10) are in active window,
+    // so only chronicle-archived n1 is a RAG candidate (and user-hidden n2 is still excluded!).
+    let candidates_unanchored = collect_history_rag_candidates(
+        &session,
+        &context_turns,
+        &visible_context_turns,
+        None,
+    );
+    let ids_unanchored: Vec<&str> = candidates_unanchored
+        .iter()
+        .map(|c| c.node_id.as_str())
+        .collect();
+    assert_eq!(ids_unanchored, vec!["n1"]);
+}
+
+#[tokio::test]
+async fn external_preset_capabilities_override_drives_lore_sinking_raw_history_and_continue_prose() {
+    use crate::domain::stage::codex::PresetPromptCapabilities;
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "elaina_caps_override_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = Arc::new(TheaterManager::new(&tmp_root));
+    let mut sess = mgr
+        .create_session(BUILTIN_ELAINA_CARD_ID, Some("CapsOverride"), None)
+        .unwrap();
+
+    // Seed a turn whose raw_output has structured tags while display_text is clean plain prose.
+    let now = Utc::now().to_rfc3339();
+    let root_id = sess.active_leaf_id.clone().unwrap();
+    let structured_node = TheaterStoryNode {
+        id: "n_struct".into(),
+        parent_id: Some(root_id),
+        user_input: Some("探索遗迹".into()),
+        user_attachments: Vec::new(),
+        stage_turn: TheaterTurn {
+            id: "n_struct".into(),
+            role: "stage".into(),
+            user_input: None,
+            user_attachments: Vec::new(),
+            beats: vec![StageBeat {
+                schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                sequence: 1,
+                surface: StageSurface::Theater,
+                speaker_id: "伊蕾娜".into(),
+                display_text: "干净正文。".into(),
+                speech_text: "干净正文。".into(),
+                speech_language: "zh".into(),
+                emotion: "calm".into(),
+                motion: "none".into(),
+                posture: None,
+                pause_after_ms: 0,
+                presence_level: PresenceLevel::L3Dialogue,
+                camera: None,
+                scene_directive: None,
+                final_beat: true,
+            }],
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            cg_prompt: None,
+            inline_illustrations: Vec::new(),
+            thinking_text: None,
+            metrics: None,
+            stat_data: None,
+            raw_output: Some("<think>草稿</think><game>原始结构化正文</game>".into()),
+            extra: serde_json::Map::new(),
+            created_at: now.clone(),
+        },
+        stat_data: None,
+        memory_tables: None,
+        variables: None,
+        lorebook_state: None,
+        chat_metadata: None,
+        extra: serde_json::Map::new(),
+        created_at: now,
+    };
+
+    // Continue helper: prefer_raw_history=true uses raw_output stripped of <think>, false uses display_text.
+    assert_eq!(
+        extract_continue_existing_prose(&structured_node, true),
+        "<game>原始结构化正文</game>"
+    );
+    assert_eq!(
+        extract_continue_existing_prose(&structured_node, false),
+        "干净正文。"
+    );
+
+    let mut ext_preset = default_direct_narrative_preset();
+    ext_preset.id = "cloned_ext".into();
+    ext_preset.builtin = false;
+    ext_preset.capabilities = Some(PresetPromptCapabilities {
+        inject_stage_protocol: true,
+        wrap_marker_headers: true,
+        prefer_raw_history: true,
+        sink_dynamic_lore_to_tail: true,
+    });
+    assert!(
+        build_continue_fallback_user_instruction(&ext_preset, "干净正文。")
+            .contains("状态栏与舞台标签"),
+        "inject_stage_protocol=true must emit host continue nudge even when builtin=false"
+    );
+
+    let mut card = {
+        let cat = mgr.lock_catalog();
+        cat.cards
+            .iter()
+            .find(|c| c.id == BUILTIN_ELAINA_CARD_ID)
+            .cloned()
+            .unwrap()
+    };
+    card.lorebook.push(LorebookEntry {
+        id: "green_lore".into(),
+        name: "动态绿灯词条".into(),
+        keys: vec!["星尘塔".into()],
+        secondary_keys: Vec::new(),
+        content: "绿灯动态设定：星尘塔藏有旧时代的星盘。".into(),
+        priority: 10,
+        order: 50,
+        position: crate::domain::stage::LorebookPosition::AfterChar,
+        depth: 4,
+        role: PromptRole::System,
+        enabled: true,
+        constant: false,
+        selective: false,
+        use_regex: false,
+        recursive: false,
+        prevent_recursion: false,
+        case_sensitive: false,
+        match_whole_words: false,
+        scan_depth: None,
+        selective_logic: LorebookSelectiveLogic::AndAny,
+        exclude_recursion: false,
+        sticky: None,
+        cooldown: None,
+        delay: None,
+        use_probability: false,
+        probability: 100,
+        group: String::new(),
+        group_weight: 100,
+        extensions: None,
+    });
+
+    sess.story_nodes.push(structured_node);
+    sess.active_leaf_id = Some("n_struct".into());
+    sess.rebuild_active_turns();
+
+    let persona = default_user_persona();
+    let config = RuntimeConfig::default();
+    let embedder = LocalE5Embedder::new();
+    let repo: Arc<dyn MemoryRepo> = Arc::new(
+        crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+    );
+    let mut local_vars = BTreeMap::new();
+    let mut global_vars = BTreeMap::new();
+    let mut lore_state = LorebookTemporalState::default();
+    let card_vars = BTreeMap::from([("char_crest".into(), "灰之魔女徽章".into())]);
+    card.description.push_str("\n徽章={{getvar::char_crest}}");
+
+    let assembled = build_turn_assembly_with_extras(
+        &sess,
+        &card,
+        &ext_preset,
+        &persona,
+        &[],
+        &[],
+        &sess.turns,
+        &[],
+        "前往星尘塔调查",
+        None,
+        "normal",
+        None,
+        false,
+        &[],
+        TurnAssemblyExtras {
+            current_user_attachments: &[],
+            extra_d0_injections: &[],
+            guest_character_bios: &[],
+            card_vars: Some(&card_vars),
+            attachment_manager: None,
+        },
+        &config,
+        embedder,
+        &LorebookEmbeddingCache::new(),
+        &HistoryEmbeddingCache::new(),
+        &repo,
+        &mut local_vars,
+        &mut global_vars,
+        &mut lore_state,
+    )
+    .await;
+
+    assert!(
+        assembled
+            .trace
+            .messages
+            .iter()
+            .any(|m| m.content.contains("<game>原始结构化正文</game>")),
+        "prefer_raw_history=true must feed sanitized raw_output into history"
+    );
+    assert!(
+        assembled
+            .trace
+            .messages
+            .iter()
+            .any(|m| m.source.contains("绿灯沉底") && m.content.contains("星尘塔藏有旧时代的星盘")),
+        "sink_dynamic_lore_to_tail=true on non-builtin preset must sink green-light lorebook to @D1"
+    );
+    assert!(
+        assembled
+            .trace
+            .messages
+            .iter()
+            .any(|m| m.content.contains("徽章=灰之魔女徽章")),
+        "card_vars must resolve through CBS {{getvar::...}} during turn assembly"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[tokio::test]
+async fn prepare_turn_request_exposes_card_vars_and_branch_chat_metadata_snapshots_restore_cleanly() {
+    let tmp_root = std::env::temp_dir().join(format!(
+        "elaina_branch_meta_snap_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = Arc::new(TheaterManager::new(&tmp_root));
+    let sess = mgr
+        .create_session(BUILTIN_ELAINA_CARD_ID, Some("BranchMeta"), None)
+        .unwrap();
+    let root_id = sess.active_leaf_id.clone().unwrap();
+    let now = Utc::now().to_rfc3339();
+
+    let mk_node = |id: &str, parent: &str, text: &str, meta: Option<serde_json::Map<String, Value>>| {
+        TheaterStoryNode {
+            id: id.into(),
+            parent_id: Some(parent.into()),
+            user_input: Some(format!("user_{id}")),
+            user_attachments: Vec::new(),
+            stage_turn: TheaterTurn {
+                id: id.into(),
+                role: "stage".into(),
+                user_input: None,
+                user_attachments: Vec::new(),
+                beats: vec![StageBeat {
+                    schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                    sequence: 1,
+                    surface: StageSurface::Theater,
+                    speaker_id: "Elaina".into(),
+                    display_text: text.into(),
+                    speech_text: String::new(),
+                    speech_language: "zh".into(),
+                    emotion: "calm".into(),
+                    motion: "none".into(),
+                    posture: None,
+                    pause_after_ms: 0,
+                    presence_level: PresenceLevel::L3Dialogue,
+                    camera: None,
+                    scene_directive: None,
+                    final_beat: true,
+                }],
+                suggested_actions: Vec::new(),
+                background_path: None,
+                cg_path: None,
+                cg_prompt: None,
+                inline_illustrations: Vec::new(),
+                thinking_text: None,
+                metrics: None,
+                stat_data: None,
+                raw_output: Some(text.into()),
+                extra: serde_json::Map::from_iter([("catgod_oracle".into(), json!({"floor": id}))]),
+                created_at: now.clone(),
+            },
+            stat_data: None,
+            memory_tables: None,
+            variables: None,
+            lorebook_state: None,
+            chat_metadata: meta,
+            extra: serde_json::Map::from_iter([("catgod_oracle".into(), json!({"userFloor": id}))]),
+            created_at: now.clone(),
+        }
+    };
+
+    let meta_a1 = serde_json::Map::from_iter([
+        ("catgod_oracle".into(), json!({"ledger": {"floor": 1, "branch": "A1"}})),
+        ("route".into(), json!("A1")),
+    ]);
+    let meta_a2 = serde_json::Map::from_iter([
+        ("catgod_oracle".into(), json!({"ledger": {"floor": 2, "branch": "A2"}})),
+        ("route".into(), json!("A2")),
+    ]);
+    let meta_b1 = serde_json::Map::from_iter([
+        ("catgod_oracle".into(), json!({"ledger": {"floor": 1, "branch": "B1"}})),
+        ("route".into(), json!("B1")),
+    ]);
+
+    {
+        let mut cat = mgr.lock_catalog();
+        cat.card_vars
+            .entry(BUILTIN_ELAINA_CARD_ID.to_string())
+            .or_default()
+            .insert("guild_rank".into(), "S".into());
+        let s = cat.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+        s.story_nodes.push(mk_node("n_a1", &root_id, "Branch A1", Some(meta_a1.clone())));
+        s.story_nodes.push(mk_node("n_a2", "n_a1", "Branch A2", Some(meta_a2.clone())));
+        s.story_nodes.push(mk_node("n_b1", &root_id, "Branch B1", Some(meta_b1.clone())));
+        s.active_leaf_id = Some("n_a2".into());
+        s.rebuild_active_turns();
+        mgr.save_session_and_meta(&cat, &sess.id).unwrap();
+    }
+
+    // 1. `prepare_turn_request_with_extras` exposes `cardVars` and resolves branch `chatMetadata`.
+    let config = RuntimeConfig::default();
+    let embedder = LocalE5Embedder::new();
+    let repo: Arc<dyn MemoryRepo> = Arc::new(
+        crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+    );
+    let prepared = mgr
+        .prepare_turn_request_with_extras(
+            &sess.id,
+            "normal",
+            "继续探索",
+            Some(Some("n_b1")),
+            None,
+            None,
+            None,
+            None,
+            &config,
+            embedder,
+            &repo,
+        )
+        .await
+        .unwrap();
+    assert_eq!(prepared["context"]["cardVars"]["guild_rank"], json!("S"));
+    assert_eq!(prepared["context"]["chatMetadata"], Value::Object(meta_b1.clone()));
+
+    // 2. `select_node` restores branch B1's exact `chat_metadata` snapshot (including `catgod_oracle`),
+    //    and switching back to A2 restores A2's snapshot cleanly.
+    let on_b1 = mgr.select_node(&sess.id, "n_b1", false).unwrap();
+    assert_eq!(on_b1.chat_metadata, meta_b1);
+    let back_a2 = mgr.select_node(&sess.id, "n_a2", false).unwrap();
+    assert_eq!(back_a2.chat_metadata, meta_a2);
+
+    // 3. `fork_session_at_node` at `n_a1` restores `n_a1`'s exact `chat_metadata` snapshot intact.
+    let forked = mgr
+        .fork_session_at_node(&sess.id, "n_a1", Some("Fork A1".into()))
+        .unwrap();
+    assert_eq!(forked.chat_metadata, meta_a1);
+
+    // 4. `edit_node` on `n_a1` invalidates `catgod_oracle` on `n_a1` and descendant `n_a2` while preserving `route`.
+    let edited = mgr
+        .edit_node(&sess.id, "n_a1", None, Some("Edited A1".into()), None)
+        .unwrap();
+    assert!(edited.chat_metadata.get("catgod_oracle").is_none());
+    assert_eq!(edited.chat_metadata.get("route"), Some(&json!("A2")));
+    let a1_after_edit = edited.story_nodes.iter().find(|n| n.id == "n_a1").unwrap();
+    assert!(a1_after_edit
+        .chat_metadata
+        .as_ref()
+        .and_then(|m| m.get("catgod_oracle"))
+        .is_none());
+    assert_eq!(
+        a1_after_edit.chat_metadata.as_ref().and_then(|m| m.get("route")),
+        Some(&json!("A1"))
+    );
+
+    // 5. `rewind_to_turn` on `forked` back to root (keep_turns=1: only root stage turn without snapshot)
+    //    clears `chat_metadata` cleanly instead of leaking `n_a1`'s snapshot.
+    let rewound_root = mgr.rewind_to_turn(&forked.id, 1).unwrap();
+    assert!(rewound_root.chat_metadata.is_empty());
+
+    // 6. `rewind_to_turn` on main session from `n_a2` back to `n_a1` (keep_turns=3: root + user_a1 + stage_a1)
+    //    restores `n_a1`'s snapshot cleanly.
+    let rewound_a1 = mgr.rewind_to_turn(&sess.id, 3).unwrap();
+    assert_eq!(rewound_a1.active_leaf_id.as_deref(), Some("n_a1"));
+    assert_eq!(rewound_a1.chat_metadata.get("route"), Some(&json!("A1")));
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn sync_merge_theater_session_preserves_divergent_offline_branches_and_merges_chronicles_and_dossiers() {
+    use super::sync::merge_theater_session;
+
+    let make_node = |id: &str, parent_id: Option<&str>, user_in: Option<&str>, text: &str, ts: &str| {
+        TheaterStoryNode {
+            id: id.into(),
+            parent_id: parent_id.map(ToOwned::to_owned),
+            user_input: user_in.map(ToOwned::to_owned),
+            user_attachments: Vec::new(),
+            stage_turn: TheaterTurn {
+                id: id.into(),
+                role: "stage".into(),
+                user_input: None,
+                user_attachments: Vec::new(),
+                beats: vec![StageBeat {
+                    schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                    sequence: 1,
+                    surface: StageSurface::Theater,
+                    speaker_id: "Elaina".into(),
+                    display_text: text.into(),
+                    speech_text: String::new(),
+                    speech_language: "zh".into(),
+                    emotion: "calm".into(),
+                    motion: "none".into(),
+                    posture: None,
+                    pause_after_ms: 0,
+                    presence_level: PresenceLevel::L3Dialogue,
+                    camera: None,
+                    scene_directive: None,
+                    final_beat: true,
+                }],
+                suggested_actions: Vec::new(),
+                background_path: None,
+                cg_path: None,
+                cg_prompt: None,
+                inline_illustrations: Vec::new(),
+                thinking_text: None,
+                metrics: None,
+                stat_data: None,
+                raw_output: Some(text.into()),
+                extra: serde_json::Map::new(),
+                created_at: ts.into(),
+            },
+            stat_data: None,
+            memory_tables: None,
+            variables: None,
+            lorebook_state: None,
+            chat_metadata: None,
+            extra: serde_json::Map::new(),
+            created_at: ts.into(),
+        }
+    };
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "elaina_sync_merge_test_{}",
+        new_protocol_id("dir")
+    ));
+    let mgr = TheaterManager::new(&tmp_root);
+    let mut base = mgr
+        .create_session(BUILTIN_ELAINA_CARD_ID, Some("Sync Test"), None)
+        .unwrap();
+    base.story_nodes = vec![
+        make_node("n_root", None, None, "开场", "2026-12-26T07:00:00Z"),
+        make_node("n_1", Some("n_root"), Some("进城"), "踏入港口小镇", "2026-12-26T07:10:00Z"),
+    ];
+    base.active_leaf_id = Some("n_1".into());
+    base.updated_at = "2026-12-26T07:10:00Z".into();
+    base.rebuild_active_turns();
+
+    // Divergent PC offline branch
+    let mut pc = base.clone();
+    pc.story_nodes.push(make_node(
+        "n_pc_2",
+        Some("n_1"),
+        Some("去钟楼"),
+        "PC 端在钟楼发现线索",
+        "2026-12-26T08:00:00Z",
+    ));
+    pc.active_leaf_id = Some("n_pc_2".into());
+    pc.updated_at = "2026-12-26T08:00:00Z".into();
+    pc.chronicles.push(TheaterChronicleEntry {
+        id: "ch_pc".into(),
+        title: "PC 钟楼卷宗".into(),
+        tier: "small".into(),
+        covered_node_ids: vec!["n_1".into()],
+        start_chapter: 1,
+        end_chapter: 1,
+        content: "PC 记录".into(),
+        hide_covered_turns: false,
+        enabled: true,
+        created_at: "2026-12-26T08:00:00Z".into(),
+    });
+    pc.branch_summaries
+        .insert("n_pc_2".into(), "PC 分支概要".into());
+    pc.branch_persona_dossiers.insert(
+        "n_1".into(),
+        TheaterBranchPersonaState {
+            entries: Vec::new(),
+            task_bookmarks: BTreeMap::new(),
+            last_run_at: Some(150),
+            last_error: None,
+        },
+    );
+    pc.branch_persona_dossiers.insert(
+        "n_pc_2".into(),
+        TheaterBranchPersonaState {
+            entries: Vec::new(),
+            task_bookmarks: BTreeMap::new(),
+            last_run_at: Some(180),
+            last_error: None,
+        },
+    );
+
+    // Divergent Android offline branch (newer timestamp)
+    let mut android = base.clone();
+    android.story_nodes.push(make_node(
+        "n_and_2",
+        Some("n_1"),
+        Some("去酒馆"),
+        "Android 端在酒馆打听消息",
+        "2026-12-26T08:05:00Z",
+    ));
+    android.active_leaf_id = Some("n_and_2".into());
+    android.updated_at = "2026-12-26T08:05:00Z".into();
+    android.chronicles.push(TheaterChronicleEntry {
+        id: "ch_and".into(),
+        title: "Android 酒馆卷宗".into(),
+        tier: "small".into(),
+        covered_node_ids: vec!["n_1".into()],
+        start_chapter: 1,
+        end_chapter: 1,
+        content: "Android 记录".into(),
+        hide_covered_turns: false,
+        enabled: true,
+        created_at: "2026-12-26T08:05:00Z".into(),
+    });
+    android
+        .branch_summaries
+        .insert("n_and_2".into(), "Android 分支概要".into());
+    android.branch_persona_dossiers.insert(
+        "n_1".into(),
+        TheaterBranchPersonaState {
+            entries: Vec::new(),
+            task_bookmarks: BTreeMap::new(),
+            last_run_at: Some(250),
+            last_error: None,
+        },
+    );
+    android.branch_persona_dossiers.insert(
+        "n_and_2".into(),
+        TheaterBranchPersonaState {
+            entries: Vec::new(),
+            task_bookmarks: BTreeMap::new(),
+            last_run_at: Some(260),
+            last_error: None,
+        },
+    );
+
+    let (merged, preserved) = merge_theater_session(&pc, &android);
+    assert!(preserved, "divergent offline leaves must set preserved_branch=true");
+    assert_eq!(merged.active_leaf_id.as_deref(), Some("n_and_2"));
+    let ids: Vec<&str> = merged.story_nodes.iter().map(|n| n.id.as_str()).collect();
+    assert!(ids.contains(&"n_root"));
+    assert!(ids.contains(&"n_1"));
+    assert!(ids.contains(&"n_pc_2"));
+    assert!(ids.contains(&"n_and_2"));
+    assert_eq!(merged.chronicles.len(), 2);
+    assert_eq!(
+        merged.branch_summaries.get("n_pc_2").map(String::as_str),
+        Some("PC 分支概要")
+    );
+    assert_eq!(
+        merged.branch_summaries.get("n_and_2").map(String::as_str),
+        Some("Android 分支概要")
+    );
+    assert_eq!(
+        merged.branch_persona_dossiers.get("n_1").and_then(|s| s.last_run_at),
+        Some(250)
+    );
+    assert!(merged.branch_persona_dossiers.contains_key("n_pc_2"));
+    assert!(merged.branch_persona_dossiers.contains_key("n_and_2"));
+    assert!(merged
+        .turns
+        .iter()
+        .any(|t| t.id == "n_and_2" && t.role == "stage"));
+
+    // Fast-forward merge (ancestor -> descendant) must NOT flag preserved_branch.
+    let (ff_merged, ff_preserved) = merge_theater_session(&base, &android);
+    assert!(!ff_preserved);
+    assert_eq!(ff_merged.active_leaf_id.as_deref(), Some("n_and_2"));
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn sync_read_stripped_avatar_png_removes_chara_text_chunks_and_stays_valid_png() {
+    use super::sync::read_stripped_avatar_png;
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "elaina_sync_avatar_test_{}",
+        new_protocol_id("dir")
+    ));
+    std::fs::create_dir_all(&tmp_root).unwrap();
+
+    // Build a real 8x8 PNG and embed a multi-KB SillyTavern `chara` tEXt chunk.
+    let img = image::RgbaImage::from_fn(8, 8, |x, y| {
+        image::Rgba([(x * 20) as u8, (y * 20) as u8, 180, 255])
+    });
+    let mut base_png = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut base_png);
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .unwrap();
+
+    let mut card = CharacterCard {
+        id: "card_avatar_test".into(),
+        name: "Avatar Test".into(),
+        character_version: "1.0".into(),
+        source_update_url: None,
+        description: "A".repeat(4096),
+        personality: "Curious".into(),
+        scenario: "Port town".into(),
+        first_mes: "Hello!".into(),
+        mes_example: String::new(),
+        system_prompt: String::new(),
+        creator_notes: String::new(),
+        post_history_instructions: String::new(),
+        alternate_greetings: Vec::new(),
+        tags: vec!["test".into()],
+        visual_kind: CharacterVisualKind::CardAvatar,
+        avatar_path: None,
+        expression_sprites: BTreeMap::new(),
+        voice_binding: None,
+        memory_scope: MemoryScope::Isolated,
+        lorebook: Vec::new(),
+        linked_worldbooks: Vec::new(),
+        regex_scripts: Vec::new(),
+        tavern_helper_scripts: Vec::new(),
+        ruby_analyzer_config: None,
+    };
+    let card_png = encode_chara_card_png(&card, Some(&base_png)).unwrap();
+    assert!(
+        crate::infra::loader::character_card::decode_character_card_file(&card_png).is_ok(),
+        "source PNG must contain valid chara tEXt metadata"
+    );
+
+    let file_path = tmp_root.join("avatar_with_chara.png");
+    std::fs::write(&file_path, &card_png).unwrap();
+
+    let stripped = read_stripped_avatar_png(&file_path).unwrap();
+    assert!(
+        stripped.len() < card_png.len(),
+        "stripped PNG ({}) must be smaller than source card PNG ({})",
+        stripped.len(),
+        card_png.len()
+    );
+    assert!(
+        !stripped.windows(4).any(|w| w == b"tEXt" || w == b"zTXt" || w == b"iTXt"),
+        "stripped PNG must not retain tEXt/zTXt/iTXt chunks"
+    );
+    assert!(
+        crate::infra::loader::character_card::decode_character_card_file(&stripped).is_err(),
+        "stripped PNG must no longer decode as a Chara Card"
+    );
+
+    let decoded = image::load_from_memory(&stripped).expect("stripped PNG must remain a valid PNG");
+    assert_eq!(decoded.width(), 8);
+    assert_eq!(decoded.height(), 8);
+
+    // Round-trip avatar import + export on TheaterManager.
+    let mgr = TheaterManager::new(&tmp_root);
+    card.avatar_path = Some("Z:\\nonexistent\\foreign\\path.png".into());
+    assert!(mgr.upsert_sync_card(card.clone()).unwrap());
+    mgr.import_sync_avatar(&card.id, &card_png).unwrap();
+    let exported_avatar = mgr.export_stripped_avatar(&card.id).unwrap();
+    assert!(!exported_avatar.windows(4).any(|w| w == b"tEXt"));
+    let exported_img = image::load_from_memory(&exported_avatar).unwrap();
+    assert_eq!(exported_img.width(), 8);
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[tokio::test]
+async fn sync_config_masks_webdav_password_and_manifest_computes_sha256() {
+    use crate::interface::command::CommandKind;
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "elaina_sync_config_test_{}",
+        new_protocol_id("dir")
+    ));
+    let repo: Arc<dyn MemoryRepo> = Arc::new(
+        crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+    );
+    let (bus, _rx) = crate::interface::bus::EventBus::new(16);
+    let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root(
+        RuntimeConfig::default(),
+        repo,
+        bus,
+        Arc::new(crate::infra::vfs::VfsMount::new()),
+        &tmp_root,
+    ));
+
+    // Save sync config with a sensitive WebDAV password via runtime command bus.
+    let write_cmd = AppCommand::new(
+        "sync-cfg-1",
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(json!({
+        "action": "theater_sync_config",
+        "lanEnabled": true,
+        "lanPort": 17865,
+        "webdavEnabled": true,
+        "webdavUrl": "https://dav.jianguoyun.com/dav/",
+        "webdavUsername": "traveler@example.com",
+        "webdavPassword": "super-secret-webdav-password-42",
+        "syncApiKeys": false
+    }));
+    let write_res = runtime.dispatch(write_cmd).await.unwrap();
+    assert!(write_res.ok, "{:?}", write_res.error);
+    let write_json = serde_json::to_string(&write_res.payload).unwrap();
+    assert!(
+        !write_json.contains("super-secret-webdav-password-42"),
+        "theater_sync_config response must NEVER leak raw webdavPassword"
+    );
+    let write_data = write_res.payload;
+    assert_eq!(write_data["config"]["webdavPasswordSet"], json!(true));
+    assert!(write_data["config"].get("webdavPassword").is_none());
+    let initial_token = write_data["config"]["lanToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(initial_token.len(), 32);
+
+    // Read status via theater_sync_status and confirm password masking + localCounts.
+    let read_cmd = AppCommand::new(
+        "sync-status-1",
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsRead,
+    )
+    .with_payload(json!({ "scope": "theater_sync_status" }));
+    let read_res = runtime.dispatch(read_cmd).await.unwrap();
+    assert!(read_res.ok, "{:?}", read_res.error);
+    let read_json = serde_json::to_string(&read_res.payload).unwrap();
+    assert!(!read_json.contains("super-secret-webdav-password-42"));
+    let read_data = read_res.payload;
+    assert_eq!(read_data["ok"], json!(true));
+    assert_eq!(read_data["config"]["webdavPasswordSet"], json!(true));
+    assert!(read_data["localCounts"]["cards"].as_u64().unwrap_or(0) >= 1);
+
+    // Updating with blank password must preserve existing saved password, and rotating token updates it.
+    let rotate_cmd = AppCommand::new(
+        "sync-cfg-2",
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(json!({
+        "action": "theater_sync_config",
+        "webdavPassword": "",
+        "regenerateToken": true
+    }));
+    let rotate_res = runtime.dispatch(rotate_cmd).await.unwrap();
+    assert!(rotate_res.ok, "{:?}", rotate_res.error);
+    let new_token = rotate_res.payload["config"]["lanToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(new_token.len(), 32);
+    assert_ne!(new_token, initial_token);
+    let persisted = runtime.theater().load_sync_config().unwrap();
+    assert_eq!(persisted.webdav_password, "super-secret-webdav-password-42");
+
+    // Verify manifest SHA-256 hashes and default API key exclusion.
+    let manifest = runtime.theater().build_sync_manifest().unwrap();
+    assert!(!manifest.device_id.is_empty());
+    assert!(!manifest.cards.is_empty());
+    assert_eq!(manifest.cards[0].sha256.len(), 64);
+    assert_eq!(manifest.global_regexes_sha256.len(), 64);
+    assert_eq!(manifest.personas_sha256.len(), 64);
+
+    let bundle_no_keys = runtime.theater().export_sync_config_bundle(false).unwrap();
+    assert!(bundle_no_keys.provider_configs.is_none());
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
 }

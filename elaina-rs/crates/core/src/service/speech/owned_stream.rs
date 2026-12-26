@@ -208,11 +208,11 @@ impl OwnedSpeechStream {
         if source_zh.trim().is_empty() {
             return Ok(());
         }
-        if prepared.is_none() {
-            self.repair_attempted = true;
-        }
         if self.speech_sink.is_none() {
             return Ok(());
+        }
+        if prepared.is_none() {
+            self.repair_attempted = true;
         }
         if self.repair_attempted {
             self.deferred_speech.push(DeferredSpeechBeat {
@@ -396,5 +396,30 @@ impl Drop for OwnedSpeechStream {
         if self.voice_started && !self.committed {
             self.cancel();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_speech_sink_does_not_mark_repair_attempted() {
+        let (event_bus, _rx) = EventBus::new(8);
+        let mut stream = OwnedSpeechStream::new(
+            event_bus,
+            None,
+            "default".into(),
+            "turn-no-sink".into(),
+            "companion".into(),
+            "ja".into(),
+            2,
+            std::time::Instant::now(),
+        );
+        stream
+            .publish_performance("Normal", "none", 1, "测试文本", None, 0)
+            .expect("publish without sink should succeed");
+        assert!(!stream.repair_attempted());
+        assert!(!stream.voice_started());
     }
 }

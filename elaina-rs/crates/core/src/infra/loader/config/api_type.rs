@@ -12,6 +12,8 @@ pub enum ProviderApiType {
     VertexAi,
     Ollama,
     AzureOpenai,
+    #[serde(rename = "comfyui")]
+    ComfyUi,
 }
 
 impl ProviderApiType {
@@ -24,6 +26,7 @@ impl ProviderApiType {
             Self::VertexAi => "vertex_ai",
             Self::Ollama => "ollama",
             Self::AzureOpenai => "azure_openai",
+            Self::ComfyUi => "comfyui",
         }
     }
 

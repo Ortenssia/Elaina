@@ -20,6 +20,37 @@ const IGNORED_PROXY_KEYS: Record<string, boolean> = {
   length: true,
 };
 
+export function formatSandboxError(
+  err: unknown,
+  context?: { scriptName?: string; filename?: string; lineno?: number; colno?: number },
+): string {
+  const prefix = context?.scriptName ? `[${context.scriptName}] ` : "";
+  let base = "";
+  let stackLine = "";
+  if (err instanceof Error) {
+    base = err.message ? `${err.name}: ${err.message}` : err.name || "Error";
+    if (typeof err.stack === "string" && err.stack.trim()) {
+      const frames = err.stack
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s && s !== base && !s.startsWith(`${err.name}:`));
+      if (frames.length > 0) {
+        stackLine = frames.slice(0, 2).join(" <- ");
+      }
+    }
+  } else {
+    base = String(err ?? "Script execution error");
+  }
+  const loc =
+    context?.filename || (typeof context?.lineno === "number" && context.lineno > 0)
+      ? ` @ ${context?.filename || "inline"}:${context?.lineno ?? 0}${
+          typeof context?.colno === "number" && context.colno > 0 ? `:${context.colno}` : ""
+        }`
+      : "";
+  const extra = stackLine ? ` (${stackLine})` : "";
+  return `${prefix}${base}${loc}${extra}`.slice(0, 480);
+}
+
 export class SandboxDiagnosticsCollector {
   private missingApis = new Set<string>();
   private failedUrls = new Set<string>();
@@ -63,6 +94,10 @@ export class SandboxDiagnosticsCollector {
     this.scheduleEmit();
   }
 
+  reportError(scriptName: string, err: unknown): void {
+    this.recordScriptError(formatSandboxError(err, { scriptName }));
+  }
+
   recordLoadedVendor(vendorName: string): void {
     if (!vendorName || this.loadedVendors.has(vendorName)) return;
     this.loadedVendors.add(vendorName);
@@ -89,15 +124,19 @@ export class SandboxDiagnosticsCollector {
 
   installGlobalTraps(onRenderFallbackError?: (summary: string) => void): void {
     window.addEventListener("error", (ev) => {
-      const msg = ev?.message || "Script execution error";
+      const msg = formatSandboxError(ev?.error ?? ev?.message ?? "Script execution error", {
+        filename: ev?.filename || undefined,
+        lineno: ev?.lineno || undefined,
+        colno: ev?.colno || undefined,
+      });
       this.recordScriptError(msg);
       onRenderFallbackError?.(msg);
     });
     window.addEventListener("unhandledrejection", (ev) => {
-      const reason = ev?.reason;
-      const msg =
-        reason instanceof Error ? reason.message : String(reason ?? "Unhandled promise rejection");
-      this.recordScriptError(`UnhandledRejection: ${msg}`);
+      const msg = formatSandboxError(ev?.reason ?? "Unhandled promise rejection", {
+        scriptName: "UnhandledRejection",
+      });
+      this.recordScriptError(msg);
     });
   }
 }

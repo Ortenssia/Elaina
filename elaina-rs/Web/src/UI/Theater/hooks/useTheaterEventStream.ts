@@ -11,9 +11,11 @@ import {
 } from "../../../Service/theaterApi";
 import { theaterPresetRuntimeHost } from "../../../Service/theaterPresetRuntimeHost";
 import { extractTheaterThinkingBlocks } from "../theaterRichText";
+import { theaterStreamStore } from "./theaterStreamStore";
 
 export interface UseTheaterEventStreamParams {
   activeSessionIdRef: React.MutableRefObject<string | null>;
+  sessionLoadSeqRef?: React.MutableRefObject<number>;
   activePresetRef: React.MutableRefObject<TheaterPreset | null>;
   sendingRef: React.MutableRefObject<boolean>;
   activeStreamTurnIdRef: React.MutableRefObject<string | null>;
@@ -36,16 +38,19 @@ export interface UseTheaterEventStreamParams {
   >;
   setActiveSession: React.Dispatch<React.SetStateAction<TheaterSession | null>>;
   setPersonaAnalyzerRunning?: React.Dispatch<React.SetStateAction<boolean>>;
+  onPersonaAnalyzerStatusChange?: (sessionId: string, running: boolean) => void;
   showNotice: (msg: string) => void;
 }
 
 /**
  * Subscribes to incremental `runtime.theater` object events (`turn_started`, `prose_delta`,
  * `tool_call_delta`, `stage_beat`, `atmosphere_changed`, `backdrop_ready`, chronicle/table
- * background updates, and `turn_finished`) with 1-per-rAF coalescing and SPreset tool formatting.
+ * background updates, and `turn_finished`) with 1-per-rAF coalescing, incremental delta
+ * accumulation, leaf-store publishing (`theaterStreamStore`), and SPreset tool formatting.
  */
 export function useTheaterEventStream({
   activeSessionIdRef,
+  sessionLoadSeqRef,
   activePresetRef,
   sendingRef,
   activeStreamTurnIdRef,
@@ -60,12 +65,18 @@ export function useTheaterEventStream({
   setLiveAtmosphere,
   setActiveSession,
   setPersonaAnalyzerRunning,
+  onPersonaAnalyzerStatusChange,
   showNotice,
 }: UseTheaterEventStreamParams): void {
   useEffect(() => {
     let unlistenFn: (() => void) | null = null;
     let disposed = false;
+    let accDisplayText = "";
+    let accThinkingText = "";
+    let announcedLiveBeatTurnId: string | null = null;
+    let sessionRefreshSeq = 0;
     let pendingProsePayload: {
+      sessionId: string | null;
       turnId?: string;
       speakerId?: string;
       displayText: string;
@@ -75,6 +86,7 @@ export function useTheaterEventStream({
     let toolFormatInFlight = false;
     let toolStreamResetPending = true;
     let latestToolPayload: {
+      sessionId: string | null;
       turnId?: string;
       speakerId?: string;
       calls: Array<Record<string, unknown>>;
@@ -83,6 +95,31 @@ export function useTheaterEventStream({
       existingProse: string;
       continued: boolean;
     } | null = null;
+
+    const refreshSessionGuarded = (
+      targetSid: string,
+      onApplied?: (fresh: TheaterSession) => void,
+    ) => {
+      const refreshSeq = ++sessionRefreshSeq;
+      const loadSeqAtStart = sessionLoadSeqRef?.current;
+      void theaterApi
+        .getSession(targetSid)
+        .then((fresh) => {
+          if (disposed) return;
+          if (refreshSeq !== sessionRefreshSeq) return;
+          if (activeSessionIdRef.current !== targetSid) return;
+          if (
+            sessionLoadSeqRef &&
+            loadSeqAtStart !== undefined &&
+            sessionLoadSeqRef.current !== loadSeqAtStart
+          ) {
+            return;
+          }
+          setActiveSession(fresh);
+          onApplied?.(fresh);
+        })
+        .catch(() => {});
+    };
 
     const cancelPendingProseRaf = () => {
       if (proseRafId !== null) {
@@ -98,30 +135,47 @@ export function useTheaterEventStream({
       const queued = pendingProsePayload;
       pendingProsePayload = null;
       if (!queued || !sendingRef.current) return;
-      const liveBeat: TheaterStageBeat | null = queued.displayText
-        ? {
-            schemaId: "elaina.stage_beat.v1",
-            sequence: 1,
-            surface: "theater",
-            speakerId: queued.speakerId ?? "旁白",
-            displayText: queued.displayText,
-            speechText: "",
-            speechLanguage: "zh",
-            emotion: "gentle",
-            motion: "none",
-            pauseAfterMs: 0,
-            camera: "focus_speaker",
-            finalBeat: false,
-          }
-        : null;
-      setStreamingTurn((prev) => ({
-        id: queued.turnId ?? prev?.id ?? "streaming_turn",
-        role: "stage",
-        beats: liveBeat ? [liveBeat] : (prev?.beats ?? []),
-        suggestedActions: prev?.suggestedActions ?? [],
-        thinkingText: queued.thinkingText ?? prev?.thinkingText ?? null,
-        createdAt: prev?.createdAt ?? new Date().toISOString(),
-      }));
+      if (queued.sessionId && queued.sessionId !== activeSessionIdRef.current) return;
+
+      // Publish high-frequency streaming frames ONLY to the external leaf store (0 TheaterWindow re-renders!).
+      theaterStreamStore.updateProse({
+        sessionId: queued.sessionId ?? activeSessionIdRef.current,
+        turnId: queued.turnId,
+        speakerId: queued.speakerId,
+        displayText: queued.displayText,
+        thinkingText: queued.thinkingText,
+      });
+
+      // Notify `TheaterWindow` ONCE when the first prose or thinking characters arrive so it flips
+      // from `isWaitingFirstStreamBeat` to `isLiveStreamingTurn` without re-rendering on subsequent frames.
+      const resolvedTurnId = queued.turnId ?? activeStreamTurnIdRef.current ?? "streaming_turn";
+      const hasFirstStreamContent =
+        queued.displayText.length > 0 || (queued.thinkingText?.length ?? 0) > 0;
+      if (hasFirstStreamContent && announcedLiveBeatTurnId !== resolvedTurnId) {
+        announcedLiveBeatTurnId = resolvedTurnId;
+        const placeholderBeat: TheaterStageBeat = {
+          schemaId: "elaina.stage_beat.v1",
+          sequence: 1,
+          surface: "theater",
+          speakerId: queued.speakerId ?? "旁白",
+          displayText: queued.displayText,
+          speechText: "",
+          speechLanguage: "zh",
+          emotion: "gentle",
+          motion: "none",
+          pauseAfterMs: 0,
+          camera: "focus_speaker",
+          finalBeat: false,
+        };
+        setStreamingTurn((prev) => ({
+          id: resolvedTurnId,
+          role: "stage",
+          beats: [placeholderBeat],
+          suggestedActions: prev?.suggestedActions ?? [],
+          thinkingText: queued.thinkingText ?? prev?.thinkingText ?? null,
+          createdAt: prev?.createdAt ?? new Date().toISOString(),
+        }));
+      }
     };
 
     const drainToolFormatQueue = () => {
@@ -144,6 +198,7 @@ export function useTheaterEventStream({
         })
         .then((formatted) => {
           if (disposed || !sendingRef.current) return;
+          if (job.sessionId && job.sessionId !== activeSessionIdRef.current) return;
           if (
             activeStreamTurnIdRef.current &&
             job.turnId &&
@@ -162,7 +217,10 @@ export function useTheaterEventStream({
             [job.thinkingText?.trim(), split.thinkingText?.trim()]
               .filter((s): s is string => Boolean(s))
               .join("\n\n") || null;
+          accDisplayText = combinedProse;
+          accThinkingText = combinedThinking ?? "";
           pendingProsePayload = {
+            sessionId: job.sessionId,
             turnId: job.turnId,
             speakerId: job.speakerId,
             displayText: combinedProse,
@@ -184,14 +242,66 @@ export function useTheaterEventStream({
     void listenObjectEvents((parsed) => {
       if (parsed.source !== "runtime.theater") return;
       const p = parsed.payload as any;
-      if (!p || p.sessionId !== activeSessionIdRef.current) return;
+      if (!p) return;
+      if (p.event === "colab_comfy_status" && p.status) {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("elaina:theater-colab-status", { detail: p.status }),
+          );
+        }
+        return;
+      }
+      // Track background persona analyzer completion across ALL sessions so switching away
+      // mid-run never leaves `personaAnalyzerRunning` permanently stuck `true`.
+      if (
+        (p.event === "persona_analyzer_updated" || p.event === "theater-persona-analyzer-updated") &&
+        typeof p.sessionId === "string"
+      ) {
+        const status = typeof p.status === "string" ? p.status : "";
+        const isCurrent = p.sessionId === activeSessionIdRef.current;
+        if (status === "running") {
+          onPersonaAnalyzerStatusChange?.(p.sessionId, true);
+          if (isCurrent && !onPersonaAnalyzerStatusChange) setPersonaAnalyzerRunning?.(true);
+        } else if (status === "done") {
+          onPersonaAnalyzerStatusChange?.(p.sessionId, false);
+          if (isCurrent) {
+            if (!onPersonaAnalyzerStatusChange) setPersonaAnalyzerRunning?.(false);
+            refreshSessionGuarded(p.sessionId);
+          }
+        } else if (status === "error") {
+          onPersonaAnalyzerStatusChange?.(p.sessionId, false);
+          if (isCurrent) {
+            if (!onPersonaAnalyzerStatusChange) setPersonaAnalyzerRunning?.(false);
+            const errMsg = typeof p.error === "string" && p.error.trim() ? p.error.trim() : "未知错误";
+            showNotice(`动态人设后台分析未完成：${errMsg}`);
+          }
+        }
+        return;
+      }
+      if (p.sessionId !== activeSessionIdRef.current) return;
 
       if (p.event === "turn_started" && sendingRef.current) {
         cancelPendingProseRaf();
         toolStreamResetPending = true;
-        if (typeof p.turnId === "string" && p.turnId) {
-          activeStreamTurnIdRef.current = p.turnId;
+        const turnId = typeof p.turnId === "string" && p.turnId ? p.turnId : "streaming_turn";
+        const eventSid = typeof p.sessionId === "string" ? p.sessionId : activeSessionIdRef.current;
+        activeStreamTurnIdRef.current = turnId;
+        if (p.continued) {
+          const snap = theaterStreamStore.getSnapshot(eventSid);
+          accDisplayText = snap.displayText;
+          accThinkingText = snap.thinkingText;
+          announcedLiveBeatTurnId =
+            accDisplayText.length > 0 || accThinkingText.length > 0 ? turnId : null;
+        } else {
+          accDisplayText = "";
+          accThinkingText = "";
+          announcedLiveBeatTurnId = null;
         }
+        theaterStreamStore.start({
+          sessionId: eventSid,
+          turnId,
+          continued: Boolean(p.continued),
+        });
         if (!p.continued) {
           setViewingPageIndex(null);
         }
@@ -205,7 +315,7 @@ export function useTheaterEventStream({
           triggerPageFlip("chapter", true);
         }
         setStreamingTurn((prev) => ({
-          id: p.turnId ?? "streaming_turn",
+          id: turnId,
           role: "stage",
           beats: p.continued ? (prev?.beats ?? []) : [],
           suggestedActions: [],
@@ -215,7 +325,11 @@ export function useTheaterEventStream({
       } else if (
         p.event === "prose_delta" &&
         sendingRef.current &&
-        (typeof p.displayText === "string" || typeof p.thinkingText === "string")
+        (p.incremental === true ||
+          typeof p.deltaText === "string" ||
+          typeof p.thinkingDelta === "string" ||
+          typeof p.displayText === "string" ||
+          typeof p.thinkingText === "string")
       ) {
         if (
           activeStreamTurnIdRef.current &&
@@ -225,11 +339,27 @@ export function useTheaterEventStream({
         ) {
           return;
         }
+        if (p.incremental === true) {
+          if (typeof p.deltaText === "string" && p.deltaText.length > 0) {
+            accDisplayText += p.deltaText;
+          }
+          if (typeof p.thinkingDelta === "string" && p.thinkingDelta.length > 0) {
+            accThinkingText += p.thinkingDelta;
+          }
+        } else {
+          if (typeof p.displayText === "string") {
+            accDisplayText = p.displayText;
+          }
+          if (typeof p.thinkingText === "string") {
+            accThinkingText = p.thinkingText;
+          }
+        }
         pendingProsePayload = {
+          sessionId: typeof p.sessionId === "string" ? p.sessionId : activeSessionIdRef.current,
           turnId: typeof p.turnId === "string" ? p.turnId : undefined,
           speakerId: typeof p.speakerId === "string" ? p.speakerId : undefined,
-          displayText: typeof p.displayText === "string" ? p.displayText : "",
-          thinkingText: typeof p.thinkingText === "string" ? p.thinkingText : null,
+          displayText: accDisplayText,
+          thinkingText: accThinkingText || null,
         };
         if (proseRafId === null) {
           proseRafId = requestAnimationFrame(flushPendingProseDelta);
@@ -246,6 +376,7 @@ export function useTheaterEventStream({
         if (isSPresetOutputActive(activePresetRef.current)) {
           setSpresetPhase("streaming_tool");
           latestToolPayload = {
+            sessionId: typeof p.sessionId === "string" ? p.sessionId : activeSessionIdRef.current,
             turnId: typeof p.turnId === "string" ? p.turnId : undefined,
             speakerId: typeof p.speakerId === "string" ? p.speakerId : undefined,
             calls: p.calls as Array<Record<string, unknown>>,
@@ -266,9 +397,13 @@ export function useTheaterEventStream({
           return;
         }
         const incomingBeat = p.beat as TheaterStageBeat;
+        const turnId = typeof p.turnId === "string" && p.turnId ? p.turnId : "streaming_turn";
+        const eventSid = typeof p.sessionId === "string" ? p.sessionId : activeSessionIdRef.current;
+        theaterStreamStore.upsertBeat(turnId, incomingBeat, eventSid);
+        announcedLiveBeatTurnId = turnId;
         setStreamingTurn((prev) => {
           const base: TheaterTurn = prev ?? {
-            id: p.turnId ?? "streaming_turn",
+            id: turnId,
             role: "stage",
             beats: [],
             suggestedActions: [],
@@ -312,68 +447,40 @@ export function useTheaterEventStream({
               }
             : prev,
         );
+      } else if (p.event === "cg_ready" && typeof p.sessionId === "string") {
+        if (activeSessionIdRef.current === p.sessionId) {
+          refreshSessionGuarded(p.sessionId, () => {
+            showNotice("后台已自动绘就本幕插画并镶入书页");
+          });
+        }
+      } else if (p.event === "inline_cg_updated" && typeof p.sessionId === "string") {
+        if (activeSessionIdRef.current === p.sessionId) {
+          refreshSessionGuarded(p.sessionId);
+        }
+      } else if (p.event === "cg_error" && typeof p.sessionId === "string") {
+        if (activeSessionIdRef.current === p.sessionId) {
+          const errMsg = typeof p.error === "string" && p.error.trim() ? p.error.trim() : "未知原因";
+          showNotice(`后台自动绘插画跳过：${errMsg}`);
+        }
       } else if (p.event === "chronicle_archived" && typeof p.sessionId === "string") {
         if (activeSessionIdRef.current === p.sessionId) {
-          const targetSid = p.sessionId;
-          void theaterApi
-            .getSession(targetSid)
-            .then((fresh) => {
-              if (activeSessionIdRef.current !== targetSid) return;
-              setActiveSession(fresh);
-              const title =
-                typeof (p.entry as { title?: string } | undefined)?.title === "string"
-                  ? (p.entry as { title: string }).title
-                  : "新卷宗小结";
-              showNotice(`后台已自动归档「${title}」并隐藏旧幕原文`);
-            })
-            .catch(() => {});
+          const title =
+            typeof (p.entry as { title?: string } | undefined)?.title === "string"
+              ? (p.entry as { title: string }).title
+              : "新卷宗小结";
+          refreshSessionGuarded(p.sessionId, () => {
+            showNotice(`后台已自动归档「${title}」并隐藏旧幕原文`);
+          });
         }
       } else if (p.event === "chronicle_consolidated" && typeof p.sessionId === "string") {
         if (activeSessionIdRef.current === p.sessionId) {
-          const targetSid = p.sessionId;
-          void theaterApi
-            .getSession(targetSid)
-            .then((fresh) => {
-              if (activeSessionIdRef.current !== targetSid) return;
-              setActiveSession(fresh);
-              showNotice("后台已自动将多份小结归并为阶段大总结");
-            })
-            .catch(() => {});
+          refreshSessionGuarded(p.sessionId, () => {
+            showNotice("后台已自动将多份小结归并为阶段大总结");
+          });
         }
       } else if (p.event === "memory_tables_updated" && typeof p.sessionId === "string") {
         if (activeSessionIdRef.current === p.sessionId) {
-          const targetSid = p.sessionId;
-          void theaterApi
-            .getSession(targetSid)
-            .then((fresh) => {
-              if (activeSessionIdRef.current !== targetSid) return;
-              setActiveSession(fresh);
-            })
-            .catch(() => {});
-        }
-      } else if (
-        (p.event === "persona_analyzer_updated" || p.event === "theater-persona-analyzer-updated") &&
-        typeof p.sessionId === "string"
-      ) {
-        if (activeSessionIdRef.current === p.sessionId) {
-          const status = typeof p.status === "string" ? p.status : "";
-          if (status === "running") {
-            setPersonaAnalyzerRunning?.(true);
-          } else if (status === "done") {
-            setPersonaAnalyzerRunning?.(false);
-            const targetSid = p.sessionId;
-            void theaterApi
-              .getSession(targetSid)
-              .then((fresh) => {
-                if (activeSessionIdRef.current !== targetSid) return;
-                setActiveSession(fresh);
-              })
-              .catch(() => {});
-          } else if (status === "error") {
-            setPersonaAnalyzerRunning?.(false);
-            const errMsg = typeof p.error === "string" && p.error.trim() ? p.error.trim() : "未知错误";
-            showNotice(`动态人设后台分析未完成：${errMsg}`);
-          }
+          refreshSessionGuarded(p.sessionId);
         }
       } else if (p.event === "turn_finished" && sendingRef.current) {
         if (
@@ -390,6 +497,10 @@ export function useTheaterEventStream({
             proseRafId = null;
           }
           flushPendingProseDelta();
+        }
+        if (Array.isArray(p.suggestedActions)) {
+          const eventSid = typeof p.sessionId === "string" ? p.sessionId : activeSessionIdRef.current;
+          theaterStreamStore.setSuggestedActions(p.suggestedActions, eventSid);
         }
         setStreamingTurn((prev) =>
           prev

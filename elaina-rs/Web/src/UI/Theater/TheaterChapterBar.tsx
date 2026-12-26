@@ -50,7 +50,30 @@ export interface TheaterChapterBarProps {
   onRequestDeleteChapter: (entry: TheaterChapterIndexEntry) => void;
   readerStatus?: TheaterReaderStatus;
   onToggleReadPage?: () => void;
+  statusDockOpen?: boolean;
+  hasCardStatusBar?: boolean;
+  onToggleStatusDock?: () => void;
+  showExpandLeftFolio?: boolean;
+  onExpandLeftFolio?: () => void;
 }
+
+const StatusDockIcon: React.FC<{ className?: string }> = ({ className = "h-3 w-3" }) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    <rect x="2.2" y="2.6" width="11.6" height="10.8" rx="1.8" />
+    <line x1="9.6" y1="2.6" x2="9.6" y2="13.4" />
+    <line x1="4.4" y1="6" x2="7.4" y2="6" />
+    <line x1="4.4" y1="9" x2="7.4" y2="9" />
+  </svg>
+);
 
 /**
  * Secondary chapter rubric header inside the reading folio:
@@ -95,10 +118,15 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
   onRequestDeleteChapter,
   readerStatus = "idle",
   onToggleReadPage,
+  statusDockOpen = false,
+  hasCardStatusBar = false,
+  onToggleStatusDock,
+  showExpandLeftFolio = false,
+  onExpandLeftFolio,
 }: TheaterChapterBarProps) {
   return (
     <div
-      className={`flex items-center justify-between gap-2 border-b pb-1.5 ${
+      className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 border-b pb-1.5 ${
         isModernTavernSurface ? "" : "border-[#C5A265]/42"
       }`}
       style={
@@ -108,6 +136,23 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
       }
     >
       <div className="flex items-center gap-2 min-w-0 flex-1">
+        {showExpandLeftFolio && onExpandLeftFolio && (
+          <button
+            type="button"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              onExpandLeftFolio();
+            }}
+            title="展开左侧扉页"
+            className={`shrink-0 inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+              isDarkResolvedSurface
+                ? "border-white/20 bg-white/8 text-[#E5E7EB] hover:bg-white/16"
+                : "border-[#C5A265]/65 bg-[#F6EFE0]/90 text-[#6B5030] hover:bg-[#EFE2C8]"
+            }`}
+          >
+            <span>» 扉页</span>
+          </button>
+        )}
         <div className="flex shrink-0 items-center gap-1">
           {displayedTotalPages > 1 && (
             <button
@@ -269,9 +314,9 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                 />
               )}
               <span
-                style={isModernTavernSurface ? undefined : { fontFamily: "var(--font-display)" }}
+                style={{ fontFamily: "var(--font-display)" }}
                 title={activeCard.name}
-                className={`max-w-[180px] truncate text-[12.5px] font-semibold ${
+                className={`max-w-[200px] truncate text-[14px] leading-tight font-semibold ${
                   isModernTavernSurface
                     ? isDarkResolvedSurface
                       ? "text-[#F3F4F6]"
@@ -289,8 +334,8 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                 }}
                 className={
                   isModernTavernSurface
-                    ? "theater-modern-pill !py-[1px] !px-2 !text-[10px]"
-                    : "shrink-0 rounded-full border border-[#C5A265]/45 bg-[#FBF6EA]/85 px-1.5 py-[1px] text-[10px] text-[#38487E] hover:border-[#38487E]/50 cursor-pointer"
+                    ? "theater-modern-pill !py-[1px] !px-2 !text-[12px]"
+                    : "shrink-0 rounded-full border border-[#C5A265]/45 bg-[#FBF6EA]/85 px-2 py-[1px] font-serif text-[12px] leading-tight text-[#38487E] hover:border-[#38487E]/50 cursor-pointer"
                 }
                 title="查看本卡世界书与拼装透视"
               >
@@ -328,7 +373,7 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
 
       {/* Quiet Marginalia Actions: Draft Switcher + 朗读 · 润色 · 续写 · 重演 · 删除 · 从此分岔 */}
       {activeSession && !sending && (
-        <div className="flex items-center gap-2 shrink-0 text-[11px]">
+        <div className="flex items-center gap-2 shrink-0 font-serif text-[13px]">
           {currentStoryNode && currentNodeSiblings.length > 1 && (
             <div
               className={`flex items-center gap-1 ${
@@ -376,6 +421,47 @@ export const TheaterChapterBar = React.memo(function TheaterChapterBar({
                 : "opacity-55 group-hover/page:opacity-100 focus-within:opacity-100"
             }`}
           >
+            {onToggleStatusDock && (
+              <button
+                type="button"
+                data-testid="chapter-status-dock-btn"
+                onClick={() => {
+                  theaterFoley.playDrawerRustle();
+                  onToggleStatusDock();
+                }}
+                aria-pressed={statusDockOpen}
+                className={
+                  isModernTavernSurface
+                    ? `theater-modern-pill !py-[1px] !px-2.5 !text-[12.5px] inline-flex items-center gap-1 ${
+                        statusDockOpen ? "is-active" : ""
+                      }`
+                    : `theater-marginalia-btn inline-flex items-center gap-1 text-[13px] ${
+                        statusDockOpen ? "active" : ""
+                      }`
+                }
+                title={
+                  statusDockOpen
+                    ? "收起右侧统一状态栏（不遮挡正文）"
+                    : hasCardStatusBar
+                      ? "在右侧常驻展开状态栏（优先显示卡内状态，可一键切换剧场账簿）"
+                      : "在右侧常驻展开剧场状态与世界账簿"
+                }
+              >
+                <StatusDockIcon className="h-3 w-3" />
+                <span>状态栏</span>
+                {hasCardStatusBar && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{
+                      backgroundColor: isModernTavernSurface
+                        ? "var(--card-accent, #6B7280)"
+                        : "#9E3B49",
+                    }}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            )}
             {onToggleReadPage && (
               <button
                 type="button"

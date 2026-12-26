@@ -1,5 +1,8 @@
 import React from "react";
 import type {
+  TheaterCharacterCard,
+  TheaterPreset,
+  TheaterRegexScript,
   TheaterSession,
   TheaterWorldbook,
 } from "../../../Service/theaterApi";
@@ -35,6 +38,9 @@ export interface TheaterWideStatusModalProps {
   onSessionUpdated: (nextSession: TheaterSession) => void;
   onWorldbooksUpdated: (nextWorldbooks: TheaterWorldbook[]) => void;
   onGlobalVarsUpdated?: (nextGlobalVars: Record<string, string>) => void;
+  onPresetUpdated?: (nextPreset: TheaterPreset) => void;
+  onCardUpdated?: (nextCard: TheaterCharacterCard) => void;
+  onGlobalRegexUpdated?: (nextGlobalRegexes: TheaterRegexScript[]) => void;
   onTriggerContinue: () => void;
 }
 
@@ -61,6 +67,9 @@ export const TheaterWideStatusModal: React.FC<TheaterWideStatusModalProps> = ({
   onSessionUpdated,
   onWorldbooksUpdated,
   onGlobalVarsUpdated,
+  onPresetUpdated,
+  onCardUpdated,
+  onGlobalRegexUpdated,
   onTriggerContinue,
 }) => {
   const showingCardHtmlHud =
@@ -74,7 +83,7 @@ export const TheaterWideStatusModal: React.FC<TheaterWideStatusModalProps> = ({
         theaterFoley.playClick("soft");
         onClose();
       }}
-      className="absolute inset-0 z-50 bg-[#141318]/72 flex items-center justify-center p-5"
+      className="absolute inset-0 z-[65] bg-[#141318]/72 flex items-center justify-center p-5"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -217,6 +226,9 @@ export const TheaterWideStatusModal: React.FC<TheaterWideStatusModalProps> = ({
                 onSessionUpdated={onSessionUpdated}
                 onWorldbooksUpdated={onWorldbooksUpdated}
                 onGlobalVarsUpdated={onGlobalVarsUpdated}
+                onPresetUpdated={onPresetUpdated}
+                onCardUpdated={onCardUpdated}
+                onGlobalRegexUpdated={onGlobalRegexUpdated}
                 onTriggerContinue={() => {
                   onClose();
                   onTriggerContinue();

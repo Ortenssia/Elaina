@@ -79,11 +79,12 @@ export const useCompanionPresentation = ({
     return () => clearTimeout(timer);
   }, [windowHovered, controlBarHovered]);
 
-  // Clear stuck hover state immediately when Rust transitions back to click-through
-  // or when the desktop overlay loses OS window focus.
+  // Clear stuck hover state immediately when Rust transitions back to click-through,
+  // when the desktop overlay loses OS window focus, or when an in-place modal opens.
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    let unlistenPointerLeft: (() => void) | undefined;
+    let unlistenModalChanged: (() => void) | undefined;
     const clearHover = () => {
       setWindowHovered(false);
       setControlBarHovered(false);
@@ -92,13 +93,24 @@ export const useCompanionPresentation = ({
     void safeListen("companion-pointer-left", clearHover)
       .then((cleanup) => {
         if (disposed) cleanup();
-        else unlisten = cleanup;
+        else unlistenPointerLeft = cleanup;
+      })
+      .catch(() => {});
+    void safeListen<{ open?: boolean }>("in-place-modal-changed", (event) => {
+      if (event.payload?.open) {
+        clearHover();
+      }
+    })
+      .then((cleanup) => {
+        if (disposed) cleanup();
+        else unlistenModalChanged = cleanup;
       })
       .catch(() => {});
     return () => {
       disposed = true;
       window.removeEventListener("blur", clearHover);
-      unlisten?.();
+      unlistenPointerLeft?.();
+      unlistenModalChanged?.();
     };
   }, []);
 

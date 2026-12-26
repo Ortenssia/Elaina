@@ -322,11 +322,20 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
     let tools = array(&body["tools"]);
     let choice = &body["tool_choice"];
     let thinking = body["thinking"]["type"].as_str();
+    let reasoning_effort = body["reasoning_effort"]
+        .as_str()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "auto" && s != "default");
     match api {
         Api::OpenaiChat | Api::AzureOpenai => {
             let mut body = body.clone();
             let model_lower = model.to_ascii_lowercase();
             let url_lower = url.to_ascii_lowercase();
+            let model_tail = model_lower.rsplit('/').next().unwrap_or(&model_lower);
+            let is_openai_reasoning = model_tail.starts_with("o1")
+                || model_tail.starts_with("o3")
+                || model_tail.starts_with("o4")
+                || model_tail.starts_with("gpt-5");
             let is_gemini_relay = model_lower.contains("gemini")
                 || model_lower.contains("hydrogen")
                 || model_lower.contains("argon")
@@ -354,7 +363,14 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                     obj.remove("toolConfig");
                 }
                 // Cross-model sampling & output budget guardrails on OpenAI-compat relays.
-                if is_claude {
+                if is_openai_reasoning {
+                    // OpenAI o1/o3/o4 & gpt-5 reasoning models reject `temperature` (e.g. preset `temp: 2.0`)
+                    // and standard nucleus/penalty sampling overrides.
+                    obj.remove("temperature");
+                    obj.remove("top_p");
+                    obj.remove("frequency_penalty");
+                    obj.remove("presence_penalty");
+                } else if is_claude {
                     if let Some(temp) = obj.get("temperature").and_then(Value::as_f64) {
                         if !temp.is_finite() {
                             obj.remove("temperature");
@@ -508,10 +524,25 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
             }
             let mut out = json!({"model":model,"instructions":system,"input":input,"max_output_tokens":body["max_tokens"],"stream":streaming,"store":false,"include":["reasoning.encrypted_content"]});
             // Reasoning models reject temperature; leave sampling under their API defaults.
-            if thinking.is_some() {
+            let model_lower = model.to_ascii_lowercase();
+            let model_tail = model_lower.rsplit('/').next().unwrap_or(&model_lower);
+            let is_reasoning_model = model_tail.starts_with('o') || model_tail.starts_with("gpt-5");
+            if thinking == Some("disabled") {
+                out["reasoning"] = json!({"effort": "none"});
+            } else if let Some(ref effort) = reasoning_effort {
+                let mapped = match effort.as_str() {
+                    "none" | "off" | "disabled" => "none",
+                    "minimal" => "minimal",
+                    "low" => "low",
+                    "medium" => "medium",
+                    "high" | "max" | "xhigh" => "high",
+                    _ => "medium",
+                };
+                out["reasoning"] = json!({"effort": mapped});
+            } else if thinking.is_some() {
                 out["reasoning"] =
                     json!({"effort":if thinking == Some("enabled") {"medium"} else {"none"}});
-            } else if !(model.starts_with('o') || model.starts_with("gpt-5")) {
+            } else if !is_reasoning_model {
                 out["temperature"] = body["temperature"].clone();
             }
             if !tools.is_empty() {
@@ -603,9 +634,18 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 "model": model,
                 "messages": [],
                 "max_tokens": body["max_tokens"],
-                "temperature": body["temperature"].as_f64().unwrap_or(0.7).min(1.0),
                 "stream": streaming,
             });
+            // Anthropic Messages API (Claude 4.x) rejects requests that specify BOTH `temperature`
+            // and `top_p`. Prefer `temperature` (clamped to [0.0, 1.0]) whenever present or when
+            // `top_p` is absent, and only emit `top_p` if caller omitted `temperature`.
+            if let Some(temp) = body["temperature"].as_f64().filter(|v| v.is_finite()) {
+                out["temperature"] = json!(temp.clamp(0.0, 1.0));
+            } else if let Some(top_p) = body["top_p"].as_f64().filter(|v| v.is_finite()) {
+                out["top_p"] = json!(top_p.clamp(0.0, 1.0));
+            } else {
+                out["temperature"] = json!(0.7);
+            }
             if !effective_system.trim().is_empty() {
                 let mut system_block = json!({"type": "text", "text": effective_system});
                 if cache_breakpoints < MAX_ANTHROPIC_CACHE_BREAKPOINTS {
@@ -613,9 +653,6 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                     cache_breakpoints += 1;
                 }
                 out["system"] = json!([system_block]);
-            }
-            if !body["top_p"].is_null() {
-                out["top_p"] = body["top_p"].clone();
             }
             if let Some(top_k) = body["top_k"].as_u64().filter(|&v| v > 0) {
                 out["top_k"] = json!(top_k);
@@ -674,20 +711,39 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                     json!({"type":match text(choice) {"required"=>"any","none"=>"none",_=>"auto"}})
                 };
             }
-            if thinking == Some("enabled") && (choice.is_null() || choice == "auto") {
+            let effort_requests_thinking = thinking.is_none()
+                && reasoning_effort.as_deref().is_some_and(|e| {
+                    matches!(e, "minimal" | "low" | "medium" | "high" | "max" | "xhigh")
+                });
+            let effort_disables_thinking = thinking.is_none()
+                && reasoning_effort
+                    .as_deref()
+                    .is_some_and(|e| matches!(e, "none" | "off" | "disabled"));
+            if (thinking == Some("enabled") || effort_requests_thinking)
+                && (choice.is_null() || choice == "auto")
+            {
                 let max = body["max_tokens"].as_u64().unwrap_or(0);
                 if max <= 1024 {
-                    return Err(invalid(
-                        "Claude extended thinking requires maximum output above 1024 tokens",
-                    ));
+                    if thinking == Some("enabled") {
+                        return Err(invalid(
+                            "Claude extended thinking requires maximum output above 1024 tokens",
+                        ));
+                    }
+                } else {
+                    let budget = match reasoning_effort.as_deref() {
+                        Some("minimal" | "low") => (max / 4).max(1024).min(max - 1),
+                        Some("high" | "max" | "xhigh") => {
+                            (max.saturating_mul(3) / 4).max(1024).min(max - 1)
+                        }
+                        _ => (max / 2).max(1024).min(max - 1),
+                    };
+                    out["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.remove("temperature");
+                        obj.remove("top_p");
+                    }
                 }
-                out["thinking"] =
-                    json!({"type":"enabled","budget_tokens":(max / 2).max(1024).min(max - 1)});
-                if let Some(obj) = out.as_object_mut() {
-                    obj.remove("temperature");
-                    obj.remove("top_p");
-                }
-            } else if thinking.is_some() {
+            } else if thinking.is_some() || effort_disables_thinking {
                 out["thinking"] = json!({"type":"disabled"});
             }
             Ok((format!("{base}/messages"), out))
@@ -825,23 +881,44 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                         json!([choice["function"]["name"]]);
                 }
             }
-            if let Some(mode) = thinking {
+            if thinking.is_some() || reasoning_effort.is_some() {
                 let is_gemini_3_or_4 = model.contains("gemini-3") || model.contains("gemini-4");
-                if mode == "disabled" && (is_gemini_3_or_4 || model.contains("gemini-2.5-pro")) {
+                let explicit_disabled = thinking == Some("disabled")
+                    || (thinking.is_none()
+                        && reasoning_effort
+                            .as_deref()
+                            .is_some_and(|e| matches!(e, "none" | "off" | "disabled")));
+                if thinking == Some("disabled")
+                    && (is_gemini_3_or_4 || model.contains("gemini-2.5-pro"))
+                {
                     return Err(crate::AppError::Unsupported(
                         "该 Gemini 模型不支持关闭思考，请将思考模式设为跟随接口默认".into(),
                     ));
                 }
                 out["generationConfig"]["thinkingConfig"] = if is_gemini_3_or_4 {
-                    if mode == "enabled" {
-                        json!({"thinkingLevel": "high", "includeThoughts": true})
-                    } else {
+                    if explicit_disabled {
                         json!({"thinkingLevel": "low"})
+                    } else {
+                        let level = match reasoning_effort.as_deref() {
+                            Some("minimal") => "minimal",
+                            Some("low") => "low",
+                            Some("medium") => "medium",
+                            Some("high" | "max" | "xhigh") => "high",
+                            _ if thinking == Some("enabled") => "high",
+                            _ => "low",
+                        };
+                        json!({"thinkingLevel": level, "includeThoughts": true})
                     }
-                } else if mode == "enabled" {
-                    json!({"thinkingBudget": -1, "includeThoughts": true})
-                } else {
+                } else if explicit_disabled {
                     json!({"thinkingBudget": 0})
+                } else {
+                    let budget: i64 = match reasoning_effort.as_deref() {
+                        Some("minimal" | "low") => 2048,
+                        Some("medium") => 8192,
+                        Some("high" | "max" | "xhigh") => -1,
+                        _ => -1,
+                    };
+                    json!({"thinkingBudget": budget, "includeThoughts": true})
                 };
             }
             let mut endpoint = gemini_endpoint(
@@ -899,6 +976,9 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
             }
             Ok((format!("{base}/api/chat"), out))
         }
+        Api::ComfyUi => Err(AppError::Unsupported(
+            "ComfyUI 仅用于工作流图片生成，不支持文本对话请求".into(),
+        )),
     }
 }
 

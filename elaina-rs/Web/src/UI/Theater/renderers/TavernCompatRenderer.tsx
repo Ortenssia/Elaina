@@ -1,11 +1,22 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type {
   TheaterCharacterCard,
+  TheaterInlineIllustration,
   TheaterPreset,
   TheaterRegexScript,
   TheaterSession,
   TheaterWorldbook,
 } from "../../../Service/theaterApi";
+import { matchInlineIllustrationsToParagraphs } from "./TheaterInlineIllustrationCard";
+import {
+  TheaterEmptyOpeningGuard,
+  TheaterParagraphInlineMedia,
+  TheaterStatusDossierFooter,
+} from "./theaterTurnBlocks";
+import {
+  stripUnclosedStreamingBlocks,
+  unwrapCustomXmlWrapperTags,
+} from "./theaterTurnPipeline";
 import { resolveMaxLiveSandboxIframes } from "../../../Service/theaterBridgeHost";
 import { theaterFoley } from "../theaterFoley";
 import {
@@ -19,7 +30,10 @@ import {
   type TheaterStatusBlock,
   type TheaterWorldbookGlossTerm,
 } from "../theaterRichText";
-import type { TheaterTypographyConfig } from "../theaterTypography";
+import {
+  resolveEffectiveTavernTypography,
+  type TheaterTypographyConfig,
+} from "../theaterTypography";
 import type {
   CardAccentPalette,
   TheaterStageSurfaceTheme,
@@ -37,7 +51,6 @@ import { ReaderWaveformIcon } from "../TheaterReaderBar";
 import {
   TheaterInkBleedText,
   TheaterStaticRichText,
-  TheaterStatusCard,
 } from "./theaterRenderPrimitives";
 
 export interface TavernCompatRendererProps {
@@ -66,6 +79,8 @@ export interface TavernCompatRendererProps {
   floorDepth?: number;
   /** Optional precomputed regex page from parent `useMemo` to avoid running display regexes twice. */
   precomputedPage?: TavernCompatPreparedPage | null;
+  /** Optional precomputed 1-to-1 readable paragraphs from `CanonicalTheaterTurn` to avoid re-splitting prose blocks. */
+  precomputedReadableParagraphs?: string[];
   dockedStatusIframeActive?: boolean;
   onToggleStatusExpanded: () => void;
   onChangeDossierView: (view: "grimoire" | "card_html") => void;
@@ -87,6 +102,11 @@ export interface TavernCompatRendererProps {
   activeReaderParagraphIndex?: number | null;
   readerPlaying?: boolean;
   onStartReadFromParagraph?: (paragraphIndex: number) => void;
+  inlineIllustrations?: TheaterInlineIllustration[];
+  inlineCgBusyId?: string | null;
+  onOpenCgOverlay?: (path: string) => void;
+  onRenderInlineIllustration?: (illustrationId: string, force?: boolean) => void;
+  onDeleteInlineIllustration?: (illustrationId: string) => void;
   /** Shown when CAPUT 1 is a host-DOM script placeholder or short AI prompt-seed opening */
   unsupportedPlaceholderBanner?: {
     kind: "prompt_seed" | "unsupported_placeholder";
@@ -130,6 +150,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
   cardAccent = null,
   floorDepth = 0,
   precomputedPage = null,
+  precomputedReadableParagraphs,
   dockedStatusIframeActive = false,
   onToggleStatusExpanded,
   onChangeDossierView,
@@ -151,6 +172,11 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
   activeReaderParagraphIndex = null,
   readerPlaying = false,
   onStartReadFromParagraph,
+  inlineIllustrations,
+  inlineCgBusyId = null,
+  onOpenCgOverlay,
+  onRenderInlineIllustration,
+  onDeleteInlineIllustration,
   unsupportedPlaceholderBanner,
 }) => {
   const [activeJsWidgetIds, setActiveJsWidgetIds] = useState<string[]>([]);
@@ -165,22 +191,31 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
   useEffect(() => {
     if (!expandedInlineWidget) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setExpandedInlineWidget(null);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setExpandedInlineWidget(null);
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [expandedInlineWidget]);
 
   const streamingCleanPreview = useMemo(() => {
     if (!isLiveStreamingTurn) return "";
     const split = extractTheaterThinkingBlocks(streamingPreviewText);
     return expandLegacyAngleMacros(
-      stripRawVariableUpdateBlocks(split.prose)
-        .replace(/<!--[\s\S]*?-->/g, "")
-        .replace(/<game\b[^>]*>([\s\S]*?)<\/game>/gi, "$1")
-        .replace(/<\/?game\b[^>]*>/gi, "")
-        .replace(/<正文\s*>([\s\S]*?)<\/正文\s*>/g, "$1")
-        .replace(/<\/?正文\s*>/g, ""),
+      unwrapCustomXmlWrapperTags(
+        stripUnclosedStreamingBlocks(
+          stripRawVariableUpdateBlocks(split.prose)
+            .replace(/<!--[\s\S]*?-->/g, "")
+            .replace(
+              /<(option_list|options_list|choice_list|action_list|action_options|options|choices|sparks|suggestions|ta_choices|tw_choices|status_bar|status_panel)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
+              "",
+            ),
+        ),
+        { unwrapStatusWrappers: true, unwrapUnderscoreTags: true },
+      ),
       widgetSeedContext.personaName,
       widgetSeedContext.charData?.name,
     )
@@ -221,36 +256,45 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
     stageTheme === "nocturne" ||
     (stageTheme === "adaptive" && Boolean(cardAccent?.isDarkCard));
 
-  const effectiveTavernTypography = useMemo<TheaterTypographyConfig>(() => {
-    if (!isModernSurface) {
+  const effectiveTavernTypography = useMemo<TheaterTypographyConfig>(
+    () =>
+      resolveEffectiveTavernTypography({
+        typography,
+        stageTheme,
+        cardAccent,
+      }),
+    [typography, stageTheme, cardAccent],
+  );
+
+  // Must run unconditionally above the streaming early return to satisfy React's Rules of Hooks.
+  const inlineIllustrationMatch = useMemo(() => {
+    if (!inlineIllustrations || inlineIllustrations.length === 0) {
       return {
-        ...typography,
-        roles: {
-          ...typography.roles,
-          dialogue: { ...typography.roles.dialogue, fontWeight: 500 },
-        },
+        byParagraph: new Map<number, TheaterInlineIllustration[]>(),
+        unmatched: [] as TheaterInlineIllustration[],
       };
     }
-    const narrationColor = isDarkStage ? "#E5E7EB" : "#1F2328";
-    const dialogueColor =
-      cardAccent?.accentInkHex || (isDarkStage ? "#F3F4F6" : "#111827");
-    const actionColor = isDarkStage ? "#9CA3AF" : "#6B7280";
-    const subtleAccentInk =
-      cardAccent?.accentInkHex || (isDarkStage ? "#D1D5DB" : "#374151");
-    return {
-      ...typography,
-      worldbookGlossColor: subtleAccentInk,
-      roles: {
-        ...typography.roles,
-        narration: { ...typography.roles.narration, color: narrationColor },
-        dialogue: { ...typography.roles.dialogue, color: dialogueColor, bold: true, fontWeight: 500 },
-        action: { ...typography.roles.action, color: actionColor },
-        term: { ...typography.roles.term, color: subtleAccentInk, subtleBg: false },
-        location: { ...typography.roles.location, color: subtleAccentInk, subtleBg: false },
-        bookTitle: { ...typography.roles.bookTitle, color: isDarkStage ? "#D1D5DB" : "#374151" },
-      },
-    };
-  }, [isModernSurface, isDarkStage, cardAccent?.accentInkHex, typography]);
+    if (precomputedReadableParagraphs) {
+      return matchInlineIllustrationsToParagraphs(
+        precomputedReadableParagraphs,
+        inlineIllustrations,
+      );
+    }
+    if (!prepared?.blocks) {
+      return {
+        byParagraph: new Map<number, TheaterInlineIllustration[]>(),
+        unmatched: [] as TheaterInlineIllustration[],
+      };
+    }
+    const allParas: string[] = [];
+    for (const block of prepared.blocks) {
+      if (block.kind !== "prose") continue;
+      for (const seg of splitTavernProseAndHtmlSegments(block.text)) {
+        if (seg.kind === "prose") allParas.push(seg.text);
+      }
+    }
+    return matchInlineIllustrationsToParagraphs(allParas, inlineIllustrations);
+  }, [precomputedReadableParagraphs, prepared?.blocks, inlineIllustrations]);
 
   // Streaming path: lightweight throttled prose preview, zero iframe mounts / zero regex passes.
   if (isLiveStreamingTurn || !prepared) {
@@ -295,6 +339,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                       typography={effectiveTavernTypography}
                       worldbookTerms={activeWorldbookGlossTerms}
                       calmGlossMode={true}
+                      isDarkSurface={isDarkStage}
                     />
                   ) : (
                     <TheaterStaticRichText
@@ -302,6 +347,7 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                       typography={effectiveTavernTypography}
                       worldbookTerms={activeWorldbookGlossTerms}
                       calmGlossMode={true}
+                      isDarkSurface={isDarkStage}
                     />
                   )}
                 </p>
@@ -378,50 +424,55 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="group/widget relative my-2 w-full font-sans tracking-normal"
       >
-        {/* Frameless hover-revealed floating mini-capsule (zero permanent box-in-box clutter) */}
-        <div
-          className={`pointer-events-none absolute right-2 top-1.5 z-20 flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] opacity-0 backdrop-blur-md transition-opacity duration-150 group-hover/widget:pointer-events-auto group-hover/widget:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 ${
-            isModernSurface
-              ? isDarkStage
-                ? "border-[var(--card-border,rgba(148,163,184,0.28))] bg-[#1B1D22]/90 text-[#E5E7EB] shadow-[0_4px_12px_rgba(0,0,0,0.45)]"
-                : "border-[var(--card-border,rgba(148,163,184,0.32))] bg-white/92 text-[#374151] shadow-[0_3px_10px_rgba(15,23,42,0.10)]"
-              : "border-[#C5A265]/45 bg-[#FAF5EA]/90 text-[#5C4426] shadow-[0_3px_10px_rgba(72,54,34,0.14)]"
-          }`}
-        >
-          <span className="max-w-[120px] truncate px-1 opacity-75">{w.name}</span>
-          {isMountedJs && (
+        {/* External non-overlapping micro-bar above the widget so Theater controls never cover card top-right buttons */}
+        <div className="mb-1 flex items-center justify-end">
+          <div
+            data-testid="widget-external-bar"
+            className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] opacity-45 transition-opacity duration-150 group-hover/widget:opacity-100 focus-within:opacity-100 ${
+              isModernSurface
+                ? isDarkStage
+                  ? "border-[var(--card-border,rgba(148,163,184,0.22))] bg-[#1B1D22]/85 text-[#D1D5DB]"
+                  : "border-[var(--card-border,rgba(148,163,184,0.28))] bg-white/90 text-[#4B5563]"
+                : "border-[#C5A265]/40 bg-[#FAF5EA]/85 text-[#5C4426]"
+            }`}
+          >
+            <span className="max-w-[140px] truncate px-1 opacity-80">{w.name}</span>
+            {isMountedJs && (
+              <button
+                type="button"
+                onClick={() => handleReloadWidget(w.id)}
+                className={`rounded-full px-1.5 py-0.5 cursor-pointer ${
+                  isDarkStage
+                    ? "hover:bg-white/10"
+                    : isModernSurface
+                      ? "hover:bg-black/5"
+                      : "hover:bg-[#EFE2C6]"
+                }`}
+                title="重新挂载此组件"
+                aria-label="重新挂载此组件"
+              >
+                ↻
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => handleReloadWidget(w.id)}
-              className={`rounded-full px-1.5 py-0.5 cursor-pointer ${
-                isDarkStage
-                  ? "hover:bg-white/10"
-                  : isModernSurface
-                    ? "hover:bg-black/5"
-                    : "hover:bg-[#EFE2C6]"
+              onClick={() => {
+                theaterFoley.playClick("brass");
+                setExpandedInlineWidget(w);
+              }}
+              className={`rounded-full px-1.5 py-0.5 font-medium cursor-pointer ${
+                isModernSurface
+                  ? "text-[var(--card-accent-ink,#374151)] hover:bg-black/5"
+                  : isDarkStage
+                    ? "text-[#C9B3E6] hover:bg-white/10"
+                    : "text-[#38487E] hover:bg-[#ECE8F4]"
               }`}
-              title="重新挂载此组件"
+              title="在宽幅视窗中展开查看"
+              aria-label="在宽幅视窗中展开查看"
             >
-              ↻
+              ⤢
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              theaterFoley.playClick("brass");
-              setExpandedInlineWidget(w);
-            }}
-            className={`rounded-full px-1.5 py-0.5 font-medium cursor-pointer ${
-              isModernSurface
-                ? "text-[var(--card-accent-ink,#374151)] hover:bg-black/5"
-                : isDarkStage
-                  ? "text-[#C9B3E6] hover:bg-white/10"
-                  : "text-[#38487E] hover:bg-[#ECE8F4]"
-            }`}
-            title="在宽幅视窗中展开查看"
-          >
-            ⤢
-          </button>
+          </div>
         </div>
 
         {isStatic ? (
@@ -430,12 +481,15 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
             title={w.name}
             stageTheme={stageTheme}
             cardAccent={cardAccent}
+            sharedStyles={prepared.sharedStyles}
+            onSetInput={onSetInput}
           />
         ) : isMountedJs ? (
           <TheaterHtmlWidget
             sessionId={sessionId}
             widget={w}
             seed={widgetSeedContext}
+            sharedStyles={prepared.sharedStyles}
             minHeight={96}
             maxHeight={16000}
             reloadVersion={reloadCounts[w.id] ?? 0}
@@ -447,6 +501,11 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
             onSetInput={onSetInput}
             onNotice={onNotice}
             onFallbackToGrimoire={onSwitchToGrimoireMode}
+            onRequestReload={() => handleReloadWidget(w.id)}
+            onRequestExpand={() => {
+              theaterFoley.playClick("brass");
+              setExpandedInlineWidget(w);
+            }}
             onSessionUpdated={onSessionUpdated}
             onWorldbooksUpdated={onWorldbooksUpdated}
             onGlobalVarsUpdated={onGlobalVarsUpdated}
@@ -489,83 +548,11 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
   return (
     <>
       {inlineWidgets.length === 0 && unsupportedPlaceholderBanner && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className={`tavern-prose-column my-2 rounded-[11px] border px-4 py-3 text-[12.5px] leading-relaxed shadow-[0_3px_12px_rgba(72,54,34,0.08)] ${
-            unsupportedPlaceholderBanner.kind === "prompt_seed"
-              ? "border-[#C5A265]/65 bg-[#FAF3E4]/95 text-[#4E351B]"
-              : "border-[#C67B5C]/55 bg-[#FBF1EA]/95 text-[#5C2B1C]"
-          }`}
-        >
-          <div
-            className={`flex items-center gap-2 font-semibold ${
-              unsupportedPlaceholderBanner.kind === "prompt_seed"
-                ? "text-[#70441A]"
-                : "text-[#7A2A1C]"
-            }`}
-          >
-            <span>✦</span>
-            <span>
-              {unsupportedPlaceholderBanner.kind === "prompt_seed"
-                ? "AI 触发型短指令开场白（点击下方按钮即可现场生成开场剧情）"
-                : "当前开场白为酒馆宿主脚本占位符（无正文内容）"}
-            </span>
-          </div>
-          <p className="mt-1 text-[12px] opacity-90">
-            {unsupportedPlaceholderBanner.kind === "prompt_seed" ? (
-              <>
-                本条短指令为「
-                <span className="font-medium">{unsupportedPlaceholderBanner.rawSnippet}</span>
-                」，用于命中卡内对应世界书并由模型现场生成开场白。
-              </>
-            ) : (
-              <>
-                原始开场标记为{" "}
-                <code className="rounded bg-[#F3DFD4] px-1 py-0.5 font-mono text-[11px]">
-                  {unsupportedPlaceholderBanner.rawSnippet || "(空)"}
-                </code>
-                ，该类卡片依赖 SillyTavern 宿主扩展（<code>tavern_helper.scripts</code>）直接改写网页 DOM，未提供常规正则前端或纯文本正文。
-                {unsupportedPlaceholderBanner.hasAlternativeOpenings
-                  ? " 该角色卡另附有可游玩的正文开场白，建议立即切换："
-                  : " 你仍可直接在下方输入框发送开场行动开始剧情，或切换到其他角色卡。"}
-              </>
-            )}
-          </p>
-          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            {unsupportedPlaceholderBanner.kind === "prompt_seed" &&
-              unsupportedPlaceholderBanner.onGeneratePromptSeed && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    theaterFoley.playClick("brass");
-                    unsupportedPlaceholderBanner.onGeneratePromptSeed?.();
-                  }}
-                  className="rounded-md bg-[#9E3B49] px-3 py-1 text-[11.5px] font-medium text-[#FDF8EE] hover:bg-[#842D39] cursor-pointer"
-                >
-                  ✦ 按此指令生成开场剧情
-                </button>
-              )}
-            {unsupportedPlaceholderBanner.hasAlternativeOpenings &&
-              unsupportedPlaceholderBanner.onOpenOpeningPicker && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    theaterFoley.playClick("soft");
-                    unsupportedPlaceholderBanner.onOpenOpeningPicker?.();
-                  }}
-                  className={`rounded-md px-3 py-1 text-[11.5px] font-medium cursor-pointer ${
-                    unsupportedPlaceholderBanner.kind === "prompt_seed"
-                      ? "border border-[#C2A06A]/75 bg-[#FFFBF2] text-[#634423] hover:border-[#9E3B49] hover:text-[#8A2634]"
-                      : "bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#842D39]"
-                  }`}
-                >
-                  {unsupportedPlaceholderBanner.kind === "prompt_seed"
-                    ? "切换其他开场白"
-                    : "预览并切换至正文开场白"}
-                </button>
-              )}
-          </div>
-        </div>
+        <TheaterEmptyOpeningGuard
+          guard={unsupportedPlaceholderBanner}
+          variant="tavern_compat"
+          isDarkSurface={isDarkStage}
+        />
       )}
       {prepared.blocks.map((block, bIdx) => {
         if (block.kind !== "prose") {
@@ -612,6 +599,8 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                       preserveWhitespace={!item.isBlockHtml}
                       stageTheme={stageTheme}
                       cardAccent={cardAccent}
+                      sharedStyles={prepared.sharedStyles}
+                      onSetInput={onSetInput}
                       className={
                         item.isBlockHtml
                           ? "select-text"
@@ -631,43 +620,62 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                   {item.paragraphs.map((para, pIdx) => {
                     const globalParaIdx = renderedProseParaCounter++;
                     const isActiveReaderPara = activeReaderParagraphIndex === globalParaIdx;
+                    const attachedIllustrations = inlineIllustrationMatch.byParagraph.get(globalParaIdx);
+                    const hasReadableText = para.replace(/\[cg:[^\]\r\n]+\]/gi, "").trim().length > 0;
                     return (
-                      <p
-                        key={`tavern-prose-${turnId}-${bIdx}-${gIdx}-p-${pIdx}`}
-                        data-reader-para={globalParaIdx}
-                        className={`group/para theater-manuscript-para theater-reader-para whitespace-pre-wrap select-text ${
-                          isModernSurface ? "tavern-modern-prose" : "text-[#2A1F19]"
-                        } ${isActiveReaderPara ? "theater-reader-para-active" : ""}`}
-                      >
-                        {onStartReadFromParagraph && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              theaterFoley.playClick("soft");
-                              onStartReadFromParagraph(globalParaIdx);
-                            }}
-                            title="从本段开始朗读"
-                            aria-label="从本段开始朗读"
-                            className={`theater-para-read-btn ${
-                              isActiveReaderPara
-                                ? "opacity-90"
-                                : "opacity-0 group-hover/para:opacity-70 hover:!opacity-100 focus-visible:opacity-100"
+                      <React.Fragment key={`tavern-prose-${turnId}-${bIdx}-${gIdx}-p-${pIdx}`}>
+                        <div
+                          data-reader-para={globalParaIdx}
+                          className={`group/para theater-reader-para ${
+                            isActiveReaderPara ? "theater-reader-para-active" : ""
+                          }`}
+                        >
+                          {onStartReadFromParagraph && hasReadableText && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                theaterFoley.playClick("soft");
+                                onStartReadFromParagraph(globalParaIdx);
+                              }}
+                              title="从本段开始朗读"
+                              aria-label="从本段开始朗读"
+                              className={`theater-para-read-btn ${
+                                isActiveReaderPara
+                                  ? "opacity-90"
+                                  : "opacity-0 group-hover/para:opacity-70 hover:!opacity-100 focus-visible:opacity-100"
+                              }`}
+                            >
+                              <ReaderWaveformIcon
+                                active={isActiveReaderPara && readerPlaying}
+                                className="h-3 w-3"
+                              />
+                            </button>
+                          )}
+                          <p
+                            className={`theater-manuscript-para whitespace-pre-wrap select-text ${
+                              isModernSurface ? "tavern-modern-prose" : "text-[#2A1F19]"
                             }`}
                           >
-                            <ReaderWaveformIcon
-                              active={isActiveReaderPara && readerPlaying}
-                              className="h-3 w-3"
+                            <TheaterStaticRichText
+                              text={para}
+                              typography={effectiveTavernTypography}
+                              worldbookTerms={activeWorldbookGlossTerms}
+                              calmGlossMode={true}
+                              isDarkSurface={isDarkStage}
                             />
-                          </button>
-                        )}
-                        <TheaterStaticRichText
-                          text={para}
-                          typography={effectiveTavernTypography}
-                          worldbookTerms={activeWorldbookGlossTerms}
-                          calmGlossMode={true}
+                          </p>
+                        </div>
+                        <TheaterParagraphInlineMedia
+                          illustrations={attachedIllustrations}
+                          isModernSurface={isModernSurface}
+                          isDarkSurface={isDarkStage}
+                          busyId={inlineCgBusyId}
+                          onOpenOverlay={onOpenCgOverlay}
+                          onRender={onRenderInlineIllustration}
+                          onDelete={onDeleteInlineIllustration}
                         />
-                      </p>
+                      </React.Fragment>
                     );
                   })}
                 </div>
@@ -677,6 +685,17 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
         );
       })}
 
+      <TheaterParagraphInlineMedia
+        illustrations={inlineIllustrationMatch.unmatched}
+        isModernSurface={isModernSurface}
+        isDarkSurface={isDarkStage}
+        busyId={inlineCgBusyId}
+        onOpenOverlay={onOpenCgOverlay}
+        onRender={onRenderInlineIllustration}
+        onDelete={onDeleteInlineIllustration}
+        wrapperClassName="tavern-prose-column space-y-2"
+      />
+
       {/* Centered Wide Inspection Modal for Any Inline Light-Frontend Widget */}
       {expandedInlineWidget && (
         <div
@@ -685,11 +704,21 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="theater-subpanel flex max-h-[88vh] w-full max-w-[960px] flex-col overflow-hidden rounded-2xl border border-[#C5A265]/75 bg-[#FAF4E8] shadow-[0_22px_54px_rgba(32,20,10,0.34)]"
+            className={`theater-subpanel flex max-h-[88vh] w-full max-w-[960px] flex-col overflow-hidden rounded-2xl border shadow-[0_22px_54px_rgba(32,20,10,0.34)] ${
+              isDarkStage
+                ? "border-[rgba(148,163,184,0.28)] bg-[#1B1D22] text-[#E5E7EB]"
+                : "border-[#C5A265]/75 bg-[#FAF4E8]"
+            }`}
           >
-            <div className="flex items-center justify-between border-b border-[#DFC9A1] bg-[#F4EBD7] px-4 py-2.5 text-[12.5px] text-[#3B2C1D]">
+            <div
+              className={`flex items-center justify-between border-b px-4 py-2.5 text-[12.5px] ${
+                isDarkStage
+                  ? "border-[rgba(148,163,184,0.22)] bg-[#17191E] text-[#F3F4F6]"
+                  : "border-[#DFC9A1] bg-[#F4EBD7] text-[#3B2C1D]"
+              }`}
+            >
               <div className="flex items-center gap-2 font-semibold">
-                <span className="text-[#B08A4E]">✦</span>
+                <span className={isDarkStage ? "text-[var(--card-accent,#D8B986)]" : "text-[#B08A4E]"}>✦</span>
                 <span>{expandedInlineWidget.name}</span>
               </div>
               <div className="flex items-center gap-2">
@@ -697,7 +726,11 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                   <button
                     type="button"
                     onClick={() => handleReloadWidget(expandedInlineWidget.id)}
-                    className="rounded border border-[#C5A265]/60 bg-[#FAF5EA] px-2 py-0.5 text-[11px] text-[#5C4426] hover:bg-[#EFE2C6] cursor-pointer"
+                    className={`rounded border px-2 py-0.5 text-[11px] cursor-pointer ${
+                      isDarkStage
+                        ? "border-white/20 bg-white/8 text-[#E5E7EB] hover:bg-white/15"
+                        : "border-[#C5A265]/60 bg-[#FAF5EA] text-[#5C4426] hover:bg-[#EFE2C6]"
+                    }`}
                   >
                     ↻ 重载
                   </button>
@@ -705,7 +738,11 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                 <button
                   type="button"
                   onClick={() => setExpandedInlineWidget(null)}
-                  className="rounded border border-[#C5A265]/60 bg-[#FAF5EA] px-2.5 py-0.5 text-[11px] text-[#5C4426] hover:bg-[#EFE2C6] cursor-pointer"
+                  className={`rounded border px-2.5 py-0.5 text-[11px] cursor-pointer ${
+                    isDarkStage
+                      ? "border-white/20 bg-white/8 text-[#E5E7EB] hover:bg-white/15"
+                      : "border-[#C5A265]/60 bg-[#FAF5EA] text-[#5C4426] hover:bg-[#EFE2C6]"
+                  }`}
                 >
                   关闭 (Esc)
                 </button>
@@ -718,13 +755,16 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                   title={expandedInlineWidget.name}
                   stageTheme={stageTheme}
                   cardAccent={cardAccent}
+                  sharedStyles={prepared.sharedStyles}
+                  onSetInput={onSetInput}
                 />
               ) : (
                 <TheaterHtmlWidget
                   sessionId={sessionId}
                   widget={expandedInlineWidget}
                   seed={widgetSeedContext}
-                  minHeight={360}
+                  sharedStyles={prepared.sharedStyles}
+                  minHeight={560}
                   maxHeight={16000}
                   reloadVersion={reloadCounts[expandedInlineWidget.id] ?? 0}
                   onUpdateStatData={onUpdateStatData}
@@ -737,6 +777,9 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
                   onSessionUpdated={onSessionUpdated}
                   onWorldbooksUpdated={onWorldbooksUpdated}
                   onGlobalVarsUpdated={onGlobalVarsUpdated}
+                  onPresetUpdated={onPresetUpdated}
+                  onCardUpdated={onCardUpdated}
+                  onGlobalRegexUpdated={onGlobalRegexUpdated}
                   onTriggerContinue={onTriggerContinue}
                 />
               )}
@@ -747,163 +790,61 @@ export const TavernCompatRenderer: React.FC<TavernCompatRendererProps> = ({
 
       {/* Collapsible Status Strip (aligned with reading column when collapsed; full width when expanded for wide card panels) */}
       {hasFooterContent && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className={`mt-4 rounded-[10px] border overflow-hidden font-sans tracking-normal ${
-            statusExpanded ? "" : "tavern-prose-column"
-          } ${
-            isModernSurface
-              ? isDarkStage
-                ? "border-[var(--card-border,rgba(148,163,184,0.24))] bg-[#1F2229]/90"
-                : "border-[var(--card-border,rgba(148,163,184,0.28))] bg-white/95 shadow-[0_1px_4px_rgba(15,23,42,0.05)]"
-              : "border-[#C5A265]/48 bg-[#FBF6EB]/92 shadow-[0_2px_10px_rgba(72,54,34,0.06)]"
-          }`}
-        >
-          <div
-            className={`flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] ${
-              isModernSurface
-                ? isDarkStage
-                  ? "bg-[var(--card-tint,rgba(255,255,255,0.04))] text-[#D1D5DB]"
-                  : "bg-[var(--card-tint,rgba(107,114,128,0.05))] text-[#374151]"
-                : "bg-[#F4EBD7]/80 text-[#5C4426]"
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                onToggleStatusExpanded();
-              }}
-              className={`flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer ${
-                isModernSurface ? "hover:text-[var(--card-accent-ink,#111827)]" : "hover:text-[#7A2A34]"
-              }`}
-            >
-              <span
-                className="shrink-0"
-                style={{ color: isModernSurface ? "var(--card-accent, #6B7280)" : "#8E6F42" }}
-              >
-                ✦
-              </span>
-              <span className="truncate font-medium">
-                本幕状态档案
-                {frontispieceStatusBlocks.length > 0
-                  ? ` · ${frontispieceStatusBlocks.length} 节 ${totalFrontispieceStatusFields} 项`
-                  : ` · ${statusWidgets[0]?.name ?? "卡内面板"}`}
-              </span>
-              <span className={`shrink-0 text-[10px] ${isModernSurface ? "opacity-65" : "text-[#8A7557]"}`}>
-                {statusExpanded ? "收起 ▴" : "展开 ▾"}
-              </span>
-            </button>
-            <div className="flex shrink-0 items-center gap-2 text-[10.5px]">
-              {statusExpanded &&
-                statusWidgets.length > 0 &&
-                frontispieceStatusBlocks.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        theaterFoley.playClick("soft");
-                        onChangeDossierView("grimoire");
-                      }}
-                      className={`cursor-pointer ${
-                        dossierView === "grimoire"
-                          ? isModernSurface
-                            ? "font-semibold text-[var(--card-accent-ink,#111827)] underline"
-                            : "font-semibold text-[#7A2A34] underline"
-                          : isModernSurface
-                            ? "opacity-70 hover:opacity-100"
-                            : "text-[#867154] hover:text-[#3B2E24]"
-                      }`}
-                    >
-                      羊皮纸档案
-                    </button>
-                    <span className="opacity-45">·</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        theaterFoley.playClick("soft");
-                        onChangeDossierView("card_html");
-                      }}
-                      className={`cursor-pointer ${
-                        dossierView === "card_html"
-                          ? isModernSurface
-                            ? "font-semibold text-[var(--card-accent-ink,#111827)] underline"
-                            : "font-semibold text-[#38487E] underline"
-                          : isModernSurface
-                            ? "opacity-70 hover:opacity-100"
-                            : "text-[#867154] hover:text-[#3B2E24]"
-                      }`}
-                    >
-                      卡内原版面板
-                    </button>
-                    <span className="opacity-35">|</span>
-                  </>
-                )}
-              <button
-                type="button"
-                onClick={() => {
-                  theaterFoley.playClick("brass");
-                  onOpenWideStatusModal();
-                }}
-                className={`font-medium hover:underline cursor-pointer ${
-                  isModernSurface ? "text-[var(--card-accent-ink,#374151)]" : "text-[#38487E]"
-                }`}
-                title="在居中宽幅弹窗中查看完整状态档案"
-              >
-                宽幅视窗 ⤢
-              </button>
-            </div>
-          </div>
-
-          {statusExpanded && (
-            <div
-              className={`border-t p-3 ${
-                isModernSurface
-                  ? "border-[var(--card-border,rgba(148,163,184,0.24))]"
-                  : "border-[#E4D3B3]/80"
-              }`}
-            >
-              {canMountFooterStatusIframe ? (
-                <div className="space-y-2.5">
-                  {statusWidgets.slice(0, 1).map((w) => (
-                    <TheaterHtmlWidget
-                      sessionId={sessionId}
-                      key={`tavern-footer-widget-${w.id}-${turnId}`}
-                      widget={w}
-                      seed={widgetSeedContext}
-                      minHeight={180}
-                      maxHeight={16000}
-                      onUpdateStatData={onUpdateStatData}
-                      onSetMessage={onSetMessage}
-                      onCreateMessages={onCreateMessages}
-                      onSendText={onSendText}
-                      onSetInput={onSetInput}
-                      onNotice={onNotice}
-                      onFallbackToGrimoire={onSwitchToGrimoireMode}
-                      onSessionUpdated={onSessionUpdated}
-                      onWorldbooksUpdated={onWorldbooksUpdated}
-                      onGlobalVarsUpdated={onGlobalVarsUpdated}
-                      onTriggerContinue={onTriggerContinue}
-                    />
-                  ))}
-                </div>
-              ) : frontispieceStatusBlocks.length > 0 ? (
-                <div className="space-y-2.5">
-                  {frontispieceStatusBlocks.map((block, bIdx) => (
-                    <TheaterStatusCard
-                      key={`tavern-footer-status-${turnId}-${bIdx}`}
-                      block={block}
-                    />
-                  ))}
-                </div>
-              ) : wideWidgetModalOpen ? (
-                <div className="text-[11.5px] text-[#7D6A50]">
-                  卡内状态面板已在宽幅视窗中打开。
-                </div>
-              ) : null}
-            </div>
-          )}
-        </div>
+        <TheaterStatusDossierFooter
+          turnId={turnId}
+          variant="tavern_compat"
+          isDarkSurface={isDarkStage}
+          isModernSurface={isModernSurface}
+          statusBlocks={frontispieceStatusBlocks}
+          totalStatusFields={totalFrontispieceStatusFields}
+          statusExpanded={statusExpanded}
+          onToggleStatusExpanded={onToggleStatusExpanded}
+          onOpenWideStatusModal={onOpenWideStatusModal}
+          hasStatusWidgets={statusWidgets.length > 0}
+          statusWidgetTitle={statusWidgets[0]?.name}
+          staleMvu={
+            (widgetSeedContext.currentMessageId ?? 0) > 0 &&
+            Boolean(activeNodeStatData && Object.keys(activeNodeStatData).length > 0) &&
+            !/<UpdateVariable[\s\S]*?<\/UpdateVariable>/i.test(rawSource)
+          }
+          dossierView={dossierView}
+          onChangeDossierView={onChangeDossierView}
+          expandedContent={
+            canMountFooterStatusIframe ? (
+              <div className="space-y-2.5">
+                {statusWidgets.slice(0, 1).map((w) => (
+                  <TheaterHtmlWidget
+                    sessionId={sessionId}
+                    key={`tavern-footer-widget-${w.id}-${turnId}`}
+                    widget={w}
+                    seed={widgetSeedContext}
+                    sharedStyles={prepared.sharedStyles}
+                    minHeight={180}
+                    maxHeight={16000}
+                    onUpdateStatData={onUpdateStatData}
+                    onSetMessage={onSetMessage}
+                    onCreateMessages={onCreateMessages}
+                    onSendText={onSendText}
+                    onSetInput={onSetInput}
+                    onNotice={onNotice}
+                    onFallbackToGrimoire={onSwitchToGrimoireMode}
+                    onSessionUpdated={onSessionUpdated}
+                    onWorldbooksUpdated={onWorldbooksUpdated}
+                    onGlobalVarsUpdated={onGlobalVarsUpdated}
+                    onPresetUpdated={onPresetUpdated}
+                    onCardUpdated={onCardUpdated}
+                    onGlobalRegexUpdated={onGlobalRegexUpdated}
+                    onTriggerContinue={onTriggerContinue}
+                  />
+                ))}
+              </div>
+            ) : frontispieceStatusBlocks.length > 0 ? undefined : wideWidgetModalOpen ? (
+              <div className="text-[11.5px] text-[#7D6A50]">
+                卡内状态面板已在宽幅视窗中打开。
+              </div>
+            ) : null
+          }
+        />
       )}
     </>
   );

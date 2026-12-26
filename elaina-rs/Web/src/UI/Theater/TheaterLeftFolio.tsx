@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import MascotCanvas from "../../components/MascotCanvas";
 import { elainaLineartFace } from "../../assets/grimoireAssets";
 import type { MouthSignal } from "../../Service/mouthSignal";
@@ -6,14 +6,112 @@ import {
   mapTheaterCameraToStageCue,
   mapTheaterEmotionToMascotMood,
   type TheaterCharacterCard,
+  type TheaterLorebookEntry,
+  type TheaterLorebookHitTrace,
   type TheaterSession,
   type TheaterStageBeat,
   type TheaterStateSnapshot,
   type TheaterWeatherKind,
 } from "../../Service/theaterApi";
 import BackdropStage from "./BackdropStage";
+import type { TheaterChapterIndexEntry } from "./TheaterInteractionOverlays";
 import { theaterFoley } from "./theaterFoley";
-import { cameraTransformClass, formatSceneLabel } from "./theaterReadingHelpers";
+import {
+  THEATER_OPEN_GLOSS_TARGET_EVENT,
+  type TheaterOpenGlossTargetDetail,
+} from "./TheaterStyledRun";
+import type { TheaterStatusBlock } from "./theaterRichText";
+import { cameraTransformClass, formatSceneLabel, toRomanNumeral } from "./theaterReadingHelpers";
+
+const LEFT_FOLIO_PREFS_KEY = "elaina_theater_left_folio_prefs_v2";
+
+type LeftFolioTab = "scene" | "chapters" | "character";
+type LeftFolioPortraitSize = "compact" | "balanced" | "tall";
+type LeftFolioPortraitFit = "cover" | "contain";
+
+interface LeftFolioPrefs {
+  portraitSize: LeftFolioPortraitSize;
+  portraitFit: LeftFolioPortraitFit;
+  showStatus: boolean;
+  showMemory: boolean;
+  showLoreHits: boolean;
+  showBioNote: boolean;
+}
+
+const DEFAULT_LEFT_FOLIO_PREFS: LeftFolioPrefs = {
+  portraitSize: "balanced",
+  portraitFit: "contain",
+  showStatus: true,
+  showMemory: true,
+  showLoreHits: true,
+  showBioNote: false,
+};
+
+function loadLeftFolioPrefs(): LeftFolioPrefs {
+  try {
+    const raw = localStorage.getItem(LEFT_FOLIO_PREFS_KEY);
+    if (!raw) return DEFAULT_LEFT_FOLIO_PREFS;
+    const parsed = JSON.parse(raw) as Partial<LeftFolioPrefs>;
+    return {
+      portraitSize:
+        parsed.portraitSize === "compact" ||
+        parsed.portraitSize === "balanced" ||
+        parsed.portraitSize === "tall"
+          ? parsed.portraitSize
+          : DEFAULT_LEFT_FOLIO_PREFS.portraitSize,
+      portraitFit:
+        parsed.portraitFit === "cover" || parsed.portraitFit === "contain"
+          ? parsed.portraitFit
+          : DEFAULT_LEFT_FOLIO_PREFS.portraitFit,
+      showStatus:
+        typeof parsed.showStatus === "boolean"
+          ? parsed.showStatus
+          : DEFAULT_LEFT_FOLIO_PREFS.showStatus,
+      showMemory:
+        typeof parsed.showMemory === "boolean"
+          ? parsed.showMemory
+          : DEFAULT_LEFT_FOLIO_PREFS.showMemory,
+      showLoreHits:
+        typeof parsed.showLoreHits === "boolean"
+          ? parsed.showLoreHits
+          : DEFAULT_LEFT_FOLIO_PREFS.showLoreHits,
+      showBioNote:
+        typeof parsed.showBioNote === "boolean"
+          ? parsed.showBioNote
+          : DEFAULT_LEFT_FOLIO_PREFS.showBioNote,
+    };
+  } catch {
+    return DEFAULT_LEFT_FOLIO_PREFS;
+  }
+}
+
+function saveLeftFolioPrefs(prefs: LeftFolioPrefs): void {
+  try {
+    localStorage.setItem(LEFT_FOLIO_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function cleanEntryPreview(raw: string): string {
+  return (raw || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<\/?[A-Za-z][A-Za-z0-9_-]*(?:\s[^>]*)?>/g, "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+function formatHitReasonBadge(reason: string): string {
+  const r = (reason || "").toLowerCase();
+  if (r.includes("const") || r.includes("blue")) return "恒驻";
+  if (r.includes("semantic") || r.includes("vector") || r.includes("rag")) return "语义";
+  if (r.includes("sticky")) return "粘滞";
+  if (r.includes("rec")) return "递归";
+  return "命中";
+}
 
 export interface TheaterLeftFolioProps {
   activeCard: TheaterCharacterCard | null;
@@ -28,13 +126,28 @@ export interface TheaterLeftFolioProps {
   isNarrator: boolean;
   audioPlaying: boolean;
   mouthSignal: MouthSignal;
+  isDarkSurface?: boolean;
+  frontispieceStatusBlocks?: TheaterStatusBlock[];
+  chapterIndexEntries?: TheaterChapterIndexEntry[];
+  activePageIndex?: number;
+  guestCards?: TheaterCharacterCard[];
+  onSelectPage?: (pageIndex: number) => void;
   onCardContextMenu: (e: React.MouseEvent<HTMLElement>) => void;
   onOpenWorldbookInspector: () => void;
+  onOpenStatusDock?: () => void;
+  onOpenMemoryLedger?: () => void;
+  onOpenCastSettings?: () => void;
+  onCollapseLeftFolio?: () => void;
 }
 
 /**
- * Left folio illustration & live mascot frontispiece page (shown in Grimoire mode
- * and optionally toggled in Tavern Compat via the View popover).
+ * Scheme A+ Flexible & Detailed Left Frontispiece:
+ * - Full-bleed arch top portrait with configurable height (`紧凑 / 标准 / 舒展`),
+ *   fit (`满幅裁切 / 等比完整`), guest cast badges, and one-click collapse.
+ * - Customizable lower 3-tab intel booklet (`本幕` / `章回` / `角色`) with
+ *   per-section toggles persisted in `localStorage`, live status overview,
+ *   memory-table snapshot, interactive hit worldbook chips (inline full-text
+ *   preview + direct jump to Codex), and instant chapter jumping.
  */
 export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
   activeCard,
@@ -49,68 +162,365 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
   isNarrator,
   audioPlaying,
   mouthSignal,
+  isDarkSurface = false,
+  frontispieceStatusBlocks = [],
+  chapterIndexEntries = [],
+  activePageIndex = 0,
+  guestCards = [],
+  onSelectPage,
   onCardContextMenu,
   onOpenWorldbookInspector,
+  onOpenStatusDock,
+  onOpenMemoryLedger,
+  onOpenCastSettings,
+  onCollapseLeftFolio,
 }: TheaterLeftFolioProps) {
+  const [prefs, setPrefs] = useState<LeftFolioPrefs>(() => loadLeftFolioPrefs());
+  const [activeTab, setActiveTab] = useState<LeftFolioTab>("scene");
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [statusExpandedAll, setStatusExpandedAll] = useState(false);
+  const [selectedHitKey, setSelectedHitKey] = useState<string | null>(null);
+
+  const patchPrefs = (patch: Partial<LeftFolioPrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveLeftFolioPrefs(next);
+      return next;
+    });
+  };
+
+  // Clear inline hit preview when switching sessions or cards
+  useEffect(() => {
+    setSelectedHitKey(null);
+    setStatusExpandedAll(false);
+  }, [activeSession?.id, activeCard?.id]);
+
+  const activePresetName = useMemo(() => {
+    const targetId = activeSession?.presetId ?? theaterSnapshot?.activePresetId;
+    return theaterSnapshot?.presets?.find((p) => p.id === targetId)?.name ?? "叙事卷轴";
+  }, [activeSession?.presetId, theaterSnapshot?.activePresetId, theaterSnapshot?.presets]);
+
+  // Resolve full content & Codex target key for each worldbook hit trace
+  const resolvedLoreHits = useMemo(() => {
+    const rawHits: TheaterLorebookHitTrace[] = activeSession?.lastPromptTrace?.lorebookHits ?? [];
+    const lookupEntry = (
+      hit: TheaterLorebookHitTrace,
+    ): { entry?: TheaterLorebookEntry; worldbookId?: string } => {
+      if (activeCard?.lorebook?.length) {
+        const byId = activeCard.lorebook.find((e) => e.id === hit.entryId);
+        if (byId) return { entry: byId, worldbookId: `card:${activeCard.id}` };
+        const byName = activeCard.lorebook.find(
+          (e) =>
+            (e.name ?? "").trim() === hit.entryName.trim() ||
+            (e.keys ?? []).some((k) => k.trim() === hit.entryName.trim()),
+        );
+        if (byName && hit.worldbookName.includes(activeCard.name)) {
+          return { entry: byName, worldbookId: `card:${activeCard.id}` };
+        }
+      }
+      for (const wb of theaterSnapshot?.worldbooks ?? []) {
+        const byId = wb.entries.find((e) => e.id === hit.entryId);
+        if (byId) return { entry: byId, worldbookId: wb.id };
+        if (wb.name === hit.worldbookName) {
+          const byName = wb.entries.find(
+            (e) =>
+              (e.name ?? "").trim() === hit.entryName.trim() ||
+              (e.keys ?? []).some((k) => k.trim() === hit.entryName.trim()),
+          );
+          if (byName) return { entry: byName, worldbookId: wb.id };
+        }
+      }
+      return {};
+    };
+
+    const seen = new Set<string>();
+    const out: Array<{
+      key: string;
+      entryId: string;
+      entryName: string;
+      worldbookName: string;
+      worldbookId?: string;
+      reason: string;
+      chars: number;
+      content: string;
+    }> = [];
+    for (const hit of rawHits) {
+      const k = `${hit.worldbookName}::${hit.entryId || hit.entryName}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const found = lookupEntry(hit);
+      out.push({
+        key: k,
+        entryId: found.entry?.id ?? hit.entryId,
+        entryName: hit.entryName || found.entry?.name || "世界书词条",
+        worldbookName: hit.worldbookName,
+        worldbookId: found.worldbookId,
+        reason: hit.reason,
+        chars: hit.chars,
+        content: cleanEntryPreview(found.entry?.content ?? ""),
+      });
+    }
+    return out;
+  }, [activeSession?.lastPromptTrace?.lorebookHits, activeCard, theaterSnapshot?.worldbooks]);
+
+  const fallbackCardLorePreview = useMemo(() => {
+    if (resolvedLoreHits.length > 0 || !activeCard?.lorebook?.length) return [];
+    return activeCard.lorebook
+      .filter((e) => e.enabled !== false && e.content.trim().length > 0)
+      .slice(0, 12)
+      .map((e) => ({
+        key: `card:${activeCard.id}::${e.id}`,
+        entryId: e.id,
+        entryName:
+          e.name && !/^lore_\d+$/.test(e.name.trim()) ? e.name.trim() : e.keys[0] || "世界书词条",
+        worldbookName: `${activeCard.name} · 内嵌世界书`,
+        worldbookId: `card:${activeCard.id}`,
+        reason: e.constant ? "constant" : "keyword",
+        chars: e.content.length,
+        content: cleanEntryPreview(e.content),
+      }));
+  }, [resolvedLoreHits.length, activeCard]);
+
+  const displayedLoreItems =
+    resolvedLoreHits.length > 0 ? resolvedLoreHits : fallbackCardLorePreview;
+
+  const activeSelectedLore = useMemo(
+    () => displayedLoreItems.find((item) => item.key === selectedHitKey) ?? null,
+    [displayedLoreItems, selectedHitKey],
+  );
+
+  // Summarize non-empty memory table rows (时空 / 人物 / 背包 / 事件)
+  const memorySnapshotRows = useMemo(() => {
+    const tables = activeSession?.memoryTables ?? [];
+    const rows: Array<{ tableName: string; summary: string }> = [];
+    for (const tbl of tables) {
+      if (!tbl.rows || tbl.rows.length === 0) continue;
+      const latestRows = tbl.rows.slice(-2);
+      for (const row of latestRows) {
+        const parts = row
+          .map((cell, idx) => {
+            const val = (cell ?? "").trim();
+            if (!val) return "";
+            const col = tbl.columns?.[idx]?.trim();
+            return col && latestRows.length === 1 ? `${col}:${val}` : val;
+          })
+          .filter(Boolean);
+        if (parts.length > 0) {
+          rows.push({
+            tableName: tbl.name,
+            summary: parts.join(" · "),
+          });
+        }
+      }
+      if (rows.length >= 4) break;
+    }
+    return rows.slice(0, 4);
+  }, [activeSession?.memoryTables]);
+
+  // Flatten compact status highlights while retaining full section view on expand
+  const totalStatusFields = useMemo(
+    () => frontispieceStatusBlocks.reduce((acc, b) => acc + b.fields.length, 0),
+    [frontispieceStatusBlocks],
+  );
+
+  const compactStatusFields = useMemo(() => {
+    const items: Array<{
+      blockTitle: string;
+      key: string;
+      value: string;
+      kind: "meter" | "badge" | "text";
+      percent?: number;
+      tone?: "crimson" | "indigo" | "gold" | "muted";
+    }> = [];
+    // Prioritize meters first, then badges, then concise text
+    for (const kind of ["meter", "badge", "text"] as const) {
+      for (const block of frontispieceStatusBlocks) {
+        for (const f of block.fields) {
+          if (f.kind !== kind) continue;
+          items.push({ blockTitle: block.title, ...f });
+          if (items.length >= 6) return items;
+        }
+      }
+    }
+    return items;
+  }, [frontispieceStatusBlocks]);
+
+  // Derive live subtitle under character name (memory 时空 > currentSceneTag > mood)
+  const sceneSubline = useMemo(() => {
+    const timeSpaceRow = memorySnapshotRows.find(
+      (r) => r.tableName.includes("时空") || r.tableName.includes("场景") || r.tableName.includes("地点"),
+    );
+    if (timeSpaceRow) return timeSpaceRow.summary;
+    const tag = formatSceneLabel(activeSession?.currentSceneTag, activeCard?.name);
+    const mood = activeSession?.currentBgmMood?.trim();
+    return mood && mood !== "calm" && mood !== "none" ? `${tag} · ${mood}` : tag;
+  }, [memorySnapshotRows, activeSession?.currentSceneTag, activeSession?.currentBgmMood, activeCard?.name]);
+
+  const isLiveRigCard = activeCard?.visualKind === "layered_rig";
+  const isNaturalAutoPortrait =
+    !isLiveRigCard &&
+    Boolean(
+      (activeCard?.visualKind === "portrait_sprites" && spriteSrc) || avatarSrc,
+    ) &&
+    prefs.portraitFit === "contain" &&
+    prefs.portraitSize !== "compact";
+
+  const portraitHeightClass = isNaturalAutoPortrait
+    ? ""
+    : prefs.portraitSize === "compact"
+      ? "h-[205px]"
+      : prefs.portraitSize === "tall"
+        ? "h-[365px]"
+        : "h-[280px]";
+
+  const portraitMaxHeightClass =
+    prefs.portraitSize === "tall" ? "max-h-[480px]" : "max-h-[385px]";
+
+  const togglePortraitFit = () => {
+    theaterFoley.playClick("soft");
+    patchPrefs({ portraitFit: prefs.portraitFit === "contain" ? "cover" : "contain" });
+  };
+
+  const cyclePortraitSize = () => {
+    theaterFoley.playClick("soft");
+    const order: LeftFolioPortraitSize[] = ["compact", "balanced", "tall"];
+    const next = order[(order.indexOf(prefs.portraitSize) + 1) % order.length];
+    patchPrefs({ portraitSize: next });
+  };
+
+  const dispatchJumpToLore = (item: {
+    worldbookId?: string;
+    entryId: string;
+    entryName: string;
+    worldbookName: string;
+  }) => {
+    theaterFoley.playDrawerRustle();
+    const detail: TheaterOpenGlossTargetDetail = {
+      worldbookId: item.worldbookId,
+      entryId: item.entryId,
+      entryName: item.entryName,
+      worldbookName: item.worldbookName,
+      category: "worldbook",
+    };
+    window.dispatchEvent(new CustomEvent(THEATER_OPEN_GLOSS_TARGET_EVENT, { detail }));
+  };
+
+  const surfaceBg = isDarkSurface ? "bg-[#1D1917]" : "bg-[#F7F1E5]";
+  const cardBg = isDarkSurface
+    ? "border-[rgba(205,174,122,0.22)] bg-[#24201C]/92 text-[#E5DED3]"
+    : "border-[#C5A265]/42 bg-[#FBF6EB]/92 text-[#3B2E24]";
+  const mutedText = isDarkSurface ? "text-[#A79B8C]" : "text-[#7D6850]";
+  const headingText = isDarkSurface ? "text-[#F2ECE2]" : "text-[#2B231E]";
+  const dividerBorder = isDarkSurface ? "border-[rgba(205,174,122,0.20)]" : "border-[#C5A265]/34";
+
+  const speakerDisplayName = currentBeat?.speakerId ?? activeCard?.name ?? "伊蕾娜";
+  const totalLoreCount =
+    (activeCard?.lorebook?.length ?? 0) +
+    (theaterSnapshot?.worldbooks ?? [])
+      .filter(
+        (wb) => wb.enabledGlobally || (activeSession?.worldbookIds ?? []).includes(wb.id),
+      )
+      .reduce((acc, wb) => acc + (wb.entries?.length ?? 0), 0);
+
   return (
     <section
       onContextMenu={onCardContextMenu}
-      className="theater-folio-left relative flex flex-col min-h-0 p-2.5"
+      className="theater-folio-left relative flex flex-col min-h-0 p-2"
     >
-      <div className="relative flex-1 min-h-0 flex flex-col rounded-t-[108px] rounded-b-[10px] border border-[#C5A265]/52 bg-[#F7F1E5] shadow-[inset_0_0_0_1px_rgba(255,253,246,0.72),0_4px_14px_rgba(72,54,34,0.06)] overflow-hidden">
+      <div
+        className={`relative flex-1 min-h-0 flex flex-col rounded-[10px] border border-[#C5A265]/52 ${surfaceBg} shadow-[inset_0_0_0_1px_rgba(255,253,246,0.72),0_4px_14px_rgba(72,54,34,0.06)] overflow-hidden`}
+      >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-[5px] z-20 rounded-t-[102px] rounded-b-[7px] border border-[#C5A265]/34"
+          className="pointer-events-none absolute inset-[4px] z-30 rounded-[7px] border border-[#C5A265]/30"
         />
 
-        {/* Only animate weather canvas when scene actually specifies weather (zero idle canvas burn) */}
-        <BackdropStage
-          src={backgroundSrc}
-          washGradient={washGradient}
-          camera={currentBeat?.camera}
-          weather={effectiveWeather}
-          theme="parchment"
-        />
-
-        {/* Upper Arch Engraved Title Plate */}
-        <div className="relative z-20 flex shrink-0 flex-col items-center px-4 pt-3.5 pb-0.5 text-center">
-          <div className="flex items-center gap-1 text-[9.5px] tracking-[0.16em] text-[#8E6F42]">
-            <span aria-hidden="true">✦</span>
-            <span className="truncate max-w-[155px]">
-              {formatSceneLabel(activeSession?.currentSceneTag, activeCard?.name)}
-            </span>
-            <span aria-hidden="true">✦</span>
-          </div>
-          <div className="mt-0.5 flex max-w-full items-center justify-center">
-            <span
-              style={{ fontFamily: "var(--font-display)" }}
-              title={currentBeat?.speakerId ?? activeCard?.name ?? "伊蕾娜"}
-              className="truncate max-w-[196px] text-[13.5px] font-semibold tracking-[0.05em] text-[#2B231E]"
+        {/* DEDICATED TOP HEADER BAR (above portrait — zero pixels covering artwork) */}
+        <div className="relative z-20 flex shrink-0 items-center justify-between gap-1.5 px-2.5 pt-2 pb-1.5">
+          <span
+            title={formatSceneLabel(activeSession?.currentSceneTag, activeCard?.name)}
+            className={`min-w-0 truncate text-[10px] tracking-[0.12em] ${mutedText}`}
+          >
+            ✦ {formatSceneLabel(activeSession?.currentSceneTag, activeCard?.name)} ✦
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={togglePortraitFit}
+              title={`切换立绘缩放（当前：${prefs.portraitFit === "contain" ? "原比例满宽" : "定高裁切"}）`}
+              className={`flex h-5 items-center justify-center rounded border px-1.5 text-[9.5px] transition cursor-pointer ${
+                isDarkSurface
+                  ? "border-[rgba(205,174,122,0.28)] bg-[#2A2520] text-[#D8CFC2] hover:bg-[#352F28]"
+                  : "border-[#C5A265]/45 bg-[#FFFDF8] text-[#6B543A] hover:bg-[#F3E9D6]"
+              }`}
             >
-              {currentBeat?.speakerId ?? activeCard?.name ?? "伊蕾娜"}
-            </span>
+              {prefs.portraitFit === "contain" ? "原比" : "定高"}
+            </button>
+            <button
+              type="button"
+              onClick={cyclePortraitSize}
+              title={`切换立绘高度（当前：${
+                prefs.portraitSize === "compact"
+                  ? "紧凑"
+                  : prefs.portraitSize === "tall"
+                    ? "舒展"
+                    : "标准"
+              }）`}
+              className={`flex h-5 w-5 items-center justify-center rounded border text-[10px] transition cursor-pointer ${
+                isDarkSurface
+                  ? "border-[rgba(205,174,122,0.28)] bg-[#2A2520] text-[#D8CFC2] hover:bg-[#352F28]"
+                  : "border-[#C5A265]/45 bg-[#FFFDF8] text-[#6B543A] hover:bg-[#F3E9D6]"
+              }`}
+            >
+              ↕
+            </button>
+            {onCollapseLeftFolio && (
+              <button
+                type="button"
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  onCollapseLeftFolio();
+                }}
+                title="收起左侧扉页（正文拉宽）"
+                aria-label="收起左侧扉页"
+                className={`flex h-5 w-5 items-center justify-center rounded border text-[11px] leading-none transition cursor-pointer ${
+                  isDarkSurface
+                    ? "border-[rgba(205,174,122,0.28)] bg-[#2A2520] text-[#D8CFC2] hover:bg-[#352F28]"
+                    : "border-[#C5A265]/45 bg-[#FFFDF8] text-[#6B543A] hover:bg-[#F3E9D6]"
+                }`}
+              >
+                «
+              </button>
+            )}
           </div>
-          <div
-            aria-hidden="true"
-            className="mt-1 h-px w-20 bg-gradient-to-r from-transparent via-[#C5A265]/55 to-transparent"
-          />
         </div>
 
-        <div className="relative z-10 flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden px-1.5 py-1.5">
+        {/* UNOBSTRUCTED EDGE-TO-EDGE PORTRAIT FRAME (zero blank bars, zero overlays, zero arch clipping) */}
+        <div
+          className={`relative z-10 mx-2.5 shrink-0 ${portraitHeightClass} overflow-hidden rounded-[8px] border border-[#C5A265]/42 ${
+            isDarkSurface ? "bg-[#151210]" : "bg-[#EFE6D5]/40"
+          }`}
+        >
+          {/* Weather / Backdrop Canvas only needed for live rig or fallback card */}
+          {(isLiveRigCard || (!spriteSrc && !avatarSrc)) && (
+            <BackdropStage
+              src={backgroundSrc}
+              washGradient={washGradient}
+              camera={currentBeat?.camera}
+              weather={effectiveWeather}
+              theme={isDarkSurface ? "dark" : "parchment"}
+            />
+          )}
+
+          {/* Portrait / Layered Rig / Sprite */}
           <div
-            aria-hidden="true"
-            className="pointer-events-none absolute left-1/2 top-[45%] -translate-x-1/2 -translate-y-1/2 w-[220px] h-[220px] rounded-full"
-            style={{
-              background:
-                "radial-gradient(circle, rgba(255,252,244,0.75) 0%, rgba(226,204,162,0.22) 52%, transparent 74%)",
-            }}
-          />
-          <div
-            className={`relative flex h-full w-full flex-col items-center justify-center transition-all duration-500 ease-out ${cameraTransformClass(
-              currentBeat?.camera,
-            )} ${isNarrator ? "opacity-85" : "opacity-100"}`}
+            className={`relative z-10 flex w-full items-center justify-center transition-all duration-500 ease-out ${
+              isNaturalAutoPortrait ? "" : "h-full"
+            } ${cameraTransformClass(currentBeat?.camera)} ${
+              isNarrator ? "opacity-88" : "opacity-100"
+            }`}
           >
-            {activeCard?.visualKind === "layered_rig" ? (
+            {isLiveRigCard ? (
               <div className="w-full h-full flex items-center justify-center pointer-events-none">
                 <MascotCanvas
                   mood={mapTheaterEmotionToMascotMood(currentBeat?.emotion)}
@@ -131,72 +541,638 @@ export const TheaterLeftFolio = React.memo(function TheaterLeftFolio({
               <img
                 src={spriteSrc}
                 alt={activeCard.name}
-                className={`max-h-full max-w-full object-contain transition-transform duration-500 ${
-                  audioPlaying ? "scale-[1.015]" : "scale-100"
-                }`}
+                className={`block w-full ${
+                  isNaturalAutoPortrait
+                    ? `h-auto ${portraitMaxHeightClass} object-cover object-top`
+                    : "h-full object-cover object-top"
+                } transition-transform duration-500 ${audioPlaying ? "scale-[1.015]" : "scale-100"}`}
               />
             ) : avatarSrc ? (
-              <div className="relative max-h-full max-w-full p-1 rounded-xl bg-[#FBF7EE] border border-[#C5A265]/65 shadow-[0_6px_18px_rgba(72,54,34,0.12)]">
-                <img
-                  src={avatarSrc}
-                  alt={activeCard?.name ?? "Character"}
-                  className={`max-h-[42vh] max-w-full object-contain rounded-lg transition-transform duration-500 ${
-                    audioPlaying ? "scale-[1.012]" : "scale-100"
-                  }`}
-                />
-              </div>
+              <img
+                src={avatarSrc}
+                alt={activeCard?.name ?? "Character"}
+                className={`block w-full ${
+                  isNaturalAutoPortrait
+                    ? `h-auto ${portraitMaxHeightClass} object-cover object-top`
+                    : "h-full object-cover object-top"
+                } transition-transform duration-500 ${audioPlaying ? "scale-[1.012]" : "scale-100"}`}
+              />
             ) : (
-              <div className="w-full max-w-[200px] rounded-t-full rounded-b-xl bg-[#FBF7EE]/94 border border-[#C5A265]/60 shadow-[0_8px_20px_rgba(72,54,34,0.12)] flex flex-col items-center justify-center gap-1.5 p-4 text-center">
-                <div className="w-12 h-12 rounded-full bg-[#FBF7EE] border border-[#C5A265]/70 overflow-hidden flex items-center justify-center">
+              <div className="flex flex-col items-center justify-center gap-1.5 px-4 text-center">
+                <div className="h-12 w-12 overflow-hidden rounded-full border border-[#C5A265]/70 bg-[#FBF7EE]">
                   <img
                     src={elainaLineartFace}
                     alt=""
-                    className="w-full h-full object-cover"
+                    className="h-full w-full object-cover"
                     style={{ mixBlendMode: "multiply" }}
                   />
                 </div>
                 <div
                   style={{ fontFamily: "var(--font-display)" }}
-                  className="text-sm font-semibold text-[#2F231D]"
+                  className={`text-sm font-semibold ${headingText}`}
                 >
                   {activeCard?.name ?? "伊蕾娜"}
-                </div>
-                <div className="font-serif text-[11px] text-[#6F6256] leading-relaxed line-clamp-3">
-                  {activeCard?.description}
                 </div>
               </div>
             )}
           </div>
         </div>
 
-        {/* Lower Frontispiece Preset & Worldbook Plate (status dossier relocated to wide footer/modal) */}
-        <div className="relative z-20 shrink-0 mx-2 mb-2 rounded-[9px] border border-[#C5A265]/42 bg-[#FBF6EB]/92 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(72,54,34,0.06)]">
-          <div className="flex flex-col gap-0.5 text-[10.5px] text-[#6B5A48]">
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="truncate font-medium text-[#463628]">
-                {theaterSnapshot?.presets?.find(
-                  (p) => p.id === (activeSession?.presetId ?? theaterSnapshot?.activePresetId),
-                )?.name ?? "叙事卷轴"}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  theaterFoley.playClick("soft");
-                  onOpenWorldbookInspector();
-                }}
-                className="shrink-0 text-[10px] text-[#38487E] hover:underline cursor-pointer"
-              >
-                世界书 {activeCard?.lorebook?.length ?? 0}
-                {(activeSession?.lastPromptTrace?.lorebookHits?.length ?? 0) > 0
-                  ? ` · 命中 ${activeSession?.lastPromptTrace?.lorebookHits?.length}`
-                  : ""}
-              </button>
+        {/* CHARACTER NAMEPLATE BELOW PORTRAIT (zero overlap with artwork) */}
+        <div className="relative z-20 flex shrink-0 items-center justify-between gap-2 px-2.5 pt-1.5 pb-1">
+          <div className="min-w-0 flex-1">
+            <div
+              style={{ fontFamily: "var(--font-display)" }}
+              title={speakerDisplayName}
+              className={`truncate text-[13.5px] font-bold tracking-[0.04em] ${headingText}`}
+            >
+              {speakerDisplayName}
             </div>
-            {(activeCard?.personality || (activeCard?.tags?.length ?? 0) > 0) && (
-              <div className="line-clamp-2 text-[10px] leading-snug text-[#7E6B56]">
-                {activeCard?.personality || activeCard?.tags.join(" · ")}
+            <div title={sceneSubline} className={`truncate text-[10.5px] leading-tight ${mutedText}`}>
+              {sceneSubline}
+            </div>
+          </div>
+          {guestCards.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                onOpenCastSettings?.();
+              }}
+              title={`同场客串：${guestCards.map((c) => c.name).join("、")}（点击管理）`}
+              className="flex shrink-0 items-center -space-x-1.5 cursor-pointer"
+            >
+              {guestCards.slice(0, 3).map((guest) => (
+                <span
+                  key={guest.id}
+                  className="flex h-5 w-5 items-center justify-center rounded-full border border-[#F7F1E5] bg-[#38487E] text-[9.5px] font-semibold text-[#FBF6EB] shadow-xs"
+                >
+                  {guest.name.slice(0, 1)}
+                </span>
+              ))}
+            </button>
+          )}
+        </div>
+
+        {/* LOWER INTEL BOOKLET: 3-Tab Switcher + Customize Gear */}
+        <div className="relative z-20 flex flex-1 min-h-0 flex-col px-2 pb-2 pt-0.5">
+          <div className={`flex shrink-0 items-center justify-between gap-1 border-b pb-1 ${dividerBorder}`}>
+            <div className="flex items-center gap-0.5 text-[11px]">
+              {(
+                [
+                  { id: "scene", label: "本幕" },
+                  {
+                    id: "chapters",
+                    label: chapterIndexEntries.length > 0 ? `章回(${chapterIndexEntries.length})` : "章回",
+                  },
+                  { id: "character", label: "角色" },
+                ] as const
+              ).map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setActiveTab(tab.id);
+                    }}
+                    className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+                      active
+                        ? isDarkSurface
+                          ? "bg-[#9E3B49]/28 font-semibold text-[#F2B8C0]"
+                          : "bg-[#9E3B49]/12 font-semibold text-[#8B2A38]"
+                        : `${mutedText} hover:bg-[#C5A265]/15`
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                setCustomizeOpen((v) => !v);
+              }}
+              title="自定义扉页显示模块与立绘比例"
+              className={`rounded px-1.5 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                customizeOpen
+                  ? "bg-[#C5A265]/25 font-medium text-[#7A5424]"
+                  : `${mutedText} hover:bg-[#C5A265]/15`
+              }`}
+            >
+              ⚙
+            </button>
+          </div>
+
+          {/* Inline Flexible Customization Drawer */}
+          {customizeOpen && (
+            <div className={`mt-1.5 shrink-0 rounded-lg border p-2 text-[10.5px] space-y-1.5 ${cardBg}`}>
+              <div className="flex items-center justify-between gap-1">
+                <span className={mutedText}>立绘比例</span>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      ["compact", "紧凑"],
+                      ["balanced", "标准"],
+                      ["tall", "舒展"],
+                    ] as const
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => patchPrefs({ portraitSize: val })}
+                      className={`rounded px-1.5 py-0.5 cursor-pointer ${
+                        prefs.portraitSize === val
+                          ? "bg-[#9E3B49] text-[#FDF8EE]"
+                          : "border border-[#C5A265]/40 opacity-80 hover:opacity-100"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchPrefs({ portraitFit: prefs.portraitFit === "cover" ? "contain" : "cover" })
+                    }
+                    className="rounded border border-[#C5A265]/45 px-1.5 py-0.5 cursor-pointer hover:bg-[#C5A265]/15"
+                    title="切换满幅裁切或等比完整显示"
+                  >
+                    {prefs.portraitFit === "cover" ? "裁切" : "完整"}
+                  </button>
+                </div>
               </div>
-            )}
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {(
+                  [
+                    ["showStatus", "状态速览"],
+                    ["showMemory", "账本摘要"],
+                    ["showLoreHits", "命中词条"],
+                    ["showBioNote", "设定摘要"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => patchPrefs({ [key]: !prefs[key] })}
+                    className={`rounded-full border px-2 py-0.5 text-[10px] transition cursor-pointer ${
+                      prefs[key]
+                        ? "border-[#9E3B49]/45 bg-[#9E3B49]/12 text-[#8B2A38] font-medium"
+                        : "border-[#C5A265]/35 opacity-55 hover:opacity-90"
+                    }`}
+                  >
+                    {prefs[key] ? "✓ " : "+ "}
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 1: SCENE INTEL (`本幕`) */}
+          {activeTab === "scene" && (
+            <div className="theater-scroll mt-1.5 flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
+              {/* Block 1: Live Status Overview (expandable to all sections right inside folio) */}
+              {prefs.showStatus && frontispieceStatusBlocks.length > 0 && (
+                <div className={`rounded-lg border p-2 space-y-1.5 ${cardBg}`}>
+                  <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                    <span className="font-semibold">
+                      ✦ 状态速览
+                      <span className={`ml-1 font-normal ${mutedText}`}>({totalStatusFields})</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {totalStatusFields > compactStatusFields.length && (
+                        <button
+                          type="button"
+                          onClick={() => setStatusExpandedAll((v) => !v)}
+                          className={`text-[10px] hover:underline cursor-pointer ${mutedText}`}
+                        >
+                          {statusExpandedAll ? "收起" : "全部"}
+                        </button>
+                      )}
+                      {onOpenStatusDock && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            onOpenStatusDock();
+                          }}
+                          className="text-[10px] text-[#38487E] hover:underline cursor-pointer"
+                          title="展开完整侧栏状态档案"
+                        >
+                          完整 ↗
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {statusExpandedAll ? (
+                    <div className="space-y-2 pt-0.5">
+                      {frontispieceStatusBlocks.map((block, bIdx) => (
+                        <div key={`${block.title}-${bIdx}`} className="space-y-1">
+                          <div className={`text-[10px] font-semibold ${mutedText}`}>
+                            ◆ {block.title}
+                          </div>
+                          {block.fields.map((f, fIdx) => (
+                            <div key={`${f.key}-${fIdx}`} className="text-[10.5px] leading-snug">
+                              {f.kind === "meter" && typeof f.percent === "number" ? (
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="truncate opacity-85">{f.key}</span>
+                                    <span className="shrink-0 font-mono text-[10px] font-semibold tabular-nums">
+                                      {f.value}
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#C5A265]/22">
+                                    <div
+                                      className="h-full rounded-full"
+                                      style={{
+                                        width: `${Math.max(4, Math.min(100, f.percent))}%`,
+                                        background:
+                                          f.tone === "crimson"
+                                            ? "linear-gradient(90deg,#C05462,#9E3B49)"
+                                            : f.tone === "indigo"
+                                              ? "linear-gradient(90deg,#5A6EA8,#38487E)"
+                                              : "linear-gradient(90deg,#C89D54,#A6762D)",
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex items-start justify-between gap-1.5">
+                                  <span className={`shrink-0 ${mutedText}`}>{f.key}</span>
+                                  <span className="min-w-0 text-right break-words">{f.value}</span>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {compactStatusFields.map((f, idx) => (
+                        <div key={`${f.blockTitle}-${f.key}-${idx}`} className="text-[10.5px]">
+                          {f.kind === "meter" && typeof f.percent === "number" ? (
+                            <div className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="truncate opacity-85" title={`${f.blockTitle} · ${f.key}`}>
+                                  {f.key}
+                                </span>
+                                <span className="shrink-0 font-mono text-[10px] font-semibold tabular-nums">
+                                  {f.value}
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#C5A265]/22">
+                                <div
+                                  className="h-full rounded-full"
+                                  style={{
+                                    width: `${Math.max(4, Math.min(100, f.percent))}%`,
+                                    background:
+                                      f.tone === "crimson"
+                                        ? "linear-gradient(90deg,#C05462,#9E3B49)"
+                                        : f.tone === "indigo"
+                                          ? "linear-gradient(90deg,#5A6EA8,#38487E)"
+                                          : "linear-gradient(90deg,#C89D54,#A6762D)",
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          ) : f.kind === "badge" ? (
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className={`truncate ${mutedText}`}>{f.key}</span>
+                              <span className="shrink-0 max-w-[125px] truncate rounded-full border border-[#C5A265]/45 bg-[#C5A265]/12 px-1.5 py-[1px] text-[10px] font-medium">
+                                {f.value}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="line-clamp-2 leading-snug">
+                              <span className={`mr-1 ${mutedText}`}>{f.key}：</span>
+                              <span>{f.value}</span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Block 2: Memory Tables Snapshot (`剧场账本速览`) */}
+              {prefs.showMemory && memorySnapshotRows.length > 0 && (
+                <div className={`rounded-lg border p-2 space-y-1 ${cardBg}`}>
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="font-semibold">✦ 剧场账本速览</span>
+                    {onOpenMemoryLedger && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          onOpenMemoryLedger();
+                        }}
+                        className="text-[10px] text-[#38487E] hover:underline cursor-pointer"
+                      >
+                        账本 ↗
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    {memorySnapshotRows.map((row, idx) => (
+                      <div key={`${row.tableName}-${idx}`} className="text-[10.5px] leading-snug">
+                        <span className="mr-1 rounded bg-[#C5A265]/18 px-1 py-[0.5px] text-[9.5px] font-medium">
+                          {row.tableName}
+                        </span>
+                        <span className="opacity-90 break-words">{row.summary}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Block 3: Live Hit Worldbook Chips + Inline Full-Text Preview & Codex Jump */}
+              {prefs.showLoreHits && (
+                <div className={`rounded-lg border p-2 space-y-1.5 ${cardBg}`}>
+                  <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                    <span className="font-semibold">
+                      {resolvedLoreHits.length > 0
+                        ? `✦ 本幕命中词条 (${resolvedLoreHits.length})`
+                        : `✦ 角色世界书 (${totalLoreCount})`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        onOpenWorldbookInspector();
+                      }}
+                      className="text-[10px] text-[#38487E] hover:underline cursor-pointer"
+                    >
+                      透视 ↗
+                    </button>
+                  </div>
+
+                  {displayedLoreItems.length > 0 ? (
+                    <>
+                      <div className="flex flex-wrap gap-1">
+                        {displayedLoreItems.map((item) => {
+                          const selected = selectedHitKey === item.key;
+                          return (
+                            <button
+                              key={item.key}
+                              type="button"
+                              onClick={() => {
+                                theaterFoley.playClick("soft");
+                                setSelectedHitKey(selected ? null : item.key);
+                              }}
+                              title={`${item.entryName}（${item.worldbookName} · ${formatHitReasonBadge(item.reason)} · ${item.chars} 字）`}
+                              className={`inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] transition cursor-pointer ${
+                                selected
+                                  ? "border-[#9E3B49]/60 bg-[#9E3B49]/16 font-medium text-[#8B2A38]"
+                                  : isDarkSurface
+                                    ? "border-[rgba(148,163,184,0.28)] bg-white/6 text-[#CBD5E1] hover:bg-white/12"
+                                    : "border-[#38487E]/25 bg-[#38487E]/8 text-[#2F4073] hover:bg-[#38487E]/15"
+                              }`}
+                            >
+                              <span className="truncate max-w-[140px]">{item.entryName}</span>
+                              <span className="shrink-0 text-[9px] opacity-65">
+                                {formatHitReasonBadge(item.reason)}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {activeSelectedLore && (
+                        <div
+                          className={`mt-1 rounded-md border p-2 text-[11px] leading-relaxed space-y-1.5 ${
+                            isDarkSurface
+                              ? "border-[rgba(205,174,122,0.28)] bg-[#171412] text-[#E5DED3]"
+                              : "border-[#C5A265]/55 bg-[#FFFDF8] text-[#3C2F23]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 border-b border-[#C5A265]/28 pb-1">
+                            <span className="truncate font-semibold text-[#38487E]">
+                              {activeSelectedLore.entryName}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => dispatchJumpToLore(activeSelectedLore)}
+                              className="shrink-0 text-[10px] font-medium text-[#8B2A38] hover:underline cursor-pointer"
+                            >
+                              跳藏书阁 ↗
+                            </button>
+                          </div>
+                          <div className="max-h-[128px] overflow-y-auto whitespace-pre-line break-words select-text text-[10.5px] leading-[1.58] opacity-90">
+                            {activeSelectedLore.content || "（点击右上角「跳藏书阁」查看完整条目内容）"}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className={`text-[10.5px] leading-snug ${mutedText}`}>
+                      本幕暂无触发词条；推进剧情或挂载世界书后将自动展示。
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Block 4: Recent Chapters Quick-Jump (fills lower space cleanly when no MVU/Memory tables) */}
+              {frontispieceStatusBlocks.length === 0 &&
+                memorySnapshotRows.length === 0 &&
+                chapterIndexEntries.length > 1 && (
+                  <div className={`rounded-lg border p-2 space-y-1 ${cardBg}`}>
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <span className="font-semibold">✦ 近期章回</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          setActiveTab("chapters");
+                        }}
+                        className="text-[10px] text-[#38487E] hover:underline cursor-pointer"
+                      >
+                        全部 ({chapterIndexEntries.length}) ↗
+                      </button>
+                    </div>
+                    <div className="space-y-1">
+                      {[...chapterIndexEntries]
+                        .slice(-4)
+                        .reverse()
+                        .map((entry) => {
+                          const isCurrent = entry.pageIndex === activePageIndex;
+                          return (
+                            <button
+                              key={entry.nodeId || entry.pageIndex}
+                              type="button"
+                              onClick={() => {
+                                theaterFoley.playClick("soft");
+                                onSelectPage?.(entry.pageIndex);
+                              }}
+                              className={`flex w-full items-center gap-1.5 rounded px-1.5 py-0.5 text-left text-[10.5px] transition cursor-pointer ${
+                                isCurrent
+                                  ? isDarkSurface
+                                    ? "bg-[#9E3B49]/22 font-medium text-[#F5E8EA]"
+                                    : "bg-[#9E3B49]/12 font-medium text-[#6F1E2A]"
+                                  : "hover:bg-[#C5A265]/14"
+                              }`}
+                            >
+                              <span className="shrink-0 font-mono text-[9.5px] opacity-70">
+                                #{entry.pageNumber}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate opacity-90">
+                                {entry.userPrompt || entry.preview || "（开篇幕）"}
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+
+              {/* Block 5: Optional Character Bio Quick Note */}
+              {prefs.showBioNote && (activeCard?.personality || activeCard?.description) && (
+                <div className={`rounded-lg border p-2 text-[10.5px] leading-relaxed ${cardBg}`}>
+                  <div className="mb-0.5 font-semibold">✦ 设定提要</div>
+                  <div className="line-clamp-4 opacity-85 whitespace-pre-line">
+                    {activeCard.personality || activeCard.description}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 2: CHAPTERS (`章回`) */}
+          {activeTab === "chapters" && (
+            <div className="theater-scroll mt-1.5 flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
+              {chapterIndexEntries.length > 0 ? (
+                [...chapterIndexEntries].reverse().map((entry) => {
+                  const isCurrent = entry.pageIndex === activePageIndex;
+                  return (
+                    <button
+                      key={entry.nodeId || entry.pageIndex}
+                      type="button"
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        onSelectPage?.(entry.pageIndex);
+                      }}
+                      className={`w-full rounded-lg border px-2 py-1.5 text-left transition cursor-pointer ${
+                        isCurrent
+                          ? isDarkSurface
+                            ? "border-[#D47A86]/55 bg-[#9E3B49]/22 text-[#F5E8EA]"
+                            : "border-[#9E3B49]/45 bg-[#9E3B49]/10 text-[#6F1E2A]"
+                          : `${cardBg} hover:border-[#C5A265]/75`
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                        <span className="font-semibold tracking-wide">
+                          {toRomanNumeral(entry.pageNumber)} · 第 {entry.pageNumber} 幕
+                        </span>
+                        <span className="flex items-center gap-1 text-[9.5px] opacity-75">
+                          {entry.hasCg ? "🖼" : ""}
+                          {entry.siblingCount > 1 ? `⎇${entry.siblingCount}` : ""}
+                          {entry.isArchived ? "封" : ""}
+                          {isCurrent ? "当前" : ""}
+                        </span>
+                      </div>
+                      <div className={`mt-0.5 truncate text-[10.5px] ${isCurrent ? "opacity-90" : mutedText}`}>
+                        {entry.userPrompt || entry.preview || "（开篇幕）"}
+                      </div>
+                    </button>
+                  );
+                })
+              ) : (
+                <div className={`rounded-lg border p-3 text-center text-[11px] ${cardBg} ${mutedText}`}>
+                  当前为旅途初章，发送回合后将在此生成可跳转章回目录。
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: CHARACTER & CAST DOSSIER (`角色`) */}
+          {activeTab === "character" && (
+            <div className="theater-scroll mt-1.5 flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5 text-[10.5px]">
+              <div className={`rounded-lg border p-2 space-y-1 ${cardBg}`}>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold">{activeCard?.name ?? "伊蕾娜"}</span>
+                  {(activeCard?.alternateGreetings?.length ?? 0) > 0 && (
+                    <span className={`text-[10px] ${mutedText}`}>
+                      {(activeCard?.alternateGreetings?.length ?? 0) + 1} 个开场
+                    </span>
+                  )}
+                </div>
+                {(activeCard?.tags?.length ?? 0) > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {activeCard!.tags.slice(0, 8).map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-full border border-[#C5A265]/38 bg-[#C5A265]/10 px-1.5 py-[0.5px] text-[9.5px]"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {(activeCard?.personality || activeCard?.description) && (
+                  <div className={`pt-1 whitespace-pre-line leading-relaxed max-h-[150px] overflow-y-auto select-text ${mutedText}`}>
+                    {activeCard?.personality || activeCard?.description}
+                  </div>
+                )}
+              </div>
+
+              <div className={`rounded-lg border p-2 space-y-1 ${cardBg}`}>
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">✦ 同场客串 ({guestCards.length}/3)</span>
+                  {onOpenCastSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        onOpenCastSettings();
+                      }}
+                      className="text-[10px] text-[#38487E] hover:underline cursor-pointer"
+                    >
+                      配置 ↗
+                    </button>
+                  )}
+                </div>
+                {guestCards.length > 0 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {guestCards.map((g) => (
+                      <span
+                        key={g.id}
+                        className="rounded-md border border-[#38487E]/28 bg-[#38487E]/10 px-2 py-0.5 text-[10px] text-[#38487E]"
+                      >
+                        {g.name}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div className={mutedText}>未挂载客串角色（可点「配置」拉入最多 3 位客串）。</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Compact Footer Plate: Preset Name + Worldbook Count */}
+          <div
+            className={`mt-1.5 flex shrink-0 items-center justify-between gap-1.5 border-t pt-1 text-[10px] ${dividerBorder}`}
+          >
+            <span className={`truncate font-medium ${headingText}`} title={activePresetName}>
+              {activePresetName}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                onOpenWorldbookInspector();
+              }}
+              className="shrink-0 text-[#38487E] hover:underline cursor-pointer"
+            >
+              世界书 {totalLoreCount}
+              {resolvedLoreHits.length > 0 ? ` · 命中 ${resolvedLoreHits.length}` : ""}
+            </button>
           </div>
         </div>
       </div>

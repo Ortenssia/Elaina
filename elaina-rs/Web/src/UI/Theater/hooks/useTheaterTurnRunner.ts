@@ -1,0 +1,1447 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  broadcastTheaterHostEvent,
+  dispatchSessionPromptReady,
+} from "../../../Service/theaterBridgeHost";
+import {
+  isSPresetOutputActive,
+  isSPresetRequestActive,
+  theaterApi,
+  type TheaterCharacterCard,
+  type TheaterPreset,
+  type TheaterSendTurnResponse,
+  type TheaterSession,
+  type TheaterSessionSummary,
+  type TheaterStoryNode,
+  type TheaterTurn,
+} from "../../../Service/theaterApi";
+import { theaterPresetRuntimeHost } from "../../../Service/theaterPresetRuntimeHost";
+import type { TheaterPendingDeleteChapter } from "../TheaterInteractionOverlays";
+import { theaterFoley } from "../theaterFoley";
+import {
+  upsertSessionSummaryLocal,
+  type StagePageEntry,
+} from "../theaterReadingHelpers";
+import { theaterStreamStore } from "./theaterStreamStore";
+
+export type TheaterSpresetPhase =
+  | "idle"
+  | "preparing"
+  | "streaming_tool"
+  | "finalizing";
+
+export interface TheaterPendingRollBadge {
+  expr: string;
+  text: string;
+}
+
+function extractRollBadgeExpr(slashCommand: string, fallbackText: string): string {
+  const rollMatch = slashCommand.match(/(?:^|\|\s*)\/roll\s+([^|]+)/i);
+  if (rollMatch && rollMatch[1]?.trim()) {
+    return rollMatch[1].trim();
+  }
+  if (/\/roll\b/i.test(slashCommand)) {
+    return "1d20";
+  }
+  const firstCmd = slashCommand.trim().split(/\s+/)[0];
+  return firstCmd || fallbackText.slice(0, 16) || "/roll";
+}
+
+interface GrimoireEditWrapper {
+  nodeId: string;
+  prefix: string;
+  suffix: string;
+}
+
+const TRAILING_PROTOCOL_BLOCK_RE =
+  /^(?:\s*<(options?|summary|comment|ta_choices|action_options|ta_hub|UpdateVariable|StatusPlaceHolderImpl)\b[^>]*>[\s\S]*?<\/\1\s*>|\s*<\/(?:recorder_output|content|response)\s*>|\s*<!--[\s\S]*?-->)*\s*$/i;
+
+function isTagOnlyLeadingPrefix(text: string): boolean {
+  if (!text.trim()) return true;
+  const stripped = text
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(
+      /<(think|thinking|thought|think_nya|recorder_thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+      "",
+    )
+    .replace(/<\/?[A-Za-z][A-Za-z0-9_-]*(?:\s+[^>]*)?\/?>/g, "");
+  return stripped.trim().length === 0;
+}
+
+function isProtocolOnlyTrailingSuffix(text: string): boolean {
+  if (!text.trim()) return true;
+  if (TRAILING_PROTOCOL_BLOCK_RE.test(text)) return true;
+  const stripped = text
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<([A-Za-z][A-Za-z0-9_-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/g, "")
+    .replace(/<\/[A-Za-z][A-Za-z0-9_-]*\s*>/g, "");
+  return stripped.trim().length === 0;
+}
+
+/**
+ * Extracts clean inner prose for Grimoire inline editing ("润色") when a turn uses
+ * `<game>` / `<game_content>` / `<gametxt>` wrappers and/or trailing `<options>` /
+ * `<summary>` / `<comment>` protocol blocks, returning surrounding prefix/suffix so
+ * saving re-wraps cleanly without exposing raw tags or destroying `raw_output` metadata.
+ */
+function splitGrimoireEditWrapper(
+  displaySource: string,
+  rawSource?: string | null,
+): { prose: string; prefix: string; suffix: string } | null {
+  const candidates = [displaySource];
+  if (rawSource && rawSource.trim().length > 0 && rawSource !== displaySource) {
+    candidates.push(rawSource);
+  }
+
+  for (const text of candidates) {
+    const match = text.match(
+      /^([\s\S]*?)(<(game|game_content|gametxt)\b[^>]*>[ \t]*\r?\n?)([\s\S]*?)(\r?\n?[ \t]*<\/\3\s*>)([\s\S]*)$/i,
+    );
+    if (match) {
+      const [, leading, openTag, , inner, closeTag, trailing] = match;
+      const cleanInner = inner.trim();
+      if (
+        cleanInner.length > 0 &&
+        isTagOnlyLeadingPrefix(leading) &&
+        isProtocolOnlyTrailingSuffix(trailing)
+      ) {
+        return {
+          prose: cleanInner,
+          prefix: `${leading}${openTag}`,
+          suffix: `${closeTag}${trailing}`,
+        };
+      }
+    }
+  }
+
+  const trailingMatch = displaySource.match(
+    /^([\s\S]*?)(\r?\n\s*<(?:options?|summary|comment)\b[^>]*>[\s\S]*)$/i,
+  );
+  if (trailingMatch) {
+    const [, before, trailing] = trailingMatch;
+    if (before.trim().length > 0 && TRAILING_PROTOCOL_BLOCK_RE.test(trailing)) {
+      return {
+        prose: before.trim(),
+        prefix: "",
+        suffix: trailing,
+      };
+    }
+  }
+
+  return null;
+}
+
+export interface UseTheaterTurnRunnerParams {
+  activeSession: TheaterSession | null;
+  setActiveSession: React.Dispatch<React.SetStateAction<TheaterSession | null>>;
+  setSessions: React.Dispatch<React.SetStateAction<TheaterSessionSummary[]>>;
+  activeCard: TheaterCharacterCard | null;
+  activePresetRef: React.MutableRefObject<TheaterPreset | null>;
+  activeSessionIdRef: React.MutableRefObject<string | null>;
+  effectiveRenderPipeline: "grimoire" | "tavern_compat";
+  isViewingHistory: boolean;
+  currentStoryNode: TheaterStoryNode | null;
+  displayedStageTurnId: string | null;
+  stagePages: StagePageEntry[];
+  storyNodes: TheaterStoryNode[];
+  activePageIndex: number;
+  viewingPageIndex: number | null;
+  sending: boolean;
+  setSending: React.Dispatch<React.SetStateAction<boolean>>;
+  sendingRef: React.MutableRefObject<boolean>;
+  setStopping: React.Dispatch<React.SetStateAction<boolean>>;
+  stoppingRef: React.MutableRefObject<boolean>;
+  setSpresetPhase: React.Dispatch<React.SetStateAction<TheaterSpresetPhase>>;
+  activeStreamTurnIdRef: React.MutableRefObject<string | null>;
+  setStreamingTurn: React.Dispatch<React.SetStateAction<TheaterTurn | null>>;
+  setViewingPageIndex: React.Dispatch<React.SetStateAction<number | null>>;
+  setBeatIndex: React.Dispatch<React.SetStateAction<number>>;
+  setThinkingExpanded: React.Dispatch<React.SetStateAction<boolean | null>>;
+  setDirectorPopoverOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setBacklogOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setRestoreComposerDraft: React.Dispatch<
+    React.SetStateAction<{
+      id: number;
+      text: string;
+      mode?: "replace_empty" | "replace" | "append";
+    } | null>
+  >;
+  stopAudioAndLease: () => void;
+  triggerPageFlip: (mode: "chapter" | "chapter-back" | "leaf", withSound?: boolean) => void;
+  showNotice: (msg: string) => void;
+}
+
+/**
+ * Owns Theater turn execution lifecycle: send, continue, regenerate, stop/cancel,
+ * SPreset deferred prompt/output runtime orchestration, branch node selection/deletion,
+ * in-place page editing, impersonate, and widget-originated message deduplication.
+ */
+export function useTheaterTurnRunner({
+  activeSession,
+  setActiveSession,
+  setSessions,
+  activeCard,
+  activePresetRef,
+  activeSessionIdRef,
+  effectiveRenderPipeline,
+  isViewingHistory,
+  currentStoryNode,
+  displayedStageTurnId,
+  stagePages,
+  storyNodes,
+  activePageIndex,
+  viewingPageIndex,
+  sending,
+  setSending,
+  sendingRef,
+  setStopping,
+  stoppingRef,
+  setSpresetPhase,
+  activeStreamTurnIdRef,
+  setStreamingTurn,
+  setViewingPageIndex,
+  setBeatIndex,
+  setThinkingExpanded,
+  setDirectorPopoverOpen,
+  setBacklogOpen,
+  setRestoreComposerDraft,
+  stopAudioAndLease,
+  triggerPageFlip,
+  showNotice,
+}: UseTheaterTurnRunnerParams) {
+  const [pendingUserPrompt, setPendingUserPrompt] = useState<string | null>(null);
+  const [pendingNewPage, setPendingNewPage] = useState(false);
+  const [guidedNote, setGuidedNote] = useState("");
+  const [impersonating, setImpersonating] = useState(false);
+  const [pendingRollBadge, setPendingRollBadge] = useState<TheaterPendingRollBadge | null>(null);
+  const pendingD0InjectionsRef = useRef<string[]>([]);
+  const slashRunningRef = useRef(false);
+  const continuePageRef = useRef<(() => Promise<void>) | null>(null);
+
+  // In-place manuscript editing ("润色")
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [editUserDraft, setEditUserDraft] = useState("");
+  const [editProseDraft, setEditProseDraft] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const editProseWrapperRef = useRef<GrimoireEditWrapper | null>(null);
+
+  // Direct chapter deletion modal state
+  const [pendingDeleteChapter, setPendingDeleteChapter] =
+    useState<TheaterPendingDeleteChapter | null>(null);
+  const [deletingChapter, setDeletingChapter] = useState(false);
+  const deletingChapterRef = useRef(false);
+
+  // Per-turn monotonic cancel token / AbortController & phase tracking
+  const turnCancelEpochRef = useRef(0);
+  const turnAbortControllerRef = useRef<AbortController | null>(null);
+  const turnPhaseRef = useRef<"idle" | "preparing" | "executing" | "finalizing">("idle");
+  const backendCancelDispatchedEpochRef = useRef(0);
+  const stopUnlockTimerRef = useRef<number | null>(null);
+
+  // Monotonic sequence guard for branch tree select/delete IPCs
+  const treeOpSeqRef = useRef(0);
+
+  // Session-scoped dedup timestamp for opening-card `createChatMessages` + `/trigger` bursts
+  const recentWidgetSendAtRef = useRef<{ sessionId: string | null; at: number }>({
+    sessionId: null,
+    at: 0,
+  });
+
+  const clearStopUnlockTimer = useCallback(() => {
+    if (stopUnlockTimerRef.current !== null) {
+      window.clearTimeout(stopUnlockTimerRef.current);
+      stopUnlockTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => {
+    clearStopUnlockTimer();
+    turnAbortControllerRef.current?.abort();
+  }, [clearStopUnlockTimer]);
+
+  // Exit inline edit cleanly when switching pages/sessions
+  useEffect(() => {
+    editProseWrapperRef.current = null;
+    setEditingNodeId(null);
+  }, [displayedStageTurnId, activeSession?.id]);
+
+  const clearPendingRollBadge = useCallback(() => {
+    pendingD0InjectionsRef.current = [];
+    setPendingRollBadge(null);
+  }, []);
+
+  const resetForSessionSwitch = useCallback(() => {
+    treeOpSeqRef.current += 1;
+    editProseWrapperRef.current = null;
+    setEditingNodeId(null);
+    recentWidgetSendAtRef.current = { sessionId: null, at: 0 };
+    pendingD0InjectionsRef.current = [];
+    setPendingRollBadge(null);
+  }, []);
+
+  const handleStopGeneration = useCallback(async () => {
+    if (!activeSession || !sendingRef.current) return;
+    const epoch = turnCancelEpochRef.current;
+    // Allow re-issuing backend cancelTurn if Stop was initially clicked during preparation
+    // and execution somehow started before abort took effect.
+    if (
+      stoppingRef.current &&
+      (turnPhaseRef.current !== "executing" ||
+        backendCancelDispatchedEpochRef.current === epoch)
+    ) {
+      return;
+    }
+    theaterFoley.playClick("soft");
+    stoppingRef.current = true;
+    setStopping(true);
+    turnAbortControllerRef.current?.abort();
+
+    // If still in local preparation (before backend execute starts), aborting the controller
+    // short-circuits runTurnWithSPreset without sending an early no-op cancelTurn.
+    if (turnPhaseRef.current === "preparing") {
+      return;
+    }
+
+    backendCancelDispatchedEpochRef.current = epoch;
+    clearStopUnlockTimer();
+    try {
+      await theaterApi.cancelTurn(activeSession.id);
+      // Never lock the Stop button permanently if cancelTurn raced before backend registered the turn.
+      stopUnlockTimerRef.current = window.setTimeout(() => {
+        stopUnlockTimerRef.current = null;
+        if (sendingRef.current && turnCancelEpochRef.current === epoch) {
+          backendCancelDispatchedEpochRef.current = 0;
+          stoppingRef.current = false;
+          setStopping(false);
+        }
+      }, 2500);
+    } catch (err) {
+      backendCancelDispatchedEpochRef.current = 0;
+      stoppingRef.current = false;
+      setStopping(false);
+      showNotice(`停笔指令发送失败：${String(err)}`);
+    }
+  }, [activeSession, clearStopUnlockTimer, sendingRef, stoppingRef, setStopping, showNotice]);
+
+  const runTurnWithSPreset = useCallback(
+    async (
+      mode: "normal" | "regenerate" | "continue",
+      prepParams: {
+        sessionId: string;
+        text?: string;
+        parentNodeId?: string | null;
+        nodeId?: string | null;
+        guidedInstruction?: string | null;
+        attachments?: string[];
+        extraD0Injections?: string[];
+      },
+      execute: (opts?: {
+        preparedRequest?: Record<string, unknown> | null;
+        storageMutations?: Record<string, string | null>;
+        chatMetadata?: Record<string, unknown>;
+        deferOutputPreprocess?: boolean;
+        prepareToken?: string;
+      }) => Promise<TheaterSendTurnResponse>,
+    ): Promise<TheaterSendTurnResponse> => {
+      const turnEpoch = turnCancelEpochRef.current;
+      const abortSignal = turnAbortControllerRef.current?.signal;
+      const makeCancelledRes = (): TheaterSendTurnResponse => ({
+        session: activeSession!,
+        latestTurn: null,
+        loreMatched: 0,
+        memoryWriteTarget: "theater_isolated",
+        cancelled: true,
+        partialSaved: false,
+      });
+      const isTurnCancelled = () =>
+        stoppingRef.current ||
+        Boolean(abortSignal?.aborted) ||
+        turnCancelEpochRef.current !== turnEpoch ||
+        activeSessionIdRef.current !== prepParams.sessionId;
+      const raceWithAbort = <T,>(promise: Promise<T>): Promise<T | null> => {
+        if (!abortSignal) return promise;
+        if (abortSignal.aborted) return Promise.resolve(null);
+        return new Promise<T | null>((resolve, reject) => {
+          const onAbort = () => resolve(null);
+          abortSignal.addEventListener("abort", onAbort, { once: true });
+          promise.then(
+            (val) => {
+              abortSignal.removeEventListener("abort", onAbort);
+              resolve(val);
+            },
+            (err) => {
+              abortSignal.removeEventListener("abort", onAbort);
+              reject(err);
+            },
+          );
+        });
+      };
+
+      const preset = activePresetRef.current;
+      const reqActive = isSPresetRequestActive(preset);
+      const outActive = isSPresetOutputActive(preset);
+      const hasSessionScripts = [
+        ...(preset?.tavernHelperScripts ?? []),
+        ...(activeCard?.tavernHelperScripts ?? []),
+      ].some((s) => s.enabled && s.content.trim().length > 0);
+      if (!reqActive && !outActive && !hasSessionScripts) {
+        if (isTurnCancelled() && activeSession) {
+          return makeCancelledRes();
+        }
+        turnPhaseRef.current = "executing";
+        return execute();
+      }
+
+      let preparedRequest: Record<string, unknown> | null | undefined;
+      let storageMutations: Record<string, string | null> | undefined;
+      let chatMetadata: Record<string, unknown> | undefined;
+      let prepareToken: string | undefined;
+
+      if (reqActive || hasSessionScripts) {
+        turnPhaseRef.current = "preparing";
+        setSpresetPhase("preparing");
+        const prepared = await raceWithAbort(
+          theaterApi.prepareTurn({
+            sessionId: prepParams.sessionId,
+            mode,
+            text: prepParams.text,
+            parentNodeId: prepParams.parentNodeId,
+            nodeId: prepParams.nodeId,
+            guidedInstruction: prepParams.guidedInstruction,
+            ...(prepParams.attachments && prepParams.attachments.length > 0
+              ? { attachments: prepParams.attachments }
+              : {}),
+            ...(prepParams.extraD0Injections && prepParams.extraD0Injections.length > 0
+              ? { extraD0Injections: prepParams.extraD0Injections }
+              : {}),
+          }),
+        );
+        if (!prepared || (isTurnCancelled() && activeSession)) {
+          setSpresetPhase("idle");
+          turnPhaseRef.current = "idle";
+          return makeCancelledRes();
+        }
+        preparedRequest = prepared.request;
+        prepareToken = prepared.prepareToken;
+
+        if (reqActive && preset?.spreset) {
+          const sandboxRes = await raceWithAbort(
+            theaterPresetRuntimeHost.prepareRequest({
+              spreset: prepared.spreset ?? preset.spreset,
+              request: preparedRequest,
+              storage: prepared.storage ?? {},
+              context: prepared.context,
+            }),
+          );
+          if (!sandboxRes || (isTurnCancelled() && activeSession)) {
+            setSpresetPhase("idle");
+            turnPhaseRef.current = "idle";
+            return makeCancelledRes();
+          }
+          preparedRequest = sandboxRes.request;
+          if (
+            sandboxRes.storageMutations &&
+            Object.keys(sandboxRes.storageMutations).length > 0
+          ) {
+            storageMutations = sandboxRes.storageMutations;
+          }
+          if (sandboxRes.chatMetadata && typeof sandboxRes.chatMetadata === "object") {
+            chatMetadata = sandboxRes.chatMetadata;
+          }
+          if (sandboxRes.warnings.length > 0) {
+            showNotice(`SPreset 提示：${sandboxRes.warnings[0]}`);
+          }
+        }
+
+        if (
+          hasSessionScripts &&
+          preparedRequest &&
+          Array.isArray((preparedRequest as { messages?: unknown }).messages)
+        ) {
+          const currentMessages = (
+            preparedRequest as { messages: Array<Record<string, unknown>> }
+          ).messages;
+          const intercepted = await raceWithAbort(
+            dispatchSessionPromptReady(currentMessages, 2500, prepParams.sessionId),
+          );
+          if (!intercepted || (isTurnCancelled() && activeSession)) {
+            setSpresetPhase("idle");
+            turnPhaseRef.current = "idle";
+            return makeCancelledRes();
+          }
+          preparedRequest = {
+            ...preparedRequest,
+            messages: intercepted,
+          };
+        }
+      }
+
+      // Check cancellation right before starting backend execution.
+      if (isTurnCancelled() && activeSession) {
+        setSpresetPhase("idle");
+        turnPhaseRef.current = "idle";
+        return makeCancelledRes();
+      }
+
+      setSpresetPhase("idle");
+      turnPhaseRef.current = "executing";
+      let res = await execute({
+        ...(preparedRequest ? { preparedRequest } : {}),
+        ...(storageMutations ? { storageMutations } : {}),
+        ...(chatMetadata ? { chatMetadata } : {}),
+        ...(outActive ? { deferOutputPreprocess: true } : {}),
+        ...(prepareToken ? { prepareToken } : {}),
+      });
+
+      if (res.needsOutputPreprocess && res.pendingToken && preset?.spreset) {
+        const abortPendingFinalization = () => {
+          setSpresetPhase("idle");
+          turnPhaseRef.current = "idle";
+          // Immediately release backend `PendingFinalizationEntry` & `SessionInFlightGuard`
+          // instead of leaking the 90s TTL lock when cancelled or switching sessions.
+          void theaterApi.cancelTurn(prepParams.sessionId).catch(() => {});
+          return res.cancelled ? res : makeCancelledRes();
+        };
+        if (isTurnCancelled()) {
+          return abortPendingFinalization();
+        }
+        turnPhaseRef.current = "finalizing";
+        setSpresetPhase("finalizing");
+        let processedText = res.rawText ?? "";
+        let outputStorageMutations: Record<string, string | null> | undefined;
+        try {
+          const formatted = await raceWithAbort(
+            theaterPresetRuntimeHost.formatOutput({
+              spreset: preset.spreset,
+              calls: res.toolCalls ?? [],
+              buffer: res.rawText ?? "",
+              final: true,
+              resetState: true,
+            }),
+          );
+          if (!formatted || isTurnCancelled()) {
+            return abortPendingFinalization();
+          }
+          processedText = formatted.output;
+          const rawMutations = (
+            formatted as { storageMutations?: Record<string, string | null> }
+          ).storageMutations;
+          if (rawMutations && Object.keys(rawMutations).length > 0) {
+            outputStorageMutations = rawMutations;
+          }
+          if (formatted.warnings.length > 0) {
+            showNotice(`SPreset 输出提示：${formatted.warnings[0]}`);
+          }
+        } catch (err) {
+          if (isTurnCancelled()) {
+            return abortPendingFinalization();
+          }
+          showNotice(`SPreset 输出格式化已降级为原文：${String(err)}`);
+        }
+        if (isTurnCancelled()) {
+          return abortPendingFinalization();
+        }
+        res = await theaterApi.finalizeTurn({
+          pendingToken: res.pendingToken,
+          processedText,
+          ...(outputStorageMutations ? { storageMutations: outputStorageMutations } : {}),
+        });
+      }
+      setSpresetPhase("idle");
+      turnPhaseRef.current = "idle";
+      return res;
+    },
+    [
+      activePresetRef,
+      activeSession,
+      activeSessionIdRef,
+      activeCard,
+      setSpresetPhase,
+      showNotice,
+      stoppingRef,
+    ],
+  );
+
+  const executeNormalTurn = useCallback(
+    async (content: string, cleanAttachments: string[]) => {
+      if (!activeSession || sendingRef.current || sending) return;
+      const hasAttachments = cleanAttachments.length > 0;
+      if (!content && !hasAttachments) return;
+      const targetSessionId = activeSession.id;
+      const armedGuide = guidedNote.trim();
+      const extraD0 =
+        pendingD0InjectionsRef.current.length > 0
+          ? [...pendingD0InjectionsRef.current]
+          : undefined;
+      // If browsing an older page, sending naturally spawns a new branch child right under that page!
+      const branchParentId = isViewingHistory ? currentStoryNode?.id : undefined;
+      turnCancelEpochRef.current += 1;
+      turnAbortControllerRef.current = new AbortController();
+      turnPhaseRef.current = "idle";
+      backendCancelDispatchedEpochRef.current = 0;
+      clearStopUnlockTimer();
+      sendingRef.current = true;
+      stoppingRef.current = false;
+      setStopping(false);
+      setSpresetPhase("idle");
+      activeStreamTurnIdRef.current = null;
+      theaterStreamStore.reset(targetSessionId);
+      setStreamingTurn(null);
+      setThinkingExpanded(null);
+      setViewingPageIndex(null);
+      setPendingUserPrompt(content || `[附带 ${cleanAttachments.length} 张图片]`);
+      setPendingNewPage(true);
+      setDirectorPopoverOpen(false);
+      if (armedGuide) {
+        setGuidedNote("");
+      }
+      setSending(true);
+      broadcastTheaterHostEvent("generation_started", { sessionId: targetSessionId });
+      try {
+        const res = await runTurnWithSPreset(
+          "normal",
+          {
+            sessionId: targetSessionId,
+            text: content,
+            parentNodeId: branchParentId,
+            guidedInstruction: armedGuide || undefined,
+            attachments: hasAttachments ? cleanAttachments : undefined,
+            extraD0Injections: extraD0,
+          },
+          (opts) =>
+            theaterApi.sendTurn(
+              targetSessionId,
+              content,
+              branchParentId,
+              armedGuide || undefined,
+              {
+                ...opts,
+                ...(hasAttachments ? { attachments: cleanAttachments } : {}),
+                ...(extraD0 ? { extraD0Injections: extraD0 } : {}),
+              },
+            ),
+        );
+        // Commit streaming->persisted handoff + sending=false in ONE synchronous React batch
+        // before refreshing the sidebar catalog so `isWaitingFirstStreamBeat` never flashes true
+        // and never unmounts/resets the manuscript scroll position.
+        clearStopUnlockTimer();
+        turnPhaseRef.current = "idle";
+        turnAbortControllerRef.current = null;
+        sendingRef.current = false;
+        stoppingRef.current = false;
+        setStopping(false);
+        setSpresetPhase("idle");
+        activeStreamTurnIdRef.current = null;
+        theaterStreamStore.reset(targetSessionId);
+        setStreamingTurn(null);
+        setPendingUserPrompt(null);
+        setPendingNewPage(false);
+        setSending(false);
+        if (res.cancelled && !res.partialSaved) {
+          broadcastTheaterHostEvent("generation_ended", {
+            sessionId: targetSessionId,
+            cancelled: true,
+          });
+          if (activeSessionIdRef.current === targetSessionId) {
+            if (content) {
+              setRestoreComposerDraft({ id: Date.now(), text: content });
+            }
+            if (armedGuide) {
+              setGuidedNote(armedGuide);
+            }
+            showNotice("已停笔中止（原文已保留至输入框）");
+          }
+          return;
+        }
+        if (extraD0 && activeSessionIdRef.current === targetSessionId) {
+          pendingD0InjectionsRef.current = [];
+          setPendingRollBadge(null);
+        }
+        setSessions((prev) => upsertSessionSummaryLocal(prev, res.session));
+        broadcastTheaterHostEvent("message_received", {
+          sessionId: res.session.id,
+          turnId: res.latestTurn?.id ?? null,
+        });
+        broadcastTheaterHostEvent("generation_ended", {
+          sessionId: res.session.id,
+          ...(res.cancelled ? { cancelled: true } : {}),
+        });
+        if (activeSessionIdRef.current !== targetSessionId) return;
+        setActiveSession(res.session);
+        setViewingPageIndex(null);
+        setBeatIndex(0);
+        if (res.cancelled && res.partialSaved) {
+          showNotice("已停笔中止（已保留已生成正文，可点「续写」补完）");
+        } else if (res.streamWarning) {
+          showNotice(`流式输出中断（已保留已生成正文，可点「续写」补完）：${res.streamWarning}`);
+        } else if (res.loreMatched > 0) {
+          showNotice(`世界书命中 ${res.loreMatched} 条设定`);
+        }
+      } catch (err) {
+        clearStopUnlockTimer();
+        turnPhaseRef.current = "idle";
+        turnAbortControllerRef.current = null;
+        sendingRef.current = false;
+        stoppingRef.current = false;
+        setStopping(false);
+        setSpresetPhase("idle");
+        activeStreamTurnIdRef.current = null;
+        theaterStreamStore.reset(targetSessionId);
+        setStreamingTurn(null);
+        setPendingUserPrompt(null);
+        setPendingNewPage(false);
+        setSending(false);
+        broadcastTheaterHostEvent("generation_ended", { sessionId: targetSessionId, error: true });
+        if (activeSessionIdRef.current === targetSessionId) {
+          if (content) {
+            setRestoreComposerDraft({ id: Date.now(), text: content });
+          }
+          if (armedGuide) {
+            setGuidedNote(armedGuide);
+          }
+          showNotice(`推进篇章失败（已保留原文至输入框）：${String(err)}`);
+        }
+      }
+    },
+    [
+      activeSession,
+      activeSessionIdRef,
+      activeStreamTurnIdRef,
+      clearStopUnlockTimer,
+      currentStoryNode?.id,
+      guidedNote,
+      isViewingHistory,
+      runTurnWithSPreset,
+      sending,
+      sendingRef,
+      setActiveSession,
+      setBeatIndex,
+      setDirectorPopoverOpen,
+      setRestoreComposerDraft,
+      setSending,
+      setSessions,
+      setSpresetPhase,
+      setStopping,
+      setStreamingTurn,
+      setThinkingExpanded,
+      setViewingPageIndex,
+      showNotice,
+      stoppingRef,
+    ],
+  );
+
+  const handleSend = useCallback(
+    async (contentRaw: string, attachments?: string[]) => {
+      if (!activeSession || sendingRef.current || sending || slashRunningRef.current) return;
+      const content = contentRaw.trim();
+      const cleanAttachments = (attachments ?? []).filter(
+        (a) => typeof a === "string" && a.trim().length > 0,
+      );
+      if (!content && cleanAttachments.length === 0) return;
+
+      // Composer `/` Slash Command Routing (always executeGeneration = false so backend
+      // never bypasses frontend SPreset / prompt hooks).
+      if (content.startsWith("/") && cleanAttachments.length === 0) {
+        const targetSessionId = activeSession.id;
+        slashRunningRef.current = true;
+        try {
+          const res = await theaterApi.executeSlash(targetSessionId, content, false);
+          if (res.session) {
+            setSessions((prev) => upsertSessionSummaryLocal(prev, res.session));
+          }
+          if (activeSessionIdRef.current !== targetSessionId) return;
+          if (res.session) {
+            setActiveSession(res.session);
+          }
+          if (res.d0Injections && res.d0Injections.length > 0) {
+            const validInjections = res.d0Injections.map((s) => s.trim()).filter(Boolean);
+            if (validInjections.length > 0) {
+              pendingD0InjectionsRef.current = [
+                ...pendingD0InjectionsRef.current,
+                ...validInjections,
+              ];
+              const latestText =
+                (res.echoes && res.echoes.length > 0
+                  ? res.echoes[res.echoes.length - 1]
+                  : validInjections[validInjections.length - 1]) || validInjections[0];
+              setPendingRollBadge({
+                expr: extractRollBadgeExpr(content, latestText),
+                text: latestText,
+              });
+            }
+          }
+          if (res.setInput) {
+            setRestoreComposerDraft({
+              id: Date.now(),
+              text: res.setInput,
+              mode: "replace",
+            });
+          }
+          if (res.echoes && res.echoes.length > 0) {
+            showNotice(res.echoes.join(" · "));
+          } else if (res.unsupportedCommands && res.unsupportedCommands.length > 0) {
+            showNotice(`暂不支持的斜杠指令：${res.unsupportedCommands.join(", ")}`);
+          } else if (res.d0Injections && res.d0Injections.length > 0) {
+            showNotice(
+              `投骰结果已暂存至下轮 @D0：${res.d0Injections[res.d0Injections.length - 1]}`,
+            );
+          } else if (res.variablesMutated || res.messagesMutated) {
+            showNotice(
+              res.pipeOutput ? `斜杠指令已执行：${res.pipeOutput}` : "斜杠指令已执行",
+            );
+          } else if (res.pipeOutput) {
+            showNotice(res.pipeOutput);
+          }
+
+          const queuedText = (res.queuedSends ?? [])
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join("\n\n");
+          slashRunningRef.current = false;
+          if (queuedText) {
+            await executeNormalTurn(queuedText, []);
+          } else if (res.triggerRequested) {
+            await continuePageRef.current?.();
+          }
+        } catch (err) {
+          if (activeSessionIdRef.current === targetSessionId) {
+            setRestoreComposerDraft({ id: Date.now(), text: content });
+            showNotice(`斜杠指令执行失败：${String(err)}`);
+          }
+        } finally {
+          slashRunningRef.current = false;
+        }
+        return;
+      }
+
+      await executeNormalTurn(content, cleanAttachments);
+    },
+    [
+      activeSession,
+      activeSessionIdRef,
+      executeNormalTurn,
+      sending,
+      sendingRef,
+      setActiveSession,
+      setRestoreComposerDraft,
+      setSessions,
+      showNotice,
+    ],
+  );
+
+  const handleImpersonate = useCallback(async () => {
+    if (!activeSession || sending || impersonating) return;
+    const targetSessionId = activeSession.id;
+    setImpersonating(true);
+    try {
+      const res = await theaterApi.impersonate(targetSessionId, guidedNote.trim() || null);
+      if (activeSessionIdRef.current !== targetSessionId) return;
+      setRestoreComposerDraft({ id: Date.now(), text: res.draft });
+      setDirectorPopoverOpen(false);
+      theaterFoley.playClick("brass");
+      showNotice("已代写玩家发言填入输入框，可调整后落墨封缄");
+    } catch (err) {
+      if (activeSessionIdRef.current === targetSessionId) {
+        showNotice(`替我发言生成失败：${String(err)}`);
+      }
+    } finally {
+      setImpersonating(false);
+    }
+  }, [
+    activeSession,
+    activeSessionIdRef,
+    sending,
+    impersonating,
+    guidedNote,
+    setRestoreComposerDraft,
+    setDirectorPopoverOpen,
+    showNotice,
+  ]);
+
+  const handleWidgetSetMessage = useCallback(
+    async (messageId: number, message: string, swipeId?: number) => {
+      if (!activeSession || !message.trim()) return;
+      const targetSessionId = activeSession.id;
+      const targetTurn =
+        activeSession.turns[messageId]?.role === "stage"
+          ? activeSession.turns[messageId]
+          : stagePages[messageId]?.stageTurn ?? stagePages[0]?.stageTurn;
+      if (!targetTurn?.id) return;
+      try {
+        const updated = await theaterApi.editNode(targetSessionId, targetTurn.id, {
+          displayText: message,
+          ...(swipeId !== undefined ? { greetingIndex: swipeId } : {}),
+        });
+        setSessions((prev) => upsertSessionSummaryLocal(prev, updated));
+        if (activeSessionIdRef.current !== targetSessionId) return;
+        setActiveSession(updated);
+        setBeatIndex(0);
+        theaterFoley.playPageTurn("forward");
+        showNotice(
+          swipeId !== undefined ? `已切换至开场白 ${swipeId + 1}` : "已同步更新本页内容",
+        );
+      } catch (err) {
+        if (activeSessionIdRef.current === targetSessionId) {
+          showNotice(`切换开局失败：${String(err)}`);
+        }
+      }
+    },
+    [activeSession, activeSessionIdRef, stagePages, setActiveSession, setBeatIndex, setSessions, showNotice],
+  );
+
+  const handleWidgetCreateMessages = useCallback(
+    (messages: Array<{ role: "user" | "assistant"; message: string }>) => {
+      const firstUser = messages.find((m) => m.role === "user" && m.message.trim());
+      if (firstUser) {
+        recentWidgetSendAtRef.current = {
+          sessionId: activeSessionIdRef.current,
+          at: Date.now(),
+        };
+        void handleSend(firstUser.message);
+      }
+    },
+    [activeSessionIdRef, handleSend],
+  );
+
+  const handleWidgetSendText = useCallback(
+    (txt: string) => {
+      const trimmed = txt.trim();
+      if (!trimmed) return;
+      // Ignore follow-up `/trigger` ("继续") fired immediately after `createChatMessages`
+      // by opening-card widgets, which would otherwise attempt a duplicate turn.
+      const recent = recentWidgetSendAtRef.current;
+      if (
+        (trimmed === "继续" || sendingRef.current) &&
+        recent.sessionId === activeSessionIdRef.current &&
+        Date.now() - recent.at < 3000
+      ) {
+        return;
+      }
+      void handleSend(trimmed);
+    },
+    [activeSessionIdRef, handleSend, sendingRef],
+  );
+
+  const handleStartEditCurrentPage = useCallback(() => {
+    if (!currentStoryNode || sending) return;
+    theaterFoley.playClick("soft");
+    setEditUserDraft(currentStoryNode.userInput ?? "");
+    const combinedProse = currentStoryNode.stageTurn.beats
+      .map((b) => b.displayText)
+      .join("\n\n");
+    if (effectiveRenderPipeline === "grimoire") {
+      const wrapped = splitGrimoireEditWrapper(
+        combinedProse,
+        currentStoryNode.stageTurn.rawOutput,
+      );
+      if (wrapped) {
+        editProseWrapperRef.current = {
+          nodeId: currentStoryNode.id,
+          prefix: wrapped.prefix,
+          suffix: wrapped.suffix,
+        };
+        setEditProseDraft(wrapped.prose);
+        setEditingNodeId(currentStoryNode.id);
+        return;
+      }
+    }
+    editProseWrapperRef.current = null;
+    setEditProseDraft(combinedProse);
+    setEditingNodeId(currentStoryNode.id);
+  }, [currentStoryNode, effectiveRenderPipeline, sending]);
+
+  const handleSaveEditCurrentPage = useCallback(async () => {
+    if (!activeSession || !editingNodeId || savingEdit) return;
+    const trimmedProse = editProseDraft.trim();
+    if (!trimmedProse) {
+      showNotice("正文不能为空");
+      return;
+    }
+    const wrapper = editProseWrapperRef.current;
+    const finalDisplayText =
+      wrapper && wrapper.nodeId === editingNodeId
+        ? `${wrapper.prefix}${trimmedProse}${wrapper.suffix}`
+        : trimmedProse;
+    const targetSessionId = activeSession.id;
+    setSavingEdit(true);
+    try {
+      const updated = await theaterApi.editNode(targetSessionId, editingNodeId, {
+        ...(currentStoryNode?.userInput !== undefined ? { userInput: editUserDraft } : {}),
+        displayText: finalDisplayText,
+      });
+      if (activeSessionIdRef.current !== targetSessionId) return;
+      theaterFoley.playWaxSeal();
+      setActiveSession(updated);
+      editProseWrapperRef.current = null;
+      setEditingNodeId(null);
+      showNotice("已润色并保存本页手稿");
+    } catch (err) {
+      if (activeSessionIdRef.current === targetSessionId) {
+        showNotice(`润色保存失败：${String(err)}`);
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  }, [
+    activeSession,
+    activeSessionIdRef,
+    editingNodeId,
+    savingEdit,
+    editProseDraft,
+    editUserDraft,
+    currentStoryNode?.userInput,
+    setActiveSession,
+    showNotice,
+  ]);
+
+  const handleRegenerateCurrentPage = useCallback(async () => {
+    if (!activeSession || !currentStoryNode || sendingRef.current || sending) return;
+    const targetSessionId = activeSession.id;
+    theaterFoley.playPageTurn("forward");
+    turnCancelEpochRef.current += 1;
+    turnAbortControllerRef.current = new AbortController();
+    turnPhaseRef.current = "idle";
+    backendCancelDispatchedEpochRef.current = 0;
+    clearStopUnlockTimer();
+    sendingRef.current = true;
+    stoppingRef.current = false;
+    setStopping(false);
+    setSpresetPhase("idle");
+    activeStreamTurnIdRef.current = null;
+    theaterStreamStore.reset(targetSessionId);
+    setStreamingTurn(null);
+    setThinkingExpanded(null);
+    setPendingUserPrompt(currentStoryNode.userInput ?? null);
+    setPendingNewPage(false);
+    setSending(true);
+    setEditingNodeId(null);
+    broadcastTheaterHostEvent("generation_started", { sessionId: targetSessionId });
+    try {
+      const isRootOpeningGreeting =
+        !currentStoryNode.parentId &&
+        !(currentStoryNode.userInput && currentStoryNode.userInput.trim()) &&
+        !(currentStoryNode.userAttachments && currentStoryNode.userAttachments.length > 0);
+      let res: TheaterSendTurnResponse;
+      if (isRootOpeningGreeting) {
+        turnPhaseRef.current = "executing";
+        res = await theaterApi.regenerateNode(targetSessionId, currentStoryNode.id);
+      } else {
+        res = await runTurnWithSPreset(
+          "regenerate",
+          {
+            sessionId: targetSessionId,
+            nodeId: currentStoryNode.id,
+          },
+          (opts) => theaterApi.regenerateNode(targetSessionId, currentStoryNode.id, opts),
+        );
+      }
+      clearStopUnlockTimer();
+      turnPhaseRef.current = "idle";
+      turnAbortControllerRef.current = null;
+      sendingRef.current = false;
+      stoppingRef.current = false;
+      setStopping(false);
+      setSpresetPhase("idle");
+      activeStreamTurnIdRef.current = null;
+      theaterStreamStore.reset(targetSessionId);
+      setStreamingTurn(null);
+      setPendingUserPrompt(null);
+      setPendingNewPage(false);
+      setSending(false);
+      if (res.cancelled && !res.partialSaved) {
+        broadcastTheaterHostEvent("generation_ended", {
+          sessionId: targetSessionId,
+          cancelled: true,
+        });
+        if (activeSessionIdRef.current === targetSessionId) {
+          showNotice("已停笔中止重演");
+        }
+        return;
+      }
+      setSessions((prev) => upsertSessionSummaryLocal(prev, res.session));
+      broadcastTheaterHostEvent("message_received", {
+        sessionId: res.session.id,
+        turnId: res.latestTurn?.id ?? null,
+      });
+      broadcastTheaterHostEvent("generation_ended", {
+        sessionId: res.session.id,
+        ...(res.cancelled ? { cancelled: true } : {}),
+      });
+      if (activeSessionIdRef.current !== targetSessionId) return;
+      setActiveSession(res.session);
+      setViewingPageIndex(null);
+      setBeatIndex(0);
+      if (res.cancelled && res.partialSaved) {
+        showNotice("已停笔中止（已保留已生成草稿，可点「续写」补完）");
+      } else if (res.streamWarning) {
+        showNotice(`重演流式中断（已保留已生成内容）：${res.streamWarning}`);
+      } else {
+        showNotice("已生成新版草稿（原稿保留在分支树中）");
+      }
+    } catch (err) {
+      clearStopUnlockTimer();
+      turnPhaseRef.current = "idle";
+      turnAbortControllerRef.current = null;
+      sendingRef.current = false;
+      stoppingRef.current = false;
+      setStopping(false);
+      setSpresetPhase("idle");
+      activeStreamTurnIdRef.current = null;
+      theaterStreamStore.reset(targetSessionId);
+      setStreamingTurn(null);
+      setPendingUserPrompt(null);
+      setPendingNewPage(false);
+      broadcastTheaterHostEvent("generation_ended", { sessionId: targetSessionId, error: true });
+      setSending(false);
+      if (activeSessionIdRef.current === targetSessionId) {
+        showNotice(`重演失败：${String(err)}`);
+      }
+    }
+  }, [
+    activeSession,
+    activeSessionIdRef,
+    activeStreamTurnIdRef,
+    clearStopUnlockTimer,
+    currentStoryNode,
+    runTurnWithSPreset,
+    sending,
+    sendingRef,
+    setActiveSession,
+    setBeatIndex,
+    setSending,
+    setSessions,
+    setSpresetPhase,
+    setStopping,
+    setStreamingTurn,
+    setThinkingExpanded,
+    setViewingPageIndex,
+    showNotice,
+    stoppingRef,
+  ]);
+
+  const handleContinueCurrentPage = useCallback(async () => {
+    if (!activeSession || !currentStoryNode || sendingRef.current || sending) return;
+    const targetSessionId = activeSession.id;
+    theaterFoley.playClick("soft");
+    turnCancelEpochRef.current += 1;
+    turnAbortControllerRef.current = new AbortController();
+    turnPhaseRef.current = "idle";
+    backendCancelDispatchedEpochRef.current = 0;
+    clearStopUnlockTimer();
+    sendingRef.current = true;
+    stoppingRef.current = false;
+    setStopping(false);
+    setSpresetPhase("idle");
+    activeStreamTurnIdRef.current = null;
+    setThinkingExpanded(null);
+    setPendingUserPrompt(currentStoryNode.userInput ?? null);
+    setPendingNewPage(false);
+    setSending(true);
+    setEditingNodeId(null);
+    broadcastTheaterHostEvent("generation_started", { sessionId: targetSessionId });
+    // Pre-seed streamingTurn with existing page content so the reader watches seamless append
+    theaterStreamStore.seedFromTurn(currentStoryNode.stageTurn, targetSessionId);
+    setStreamingTurn({
+      ...currentStoryNode.stageTurn,
+      beats: currentStoryNode.stageTurn.beats,
+    });
+    try {
+      const res = await runTurnWithSPreset(
+        "continue",
+        {
+          sessionId: targetSessionId,
+          nodeId: currentStoryNode.id,
+        },
+        (opts) => theaterApi.continueNode(targetSessionId, currentStoryNode.id, opts),
+      );
+      clearStopUnlockTimer();
+      turnPhaseRef.current = "idle";
+      turnAbortControllerRef.current = null;
+      sendingRef.current = false;
+      stoppingRef.current = false;
+      setStopping(false);
+      setSpresetPhase("idle");
+      activeStreamTurnIdRef.current = null;
+      theaterStreamStore.reset(targetSessionId);
+      setStreamingTurn(null);
+      setPendingUserPrompt(null);
+      setPendingNewPage(false);
+      setSending(false);
+      if (res.cancelled && !res.partialSaved) {
+        broadcastTheaterHostEvent("generation_ended", {
+          sessionId: targetSessionId,
+          cancelled: true,
+        });
+        if (activeSessionIdRef.current === targetSessionId) {
+          showNotice("已停笔中止续写");
+        }
+        return;
+      }
+      setSessions((prev) => upsertSessionSummaryLocal(prev, res.session));
+      broadcastTheaterHostEvent("message_received", {
+        sessionId: res.session.id,
+        turnId: res.latestTurn?.id ?? null,
+      });
+      broadcastTheaterHostEvent("generation_ended", {
+        sessionId: res.session.id,
+        ...(res.cancelled ? { cancelled: true } : {}),
+      });
+      if (activeSessionIdRef.current !== targetSessionId) return;
+      setActiveSession(res.session);
+      if (res.cancelled && res.partialSaved) {
+        showNotice("已停笔中止（已保留新增续写内容）");
+      } else if (res.streamWarning) {
+        showNotice(`续写流式中断（已保留新增内容）：${res.streamWarning}`);
+      } else {
+        showNotice("已原地续写并补全本页手稿");
+      }
+    } catch (err) {
+      clearStopUnlockTimer();
+      turnPhaseRef.current = "idle";
+      turnAbortControllerRef.current = null;
+      sendingRef.current = false;
+      stoppingRef.current = false;
+      setStopping(false);
+      setSpresetPhase("idle");
+      activeStreamTurnIdRef.current = null;
+      theaterStreamStore.reset(targetSessionId);
+      setStreamingTurn(null);
+      setPendingUserPrompt(null);
+      setPendingNewPage(false);
+      setSending(false);
+      broadcastTheaterHostEvent("generation_ended", { sessionId: targetSessionId, error: true });
+      if (activeSessionIdRef.current === targetSessionId) {
+        showNotice(`续写失败：${String(err)}`);
+      }
+    }
+  }, [
+    activeSession,
+    activeSessionIdRef,
+    activeStreamTurnIdRef,
+    clearStopUnlockTimer,
+    currentStoryNode,
+    runTurnWithSPreset,
+    sending,
+    sendingRef,
+    setActiveSession,
+    setSending,
+    setSessions,
+    setSpresetPhase,
+    setStopping,
+    setStreamingTurn,
+    setThinkingExpanded,
+    showNotice,
+    stoppingRef,
+  ]);
+
+  continuePageRef.current = handleContinueCurrentPage;
+
+  const countNodeDescendants = useCallback(
+    (nodeId: string): number => {
+      const seen = new Set<string>([nodeId]);
+      let added = true;
+      while (added) {
+        added = false;
+        for (const n of storyNodes) {
+          if (!seen.has(n.id) && n.parentId && seen.has(n.parentId)) {
+            seen.add(n.id);
+            added = true;
+          }
+        }
+      }
+      return Math.max(0, seen.size - 1);
+    },
+    [storyNodes],
+  );
+
+  const requestDeleteChapter = useCallback(
+    (entry: { nodeId: string; pageNumber: number; preview: string; siblingCount: number }) => {
+      if (sendingRef.current || sending || deletingChapterRef.current || storyNodes.length <= 1) {
+        if (storyNodes.length <= 1) {
+          showNotice("至少保留一页开篇章节，无法删除整篇唯一节点");
+        }
+        return;
+      }
+      setPendingDeleteChapter({
+        nodeId: entry.nodeId,
+        pageNumber: entry.pageNumber,
+        preview: entry.preview,
+        siblingCount: entry.siblingCount,
+        descendantCount: countNodeDescendants(entry.nodeId),
+      });
+    },
+    [sending, sendingRef, storyNodes.length, countNodeDescendants, showNotice],
+  );
+
+  const handleSelectTreeNode = useCallback(
+    async (nodeId: string, followLatestDescendant: boolean) => {
+      if (!activeSession || sendingRef.current || sending || deletingChapterRef.current) return;
+      const targetSessionId = activeSession.id;
+      const opSeq = ++treeOpSeqRef.current;
+      try {
+        stopAudioAndLease();
+        const updated = await theaterApi.selectNode(
+          targetSessionId,
+          nodeId,
+          followLatestDescendant,
+        );
+        if (opSeq !== treeOpSeqRef.current || activeSessionIdRef.current !== targetSessionId) {
+          return;
+        }
+        setStreamingTurn(null);
+        setActiveSession(updated);
+        // Find where the chosen node sits along the newly activated path
+        const pathStageIds = updated.turns
+          .filter((t) => t.role === "stage" && t.beats.length > 0)
+          .map((t) => t.id);
+        const targetPos = pathStageIds.indexOf(nodeId);
+        if (followLatestDescendant && targetPos >= 0 && targetPos < pathStageIds.length - 1) {
+          setViewingPageIndex(targetPos);
+        } else {
+          setViewingPageIndex(null);
+        }
+        setBeatIndex(0);
+        triggerPageFlip("chapter", true);
+        if (!followLatestDescendant) {
+          showNotice("已定位到此分支起点，下一次书写将由此分岔");
+        }
+      } catch (err) {
+        if (opSeq === treeOpSeqRef.current && activeSessionIdRef.current === targetSessionId) {
+          showNotice(`切换分支失败：${String(err)}`);
+        }
+      }
+    },
+    [
+      activeSession,
+      activeSessionIdRef,
+      sending,
+      sendingRef,
+      stopAudioAndLease,
+      setStreamingTurn,
+      setActiveSession,
+      setViewingPageIndex,
+      setBeatIndex,
+      triggerPageFlip,
+      showNotice,
+    ],
+  );
+
+  const handleDeleteTreeNode = useCallback(
+    async (nodeId: string, mode: "single" | "prune" = "prune") => {
+      if (!activeSession || sendingRef.current || sending || deletingChapterRef.current) return;
+      const targetSessionId = activeSession.id;
+      const opSeq = ++treeOpSeqRef.current;
+      deletingChapterRef.current = true;
+      setDeletingChapter(true);
+      try {
+        stopAudioAndLease();
+        const prevIdx = activePageIndex;
+        const wasLatest = viewingPageIndex === null;
+        const updated = await theaterApi.deleteNode(targetSessionId, nodeId, mode);
+        setSessions((prev) => upsertSessionSummaryLocal(prev, updated));
+        if (opSeq !== treeOpSeqRef.current || activeSessionIdRef.current !== targetSessionId) {
+          return;
+        }
+        setStreamingTurn(null);
+        setActiveSession(updated);
+        setPendingDeleteChapter(null);
+        const nextPageCount = updated.turns.filter(
+          (t) => t.role === "stage" && t.beats.length > 0,
+        ).length;
+        if (wasLatest || nextPageCount <= 1) {
+          setViewingPageIndex(null);
+        } else {
+          const clampedIdx = Math.max(0, Math.min(nextPageCount - 1, prevIdx));
+          setViewingPageIndex(clampedIdx >= nextPageCount - 1 ? null : clampedIdx);
+        }
+        setBeatIndex(0);
+        triggerPageFlip("chapter-back", true);
+        showNotice(
+          mode === "single"
+            ? "已仅删该章并自动衔接后续章节"
+            : "已删除该章节节点",
+        );
+      } catch (err) {
+        if (opSeq === treeOpSeqRef.current && activeSessionIdRef.current === targetSessionId) {
+          showNotice(`删除章节失败：${String(err)}`);
+        }
+      } finally {
+        deletingChapterRef.current = false;
+        setDeletingChapter(false);
+      }
+    },
+    [
+      activePageIndex,
+      activeSession,
+      activeSessionIdRef,
+      sending,
+      sendingRef,
+      stopAudioAndLease,
+      setStreamingTurn,
+      setActiveSession,
+      setSessions,
+      setViewingPageIndex,
+      setBeatIndex,
+      triggerPageFlip,
+      viewingPageIndex,
+      showNotice,
+    ],
+  );
+
+  const handleBranchTreeSelect = useCallback(
+    (nodeId: string, followLatest: boolean) => {
+      void handleSelectTreeNode(nodeId, followLatest);
+      if (!followLatest) setBacklogOpen(false);
+    },
+    [handleSelectTreeNode, setBacklogOpen],
+  );
+
+  const handleBranchTreeDelete = useCallback(
+    (nodeId: string, mode: "single" | "prune" = "prune") => {
+      void handleDeleteTreeNode(nodeId, mode);
+    },
+    [handleDeleteTreeNode],
+  );
+
+  return {
+    pendingUserPrompt,
+    pendingNewPage,
+    pendingRollBadge,
+    clearPendingRollBadge,
+    guidedNote,
+    setGuidedNote,
+    impersonating,
+    editingNodeId,
+    setEditingNodeId,
+    editUserDraft,
+    setEditUserDraft,
+    editProseDraft,
+    setEditProseDraft,
+    savingEdit,
+    pendingDeleteChapter,
+    setPendingDeleteChapter,
+    deletingChapter,
+    recentWidgetSendAtRef,
+    resetForSessionSwitch,
+    handleStopGeneration,
+    runTurnWithSPreset,
+    handleSend,
+    handleImpersonate,
+    handleWidgetSetMessage,
+    handleWidgetCreateMessages,
+    handleWidgetSendText,
+    handleStartEditCurrentPage,
+    handleSaveEditCurrentPage,
+    handleRegenerateCurrentPage,
+    handleContinueCurrentPage,
+    handleContinue: handleContinueCurrentPage,
+    handleRegenerate: handleRegenerateCurrentPage,
+    handleDeleteTurn: handleDeleteTreeNode,
+    countNodeDescendants,
+    requestDeleteChapter,
+    handleSelectTreeNode,
+    handleDeleteTreeNode,
+    handleBranchTreeSelect,
+    handleBranchTreeDelete,
+  };
+}

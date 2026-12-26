@@ -5,6 +5,7 @@ import {
   findMatchingModelProfile,
   isSPresetOutputActive,
   isSPresetRequestActive,
+  resolveEffectivePresetCapabilities,
   theaterApi,
   type TheaterCharacterCard,
   type TheaterInjectionPosition,
@@ -15,6 +16,7 @@ import {
   type TheaterOutputProtocolMode,
   type TheaterPrefillMode,
   type TheaterPreset,
+  type TheaterPresetPromptCapabilities,
   type TheaterPromptAssemblyTrace,
   type TheaterPromptBlock,
   type TheaterPromptRole,
@@ -59,6 +61,14 @@ import {
 } from "../Grimoire/GrimoireControls";
 import "./TheaterFolio.css";
 import { TheaterUpdatesPanel } from "./TheaterUpdatesPanel";
+import {
+  assetBadgeToneClass,
+  classifyGlobalRegexScript,
+  classifyTheaterPreset,
+  classifyTheaterWorldbook,
+  PRESET_SCOPE_QUICK_OPTIONS,
+  WORLDBOOK_SCOPE_QUICK_OPTIONS,
+} from "./theaterAssetBadges";
 
 export type CodexSection =
   | "presets"
@@ -92,6 +102,13 @@ const TYPOGRAPHY_PREVIEW_TERMS: TheaterWorldbookGlossTerm[] = [
   },
 ];
 
+export interface TheaterCodexWorldbookJump {
+  nonce: number;
+  worldbookKey?: string;
+  entryId?: string;
+  entryName?: string;
+}
+
 export interface TheaterCodexViewProps {
   /** When embedded inside SettingsPanel (`星相仪`), runs standalone without requiring an active Theater session. */
   embeddedInSettings?: boolean;
@@ -102,8 +119,9 @@ export interface TheaterCodexViewProps {
   onSessionUpdated?: (session: TheaterSession) => void;
   onClose?: () => void;
   initialSection?: CodexSection;
-  initialPresetSubTab?: "basic" | "tuning" | "spreset";
+  initialPresetSubTab?: "basic" | "tuning" | "spreset" | "regex";
   initialWorldbookSeed?: { id: number; name: string; content: string } | null;
+  initialWorldbookJump?: TheaterCodexWorldbookJump | null;
   initialModelTarget?: { provider: string; model: string } | null;
 }
 
@@ -153,6 +171,7 @@ function createEmptyModelProfile(provider = "", model = ""): TheaterModelProfile
     presencePenalty: null,
     maxTokens: null,
     contextBudgetChars: null,
+    contextBudgetTokens: null,
     thinkingMode: null,
     roleMergeStrategy: null,
     prefillMode: null,
@@ -205,6 +224,7 @@ export function TheaterCodexView({
   initialSection = "presets",
   initialPresetSubTab,
   initialWorldbookSeed = null,
+  initialWorldbookJump = null,
   initialModelTarget = null,
 }: TheaterCodexViewProps) {
   const [localSnapshot, setLocalSnapshot] = useState<TheaterStateSnapshot | null>(
@@ -219,9 +239,13 @@ export function TheaterCodexView({
   // Preset editor state
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [presetDraft, setPresetDraft] = useState<TheaterPreset | null>(null);
-  const [presetSubTab, setPresetSubTab] = useState<"basic" | "tuning" | "spreset">(
+  const [presetSubTab, setPresetSubTab] = useState<"basic" | "tuning" | "spreset" | "regex">(
     initialPresetSubTab ?? "basic",
   );
+  const [presetRegexSearch, setPresetRegexSearch] = useState("");
+  const [expandedPresetRegexId, setExpandedPresetRegexId] = useState<string | null>(null);
+  const lastLoadedPresetRef = useRef<{ id: string; json: string } | null>(null);
+  const presetDirtyRef = useRef(false);
   const [expandedBlockId, setExpandedBlockId] = useState<string | null>(null);
   const [promptSearch, setPromptSearch] = useState("");
   const [promptEnabledOnly, setPromptEnabledOnly] = useState(false);
@@ -244,7 +268,8 @@ export function TheaterCodexView({
   const [wbTestHits, setWbTestHits] = useState<TheaterLorebookHitTrace[] | null>(null);
 
   // Regex editor state
-  const [regexScope, setRegexScope] = useState<"global" | "card">("global");
+  const [regexScope, setRegexScope] = useState<"global" | "card" | "preset">("global");
+  const [regexPresetId, setRegexPresetId] = useState<string>("");
   const [editingRegex, setEditingRegex] = useState<TheaterRegexScript | null>(null);
 
   // Inspector state
@@ -267,7 +292,13 @@ export function TheaterCodexView({
   const [modelProfileDraft, setModelProfileDraft] = useState<TheaterModelProfile | null>(null);
   const [modelSubTab, setModelSubTab] = useState<"core" | "overrides">("core");
   const [presetFilterQuery, setPresetFilterQuery] = useState<string>("");
+  const [presetCategoryFilter, setPresetCategoryFilter] = useState<
+    "all" | "general" | "dedicated" | "spreset" | "scripted"
+  >("all");
   const [wbFilterQuery, setWbFilterQuery] = useState<string>("");
+  const [wbCategoryFilter, setWbCategoryFilter] = useState<
+    "all" | "general" | "card_bound" | "model_patch" | "gvu_plugin"
+  >("all");
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>("");
   const [personaDraft, setPersonaDraft] = useState<TheaterUserPersona | null>(null);
   const [codexRuntimeConfig, setCodexRuntimeConfig] = useState<
@@ -326,6 +357,81 @@ export function TheaterCodexView({
   const presetImportRef = useRef<HTMLInputElement | null>(null);
   const wbImportRef = useRef<HTMLInputElement | null>(null);
   const lastConsumedWorldbookSeedIdRef = useRef<number>(0);
+  const lastConsumedWorldbookJumpNonceRef = useRef<number>(0);
+  const pendingJumpEntryRef = useRef<{ wbKey: string; entryId: string } | null>(null);
+
+  useEffect(() => {
+    if (
+      !initialWorldbookJump ||
+      initialWorldbookJump.nonce === lastConsumedWorldbookJumpNonceRef.current
+    ) {
+      return;
+    }
+    const cardKey = activeCard ? `card:${activeCard.id}` : "";
+    const requestedKey = initialWorldbookJump.worldbookKey?.trim() || "";
+    const targetNameLower = initialWorldbookJump.entryName?.trim().toLowerCase() || "";
+    const findMatch = (entries: TheaterLorebookEntry[]): TheaterLorebookEntry | undefined => {
+      if (initialWorldbookJump.entryId) {
+        const byId = entries.find((e) => e.id === initialWorldbookJump.entryId);
+        if (byId) return byId;
+      }
+      if (targetNameLower) {
+        return entries.find(
+          (e) =>
+            (e.name ?? "").trim().toLowerCase() === targetNameLower ||
+            (e.keys ?? []).some((k) => k.trim().toLowerCase() === targetNameLower),
+        );
+      }
+      return undefined;
+    };
+
+    let resolvedWbKey = "";
+    let resolvedEntryId = "";
+    if (requestedKey && requestedKey === cardKey && activeCard) {
+      const hit = findMatch(activeCard.lorebook ?? []);
+      resolvedWbKey = cardKey;
+      resolvedEntryId = hit?.id ?? activeCard.lorebook?.[0]?.id ?? "";
+    } else if (requestedKey) {
+      const wb = (snapshot?.worldbooks ?? []).find((w) => w.id === requestedKey);
+      if (wb) {
+        const hit = findMatch(wb.entries ?? []);
+        resolvedWbKey = wb.id;
+        resolvedEntryId = hit?.id ?? wb.entries?.[0]?.id ?? "";
+      }
+    }
+    if (!resolvedWbKey) {
+      if (activeCard && cardKey) {
+        const hit = findMatch(activeCard.lorebook ?? []);
+        if (hit) {
+          resolvedWbKey = cardKey;
+          resolvedEntryId = hit.id;
+        }
+      }
+      if (!resolvedWbKey) {
+        for (const wb of snapshot?.worldbooks ?? []) {
+          const hit = findMatch(wb.entries ?? []);
+          if (hit) {
+            resolvedWbKey = wb.id;
+            resolvedEntryId = hit.id;
+            break;
+          }
+        }
+      }
+    }
+
+    lastConsumedWorldbookJumpNonceRef.current = initialWorldbookJump.nonce;
+    setSection("worldbooks");
+    setWbFilterQuery("");
+    if (resolvedWbKey) {
+      if (resolvedEntryId) {
+        pendingJumpEntryRef.current = { wbKey: resolvedWbKey, entryId: resolvedEntryId };
+      }
+      setSelectedWbKey(resolvedWbKey);
+      if (resolvedEntryId) {
+        setSelectedEntryId(resolvedEntryId);
+      }
+    }
+  }, [initialWorldbookJump, activeCard, snapshot?.worldbooks]);
 
   useEffect(() => {
     if (!initialWorldbookSeed || initialWorldbookSeed.id === lastConsumedWorldbookSeedIdRef.current) {
@@ -659,7 +765,17 @@ export function TheaterCodexView({
     }
   };
 
-  // Sync selected preset draft
+  const savedSelectedPreset = useMemo(
+    () => (presetDraft?.id ? (presets.find((p) => p.id === presetDraft.id) ?? null) : null),
+    [presets, presetDraft?.id],
+  );
+  const presetDirty = useMemo(() => {
+    if (!presetDraft || !savedSelectedPreset) return false;
+    return JSON.stringify(presetDraft) !== JSON.stringify(savedSelectedPreset);
+  }, [presetDraft, savedSelectedPreset]);
+  presetDirtyRef.current = presetDirty;
+
+  // Sync selected preset draft without silently wiping unsaved edits on snapshot refresh
   useEffect(() => {
     if (presets.length === 0) return;
     const targetId =
@@ -668,14 +784,41 @@ export function TheaterCodexView({
         : activeSession?.presetId && presets.some((p) => p.id === activeSession.presetId)
           ? activeSession.presetId
           : activePresetId || presets[0].id;
-    if (targetId !== selectedPresetId) {
+    const switchingPreset = targetId !== selectedPresetId;
+    if (switchingPreset) {
       setSelectedPresetId(targetId);
     }
     const found = presets.find((p) => p.id === targetId);
-    if (found) {
-      setPresetDraft(JSON.parse(JSON.stringify(found)));
+    if (!found) return;
+    const foundJson = JSON.stringify(found);
+    const sameLoadedPreset =
+      !switchingPreset &&
+      presetDraft?.id === targetId &&
+      lastLoadedPresetRef.current?.id === targetId;
+    if (sameLoadedPreset) {
+      if (presetDirtyRef.current) {
+        // Preserve unsaved user edits in `presetDraft` across background `reloadAll()` refreshes.
+        return;
+      }
+      if (lastLoadedPresetRef.current?.json === foundJson) {
+        return;
+      }
     }
+    lastLoadedPresetRef.current = { id: found.id, json: foundJson };
+    setPresetDraft(JSON.parse(foundJson));
   }, [presets, selectedPresetId, activeSession?.presetId, activePresetId]);
+
+  const handleSelectPreset = (nextId: string) => {
+    if (nextId === selectedPresetId) return;
+    if (presetDirtyRef.current) {
+      const ok = window.confirm(
+        "当前叙事预设存在未保存的修改，切换预设将放弃这些修改。确定切换？",
+      );
+      if (!ok) return;
+    }
+    setExpandedPresetRegexId(null);
+    setSelectedPresetId(nextId);
+  };
 
   // Sync selected worldbook / card lorebook draft
   useEffect(() => {
@@ -694,7 +837,11 @@ export function TheaterCodexView({
       setWbDraft(null);
       const cloned: TheaterLorebookEntry[] = JSON.parse(JSON.stringify(activeCard.lorebook ?? []));
       setCardLoreDraft(cloned);
-      if (!selectedEntryId || !cloned.some((e) => e.id === selectedEntryId)) {
+      const pending = pendingJumpEntryRef.current;
+      if (pending && pending.wbKey === selectedWbKey && cloned.some((e) => e.id === pending.entryId)) {
+        pendingJumpEntryRef.current = null;
+        setSelectedEntryId(pending.entryId);
+      } else if (!selectedEntryId || !cloned.some((e) => e.id === selectedEntryId)) {
         setSelectedEntryId(cloned[0]?.id ?? "");
       }
     } else {
@@ -702,7 +849,15 @@ export function TheaterCodexView({
       if (wb) {
         const cloned: TheaterWorldbook = JSON.parse(JSON.stringify(wb));
         setWbDraft(cloned);
-        if (!selectedEntryId || !cloned.entries.some((e) => e.id === selectedEntryId)) {
+        const pending = pendingJumpEntryRef.current;
+        if (
+          pending &&
+          pending.wbKey === selectedWbKey &&
+          cloned.entries.some((e) => e.id === pending.entryId)
+        ) {
+          pendingJumpEntryRef.current = null;
+          setSelectedEntryId(pending.entryId);
+        } else if (!selectedEntryId || !cloned.entries.some((e) => e.id === selectedEntryId)) {
           setSelectedEntryId(cloned.entries[0]?.id ?? "");
         }
       } else if (worldbooks.length > 0) {
@@ -729,7 +884,10 @@ export function TheaterCodexView({
     setBusy(true);
     try {
       const saved = await theaterApi.savePreset(presetDraft);
+      const savedJson = JSON.stringify(saved);
+      lastLoadedPresetRef.current = { id: saved.id, json: savedJson };
       setSelectedPresetId(saved.id);
+      setPresetDraft(JSON.parse(savedJson));
       await reloadAll();
       showFlash(`已保存卷轴预设「${saved.name}」`);
     } catch (err) {
@@ -747,6 +905,12 @@ export function TheaterCodexView({
           id: "",
           name: `${base.name} · 副本`,
           builtin: false,
+          capabilities:
+            base.capabilities != null
+              ? { ...base.capabilities }
+              : base.builtin
+                ? resolveEffectivePresetCapabilities(base)
+                : null,
           description: "自定义剧场叙事卷轴预设",
         }
       : {
@@ -763,11 +927,12 @@ export function TheaterCodexView({
             topP: 0.95,
             maxTokens: 1800,
             contextBudgetChars: 24000,
+            contextBudgetTokens: null,
             stop: [],
           },
-          lorebookMaxEntries: 12,
-          lorebookMaxChars: 4800,
-          lorebookSemanticThreshold: 0.42,
+          lorebookMaxEntries: 32,
+          lorebookMaxChars: 24000,
+          lorebookSemanticThreshold: 0.8,
           lorebookRecursiveDepth: 2,
           prompts: [],
           regexScripts: [],
@@ -895,9 +1060,25 @@ export function TheaterCodexView({
   const handleSetGlobalPreset = async (id: string) => {
     setBusy(true);
     try {
+      let savedDraft = false;
+      if (presetDirtyRef.current && presetDraft && presetDraft.id === id) {
+        const saved = await theaterApi.savePreset(presetDraft);
+        const savedJson = JSON.stringify(saved);
+        lastLoadedPresetRef.current = { id: saved.id, json: savedJson };
+        setPresetDraft(JSON.parse(savedJson));
+        savedDraft = true;
+      }
       await theaterApi.setActivePreset(id);
       await reloadAll();
-      showFlash("已设为全局默认剧场预设");
+      const pinnedId = activeSession?.presetId;
+      if (pinnedId && pinnedId !== id) {
+        const pinnedName = presets.find((p) => p.id === pinnedId)?.name ?? pinnedId;
+        showFlash(
+          `已${savedDraft ? "保存修改并" : ""}设为全局默认（当前篇章仍锁定在「${pinnedName}」，点「跟随全局默认」可切换）`,
+        );
+      } else {
+        showFlash(savedDraft ? "已保存修改并设为全局默认剧场预设" : "已设为全局默认剧场预设");
+      }
     } catch (err) {
       showFlash(`设置失败：${String(err)}`);
     } finally {
@@ -909,15 +1090,53 @@ export function TheaterCodexView({
     if (!activeSession) return;
     setBusy(true);
     try {
+      let savedDraft = false;
+      if (presetDirtyRef.current && presetDraft && presetDraft.id === id) {
+        const saved = await theaterApi.savePreset(presetDraft);
+        const savedJson = JSON.stringify(saved);
+        lastLoadedPresetRef.current = { id: saved.id, json: savedJson };
+        setPresetDraft(JSON.parse(savedJson));
+        savedDraft = true;
+      }
       const updated = await theaterApi.updateSettings(activeSession.id, { presetId: id });
       onSessionUpdated?.(updated);
       await reloadAll();
-      showFlash("已为当前篇章切换叙事预设");
+      showFlash(savedDraft ? "已保存修改并应用于当前篇章" : "已为当前篇章切换叙事预设");
     } catch (err) {
       showFlash(`切换预设失败：${String(err)}`);
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleUnpinSessionPreset = async () => {
+    if (!activeSession) return;
+    setBusy(true);
+    try {
+      const updated = await theaterApi.updateSettings(activeSession.id, { presetId: null });
+      onSessionUpdated?.(updated);
+      await reloadAll();
+      showFlash("当前篇章已改为跟随全局默认预设");
+    } catch (err) {
+      showFlash(`取消单场预设锁定失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updatePresetRegexScriptAt = (
+    index: number,
+    patch: Partial<TheaterRegexScript>,
+  ) => {
+    setPresetDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        regexScripts: prev.regexScripts.map((rx, i) =>
+          i === index ? { ...rx, ...patch } : rx,
+        ),
+      };
+    });
   };
 
   const updatePromptBlock = (blockId: string, patch: Partial<TheaterPromptBlock>) => {
@@ -1075,10 +1294,10 @@ export function TheaterCodexView({
         name: "新编世界书典籍",
         description: "自定义世界观与词条设定",
         enabledGlobally: false,
-        useSemantic: true,
+        useSemantic: false,
         scanDepth: 8,
-        maxEntries: 12,
-        maxChars: 4800,
+        maxEntries: 32,
+        maxChars: 24000,
         entries: [],
         updatedAt: "",
       });
@@ -1173,10 +1392,49 @@ export function TheaterCodexView({
     }
   };
 
+  const handleToggleLinkedGvuRegexes = async (linkedIds: string[], enable: boolean) => {
+    if (linkedIds.length === 0) return;
+    setBusy(true);
+    try {
+      const idSet = new Set(linkedIds);
+      const targets = globalRegexScripts.filter((rx) => idSet.has(rx.id));
+      for (const rx of targets) {
+        if (rx.enabled !== enable) {
+          await theaterApi.saveRegexScript({ ...rx, enabled: enable });
+        }
+      }
+      await reloadAll();
+      showFlash(
+        enable
+          ? `已一键启用 ${targets.length} 条配套全局 [GVU] 正则`
+          : `已一键停用 ${targets.length} 条配套全局 [GVU] 正则`,
+      );
+    } catch (err) {
+      showFlash(`批量切换配套正则失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // ── Regex Actions ───────────────────────────────────────────────────
 
+  const effectiveRegexPreset = useMemo(() => {
+    if (presets.length === 0) return null;
+    const preferredId =
+      regexPresetId ||
+      selectedPresetId ||
+      activeSession?.presetId ||
+      activePresetId ||
+      presets[0].id;
+    return presets.find((p) => p.id === preferredId) ?? presets[0];
+  }, [presets, regexPresetId, selectedPresetId, activeSession?.presetId, activePresetId]);
+
   const currentRegexList =
-    regexScope === "card" && activeCard ? (activeCard.regexScripts ?? []) : globalRegexScripts;
+    regexScope === "card" && activeCard
+      ? (activeCard.regexScripts ?? [])
+      : regexScope === "preset" && effectiveRegexPreset
+        ? (effectiveRegexPreset.regexScripts ?? [])
+        : globalRegexScripts;
 
   const handleSaveRegex = async () => {
     if (!editingRegex) return;
@@ -1189,6 +1447,13 @@ export function TheaterCodexView({
         if (idx >= 0) list[idx] = withId;
         else list.push(withId);
         await theaterApi.updateCardRegex(activeCard.id, list);
+      } else if (regexScope === "preset" && effectiveRegexPreset) {
+        const list = [...(effectiveRegexPreset.regexScripts ?? [])];
+        const idx = list.findIndex((r) => r.id === editingRegex.id);
+        const withId = editingRegex.id ? editingRegex : { ...editingRegex, id: makeClientId("rx") };
+        if (idx >= 0) list[idx] = withId;
+        else list.push(withId);
+        await theaterApi.savePreset({ ...effectiveRegexPreset, regexScripts: list });
       } else {
         await theaterApi.saveRegexScript(editingRegex);
       }
@@ -1208,6 +1473,9 @@ export function TheaterCodexView({
       if (regexScope === "card" && activeCard) {
         const next = (activeCard.regexScripts ?? []).filter((r) => r.id !== scriptId);
         await theaterApi.updateCardRegex(activeCard.id, next);
+      } else if (regexScope === "preset" && effectiveRegexPreset) {
+        const next = (effectiveRegexPreset.regexScripts ?? []).filter((r) => r.id !== scriptId);
+        await theaterApi.savePreset({ ...effectiveRegexPreset, regexScripts: next });
       } else {
         await theaterApi.deleteRegexScript(scriptId);
       }
@@ -1442,92 +1710,122 @@ export function TheaterCodexView({
               </GrimoireButton>
             </div>
 
-            <div className="mb-2 relative">
+            <div className="mb-1.5 relative">
               <input
                 type="search"
                 value={presetFilterQuery}
                 onChange={(e) => setPresetFilterQuery(e.target.value)}
-                placeholder="筛选预设卷名…"
+                placeholder="筛选预设卷名或专用标记…"
                 aria-label="筛选叙事预设"
                 className={`${inputCls} !py-1 text-[11.5px]`}
               />
             </div>
 
+            <div className="mb-2 flex flex-wrap gap-1">
+              {(
+                [
+                  ["all", "全部"],
+                  ["general", "通用"],
+                  ["dedicated", "专用"],
+                  ["spreset", "SPreset"],
+                  ["scripted", "含脚本"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setPresetCategoryFilter(key)}
+                  className={`rounded-full border px-1.5 py-[1px] text-[10px] transition-colors cursor-pointer ${
+                    presetCategoryFilter === key
+                      ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#862D3A]"
+                      : "border-[#DFCFAF] bg-[#FBF6EA]/70 text-[#7A6347] hover:border-[#C5A265]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             <div className="min-h-0 flex-1 divide-y divide-[#E4D5B8]/70 overflow-y-auto pr-0.5">
               {(() => {
                 const q = presetFilterQuery.trim().toLowerCase();
-                const visiblePresets = q
-                  ? presets.filter((p) => p.name.toLowerCase().includes(q))
-                  : presets;
+                const visiblePresets = presets.filter((p) => {
+                  const cls = classifyTheaterPreset(p);
+                  if (presetCategoryFilter === "general" && cls.isDedicated) return false;
+                  if (presetCategoryFilter === "dedicated" && !cls.isDedicated) return false;
+                  if (presetCategoryFilter === "spreset" && !cls.hasSpreset) return false;
+                  if (presetCategoryFilter === "scripted" && cls.helperScriptCount === 0) {
+                    return false;
+                  }
+                  if (!q) return true;
+                  const hay = [
+                    p.name,
+                    cls.effectiveScopeTag,
+                    ...cls.badges.map((b) => b.label),
+                  ]
+                    .join(" ")
+                    .toLowerCase();
+                  return hay.includes(q);
+                });
                 if (visiblePresets.length === 0) {
                   return (
                     <div className="px-2 py-4 text-center text-[11.5px] text-[#8B7659]">
-                      未找到包含「{presetFilterQuery.trim()}」的预设
+                      当前筛选条件下无匹配预设
                     </div>
                   );
                 }
                 return visiblePresets.map((p) => {
-                const selected = p.id === selectedPresetId;
-                const isGlobal = p.id === activePresetId;
-                const isSession = activeSession?.presetId === p.id;
-                const metaParts: string[] = [];
-                if (p.builtin) metaParts.push("内置");
-                if (isGlobal) metaParts.push("全局默认");
-                metaParts.push(p.outputMode === "direct_narrative" ? "叙事直出" : "NDJSON");
-                const hasSpreset = Boolean(p.spreset);
-                const spresetOn = isSPresetRequestActive(p) || isSPresetOutputActive(p);
-                const enabledToolCount = Object.values(p.spreset?.toolBindings ?? {}).filter(
-                  (t) => t.enabled,
-                ).length;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setSelectedPresetId(p.id)}
-                    className={`w-full px-2.5 py-2.5 text-left transition-colors cursor-pointer ${
-                      selected
-                        ? "bg-[#F2E3D4]/75 shadow-[inset_2px_0_0_#8E3535]"
-                        : "hover:bg-[#F5EBD7]/65"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
-                        {p.name}
-                      </span>
-                      {isSession && <span className="grimoire-stamp shrink-0">本场</span>}
-                    </div>
-                    <div className="mt-0.5 text-[10.5px] text-[#846E50]">
-                      {metaParts.join(" · ")}
-                      {p.sampling.maxTokens ? ` · ${p.sampling.maxTokens}t` : ""}
-                    </div>
-                    {(hasSpreset || p.regexScripts.length > 0) && (
-                      <div className="mt-1 flex flex-wrap items-center gap-1">
-                        {hasSpreset && (
-                          <span
-                            className={`rounded-full border px-1.5 py-[1px] text-[9.5px] ${
-                              spresetOn
-                                ? "border-[#9E3B49]/45 bg-[#F8E9E4] text-[#862D3A]"
-                                : "border-[#C5A265]/40 bg-[#F4EAD8] text-[#846E50]"
-                            }`}
-                          >
-                            {spresetOn ? "✦ SPreset" : "SPreset 旁路"}
-                          </span>
-                        )}
-                        {enabledToolCount > 0 && (
-                          <span className="rounded-full border border-[#38487E]/30 bg-[#EEF1FA] px-1.5 py-[1px] text-[9.5px] text-[#38487E]">
-                            工具 {enabledToolCount}
-                          </span>
-                        )}
-                        {p.regexScripts.length > 0 && (
-                          <span className="rounded-full border border-[#C5A265]/35 bg-[#FBF6EA] px-1.5 py-[1px] text-[9.5px] text-[#7A6347]">
-                            正则 {p.regexScripts.length}
-                          </span>
-                        )}
+                  const selected = p.id === selectedPresetId;
+                  const isGlobal = p.id === activePresetId;
+                  const isSession = activeSession?.presetId === p.id;
+                  const cls = classifyTheaterPreset(p);
+                  const metaParts: string[] = [];
+                  if (p.builtin) metaParts.push("内置");
+                  if (isGlobal) metaParts.push("全局默认");
+                  if (activeSession && !activeSession.presetId && isGlobal) {
+                    metaParts.push("本场跟随");
+                  }
+                  metaParts.push(p.outputMode === "direct_narrative" ? "叙事直出" : "NDJSON");
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectPreset(p.id)}
+                      className={`w-full px-2.5 py-2.5 text-left transition-colors cursor-pointer ${
+                        selected
+                          ? "bg-[#F2E3D4]/75 shadow-[inset_2px_0_0_#8E3535]"
+                          : "hover:bg-[#F5EBD7]/65"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
+                          {p.name}
+                        </span>
+                        {isSession && <span className="grimoire-stamp shrink-0">本场</span>}
                       </div>
-                    )}
-                  </button>
-                );
-              });
+                      <div className="mt-0.5 text-[10.5px] text-[#846E50]">
+                        {metaParts.join(" · ")}
+                        {p.sampling.maxTokens ? ` · ${p.sampling.maxTokens}t` : ""}
+                        {p.regexScripts.length > 0 ? ` · ${p.regexScripts.length}正` : ""}
+                      </div>
+                      {cls.badges.length > 0 && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {cls.badges.map((badge, bIdx) => (
+                            <span
+                              key={`${p.id}_b_${bIdx}`}
+                              title={badge.title}
+                              className={`rounded-full border px-1.5 py-[1px] text-[9.5px] ${assetBadgeToneClass(
+                                badge.tone,
+                              )}`}
+                            >
+                              {badge.label}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </button>
+                  );
+                });
               })()}
             </div>
           </div>
@@ -1571,11 +1869,24 @@ export function TheaterCodexView({
                       />
                     )}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetSubTab("regex")}
+                    className={`grimoire-subtab ${presetSubTab === "regex" ? "active" : ""}`}
+                  >
+                    <span className="text-[10px]">※</span>
+                    <span>预设正则 ({presetDraft.regexScripts.length})</span>
+                  </button>
                 </div>
                 <div className="pb-2 text-[10.5px] font-mono text-[#7C684C]">
                   T={formatCleanDecimal(presetDraft.sampling.temperature)} · max=
                   {presetDraft.sampling.maxTokens ?? "默认"} · 上下文
-                  {Math.round(presetDraft.sampling.contextBudgetChars / 1000)}k
+                  {typeof presetDraft.sampling.contextBudgetTokens === "number" &&
+                  presetDraft.sampling.contextBudgetTokens > 0
+                    ? `${Math.round(presetDraft.sampling.contextBudgetTokens / 1000)}k tok`
+                    : Number.isFinite(presetDraft.sampling.contextBudgetChars)
+                      ? `${Math.round(presetDraft.sampling.contextBudgetChars / 1000)}k 字`
+                      : "—"}
                 </div>
               </div>
 
@@ -1652,6 +1963,69 @@ export function TheaterCodexView({
                       </div>
                     </div>
 
+                    {/* Row 1b: Dedicated Scope Tag / Classification Badges */}
+                    {(() => {
+                      const draftCls = classifyTheaterPreset(presetDraft);
+                      return (
+                        <div className="rounded-[9px] border border-[#E2D2B4] bg-[#FBF6EA]/75 px-3 py-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="text-[11px] font-medium tracking-[0.04em] text-[#6D5A42]">
+                              专用标记 / 适用范围
+                            </label>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {draftCls.badges.map((badge, idx) => (
+                                <span
+                                  key={`draft_badge_${idx}`}
+                                  title={badge.title}
+                                  className={`rounded-full border px-2 py-[1px] text-[10px] ${assetBadgeToneClass(
+                                    badge.tone,
+                                  )}`}
+                                >
+                                  {badge.label}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <input
+                              className={`${inputCls} !max-w-[230px] !py-1 text-[11.5px]`}
+                              placeholder={
+                                draftCls.effectiveScopeTag
+                                  ? `留空将自动识别为「${draftCls.effectiveScopeTag}」`
+                                  : "例如：Gemini专用 / 专卡配套 / 通用"
+                              }
+                              value={presetDraft.scopeTag ?? ""}
+                              onChange={(e) =>
+                                setPresetDraft({ ...presetDraft, scopeTag: e.target.value })
+                              }
+                            />
+                            {PRESET_SCOPE_QUICK_OPTIONS.map((opt) => {
+                              const active = (presetDraft.scopeTag ?? "").trim() === opt;
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() =>
+                                    setPresetDraft({
+                                      ...presetDraft,
+                                      scopeTag: active ? "" : opt,
+                                    })
+                                  }
+                                  className={`rounded-full border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                                    active
+                                      ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#862D3A]"
+                                      : "border-[#DFCFAF] bg-[#FFFDF8] text-[#6E593F] hover:border-[#C5A265]"
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     {/* Row 2: Tactile Engraved Writing Style Plates */}
                     <div className="space-y-2">
                       <div className="grimoire-section-rule">
@@ -1702,6 +2076,7 @@ export function TheaterCodexView({
                                 topP: 0.95,
                                 maxTokens: 8192,
                                 contextBudgetChars: 48000,
+                                contextBudgetTokens: null,
                                 frequencyPenalty: 0,
                                 presencePenalty: 0,
                               },
@@ -1752,7 +2127,9 @@ export function TheaterCodexView({
                               ? "原生多角色（保留 system 破甲）"
                               : presetDraft.roleMerge === "strict_alternating"
                                 ? "严格 User/Assistant 交替"
-                                : "合并相邻同角色（会降级尾部 system）"}
+                                : presetDraft.roleMerge === "single_user"
+                                  ? "合并为单条 User"
+                                  : "合并相邻同角色（会降级尾部 system）"}
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -2251,7 +2628,7 @@ export function TheaterCodexView({
                             -2~2 · 鼓励新情节 0~0.25
                           </div>
                         </div>
-                        <div className="col-span-2">
+                        <div>
                           <label className="text-[10.5px] font-medium text-[#6B573F]">
                             上下文字符预算
                           </label>
@@ -2267,12 +2644,38 @@ export function TheaterCodexView({
                                 sampling: {
                                   ...presetDraft.sampling,
                                   contextBudgetChars: Math.max(4000, Number(e.target.value) || 24000),
+                                  contextBudgetTokens: null,
                                 },
                               })
                             }
                           />
                           <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
-                            省流 16k · 常规 24k~36k · 长记忆 60k+
+                            省流 16k · 常规 24k~36k · 长记忆 60k+（编辑后自动清空下方 Token 覆盖）
+                          </div>
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            上下文 Token 上限（可选）
+                          </label>
+                          <input
+                            type="number"
+                            step="1000"
+                            min="1000"
+                            placeholder="自动按字符估算"
+                            className={`${inputCls} font-mono`}
+                            value={presetDraft.sampling.contextBudgetTokens ?? ""}
+                            onChange={(e) =>
+                              setPresetDraft({
+                                ...presetDraft,
+                                sampling: {
+                                  ...presetDraft.sampling,
+                                  contextBudgetTokens: parseOptionalInt(e.target.value),
+                                },
+                              })
+                            }
+                          />
+                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                            直设真实 Token 预算（如 16000 / 32000 / 64000），优先于字符估算
                           </div>
                         </div>
                       </div>
@@ -2325,6 +2728,7 @@ export function TheaterCodexView({
                               <option value="native">保持原生多角色（推荐 OpenAI / DeepSeek，保留尾部 system 破甲）</option>
                               <option value="merge_consecutive">合并相邻同角色（会降级尾部 system 为 user）</option>
                               <option value="strict_alternating">严格 User/Assistant 交替</option>
+                              <option value="single_user">合并为单条 User（纯单消息兼容）</option>
                             </select>
                           </div>
                           <div>
@@ -2373,13 +2777,13 @@ export function TheaterCodexView({
                             <input
                               type="number"
                               min="1"
-                              max="60"
+                              max="120"
                               className={`${inputCls} font-mono`}
                               value={presetDraft.lorebookMaxEntries}
                               onChange={(e) =>
                                 setPresetDraft({
                                   ...presetDraft,
-                                  lorebookMaxEntries: Math.max(1, Number(e.target.value) || 12),
+                                  lorebookMaxEntries: Math.max(1, Number(e.target.value) || 32),
                                 })
                               }
                             />
@@ -2397,7 +2801,7 @@ export function TheaterCodexView({
                               onChange={(e) =>
                                 setPresetDraft({
                                   ...presetDraft,
-                                  lorebookMaxChars: Math.max(400, Number(e.target.value) || 4800),
+                                  lorebookMaxChars: Math.max(400, Number(e.target.value) || 24000),
                                 })
                               }
                             />
@@ -2426,8 +2830,106 @@ export function TheaterCodexView({
                         </div>
                       </div>
                     </div>
+
+                    {/* Explicit Prompt-Assembly Capabilities (`PresetPromptCapabilities`) */}
+                    <div className="lg:col-span-2 rounded-[9px] border border-[#DECBA8] bg-[#FBF6EA]/85 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] text-[#8E3535]">✦</span>
+                          <span className="text-[12px] font-semibold tracking-[0.04em] text-[#3A2C1D]">
+                            底层组装策略（显式能力开关）
+                          </span>
+                          <span className="rounded-full border border-[#D4BF99] bg-[#F4EBD7] px-2 py-[1px] text-[10px] text-[#7A6347]">
+                            {presetDraft.capabilities
+                              ? "已自定义策略"
+                              : presetDraft.builtin
+                                ? "跟随内置预设默认"
+                                : "跟随外部预设默认"}
+                          </span>
+                        </div>
+                        <GrimoireButton
+                          variant="parchment"
+                          size="xs"
+                          disabled={!presetDraft.capabilities}
+                          onClick={() =>
+                            setPresetDraft({
+                              ...presetDraft,
+                              capabilities: null,
+                            })
+                          }
+                        >
+                          恢复默认策略
+                        </GrimoireButton>
+                      </div>
+                      {(() => {
+                        const effectiveCaps = resolveEffectivePresetCapabilities(presetDraft);
+                        const updateCap = (
+                          key: keyof TheaterPresetPromptCapabilities,
+                          checked: boolean,
+                        ) => {
+                          setPresetDraft({
+                            ...presetDraft,
+                            capabilities: {
+                              ...effectiveCaps,
+                              [key]: checked,
+                            },
+                          });
+                        };
+                        const capItems: Array<{
+                          key: keyof TheaterPresetPromptCapabilities;
+                          label: string;
+                          hint: string;
+                        }> = [
+                          {
+                            key: "injectStageProtocol",
+                            label: "注入舞台演出标签与氛围指令",
+                            hint: "控制 # 舞台直出协议、@D1 舞台状态与续写锚点注入",
+                          },
+                          {
+                            key: "wrapMarkerHeaders",
+                            label: "自动包裹中文槽位标题",
+                            hint: "为角色档案、世界观设定等动态锚点补充中文 Markdown 标题",
+                          },
+                          {
+                            key: "preferRawHistory",
+                            label: "历史上下文保留原始标签",
+                            hint: "优先回传 rawOutput 原始文本（外部酒馆预设/思维链卡推荐开启）",
+                          },
+                          {
+                            key: "sinkDynamicLoreToTail",
+                            label: "动态绿灯世界书沉底至 @D1 保缓存",
+                            hint: "将非常驻关键词触发词条沉底至对话尾部，提高前缀 KV Cache 命中率",
+                          },
+                        ];
+                        return (
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {capItems.map((item) => (
+                              <label
+                                key={item.key}
+                                className="flex items-start gap-2 rounded-[7px] border border-[#E5D6B8]/85 bg-[#FFFDF8]/90 px-2.5 py-2 cursor-pointer hover:border-[#C8AD7E] transition-colors"
+                              >
+                                <GrimoireCheckbox
+                                  checked={effectiveCaps[item.key]}
+                                  onChange={(checked) => updateCap(item.key, checked)}
+                                  ariaLabel={item.label}
+                                  className="mt-0.5 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-[11.5px] font-medium text-[#2F2317]">
+                                    {item.label}
+                                  </div>
+                                  <div className="mt-0.5 text-[10px] leading-snug text-[#846E50]">
+                                    {item.hint}
+                                  </div>
+                                </div>
+                              </label>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    </div>
                   </div>
-                ) : (
+                ) : presetSubTab === "spreset" ? (
                   /* ── SUB-TAB 3: SPRESET EXTENSION & ISOLATED STORAGE ─────────── */
                   <div className="space-y-4">
                     {!presetDraft.spreset ? (
@@ -2520,10 +3022,25 @@ export function TheaterCodexView({
                                   </span>
                                 </div>
                                 <div className="mt-0.5 text-[11px] text-[#755F44]">
-                                  所有脚本仅在跨源隔离沙盒（<code className="font-mono text-[10.5px]">elaina-sandbox</code>）中按需执行，不注入宿主 DOM，不加载远程 URL；关闭后立即回退为原生纯槽位拼装（记得点击底部「保存卷轴修改」）。
+                                  所有脚本仅在跨源隔离沙盒（<code className="font-mono text-[10.5px]">elaina-sandbox</code>）中按需执行，不注入宿主 DOM，不加载远程 URL；关闭后立即回退为原生纯槽位拼装（记得点击「保存卷轴修改」生效）。
                                 </div>
                               </div>
                             </div>
+                            {presetDirty && (
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="rounded-full border border-[#C67B5C]/55 bg-[#FBF0EA] px-2 py-0.5 text-[10.5px] font-medium text-[#8C3726]">
+                                  有未保存改动
+                                </span>
+                                <GrimoireButton
+                                  variant="seal"
+                                  size="xs"
+                                  disabled={busy}
+                                  onClick={() => void handleSavePreset()}
+                                >
+                                  立即保存
+                                </GrimoireButton>
+                              </div>
+                            )}
                           </div>
 
                           {/* 4 Module Cards */}
@@ -2914,6 +3431,222 @@ export function TheaterCodexView({
                       );
                     })()}
                   </div>
+                ) : (
+                  /* ── SUB-TAB 4: PRESET-LEVEL REGEX SCRIPTS ───────────────────── */
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DECBA8] pb-2">
+                      <div>
+                        <span className="text-[12.5px] font-semibold tracking-[0.04em] text-[#3A2C1D]">
+                          ※ 预设内置正则脚本
+                        </span>
+                        <span className="ml-2 text-[11px] text-[#8B7658]">
+                          启用 {presetDraft.regexScripts.filter((r) => r.enabled).length}/
+                          {presetDraft.regexScripts.length} 项 · 勾选或编辑后点底部「保存卷轴修改」生效
+                        </span>
+                      </div>
+                      <input
+                        type="search"
+                        value={presetRegexSearch}
+                        onChange={(e) => setPresetRegexSearch(e.target.value)}
+                        placeholder="搜索正则名称或表达式…"
+                        className={`${inputCls} !w-52 !py-1 text-[11.5px]`}
+                      />
+                    </div>
+
+                    {presetDraft.regexScripts.length === 0 ? (
+                      <div className="rounded-[10px] border border-dashed border-[#D8C7A8] bg-[#FBF6EA]/70 p-6 text-center text-[12px] text-[#7A6448]">
+                        当前预设未绑定任何正则脚本。
+                      </div>
+                    ) : (() => {
+                      const q = presetRegexSearch.trim().toLowerCase();
+                      const indexed = presetDraft.regexScripts.map((rx, origIdx) => ({
+                        rx,
+                        origIdx,
+                        rowKey: rx.id ? `${rx.id}__${origIdx}` : `rx_idx_${origIdx}`,
+                      }));
+                      const filtered = q
+                        ? indexed.filter(
+                            ({ rx }) =>
+                              (rx.name ?? "").toLowerCase().includes(q) ||
+                              (rx.findRegex ?? "").toLowerCase().includes(q),
+                          )
+                        : indexed;
+                      if (filtered.length === 0) {
+                        return (
+                          <div className="rounded-[10px] border border-dashed border-[#D8C7A8] p-4 text-center text-[12px] text-[#8B7659]">
+                            未找到匹配「{presetRegexSearch.trim()}」的预设正则
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="space-y-2">
+                          {filtered.map(({ rx, origIdx, rowKey }) => {
+                            const expanded = expandedPresetRegexId === rowKey;
+                            const depthLabel =
+                              rx.minDepth != null || rx.maxDepth != null
+                                ? `深度 ${rx.minDepth ?? 0}..${rx.maxDepth ?? "∞"}`
+                                : null;
+                            return (
+                              <div
+                                key={rowKey}
+                                className={`rounded-[9px] border border-[#DFCEB0] bg-[#FFFDF8] transition-opacity ${
+                                  rx.enabled ? "" : "opacity-65"
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 px-3 py-2">
+                                  <GrimoireCheckbox
+                                    checked={rx.enabled}
+                                    onChange={(checked) =>
+                                      updatePresetRegexScriptAt(origIdx, { enabled: checked })
+                                    }
+                                    ariaLabel={`启用或停用正则 ${rx.name || rx.id}`}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedPresetRegexId(expanded ? null : rowKey)
+                                    }
+                                    className="min-w-0 flex-1 text-left cursor-pointer"
+                                  >
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
+                                        {rx.name || rx.id || `正则 #${origIdx + 1}`}
+                                      </span>
+                                      {rx.markdownOnly && (
+                                        <span className="rounded bg-[#F3E9D6] px-1.5 py-[1px] text-[10px] text-[#7A6347]">
+                                          仅展示
+                                        </span>
+                                      )}
+                                      {rx.promptOnly && (
+                                        <span className="rounded bg-[#EEF1FA] px-1.5 py-[1px] text-[10px] text-[#38487E]">
+                                          仅提示词
+                                        </span>
+                                      )}
+                                      {depthLabel && (
+                                        <span className="rounded bg-[#F8E9E4] px-1.5 py-[1px] font-mono text-[10px] text-[#862D3A]">
+                                          {depthLabel}
+                                        </span>
+                                      )}
+                                      {(rx.placement ?? []).map((pl) => (
+                                        <span
+                                          key={pl}
+                                          className="rounded border border-[#E4D5B8] px-1 py-[1px] font-mono text-[9.5px] text-[#8B7658]"
+                                        >
+                                          {pl}
+                                        </span>
+                                      ))}
+                                    </div>
+                                    <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#8B7658]">
+                                      {rx.findRegex}
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedPresetRegexId(expanded ? null : rowKey)
+                                    }
+                                    className="shrink-0 text-[11px] text-[#6D5A42] hover:text-[#2C2116] cursor-pointer"
+                                  >
+                                    {expanded ? "收起 ▴" : "详情 ▾"}
+                                  </button>
+                                </div>
+
+                                {expanded && (
+                                  <div className="space-y-2.5 border-t border-[#EAE0CA] bg-[#FAF5EA]/70 px-3 py-2.5">
+                                    <div>
+                                      <label className="mb-0.5 block text-[10.5px] text-[#6D5A42]">
+                                        匹配正则（Find Regex）
+                                      </label>
+                                      <input
+                                        className={`${inputCls} font-mono !text-[11px]`}
+                                        value={rx.findRegex}
+                                        onChange={(e) =>
+                                          updatePresetRegexScriptAt(origIdx, {
+                                            findRegex: e.target.value,
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="mb-0.5 block text-[10.5px] text-[#6D5A42]">
+                                        替换文本（Replace String，留空即删除匹配项）
+                                      </label>
+                                      <textarea
+                                        rows={4}
+                                        className="grimoire-ledger-area w-full font-mono !text-[11px] leading-relaxed resize-y"
+                                        value={rx.replaceString}
+                                        onChange={(e) =>
+                                          updatePresetRegexScriptAt(origIdx, {
+                                            replaceString: e.target.value,
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-4 text-[11.5px] text-[#4C3B28]">
+                                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          className={checkCls}
+                                          checked={rx.markdownOnly}
+                                          onChange={(e) =>
+                                            updatePresetRegexScriptAt(origIdx, {
+                                              markdownOnly: e.target.checked,
+                                            })
+                                          }
+                                        />
+                                        仅影响展示（markdownOnly）
+                                      </label>
+                                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          className={checkCls}
+                                          checked={rx.promptOnly}
+                                          onChange={(e) =>
+                                            updatePresetRegexScriptAt(origIdx, {
+                                              promptOnly: e.target.checked,
+                                            })
+                                          }
+                                        />
+                                        仅影响提示词（promptOnly）
+                                      </label>
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="text-[10.5px] text-[#7A664C]">minDepth</span>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          placeholder="无"
+                                          className={`${inputCls} !w-16 !py-0.5 font-mono text-[11px]`}
+                                          value={rx.minDepth ?? ""}
+                                          onChange={(e) =>
+                                            updatePresetRegexScriptAt(origIdx, {
+                                              minDepth: parseOptionalInt(e.target.value),
+                                            })
+                                          }
+                                        />
+                                        <span className="text-[10.5px] text-[#7A664C]">maxDepth</span>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          placeholder="无"
+                                          className={`${inputCls} !w-16 !py-0.5 font-mono text-[11px]`}
+                                          value={rx.maxDepth ?? ""}
+                                          onChange={(e) =>
+                                            updatePresetRegexScriptAt(origIdx, {
+                                              maxDepth: parseOptionalInt(e.target.value),
+                                            })
+                                          }
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 )}
               </div>
 
@@ -2923,7 +3656,7 @@ export function TheaterCodexView({
                   <GrimoireButton
                     variant="parchment"
                     size="sm"
-                    onClick={() => handleSetGlobalPreset(presetDraft.id)}
+                    onClick={() => void handleSetGlobalPreset(presetDraft.id)}
                     disabled={busy || !presetDraft.id || presetDraft.id === activePresetId}
                   >
                     设为全局默认
@@ -2932,10 +3665,21 @@ export function TheaterCodexView({
                     <GrimoireButton
                       variant="parchment"
                       size="sm"
-                      onClick={() => handleBindSessionPreset(presetDraft.id)}
+                      onClick={() => void handleBindSessionPreset(presetDraft.id)}
                       disabled={busy || !presetDraft.id || activeSession.presetId === presetDraft.id}
                     >
                       应用于当前篇章
+                    </GrimoireButton>
+                  )}
+                  {activeSession?.presetId && (
+                    <GrimoireButton
+                      variant="parchment"
+                      size="sm"
+                      onClick={() => void handleUnpinSessionPreset()}
+                      disabled={busy}
+                      title="取消当前篇章的预设锁定，改为自动跟随全局默认预设"
+                    >
+                      跟随全局默认
                     </GrimoireButton>
                   )}
                   {!presetDraft.builtin && (
@@ -2949,14 +3693,39 @@ export function TheaterCodexView({
                     </GrimoireButton>
                   )}
                 </div>
-                <GrimoireButton
-                  variant="seal"
-                  size="md"
-                  onClick={handleSavePreset}
-                  disabled={busy}
-                >
-                  保存卷轴修改
-                </GrimoireButton>
+                <div className="flex items-center gap-2">
+                  {presetDirty && savedSelectedPreset && (
+                    <>
+                      <span className="rounded-full border border-[#C67B5C]/55 bg-[#FBF0EA] px-2 py-0.5 text-[11px] font-medium text-[#8C3726]">
+                        未保存
+                      </span>
+                      <GrimoireButton
+                        variant="parchment"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => {
+                          const savedJson = JSON.stringify(savedSelectedPreset);
+                          lastLoadedPresetRef.current = {
+                            id: savedSelectedPreset.id,
+                            json: savedJson,
+                          };
+                          setPresetDraft(JSON.parse(savedJson));
+                          showFlash("已放弃未保存修改");
+                        }}
+                      >
+                        放弃修改
+                      </GrimoireButton>
+                    </>
+                  )}
+                  <GrimoireButton
+                    variant="seal"
+                    size="md"
+                    onClick={handleSavePreset}
+                    disabled={busy}
+                  >
+                    {presetDirty ? "保存卷轴修改 *" : "保存卷轴修改"}
+                  </GrimoireButton>
+                </div>
               </div>
             </div>
           ) : (
@@ -2993,19 +3762,45 @@ export function TheaterCodexView({
               </GrimoireButton>
             </div>
 
-            <div className="mb-2">
+            <div className="mb-1.5">
               <input
                 type="search"
                 value={wbFilterQuery}
                 onChange={(e) => setWbFilterQuery(e.target.value)}
-                placeholder="筛选世界书名称…"
+                placeholder="筛选世界书名称或专用标记…"
                 aria-label="筛选世界书"
                 className={`${inputCls} !py-1 text-[11.5px]`}
               />
             </div>
 
+            <div className="mb-2 flex flex-wrap gap-1">
+              {(
+                [
+                  ["all", "全部"],
+                  ["general", "通用"],
+                  ["card_bound", "专卡"],
+                  ["model_patch", "模型补丁"],
+                  ["gvu_plugin", "GVU插件"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setWbCategoryFilter(key)}
+                  className={`rounded-full border px-1.5 py-[1px] text-[10px] transition-colors cursor-pointer ${
+                    wbCategoryFilter === key
+                      ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#862D3A]"
+                      : "border-[#DFCFAF] bg-[#FBF6EA]/70 text-[#7A6347] hover:border-[#C5A265]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
               {activeCard &&
+                (wbCategoryFilter === "all" || wbCategoryFilter === "card_bound") &&
                 (!wbFilterQuery.trim() ||
                   `${activeCard.name} 内嵌世界书`
                     .toLowerCase()
@@ -3031,70 +3826,103 @@ export function TheaterCodexView({
 
               {(() => {
                 const q = wbFilterQuery.trim().toLowerCase();
-                const visibleWbs = q
-                  ? worldbooks.filter((wb) => wb.name.toLowerCase().includes(q))
-                  : worldbooks;
-                if (q && visibleWbs.length === 0 && !activeCard?.name.toLowerCase().includes(q)) {
+                const visibleWbs = worldbooks.filter((wb) => {
+                  const wbCls = classifyTheaterWorldbook(wb, globalRegexScripts);
+                  if (wbCategoryFilter === "general" && wbCls.isDedicated) return false;
+                  if (
+                    wbCategoryFilter !== "all" &&
+                    wbCategoryFilter !== "general" &&
+                    wbCls.category !== wbCategoryFilter
+                  ) {
+                    return false;
+                  }
+                  if (!q) return true;
+                  const hay = [
+                    wb.name,
+                    wbCls.effectiveScopeTag,
+                    ...wbCls.badges.map((b) => b.label),
+                  ]
+                    .join(" ")
+                    .toLowerCase();
+                  return hay.includes(q);
+                });
+                if (visibleWbs.length === 0 && (wbCategoryFilter !== "all" || (q && !activeCard?.name.toLowerCase().includes(q)))) {
                   return (
                     <div className="rounded-[8px] border border-dashed border-[#D8C7A8] p-3 text-center text-[11.5px] text-[#8B7659]">
-                      未找到包含「{wbFilterQuery.trim()}」的世界书
+                      当前筛选条件下无匹配世界书
                     </div>
                   );
                 }
                 return visibleWbs.map((wb) => {
-                const selected = selectedWbKey === wb.id;
-                const mounted = Boolean(activeSession?.worldbookIds?.includes(wb.id));
-                return (
-                  <div
-                    key={wb.id}
-                    className={`rounded-[8px] border px-2.5 py-2 transition-colors ${
-                      selected
-                        ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
-                        : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedWbKey(wb.id)}
-                      className="w-full text-left"
+                  const selected = selectedWbKey === wb.id;
+                  const mounted = Boolean(activeSession?.worldbookIds?.includes(wb.id));
+                  const wbCls = classifyTheaterWorldbook(wb, globalRegexScripts);
+                  return (
+                    <div
+                      key={wb.id}
+                      className={`rounded-[8px] border px-2.5 py-2 transition-colors ${
+                        selected
+                          ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
+                          : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
-                          {wb.name}
-                        </span>
-                        <span className="shrink-0 text-[10.5px] text-[#8A7557]">
-                          {wb.entries.length} 条
-                        </span>
-                      </div>
-                    </button>
-                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
-                      <div className="flex items-center gap-1">
-                        {wb.enabledGlobally && (
-                          <span className="rounded bg-[#E5EAF5] px-1.5 py-0.5 text-[#334A78]">
-                            全局激活
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWbKey(wb.id)}
+                        className="w-full text-left cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
+                            {wb.name}
                           </span>
-                        )}
-                        {wb.useSemantic && (
-                          <span className="rounded bg-[#EEE4D1] px-1.5 py-0.5 text-[#665239]">
-                            语义召回
+                          <span className="shrink-0 text-[10.5px] text-[#8A7557]">
+                            {wb.entries.length} 条
                           </span>
-                        )}
-                      </div>
-                      {activeSession && !wb.enabledGlobally && (
-                        <label className="inline-flex cursor-pointer items-center gap-1 text-[#7D2F2F]">
-                          <input
-                            type="checkbox"
-                            className={checkCls}
-                            checked={mounted}
-                            onChange={() => void handleToggleSessionWorldbook(wb.id)}
-                          />
-                          本场挂载
-                        </label>
+                        </div>
+                      </button>
+                      {wbCls.badges.length > 0 && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {wbCls.badges.map((badge, idx) => (
+                            <span
+                              key={`${wb.id}_b_${idx}`}
+                              title={badge.title}
+                              className={`rounded-full border px-1.5 py-[1px] text-[9.5px] ${assetBadgeToneClass(
+                                badge.tone,
+                              )}`}
+                            >
+                              {badge.label}
+                            </span>
+                          ))}
+                        </div>
                       )}
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
+                        <div className="flex items-center gap-1">
+                          {wb.enabledGlobally && (
+                            <span className="rounded bg-[#E5EAF5] px-1.5 py-0.5 text-[#334A78]">
+                              全局激活
+                            </span>
+                          )}
+                          {wb.useSemantic && (
+                            <span className="rounded bg-[#EEE4D1] px-1.5 py-0.5 text-[#665239]">
+                              语义召回
+                            </span>
+                          )}
+                        </div>
+                        {activeSession && !wb.enabledGlobally && (
+                          <label className="inline-flex cursor-pointer items-center gap-1 text-[#7D2F2F]">
+                            <input
+                              type="checkbox"
+                              className={checkCls}
+                              checked={mounted}
+                              onChange={() => void handleToggleSessionWorldbook(wb.id)}
+                            />
+                            本场挂载
+                          </label>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              });
+                  );
+                });
               })()}
 
               {worldbooks.length === 0 && !activeCard && (
@@ -3111,52 +3939,162 @@ export function TheaterCodexView({
               {/* Worldbook top config bar */}
               <div className="space-y-2 border-b border-[#E4D5B8] bg-[#F7EFE0]/70 p-3">
                 {wbDraft ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      className={`${inputCls} max-w-[240px] font-medium`}
-                      value={wbDraft.name}
-                      onChange={(e) => setWbDraft({ ...wbDraft, name: e.target.value })}
-                      placeholder="世界书名称"
-                    />
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#4C3B28]">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <input
-                        type="checkbox"
-                        className={checkCls}
-                        checked={wbDraft.enabledGlobally}
-                        onChange={(e) =>
-                          setWbDraft({ ...wbDraft, enabledGlobally: e.target.checked })
-                        }
+                        className={`${inputCls} max-w-[240px] font-medium`}
+                        value={wbDraft.name}
+                        onChange={(e) => setWbDraft({ ...wbDraft, name: e.target.value })}
+                        placeholder="世界书名称"
                       />
-                      全局常驻激活
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#4C3B28]">
-                      <input
-                        type="checkbox"
-                        className={checkCls}
-                        checked={wbDraft.useSemantic}
-                        onChange={(e) =>
-                          setWbDraft({ ...wbDraft, useSemantic: e.target.checked })
-                        }
-                      />
-                      启用本地 E5 语义召回
-                    </label>
-                    <div className="ml-auto flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleExportWorldbook(wbDraft.id, wbDraft.name)}
-                        className={btnInk}
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#4C3B28]">
+                        <input
+                          type="checkbox"
+                          className={checkCls}
+                          checked={wbDraft.enabledGlobally}
+                          onChange={(e) =>
+                            setWbDraft({ ...wbDraft, enabledGlobally: e.target.checked })
+                          }
+                        />
+                        全局常驻激活
+                      </label>
+                      <label
+                        className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#4C3B28]"
+                        title="默认关闭（推荐关键词/正则确定性匹配）。开启后使用本地 E5 语义召回，Rust 引擎有效相似度下限为 0.80。"
                       >
-                        导出 JSON
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteWorldbook(wbDraft.id)}
-                        disabled={busy}
-                        className="rounded-[7px] border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1.5 text-[12px] text-[#9A3535] hover:bg-[#F5E0DC]"
-                      >
-                        删除
-                      </button>
+                        <input
+                          type="checkbox"
+                          className={checkCls}
+                          checked={wbDraft.useSemantic}
+                          onChange={(e) =>
+                            setWbDraft({ ...wbDraft, useSemantic: e.target.checked })
+                          }
+                        />
+                        启用本地 E5 语义召回（阈值 ≥ 0.80）
+                      </label>
+                      <div className="ml-auto flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleExportWorldbook(wbDraft.id, wbDraft.name)}
+                          className={btnInk}
+                        >
+                          导出 JSON
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteWorldbook(wbDraft.id)}
+                          disabled={busy}
+                          className="rounded-[7px] border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1.5 text-[12px] text-[#9A3535] hover:bg-[#F5E0DC]"
+                        >
+                          删除
+                        </button>
+                      </div>
                     </div>
+
+                    {(() => {
+                      const draftWbCls = classifyTheaterWorldbook(wbDraft, globalRegexScripts);
+                      const linkedTotal = draftWbCls.linkedGlobalRegexIds.length;
+                      const linkedEnabled = draftWbCls.linkedGlobalRegexEnabledCount;
+                      return (
+                        <>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-medium text-[#6D5A42]">
+                              专用标记：
+                            </span>
+                            <input
+                              className={`${inputCls} !max-w-[200px] !py-1 text-[11.5px]`}
+                              placeholder={
+                                draftWbCls.effectiveScopeTag
+                                  ? `留空自动识别：${draftWbCls.effectiveScopeTag}`
+                                  : "如：专卡配套 / 模型专用补丁"
+                              }
+                              value={wbDraft.scopeTag ?? ""}
+                              onChange={(e) =>
+                                setWbDraft({ ...wbDraft, scopeTag: e.target.value })
+                              }
+                            />
+                            {WORLDBOOK_SCOPE_QUICK_OPTIONS.map((opt) => {
+                              const active = (wbDraft.scopeTag ?? "").trim() === opt;
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() =>
+                                    setWbDraft({
+                                      ...wbDraft,
+                                      scopeTag: active ? "" : opt,
+                                    })
+                                  }
+                                  className={`rounded-full border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                                    active
+                                      ? "border-[#9E3B49]/55 bg-[#F8E9E4] font-medium text-[#862D3A]"
+                                      : "border-[#DFCFAF] bg-[#FFFDF8] text-[#6E593F] hover:border-[#C5A265]"
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {linkedTotal > 0 && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#9E3B49]/35 bg-[#F8E9E4]/75 px-2.5 py-1.5 text-[11.5px] text-[#7D2B36]">
+                              <span>
+                                ✦ 检测到 GVU 系统包
+                                {draftWbCls.gvuNamespace ? `（${draftWbCls.gvuNamespace}）` : ""}
+                                ：已关联 <strong>{linkedTotal}</strong> 条全局正则，当前启用{" "}
+                                <strong>
+                                  {linkedEnabled}/{linkedTotal}
+                                </strong>{" "}
+                                条
+                                {linkedEnabled < linkedTotal ? "（需启用配套正则才可解析变量标签）" : ""}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {linkedEnabled < linkedTotal ? (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleToggleLinkedGvuRegexes(
+                                        draftWbCls.linkedGlobalRegexIds,
+                                        true,
+                                      )
+                                    }
+                                    className="rounded border border-[#9E3B49]/50 bg-[#8E3535] px-2 py-0.5 text-[11px] font-medium text-[#FFFDF8] hover:bg-[#772A2A] cursor-pointer"
+                                  >
+                                    一键启用全部配套正则
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleToggleLinkedGvuRegexes(
+                                        draftWbCls.linkedGlobalRegexIds,
+                                        false,
+                                      )
+                                    }
+                                    className="rounded border border-[#C5A265]/55 bg-[#FFFDF8] px-2 py-0.5 text-[11px] text-[#6D563B] hover:bg-[#F5EBD7] cursor-pointer"
+                                  >
+                                    一键停用配套正则
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRegexScope("global");
+                                    setSection("regex");
+                                  }}
+                                  className="rounded border border-[#C5A265]/45 bg-[#FFFDF8] px-2 py-0.5 text-[11px] text-[#6D563B] hover:bg-[#F5EBD7] cursor-pointer"
+                                >
+                                  去正则页查看
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <div className="text-[12.5px] font-medium text-[#3A2C1D]">
@@ -3483,33 +4421,71 @@ export function TheaterCodexView({
       {section === "regex" && (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[260px_minmax(0,1fr)]">
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
-            {activeCard && (
-              <div className="mb-2 flex rounded-[7px] border border-[#DFCEAE] bg-[#F5ECDB] p-0.5 text-[11.5px]">
+            <div className="mb-2 flex rounded-[7px] border border-[#DFCEAE] bg-[#F5ECDB] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setRegexScope("global");
+                  setEditingRegex(null);
+                }}
+                className={`flex-1 rounded-[5px] py-1 cursor-pointer ${
+                  regexScope === "global"
+                    ? "bg-[#FFFDF8] font-medium text-[#7F2A2A]"
+                    : "text-[#6D5A42]"
+                }`}
+              >
+                全局 ({globalRegexScripts.length})
+              </button>
+              {presets.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
-                    setRegexScope("global");
+                    setRegexScope("preset");
                     setEditingRegex(null);
                   }}
-                  className={`flex-1 rounded-[5px] py-1 ${
-                    regexScope === "global" ? "bg-[#FFFDF8] font-medium text-[#7F2A2A]" : "text-[#6D5A42]"
+                  className={`flex-1 rounded-[5px] py-1 cursor-pointer ${
+                    regexScope === "preset"
+                      ? "bg-[#FFFDF8] font-medium text-[#7F2A2A]"
+                      : "text-[#6D5A42]"
                   }`}
                 >
-                  全局正则 ({globalRegexScripts.length})
+                  预设正则 ({effectiveRegexPreset?.regexScripts?.length ?? 0})
                 </button>
+              )}
+              {activeCard && (
                 <button
                   type="button"
                   onClick={() => {
                     setRegexScope("card");
                     setEditingRegex(null);
                   }}
-                  className={`flex-1 rounded-[5px] py-1 ${
-                    regexScope === "card" ? "bg-[#FFFDF8] font-medium text-[#7F2A2A]" : "text-[#6D5A42]"
+                  className={`flex-1 rounded-[5px] py-1 cursor-pointer ${
+                    regexScope === "card"
+                      ? "bg-[#FFFDF8] font-medium text-[#7F2A2A]"
+                      : "text-[#6D5A42]"
                   }`}
                 >
-                  卡片正则 ({activeCard.regexScripts?.length ?? 0})
+                  卡片 ({activeCard.regexScripts?.length ?? 0})
                 </button>
-              </div>
+              )}
+            </div>
+
+            {regexScope === "preset" && presets.length > 0 && (
+              <select
+                value={effectiveRegexPreset?.id ?? ""}
+                onChange={(e) => {
+                  setRegexPresetId(e.target.value);
+                  setEditingRegex(null);
+                }}
+                aria-label="选择要查看正则的叙事预设"
+                className={`${inputCls} mb-2 !py-1 !text-[11.5px]`}
+              >
+                {presets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.regexScripts.length})
+                  </option>
+                ))}
+              </select>
             )}
 
             <button
@@ -3533,30 +4509,54 @@ export function TheaterCodexView({
             </button>
 
             <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
-              {currentRegexList.map((rx) => (
-                <button
-                  key={rx.id}
-                  type="button"
-                  onClick={() => setEditingRegex(JSON.parse(JSON.stringify(rx)))}
-                  className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors ${
-                    editingRegex?.id === rx.id
-                      ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
-                      : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
-                  } ${!rx.enabled ? "opacity-60" : ""}`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
-                      {rx.name || rx.id}
-                    </span>
-                    <span className="text-[10px] text-[#8A7557]">
-                      {rx.enabled ? "启用" : "停用"}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#8B7658]">
-                    {rx.findRegex}
-                  </div>
-                </button>
-              ))}
+              {currentRegexList.map((rx) => {
+                const attr =
+                  regexScope === "global"
+                    ? classifyGlobalRegexScript(rx, worldbooks)
+                    : null;
+                return (
+                  <button
+                    key={rx.id}
+                    type="button"
+                    onClick={() => setEditingRegex(JSON.parse(JSON.stringify(rx)))}
+                    className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                      editingRegex?.id === rx.id
+                        ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
+                        : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
+                    } ${!rx.enabled ? "opacity-65" : ""}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
+                        {rx.name || rx.id}
+                      </span>
+                      <span
+                        className={`shrink-0 text-[10px] ${
+                          rx.enabled ? "text-[#2E6B4E] font-medium" : "text-[#8A7557]"
+                        }`}
+                      >
+                        {rx.enabled ? "启用" : "停用"}
+                      </span>
+                    </div>
+                    {attr && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <span
+                          className={`rounded-full border px-1.5 py-[1px] text-[9.5px] ${assetBadgeToneClass(
+                            attr.tone,
+                          )}`}
+                        >
+                          {attr.label}
+                        </span>
+                        <span className="rounded-full border border-[#DFCFAF] bg-[#FBF6EA] px-1.5 py-[1px] text-[9.5px] text-[#7A6347]">
+                          {attr.directionLabel}
+                        </span>
+                      </div>
+                    )}
+                    <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#8B7658]">
+                      {rx.findRegex}
+                    </div>
+                  </button>
+                );
+              })}
               {currentRegexList.length === 0 && (
                 <div className="rounded-[8px] border border-dashed border-[#D8C7A8] p-3 text-center text-[12px] text-[#8B7659]">
                   暂无正则脚本（导入含 extensions.regex_scripts 的酒馆卡会自动解析至此）。
@@ -3644,6 +4644,24 @@ export function TheaterCodexView({
                     />
                     历史上下文发送前
                   </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1">
+                    <input
+                      type="checkbox"
+                      className={checkCls}
+                      checked={editingRegex.placement.includes("world_info")}
+                      onChange={() => toggleRegexPlacement("world_info")}
+                    />
+                    世界书
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1">
+                    <input
+                      type="checkbox"
+                      className={checkCls}
+                      checked={editingRegex.placement.includes("reasoning")}
+                      onChange={() => toggleRegexPlacement("reasoning")}
+                    />
+                    思维链
+                  </label>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#4C3B28]">
@@ -3719,6 +4737,12 @@ export function TheaterCodexView({
                     type="button"
                     onClick={() => {
                       updateTypography(createDefaultTypographyConfig());
+                      void theaterApi
+                        .setTypographyGuide(false)
+                        .then(() => reloadAll())
+                        .catch(() => {
+                          /* non-fatal */
+                        });
                       showFlash("已恢复默认「四墨典籍」排版");
                     }}
                     className={btnInk}
@@ -4015,20 +5039,6 @@ export function TheaterCodexView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[#E8DAC0] pt-2">
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#4C3B28]">
-                      <input
-                        type="checkbox"
-                        className={checkCls}
-                        checked={typography.showLeftStatusPanel}
-                        onChange={(e) =>
-                          updateTypography({
-                            ...typography,
-                            showLeftStatusPanel: e.target.checked,
-                          })
-                        }
-                      />
-                      左手页扉页收纳状态栏与人物档案
-                    </label>
                     <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#4C3B28]">
                       <input
                         type="checkbox"
@@ -4463,6 +5473,7 @@ export function TheaterCodexView({
                       modelProfileDraft.frequencyPenalty,
                       modelProfileDraft.presencePenalty,
                       modelProfileDraft.contextBudgetChars,
+                      modelProfileDraft.contextBudgetTokens,
                       modelProfileDraft.roleMergeStrategy,
                       modelProfileDraft.prefillMode,
                       modelProfileDraft.includeStreamUsage,
@@ -4731,6 +5742,25 @@ export function TheaterCodexView({
                               setModelProfileDraft({
                                 ...modelProfileDraft,
                                 contextBudgetChars: parseOptionalInt(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            上下文预算（Token）
+                          </label>
+                          <input
+                            type="number"
+                            step="1000"
+                            min="1000"
+                            className={`${inputCls} font-mono`}
+                            placeholder="跟随预设"
+                            value={modelProfileDraft.contextBudgetTokens ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                contextBudgetTokens: parseOptionalInt(e.target.value),
                               })
                             }
                           />

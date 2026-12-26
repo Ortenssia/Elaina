@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use crate::engine::dialogue_engine::DialogueEngine;
 use crate::engine::multimodal_engine::MultimodalEngine;
+#[cfg(feature = "postgres")]
 use crate::infra::database::postgres::PostgresDatabase;
+#[cfg(feature = "postgres")]
 use crate::infra::database::postgres_memory::PostgresMemoryRepository;
 use crate::infra::database::sqlite_memory::SqliteMemoryRepository;
 use crate::infra::database::MemoryRepo;
@@ -69,18 +71,28 @@ fn open_memory_repository(
         && !trimmed.eq_ignore_ascii_case("sqlite");
 
     if use_postgres {
-        let database = Arc::new(PostgresDatabase::from_env()?);
-        let database_health = database.health_snapshot()?;
-        tracing::info!(
-            database = %database_health["database"],
-            user = %database_health["user"],
-            server_version = %database_health["server_version"],
-            migration_count = %database_health["migration_count"],
-            "PostgreSQL persistence authority is ready"
-        );
-        let repo = Arc::new(PostgresMemoryRepository::new(database));
-        Ok((repo.clone() as Arc<dyn MemoryRepo>, repo as Arc<dyn AppObject>))
-    } else {
+        #[cfg(feature = "postgres")]
+        {
+            let database = Arc::new(PostgresDatabase::from_env()?);
+            let database_health = database.health_snapshot()?;
+            tracing::info!(
+                database = %database_health["database"],
+                user = %database_health["user"],
+                server_version = %database_health["server_version"],
+                migration_count = %database_health["migration_count"],
+                "PostgreSQL persistence authority is ready"
+            );
+            let repo = Arc::new(PostgresMemoryRepository::new(database));
+            return Ok((repo.clone() as Arc<dyn MemoryRepo>, repo as Arc<dyn AppObject>));
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            return Err(crate::AppError::Unsupported(
+                "PostgreSQL persistence is disabled on this build; omit ELAINA_DATABASE_URL or use sqlite://".into(),
+            ));
+        }
+    }
+    {
         let sqlite_path = if let Some(rest) = trimmed.strip_prefix("sqlite://") {
             let p = rest.trim();
             if p.is_empty() {
@@ -369,11 +381,12 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     ));
     registry.register_object(dialogue_engine.clone() as Arc<dyn AppObject>)?;
 
-    let multimodal_engine = Arc::new(MultimodalEngine::spawn(
+    let multimodal_engine = Arc::new(MultimodalEngine::spawn_with_audio_lease(
         tts_service.clone(),
         asr_service.clone(),
         vision_service.clone(),
         event_bus.clone(),
+        runtime.audio_surface_lease(),
     ));
     dialogue_service.attach_speech_stream_sink(&multimodal_engine);
     registry.register_object(multimodal_engine.clone() as Arc<dyn AppObject>)?;
@@ -471,5 +484,85 @@ mod tests {
             object_ids.iter().any(|id| id == "window.main"),
             "missing registered window.main descriptor"
         );
+    }
+
+    #[tokio::test]
+    async fn multimodal_engine_suppresses_companion_speech_when_theater_holds_audio_lease() {
+        use crate::domain::stage::StageSurface;
+        use crate::interface::event_types::AppEvent;
+        use crate::interface::OperationStatus;
+        use crate::service::performance::AudioSurfaceLease;
+        use std::collections::HashSet;
+
+        let (event_bus, mut events) = EventBus::new(64);
+        let shared_config = Arc::new(std::sync::RwLock::new(
+            crate::infra::loader::config::RuntimeConfig::default(),
+        ));
+        let registry = Arc::new(ObjectRegistry::new());
+        let tts = Arc::new(TtsService::new(
+            shared_config.clone(),
+            Arc::new(String::new),
+            Arc::new(|| "elaina".to_string()),
+            registry,
+        ));
+        let asr = Arc::new(AsrService::new_shared(shared_config.clone()));
+        let vision = Arc::new(VisionService::new_shared(shared_config));
+        let lease = AudioSurfaceLease::new();
+        let theater_token = lease.acquire(StageSurface::Theater);
+
+        let engine = MultimodalEngine::spawn_with_audio_lease(
+            tts,
+            asr,
+            vision,
+            event_bus,
+            lease.clone(),
+        );
+
+        engine.synthesize_tracked(
+            "cmd_comp_1".into(),
+            "speech_comp_1".into(),
+            "你好，旅人。",
+            "Normal",
+            None,
+            "default".into(),
+            "companion".into(),
+            true,
+            Some("zh".into()),
+        );
+        engine
+            .begin_speech_stream(
+                "cmd_stream_1".into(),
+                "speech_stream_1".into(),
+                "turn_1".into(),
+                "default".into(),
+                "companion".into(),
+                "欢迎回来。".into(),
+                "zh".into(),
+                1,
+            )
+            .unwrap();
+        engine
+            .append_speech_beat("speech_stream_1", 1, "欢迎回来。", "Normal", 0)
+            .unwrap();
+        engine.commit_speech_stream("speech_stream_1").unwrap();
+
+        let mut cancelled_ids = HashSet::new();
+        while cancelled_ids.len() < 2 {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+                .await
+                .expect("expected cancelled lifecycle events")
+                .expect("event bus closed");
+            if let AppEvent::Object(obj) = event {
+                if obj.status == Some(OperationStatus::Cancelled) {
+                    if let Some(cid) = obj.correlation_id {
+                        cancelled_ids.insert(cid);
+                    }
+                }
+            }
+        }
+        assert!(cancelled_ids.contains("speech_comp_1"));
+        assert!(cancelled_ids.contains("speech_stream_1"));
+        assert!(lease.is_active(StageSurface::Theater, theater_token));
+        assert_eq!(lease.active_surface(), Some(StageSurface::Theater));
     }
 }

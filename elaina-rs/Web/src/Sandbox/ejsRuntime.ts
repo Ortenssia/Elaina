@@ -21,6 +21,7 @@ export interface EjsRuntimeBindings {
   getLastCharMessage?: () => string;
   getLorebookEntries?: () => EjsLoreEntry[];
   getPresetPrompt?: (nameOrId: string) => string;
+  onError?: (err: unknown, phase: string) => void;
 }
 
 function splitPath(p: unknown): string[] {
@@ -87,6 +88,91 @@ function getPath(obj: unknown, path: unknown, def?: unknown): unknown {
   return cur === undefined ? def : cur;
 }
 
+function setPath(obj: Record<string, unknown>, path: unknown, value: unknown): void {
+  const segs = splitPath(path);
+  if (segs.length === 0) return;
+  let cur: Record<string, unknown> = obj;
+  for (let i = 0; i < segs.length - 1; i++) {
+    const key = segs[i];
+    const next = cur[key];
+    if (!next || typeof next !== "object" || Array.isArray(next)) {
+      cur[key] = {};
+    }
+    cur = cur[key] as Record<string, unknown>;
+  }
+  cur[segs[segs.length - 1]] = value;
+}
+
+function coerceVar(val: unknown): unknown {
+  if (typeof val !== "string") return val;
+  const t = val.trim();
+  if (t === "true") return true;
+  if (t === "false") return false;
+  if (t !== "" && !Number.isNaN(Number(t)) && /^-?\d+(?:\.\d+)?$/.test(t)) return Number(t);
+  return val;
+}
+
+/**
+ * Quote- & comment-aware search for the closing `%>` of an EJS tag so JS string literals
+ * containing `%>` (e.g. `const s = "a %> b";`) never prematurely truncate the tag.
+ */
+function findEjsTagClose(template: string, start: number): number {
+  let i = start;
+  const len = template.length;
+  let quote: "'" | '"' | "`" | null = null;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  while (i < len) {
+    const ch = template[i];
+    const next = i + 1 < len ? template[i + 1] : "";
+
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      i += 1;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (quote !== null) {
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "%" && next === ">") {
+      return i;
+    }
+    if (ch === "/" && next === "/") {
+      inLineComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    }
+    i += 1;
+  }
+  return -1;
+}
 function createCompactLodash(): Record<string, unknown> {
   const iteratee = (fn: unknown): ((v: unknown, k?: unknown, c?: unknown) => unknown) => {
     if (typeof fn === "function") return fn as (v: unknown, k?: unknown, c?: unknown) => unknown;
@@ -264,7 +350,7 @@ function compileEjsBody(template: string): string {
     }
     if (lit) parts.push(`__print(${JSON.stringify(lit)});`);
 
-    const close = template.indexOf("%>", tagStart);
+    const close = findEjsTagClose(template, tagStart);
     if (close < 0) {
       parts.push(`__print(${JSON.stringify(template.slice(open))});`);
       break;
@@ -279,7 +365,7 @@ function compileEjsBody(template: string): string {
 
     const rawCode = template.slice(tagStart, codeEnd).trim();
     const code = rawCode.replace(
-      /\bawait\s+(getvar|setvar|getGlobalVar|setGlobalVar|getwi|getpreset|getPresetPrompt|getmessage|getChatMessage|getLastMessageId|matchKeys)\b/g,
+      /\bawait\s+(getvar|setvar|getGlobalVar|setGlobalVar|incvar|decvar|getwi|getpreset|getPresetPrompt|getmessage|getChatMessage|getChatMessages|getLastMessageId|substituteParams|matchKeys)\b/g,
       "$1",
     );
 
@@ -308,10 +394,22 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
     const char = bindings.getCharName();
     const user = bindings.getUserName();
     const winLodash = (globalThis as unknown as { _?: Record<string, unknown> })._;
-    const _ = winLodash && typeof winLodash === "object" ? winLodash : fallbackLodash;
+    const _ =
+      winLodash && (typeof winLodash === "function" || typeof winLodash === "object")
+        ? winLodash
+        : fallbackLodash;
+
+    const variablesView: Record<string, unknown> = { ...chatVars, stat_data: statData };
 
     const getvar = (path: string, opts?: { defaults?: unknown; default?: unknown }) => {
-      const def = opts && typeof opts === "object" ? (opts.defaults ?? opts.default) : undefined;
+      const def =
+        opts && typeof opts === "object"
+          ? "defaults" in opts
+            ? opts.defaults
+            : "default" in opts
+              ? opts.default
+              : undefined
+          : undefined;
       const key = String(path || "").trim();
       if (!key) return def;
       if (key === "stat_data") return statData;
@@ -319,24 +417,54 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
         const v = getPath(statData, key.slice("stat_data.".length), undefined);
         return v !== undefined ? v : def;
       }
-      if (key in chatVars) return chatVars[key];
-      if (key in globalVars) return globalVars[key];
+      if (key in chatVars) return coerceVar(chatVars[key]);
+      if (key in globalVars) return coerceVar(globalVars[key]);
       const fromStat = getPath(statData, key, undefined);
       return fromStat !== undefined ? fromStat : def;
     };
 
     const setvar = (path: string, val: unknown) => {
-      bindings.setVariable?.(String(path || ""), val, "chat");
+      const key = String(path || "").trim();
+      if (!key) return "";
+      if (key.startsWith("stat_data.") || key.startsWith("stat_data/")) {
+        const sub = key.slice("stat_data.".length);
+        setPath(statData, sub, val);
+      } else {
+        chatVars[key] = typeof val === "string" ? val : JSON.stringify(val);
+        variablesView[key] = val;
+      }
+      bindings.setVariable?.(key, val, "chat");
       return "";
     };
     const getGlobalVar = (path: string, opts?: { defaults?: unknown; default?: unknown }) => {
-      const def = opts && typeof opts === "object" ? (opts.defaults ?? opts.default) : undefined;
+      const def =
+        opts && typeof opts === "object"
+          ? "defaults" in opts
+            ? opts.defaults
+            : "default" in opts
+              ? opts.default
+              : undefined
+          : undefined;
       const key = String(path || "").trim();
-      return key in globalVars ? globalVars[key] : def;
+      return key in globalVars ? coerceVar(globalVars[key]) : def;
     };
     const setGlobalVar = (path: string, val: unknown) => {
-      bindings.setVariable?.(String(path || ""), val, "global");
+      const key = String(path || "").trim();
+      if (!key) return "";
+      globalVars[key] = typeof val === "string" ? val : JSON.stringify(val);
+      bindings.setVariable?.(key, val, "global");
       return "";
+    };
+    const incvar = (path: string, delta?: unknown) => {
+      const step = delta === undefined ? 1 : Number(delta);
+      const cur = Number(getvar(path, { defaults: 0 })) || 0;
+      const next = cur + (Number.isNaN(step) ? 1 : step);
+      setvar(path, next);
+      return next;
+    };
+    const decvar = (path: string, delta?: unknown) => {
+      const step = delta === undefined ? 1 : Number(delta);
+      return incvar(path, -(Number.isNaN(step) ? 1 : step));
     };
     const getmessage = (index?: number) => {
       if (history.length === 0) return "";
@@ -356,7 +484,17 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
       const lower = haystack.toLowerCase();
       return list.some((k) => {
         const s = String(k || "").trim();
-        return s ? lower.includes(s.toLowerCase()) : false;
+        if (!s) return false;
+        if (s.startsWith("/") && s.lastIndexOf("/") > 0) {
+          const lastSlash = s.lastIndexOf("/");
+          try {
+            const re = new RegExp(s.slice(1, lastSlash), s.slice(lastSlash + 1));
+            return re.test(haystack);
+          } catch {
+            // fall through to substring match
+          }
+        }
+        return lower.includes(s.toLowerCase());
       });
     };
     const getpreset = (nameOrId: string) =>
@@ -429,20 +567,99 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
         ? history[history.length - 1]
         : (lastUserMessage || lastCharMessage);
 
+    const substituteParams = (raw: unknown): string => {
+      let s = String(raw === null || raw === undefined ? "" : raw);
+      if (s.includes("{{")) {
+        s = s.replace(/\{\{([\s\S]*?)\}\}/g, (whole, inner: string) => {
+          const tok = String(inner || "").trim();
+          const low = tok.toLowerCase();
+          if (tok.startsWith("//")) return "";
+          if (low === "char") return String(char || "");
+          if (low === "user") return String(user || "");
+          if (low === "lastusermessage") return String(lastUserMessage || "");
+          if (low === "lastcharmessage") return String(lastCharMessage || "");
+          if (low === "lastmessage") return String(lastMessage || "");
+          if (low === "lastmessageid") return String(lastMessageId);
+          if (low === "newline") return "\n";
+          if (low.startsWith("getvar::")) {
+            const rest = tok.slice("getvar::".length);
+            const parts = rest.split("::");
+            const v = getvar(parts[0].trim(), {
+              defaults: parts.length > 1 ? parts.slice(1).join("::") : "",
+            });
+            return v === undefined || v === null ? "" : String(v);
+          }
+          if (low.startsWith("getglobalvar::")) {
+            const rest = tok.slice("getglobalvar::".length);
+            const parts = rest.split("::");
+            const v = getGlobalVar(parts[0].trim(), {
+              defaults: parts.length > 1 ? parts.slice(1).join("::") : "",
+            });
+            return v === undefined || v === null ? "" : String(v);
+          }
+          return whole;
+        });
+      }
+      if (s.includes("<")) {
+        s = s.replace(/<user>/gi, String(user || "")).replace(/<char>/gi, String(char || ""));
+      }
+      return s;
+    };
+
+    const getChatMessages = (range?: unknown) => {
+      const len = history.length;
+      if (len === 0) return [];
+      const makeMsg = (idx: number) => ({
+        message_id: idx,
+        message: String(history[idx] || ""),
+        mes: String(history[idx] || ""),
+      });
+      if (range === undefined || range === null || range === "") {
+        return history.map((_, idx) => makeMsg(idx));
+      }
+      if (typeof range === "number") {
+        const idx = range < 0 ? len + range : range;
+        return idx >= 0 && idx < len ? [makeMsg(idx)] : [];
+      }
+      const spec = substituteParams(String(range)).trim();
+      const rangeMatch = spec.match(/^(-?\d+)\s*-\s*(-?\d+)$/);
+      if (rangeMatch) {
+        let a = Number(rangeMatch[1]);
+        let b = Number(rangeMatch[2]);
+        if (a < 0) a = len + a;
+        if (b < 0) b = len + b;
+        const start = Math.max(0, Math.min(a, b));
+        const end = Math.min(len - 1, Math.max(a, b));
+        const out = [];
+        for (let i = start; i <= end; i++) out.push(makeMsg(i));
+        return out;
+      }
+      if (/^-?\d+$/.test(spec)) {
+        const n = Number(spec);
+        const idx = n < 0 ? len + n : n;
+        return idx >= 0 && idx < len ? [makeMsg(idx)] : [];
+      }
+      return history.map((_, idx) => makeMsg(idx));
+    };
+
     return {
       getvar,
       setvar,
       setLocalVar: setvar,
       getGlobalVar,
       setGlobalVar,
+      incvar,
+      decvar,
       getwi,
       getpreset,
       getPresetPrompt: getpreset,
       getmessage,
       getChatMessage: getmessage,
+      getChatMessages,
       getLastMessageId,
+      substituteParams,
       matchKeys,
-      variables: { ...chatVars, stat_data: statData },
+      variables: variablesView,
       stat_data: statData,
       char,
       user,
@@ -474,7 +691,8 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
       const fn = new Function("__print", "print", "echo", ...keys, body);
       fn(print, print, print, ...vals);
       return out;
-    } catch {
+    } catch (err) {
+      bindings.onError?.(err, "evalTemplateSync");
       return raw;
     }
   };
@@ -482,7 +700,34 @@ export function createEjsTemplateRuntime(bindings: EjsRuntimeBindings) {
   const evalTemplate = async (
     template: string,
     env?: Record<string, unknown>,
-  ): Promise<string> => evalTemplateSync(template, env);
+  ): Promise<string> => {
+    const raw = String(template ?? "");
+    if (!raw.includes("<%")) return raw;
+    const body = compileEjsBody(raw);
+    if (!/\bawait\b/.test(body)) {
+      return evalTemplateSync(raw, env);
+    }
+    try {
+      const merged = buildEnv(env);
+      let out = "";
+      const print = (...args: unknown[]) => {
+        for (const a of args) {
+          if (a !== null && a !== undefined) out += String(a);
+        }
+      };
+      const keys = Object.keys(merged);
+      const vals = keys.map((k) => (merged as Record<string, unknown>)[k]);
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+        ...args: string[]
+      ) => (...fnArgs: unknown[]) => Promise<unknown>;
+      const fn = new AsyncFunction("__print", "print", "echo", ...keys, body);
+      await fn(print, print, print, ...vals);
+      return out;
+    } catch (err) {
+      bindings.onError?.(err, "evalTemplate");
+      return raw;
+    }
+  };
 
   return {
     evalTemplate,

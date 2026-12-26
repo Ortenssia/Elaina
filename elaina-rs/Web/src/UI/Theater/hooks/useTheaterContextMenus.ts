@@ -108,23 +108,80 @@ export function useTheaterContextMenus({
   const handleManuscriptContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       if (e.shiftKey) return; // Shift + Right-Click opens native browser menu
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
+      const composedPath =
+        typeof e.nativeEvent?.composedPath === "function"
+          ? e.nativeEvent.composedPath()
+          : [e.target];
+      const textInputTypes = new Set([
+        "",
+        "text",
+        "search",
+        "url",
+        "tel",
+        "email",
+        "password",
+        "number",
+      ]);
+
+      let traversedShadowRoot: ShadowRoot | null = null;
+      for (const node of composedPath) {
+        if (node instanceof ShadowRoot && !traversedShadowRoot) {
+          traversedShadowRoot = node;
+          continue;
+        }
+        // Let `useTheaterEditContextMenu` handle images (including inline CG / Shadow DOM images)
+        if (node instanceof HTMLImageElement) {
+          return;
+        }
+        if (node instanceof HTMLElement) {
+          if (
+            node.tagName === "TEXTAREA" ||
+            node.isContentEditable ||
+            (node instanceof HTMLInputElement &&
+              textInputTypes.has((node.type || "").toLowerCase()))
+          ) {
+            return;
+          }
+        }
       }
+
+      const isNodeInsideManuscript = (node: Node | null): boolean => {
+        const root = manuscriptScrollRef.current;
+        if (!root || !node) return false;
+        let cur: Node | null = node;
+        while (cur) {
+          if (cur === root) return true;
+          if (cur.parentNode) {
+            cur = cur.parentNode;
+          } else if (cur instanceof ShadowRoot) {
+            cur = cur.host;
+          } else {
+            break;
+          }
+        }
+        return false;
+      };
+
+      const shadowSel =
+        traversedShadowRoot &&
+        typeof (
+          traversedShadowRoot as ShadowRoot & { getSelection?: () => Selection | null }
+        ).getSelection === "function"
+          ? (
+              traversedShadowRoot as ShadowRoot & { getSelection?: () => Selection | null }
+            ).getSelection?.() ?? null
+          : null;
+      const docSel = window.getSelection();
+      const shadowSelectedText =
+        shadowSel && !shadowSel.isCollapsed ? shadowSel.toString().trim() : "";
+      const docSelectedText =
+        docSel && !docSel.isCollapsed && isNodeInsideManuscript(docSel.anchorNode)
+          ? docSel.toString().trim()
+          : "";
+      const selectedText = shadowSelectedText || docSelectedText;
+
       e.preventDefault();
       e.stopPropagation();
-
-      const sel = window.getSelection();
-      const selectedText =
-        sel && !sel.isCollapsed && manuscriptScrollRef.current?.contains(sel.anchorNode)
-          ? sel.toString().trim()
-          : "";
 
       if (selectedText) {
         setSelectionAnchor(null);

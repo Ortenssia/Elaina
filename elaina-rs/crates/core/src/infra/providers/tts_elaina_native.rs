@@ -1,6 +1,9 @@
+#[cfg(feature = "local-tts")]
 use std::path::PathBuf;
+#[cfg(feature = "local-tts")]
 use std::sync::OnceLock;
 
+#[cfg(feature = "local-tts")]
 use elaina_tts_native::{
     discover_bundle, probe_runtime_capability, CapabilityStatus, ExecutionProviderPreference,
     NativeTtsConfig, NativeTtsStatus, OrtStockSbv2Backend, SynthesisRequest, TtsActorHandle,
@@ -9,7 +12,9 @@ use elaina_tts_native::{
 use futures::future::BoxFuture;
 use serde_json::json;
 
+#[cfg(feature = "local-tts")]
 use crate::infra::loader::config::{load_runtime_config, MAX_TTS_IDLE_UNLOAD_MINUTES};
+#[cfg(feature = "local-tts")]
 use crate::infra::loader::paths::get_project_root;
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::provider::{
@@ -17,8 +22,10 @@ use crate::interface::provider::{
 };
 use crate::Result;
 
+#[cfg(feature = "local-tts")]
 static SHARED_NATIVE_ACTOR: OnceLock<TtsActorHandle> = OnceLock::new();
 
+#[cfg(feature = "local-tts")]
 fn init_shared_actor() -> TtsActorHandle {
     let root = get_project_root();
     let custom_dir = std::env::var_os("ELAINA_NATIVE_TTS_DIR").map(PathBuf::from);
@@ -98,6 +105,7 @@ fn init_shared_actor() -> TtsActorHandle {
     TtsActorHandle::spawn(tts_cfg, bundle, UnavailableBackend::new(reason))
 }
 
+#[cfg(feature = "local-tts")]
 pub fn shared_native_tts_actor() -> &'static TtsActorHandle {
     SHARED_NATIVE_ACTOR.get_or_init(init_shared_actor)
 }
@@ -105,6 +113,7 @@ pub fn shared_native_tts_actor() -> &'static TtsActorHandle {
 pub struct TtsElainaNative {
     metadata: ObjectMetadata,
     descriptor: ProviderDescriptor,
+    #[cfg(feature = "local-tts")]
     actor: TtsActorHandle,
 }
 
@@ -133,18 +142,28 @@ impl TtsElainaNative {
                 "Elaina Native TTS",
             ),
             descriptor,
+            #[cfg(feature = "local-tts")]
             actor: shared_native_tts_actor().clone(),
         }
     }
 
     pub fn prewarm_async(&self) {
+        #[cfg(feature = "local-tts")]
         self.actor.prewarm_async();
     }
 
     pub fn interrupt(&self) -> u64 {
-        self.actor.interrupt()
+        #[cfg(feature = "local-tts")]
+        {
+            self.actor.interrupt()
+        }
+        #[cfg(not(feature = "local-tts"))]
+        {
+            0
+        }
     }
 
+    #[cfg(feature = "local-tts")]
     pub fn status(&self) -> Result<NativeTtsStatus> {
         self.actor
             .status()
@@ -171,28 +190,40 @@ impl Provider for TtsElainaNative {
 impl TtsProvider for TtsElainaNative {
     fn synthesize<'a>(&'a self, ctx: TtsSynthesisContext<'a>) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
-            let actor = self.actor.clone();
-            let req = SynthesisRequest {
-                text: ctx.text.to_string(),
-                mood: ctx.mood.to_string(),
-                assist_text: ctx.assist_text.map(str::to_string),
-                prosody_anchor: ctx.prosody_anchor.map(str::to_string),
-                style_weight: ctx.style_weight.map(|w| w as f32),
-                speed: ctx.speed.map(|s| s as f32),
-                tuning: ctx.style_bert_tuning.map(|t| {
-                    (
-                        t.rhythm_variation as f32,
-                        t.voice_variation as f32,
-                        t.pause_variation as f32,
-                    )
-                }),
-            };
-            let cancel = ctx.cancellation_flag.clone();
-            let output = tokio::task::spawn_blocking(move || actor.synthesize(req, cancel))
-                .await
-                .map_err(|error| crate::AppError::Api(format!("Native TTS join error: {error}")))?
-                .map_err(|error| crate::AppError::Api(error.to_string()))?;
-            Ok(output.wav_bytes)
+            #[cfg(feature = "local-tts")]
+            {
+                let actor = self.actor.clone();
+                let req = SynthesisRequest {
+                    text: ctx.text.to_string(),
+                    mood: ctx.mood.to_string(),
+                    assist_text: ctx.assist_text.map(str::to_string),
+                    prosody_anchor: ctx.prosody_anchor.map(str::to_string),
+                    style_weight: ctx.style_weight.map(|w| w as f32),
+                    speed: ctx.speed.map(|s| s as f32),
+                    tuning: ctx.style_bert_tuning.map(|t| {
+                        (
+                            t.rhythm_variation as f32,
+                            t.voice_variation as f32,
+                            t.pause_variation as f32,
+                        )
+                    }),
+                };
+                let cancel = ctx.cancellation_flag.clone();
+                let output = tokio::task::spawn_blocking(move || actor.synthesize(req, cancel))
+                    .await
+                    .map_err(|error| {
+                        crate::AppError::Api(format!("Native TTS join error: {error}"))
+                    })?
+                    .map_err(|error| crate::AppError::Api(error.to_string()))?;
+                Ok(output.wav_bytes)
+            }
+            #[cfg(not(feature = "local-tts"))]
+            {
+                let _ = ctx;
+                Err(crate::AppError::Unsupported(
+                    "Local TTS disabled on mobile build".into(),
+                ))
+            }
         })
     }
 

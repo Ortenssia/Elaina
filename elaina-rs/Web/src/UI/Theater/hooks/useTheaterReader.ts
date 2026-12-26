@@ -6,13 +6,16 @@ import {
   theaterApi,
   type TheaterCharacterCard,
   type TheaterTtsVoicesResponse,
+  type TheaterVoiceBinding,
 } from "../../../Service/theaterApi";
+import { theaterAmbientAudio } from "../theaterAmbientAudio";
 import {
   extractSelectionReadingSegments,
   extractTheaterReadingSegments,
   type TheaterReadingScope,
   type TheaterReadingSegment,
 } from "../theaterReadingSegments";
+import { resolveSegmentSpeakerVoice } from "../theaterVoiceCasting";
 
 export type TheaterReaderStatus = "idle" | "loading" | "playing" | "paused";
 export type TheaterReaderEngineMode = "dual" | "kokoro" | "indextts25";
@@ -142,6 +145,11 @@ export interface UseTheaterReaderParams {
   manuscriptScrollRef: React.RefObject<HTMLDivElement | null>;
   onBeforeStartPlayback?: () => void;
   onNotice: (msg: string) => void;
+  speakerVoiceMap?: Record<string, string>;
+  userName?: string;
+  charName?: string;
+  multiSpeakerEnabled?: boolean;
+  guestCardVoices?: Record<string, TheaterVoiceBinding | null>;
 }
 
 export interface TheaterReaderController {
@@ -149,7 +157,9 @@ export interface TheaterReaderController {
   segments: TheaterReadingSegment[];
   currentIndex: number;
   activeSegment: TheaterReadingSegment | null;
+  activeSpeaker: string | null;
   activeParagraphIndex: number | null;
+  multiSpeakerEnabled: boolean;
   isSelectionMode: boolean;
   scope: TheaterReadingScope;
   speed: number;
@@ -207,6 +217,11 @@ export function useTheaterReader({
   manuscriptScrollRef,
   onBeforeStartPlayback,
   onNotice,
+  speakerVoiceMap,
+  userName,
+  charName,
+  multiSpeakerEnabled,
+  guestCardVoices,
 }: UseTheaterReaderParams): TheaterReaderController {
   const [prefs, setPrefs] = useState<PersistedReaderPrefs>(() => loadReaderPrefs());
   const [status, setStatus] = useState<TheaterReaderStatus>("idle");
@@ -237,15 +252,29 @@ export function useTheaterReader({
   onNoticeRef.current = onNotice;
   const onBeforeStartRef = useRef(onBeforeStartPlayback);
   onBeforeStartRef.current = onBeforeStartPlayback;
+  const speakerVoiceMapRef = useRef(speakerVoiceMap);
+  speakerVoiceMapRef.current = speakerVoiceMap;
+  const userNameRef = useRef(userName);
+  userNameRef.current = userName;
+  const charNameRef = useRef(charName);
+  charNameRef.current = charName;
+  const multiSpeakerEnabledRef = useRef(Boolean(multiSpeakerEnabled));
+  multiSpeakerEnabledRef.current = Boolean(multiSpeakerEnabled);
+  const guestCardVoicesRef = useRef(guestCardVoices);
+  guestCardVoicesRef.current = guestCardVoices;
 
   const generationIdRef = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeAudioBaseSpeedRef = useRef<number>(1.0);
+  const preloadedAudioSpeedRef = useRef<number>(1.0);
+  const consecutiveFailuresRef = useRef<number>(0);
   const preloadedAudioRef = useRef<{
     segId: string;
     wavPath: string;
     audio: HTMLAudioElement;
   } | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewTokenRef = useRef(0);
   const leaseTokenRef = useRef<number | null>(null);
   const prefetchCacheRef = useRef<Map<string, Promise<string | null>>>(new Map());
   const gpuPrefetchRunningRef = useRef(false);
@@ -278,6 +307,7 @@ export function useTheaterReader({
   }, []);
 
   const stopPreviewAudio = useCallback(() => {
+    previewTokenRef.current += 1;
     const preview = previewAudioRef.current;
     if (preview) {
       preview.onended = null;
@@ -313,11 +343,13 @@ export function useTheaterReader({
 
   const stop = useCallback(() => {
     generationIdRef.current += 1;
+    consecutiveFailuresRef.current = 0;
     gpuPrefetchPendingRef.current = null;
     stopAudioElement();
     clearPreloadedAudio();
     stopPreviewAudio();
     releaseLease();
+    theaterAmbientAudio.setDucked(false);
     setStatus("idle");
     setSegments([]);
     setCurrentIndex(0);
@@ -378,68 +410,58 @@ export function useTheaterReader({
   const buildTtsRequestForSegment = useCallback(
     (seg: TheaterReadingSegment) => {
       const p = prefsRef.current;
-      const binding = activeCardRef.current?.voiceBinding;
-      const bindingProvider = binding?.provider?.trim() || "";
-      const bindingLang = binding?.language?.trim().toLowerCase() || "";
-      const isBindingIndexTts =
-        bindingProvider === "indextts25-native" ||
-        bindingProvider === "indextts25" ||
-        bindingProvider === "indextts-2.5";
+      const paragraphText =
+        seg.paragraphIndex >= 0 ? pageParagraphsRef.current[seg.paragraphIndex] : undefined;
+      const prevParagraphText =
+        seg.paragraphIndex > 0 ? pageParagraphsRef.current[seg.paragraphIndex - 1] : undefined;
 
-      // Respect explicit non-IndexTTS card voiceBinding for dialogue (e.g. remote API or Japanese elaina-native-tts)
-      if (
-        seg.kind === "dialogue" &&
-        bindingProvider &&
-        !isBindingIndexTts &&
-        !(bindingProvider === "elaina-native-tts" && (!bindingLang || bindingLang.startsWith("zh")))
-      ) {
+      const resolved = resolveSegmentSpeakerVoice({
+        segment: seg,
+        paragraphText,
+        prevParagraphText,
+        charName: charNameRef.current ?? activeCardRef.current?.name ?? null,
+        charVoiceBinding: activeCardRef.current?.voiceBinding ?? null,
+        userName: userNameRef.current ?? null,
+        speakerVoiceMap: speakerVoiceMapRef.current ?? null,
+        guestCardVoices: guestCardVoicesRef.current ?? null,
+        narratorVoice: p.narratorVoice,
+        dialogueVoice: p.dialogueVoice,
+        effectiveEngineMode: resolveEffectiveEngineMode(),
+        effectiveIndexRefAudioPath: resolveEffectiveIndexRefAudio(),
+        multiSpeakerEnabled: multiSpeakerEnabledRef.current,
+        availableKokoroVoices: voicesInfoRef.current?.voices,
+      });
+
+      if (resolved.action === "mute") {
         return {
+          muted: true as const,
+          speaker: resolved.speaker,
           text: seg.text,
           mood: "gentle",
-          language: bindingLang || "zh",
-          provider: bindingProvider,
-          model: binding?.model?.trim() || undefined,
-          refAudioPath: binding?.refAudioPath?.trim() || undefined,
-          style: binding?.style?.trim() || undefined,
+          language: "zh",
+          provider: "__mute__",
+          model: undefined as string | undefined,
+          refAudioPath: undefined as string | undefined,
+          style: undefined as string | undefined,
           speed: p.speed,
           emoVector: undefined as number[] | undefined,
           emoAlpha: undefined as number | undefined,
         };
       }
 
-      const mode = resolveEffectiveEngineMode();
-      const useIndexTts =
-        mode === "indextts25" ||
-        (mode === "dual" && seg.kind === "dialogue") ||
-        (seg.kind === "dialogue" && isBindingIndexTts);
-
-      if (useIndexTts) {
-        return {
-          text: seg.text,
-          mood: "gentle",
-          language: "zh",
-          provider: "indextts25-native",
-          model: undefined,
-          refAudioPath: resolveEffectiveIndexRefAudio(),
-          style: undefined,
-          speed: p.speed,
-          emoVector: p.indexEmoVector,
-          emoAlpha: p.indexEmoAlpha,
-        };
-      }
-
-      const voiceExpr = seg.kind === "dialogue" ? p.dialogueVoice : p.narratorVoice;
       return {
+        muted: false as const,
+        speaker: resolved.speaker,
         text: seg.text,
         mood: "gentle",
-        language: "zh",
-        provider: "kokoro-zh-native",
-        model: voiceExpr,
-        refAudioPath: undefined,
-        style: undefined,
+        language: resolved.language,
+        provider: resolved.provider,
+        model: resolved.model,
+        refAudioPath: resolved.refAudioPath,
+        style: resolved.style,
         speed: p.speed,
-        emoVector: undefined as number[] | undefined,
-        emoAlpha: undefined as number | undefined,
+        emoVector: resolved.useIndexEmotion ? p.indexEmoVector : (undefined as number[] | undefined),
+        emoAlpha: resolved.useIndexEmotion ? p.indexEmoAlpha : (undefined as number | undefined),
       };
     },
     [resolveEffectiveEngineMode, resolveEffectiveIndexRefAudio],
@@ -457,6 +479,7 @@ export function useTheaterReader({
     (seg: TheaterReadingSegment | undefined): Promise<string | null> => {
       if (!seg || !seg.text.trim()) return Promise.resolve(null);
       const req = buildTtsRequestForSegment(seg);
+      if (req.muted) return Promise.resolve(null);
       const key = buildPrefetchKey(req);
       const cached = prefetchCacheRef.current.get(key);
       if (cached) return cached;
@@ -517,6 +540,7 @@ export function useTheaterReader({
       if (typeof nextAudio.load === "function") {
         nextAudio.load();
       }
+      preloadedAudioSpeedRef.current = prefsRef.current.speed;
       preloadedAudioRef.current = { segId, wavPath, audio: nextAudio };
     },
     [clearPreloadedAudio],
@@ -548,7 +572,7 @@ export function useTheaterReader({
               const seg = curList[i];
               if (!seg) continue;
               const req = buildTtsRequestForSegment(seg);
-              if (req.provider !== "indextts25-native") continue;
+              if (req.muted || req.provider !== "indextts25-native") continue;
               const key = buildPrefetchKey(req);
               if (prefetchCacheRef.current.has(key)) continue;
               candidates.push({ idx: i, seg });
@@ -612,6 +636,10 @@ export function useTheaterReader({
       const curSeg = segList[index];
       const nextSeg = segList[index + 1];
       const curReq = buildTtsRequestForSegment(curSeg);
+      if (curReq.muted) {
+        void playSegmentAt(index + 1, genId, segList);
+        return;
+      }
       const curIsIndex = curReq.provider === "indextts25-native";
 
       // If curSeg is an uncached GPU segment and an earlier GPU synthesis is still settling, wait so GPU stays strictly serial
@@ -631,7 +659,8 @@ export function useTheaterReader({
       for (let i = index + 1; i < segList.length && cpuWarmed < 2; i++) {
         const cand = segList[i];
         if (!cand) continue;
-        if (buildTtsRequestForSegment(cand).provider !== "indextts25-native") {
+        const candReq = buildTtsRequestForSegment(cand);
+        if (!candReq.muted && candReq.provider !== "indextts25-native") {
           void prefetchSegment(cand);
           cpuWarmed += 1;
         }
@@ -642,8 +671,23 @@ export function useTheaterReader({
         pumpGpuPrefetchQueue(index, genId, segList);
       }
 
-      const wavPath = await currentPromise;
+      let wavPath = await currentPromise;
       if (genId !== generationIdRef.current) return;
+
+      // Single-segment fallback: if IndexTTS-2.5 GPU failed, retry with Kokoro CPU before skipping
+      if (!wavPath && curIsIndex) {
+        const p = prefsRef.current;
+        const fallbackVoice = curSeg.kind === "dialogue" ? p.dialogueVoice : p.narratorVoice;
+        wavPath = await commandBus
+          .prepareCachedSpeech(curSeg.text, "gentle", "zh", {
+            provider: "kokoro-zh-native",
+            model: fallbackVoice,
+            speed: p.speed,
+          })
+          .then((res) => (res && typeof res.wav_path === "string" && res.wav_path ? res.wav_path : null))
+          .catch(() => null);
+        if (genId !== generationIdRef.current) return;
+      }
 
       // When current segment is GPU, kick off serial GPU prefetch right AFTER current synthesis completes
       if (curIsIndex) {
@@ -651,6 +695,13 @@ export function useTheaterReader({
       }
 
       if (!wavPath) {
+        consecutiveFailuresRef.current += 1;
+        const hasMore = index + 1 < segList.length;
+        if (hasMore && consecutiveFailuresRef.current < 3) {
+          onNoticeRef.current(`第 ${index + 1} 段朗读合成失败，已跳过继续`);
+          void playSegmentAt(index + 1, genId, segList);
+          return;
+        }
         onNoticeRef.current("当前朗读引擎暂不可用，请检查语音包或声线设置");
         stop();
         return;
@@ -659,15 +710,17 @@ export function useTheaterReader({
       // Eagerly attach standby <audio> preloader for seg[index + 1] as soon as its wav resolves
       if (nextSeg) {
         const nextReq = buildTtsRequestForSegment(nextSeg);
-        const nextCachedPromise = prefetchCacheRef.current.get(buildPrefetchKey(nextReq));
-        const standbyPromise =
-          nextCachedPromise ??
-          (nextReq.provider !== "indextts25-native" ? prefetchSegment(nextSeg) : null);
-        if (standbyPromise) {
-          void standbyPromise.then((nextWav) => {
-            if (!nextWav) return;
-            preloadStandbyAudio(nextSeg.id, nextWav, genId, index);
-          });
+        if (!nextReq.muted) {
+          const nextCachedPromise = prefetchCacheRef.current.get(buildPrefetchKey(nextReq));
+          const standbyPromise =
+            nextCachedPromise ??
+            (nextReq.provider !== "indextts25-native" ? prefetchSegment(nextSeg) : null);
+          if (standbyPromise) {
+            void standbyPromise.then((nextWav) => {
+              if (!nextWav) return;
+              preloadStandbyAudio(nextSeg.id, nextWav, genId, index);
+            });
+          }
         }
       }
 
@@ -684,18 +737,23 @@ export function useTheaterReader({
 
       // Dual-buffered gapless handoff: claim already-decoded standby <audio> when ready
       let audio: HTMLAudioElement;
+      let synthSpeed = curReq.speed;
       if (
         preloadedAudioRef.current &&
         preloadedAudioRef.current.segId === curSeg.id &&
         preloadedAudioRef.current.wavPath === wavPath
       ) {
         audio = preloadedAudioRef.current.audio;
+        synthSpeed = preloadedAudioSpeedRef.current;
         preloadedAudioRef.current = null;
       } else {
         clearPreloadedAudio();
         audio = new Audio(resolveAudioSrc(wavPath));
         audio.crossOrigin = "anonymous";
       }
+      activeAudioBaseSpeedRef.current = synthSpeed > 0 ? synthSpeed : 1.0;
+      const desiredRatio = prefsRef.current.speed / activeAudioBaseSpeedRef.current;
+      audio.playbackRate = Math.min(2.0, Math.max(0.5, Number.isFinite(desiredRatio) ? desiredRatio : 1.0));
       audioRef.current = audio;
 
       audio.onended = () => {
@@ -707,15 +765,24 @@ export function useTheaterReader({
       audio.onerror = () => {
         if (genId !== generationIdRef.current) return;
         if (audioRef.current === audio) audioRef.current = null;
+        consecutiveFailuresRef.current += 1;
+        if (index + 1 < segList.length && consecutiveFailuresRef.current < 3) {
+          onNoticeRef.current(`第 ${index + 1} 段音频播放异常，已跳过继续`);
+          void playSegmentAt(index + 1, genId, segList);
+          return;
+        }
         onNoticeRef.current("音频片段播放失败，已停止朗读");
         stop();
       };
 
       setStatus("playing");
+      theaterAmbientAudio.setDucked(true);
       try {
         await audio.play();
+        consecutiveFailuresRef.current = 0;
       } catch {
         if (genId !== generationIdRef.current) return;
+        theaterAmbientAudio.setDucked(false);
         onNoticeRef.current("浏览器阻止了自动播放，请点击播放按钮继续");
         setStatus("paused");
       }
@@ -799,13 +866,16 @@ export function useTheaterReader({
     const audio = audioRef.current;
     if (curStatus === "playing") {
       audio?.pause();
+      theaterAmbientAudio.setDucked(false);
       setStatus("paused");
       return;
     }
     if (curStatus === "paused") {
       if (audio) {
+        theaterAmbientAudio.setDucked(true);
         setStatus("playing");
         void audio.play().catch(() => {
+          theaterAmbientAudio.setDucked(false);
           setStatus("paused");
         });
       } else {
@@ -860,8 +930,13 @@ export function useTheaterReader({
     (nextSpeed: number) => {
       const clamped = Math.min(1.6, Math.max(0.6, Number(nextSpeed.toFixed(2))));
       updatePrefs({ speed: clamped });
+      clearPreloadedAudio();
+      if (audioRef.current) {
+        const base = activeAudioBaseSpeedRef.current > 0 ? activeAudioBaseSpeedRef.current : 1.0;
+        audioRef.current.playbackRate = Math.min(2.0, Math.max(0.5, clamped / base));
+      }
     },
-    [updatePrefs],
+    [clearPreloadedAudio, updatePrefs],
   );
 
   const cycleSpeed = useCallback(() => {
@@ -875,18 +950,20 @@ export function useTheaterReader({
     (voiceExpr: string) => {
       const clean = voiceExpr.trim();
       if (!clean) return;
+      clearPreloadedAudio();
       updatePrefs({ narratorVoice: clean, hasCustomVoices: true });
     },
-    [updatePrefs],
+    [clearPreloadedAudio, updatePrefs],
   );
 
   const setDialogueVoice = useCallback(
     (voiceExpr: string) => {
       const clean = voiceExpr.trim();
       if (!clean) return;
+      clearPreloadedAudio();
       updatePrefs({ dialogueVoice: clean, hasCustomVoices: true });
     },
-    [updatePrefs],
+    [clearPreloadedAudio, updatePrefs],
   );
 
   const setAutoReadNewTurn = useCallback(
@@ -898,35 +975,39 @@ export function useTheaterReader({
 
   const setEngineMode = useCallback(
     (mode: TheaterReaderEngineMode) => {
+      clearPreloadedAudio();
       updatePrefs({ engineMode: mode });
     },
-    [updatePrefs],
+    [clearPreloadedAudio, updatePrefs],
   );
 
   const setIndexRefAudioPath = useCallback(
     (path: string) => {
+      clearPreloadedAudio();
       updatePrefs({ indexRefAudioPath: path.trim() });
     },
-    [updatePrefs],
+    [clearPreloadedAudio, updatePrefs],
   );
 
   const selectIndexEmoPreset = useCallback(
     (presetId: string, emoAlpha: number, emoVector: number[]) => {
+      clearPreloadedAudio();
       updatePrefs({
         indexEmoPresetId: presetId,
         indexEmoAlpha: Math.min(1, Math.max(0, Number(emoAlpha.toFixed(2)))),
         indexEmoVector: sanitizeEmoVector(emoVector),
       });
     },
-    [updatePrefs],
+    [clearPreloadedAudio, updatePrefs],
   );
 
   const setIndexEmoAlpha = useCallback(
     (alpha: number) => {
       const clamped = Math.min(1, Math.max(0, Number(alpha.toFixed(2))));
+      clearPreloadedAudio();
       updatePrefs({ indexEmoAlpha: clamped, indexEmoPresetId: "custom" });
     },
-    [updatePrefs],
+    [clearPreloadedAudio, updatePrefs],
   );
 
   const setIndexEmoDim = useCallback(
@@ -934,40 +1015,64 @@ export function useTheaterReader({
       if (dimIndex < 0 || dimIndex >= 8) return;
       const nextVec = [...prefsRef.current.indexEmoVector];
       nextVec[dimIndex] = Math.min(1, Math.max(0, Number(value.toFixed(2))));
+      clearPreloadedAudio();
       updatePrefs({ indexEmoVector: nextVec, indexEmoPresetId: "custom" });
     },
-    [updatePrefs],
+    [clearPreloadedAudio, updatePrefs],
   );
 
   const playPreviewAudio = useCallback(
     (tag: string, promise: Promise<{ wav_path: string } | null>) => {
       stopPreviewAudio();
+      const token = ++previewTokenRef.current;
       setPreviewingVoice(tag);
       void promise
         .then(async (res) => {
+          if (token !== previewTokenRef.current) return;
           const wavPath = res && typeof res.wav_path === "string" ? res.wav_path : null;
           if (!wavPath) {
-            setPreviewingVoice(null);
-            onNoticeRef.current("声线试听暂不可用");
+            if (token === previewTokenRef.current) {
+              setPreviewingVoice(null);
+              onNoticeRef.current("声线试听暂不可用");
+            }
             return;
           }
           const audio = new Audio(resolveAudioSrc(wavPath));
           audio.crossOrigin = "anonymous";
+          if (token !== previewTokenRef.current) return;
           previewAudioRef.current = audio;
           audio.onended = () => {
             if (previewAudioRef.current === audio) previewAudioRef.current = null;
-            setPreviewingVoice(null);
+            if (token === previewTokenRef.current) {
+              setPreviewingVoice(null);
+            }
           };
           audio.onerror = () => {
             if (previewAudioRef.current === audio) previewAudioRef.current = null;
-            setPreviewingVoice(null);
+            if (token === previewTokenRef.current) {
+              setPreviewingVoice(null);
+            }
           };
-          await audio.play().catch(() => {
-            setPreviewingVoice(null);
-          });
+          try {
+            await audio.play();
+            if (token !== previewTokenRef.current) {
+              audio.onended = null;
+              audio.onerror = null;
+              audio.pause();
+              audio.src = "";
+              if (previewAudioRef.current === audio) previewAudioRef.current = null;
+            }
+          } catch {
+            if (previewAudioRef.current === audio) previewAudioRef.current = null;
+            if (token === previewTokenRef.current) {
+              setPreviewingVoice(null);
+            }
+          }
         })
         .catch(() => {
-          setPreviewingVoice(null);
+          if (token === previewTokenRef.current) {
+            setPreviewingVoice(null);
+          }
         });
     },
     [stopPreviewAudio],
@@ -991,16 +1096,26 @@ export function useTheaterReader({
 
   const previewIndexTts = useCallback(() => {
     const p = prefsRef.current;
-    playPreviewAudio(
-      "__indextts25__",
-      commandBus.prepareCachedSpeech(PREVIEW_SAMPLE_TEXT, "gentle", "zh", {
+    const prevGpu = activeGpuPromiseRef.current;
+    const reqPromise = (async () => {
+      if (prevGpu) {
+        await prevGpu.catch(() => {});
+      }
+      return commandBus.prepareCachedSpeech(PREVIEW_SAMPLE_TEXT, "gentle", "zh", {
         provider: "indextts25-native",
         refAudioPath: resolveEffectiveIndexRefAudio(),
         speed: p.speed,
         emoVector: p.indexEmoVector,
         emoAlpha: p.indexEmoAlpha,
-      }),
-    );
+      });
+    })();
+    const tracked = reqPromise.finally(() => {
+      if (activeGpuPromiseRef.current === tracked) {
+        activeGpuPromiseRef.current = null;
+      }
+    });
+    activeGpuPromiseRef.current = tracked;
+    playPreviewAudio("__indextts25__", tracked);
   }, [playPreviewAudio, resolveEffectiveIndexRefAudio]);
 
   // Stop playback cleanly when switching session, card, or turning page
@@ -1033,8 +1148,20 @@ export function useTheaterReader({
     }
   }, [sending, isLiveStreamingTurn, startFromParagraph]);
 
+  // Clear standby preloaded audio when multi-speaker voice casting config changes
+  useEffect(() => {
+    clearPreloadedAudio();
+  }, [clearPreloadedAudio, multiSpeakerEnabled, speakerVoiceMap, userName, charName, guestCardVoices]);
+
+  // Automatically duck ambient soundscape whenever reader or voice preview plays
+  useEffect(() => {
+    theaterAmbientAudio.setDucked(status === "playing" || previewingVoice !== null);
+  }, [status, previewingVoice]);
+
   // Smoothly scroll the active paragraph into view when playback advances
   const activeSegment = segments[currentIndex] ?? null;
+  const activeSpeaker =
+    status !== "idle" && activeSegment ? buildTtsRequestForSegment(activeSegment).speaker : null;
   const activeParagraphIndex =
     status !== "idle" && activeSegment && activeSegment.paragraphIndex >= 0
       ? activeSegment.paragraphIndex
@@ -1061,6 +1188,7 @@ export function useTheaterReader({
       clearPreloadedAudio();
       stopPreviewAudio();
       releaseLease();
+      theaterAmbientAudio.setDucked(false);
     };
   }, [clearPreloadedAudio, releaseLease, stopAudioElement, stopPreviewAudio]);
 
@@ -1080,7 +1208,9 @@ export function useTheaterReader({
     segments,
     currentIndex,
     activeSegment,
+    activeSpeaker,
     activeParagraphIndex,
+    multiSpeakerEnabled: Boolean(multiSpeakerEnabled),
     isSelectionMode,
     scope: prefs.scope,
     speed: prefs.speed,

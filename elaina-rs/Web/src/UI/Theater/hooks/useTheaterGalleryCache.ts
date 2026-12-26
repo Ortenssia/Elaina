@@ -13,6 +13,7 @@ import {
   setActiveLocalGalleryFiles,
   type CardGalleryItem,
 } from "../cardGallery";
+import { setActiveScriptCgGalleryForCard } from "../scriptCgGallery";
 import type { TheaterGalleryDownloadProgress } from "../overlays/TheaterGalleryModal";
 
 export interface UseTheaterGalleryCacheParams {
@@ -23,7 +24,18 @@ export interface UseTheaterGalleryCacheParams {
   showNotice: (msg: string) => void;
 }
 
+const GALLERY_COUNT_CACHE_MAX = 64;
 const galleryCountCacheByKey = new Map<string, number>();
+
+function setGalleryCountCache(key: string, count: number): void {
+  if (galleryCountCacheByKey.has(key)) {
+    galleryCountCacheByKey.delete(key);
+  } else if (galleryCountCacheByKey.size >= GALLERY_COUNT_CACHE_MAX) {
+    const oldest = galleryCountCacheByKey.keys().next().value;
+    if (oldest !== undefined) galleryCountCacheByKey.delete(oldest);
+  }
+  galleryCountCacheByKey.set(key, count);
+}
 
 /**
  * Manages per-card local offline gallery scanning, chunked remote image downloading,
@@ -54,8 +66,27 @@ export function useTheaterGalleryCache({
   const galleryScanTokenRef = useRef(0);
   const autoCacheInFlightRef = useRef(0);
   const autoCachedUrlsRef = useRef<Set<string>>(new Set());
+  const syncedCardIdRef = useRef<string | null>(activeCard?.id ?? null);
   const onResetCardOverlaysRef = useRef(onResetCardOverlays);
   onResetCardOverlaysRef.current = onResetCardOverlays;
+
+  // Synchronously clear module-level local image overrides when switching cards so the first
+  // render frame of the new card never resolves a matching filename from the previous card.
+  const currentCardId = activeCard?.id ?? null;
+  if (syncedCardIdRef.current !== currentCardId) {
+    syncedCardIdRef.current = currentCardId;
+    setActiveLocalGalleryFiles(null);
+  }
+
+  // Synchronously compute & publish the active card's script CG gallery index during render
+  // so `[cg:...]` tokens resolve immediately on frame 0 without flashing raw text.
+  useMemo(() => setActiveScriptCgGalleryForCard(activeCard), [activeCard]);
+
+  // Never expose a stale scan belonging to a different card during the switch render frame.
+  const effectiveLocalGalleryScan =
+    localGalleryScan && currentCardId && localGalleryScan.cardId === currentCardId
+      ? localGalleryScan
+      : null;
 
   const refreshLocalGallery = useCallback(async (cardId?: string | null) => {
     const targetId = cardId ?? activeCardIdRef.current;
@@ -82,6 +113,14 @@ export function useTheaterGalleryCache({
     }
   }, [activeCardIdRef]);
 
+  useEffect(
+    () => () => {
+      setActiveScriptCgGalleryForCard(null);
+      setActiveLocalGalleryFiles(null);
+    },
+    [],
+  );
+
   useEffect(() => {
     galleryDownloadCancelRef.current = true;
     galleryDownloadRunIdRef.current += 1;
@@ -90,6 +129,7 @@ export function useTheaterGalleryCache({
     setLightboxState(null);
     setGalleryOpen(false);
     onResetCardOverlaysRef.current();
+    setLocalGalleryScan((prev) => (prev && prev.cardId === activeCard?.id ? prev : null));
     void refreshLocalGallery(activeCard?.id);
   }, [activeCard?.id, activeSession?.id, refreshLocalGallery]);
 
@@ -212,25 +252,42 @@ export function useTheaterGalleryCache({
     return () => window.removeEventListener(GALLERY_AUTO_CACHE_EVENT, onAutoCache);
   }, [activeCardIdRef]);
 
-  const galleryActive = galleryOpen || Boolean(lightboxState);
-  const galleryCacheKey = `${activeCard?.id ?? ""}::${activeSession?.id ?? ""}::${activeSession?.turns?.length ?? 0}::${localGalleryScan?.files?.length ?? 0}::${activeCard?.isSummary ? "s" : "f"}`;
+  const sessionIllustrationSig = useMemo(() => {
+    const turns = activeSession?.turns;
+    if (!turns || turns.length === 0) return "0:0";
+    let cgCount = 0;
+    let inlineReadyCount = 0;
+    for (const t of turns) {
+      if (t.cgPath) cgCount += 1;
+      if (t.inlineIllustrations) {
+        for (const ill of t.inlineIllustrations) {
+          if (ill.imagePath && ill.status === "ready") inlineReadyCount += 1;
+        }
+      }
+    }
+    return `${cgCount}:${inlineReadyCount}`;
+  }, [activeSession?.turns]);
 
-  const [idleGalleryCount, setIdleGalleryCount] = useState<number>(
-    () => galleryCountCacheByKey.get(galleryCacheKey) ?? 0,
-  );
+  const galleryActive = galleryOpen || Boolean(lightboxState);
 
   const cardGalleryItems = useMemo(() => {
     if (!galleryActive) return [];
     return collectCardGalleryItems({
       card: activeCard,
       session: activeSession,
-      localScan: localGalleryScan,
+      localScan: effectiveLocalGalleryScan,
     });
-  }, [galleryActive, activeCard, activeSession, localGalleryScan]);
+  }, [galleryActive, activeCard, activeSession, effectiveLocalGalleryScan]);
+
+  const galleryCacheKey = `${activeCard?.id ?? ""}::${activeCard?.tavernHelperScripts?.length ?? 0}::${activeSession?.id ?? ""}::${activeSession?.turns?.length ?? 0}::${sessionIllustrationSig}::${effectiveLocalGalleryScan?.files?.length ?? 0}::${activeCard?.isSummary ? "s" : "f"}`;
+
+  const [idleGalleryCount, setIdleGalleryCount] = useState<number>(
+    () => galleryCountCacheByKey.get(galleryCacheKey) ?? 0,
+  );
 
   useEffect(() => {
     if (galleryActive) {
-      galleryCountCacheByKey.set(galleryCacheKey, cardGalleryItems.length);
+      setGalleryCountCache(galleryCacheKey, cardGalleryItems.length);
       setIdleGalleryCount(cardGalleryItems.length);
       return;
     }
@@ -239,7 +296,7 @@ export function useTheaterGalleryCache({
       setIdleGalleryCount(cached);
       return;
     }
-    setIdleGalleryCount(localGalleryScan?.files?.length ?? 0);
+    setIdleGalleryCount(effectiveLocalGalleryScan?.files?.length ?? 0);
     if (!activeCard && !activeSession) return;
     let cancelled = false;
     const computeCount = () => {
@@ -247,10 +304,10 @@ export function useTheaterGalleryCache({
       const items = collectCardGalleryItems({
         card: activeCard,
         session: activeSession,
-        localScan: localGalleryScan,
+        localScan: effectiveLocalGalleryScan,
       });
       if (cancelled) return;
-      galleryCountCacheByKey.set(galleryCacheKey, items.length);
+      setGalleryCountCache(galleryCacheKey, items.length);
       setIdleGalleryCount(items.length);
     };
     const win = window as unknown as {
@@ -273,11 +330,11 @@ export function useTheaterGalleryCache({
         window.clearTimeout(timerId);
       }
     };
-  }, [galleryActive, galleryCacheKey, cardGalleryItems.length, activeCard, activeSession, localGalleryScan]);
+  }, [galleryActive, galleryCacheKey, cardGalleryItems.length, activeCard, activeSession, effectiveLocalGalleryScan]);
 
   const cardGalleryCount = galleryActive
     ? cardGalleryItems.length
-    : Math.max(idleGalleryCount, localGalleryScan?.files?.length ?? 0);
+    : Math.max(idleGalleryCount, effectiveLocalGalleryScan?.files?.length ?? 0);
 
   // Global listener so clicking any inline Markdown/HTML image or Shadow DOM CG opens the unified Lightbox
   useEffect(() => {
@@ -290,7 +347,7 @@ export function useTheaterGalleryCache({
           : collectCardGalleryItems({
               card: activeCard,
               session: activeSession,
-              localScan: localGalleryScan,
+              localScan: effectiveLocalGalleryScan,
             });
       const idx = itemsToSearch.findIndex(
         (item) =>
@@ -317,12 +374,12 @@ export function useTheaterGalleryCache({
     };
     window.addEventListener(LIGHTBOX_OPEN_EVENT, onOpenLightbox);
     return () => window.removeEventListener(LIGHTBOX_OPEN_EVENT, onOpenLightbox);
-  }, [cardGalleryItems, activeCard, activeSession, localGalleryScan]);
+  }, [cardGalleryItems, activeCard, activeSession, effectiveLocalGalleryScan]);
 
   return {
     galleryOpen,
     setGalleryOpen,
-    localGalleryScan,
+    localGalleryScan: effectiveLocalGalleryScan,
     setLocalGalleryScan,
     loadingLocalGallery,
     galleryAutoCacheOn,

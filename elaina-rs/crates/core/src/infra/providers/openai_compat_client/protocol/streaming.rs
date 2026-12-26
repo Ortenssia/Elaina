@@ -13,6 +13,7 @@ pub(crate) struct Decoder {
     pending: Vec<u8>,
     data: String,
     done: bool,
+    pending_error: Option<crate::AppError>,
     anthropic_usage: Option<Value>,
     allow_tool_calls: bool,
     next_tool_index: usize,
@@ -29,6 +30,7 @@ impl Decoder {
             pending: vec![],
             data: String::new(),
             done: false,
+            pending_error: None,
             anthropic_usage: None,
             allow_tool_calls,
             next_tool_index: 0,
@@ -42,12 +44,23 @@ impl Decoder {
         if self.is_openai() {
             self.openai.is_done()
         } else {
-            self.done
+            self.done && self.pending_error.is_none()
         }
+    }
+    pub(crate) fn take_pending_error(&mut self) -> Option<crate::AppError> {
+        let err = self.pending_error.take();
+        if err.is_some() {
+            self.done = true;
+        }
+        err
     }
     pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Vec<Event>> {
         if self.is_openai() {
             return self.openai.push(bytes);
+        }
+        if let Some(err) = self.pending_error.take() {
+            self.done = true;
+            return Err(err);
         }
         if self.done {
             return Ok(vec![]);
@@ -64,7 +77,7 @@ impl Decoder {
                 let line = String::from_utf8(line)
                     .map_err(|_| invalid("Invalid UTF-8 in provider stream"))?;
                 self.line(&line, &mut events)?;
-                if self.done {
+                if self.done || self.pending_error.is_some() {
                     break;
                 }
             } else {
@@ -74,11 +87,21 @@ impl Decoder {
                 return Err(invalid("Provider stream frame exceeds 1 MiB"));
             }
         }
+        if events.is_empty() {
+            if let Some(err) = self.pending_error.take() {
+                self.done = true;
+                return Err(err);
+            }
+        }
         Ok(events)
     }
     pub(crate) fn finish(&mut self) -> Result<Vec<Event>> {
         if self.is_openai() {
             return self.openai.finish();
+        }
+        if let Some(err) = self.pending_error.take() {
+            self.done = true;
+            return Err(err);
         }
         let mut events = vec![];
         if !self.pending.is_empty() {
@@ -86,10 +109,16 @@ impl Decoder {
                 .map_err(|_| invalid("Truncated UTF-8 in stream"))?;
             self.line(line.trim_end_matches('\r'), &mut events)?;
         }
-        if !self.data.is_empty() {
+        if !self.data.is_empty() && self.pending_error.is_none() {
             self.dispatch(&mut events)?;
         }
-        if !self.done {
+        if events.is_empty() {
+            if let Some(err) = self.pending_error.take() {
+                self.done = true;
+                return Err(err);
+            }
+        }
+        if !self.done && self.pending_error.is_none() {
             return Err(invalid(
                 "Provider stream ended before completion; please retry",
             ));
@@ -125,6 +154,7 @@ impl Decoder {
         let mut usage_out: Option<Value> = None;
         let mut tool_events: Vec<Event> = Vec::new();
         let mut terminal_err: Option<crate::AppError> = None;
+        let mut defer_truncation_err = false;
         match self.api {
             Api::OpenaiResponses => match text(&data["type"]) {
                 "response.output_text.delta" | "response.refusal.delta" => {
@@ -259,6 +289,7 @@ impl Decoder {
                     }
                     if data["delta"]["stop_reason"] == "max_tokens" {
                         terminal_err = Some(invalid("Claude stream reached maximum output tokens"));
+                        defer_truncation_err = true;
                     }
                 }
                 "message_stop" => self.done = true,
@@ -323,6 +354,9 @@ impl Decoder {
                             terminal_err = Some(invalid(&format!(
                                 "Gemini stream stopped before normal completion (finishReason: {reason})"
                             )));
+                            if reason == "MAX_TOKENS" {
+                                defer_truncation_err = true;
+                            }
                         } else {
                             self.done = true;
                         }
@@ -370,6 +404,7 @@ impl Decoder {
                     }
                     if data["done_reason"] == "length" {
                         terminal_err = Some(invalid("Ollama stream reached maximum output tokens"));
+                        defer_truncation_err = true;
                     } else {
                         self.done = true;
                     }
@@ -394,6 +429,12 @@ impl Decoder {
             events.push(Event::Usage(usage));
         }
         if let Some(err) = terminal_err {
+            if defer_truncation_err && !events.is_empty() {
+                // Preserve buffered ContentDelta / ReasoningDelta / ToolCallDelta / Usage
+                // from this chunk so callers consume them before handling truncation.
+                self.pending_error = Some(err);
+                return Ok(());
+            }
             return Err(err);
         }
         if self.done {
@@ -403,5 +444,65 @@ impl Decoder {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod truncation_tests {
+    use super::*;
+
+    #[test]
+    fn max_tokens_truncation_preserves_buffered_prose_and_usage_before_reporting_error() {
+        // 1. Anthropic: prose delta + message_delta(stop_reason=max_tokens, usage) in one chunk
+        let mut claude = Decoder::new(Api::Anthropic);
+        let claude_chunk = concat!(
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"截断前的正文\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":4096}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let evs = claude
+            .push(claude_chunk.as_bytes())
+            .expect("buffered prose & usage must be yielded before truncation error");
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, Event::ContentDelta { text, .. } if text == "截断前的正文")));
+        assert!(evs.iter().any(|e| matches!(e, Event::Usage(_))));
+        let err = claude
+            .finish()
+            .expect_err("truncation error must be reported after buffered events");
+        assert!(err.to_string().contains("maximum output tokens"));
+
+        // 2. Gemini: final prose + usageMetadata + finishReason=MAX_TOKENS in one frame
+        let mut gemini = Decoder::new(Api::Gemini);
+        let gemini_chunk = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"最后一段话\"}]},\"finishReason\":\"MAX_TOKENS\"}],\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":4096}}\n\n";
+        let g_evs = gemini
+            .push(gemini_chunk.as_bytes())
+            .expect("Gemini MAX_TOKENS must preserve final prose and usageMetadata");
+        assert!(g_evs
+            .iter()
+            .any(|e| matches!(e, Event::ContentDelta { text, .. } if text == "最后一段话")));
+        assert!(g_evs.iter().any(|e| matches!(e, Event::Usage(_))));
+        let g_err = gemini
+            .finish()
+            .expect_err("Gemini MAX_TOKENS error must surface after buffered events");
+        assert!(g_err.to_string().contains("MAX_TOKENS"));
+
+        // 3. Ollama: content + done=true + done_reason=length + token counts in one chunk
+        let mut ollama = Decoder::new(Api::Ollama);
+        let ollama_chunk = "{\"message\":{\"content\":\"本地截断正文\"},\"done\":true,\"done_reason\":\"length\",\"prompt_eval_count\":50,\"eval_count\":1024}\n";
+        let o_evs = ollama
+            .push(ollama_chunk.as_bytes())
+            .expect("Ollama length truncation must preserve content and usage");
+        assert!(o_evs
+            .iter()
+            .any(|e| matches!(e, Event::ContentDelta { text, .. } if text == "本地截断正文")));
+        assert!(o_evs.iter().any(|e| matches!(e, Event::Usage(_))));
+        let o_err = ollama
+            .finish()
+            .expect_err("Ollama length error must surface after buffered events");
+        assert!(o_err.to_string().contains("maximum output tokens"));
     }
 }

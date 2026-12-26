@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { elainaLineartFace } from "../../assets/grimoireAssets";
 import {
@@ -15,6 +15,7 @@ import { BUILTIN_FOLEY_PROFILES, theaterFoley } from "./theaterFoley";
 import type { TheaterTypographyConfig } from "./theaterTypography";
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import type { CodexSection } from "./TheaterCodexView";
+import { SyncArrowsIcon } from "./overlays/TheaterSyncModal";
 
 export interface TheaterTopBarProps {
   activeSession: TheaterSession | null;
@@ -55,7 +56,10 @@ export interface TheaterTopBarProps {
   backlogOpen: boolean;
   presetTuningOpen: boolean;
   shortcutsHelpOpen: boolean;
+  syncOpen: boolean;
   isWindowMaximized: boolean;
+  isMobileRuntime?: boolean;
+  isCompactViewport?: boolean;
   archiveRecommended: boolean;
   hasSessionNotesIndicator: boolean;
   personaAnalyzerRunning?: boolean;
@@ -78,6 +82,7 @@ export interface TheaterTopBarProps {
   onToggleCodex: (section: CodexSection) => void;
   onToggleWorkshop: () => void;
   onToggleBacklog: () => void;
+  onToggleSync: () => void;
   onToggleShortcutsHelp: () => void;
   onCloseWindow: () => void;
   onShowNotice: (msg: string) => void;
@@ -127,7 +132,10 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   backlogOpen,
   presetTuningOpen,
   shortcutsHelpOpen,
+  syncOpen,
   isWindowMaximized,
+  isMobileRuntime = false,
+  isCompactViewport = false,
   archiveRecommended,
   hasSessionNotesIndicator,
   personaAnalyzerRunning = false,
@@ -150,12 +158,35 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   onToggleCodex,
   onToggleWorkshop,
   onToggleBacklog,
+  onToggleSync,
   onToggleShortcutsHelp,
   onCloseWindow,
   onShowNotice,
 }: TheaterTopBarProps) {
   const [manualModelDraft, setManualModelDraft] = useState("");
   const [manualProviderDraft, setManualProviderDraft] = useState("");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const isCompactBar = Boolean(isCompactViewport || isMobileRuntime);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (mobileMenuRef.current && mobileMenuRef.current.contains(e.target as Node)) return;
+      setMobileMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMobileMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [mobileMenuOpen]);
 
   const handleMinimizeWindow = useCallback(async () => {
     theaterFoley.playClick("soft");
@@ -168,70 +199,112 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
 
   return (
     <header
-      data-tauri-drag-region
+      data-tauri-drag-region={isCompactBar ? undefined : true}
+      data-compact-bar={isCompactBar ? "1" : "0"}
       onDoubleClick={(e) => {
+        if (isCompactBar) return;
         const target = e.target as HTMLElement | null;
         if (target?.closest("[data-no-drag], button, input, select, a")) return;
         onToggleMaximizeWindow();
       }}
-      className={`relative z-[45] flex items-center justify-between border-b pb-1.5 px-1 cursor-move select-none gap-2 ${
-        isModernTavernSurface ? "" : "border-[#C5A265]/26"
-      }`}
-      style={
-        isModernTavernSurface
+      className={`relative z-[45] flex items-center justify-between border-b pb-1 px-1 select-none gap-1.5 sm:gap-2 ${
+        isCompactBar ? "min-h-[48px] cursor-default" : "cursor-move"
+      } ${isModernTavernSurface ? "" : "border-[#C5A265]/26"}`}
+      style={{
+        ...(isModernTavernSurface
           ? { borderColor: "var(--card-border, rgba(148, 163, 184, 0.24))" }
-          : undefined
-      }
+          : {}),
+        ...(isMobileRuntime ? { paddingTop: "env(safe-area-inset-top, 0px)" } : {}),
+      }}
     >
-      <div className="flex items-center gap-2 min-w-0" data-tauri-drag-region>
-        <span
-          className={
-            isModernTavernSurface
-              ? "relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border bg-white/90 overflow-hidden"
-              : "relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[#C5A265]/60 bg-[#FBF7EE] shadow-[0_1px_3px_rgba(72,54,34,0.08)] overflow-hidden"
-          }
-          style={
-            isModernTavernSurface
-              ? { borderColor: "var(--card-border, rgba(148, 163, 184, 0.32))" }
-              : undefined
-          }
-        >
-          <img
-            src={elainaLineartFace}
-            alt=""
-            aria-hidden="true"
-            className="h-full w-full object-cover pointer-events-none"
-            style={{ mixBlendMode: "multiply" }}
-          />
-        </span>
-        <h1
-          data-tauri-drag-region
-          style={isModernTavernSurface ? undefined : { fontFamily: "var(--font-display)" }}
-          className={
-            isModernTavernSurface
-              ? `text-[14px] font-semibold tracking-[0.02em] shrink-0 ${
-                  isDarkResolvedSurface ? "text-[#F3F4F6]" : "text-[#1F2328]"
-                }`
-              : "text-[15.5px] font-semibold tracking-[0.1em] text-[#2B231E] shrink-0"
-          }
-        >
-          《妮可冒险谭》
-        </h1>
+      <div
+        className="flex flex-1 items-center gap-1.5 min-w-0"
+        data-tauri-drag-region={isCompactBar ? undefined : true}
+      >
+        {isCompactBar ? (
+          <>
+            <button
+              type="button"
+              data-no-drag
+              onClick={() => {
+                theaterFoley.playDrawerRustle();
+                setMobileMenuOpen(false);
+                onToggleDrawer();
+              }}
+              className={`theater-marginalia-btn shrink-0 px-1.5 py-1 text-[13px] ${
+                drawerOpen ? "active" : ""
+              }`}
+            >
+              <span>目录</span>
+            </button>
+            <span
+              className={`min-w-0 truncate text-[13.5px] font-semibold tracking-[0.02em] ${
+                isDarkResolvedSurface
+                  ? "text-[#F3F4F6]"
+                  : isModernTavernSurface
+                    ? "text-[#1F2328]"
+                    : "text-[#2B231E]"
+              }`}
+              title={activeCard?.name || "《妮可冒险谭》"}
+            >
+              {activeCard?.name || "《妮可冒险谭》"}
+            </span>
+          </>
+        ) : (
+          <>
+            <span
+              className={
+                isModernTavernSurface
+                  ? "relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border bg-white/90 overflow-hidden"
+                  : "relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[#C5A265]/60 bg-[#FBF7EE] shadow-[0_1px_3px_rgba(72,54,34,0.08)] overflow-hidden"
+              }
+              style={
+                isModernTavernSurface
+                  ? { borderColor: "var(--card-border, rgba(148, 163, 184, 0.32))" }
+                  : undefined
+              }
+            >
+              <img
+                src={elainaLineartFace}
+                alt=""
+                aria-hidden="true"
+                className="h-full w-full object-cover pointer-events-none"
+                style={{ mixBlendMode: "multiply" }}
+              />
+            </span>
+            <h1
+              data-tauri-drag-region
+              style={{ fontFamily: "var(--font-display)" }}
+              className={
+                isModernTavernSurface
+                  ? `text-[16px] leading-tight font-semibold tracking-[0.04em] shrink-0 max-[1240px]:hidden ${
+                      isDarkResolvedSurface ? "text-[#F3F4F6]" : "text-[#1F2328]"
+                    }`
+                  : "text-[16.5px] leading-tight font-semibold tracking-[0.08em] text-[#2B231E] shrink-0 max-[1240px]:hidden"
+              }
+            >
+              《妮可冒险谭》
+            </h1>
+          </>
+        )}
 
         {/* Quiet Clickable Model Switcher Stamp with Optional Vendor Logo */}
         {activeSession && (
-          <div className="relative flex items-center" data-no-drag>
-            <span
-              className={`mr-2.5 h-3.5 w-px ${
-                isModernTavernSurface ? "bg-current opacity-15" : "bg-[#C5A265]/40"
-              }`}
-              aria-hidden="true"
-            />
+          <div className="relative flex min-w-0 shrink items-center" data-no-drag>
+            {!isCompactBar && (
+              <span
+                className={`mr-2 h-3.5 w-px shrink-0 max-[1240px]:hidden ${
+                  isModernTavernSurface ? "bg-current opacity-15" : "bg-[#C5A265]/40"
+                }`}
+                aria-hidden="true"
+              />
+            )}
             <button
               type="button"
               onClick={() => {
                 theaterFoley.playClick("soft");
                 setViewMenuOpen(false);
+                setMobileMenuOpen(false);
                 setModelMenuOpen((v) => !v);
                 setManualProviderDraft(
                   effectiveProvider || availableModelGroups[0]?.provider || "",
@@ -241,10 +314,12 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
               title={`当前模型：${effectiveProvider || "默认"} / ${effectiveModel || "未配置"}（点击切换本篇模型）`}
               className={
                 isModernTavernSurface
-                  ? `theater-modern-pill !py-0.5 !text-[11px] ${
-                      modelMenuOpen || isCustomModelOverride ? "is-active" : ""
-                    }`
-                  : `inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
+                  ? `theater-modern-pill min-w-0 max-w-full !py-[1.5px] ${
+                      isCompactBar ? "!px-2 !text-[11.5px]" : "!text-[12.5px]"
+                    } ${modelMenuOpen || isCustomModelOverride ? "is-active" : ""}`
+                  : `inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border ${
+                      isCompactBar ? "px-2 py-0.5 text-[11.5px]" : "gap-1.5 px-2.5 py-[1.5px] text-[12.5px]"
+                    } font-serif leading-tight transition-colors cursor-pointer ${
                       modelMenuOpen || isCustomModelOverride
                         ? "border-[#9E3B49]/55 bg-[#F6E4DE]/80 text-[#7A2A34]"
                         : "border-[#C5A265]/45 bg-[#FBF7EE]/85 text-[#5D4C3E] hover:border-[#A88652] hover:text-[#2B231E]"
@@ -258,7 +333,13 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                   vendorOverride={activeModelProfile?.vendorLogo}
                 />
               )}
-              <span className="max-w-[160px] truncate font-mono text-[11px]">
+              <span
+                className={
+                  isCompactBar
+                    ? "min-w-0 max-w-[78px] truncate text-[11.5px]"
+                    : "min-w-0 max-w-[165px] max-[1380px]:max-w-[128px] max-[1120px]:max-w-[92px] truncate text-[12.5px]"
+                }
+              >
                 {activeModelProfile?.displayName || formatShortModelName(effectiveModel)}
               </span>
               {activeModelProfile && (
@@ -271,7 +352,13 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
             </button>
 
             {modelMenuOpen && (
-              <div className="theater-subpanel absolute left-2.5 top-full z-50 mt-1.5 w-[310px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-2.5 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]">
+              <div
+                className={
+                  isCompactBar
+                    ? "theater-subpanel fixed left-2 right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] mx-auto max-w-[360px] max-h-[76dvh] overflow-y-auto rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-2.5 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                    : "theater-subpanel absolute left-2.5 top-full z-50 mt-1.5 w-[310px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-2.5 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                }
+              >
                 <div className="mb-2 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
                   <span className="text-[12px] font-semibold">本篇推理模型</span>
                   <div className="flex items-center gap-2">
@@ -380,54 +467,63 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
 
         {/* Consolidated Per-Card View Popover (`视图 ▾`: Pipeline / Stage Theme / Preset Skin / HUD Wing) */}
         {activeSession && activeCard && (
-          <div className="relative flex items-center gap-1.5" data-no-drag>
-            <button
-              type="button"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                setModelMenuOpen(false);
-                setViewMenuOpen((v) => !v);
-              }}
-              aria-expanded={viewMenuOpen}
-              title={`当前视图：${effectiveRenderPipeline === "tavern_compat" ? "酒馆原版" : "书卷视图"} · 舞台底色：${activeStageTheme === "adaptive" ? "自适应（随卡变色）" : activeStageTheme === "nocturne" ? "暮夜墨卷" : activeStageTheme === "vellum" ? "素白画纸" : "羊皮纸"}（点击调整渲染模式、底色、预设皮肤与右侧翼栏）`}
-              className={
-                isModernTavernSurface
-                  ? `theater-modern-pill !py-0.5 !text-[11px] ${viewMenuOpen ? "is-active" : ""}`
-                  : `inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
-                      viewMenuOpen
-                        ? "border-[#9E3B49]/55 bg-[#F6E4DE]/85 text-[#7A2A34]"
-                        : "border-[#C5A265]/45 bg-[#FBF7EE]/85 text-[#5D4C3E] hover:border-[#A88652] hover:text-[#2B231E]"
-                    }`
-              }
-            >
-              <span
-                aria-hidden="true"
-                className="h-2.5 w-2.5 rounded-full border border-black/20 shrink-0"
-                style={{
-                  backgroundColor:
-                    activeStageTheme === "adaptive"
-                      ? cardAccentPalette.accentHex
-                      : activeStageTheme === "nocturne"
-                        ? "#231F1D"
-                        : activeStageTheme === "vellum"
-                          ? "#FFFFFF"
-                          : "#EFE2C6",
+          <div className="relative flex shrink-0 items-center gap-1.5" data-no-drag>
+            {!isCompactBar && (
+              <button
+                type="button"
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  setModelMenuOpen(false);
+                  setViewMenuOpen((v) => !v);
                 }}
-              />
-              <span>
-                视图 · {effectiveRenderPipeline === "tavern_compat" ? "原版" : "书卷"}
-              </span>
-              {effectiveStatusDockOpen && (
+                aria-expanded={viewMenuOpen}
+                title={`当前视图：${effectiveRenderPipeline === "tavern_compat" ? "酒馆原版" : "书卷视图"} · 舞台底色：${activeStageTheme === "adaptive" ? "自适应（随卡变色）" : activeStageTheme === "nocturne" ? "暮夜墨卷" : activeStageTheme === "vellum" ? "素白画纸" : "羊皮纸"}（点击调整渲染模式、底色、预设皮肤与右侧翼栏）`}
+                className={
+                  isModernTavernSurface
+                    ? `theater-modern-pill !py-[1.5px] !text-[12.5px] ${viewMenuOpen ? "is-active" : ""}`
+                    : `inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[1.5px] font-serif text-[12.5px] leading-tight transition-colors cursor-pointer ${
+                        viewMenuOpen
+                          ? "border-[#9E3B49]/55 bg-[#F6E4DE]/85 text-[#7A2A34]"
+                          : "border-[#C5A265]/45 bg-[#FBF7EE]/85 text-[#5D4C3E] hover:border-[#A88652] hover:text-[#2B231E]"
+                      }`
+                }
+              >
                 <span
-                  className="h-1.5 w-1.5 rounded-full bg-[#9E3B49]"
-                  title="右侧状态翼栏已开启"
+                  aria-hidden="true"
+                  className="h-2.5 w-2.5 rounded-full border border-black/20 shrink-0"
+                  style={{
+                    backgroundColor:
+                      activeStageTheme === "adaptive"
+                        ? cardAccentPalette.accentHex
+                        : activeStageTheme === "nocturne"
+                          ? "#231F1D"
+                          : activeStageTheme === "vellum"
+                            ? "#FFFFFF"
+                            : "#EFE2C6",
+                  }}
                 />
-              )}
-              <span className="text-[9.5px] opacity-80">▾</span>
-            </button>
+                <span>
+                  <span className="max-[1380px]:hidden">视图 · </span>
+                  {effectiveRenderPipeline === "tavern_compat" ? "原版" : "书卷"}
+                </span>
+                {effectiveStatusDockOpen && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-[#9E3B49]"
+                    title="右侧状态翼栏已开启"
+                  />
+                )}
+                <span className="text-[9.5px] opacity-80">▾</span>
+              </button>
+            )}
 
             {viewMenuOpen && (
-              <div className="theater-subpanel absolute left-0 top-full z-50 mt-1.5 w-[280px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]">
+              <div
+                className={
+                  isCompactBar
+                    ? "theater-subpanel fixed left-2 right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] mx-auto max-w-[360px] max-h-[78dvh] overflow-y-auto rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                    : "theater-subpanel absolute left-0 top-full z-50 mt-1.5 w-[280px] rounded-[11px] border border-[#C8B289] bg-[#FBF6EA] p-3 shadow-[0_14px_34px_rgba(68,50,30,0.24)] text-[#2F2418]"
+                }
+              >
                 <div className="mb-2.5 flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
                   <span className="text-[12px] font-semibold">舞台与视觉偏好</span>
                   <button
@@ -787,7 +883,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
               </div>
             )}
 
-            {activePreset && (
+            {!isCompactBar && activePreset && (
               <button
                 type="button"
                 onClick={() => {
@@ -797,21 +893,23 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 }}
                 className={
                   isModernTavernSurface
-                    ? `theater-modern-pill !py-0.5 !text-[10.5px] ${presetTuningOpen ? "is-active" : ""}`
-                    : `inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                    ? `theater-modern-pill !py-[1.5px] !text-[12.5px] ${presetTuningOpen ? "is-active" : ""}`
+                    : `inline-flex items-center gap-1 rounded-full border px-2.5 py-[1.5px] font-serif text-[12.5px] leading-tight transition-colors cursor-pointer ${
                         presetTuningOpen
                           ? "border-[#38487E]/65 bg-[#E9EEF8] text-[#2B3D70]"
                           : "border-[#C5A265]/45 bg-[#FBF7EE]/85 text-[#5C4426] hover:border-[#38487E] hover:text-[#2F3D6E]"
                       }`
                 }
                 title={`打开「${activePreset.name}」预设调优台：一键拨动条目开关与角色后处理`}
+                aria-label="调优台"
               >
-                <span>⚙</span>
-                <span>调优台</span>
+                <span aria-hidden="true">⚙</span>
+                <span className="max-[1120px]:hidden">调优台</span>
               </button>
             )}
 
-            {activePreset?.spreset &&
+            {!isCompactBar &&
+              activePreset?.spreset &&
               (() => {
                 const sp = activePreset.spreset;
                 const reqOn = isSPresetRequestActive(activePreset);
@@ -837,8 +935,8 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                     }}
                     className={
                       isModernTavernSurface
-                        ? `theater-modern-pill !py-0.5 !text-[10.5px] ${anyOn ? "is-active" : ""}`
-                        : `inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                        ? `theater-modern-pill !py-[1.5px] !text-[12.5px] ${anyOn ? "is-active" : ""}`
+                        : `inline-flex items-center gap-1 rounded-full border px-2.5 py-[1.5px] font-serif text-[12.5px] leading-tight transition-colors cursor-pointer ${
                             anyOn
                               ? "border-[#9E3B49]/45 bg-[#F8E9E4]/90 text-[#862D3A] hover:bg-[#F3DDD6]"
                               : "border-[#C5A265]/40 bg-[#FBF7EE]/75 text-[#5C4A36] hover:text-[#3A2B1D]"
@@ -850,8 +948,8 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                         : "当前预设包含 SPreset 扩展，但处于旁路停用状态（点击进入藏书阁开启）"
                     }
                   >
-                    <span className="text-[9.5px]">{anyOn ? "✦" : "○"}</span>
-                    <span>{anyOn ? "SPreset" : "SPreset 旁路"}</span>
+                    <span className="text-[9.5px]" aria-hidden="true">{anyOn ? "✦" : "○"}</span>
+                    <span className="max-[1120px]:hidden">{anyOn ? "SPreset" : "SPreset 旁路"}</span>
                   </button>
                 );
               })()}
@@ -859,7 +957,216 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
         )}
       </div>
 
-      <div className="flex items-center gap-2.5 shrink-0" data-no-drag>
+      {isCompactBar ? (
+        <div
+          ref={mobileMenuRef}
+          className="relative flex items-center gap-1 shrink-0"
+          data-no-drag
+        >
+          <button
+            type="button"
+            data-testid="topbar-sync-btn"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              setMobileMenuOpen(false);
+              onToggleSync();
+            }}
+            aria-label="多端同步"
+            title="局域网 / WebDAV 多端同步"
+            className={`inline-flex h-8 items-center gap-1 rounded-full border px-2 text-[12px] transition-colors cursor-pointer ${
+              syncOpen
+                ? isModernTavernSurface
+                  ? "border-[var(--card-accent,#374151)] bg-[var(--card-accent,#374151)] text-white"
+                  : "border-[#9E3B49]/55 bg-[#F6E4DE] text-[#7A2A34]"
+                : isDarkResolvedSurface
+                  ? "border-white/20 text-[#E5E7EB] hover:bg-white/10"
+                  : isModernTavernSurface
+                    ? "border-black/15 text-[#374151] hover:bg-black/5"
+                    : "border-[#C5A265]/45 bg-[#FBF7EE]/85 text-[#5C4936] hover:border-[#A88652]"
+            }`}
+          >
+            <SyncArrowsIcon className="h-3.5 w-3.5" />
+            <span className="max-[340px]:hidden">同步</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mobile-menu-btn"
+            aria-label="打开更多菜单"
+            aria-expanded={mobileMenuOpen}
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              setModelMenuOpen(false);
+              setViewMenuOpen(false);
+              setMobileMenuOpen((v) => !v);
+            }}
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors cursor-pointer ${
+              mobileMenuOpen
+                ? isModernTavernSurface
+                  ? "border-[var(--card-accent,#374151)] bg-[var(--card-accent,#374151)] text-white"
+                  : "border-[#9E3B49]/55 bg-[#F6E4DE] text-[#7A2A34]"
+                : isDarkResolvedSurface
+                  ? "border-white/20 text-[#E5E7EB] hover:bg-white/10"
+                  : isModernTavernSurface
+                    ? "border-black/15 text-[#374151] hover:bg-black/5"
+                    : "border-[#C5A265]/45 bg-[#FBF7EE]/85 text-[#5C4936] hover:border-[#A88652]"
+            }`}
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              className="h-4 w-4"
+              aria-hidden="true"
+            >
+              <path d="M2.5 4.25 H13.5 M2.5 8 H13.5 M2.5 11.75 H13.5" />
+            </svg>
+          </button>
+
+          {!isMobileRuntime && (
+            <button
+              type="button"
+              onClick={onCloseWindow}
+              aria-label="关闭妮可冒险谭"
+              title="关闭妮可冒险谭"
+              className={`flex h-8 w-8 items-center justify-center rounded-full border border-transparent transition-colors cursor-pointer ${
+                isDarkResolvedSurface
+                  ? "text-[#D1D5DB] hover:bg-red-500/18 hover:text-red-300"
+                  : "text-[#5C4936] hover:bg-red-500/10 hover:text-red-600"
+              }`}
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                className="h-3.5 w-3.5"
+                aria-hidden="true"
+              >
+                <path d="M4 4 L12 12 M12 4 L4 12" />
+              </svg>
+            </button>
+          )}
+
+          {mobileMenuOpen && (
+            <div
+              data-testid="mobile-menu-sheet"
+              className="theater-subpanel fixed right-2 top-[calc(env(safe-area-inset-top,0px)+54px)] z-[60] w-[210px] max-w-[calc(100vw-16px)] rounded-[12px] border border-[#C8B289] bg-[#FBF6EA] p-2 shadow-[0_14px_34px_rgba(46,32,16,0.26)] text-[#2F2418]"
+            >
+              <div className="grid grid-cols-1 gap-1 text-[13px]">
+                {activeSession && activeCard && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setMobileMenuOpen(false);
+                      setViewMenuOpen(true);
+                    }}
+                    className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
+                  >
+                    <span>视图与底色</span>
+                    <span className="text-[11px] opacity-65">
+                      {effectiveRenderPipeline === "tavern_compat" ? "原版" : "书卷"}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    theaterFoley.playDrawerRustle();
+                    setMobileMenuOpen(false);
+                    onToggleNotes();
+                  }}
+                  className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
+                >
+                  <span>备忘 · 卷宗与人设</span>
+                  {(personaAnalyzerRunning || archiveRecommended || hasSessionNotesIndicator) && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#9E3B49]" aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    theaterFoley.playDrawerRustle();
+                    setMobileMenuOpen(false);
+                    onToggleGallery();
+                  }}
+                  className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
+                >
+                  <span>图库</span>
+                  {cardGalleryCount > 0 && (
+                    <span className="text-[11px] tabular-nums opacity-65">{cardGalleryCount}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onToggleCodex("presets");
+                  }}
+                  className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
+                >
+                  <span>藏书阁</span>
+                </button>
+                {activePreset && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playDrawerRustle();
+                      setMobileMenuOpen(false);
+                      onOpenPresetTuning();
+                    }}
+                    className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
+                  >
+                    <span>调优台</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    theaterFoley.playDrawerRustle();
+                    setMobileMenuOpen(false);
+                    onToggleBacklog();
+                  }}
+                  className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
+                >
+                  <span>分支树</span>
+                  {storyNodesCount > totalPages && (
+                    <span className="text-[11px] tabular-nums opacity-65">{storyNodesCount}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onToggleWorkshop();
+                  }}
+                  className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left hover:bg-[#EFE4CE] cursor-pointer"
+                >
+                  <span>写卡工坊</span>
+                </button>
+                <div className="my-0.5 h-px bg-[#DFCEA9]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    setMobileMenuOpen(false);
+                    onToggleSync();
+                  }}
+                  className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left font-medium text-[#7A2A34] hover:bg-[#F4E3D7] cursor-pointer"
+                >
+                  <span>多端同步</span>
+                  <SyncArrowsIcon className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 max-[1380px]:gap-1.5 shrink-0" data-no-drag>
         <button
           type="button"
           onClick={() => {
@@ -869,7 +1176,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
           className={`theater-marginalia-btn ${drawerOpen ? "active" : ""}`}
         >
           <span>目录</span>
-          {sessionsCount > 1 ? <span className="text-[10.5px] tabular-nums">({sessionsCount})</span> : null}
+          {sessionsCount > 1 ? <span className="text-[12px] tabular-nums">({sessionsCount})</span> : null}
         </button>
 
         <span
@@ -899,17 +1206,24 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
               aria-label="动态人设后台分析中"
             />
           ) : archiveRecommended ? (
-            <span
-              className={`text-[10px] font-medium ${
-                isModernTavernSurface
-                  ? isDarkResolvedSurface
-                    ? "text-[#FCA5A5]"
-                    : "text-[var(--card-accent-ink,#374151)]"
-                  : "text-[#8E3535]"
-              }`}
-            >
-              ·可归档
-            </span>
+            <>
+              <span
+                className={`text-[10.5px] font-medium max-[1380px]:hidden ${
+                  isModernTavernSurface
+                    ? isDarkResolvedSurface
+                      ? "text-[#FCA5A5]"
+                      : "text-[var(--card-accent-ink,#374151)]"
+                    : "text-[#8E3535]"
+                }`}
+              >
+                ·可归档
+              </span>
+              <span
+                className="hidden max-[1380px]:inline-block h-1.5 w-1.5 rounded-full bg-[#C2410C]"
+                title="长篇卷宗已达到建议归档阈值"
+                aria-hidden="true"
+              />
+            </>
           ) : hasSessionNotesIndicator ? (
             <span
               className="h-1.5 w-1.5 rounded-full"
@@ -938,7 +1252,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
         >
           <span>图库</span>
           {cardGalleryCount > 0 && (
-            <span className="text-[10.5px] tabular-nums">({cardGalleryCount})</span>
+            <span className="text-[12px] tabular-nums">({cardGalleryCount})</span>
           )}
         </button>
 
@@ -981,8 +1295,26 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
         >
           <span>分支树</span>
           {storyNodesCount > totalPages ? (
-            <span className="text-[10.5px] tabular-nums">({storyNodesCount})</span>
+            <span className="text-[12px] tabular-nums">({storyNodesCount})</span>
           ) : null}
+        </button>
+
+        <span
+          className={`h-3 w-px ${isModernTavernSurface ? "bg-current opacity-20" : "bg-[#C5A265]/35"}`}
+          aria-hidden="true"
+        />
+        <button
+          type="button"
+          data-testid="topbar-sync-btn"
+          onClick={() => {
+            theaterFoley.playDrawerRustle();
+            onToggleSync();
+          }}
+          className={`theater-marginalia-btn inline-flex items-center gap-1 ${syncOpen ? "active" : ""}`}
+          title="PC ↔ Android 局域网扫码直连 / WebDAV 云端故事树增量同步"
+        >
+          <SyncArrowsIcon className="h-3 w-3" />
+          <span>同步</span>
         </button>
 
         <button
@@ -1107,7 +1439,8 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
             </svg>
           </button>
         </div>
-      </div>
+        </div>
+      )}
     </header>
   );
 });

@@ -1279,8 +1279,14 @@ fn compile_ejs_to_js_body(template: &str) -> String {
                 TagKind::Exec
             };
 
-            // Find matching closing `%>`, skipping string literals inside JS tags
-            if let Some((close_idx, slurp_after, next_idx)) = find_ejs_close(template, cursor) {
+            // Find matching closing `%>`: comment tags (`<%# ... %>`) scan raw text directly,
+            // while JS code/output tags skip string literals and JS comments (`//`, `/* */`).
+            let close_match = if kind == TagKind::Comment {
+                find_ejs_comment_close(template, cursor)
+            } else {
+                find_ejs_close(template, cursor)
+            };
+            if let Some((close_idx, slurp_after, next_idx)) = close_match {
                 let raw_code = &template[cursor..close_idx];
                 tokens.push(Token::Code {
                     kind,
@@ -1366,7 +1372,21 @@ fn compile_ejs_to_js_body(template: &str) -> String {
     js
 }
 
-/// Find the closing `%>`, `-%>`, or `_%>` starting at `start`, ignoring `%>` inside JS strings.
+/// Find the closing `%>`, `-%>`, or `_%>` for a `<%# ... %>` EJS comment tag.
+fn find_ejs_comment_close(src: &str, start: usize) -> Option<(usize, bool, usize)> {
+    let rel = src[start..].find("%>")?;
+    let idx = start + rel;
+    let bytes = src.as_bytes();
+    if idx > start && (bytes[idx - 1] == b'-' || bytes[idx - 1] == b'_') {
+        Some((idx - 1, true, idx + 2))
+    } else {
+        Some((idx, false, idx + 2))
+    }
+}
+
+/// Find the closing `%>`, `-%>`, or `_%>` starting at `start`, ignoring `%>` inside JS strings
+/// and skipping `// ...` line comments and `/* ... */` block comments so apostrophes/quotes
+/// inside comments (e.g. `// don't`) never swallow `%>`.
 fn find_ejs_close(src: &str, start: usize) -> Option<(usize, bool, usize)> {
     let bytes = src.as_bytes();
     let len = bytes.len();
@@ -1384,6 +1404,28 @@ fn find_ejs_close(src: &str, start: usize) -> Option<(usize, bool, usize)> {
                 quote = None;
             }
             i += 1;
+            continue;
+        }
+
+        // Skip JS line comments (`// ...`) up to newline or closing `%>`.
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                if bytes[i] == b'%' && i + 1 < len && bytes[i + 1] == b'>' {
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        // Skip JS block comments (`/* ... */`) so quotes/apostrophes inside them never open strings.
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
             continue;
         }
 
@@ -1538,6 +1580,7 @@ mod tests {
             injection_position: crate::domain::stage::InjectionPosition::Relative,
             injection_depth: 4,
             injection_order: 100,
+            forbid_overrides: false,
         }];
         let history = vec![
             "旅人推开了酒馆的木门。".to_string(),
@@ -1722,5 +1765,37 @@ _%>在场:<%= names %>|首:<%= top.name %>(<%= top.role %>)|总:<%= sum %>|法�
         );
         assert!(r2.warnings.is_empty(), "warnings: {:?}", r2.warnings);
         assert_eq!(r2.output, "from_cbs/yes");
+    }
+
+    #[test]
+    fn find_ejs_close_skips_apostrophes_and_quotes_inside_js_comments() {
+        let mut local = BTreeMap::new();
+        let global = BTreeMap::new();
+        let mut ctx = EjsEvalContext {
+            char_name: "艾莉",
+            user_name: "旅人",
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: None,
+            local_vars: &mut local,
+            global_vars: &global,
+            lorebook_entries: &[],
+            preset_prompts: &[],
+            history_messages: &[],
+        };
+
+        let tpl = concat!(
+            "<% // don't break on apostrophe %>",
+            "A",
+            "<% /* can't \"break\" `here` either */ const v = 'ok'; %>",
+            "<%# it's an ejs comment %>",
+            "<%= v %>",
+            "<% // single line with slurp _%>\n",
+            "B"
+        );
+        let res = evaluate_ejs_template(tpl, &mut ctx);
+        assert!(res.evaluated);
+        assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+        assert_eq!(res.output, "AokB");
     }
 }

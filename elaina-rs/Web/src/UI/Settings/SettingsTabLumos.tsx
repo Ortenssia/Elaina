@@ -54,20 +54,40 @@ export const SettingsTabLumos = ({
   useEffect(() => {
     if (!selectedDiaryPath) {
       setDiaryContent(null);
+      setDiaryLoading(false);
       return;
     }
+    let cancelled = false;
     setDiaryLoading(true);
     commandBus.readWorldArtifact(selectedDiaryPath)
       .then((res) => {
+        if (cancelled) return;
         const art = res.artifacts?.find((a) => a.path === selectedDiaryPath);
         setDiaryContent(art ? art.content : "无法读取日记内容。");
       })
       .catch((err) => {
+        if (cancelled) return;
         setDiaryContent(`加载失败: ${err}`);
       })
       .finally(() => {
-        setDiaryLoading(false);
+        if (!cancelled) setDiaryLoading(false);
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDiaryPath]);
+
+  useEffect(() => {
+    if (!selectedDiaryPath) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setSelectedDiaryPath(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [selectedDiaryPath]);
 
   const relationship = lifeState?.relationship;

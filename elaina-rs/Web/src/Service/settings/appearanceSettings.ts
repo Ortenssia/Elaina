@@ -1,3 +1,4 @@
+import * as React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commandBus,
@@ -78,7 +79,7 @@ export function useAppearanceSettings({
   const [wardrobePreviewToken, setWardrobePreviewToken] = useState<string | null>(null);
   const [wardrobePreviewRevision, setWardrobePreviewRevision] = useState<number | null>(null);
 
-  const forceMood = async (newMood: string) => {
+  const forceMood = useCallback(async (newMood: string) => {
     try {
       await commandBus.forceMood(newMood);
       setCharacterState(null, newMood);
@@ -86,13 +87,13 @@ export function useAppearanceSettings({
     } catch (err) {
       console.error("Failed to update character state:", err);
     }
-  };
+  }, [setCharacterState, setMascotMood]);
 
   const skinSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const skinSaved = useRef(true);
   // Serialize selections: each confirmed selection persists through the existing
   // governed skin command, independently of the settings debounce.
-  const previewSkin = async (skinPath: string) => {
+  const previewSkin = useCallback(async (skinPath: string) => {
     if (!skinPath) return;
     skinSaved.current = false;
     setWardrobeStatus("saving");
@@ -118,11 +119,14 @@ export function useAppearanceSettings({
       }
     });
     await skinSaveQueue.current;
-  };
-  const flushWardrobeChanges = async () => { await skinSaveQueue.current; return skinSaved.current; };
+  }, [setCurrentSkinPath, setSelectedSkinPath, setRuntimeConfig, showSystemNotice]);
+  const flushWardrobeChanges = useCallback(async () => {
+    await skinSaveQueue.current;
+    return skinSaved.current;
+  }, []);
 
   // Commit the current preview to durable storage
-  const commitWardrobePreview = async () => {
+  const commitWardrobePreview = useCallback(async () => {
     if (!wardrobePreviewToken || wardrobePreviewRevision === null) {
       throw new Error("没有可提交的装扮预览会话");
     }
@@ -164,10 +168,18 @@ export function useAppearanceSettings({
       showSystemNotice("保存装扮失败: " + err, 5000);
       throw err;
     }
-  };
+  }, [
+    wardrobePreviewToken,
+    wardrobePreviewRevision,
+    selectedSkinPath,
+    setCurrentSkinPath,
+    setSelectedSkinPath,
+    setRuntimeConfig,
+    showSystemNotice,
+  ]);
 
   // Cancel the current preview — restores committed skin
-  const cancelWardrobePreview = async () => {
+  const cancelWardrobePreview = useCallback(async () => {
     if (!hasWardrobePreview || !wardrobePreviewToken || wardrobePreviewRevision === null) return;
     try {
       await commandBus.wardrobeCancelPreview(wardrobePreviewToken, wardrobePreviewRevision);
@@ -181,7 +193,7 @@ export function useAppearanceSettings({
     } catch (err) {
       console.error("Failed to cancel wardrobe preview:", err);
     }
-  };
+  }, [hasWardrobePreview, wardrobePreviewToken, wardrobePreviewRevision]);
 
   // ── Outfit Profile State ─────────────────────────────────────────
 
@@ -279,7 +291,7 @@ export function useAppearanceSettings({
     });
   }, []);
 
-  const saveOutfitProfile = async () => {
+  const saveOutfitProfile = useCallback(async () => {
     if (
       !selectedSkinPath
       || !profileDraft
@@ -315,17 +327,17 @@ export function useAppearanceSettings({
       setProfileErrorText(String(err));
       showSystemNotice("保存服装设定失败: " + err, 5000);
     }
-  };
+  }, [selectedSkinPath, profileDraft, profileSkinPath, showSystemNotice]);
 
-  const discardProfileDraft = () => {
+  const discardProfileDraft = useCallback(() => {
     if (outfitProfile) {
       setProfileDraft(cloneOutfitProfile(outfitProfile));
     }
     setProfileStatus("idle");
     setProfileErrorText("");
-  };
+  }, [outfitProfile]);
 
-  const refreshSkinCache = async (skinPath: string) => {
+  const refreshSkinCache = useCallback(async (skinPath: string) => {
     if (!skinPath) return;
     try {
       await commandBus.wardrobeRefreshCache(skinPath);
@@ -334,9 +346,9 @@ export function useAppearanceSettings({
       showSystemNotice("更新装扮缓存失败: " + err, 5000);
       throw err;
     }
-  };
+  }, [showSystemNotice]);
 
-  const importAvatarPackage = async (file: File): Promise<AvatarImportReport> => {
+  const importAvatarPackage = useCallback(async (file: File): Promise<AvatarImportReport> => {
     try {
       const buffer = await file.arrayBuffer();
       const base64 = arrayBufferToBase64(buffer);
@@ -354,9 +366,9 @@ export function useAppearanceSettings({
       showSystemNotice("导入装扮包失败: " + err, 5000);
       throw err;
     }
-  };
+  }, [setSkins, setSelectedSkinPath, previewSkin, showSystemNotice]);
 
-  const switchCharacter = async (characterId: string) => {
+  const switchCharacter = useCallback(async (characterId: string) => {
     try {
       await commandBus.switchCharacter(characterId);
       setActiveCharacterId(characterId);
@@ -373,9 +385,9 @@ export function useAppearanceSettings({
     } catch (err) {
       showSystemNotice(`切换角色失败: ${err}`, 3000);
     }
-  };
+  }, [characters, setSkins, setCurrentSkinPath, setSelectedSkinPath, showSystemNotice]);
 
-  const updateTraveler = (patch: Partial<TravelerConfig>) => {
+  const updateTraveler = useCallback((patch: Partial<TravelerConfig>) => {
     setRuntimeConfig((current) =>
       current
         ? {
@@ -384,9 +396,9 @@ export function useAppearanceSettings({
           }
         : current,
     );
-  };
+  }, [setRuntimeConfig]);
 
-  return {
+  const buildAppearanceHandle = () => ({
     characters,
     activeCharacterId,
     wardrobeStatus,
@@ -418,5 +430,37 @@ export function useAppearanceSettings({
     updateProfileVoiceDraft,
     saveOutfitProfile,
     discardProfileDraft,
-  };
+  });
+
+  const appearanceDeps = [
+    characters,
+    activeCharacterId,
+    wardrobeStatus,
+    wardrobeStatusText,
+    hasWardrobePreview,
+    forceMood,
+    previewSkin,
+    flushWardrobeChanges,
+    commitWardrobePreview,
+    cancelWardrobePreview,
+    refreshSkinCache,
+    importAvatarPackage,
+    switchCharacter,
+    updateTraveler,
+    outfitProfile,
+    profileDraft,
+    profileStatus,
+    profileErrorText,
+    currentProvider,
+    updateProfileDraft,
+    updateProfileVoiceDraft,
+    saveOutfitProfile,
+    discardProfileDraft,
+  ];
+
+  // Runtime React always provides `useMemo`; minimal unit-test shims that only stub
+  // useState/useRef/useEffect/useCallback fall back to constructing the handle directly.
+  return typeof React.useMemo === "function"
+    ? React.useMemo(buildAppearanceHandle, appearanceDeps)
+    : buildAppearanceHandle();
 }

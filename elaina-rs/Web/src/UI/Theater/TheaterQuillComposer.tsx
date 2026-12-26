@@ -1,7 +1,226 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { theaterFoley } from "./theaterFoley";
+import { useTheaterStreamSnapshot } from "./hooks/theaterStreamStore";
+
+const DRAFT_KEY_PREFIX = "elaina:theater:draft:";
+const DRAFT_DEBOUNCE_MS = 250;
+const MAX_ATTACHMENTS = 4;
+const MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024;
+const ALLOWED_IMAGE_MIME = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+interface PendingAttachmentItem {
+  id: string;
+  dataUrl: string;
+  name: string;
+  bytes: number;
+}
+
+interface ComposerAutocompleteItem {
+  key: string;
+  label: string;
+  syntax: string;
+  desc: string;
+  insertText: string;
+  cursorOffsetFromEnd?: number;
+}
+
+const SLASH_COMMAND_ITEMS: readonly ComposerAutocompleteItem[] = [
+  { key: "/roll", label: "/roll", syntax: "/roll 1d20+3", desc: "TRPG 掷骰检定（自动注入下轮 @D0）", insertText: "/roll " },
+  { key: "/send", label: "/send", syntax: "/send 文本", desc: "以玩家身份发送一段消息", insertText: "/send " },
+  { key: "/sendas", label: "/sendas", syntax: "/sendas name=角色 文本", desc: "以指定角色名义发送消息", insertText: "/sendas name=" },
+  { key: "/trigger", label: "/trigger", syntax: "/trigger", desc: "触发当前角色继续生成回应", insertText: "/trigger" },
+  { key: "/setvar", label: "/setvar", syntax: "/setvar key=变量名 值", desc: "设置当前篇章的会话变量", insertText: "/setvar key=" },
+  { key: "/getvar", label: "/getvar", syntax: "/getvar 变量名", desc: "查看会话变量的当前值", insertText: "/getvar " },
+  { key: "/addvar", label: "/addvar", syntax: "/addvar key=变量名 1", desc: "对数值型会话变量增减", insertText: "/addvar key=" },
+  { key: "/echo", label: "/echo", syntax: "/echo 提示文本", desc: "仅在界面提示而不写入剧情", insertText: "/echo " },
+  { key: "/hide", label: "/hide", syntax: "/hide 0", desc: "隐藏指定楼层不送入上下文", insertText: "/hide " },
+  { key: "/unhide", label: "/unhide", syntax: "/unhide 0", desc: "恢复显示被隐藏的楼层", insertText: "/unhide " },
+  { key: "/sys", label: "/sys", syntax: "/sys 旁白内容", desc: "插入一条系统旁白指令", insertText: "/sys " },
+  { key: "/setinput", label: "/setinput", syntax: "/setinput 预填文本", desc: "将文本预填到当前输入框", insertText: "/setinput " },
+];
+
+const MACRO_ITEMS: readonly ComposerAutocompleteItem[] = [
+  { key: "{{user}}", label: "{{user}}", syntax: "{{user}}", desc: "当前玩家人设名称", insertText: "{{user}}" },
+  { key: "{{char}}", label: "{{char}}", syntax: "{{char}}", desc: "当前主演角色名称", insertText: "{{char}}" },
+  { key: "{{roll:1d20}}", label: "{{roll:1d20}}", syntax: "{{roll:1d20}}", desc: "行内掷骰宏（发送时求值）", insertText: "{{roll:1d20}}" },
+  { key: "{{getvar::}}", label: "{{getvar::}}", syntax: "{{getvar::变量名}}", desc: "读取指定会话变量的值", insertText: "{{getvar::}}", cursorOffsetFromEnd: 2 },
+  { key: "{{random::}}", label: "{{random::}}", syntax: "{{random::项A::项B}}", desc: "从多个候选项中随机抽取一项", insertText: "{{random::}}", cursorOffsetFromEnd: 2 },
+];
+
+function getDraftStorageKey(sessionId?: string | null): string | null {
+  const trimmed = sessionId?.trim();
+  return trimmed ? `${DRAFT_KEY_PREFIX}${trimmed}` : null;
+}
+
+function readStoredDraft(key: string | null): string {
+  if (!key) return "";
+  try {
+    if (typeof localStorage === "undefined") return "";
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredDraft(key: string | null, value: string): void {
+  if (!key) return;
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (value.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+}
+
+function estimateDataUrlBytes(dataUrl: string): number {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) return dataUrl.length;
+  const b64 = dataUrl.slice(comma + 1);
+  return Math.floor((b64.length * 3) / 4);
+}
+
+function readFileAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("图片读取失败"));
+    };
+    reader.onerror = () => reject(new Error("图片读取失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("图片解码失败"));
+    img.src = src;
+  });
+}
+
+function resolveAllowedImageMime(file: File): string | null {
+  const mime = (file.type || "").toLowerCase();
+  if (ALLOWED_IMAGE_MIME.has(mime)) return mime;
+  const lowerName = (file.name || "").toLowerCase();
+  if (lowerName.endsWith(".png")) return "image/png";
+  if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) return "image/jpeg";
+  if (lowerName.endsWith(".webp")) return "image/webp";
+  if (lowerName.endsWith(".gif")) return "image/gif";
+  return null;
+}
+
+async function prepareImageAttachment(
+  file: File,
+): Promise<{ dataUrl: string; bytes: number } | { error: string }> {
+  const mime = resolveAllowedImageMime(file);
+  if (!mime) {
+    return { error: "仅支持 PNG / JPEG / WebP / GIF 图片" };
+  }
+
+  let dataUrl = await readFileAsDataUrl(file);
+  // Ensure normalized image MIME prefix if browser omitted file.type
+  if (dataUrl.startsWith("data:application/octet-stream;") || dataUrl.startsWith("data:;")) {
+    dataUrl = `data:${mime};${dataUrl.slice(dataUrl.indexOf(";") + 1)}`;
+  }
+
+  let bytes = estimateDataUrlBytes(dataUrl);
+
+  // Preserve animated GIF frames unless over size limit
+  if (mime === "image/gif") {
+    if (bytes >= MAX_ATTACHMENT_BYTES) {
+      return { error: "GIF 图片超过 6 MiB 体积限制" };
+    }
+    return { dataUrl, bytes };
+  }
+
+  // Downscale very large images or files approaching the 6 MiB ceiling
+  try {
+    const img = await loadImageElement(dataUrl);
+    const maxEdge = Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height);
+    const needsResize = maxEdge > 2048 || bytes >= MAX_ATTACHMENT_BYTES * 0.85;
+    if (needsResize && maxEdge > 0) {
+      const targetEdge = bytes >= MAX_ATTACHMENT_BYTES ? 1600 : 1920;
+      const scale = maxEdge > targetEdge ? targetEdge / maxEdge : 1;
+      const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+      const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, w, h);
+        const preferredMime = mime === "image/png" && bytes < MAX_ATTACHMENT_BYTES ? "image/png" : "image/jpeg";
+        for (const quality of [0.88, 0.76, 0.62]) {
+          const candidate =
+            preferredMime === "image/png"
+              ? canvas.toDataURL("image/png")
+              : canvas.toDataURL("image/jpeg", quality);
+          const candidateBytes = estimateDataUrlBytes(candidate);
+          if (candidateBytes < bytes || bytes >= MAX_ATTACHMENT_BYTES) {
+            dataUrl = candidate;
+            bytes = candidateBytes;
+          }
+          if (bytes < MAX_ATTACHMENT_BYTES) break;
+        }
+      }
+    }
+  } catch {
+    // Keep original dataUrl if canvas decode/resize is unavailable
+  }
+
+  if (bytes >= MAX_ATTACHMENT_BYTES) {
+    return { error: "图片压缩后仍超过 6 MiB 上限，请换用更小的图片" };
+  }
+  return { dataUrl, bytes };
+}
+
+const TheaterStreamingFooterStatus: React.FC<{
+  modernStage: boolean;
+  stopping: boolean;
+}> = React.memo(({ modernStage, stopping }) => {
+  const snap = useTheaterStreamSnapshot();
+  const proseChars = snap.displayText.trim().length;
+  const thinkChars = snap.thinkingText.trim().length;
+  if (stopping) {
+    return (
+      <span>
+        {modernStage
+          ? `正在停止……${proseChars > 0 ? `（已收 ${proseChars} 字，等待收尾）` : ""}`
+          : `正在收笔中止……${proseChars > 0 ? `（已收 ${proseChars} 字）` : ""}`}
+      </span>
+    );
+  }
+  const progress =
+    proseChars > 0
+      ? ` · 已收 ${proseChars} 字`
+      : thinkChars > 0
+        ? ` · 推演中 ${thinkChars} 字`
+        : "";
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="h-1.5 w-1.5 rounded-full bg-current opacity-75 animate-pulse" aria-hidden="true" />
+      <span>
+        {modernStage
+          ? `生成中${progress}（Esc 停止 · 长文持续向下流式写入）`
+          : `墨迹落纸中${progress}（按 Esc 或点右侧停笔）`}
+      </span>
+    </span>
+  );
+});
 
 export interface TheaterQuillComposerProps {
+  sessionId?: string | null;
   disabled: boolean;
   sending: boolean;
   stopping?: boolean;
@@ -14,7 +233,9 @@ export interface TheaterQuillComposerProps {
   footerLeft?: React.ReactNode;
   restoreDraft?: { id: number; text: string; mode?: "replace_empty" | "replace" | "append" } | null;
   focusNonce?: number;
-  onSubmitText: (content: string) => void;
+  pendingRollBadge?: { expr: string; text: string } | null;
+  onClearRollBadge?: () => void;
+  onSubmitText: (text: string, attachments?: string[]) => void | Promise<void>;
   onStop?: () => void;
 }
 
@@ -23,6 +244,7 @@ export interface TheaterQuillComposerProps {
  * and quill animation NEVER re-render BackdropStage, MascotCanvas, or manuscript prose.
  */
 export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
+  sessionId = null,
   disabled,
   sending,
   stopping,
@@ -35,11 +257,17 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
   footerLeft,
   restoreDraft,
   focusNonce,
+  pendingRollBadge = null,
+  onClearRollBadge,
   onSubmitText,
   onStop,
 }: TheaterQuillComposerProps) {
-  const [inputText, setInputText] = useState("");
-  const [caretIndex, setCaretIndex] = useState(0);
+  const [inputText, setInputText] = useState<string>(() =>
+    readStoredDraft(getDraftStorageKey(sessionId)),
+  );
+  const [caretIndex, setCaretIndex] = useState<number>(() =>
+    readStoredDraft(getDraftStorageKey(sessionId)).length,
+  );
   const [inputFocused, setInputFocused] = useState(false);
   const [quillPos, setQuillPos] = useState({ left: 320, top: -24 });
   const [quillScribbling, setQuillScribbling] = useState(false);
@@ -47,37 +275,122 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
   const [sheetFlicking, setSheetFlicking] = useState(false);
   const [flickDragDy, setFlickDragDy] = useState(0);
 
+  // Autocomplete & Attachments state
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
+  const [dismissedAutocompleteSig, setDismissedAutocompleteSig] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<PendingAttachmentItem[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const caretMarkerRef = useRef<HTMLSpanElement | null>(null);
   const quillTimerRef = useRef<number | null>(null);
   const flickStartYRef = useRef<number | null>(null);
   const lastRestoredDraftIdRef = useRef<number>(0);
+  const attachmentNoticeTimerRef = useRef<number | null>(null);
+
+  // Per-session draft persistence refs (prevents cross-session draft leaks)
+  const inputTextRef = useRef<string>(inputText);
+  const activeSessionIdRef = useRef<string | null | undefined>(sessionId);
+  const draftTimerRef = useRef<number | null>(null);
+  const suppressNextDebounceRef = useRef<boolean>(false);
+
+  const showAttachmentNotice = useCallback((msg: string) => {
+    setAttachmentNotice(msg);
+    if (attachmentNoticeTimerRef.current !== null) {
+      window.clearTimeout(attachmentNoticeTimerRef.current);
+    }
+    attachmentNoticeTimerRef.current = window.setTimeout(() => {
+      setAttachmentNotice(null);
+      attachmentNoticeTimerRef.current = null;
+    }, 3600);
+  }, []);
+
+  // Session switch: synchronously flush previous session's draft, load new session's draft, clear attachments
+  useEffect(() => {
+    if (activeSessionIdRef.current === sessionId) return;
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    const prevKey = getDraftStorageKey(activeSessionIdRef.current);
+    writeStoredDraft(prevKey, inputTextRef.current);
+
+    activeSessionIdRef.current = sessionId;
+    const nextDraft = readStoredDraft(getDraftStorageKey(sessionId));
+    inputTextRef.current = nextDraft;
+    suppressNextDebounceRef.current = true;
+    setInputText(nextDraft);
+    setCaretIndex(nextDraft.length);
+    setAttachments([]);
+    setAttachmentNotice(null);
+    setDismissedAutocompleteSig(null);
+  }, [sessionId]);
+
+  // Debounced per-session draft save (~250ms)
+  useEffect(() => {
+    if (suppressNextDebounceRef.current) {
+      suppressNextDebounceRef.current = false;
+      return;
+    }
+    inputTextRef.current = inputText;
+    const targetSessionId = sessionId;
+    const key = getDraftStorageKey(targetSessionId);
+    if (!key) return;
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current);
+    }
+    draftTimerRef.current = window.setTimeout(() => {
+      draftTimerRef.current = null;
+      if (activeSessionIdRef.current !== targetSessionId) return;
+      writeStoredDraft(key, inputTextRef.current);
+    }, DRAFT_DEBOUNCE_MS);
+    return () => {
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+    };
+  }, [inputText, sessionId]);
+
+  // Flush active draft cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      if (attachmentNoticeTimerRef.current !== null) {
+        window.clearTimeout(attachmentNoticeTimerRef.current);
+        attachmentNoticeTimerRef.current = null;
+      }
+      writeStoredDraft(getDraftStorageKey(activeSessionIdRef.current), inputTextRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!restoreDraft || restoreDraft.id === lastRestoredDraftIdRef.current) return;
     lastRestoredDraftIdRef.current = restoreDraft.id;
     let nextLength = restoreDraft.text.length;
     setInputText((prev) => {
+      let nextVal = prev;
       if (restoreDraft.mode === "replace") {
-        nextLength = restoreDraft.text.length;
-        return restoreDraft.text;
-      }
-      if (restoreDraft.mode === "append") {
-        const joined =
+        nextVal = restoreDraft.text;
+      } else if (restoreDraft.mode === "append") {
+        nextVal =
           prev.trim().length > 0
             ? `${prev.replace(/\s+$/, "")}\n${restoreDraft.text}`
             : restoreDraft.text;
-        nextLength = joined.length;
-        return joined;
+      } else if (prev.trim().length === 0) {
+        nextVal = restoreDraft.text;
       }
-      if (prev.trim().length === 0) {
-        nextLength = restoreDraft.text.length;
-        return restoreDraft.text;
-      }
-      nextLength = prev.length;
-      return prev;
+      nextLength = nextVal.length;
+      inputTextRef.current = nextVal;
+      return nextVal;
     });
     setCaretIndex(nextLength);
+    setDismissedAutocompleteSig(null);
     window.setTimeout(() => {
       const ta = textareaRef.current;
       if (!ta) return;
@@ -95,6 +408,176 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
     const end = ta.value.length;
     ta.setSelectionRange(end, end);
   }, [focusNonce]);
+
+  // Slash command (`/`) and macro (`{{`) autocomplete detection
+  const autocomplete = useMemo(() => {
+    if (disabled || sending) return null;
+    const safeCaret = Math.max(0, Math.min(caretIndex, inputText.length));
+    const beforeCaret = inputText.slice(0, safeCaret);
+
+    const macroMatch = beforeCaret.match(/\{\{([a-zA-Z0-9_:-]*)$/);
+    if (macroMatch) {
+      const q = macroMatch[1].toLowerCase();
+      const items = MACRO_ITEMS.filter(
+        (it) =>
+          it.label.toLowerCase().includes(q) ||
+          it.syntax.toLowerCase().includes(q) ||
+          it.desc.toLowerCase().includes(q),
+      );
+      if (items.length === 0) return null;
+      const replaceStart = safeCaret - macroMatch[0].length;
+      const sig = `macro:${replaceStart}:${beforeCaret}`;
+      if (dismissedAutocompleteSig === sig) return null;
+      return {
+        mode: "macro" as const,
+        replaceStart,
+        replaceEnd: safeCaret,
+        sig,
+        items,
+      };
+    }
+
+    const slashMatch = beforeCaret.match(/^\/([a-zA-Z0-9_-]*)$/);
+    if (slashMatch) {
+      const q = slashMatch[1].toLowerCase();
+      const items = SLASH_COMMAND_ITEMS.filter(
+        (it) => it.label.slice(1).toLowerCase().includes(q) || it.desc.toLowerCase().includes(q),
+      );
+      if (items.length === 0) return null;
+      const sig = `slash:0:${beforeCaret}`;
+      if (dismissedAutocompleteSig === sig) return null;
+      return {
+        mode: "slash" as const,
+        replaceStart: 0,
+        replaceEnd: safeCaret,
+        sig,
+        items,
+      };
+    }
+
+    return null;
+  }, [inputText, caretIndex, disabled, sending, dismissedAutocompleteSig]);
+
+  useEffect(() => {
+    setActiveSuggestionIdx(0);
+  }, [autocomplete?.sig]);
+
+  const applyAutocompleteItem = useCallback(
+    (item: ComposerAutocompleteItem) => {
+      if (!autocomplete) return;
+      const nextVal =
+        inputText.slice(0, autocomplete.replaceStart) +
+        item.insertText +
+        inputText.slice(autocomplete.replaceEnd);
+      const nextCaret =
+        autocomplete.replaceStart + item.insertText.length - (item.cursorOffsetFromEnd ?? 0);
+      inputTextRef.current = nextVal;
+      setInputText(nextVal);
+      setCaretIndex(nextCaret);
+      setDismissedAutocompleteSig(null);
+      theaterFoley.playClick("soft");
+      window.setTimeout(() => {
+        const ta = textareaRef.current;
+        if (!ta) return;
+        ta.focus();
+        ta.setSelectionRange(nextCaret, nextCaret);
+      }, 0);
+    },
+    [autocomplete, inputText],
+  );
+
+  // Quick-wrap formatting helper (*动作描写*, “台词”, （OOC：）)
+  const applyQuickWrap = useCallback(
+    (kind: "action" | "dialogue" | "ooc") => {
+      if (disabled || sending) return;
+      const ta = textareaRef.current;
+      const start = ta ? ta.selectionStart ?? caretIndex : caretIndex;
+      const end = ta ? ta.selectionEnd ?? caretIndex : caretIndex;
+      const selected = inputText.slice(start, end);
+
+      const spec =
+        kind === "action"
+          ? { prefix: "*", suffix: "*", placeholder: "动作描写" }
+          : kind === "dialogue"
+            ? { prefix: "“", suffix: "”", placeholder: "台词" }
+            : { prefix: "（OOC：", suffix: "）", placeholder: "" };
+
+      const inner = selected.length > 0 ? selected : spec.placeholder;
+      const wrapped = `${spec.prefix}${inner}${spec.suffix}`;
+      const nextVal = inputText.slice(0, start) + wrapped + inputText.slice(end);
+      inputTextRef.current = nextVal;
+      setInputText(nextVal);
+      setDismissedAutocompleteSig(null);
+      theaterFoley.playClick("soft");
+
+      const selStart =
+        selected.length > 0 ? start + wrapped.length : start + spec.prefix.length;
+      const selEnd =
+        selected.length > 0
+          ? start + wrapped.length
+          : start + spec.prefix.length + inner.length;
+      setCaretIndex(selEnd);
+      window.setTimeout(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(selStart, selEnd);
+      }, 0);
+    },
+    [disabled, sending, caretIndex, inputText],
+  );
+
+  // Multimodal image attachment intake (paste / drop / file picker)
+  const addImageFiles = useCallback(
+    async (rawFiles: File[]) => {
+      if (disabled || sending || rawFiles.length === 0) return;
+      const imageCandidates = rawFiles.filter(
+        (f) => f.type.startsWith("image/") || resolveAllowedImageMime(f) !== null,
+      );
+      if (imageCandidates.length === 0) return;
+
+      const remainingSlots = MAX_ATTACHMENTS - attachments.length;
+      if (remainingSlots <= 0) {
+        showAttachmentNotice(`最多可附加 ${MAX_ATTACHMENTS} 张图片`);
+        return;
+      }
+
+      const slice = imageCandidates.slice(0, remainingSlots);
+      if (imageCandidates.length > remainingSlots) {
+        showAttachmentNotice(`最多附加 ${MAX_ATTACHMENTS} 张图片，已截取前 ${remainingSlots} 张`);
+      }
+
+      const added: PendingAttachmentItem[] = [];
+      let lastErr: string | null = null;
+      for (const file of slice) {
+        const res = await prepareImageAttachment(file);
+        if ("error" in res) {
+          lastErr = res.error;
+        } else {
+          added.push({
+            id: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            dataUrl: res.dataUrl,
+            name: file.name || "粘贴图片",
+            bytes: res.bytes,
+          });
+        }
+      }
+
+      if (added.length > 0) {
+        setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS));
+        theaterFoley.playClick("soft");
+      }
+      if (lastErr) {
+        showAttachmentNotice(lastErr);
+      }
+    },
+    [disabled, sending, attachments.length, showAttachmentNotice],
+  );
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+    theaterFoley.playClick("soft");
+  }, []);
 
   const syncQuillToCaret = useCallback(
     (animateScribble: boolean) => {
@@ -162,11 +645,15 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
     };
   }, [modernStage, syncQuillToCaret]);
 
+  const canSubmit = !disabled && !sending && (inputText.trim().length > 0 || attachments.length > 0);
+
   const commit = useCallback(
     (viaFlick: boolean) => {
       if (disabled || sending) return;
       const content = inputText.trim();
-      if (!content) return;
+      const outgoingAttachments = attachments.map((a) => a.dataUrl);
+      if (!content && outgoingAttachments.length === 0) return;
+
       if (modernStage) {
         theaterFoley.playClick("soft");
       } else {
@@ -178,11 +665,22 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
           setSheetFlicking(false);
         }, 360);
       }
+
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      writeStoredDraft(getDraftStorageKey(sessionId), "");
+      inputTextRef.current = "";
       setInputText("");
       setCaretIndex(0);
-      onSubmitText(content);
+      setAttachments([]);
+      setAttachmentNotice(null);
+      setDismissedAutocompleteSig(null);
+
+      void onSubmitText(content, outgoingAttachments.length > 0 ? outgoingAttachments : undefined);
     },
-    [disabled, sending, inputText, modernStage, onSubmitText],
+    [disabled, sending, inputText, attachments, modernStage, sessionId, onSubmitText],
   );
 
   const quillRotation = quillScribbling
@@ -199,8 +697,8 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
       <div
         className={
           modernStage
-            ? "relative z-20 flex items-center justify-between gap-2 rounded-[10px] border px-2.5 py-1 text-[11px]"
-            : "relative z-20 flex items-center justify-between gap-2 rounded-[8px] border border-[#C5A265]/42 bg-[#F8F1E3]/92 px-2.5 py-1 text-[11px] text-[#6B5742]"
+            ? "relative z-20 flex items-center justify-between gap-2 rounded-[10px] border px-2.5 py-0.5 font-serif text-[12.5px]"
+            : "relative z-20 flex items-center justify-between gap-2 rounded-[8px] border border-[#C5A265]/42 bg-[#F8F1E3]/92 px-2.5 py-0.5 font-serif text-[12.5px] text-[#6B5742]"
         }
         style={
           modernStage
@@ -211,7 +709,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
             : undefined
         }
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {footerLeft}
         </div>
         <button
@@ -240,6 +738,27 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
         e.preventDefault();
         commit(false);
       }}
+      onDragOver={(e) => {
+        if (disabled || sending) return;
+        if (Array.from(e.dataTransfer.types).includes("Files")) {
+          e.preventDefault();
+          if (!isDragOver) setIsDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        setIsDragOver(false);
+        if (disabled || sending) return;
+        const files = Array.from(e.dataTransfer.files ?? []);
+        if (files.some((f) => f.type.startsWith("image/") || resolveAllowedImageMime(f) !== null)) {
+          e.preventDefault();
+          void addImageFiles(files);
+        }
+      }}
       className={`theater-quill-desk relative z-20 ${compact ? "is-compact" : "mt-0.5"} ${cleanModern || modernStage ? "is-clean-modern" : ""} ${sheetFlicking ? "flicking-away" : ""}`}
       style={
         !modernStage && flickDragDy < 0
@@ -247,10 +766,142 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
           : undefined
       }
     >
+      {/* Hidden image file picker */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (files.length > 0) {
+            void addImageFiles(files);
+          }
+        }}
+      />
+
+      {/* Slash Command / Macro Autocomplete Popover */}
+      {autocomplete && autocomplete.items.length > 0 && (
+        <div
+          role="listbox"
+          aria-label={autocomplete.mode === "slash" ? "斜杠指令补全" : "常用宏补全"}
+          className={
+            modernStage
+              ? "absolute bottom-full left-0 z-50 mb-1.5 max-h-[228px] w-[360px] max-w-[92vw] overflow-y-auto rounded-[10px] border p-1.5 shadow-lg backdrop-blur-md"
+              : "grimoire-sheet theater-subpanel absolute bottom-full left-0 z-50 mb-1.5 max-h-[228px] w-[360px] max-w-[92vw] overflow-y-auto p-1.5 text-[#2F2418]"
+          }
+          style={
+            modernStage
+              ? {
+                  borderColor: "var(--card-border, rgba(148, 163, 184, 0.35))",
+                  backgroundColor: "var(--card-bg, rgba(24, 24, 27, 0.94))",
+                  color: "var(--ink, inherit)",
+                }
+              : undefined
+          }
+        >
+          <div className="mb-1 flex items-center justify-between px-2 py-0.5 text-[10px] opacity-70">
+            <span>
+              {autocomplete.mode === "slash"
+                ? "✦ 斜杠指令（↑/↓ 选择 · Tab/Enter 补全）"
+                : "✦ 常用宏变量（↑/↓ 选择 · Tab/Enter 补全）"}
+            </span>
+            <span>Esc 关闭</span>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            {autocomplete.items.map((item, idx) => {
+              const isActive = idx === activeSuggestionIdx;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="option"
+                  aria-selected={isActive}
+                  onMouseEnter={() => setActiveSuggestionIdx(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyAutocompleteItem(item);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11.5px] transition-colors cursor-pointer ${
+                    modernStage
+                      ? isActive
+                        ? "bg-white/15 font-medium"
+                        : "hover:bg-white/10"
+                      : isActive
+                        ? "bg-[#EFE1C3] text-[#3B2216] font-medium"
+                        : "text-[#4D3B28] hover:bg-[#F4EAD4]"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11.5px] font-semibold text-[#8E2A38]">
+                        {item.label}
+                      </span>
+                      <span className="truncate font-mono text-[10px] opacity-65">
+                        {item.syntax}
+                      </span>
+                    </div>
+                    <div className="truncate text-[10.5px] opacity-80">{item.desc}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* TRPG /roll Pending @D0 Parchment Badge */}
+      {pendingRollBadge && (
+        <div
+          className={
+            modernStage
+              ? "mb-1.5 flex items-center justify-between gap-2 rounded-[9px] border px-2.5 py-1 text-[11.5px]"
+              : "mb-1.5 flex items-center justify-between gap-2 rounded-[8px] border border-[#C5A265]/75 bg-[#FBF3E1]/95 px-2.5 py-1 text-[11.5px] text-[#4A331E] shadow-[0_2px_8px_rgba(74,51,30,0.10)]"
+          }
+          style={
+            modernStage
+              ? {
+                  borderColor: "var(--card-border, rgba(197, 162, 101, 0.45))",
+                  backgroundColor: "var(--card-tint, rgba(197, 162, 101, 0.12))",
+                }
+              : undefined
+          }
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span aria-hidden="true" className="shrink-0 text-[13px]">
+              🎲
+            </span>
+            <span className="shrink-0 rounded border border-[#B08A4E]/55 bg-[#F4E6C8]/85 px-1.5 py-0.2 font-mono text-[10.5px] font-semibold text-[#7A2A34]">
+              {pendingRollBadge.expr}
+            </span>
+            <span className="truncate font-serif">{pendingRollBadge.text}</span>
+            <span className="hidden shrink-0 rounded-full border border-[#B08A4E]/45 px-1.5 text-[9.5px] opacity-75 sm:inline">
+              下轮 @D0 注入
+            </span>
+          </div>
+          {onClearRollBadge && (
+            <button
+              type="button"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                onClearRollBadge();
+              }}
+              aria-label="清除待注入掷骰结果"
+              title="移除本次掷骰检定（不再注入下轮 @D0）"
+              className="shrink-0 rounded px-1 text-[11px] opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      )}
+
       <div
-        className="theater-deckle-shell"
+        className={`theater-deckle-shell ${isDragOver ? "ring-2 ring-[#9E3B49]/70 ring-offset-1" : ""}`}
         onPointerDown={(e) => {
-          if (modernStage || (e.target as HTMLElement).closest("textarea, button")) return;
+          if (modernStage || (e.target as HTMLElement).closest("textarea, button, input")) return;
           flickStartYRef.current = e.clientY;
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
@@ -264,7 +915,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
           const dy = e.clientY - flickStartYRef.current;
           flickStartYRef.current = null;
           setFlickDragDy(0);
-          if (dy < -32 && inputText.trim()) {
+          if (dy < -32 && (inputText.trim() || attachments.length > 0)) {
             commit(true);
           }
         }}
@@ -274,6 +925,37 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
         }}
       >
         {!modernStage && <div aria-hidden="true" className="theater-deckle-bg" />}
+
+        {/* Multimodal Attachment Thumbnail Strip */}
+        {(attachments.length > 0 || attachmentNotice) && (
+          <div className="relative z-[2] mb-1.5 flex flex-wrap items-center gap-1.5">
+            {attachments.map((att, idx) => (
+              <div
+                key={att.id}
+                className="group relative h-11 w-11 shrink-0 overflow-hidden rounded-md border border-[#C5A265]/65 bg-[#F4EAD4]"
+                title={`${att.name} (${Math.max(1, Math.round(att.bytes / 1024))} KB)`}
+              >
+                <img
+                  src={att.dataUrl}
+                  alt={`附图 ${idx + 1}: ${att.name}`}
+                  className="h-full w-full object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() => removeAttachment(att.id)}
+                  aria-label={`移除附图 ${idx + 1}`}
+                  title="移除此图片"
+                  className="absolute top-0.5 right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/70 text-[10px] leading-none text-white opacity-85 hover:bg-[#9E3B49] hover:opacity-100 cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            {attachmentNotice && (
+              <span className="text-[10.5px] text-[#9E3B49]">{attachmentNotice}</span>
+            )}
+          </div>
+        )}
 
         <div className="theater-writing-zone">
           {!modernStage && (
@@ -320,11 +1002,30 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
             onScroll={() => {
               if (!modernStage) syncQuillToCaret(false);
             }}
+            onPaste={(e) => {
+              const items = Array.from(e.clipboardData?.items ?? []);
+              const imageFiles: File[] = [];
+              for (const item of items) {
+                if (item.kind === "file" && item.type.startsWith("image/")) {
+                  const file = item.getAsFile();
+                  if (file) imageFiles.push(file);
+                }
+              }
+              if (imageFiles.length > 0) {
+                const plainText = e.clipboardData?.getData("text/plain") ?? "";
+                if (!plainText) {
+                  e.preventDefault();
+                }
+                void addImageFiles(imageFiles);
+              }
+            }}
             onChange={(e) => {
               const nextVal = e.target.value;
               const nextCaret = e.target.selectionStart ?? nextVal.length;
+              inputTextRef.current = nextVal;
               setInputText(nextVal);
               setCaretIndex(nextCaret);
+              setDismissedAutocompleteSig(null);
               if (!modernStage) {
                 theaterFoley.playQuillScratch();
                 requestAnimationFrame(() => syncQuillToCaret(true));
@@ -334,6 +1035,54 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
               setCaretIndex(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
             }}
             onKeyDown={(e) => {
+              // Autocomplete navigation when open
+              if (autocomplete && autocomplete.items.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActiveSuggestionIdx((idx) => (idx + 1) % autocomplete.items.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActiveSuggestionIdx(
+                    (idx) => (idx - 1 + autocomplete.items.length) % autocomplete.items.length,
+                  );
+                  return;
+                }
+                if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                  e.preventDefault();
+                  const chosen =
+                    autocomplete.items[activeSuggestionIdx] ?? autocomplete.items[0];
+                  if (chosen) applyAutocompleteItem(chosen);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDismissedAutocompleteSig(autocomplete.sig);
+                  return;
+                }
+              }
+
+              // Quick-wrap shortcuts: Alt+1 (*动作*), Alt+2 (“台词”), Alt+3 (（OOC：）)
+              if (e.altKey && !e.ctrlKey && !e.metaKey) {
+                if (e.key === "1") {
+                  e.preventDefault();
+                  applyQuickWrap("action");
+                  return;
+                }
+                if (e.key === "2") {
+                  e.preventDefault();
+                  applyQuickWrap("dialogue");
+                  return;
+                }
+                if (e.key === "3") {
+                  e.preventDefault();
+                  applyQuickWrap("ooc");
+                  return;
+                }
+              }
+
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 commit(false);
@@ -349,14 +1098,16 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
             }}
             placeholder={
               placeholder ||
-              (modernStage ? "输入对话或行动……" : "蘸墨写下你的话语或行动……")
+              (modernStage
+                ? "输入对话、行动，或以 / 唤出指令（支持粘贴/拖拽附图）……"
+                : "蘸墨写下你的话语或行动（支持 / 指令、{{ 宏与贴图）……")
             }
             className="theater-stationery-textarea"
           />
         </div>
 
         <div
-          className={`relative z-[1] mt-1 flex items-center justify-between gap-2 border-t pt-1 ${
+          className={`relative z-[1] mt-0.5 flex items-center justify-between gap-2 border-t pt-1 ${
             modernStage ? "" : "border-[#C5A265]/22"
           }`}
           style={
@@ -366,26 +1117,104 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
           }
         >
           <div
-            className={`flex min-w-0 flex-1 items-center gap-2 text-[11px] ${
+            className={`flex min-w-0 flex-1 items-center gap-2 font-serif text-[12.5px] leading-tight ${
               modernStage ? "" : "text-[#8A7662]"
             }`}
           >
             {sending ? (
-              <span>
-                {modernStage
-                  ? stopping
-                    ? "正在停止……"
-                    : "生成中……（Esc 停止）"
-                  : stopping
-                    ? "正在收笔中止……"
-                    : "墨迹落纸中……（按 Esc 或点右侧停笔）"}
-              </span>
+              <TheaterStreamingFooterStatus
+                modernStage={modernStage}
+                stopping={Boolean(stopping)}
+              />
             ) : (
               footerLeft
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
+            {!sending && (
+              <div className="hidden items-center gap-0.5 sm:flex">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyQuickWrap("action")}
+                  title="包裹为动作描写 *动作*（快捷键 Alt+1）"
+                  className={
+                    modernStage
+                      ? "rounded px-1 py-0.5 font-serif text-[11px] opacity-65 hover:opacity-100 disabled:opacity-35 cursor-pointer"
+                      : "rounded px-1 py-0.5 font-serif text-[11px] text-[#7D684E] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
+                  }
+                >
+                  *动作*
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyQuickWrap("dialogue")}
+                  title="包裹为角色台词 “台词”（快捷键 Alt+2）"
+                  className={
+                    modernStage
+                      ? "rounded px-1 py-0.5 font-serif text-[11px] opacity-65 hover:opacity-100 disabled:opacity-35 cursor-pointer"
+                      : "rounded px-1 py-0.5 font-serif text-[11px] text-[#7D684E] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
+                  }
+                >
+                  “台词”
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyQuickWrap("ooc")}
+                  title="包裹为场外注释 （OOC：）（快捷键 Alt+3）"
+                  className={
+                    modernStage
+                      ? "rounded px-1 py-0.5 font-serif text-[11px] opacity-65 hover:opacity-100 disabled:opacity-35 cursor-pointer"
+                      : "rounded px-1 py-0.5 font-serif text-[11px] text-[#7D684E] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
+                  }
+                >
+                  OOC
+                </button>
+              </div>
+            )}
+            {!sending && (
+              <button
+                type="button"
+                disabled={disabled || attachments.length >= MAX_ATTACHMENTS}
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  fileInputRef.current?.click();
+                }}
+                aria-label="添加多模态图片附件"
+                title={`添加图片附件（最多 ${MAX_ATTACHMENTS} 张，支持 Ctrl+V 粘贴或拖拽，单张 < 6 MiB）`}
+                className={
+                  modernStage
+                    ? "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] opacity-75 hover:opacity-100 disabled:opacity-35 cursor-pointer"
+                    : "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] text-[#6E5A42] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] disabled:opacity-35 cursor-pointer"
+                }
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="h-3.5 w-3.5"
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="3" width="12" height="10" rx="1.6" />
+                  <circle cx="5.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
+                  <path d="M2.5 11.5 L6 8.2 L8.8 10.6 L10.8 8.8 L13.5 11.5" />
+                </svg>
+                {attachments.length > 0 && (
+                  <span className="font-mono text-[10px] font-semibold text-[#9E3B49]">
+                    {attachments.length}
+                  </span>
+                )}
+              </button>
+            )}
             {onToggleCollapsed && !sending && (
               <button
                 type="button"
@@ -395,8 +1224,8 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
                 }}
                 className={
                   modernStage
-                    ? "rounded px-1.5 py-0.5 text-[10.5px] opacity-80 hover:opacity-100 cursor-pointer"
-                    : "rounded px-1.5 py-0.5 text-[10.5px] text-[#6E5A42] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] cursor-pointer"
+                    ? "rounded px-1.5 py-0.5 font-serif text-[12.5px] leading-tight opacity-80 hover:opacity-100 cursor-pointer"
+                    : "rounded px-1.5 py-0.5 font-serif text-[12.5px] leading-tight text-[#6E5A42] hover:bg-[#EDE1C8]/80 hover:text-[#4D3B26] cursor-pointer"
                 }
                 title="收起底部输入栏，释放更多浏览空间"
               >
@@ -446,7 +1275,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
             ) : modernStage ? (
               <button
                 type="submit"
-                disabled={disabled || !inputText.trim()}
+                disabled={!canSubmit}
                 className="theater-modern-send-btn shrink-0"
                 title="发送 (Enter)"
               >
@@ -455,7 +1284,7 @@ export const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
             ) : (
               <button
                 type="submit"
-                disabled={disabled || !inputText.trim()}
+                disabled={!canSubmit}
                 className={`theater-wax-seal shrink-0 ${sealStamped ? "stamped" : ""}`}
                 title="落墨封缄 (Enter)"
               >

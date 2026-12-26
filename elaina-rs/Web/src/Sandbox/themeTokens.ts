@@ -6,6 +6,10 @@ export interface CardAccentPalette {
   tintRgba: string;
   borderRgba: string;
   isDarkCard: boolean;
+  /** Optional explicit card-authored dialogue/quote ink extracted statically from card prose CSS */
+  dialogueHex?: string;
+  /** Optional explicit card-authored italic/thought ink extracted statically from card prose CSS */
+  actionHex?: string;
 }
 
 export const NEUTRAL_LIGHT_ACCENT: CardAccentPalette = {

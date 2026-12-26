@@ -5,6 +5,7 @@ members = [
     "crates/tauri",
     "crates/tts-native",
     "crates/companion-stage",
+    "crates/theater-android",
 ]
 
 # The single product version. Crates inherit it, Tauri reads it from the

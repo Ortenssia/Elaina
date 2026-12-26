@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   TheaterCharacterCard,
   TheaterPreset,
@@ -8,10 +8,13 @@ import type {
 } from "../../Service/theaterApi";
 import {
   broadcastTheaterHostEvent,
+  broadcastTheaterPeerMessage,
   dispatchSandboxHostRpc,
+  getSessionBootReplayItems,
   registerSessionPromptReadyInterceptor,
   resolveSandboxHostUrl,
   subscribeTheaterHostEvents,
+  subscribeTheaterPeerMessages,
   validateSandboxMessageEvent,
 } from "../../Service/theaterBridgeHost";
 import {
@@ -22,7 +25,12 @@ import {
   type SandboxLocalGalleryMap,
   type SandboxSeedContext,
 } from "../../Sandbox/types";
-import type { CardAccentPalette, TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
+import {
+  resolveSmartThemeTokens,
+  type CardAccentPalette,
+  type TheaterStageSurfaceTheme,
+} from "../../Sandbox/themeTokens";
+export { isMvuVariableUpdateDebugScript as isMvuVariableUpdateDebugRegex } from "./renderers/theaterDisplayRegex";
 
 export interface ExtractedCardHtmlWidget {
   id: string;
@@ -31,195 +39,44 @@ export interface ExtractedCardHtmlWidget {
   isStatusWidget: boolean;
 }
 
-export interface ExtractedCardHtmlWidgetsResult {
-  statusWidgets: ExtractedCardHtmlWidget[];
-  inlineWidgets: ExtractedCardHtmlWidget[];
-}
-
 export type TheaterHtmlWidgetSeedContext = SandboxSeedContext;
 
-export function isHtmlUiReplaceString(replaceString: string): boolean {
-  const lower = (replaceString ?? "").toLowerCase();
-  return (
-    lower.includes("<!doctype") ||
-    lower.includes("<html") ||
-    lower.includes("<style") ||
-    lower.includes("<script") ||
-    lower.includes("<div") ||
-    lower.includes("<iframe") ||
-    lower.includes("<table") ||
-    lower.includes("<svg")
-  );
-}
+export const THEATER_SANDBOX_CONTEXTMENU_EVENT = "elaina:theater-sandbox-contextmenu";
 
-/**
- * Distinguishes full HTML/CSS/JS interactive widgets (sandboxed iframe candidates)
- * from lightweight prose-level `<details>` foldables or single-line `<div>` badges.
- */
-export function isFullHtmlWidgetReplaceString(replaceString: string): boolean {
-  const lower = (replaceString ?? "").toLowerCase();
-  return (
-    lower.includes("<!doctype") ||
-    lower.includes("<html") ||
-    lower.includes("<script") ||
-    lower.includes("<style") ||
-    lower.includes("<iframe") ||
-    lower.includes("```html") ||
-    lower.includes("```htm")
-  );
-}
-
-function parseJsRegex(raw: string): RegExp | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    if (trimmed.startsWith("/")) {
-      const lastSlash = trimmed.lastIndexOf("/");
-      if (lastSlash > 0) {
-        const pattern = trimmed.slice(1, lastSlash);
-        const rawFlags = trimmed.slice(lastSlash + 1);
-        const validFlags = rawFlags.replace(/[^gimsuyd]/g, "");
-        return new RegExp(pattern, validFlags || "g");
-      }
-    }
-    return new RegExp(trimmed, "g");
-  } catch {
-    return null;
-  }
-}
-
-function unwrapHtmlCodeFence(raw: string): string {
-  const trimmed = raw.trim();
-  const fenceMatch = trimmed.match(/^```(?:html|htm|xml)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/i);
-  if (fenceMatch) {
-    return fenceMatch[1].trim();
-  }
-  return trimmed;
-}
-
-function looksLikeStatusRegexScript(script: TheaterRegexScript): boolean {
-  const combined = `${script.name} ${script.findRegex}`.toLowerCase();
-  return (
-    combined.includes("statusplaceholderimpl") ||
-    combined.includes("状态栏") ||
-    combined.includes("状态面板") ||
-    combined.includes("statusbar") ||
-    combined.includes("status_bar")
-  );
-}
-
-/**
- * Detect card regex scripts that solely prettify raw MVU `<UpdateVariable>` / `<JSONPatch>`
- * diff blocks (e.g. `[美化]完整变量更新` / `[美化]变量更新中`).
- */
-function isMvuVariableUpdateDebugRegex(script: TheaterRegexScript): boolean {
-  const nameLower = (script.name ?? "").toLowerCase();
-  const findLower = (script.findRegex ?? "").toLowerCase();
-  if (findLower.includes("statusplaceholderimpl")) return false;
-  const targetsUpdateTag =
-    /<\s*\(?\s*(?:global)?update(?:\(\?:)?variable|<jsonpatch\b/i.test(findLower) ||
-    findLower.includes("update(?:variable)?") ||
-    findLower.includes("updatevariable");
-  if (!targetsUpdateTag) return false;
-  return (
-    nameLower.includes("变量更新") ||
-    nameLower.includes("updatevariable") ||
-    !looksLikeStatusRegexScript(script)
-  );
-}
-
-/**
- * Evaluate card-provided `markdownOnly` HTML/CSS/JS regex scripts against a turn's raw output
- * without mutating stored plain-text prose. Separates status dashboard widgets from inline widgets.
- */
-export function extractCardHtmlWidgets(
-  rawOutput: string | null | undefined,
-  scripts: TheaterRegexScript[] | undefined,
-  statData?: Record<string, unknown> | null,
-): ExtractedCardHtmlWidgetsResult {
-  const statusWidgets: ExtractedCardHtmlWidget[] = [];
-  const inlineWidgets: ExtractedCardHtmlWidget[] = [];
-  if (!scripts || scripts.length === 0) {
-    return { statusWidgets, inlineWidgets };
-  }
-
-  const baseRaw = rawOutput ?? "";
-  const hasStatData = Boolean(statData && Object.keys(statData).length > 0);
-
-  for (let idx = 0; idx < scripts.length; idx++) {
-    const script = scripts[idx];
-    if (!script.enabled || !script.markdownOnly) continue;
-    if (isMvuVariableUpdateDebugRegex(script)) continue;
-    const isStatus = looksLikeStatusRegexScript(script);
-    if (
-      !script.findRegex?.trim() ||
-      !(
-        isFullHtmlWidgetReplaceString(script.replaceString) ||
-        (isStatus && isHtmlUiReplaceString(script.replaceString))
-      )
-    ) {
-      continue;
-    }
-    if (
-      script.placement &&
-      script.placement.length > 0 &&
-      !script.placement.includes("ai_output")
-    ) {
-      continue;
-    }
-
-    const re = parseJsRegex(script.findRegex);
-    if (!re) continue;
-
-    let sourceText = baseRaw;
-    let match = re.exec(sourceText);
-
-    if (
-      !match &&
-      isStatus &&
-      hasStatData &&
-      script.findRegex.toLowerCase().includes("statusplaceholderimpl")
-    ) {
-      sourceText = "<StatusPlaceHolderImpl/>";
-      re.lastIndex = 0;
-      match = re.exec(sourceText);
-    }
-
-    if (!match) continue;
-
-    const singleRe = new RegExp(re.source, re.flags.replace("g", ""));
-    const normalizedReplace = (script.replaceString ?? "").replace(/\{\{match\}\}/gi, "$$&");
-    const replacedFragment = match[0].replace(singleRe, normalizedReplace);
-    const cleanedHtml = unwrapHtmlCodeFence(replacedFragment);
-    if (!cleanedHtml) continue;
-
-    const widget: ExtractedCardHtmlWidget = {
-      id: `${script.id || idx}_${isStatus ? "status" : "inline"}`,
-      name: script.name?.trim() || (isStatus ? "卡内状态面板" : "卡内交互组件"),
-      html: cleanedHtml,
-      isStatusWidget: isStatus,
-    };
-
-    if (isStatus) {
-      statusWidgets.push(widget);
-    } else {
-      inlineWidgets.push(widget);
-    }
-  }
-
-  return { statusWidgets, inlineWidgets };
+export interface TheaterSandboxContextMenuDetail {
+  x: number;
+  y: number;
+  widgetName: string;
+  editable: boolean;
+  readOnly: boolean;
+  hasSelection: boolean;
+  selectedText: string;
+  imageSrc?: string;
+  imageAlt?: string;
+  linkHref?: string;
+  onEditAction: (
+    action: "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll",
+    text?: string,
+  ) => void;
+  onReload: () => void;
+  onExpand?: () => void;
+  onFallbackToGrimoire?: () => void;
 }
 
 export interface TheaterHtmlWidgetProps {
   sessionId?: string | null;
   widget: ExtractedCardHtmlWidget;
   seed: TheaterHtmlWidgetSeedContext;
+  /** Optional page-scoped CSS stylesheets hoisted from shared-stylesheet preset regexes (e.g. Hemini). */
+  sharedStyles?: string[];
   minHeight?: number;
   maxHeight?: number;
   className?: string;
   reloadVersion?: number;
   lazyMount?: boolean;
   enablePromptReadyHook?: boolean;
+  isSessionScriptHost?: boolean;
+  onDiagnosticsChange?: (diagnostics: SandboxDiagnosticsSnapshot) => void;
   onUpdateStatData?: (statData: Record<string, unknown>, merge: boolean) => void;
   onSetMessage?: (messageId: number, message: string, swipeId?: number) => void;
   onCreateMessages?: (messages: Array<{ role: "user" | "assistant"; message: string }>) => void;
@@ -227,6 +84,8 @@ export interface TheaterHtmlWidgetProps {
   onSetInput?: (text: string) => void;
   onNotice?: (message: string) => void;
   onFallbackToGrimoire?: () => void;
+  onRequestReload?: () => void;
+  onRequestExpand?: () => void;
   onSessionUpdated?: (session: TheaterSession) => void;
   onWorldbooksUpdated?: (worldbooks: TheaterWorldbook[]) => void;
   onGlobalVarsUpdated?: (globalVars: Record<string, string>) => void;
@@ -245,6 +104,102 @@ function hashQuick(input: string): string {
   return (h >>> 0).toString(36);
 }
 
+function mixFnv(h: number, text: string): number {
+  let acc = h ^ 0x9e3779b9;
+  for (let i = 0; i < text.length; i++) {
+    acc ^= text.charCodeAt(i);
+    acc = Math.imul(acc, 16777619);
+  }
+  return acc;
+}
+
+/**
+ * Computes a lightweight content hash across heavy seed fields (`lorebookEntries`, `activePreset`,
+ * `tavernRegexes`, `localGallery`, worldbook/preset name lists) so in-place edits or enabled-flag
+ * toggles trigger a full `patch_state` even when array lengths do not change.
+ */
+function computeHeavySeedSignature(seed: SandboxSeedContext): string {
+  let h = 2166136261;
+
+  const lore = seed.lorebookEntries ?? [];
+  h = mixFnv(h, `L:${lore.length}`);
+  for (let i = 0; i < lore.length; i++) {
+    const e = lore[i];
+    h = mixFnv(h, e.book || "");
+    h = mixFnv(h, e.name || "");
+    h = mixFnv(h, e.content || "");
+  }
+
+  const preset = seed.activePreset;
+  h = mixFnv(h, `P:${preset?.id ?? ""}:${preset?.name ?? ""}:${preset?.prompts?.length ?? 0}`);
+  if (preset?.prompts) {
+    for (let i = 0; i < preset.prompts.length; i++) {
+      const p = preset.prompts[i];
+      h = mixFnv(
+        h,
+        `${p.id}|${p.identifier}|${p.name}|${p.role}|${p.enabled ? 1 : 0}|${p.marker ? 1 : 0}|${p.injection_position ?? ""}|${p.injection_depth ?? ""}|${p.injection_order ?? ""}`,
+      );
+      h = mixFnv(h, p.content || "");
+    }
+  }
+
+  const regexes = seed.tavernRegexes ?? [];
+  h = mixFnv(h, `R:${regexes.length}`);
+  for (let i = 0; i < regexes.length; i++) {
+    const r = regexes[i];
+    h = mixFnv(
+      h,
+      `${r.id}|${r.script_name}|${r.enabled ? 1 : 0}|${r.markdown_only ? 1 : 0}|${r.prompt_only ? 1 : 0}`,
+    );
+    h = mixFnv(h, r.find_regex || "");
+    h = mixFnv(h, r.replace_string || "");
+  }
+
+  const galleryEntries = Object.entries(seed.localGallery?.byRelPath ?? {});
+  h = mixFnv(h, `G:${galleryEntries.length > 0 ? (seed.localGallery?.cardId ?? "") : ""}:${galleryEntries.length}`);
+  for (let i = 0; i < galleryEntries.length; i++) {
+    h = mixFnv(h, galleryEntries[i][0]);
+    h = mixFnv(h, galleryEntries[i][1]);
+  }
+
+  if (seed.worldbookNames?.length) {
+    h = mixFnv(h, `W:${seed.worldbookNames.join(",")}`);
+  }
+  if (seed.charWorldbookNames) {
+    h = mixFnv(
+      h,
+      `CW:${seed.charWorldbookNames.primary ?? ""}:${(seed.charWorldbookNames.additional ?? []).join(",")}`,
+    );
+  }
+  if (seed.presetNames?.length) {
+    h = mixFnv(h, `PN:${seed.presetNames.join(",")}`);
+  }
+
+  return `${lore.length}:${preset?.prompts?.length ?? 0}:${regexes.length}:${galleryEntries.length}:${(h >>> 0).toString(36)}`;
+}
+
+/**
+ * Privileged / internal host event names that untrusted card widgets MUST NOT spoof via
+ * `elaina_sandbox_custom_event`.
+ */
+const RESERVED_HOST_CUSTOM_EVENTS = new Set([
+  "elaina_script_buttons_updated",
+  "variables_updated",
+  "mvu_variable_update_ended",
+  "mag_variable_update_ended",
+  "lorebook_updated",
+  "worldinfo_updated",
+  "generation_started",
+  "generation_ended",
+  "generation_stopped",
+  "message_received",
+  "message_sent",
+  "chat_changed",
+  "chat_created",
+  "chat_completion_prompt_ready",
+  "chat_completion_settings_ready",
+]);
+
 /**
  * Isolated `elaina-sandbox` iframe host component with origin-pinned JSON-RPC routing,
  * real-time host event broadcasting, deterministic reload teardown, and diagnostics UI.
@@ -253,12 +208,15 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   sessionId,
   widget,
   seed,
+  sharedStyles,
   minHeight = 84,
   maxHeight = 16000,
   className = "",
   reloadVersion = 0,
   lazyMount = false,
   enablePromptReadyHook = false,
+  isSessionScriptHost = false,
+  onDiagnosticsChange,
   onUpdateStatData,
   onSetMessage,
   onCreateMessages,
@@ -266,6 +224,8 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   onSetInput,
   onNotice,
   onFallbackToGrimoire,
+  onRequestReload,
+  onRequestExpand,
   onSessionUpdated,
   onWorldbooksUpdated,
   onGlobalVarsUpdated,
@@ -283,6 +243,10 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   const [bypassCircuitBreaker, setBypassCircuitBreaker] = useState(false);
   const [localRetryNonce, setLocalRetryNonce] = useState(0);
   const [diagExpanded, setDiagExpanded] = useState(false);
+  // Chromium paints an opaque canvas behind an iframe whose document color-scheme differs from the
+  // owner element's. The sandbox document stays `normal` (light) until the mount handshake applies
+  // the stage theme, so the owner only adopts the stage scheme after that handshake.
+  const [themeHandshakeDone, setThemeHandshakeDone] = useState(false);
 
   useEffect(() => {
     if (!lazyMount || isVisibleToMount) return;
@@ -304,7 +268,19 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     return () => observer.disconnect();
   }, [lazyMount, isVisibleToMount]);
 
-  const htmlHash = useMemo(() => hashQuick(widget.html), [widget.html]);
+  const effectiveHtml = useMemo(() => {
+    const raw = widget.html;
+    if (!sharedStyles || sharedStyles.length === 0) return raw;
+    const styleBlock = sharedStyles
+      .map((css) => `<style data-elaina-shared-style="1">${css.replace(/<\/style/gi, "<\\/style")}</style>`)
+      .join("\n");
+    if (/<\/head>/i.test(raw)) {
+      return raw.replace(/<\/head>/i, `${styleBlock}\n</head>`);
+    }
+    return `${styleBlock}\n${raw}`;
+  }, [widget.html, sharedStyles]);
+
+  const htmlHash = useMemo(() => hashQuick(effectiveHtml), [effectiveHtml]);
   const instanceId = useMemo(
     () =>
       `${widget.id}_${htmlHash}_r${reloadVersion}_${localRetryNonce}_${Math.random().toString(36).slice(2, 7)}`,
@@ -321,20 +297,30 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
 
   const seedRef = useRef(seed);
   seedRef.current = seed;
-  const htmlRef = useRef(widget.html);
-  htmlRef.current = widget.html;
+  const htmlRef = useRef(effectiveHtml);
+  htmlRef.current = effectiveHtml;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const isSessionScriptHostRef = useRef(isSessionScriptHost);
+  isSessionScriptHostRef.current = isSessionScriptHost;
+  const heightBoundsRef = useRef({ minHeight, maxHeight });
+  heightBoundsRef.current = { minHeight, maxHeight };
   const mountedRef = useRef(false);
   const lastHeavySeedSigRef = useRef<string>("");
   const pendingPromptReadyRef = useRef(
     new Map<string, { resolve: (chat: Array<Record<string, unknown>>) => void; timerId: number }>(),
   );
   const callbacksRef = useRef({
+    onDiagnosticsChange,
     onUpdateStatData,
     onSetMessage,
     onCreateMessages,
     onSendText,
     onSetInput,
     onNotice,
+    onFallbackToGrimoire,
+    onRequestReload,
+    onRequestExpand,
     onSessionUpdated,
     onWorldbooksUpdated,
     onGlobalVarsUpdated,
@@ -344,12 +330,16 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     onTriggerContinue,
   });
   callbacksRef.current = {
+    onDiagnosticsChange,
     onUpdateStatData,
     onSetMessage,
     onCreateMessages,
     onSendText,
     onSetInput,
     onNotice,
+    onFallbackToGrimoire,
+    onRequestReload,
+    onRequestExpand,
     onSessionUpdated,
     onWorldbooksUpdated,
     onGlobalVarsUpdated,
@@ -370,45 +360,144 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
       // ignore if frame unloaded
     }
   };
+  const postToSandboxRef = useRef(postToSandbox);
+  postToSandboxRef.current = postToSandbox;
 
+  // Report the iframe-local slice visible inside the Theater scroll containers so the sandbox can
+  // pin full-screen `position: fixed` overlays (card modals/lightboxes) to what the user can see.
   useEffect(() => {
+    if (!themeHandshakeDone) return;
+    const frame = iframeRef.current;
+    if (!frame) return;
+    let rafId = 0;
+    let last = "";
+    const measure = () => {
+      rafId = 0;
+      const el = iframeRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      let clipTop = 0;
+      let clipBottom = window.innerHeight;
+      for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+        const overflowY = window.getComputedStyle(node).overflowY;
+        if (overflowY === "visible") continue;
+        const r = node.getBoundingClientRect();
+        clipTop = Math.max(clipTop, r.top);
+        clipBottom = Math.min(clipBottom, r.bottom);
+      }
+      let top = Math.max(0, clipTop - rect.top);
+      let bottom = Math.max(top, Math.min(rect.height, clipBottom - rect.top));
+      // Keep a usable minimum slice when only a sliver of the iframe is on screen.
+      const minSlice = Math.min(rect.height, 240);
+      if (bottom - top < minSlice) {
+        if (top + minSlice <= rect.height) {
+          bottom = top + minSlice;
+        } else {
+          bottom = rect.height;
+          top = Math.max(0, bottom - minSlice);
+        }
+      }
+      const height = Math.max(1, bottom - top);
+      const stageHeight = Math.max(240, Math.round(clipBottom - clipTop));
+      const key = `${Math.round(top)}:${Math.round(height)}:${stageHeight}`;
+      if (key === last) return;
+      last = key;
+      postToSandboxRef.current({
+        channel: SANDBOX_CHANNEL,
+        instanceId,
+        type: "elaina_sandbox_visible_viewport",
+        top: Math.round(top),
+        height: Math.round(height),
+        stageHeight,
+      });
+    };
+    const schedule = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(measure);
+    };
+    schedule();
+    // Attach scroll listeners ONLY to actual scrollable ancestors of this iframe (plus `window`),
+    // avoiding global capture-phase scroll notifications from unrelated side drawers/modals.
+    const scrollTargets: Array<Window | HTMLElement> = [window];
+    for (
+      let node = frame.parentElement;
+      node && node !== document.body;
+      node = node.parentElement
+    ) {
+      const oy = window.getComputedStyle(node).overflowY;
+      if (oy === "auto" || oy === "scroll" || oy === "overlay") {
+        scrollTargets.push(node);
+      }
+    }
+    for (const target of scrollTargets) {
+      target.addEventListener("scroll", schedule, { passive: true });
+    }
+    window.addEventListener("resize", schedule);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    ro?.observe(frame);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      for (const target of scrollTargets) {
+        target.removeEventListener("scroll", schedule);
+      }
+      window.removeEventListener("resize", schedule);
+      ro?.disconnect();
+    };
+  }, [themeHandshakeDone, instanceId]);
+
+  useLayoutEffect(() => {
     mountedRef.current = false;
     setDiagnostics(null);
     setHealth(null);
     setDiagExpanded(false);
+    setThemeHandshakeDone(false);
 
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
+      const originMatches = sandboxEnv.isIsolatedOrigin
+        ? !sandboxEnv.origin || event.origin === sandboxEnv.origin
+        : !event.origin ||
+          event.origin === "null" ||
+          !sandboxEnv.origin ||
+          event.origin === sandboxEnv.origin;
+      if (!originMatches) return;
+
       // Accept legacy SillyTavern `{ type: 'resizeIframe', height }` messages strictly from this pinned iframe.
-      const rawData = event.data as { type?: unknown; height?: unknown } | null;
+      const rawData = event.data as { channel?: unknown; type?: unknown; height?: unknown } | null;
       if (
         rawData &&
         typeof rawData === "object" &&
         rawData.type === "resizeIframe" &&
         typeof rawData.height === "number" &&
         Number.isFinite(rawData.height) &&
-        rawData.height > 0 &&
-        (!sandboxEnv.isIsolatedOrigin || !sandboxEnv.origin || event.origin === sandboxEnv.origin)
+        rawData.height > 0
       ) {
-        const clamped = Math.max(minHeight, Math.min(maxHeight, Math.ceil(rawData.height)));
-        setFrameHeight((prev) => (Math.abs(clamped - prev) < 2 ? prev : clamped));
+        const { minHeight: minH, maxHeight: maxH } = heightBoundsRef.current;
+        const clamped = Math.max(minH, Math.min(maxH, Math.ceil(rawData.height)));
+        setFrameHeight((prev) => {
+          if (Math.abs(clamped - prev) < 2) return prev;
+          window.dispatchEvent(new CustomEvent("elaina:theater-iframe-resized"));
+          return clamped;
+        });
         return;
       }
+
+      // Relay card-defined `window.parent.postMessage(...)` payloads strictly between sibling
+      // iframes in the same Theater session without ever exposing the host DOM.
+      if (
+        !(rawData && typeof rawData === "object" && rawData.channel === SANDBOX_CHANNEL)
+      ) {
+        broadcastTheaterPeerMessage(event.data, instanceId, sessionIdRef.current);
+        return;
+      }
+
       const msg = validateSandboxMessageEvent(event, instanceId, sandboxEnv);
       if (!msg) return;
 
       switch (msg.type) {
         case "elaina_sandbox_ready": {
+          if (mountedRef.current) break;
           mountedRef.current = true;
-          const readyGalleryCount = Object.keys(seedRef.current.localGallery?.byRelPath ?? {}).length;
-          lastHeavySeedSigRef.current = JSON.stringify({
-            loreLen: seedRef.current.lorebookEntries?.length ?? 0,
-            presetId: seedRef.current.activePreset?.id ?? "",
-            presetPrompts: seedRef.current.activePreset?.prompts?.length ?? 0,
-            regexLen: seedRef.current.tavernRegexes?.length ?? 0,
-            galleryCard: readyGalleryCount > 0 ? (seedRef.current.localGallery?.cardId ?? "") : "",
-            galleryCount: readyGalleryCount,
-          });
+          lastHeavySeedSigRef.current = computeHeavySeedSignature(seedRef.current);
           if (msg.tauriLeakDetected) {
             setDiagnostics((prev) => ({
               missingApis: prev?.missingApis ?? [],
@@ -423,27 +512,79 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             instanceId,
             type: "elaina_sandbox_mount",
             html: htmlRef.current,
-            seed: seedRef.current,
+            seed: { ...seedRef.current, sessionId: sessionIdRef.current ?? seedRef.current.sessionId ?? null },
             proxyAvailable: sandboxEnv.proxyAvailable,
             vendorBasePath: sandboxEnv.vendorBasePath,
           });
+          setThemeHandshakeDone(true);
+          break;
+        }
+        case "elaina_sandbox_scripts_ready": {
+          if (isSessionScriptHostRef.current && sessionIdRef.current) {
+            const missed = getSessionBootReplayItems(sessionIdRef.current, instanceId);
+            for (const item of missed) {
+              if (item.kind === "peer_message") {
+                postToSandbox({
+                  channel: SANDBOX_CHANNEL,
+                  instanceId,
+                  type: "elaina_sandbox_peer_message",
+                  payload: item.payload,
+                });
+              } else if (item.kind === "custom_event" && item.eventName) {
+                postToSandbox({
+                  channel: SANDBOX_CHANNEL,
+                  instanceId,
+                  type: "elaina_sandbox_host_event",
+                  eventName: item.eventName,
+                  payload: item.payload,
+                  args: item.args,
+                });
+              }
+            }
+          }
           break;
         }
         case "elaina_iframe_height": {
           if (typeof msg.height === "number" && Number.isFinite(msg.height) && msg.height > 0) {
-            const clamped = Math.max(minHeight, Math.min(maxHeight, Math.ceil(msg.height)));
-            setFrameHeight((prev) => (Math.abs(clamped - prev) < 2 ? prev : clamped));
+            const { minHeight: minH, maxHeight: maxH } = heightBoundsRef.current;
+            const clamped = Math.max(minH, Math.min(maxH, Math.ceil(msg.height)));
+            setFrameHeight((prev) => {
+              if (Math.abs(clamped - prev) < 2) return prev;
+              window.dispatchEvent(new CustomEvent("elaina:theater-iframe-resized"));
+              return clamped;
+            });
           }
           break;
         }
         case "elaina_sandbox_custom_event": {
-          if (msg.eventName) {
-            broadcastTheaterHostEvent(msg.eventName, msg.payload, instanceId);
+          if (msg.eventName === "__elaina_sandbox_pointerdown") {
+            window.dispatchEvent(new CustomEvent("elaina:theater-dismiss-contextmenu"));
+            break;
           }
+          const rawEventName = typeof msg.eventName === "string" ? msg.eventName.trim() : "";
+          const lowerEventName = rawEventName.toLowerCase();
+          if (
+            rawEventName &&
+            sessionIdRef.current &&
+            !lowerEventName.startsWith("elaina_") &&
+            !lowerEventName.startsWith("__elaina_") &&
+            !RESERVED_HOST_CUSTOM_EVENTS.has(lowerEventName)
+          ) {
+            broadcastTheaterHostEvent(rawEventName, msg.payload, instanceId, {
+              args: msg.args,
+              sessionId: sessionIdRef.current,
+              replayable: true,
+            });
+          }
+          break;
+        }
+        case "elaina_sandbox_peer_message": {
+          broadcastTheaterPeerMessage(msg.payload, instanceId, sessionIdRef.current);
           break;
         }
         case "elaina_sandbox_diagnostics": {
           setDiagnostics(msg.diagnostics);
+          callbacksRef.current.onDiagnosticsChange?.(msg.diagnostics);
           break;
         }
         case "elaina_sandbox_health": {
@@ -471,6 +612,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           break;
         }
         case "elaina_th_script_buttons": {
+          if (!isSessionScriptHostRef.current || !sessionIdRef.current) break;
           broadcastTheaterHostEvent(
             "elaina_script_buttons_updated",
             {
@@ -479,6 +621,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
               buttons: msg.buttons,
             },
             instanceId,
+            { sessionId: sessionIdRef.current },
           );
           break;
         }
@@ -511,6 +654,42 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           }
           break;
         }
+        case "elaina_sandbox_contextmenu": {
+          const rect = iframeRef.current?.getBoundingClientRect();
+          const x = Math.round((rect?.left ?? 0) + (Number.isFinite(msg.clientX) ? msg.clientX : 0));
+          const y = Math.round((rect?.top ?? 0) + (Number.isFinite(msg.clientY) ? msg.clientY : 0));
+          const detail: TheaterSandboxContextMenuDetail = {
+            x,
+            y,
+            widgetName: widget.name || "卡内组件",
+            editable: Boolean(msg.editable),
+            readOnly: Boolean(msg.readOnly),
+            hasSelection: Boolean(msg.hasSelection),
+            selectedText: typeof msg.selectedText === "string" ? msg.selectedText : "",
+            imageSrc: msg.imageSrc,
+            imageAlt: msg.imageAlt,
+            linkHref: msg.linkHref,
+            onEditAction: (action, text) =>
+              postToSandbox({
+                channel: SANDBOX_CHANNEL,
+                instanceId,
+                type: "elaina_sandbox_edit_action",
+                action,
+                text,
+              }),
+            onReload: () => {
+              if (callbacksRef.current.onRequestReload) {
+                callbacksRef.current.onRequestReload();
+              } else {
+                setLocalRetryNonce((n) => n + 1);
+              }
+            },
+            onExpand: callbacksRef.current.onRequestExpand,
+            onFallbackToGrimoire: callbacksRef.current.onFallbackToGrimoire,
+          };
+          window.dispatchEvent(new CustomEvent(THEATER_SANDBOX_CONTEXTMENU_EVENT, { detail }));
+          break;
+        }
         case "elaina_sandbox_prompt_ready_response": {
           const pending = pendingPromptReadyRef.current.get(msg.requestId);
           if (pending) {
@@ -522,7 +701,8 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         }
         case "elaina_sandbox_rpc_request": {
           const reqId = msg.requestId;
-          if (!sessionId) {
+          const activeSessionId = sessionIdRef.current;
+          if (!activeSessionId) {
             postToSandbox({
               channel: SANDBOX_CHANNEL,
               instanceId,
@@ -533,7 +713,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
             });
             break;
           }
-          void dispatchSandboxHostRpc(sessionId, msg.method, msg.params)
+          void dispatchSandboxHostRpc(activeSessionId, msg.method, msg.params)
             .then(({ result, effects }) => {
               const cbs = callbacksRef.current;
               if (effects.session) cbs.onSessionUpdated?.(effects.session);
@@ -545,17 +725,48 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
                 cbs.onGlobalRegexUpdated?.(effects.globalRegexScripts);
               }
               if (effects.variablesMutated) {
-                broadcastTheaterHostEvent(
-                  "variables_updated",
-                  effects.session?.variables ?? {},
-                  instanceId,
-                );
+                const prevStatData = seedRef.current.statData ?? {};
+                const resObj =
+                  result && typeof result === "object"
+                    ? (result as { activeStatData?: Record<string, unknown> })
+                    : null;
+                const nextStatData =
+                  resObj?.activeStatData && typeof resObj.activeStatData === "object"
+                    ? resObj.activeStatData
+                    : prevStatData;
+                const unifiedVars = {
+                  ...(effects.session?.variables ?? {}),
+                  stat_data: nextStatData,
+                };
+                broadcastTheaterHostEvent("variables_updated", unifiedVars, instanceId, {
+                  sessionId: activeSessionId,
+                });
+                const statMutated =
+                  Boolean(resObj?.activeStatData) &&
+                  JSON.stringify(nextStatData) !== JSON.stringify(prevStatData);
+                if (statMutated) {
+                  const afterEnv = {
+                    stat_data: nextStatData,
+                    display_data: nextStatData,
+                    delta_data: {},
+                  };
+                  const beforeEnv = { stat_data: prevStatData };
+                  broadcastTheaterHostEvent("mvu_variable_update_ended", afterEnv, instanceId, {
+                    args: [afterEnv, beforeEnv],
+                    sessionId: activeSessionId,
+                  });
+                  broadcastTheaterHostEvent("mag_variable_update_ended", afterEnv, instanceId, {
+                    args: [afterEnv, beforeEnv],
+                    sessionId: activeSessionId,
+                  });
+                }
               }
               if (effects.lorebookMutated) {
                 broadcastTheaterHostEvent(
                   "lorebook_updated",
                   { count: effects.worldbooks?.length ?? 0 },
                   instanceId,
+                  { sessionId: activeSessionId },
                 );
               }
               for (const echo of effects.echoes ?? []) {
@@ -594,44 +805,8 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     };
 
     window.addEventListener("message", onMessage);
-    const unsubscribeHostEvents = subscribeTheaterHostEvents((eventName, payload, originId) => {
-      if (!mountedRef.current) return;
-      if (originId && originId === instanceId) return;
-      postToSandbox({
-        channel: SANDBOX_CHANNEL,
-        instanceId,
-        type: "elaina_sandbox_host_event",
-        eventName,
-        payload,
-      });
-    });
-    const unsubscribePromptReady = enablePromptReadyHook
-      ? registerSessionPromptReadyInterceptor((payload) => {
-          if (!mountedRef.current) {
-            return Promise.resolve(payload.chat);
-          }
-          const reqId = `pr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-          return new Promise<Array<Record<string, unknown>>>((resolve) => {
-            const timerId = window.setTimeout(() => {
-              if (pendingPromptReadyRef.current.delete(reqId)) {
-                resolve(payload.chat);
-              }
-            }, 3000);
-            pendingPromptReadyRef.current.set(reqId, { resolve, timerId });
-            postToSandbox({
-              channel: SANDBOX_CHANNEL,
-              instanceId,
-              type: "elaina_sandbox_prompt_ready_request",
-              requestId: reqId,
-              payload,
-            });
-          });
-        })
-      : () => {};
     return () => {
       window.removeEventListener("message", onMessage);
-      unsubscribeHostEvents();
-      unsubscribePromptReady();
       for (const pending of pendingPromptReadyRef.current.values()) {
         window.clearTimeout(pending.timerId);
         pending.resolve([]);
@@ -639,32 +814,82 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
       pendingPromptReadyRef.current.clear();
     };
   }, [
-    sessionId,
     instanceId,
     sandboxEnv,
-    minHeight,
-    maxHeight,
-    enablePromptReadyHook,
   ]);
+
+  // Session-scoped `CHAT_COMPLETION_PROMPT_READY` interceptor registration.
+  useEffect(() => {
+    if (!enablePromptReadyHook || !sessionId) return;
+    return registerSessionPromptReadyInterceptor((payload) => {
+      if (!mountedRef.current) {
+        return Promise.resolve(payload.chat);
+      }
+      const reqId = `pr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      return new Promise<Array<Record<string, unknown>>>((resolve) => {
+        const timerId = window.setTimeout(() => {
+          if (pendingPromptReadyRef.current.delete(reqId)) {
+            resolve(payload.chat);
+          }
+        }, 3000);
+        pendingPromptReadyRef.current.set(reqId, { resolve, timerId });
+        postToSandboxRef.current({
+          channel: SANDBOX_CHANNEL,
+          instanceId,
+          type: "elaina_sandbox_prompt_ready_request",
+          requestId: reqId,
+          payload,
+        });
+      });
+    }, sessionId);
+  }, [enablePromptReadyHook, instanceId, sessionId]);
+
+  // Session-scoped host event & cross-iframe peer message relay subscriptions.
+  useEffect(() => {
+    const unsubscribeHostEvents = subscribeTheaterHostEvents(
+      (eventName, payload, originId, args) => {
+        if (!mountedRef.current) return;
+        if (originId && originId === instanceId) return;
+        postToSandboxRef.current({
+          channel: SANDBOX_CHANNEL,
+          instanceId,
+          type: "elaina_sandbox_host_event",
+          eventName,
+          payload,
+          args,
+        });
+      },
+      sessionId,
+    );
+    const unsubscribePeerMessages = subscribeTheaterPeerMessages(
+      (payload, originId) => {
+        if (!mountedRef.current) return;
+        if (originId === instanceId) return;
+        postToSandboxRef.current({
+          channel: SANDBOX_CHANNEL,
+          instanceId,
+          type: "elaina_sandbox_peer_message",
+          payload,
+        });
+      },
+      sessionId,
+    );
+    return () => {
+      unsubscribeHostEvents();
+      unsubscribePeerMessages();
+    };
+  }, [sessionId, instanceId]);
 
   useEffect(() => {
     if (!mountedRef.current) return;
-    const curGalleryCount = Object.keys(seed.localGallery?.byRelPath ?? {}).length;
-    const heavySig = JSON.stringify({
-      loreLen: seed.lorebookEntries?.length ?? 0,
-      presetId: seed.activePreset?.id ?? "",
-      presetPrompts: seed.activePreset?.prompts?.length ?? 0,
-      regexLen: seed.tavernRegexes?.length ?? 0,
-      galleryCard: curGalleryCount > 0 ? (seed.localGallery?.cardId ?? "") : "",
-      galleryCount: curGalleryCount,
-    });
+    const heavySig = computeHeavySeedSignature(seed);
     if (heavySig !== lastHeavySeedSigRef.current) {
       lastHeavySeedSigRef.current = heavySig;
       postToSandbox({
         channel: SANDBOX_CHANNEL,
         instanceId,
         type: "elaina_sandbox_patch_state",
-        seed,
+        seed: { ...seed, sessionId: sessionId ?? seed.sessionId ?? null },
         partial: false,
       });
     } else {
@@ -675,9 +900,11 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         instanceId,
         type: "elaina_sandbox_patch_state",
         seed: {
+          sessionId: sessionId ?? seed.sessionId ?? null,
           statData: seed.statData,
           variables: seed.variables,
           globalVars: seed.globalVars,
+          charVars: seed.charVars,
           chatMessages: seed.chatMessages,
           currentMessageId: seed.currentMessageId,
           lastMessageId: seed.lastMessageId,
@@ -689,7 +916,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         partial: true,
       });
     }
-  }, [seed, instanceId]);
+  }, [seed, sessionId, instanceId]);
 
   const diagSummary = useMemo(() => {
     const failedUrls = diagnostics?.failedUrls ?? [];
@@ -750,7 +977,7 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   }, [bypassCircuitBreaker, health, diagnostics]);
 
   return (
-    <div ref={containerRef} className="w-full overflow-hidden">
+    <div ref={containerRef} className="w-full max-w-full overflow-x-auto overflow-y-hidden">
       {circuitBreakerReason ? (
         <div
           onClick={(e) => e.stopPropagation()}
@@ -808,9 +1035,16 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           ref={iframeRef}
           title={widget.name}
           scrolling="no"
+          allow="autoplay"
           sandbox={sandboxEnv.isIsolatedOrigin ? "allow-scripts allow-same-origin" : "allow-scripts"}
           src={hostUrl}
-          style={{ height: `${frameHeight}px` }}
+          style={{
+            height: `${frameHeight}px`,
+            colorScheme: themeHandshakeDone
+              ? resolveSmartThemeTokens(seed.stageTheme, seed.cardAccent).colorScheme
+              : "light",
+          }}
+          data-sandbox-theme-ready={themeHandshakeDone ? "1" : "0"}
           className={`block w-full border-0 bg-transparent overflow-hidden ${className}`}
         />
       ) : (
@@ -1030,9 +1264,16 @@ export function buildWidgetSeedContext(params: {
 
   const lorebookEntries: Array<{ book: string; name: string; content: string }> = [];
   if (params.card?.lorebook && params.card.lorebook.length > 0) {
+    const embeddedBookName = linkedNames[0] || params.card.name || "";
+    if (
+      embeddedBookName &&
+      !allWbNames.some((n) => n.toLowerCase() === embeddedBookName.toLowerCase())
+    ) {
+      allWbNames.push(embeddedBookName);
+    }
     for (const entry of params.card.lorebook) {
       lorebookEntries.push({
-        book: params.card.name || "",
+        book: embeddedBookName,
         name: entry.name || "",
         content: entry.content || "",
       });

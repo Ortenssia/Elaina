@@ -1,4 +1,5 @@
 pub(crate) mod auxiliary_http;
+pub mod comfyui_image;
 pub mod deepseek_search;
 pub mod image_generation;
 pub mod catalog;

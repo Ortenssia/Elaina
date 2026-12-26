@@ -856,6 +856,126 @@ async function runPlaywrightSandboxChecks() {
       );
     }
 
+    // Scenario N: Full-screen `position: fixed` card modal inside an auto-height (3000px) iframe is
+    // pinned to the host-reported visible slice, then restored once the whole iframe fits.
+    const overlayRes = await page.evaluate(
+      ({ b }) =>
+        new Promise((resolveN, rejectN) => {
+          const id = "scenario_n_fixed_overlay";
+          const timer = setTimeout(() => rejectN(new Error("Timeout waiting for Scenario N")), 10000);
+          const mount = document.getElementById("mount");
+          mount.innerHTML = "";
+          const scroller = document.createElement("div");
+          scroller.style.cssText = "height:600px;overflow-y:auto;";
+          const iframe = document.createElement("iframe");
+          iframe.style.cssText = "display:block;width:100%;height:3000px;border:0;";
+          iframe.src = `${b}/host.html?id=${id}&parentOrigin=${encodeURIComponent(b)}`;
+          scroller.appendChild(iframe);
+          mount.appendChild(scroller);
+          const post = (msg) => iframe.contentWindow.postMessage({ channel: "elaina_sandbox_v1", instanceId: id, ...msg }, b);
+          const cardHtml =
+            '<style>.gallery{height:2900px}.modal{display:none;position:fixed;z-index:9999;left:0;top:0;width:100%;height:100%;' +
+            'background:rgba(0,0,0,.92);justify-content:center;align-items:center}.modal.show{display:flex}' +
+            '.modal canvas{width:200px;height:2000px;max-height:75vh}</style>' +
+            '<div class="gallery"><button id="open">open</button></div>' +
+            '<div class="modal" id="modal"><canvas id="big" width="20" height="200"></canvas></div>' +
+            "<script>document.getElementById('open').addEventListener('click',()=>document.getElementById('modal').classList.add('show'));</" +
+            "script>";
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          window.addEventListener("message", async function onMsg(ev) {
+            const d = ev.data;
+            if (!d || d.channel !== "elaina_sandbox_v1" || d.instanceId !== id || d.type !== "elaina_sandbox_ready") return;
+            window.removeEventListener("message", onMsg);
+            post({ type: "elaina_sandbox_mount", html: cardHtml, seed: {}, proxyAvailable: false, vendorBasePath: "/vendor" });
+            try {
+              const doc = iframe.contentDocument;
+              for (let i = 0; i < 100 && !doc.getElementById("open"); i++) await wait(30);
+              scroller.scrollTop = 1200;
+              post({ type: "elaina_sandbox_visible_viewport", top: 1200, height: 600 });
+              doc.getElementById("open").click();
+              await wait(450);
+              const modal = doc.getElementById("modal");
+              const mr = modal.getBoundingClientRect();
+              const ir = doc.getElementById("big").getBoundingClientRect();
+              const pinned = {
+                attr: modal.getAttribute("data-elaina-pinned-overlay"),
+                top: Math.round(mr.top),
+                height: Math.round(mr.height),
+                imgTop: Math.round(ir.top),
+                imgBottom: Math.round(ir.bottom),
+              };
+              post({ type: "elaina_sandbox_visible_viewport", top: 0, height: 3000 });
+              await wait(450);
+              const restored = {
+                attr: modal.getAttribute("data-elaina-pinned-overlay"),
+                height: Math.round(modal.getBoundingClientRect().height),
+                inlineTop: modal.style.top,
+              };
+              // Verify sandbox iframe suppresses default browser context menu & emits elaina_sandbox_contextmenu
+              let ctxMsg = null;
+              const onCtx = (e) => {
+                if (e.data?.channel === "elaina_sandbox_v1" && e.data?.instanceId === id && e.data?.type === "elaina_sandbox_contextmenu") {
+                  ctxMsg = e.data;
+                }
+              };
+              window.addEventListener("message", onCtx);
+              const btn = doc.getElementById("open");
+              const normalCtxEv = new iframe.contentWindow.MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                clientX: 42,
+                clientY: 88,
+              });
+              btn.dispatchEvent(normalCtxEv);
+              const shiftCtxEv = new iframe.contentWindow.MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                shiftKey: true,
+                clientX: 42,
+                clientY: 88,
+              });
+              btn.dispatchEvent(shiftCtxEv);
+              await wait(80);
+              window.removeEventListener("message", onCtx);
+              clearTimeout(timer);
+              resolveN({
+                pinned,
+                restored,
+                ctx: {
+                  normalPrevented: normalCtxEv.defaultPrevented,
+                  shiftPrevented: shiftCtxEv.defaultPrevented,
+                  msg: ctxMsg,
+                },
+              });
+            } catch (err) {
+              clearTimeout(timer);
+              rejectN(err);
+            }
+          });
+        }),
+      { b: baseUrl },
+    );
+    assert.equal(overlayRes.pinned.attr, "1", `Fixed overlay must be pinned: ${JSON.stringify(overlayRes)}`);
+    assert.ok(
+      overlayRes.pinned.top === 1200 &&
+        overlayRes.pinned.height === 600 &&
+        overlayRes.pinned.imgTop >= 1200 &&
+        overlayRes.pinned.imgBottom <= 1800,
+      `Pinned overlay and its image must sit inside the visible slice 1200..1800, got: ${JSON.stringify(overlayRes)}`,
+    );
+    assert.ok(
+      overlayRes.restored.attr === null && overlayRes.restored.height >= 2900 && overlayRes.restored.inlineTop === "",
+      `Overlay must be unpinned and restored when the iframe fits the visible area, got: ${JSON.stringify(overlayRes)}`,
+    );
+    assert.ok(
+      overlayRes.ctx.normalPrevented === true &&
+        overlayRes.ctx.shiftPrevented === false &&
+        overlayRes.ctx.msg?.type === "elaina_sandbox_contextmenu" &&
+        overlayRes.ctx.msg?.clientX === 42 &&
+        overlayRes.ctx.msg?.clientY === 88,
+      `Sandbox iframe must suppress native contextmenu (except Shift+Right-Click) and emit elaina_sandbox_contextmenu, got: ${JSON.stringify(overlayRes.ctx)}`,
+    );
+
     // Scenario L: Real built split TheaterWindow interactive smoke test (15 modules + App.tsx WOFF2)
     fontRequests.length = 0;
     ttfFallbackRequests.length = 0;
@@ -1226,6 +1346,32 @@ async function runPlaywrightSandboxChecks() {
           globalVars: {},
         };
 
+        const syncState = {
+          ok: true,
+          deviceId: "dev_pc_desktop",
+          config: {
+            lanEnabled: true,
+            lanPort: 17865,
+            lanPeerUrl: "",
+            lanPeerToken: "",
+            webdavUrl: "https://dav.jianguoyun.com/dav/",
+            webdavUsername: "elaina_user",
+            webdavPasswordSet: true,
+            webdavAutoSync: false,
+            includeAvatars: true,
+            includeApiKeys: false,
+          },
+          lanServer: {
+            running: true,
+            port: 17865,
+            pairingToken: "0123456789abcdef0123456789abcdef",
+            urls: ["http://192.168.1.88:17865"],
+            pairingUri:
+              "elaina-sync://pair?url=http%3A%2F%2F192.168.1.88%3A17865&token=0123456789abcdef0123456789abcdef",
+          },
+          localCounts: { cards: 2, sessions: 2, presets: 1, worldbooks: 0 },
+        };
+
         let nextCbId = 1;
         window.__TAURI_INTERNALS__ = {
           metadata: {
@@ -1377,7 +1523,57 @@ async function runPlaywrightSandboxChecks() {
                       : [],
                 });
               }
+              if (payload.scope === "theater_sync_status") {
+                return ok(syncState);
+              }
               return ok({});
+            }
+            if (payload.action === "theater_sync_config") {
+              syncState.config = {
+                ...syncState.config,
+                ...(payload.lanEnabled !== undefined ? { lanEnabled: Boolean(payload.lanEnabled) } : {}),
+                ...(payload.lanPort !== undefined ? { lanPort: Number(payload.lanPort) } : {}),
+                ...(payload.lanPeerUrl !== undefined ? { lanPeerUrl: String(payload.lanPeerUrl) } : {}),
+                ...(payload.lanPeerToken !== undefined ? { lanPeerToken: String(payload.lanPeerToken) } : {}),
+                ...(payload.webdavUrl !== undefined ? { webdavUrl: String(payload.webdavUrl) } : {}),
+                ...(payload.webdavUsername !== undefined ? { webdavUsername: String(payload.webdavUsername) } : {}),
+                ...(payload.webdavPassword ? { webdavPasswordSet: true } : {}),
+                ...(payload.webdavAutoSync !== undefined ? { webdavAutoSync: Boolean(payload.webdavAutoSync) } : {}),
+                ...(payload.includeAvatars !== undefined ? { includeAvatars: Boolean(payload.includeAvatars) } : {}),
+                ...(payload.includeApiKeys !== undefined ? { includeApiKeys: Boolean(payload.includeApiKeys) } : {}),
+              };
+              if (payload.rotateToken || payload.rotate_token) {
+                const nextToken = "fedcba9876543210fedcba9876543210";
+                syncState.lanServer = {
+                  ...syncState.lanServer,
+                  pairingToken: nextToken,
+                  pairingUri: `elaina-sync://pair?url=${encodeURIComponent(syncState.lanServer.urls[0])}&token=${nextToken}`,
+                };
+              }
+              syncState.lanServer = {
+                ...syncState.lanServer,
+                running: Boolean(syncState.config.lanEnabled),
+                port: syncState.config.lanPort,
+              };
+              return ok(JSON.parse(JSON.stringify(syncState)));
+            }
+            if (payload.action === "theater_sync_now") {
+              const target = payload.target === "webdav" ? "webdav" : "lan";
+              return ok({
+                ok: true,
+                target,
+                pulledCards: 2,
+                pushedCards: 1,
+                pulledAvatars: 2,
+                mergedSessions: 3,
+                preservedBranches: 1,
+                syncedConfigBundle: true,
+                syncedAt: new Date().toISOString(),
+                message:
+                  target === "lan"
+                    ? "局域网双向合并完成：故事树双端分支已完整保留"
+                    : "WebDAV 云端增量同步完成：故事树双端分支已完整保留",
+              });
             }
             if (payload.action === "theater_audio_lease") {
               return ok({ token: 42 });
@@ -1619,7 +1815,7 @@ async function runPlaywrightSandboxChecks() {
       const proseCol = document.querySelector(".tavern-prose-column");
       const proseColStyle = proseCol ? getComputedStyle(proseCol) : null;
       const proseWidth = proseCol ? proseCol.getBoundingClientRect().width : 0;
-      const paras = document.querySelectorAll(".tavern-prose-flow > .theater-manuscript-para");
+      const paras = document.querySelectorAll(".tavern-prose-flow .theater-manuscript-para");
       const dialogueSpan = Array.from(document.querySelectorAll(".tavern-prose-flow span")).find((el) =>
         (el.textContent || "").includes("我们走吧"),
       );
@@ -1780,6 +1976,19 @@ async function runPlaywrightSandboxChecks() {
       0,
       `Inactive slim card must NOT call theater_card until selected/expanded, got: ${JSON.stringify(slimCountersBeforeSwitch)}`,
     );
+    // Verify full-width split bookshelf layout (physical shelf plank + right reading desk + view toggle)
+    assert.ok(
+      (await catalogAside.locator('[data-testid="bookshelf-plank"]').count()) >= 1 &&
+        (await catalogAside.locator('[data-testid="bookshelf-desk"]').isVisible()),
+      "Bookshelf catalog must render physical shelf plank and right reading desk",
+    );
+    await catalogAside.locator('button:has-text("列表")').click();
+    assert.equal(
+      await catalogAside.locator('[data-testid="bookshelf-plank"]').count(),
+      0,
+      "Switching catalog to 列表 view must switch out of shelf planks",
+    );
+    await catalogAside.locator('button:has-text("书架")').click();
     await catalogAside.locator('button:has-text("收起")').click();
 
     await appPage.locator('button[aria-label="打开剧场设定"]').click();
@@ -2009,6 +2218,30 @@ async function runPlaywrightSandboxChecks() {
     await appPage.locator('header button:has-text("备忘")').click();
     await analyzerPanel.waitFor({ state: "hidden", timeout: 5000 });
 
+    // L3e (#226): PC Desktop `TheaterSyncModal` offline SVG QR & WebDAV merge report
+    await appPage.locator('[data-testid="topbar-sync-btn"]').click();
+    const syncModal = appPage.locator('[data-testid="theater-sync-modal"]');
+    await syncModal.waitFor({ state: "visible", timeout: 5000 });
+    const qrSvg = syncModal.locator('[data-testid="sync-qr-svg"]');
+    await qrSvg.waitFor({ state: "visible", timeout: 5000 });
+    const qrPathD = await qrSvg.locator("path").first().getAttribute("d");
+    assert.ok(
+      qrPathD && qrPathD.startsWith("M") && qrPathD.length > 80,
+      `Desktop sync QR SVG must render crisp path geometry, got length=${qrPathD?.length}`,
+    );
+    await syncModal.locator('[data-testid="sync-tab-webdav"]').click();
+    await syncModal.locator('[data-testid="sync-webdav-panel"]').waitFor({ state: "visible", timeout: 5000 });
+    await syncModal.locator('button:has-text("立即云端同步")').click();
+    const desktopMergeReport = syncModal.locator('[data-testid="sync-merge-report"]');
+    await desktopMergeReport.waitFor({ state: "visible", timeout: 5000 });
+    const desktopMergeText = await desktopMergeReport.innerText();
+    assert.ok(
+      desktopMergeText.includes("合并存档：3") && desktopMergeText.includes("保留双端分支：1"),
+      `Desktop WebDAV sync report must surface mergedSessions & preservedBranches, got: ${desktopMergeText}`,
+    );
+    await appPage.keyboard.press("Escape");
+    await syncModal.waitFor({ state: "hidden", timeout: 5000 });
+
     // L4. Friendly collapsible sandbox diagnostics bar (`详情 ▾` + `重试`)
     await appPage.waitForFunction(
       () => /张图片加载失败|项脚本兼容提示/.test(document.body.innerText),
@@ -2202,8 +2435,29 @@ async function runPlaywrightSandboxChecks() {
 
     // L7c. Verify tavern_compat defaults status dossier to `卡内原版面板` (`card_html`) when statusWidget exists,
     // and switching to `羊皮纸档案` in dark adaptive mode renders `.theater-status-card` with readable contrast.
+    // Also verify zero dual-UI overlap: external widget micro-bar sits above the iframe (not on top of card pixels),
+    // and no duplicate `状态档案` pill renders in the bottom toolbar when `本幕状态档案` is already shown.
     const statusToggleBtn = appPage.locator('button:has-text("本幕状态档案")');
     await statusToggleBtn.waitFor({ state: "visible", timeout: 5000 });
+    const dualUiAudit = await appPage.evaluate(() => {
+      const bar = document.querySelector('[data-testid="widget-external-bar"]');
+      const barRow = bar?.parentElement;
+      const widgetBody = barRow?.nextElementSibling;
+      const barRect = bar?.getBoundingClientRect();
+      const bodyRect = widgetBody?.getBoundingClientRect();
+      const toolbarStatusBtns = Array.from(document.querySelectorAll("button")).filter(
+        (b) => (b.textContent || "").trim().startsWith("状态档案") && !b.textContent?.includes("本幕状态档案"),
+      );
+      return {
+        hasExternalBar: Boolean(barRect && bodyRect),
+        barAboveBody: Boolean(barRect && bodyRect && barRect.bottom <= bodyRect.top + 1),
+        toolbarDuplicateCount: toolbarStatusBtns.length,
+      };
+    });
+    assert.ok(
+      dualUiAudit.hasExternalBar && dualUiAudit.barAboveBody && dualUiAudit.toolbarDuplicateCount === 0,
+      `Widget micro-bar must sit outside card widget body and toolbar must not duplicate 状态档案 when inline strip is shown, got: ${JSON.stringify(dualUiAudit)}`,
+    );
     await statusToggleBtn.click();
     const cardHtmlTabBtn = appPage.locator('button:has-text("卡内原版面板")');
     await cardHtmlTabBtn.waitFor({ state: "visible", timeout: 5000 });
@@ -2470,6 +2724,117 @@ async function runPlaywrightSandboxChecks() {
     );
     await appPage.locator('header button:has-text("备忘")').click();
 
+    // L7g-2: Prominent 状态栏 button on TheaterChapterBar toggles the unified right Status Wing
+    // with clear source distinction (`卡内原版` vs `剧场账簿`).
+    const chapterStatusBtn = appPage.locator('[data-testid="chapter-status-dock-btn"]');
+    await chapterStatusBtn.waitFor({ state: "visible", timeout: 5000 });
+    await chapterStatusBtn.click();
+    const statusWing = appPage.locator('aside[aria-label="卡内仪表盘与世界账簿翼栏"]');
+    await statusWing.waitFor({ state: "visible", timeout: 5000 });
+    const wingText = await statusWing.innerText();
+    assert.ok(
+      wingText.includes("卡内原版") && wingText.includes("剧场账簿"),
+      `Unified right status wing must clearly distinguish 卡内原版 vs 剧场账簿, got: ${wingText}`,
+    );
+    await chapterStatusBtn.click();
+    await statusWing.waitFor({ state: "hidden", timeout: 5000 });
+
+    // L7h: Right-click inside a 藏书阁 text field opens the themed edit menu (no native Chromium menu)
+    await appPage.locator('header button:has-text("藏书阁")').click();
+    const codexFilter = appPage.locator('input[placeholder*="筛选预设卷名"]').first();
+    await codexFilter.waitFor({ state: "visible", timeout: 5000 });
+    await codexFilter.fill("Meow");
+    // Let the filtered preset list settle so a late list scroll cannot close the menu mid-check.
+    await appPage.waitForTimeout(400);
+    const editMenu = appPage.locator('[role="menu"]');
+    let nativeMenuPrevented = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      nativeMenuPrevented = await codexFilter.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const ev = new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: r.left + 12,
+          clientY: r.top + r.height / 2,
+        });
+        el.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      if (await editMenu.isVisible()) break;
+      await appPage.waitForTimeout(200);
+      if (await editMenu.isVisible()) break;
+    }
+    assert.equal(nativeMenuPrevented, true, "Theater text fields must suppress the native Chromium context menu");
+    await editMenu.waitFor({ state: "visible", timeout: 3000 });
+    const editMenuLabels = await editMenu.locator('[role="menuitem"]').allInnerTexts();
+    for (const label of ["撤销", "剪切", "复制", "粘贴", "全选"]) {
+      assert.ok(
+        editMenuLabels.some((t) => t.includes(label)),
+        `Themed edit menu must contain ${label}, got: ${JSON.stringify(editMenuLabels)}`,
+      );
+    }
+    await editMenu.locator('[role="menuitem"]:has-text("全选")').click();
+    const filterSelection = await codexFilter.evaluate((el) => [el.selectionStart, el.selectionEnd, document.activeElement === el]);
+    assert.deepEqual(filterSelection, [0, 4, true], `全选 must select the field text and keep focus, got: ${JSON.stringify(filterSelection)}`);
+    await codexFilter.fill("");
+    // Non-text inputs (e.g. checkbox / range) and blank sub-panel surfaces must suppress Chromium's native context menu.
+    const nonTextInputPrevented = await appPage.evaluate(() => {
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      document.querySelector(".theater-stage-root")?.appendChild(cb);
+      const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300 });
+      cb.dispatchEvent(ev);
+      const prevented = ev.defaultPrevented;
+      cb.remove();
+      return prevented;
+    });
+    assert.equal(nonTextInputPrevented, true, "Non-text <input type=checkbox> must suppress native contextmenu");
+    await appPage.locator('header button:has-text("藏书阁")').click();
+
+    // L8: Minimum 960x620 window — left cluster and right navigation never overlap, every nav button is hit-testable
+    await appPage.setViewportSize({ width: 960, height: 620 });
+    await appPage.waitForTimeout(250);
+    const narrowTopBar = await appPage.evaluate(() => {
+      const header = document.querySelector(".theater-stage-root header");
+      const [leftCluster, rightCluster] = header ? Array.from(header.children) : [];
+      if (!leftCluster || !rightCluster) return { ok: false, reason: "clusters not found" };
+      const visibleRight = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 ? r.right : -Infinity;
+      };
+      const leftMaxRight = Math.max(...Array.from(leftCluster.querySelectorAll("button, h1, span")).map(visibleRight));
+      const rightMinLeft = rightCluster.getBoundingClientRect().left;
+      const blocked = Array.from(rightCluster.querySelectorAll("button"))
+        .map((btn) => {
+          const r = btn.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit && (hit === btn || btn.contains(hit)) ? null : (btn.getAttribute("aria-label") || btn.textContent || "").trim();
+        })
+        .filter(Boolean);
+      return { ok: true, leftMaxRight, rightMinLeft, gap: rightMinLeft - leftMaxRight, blocked };
+    });
+    assert.ok(narrowTopBar.ok, `Narrow top bar probe failed: ${JSON.stringify(narrowTopBar)}`);
+    assert.ok(
+      narrowTopBar.gap >= 8 && narrowTopBar.blocked.length === 0,
+      `960px Theater top bar must keep >= 8px between clusters with all nav buttons clickable, got: ${JSON.stringify(narrowTopBar)}`,
+    );
+    await appPage.setViewportSize({ width: 1280, height: 860 });
+
+    // L9: Every sandbox iframe owner color-scheme matches its document's used scheme
+    // (a mismatch makes Chromium paint an opaque white/black canvas behind the card).
+    const sandboxFrames = appPage.frames().filter((fr) => fr.url().includes("/sandbox/host.html"));
+    for (const fr of sandboxFrames) {
+      const owner = await fr.frameElement();
+      const ownerScheme = await owner.evaluate((el) => getComputedStyle(el).colorScheme);
+      const innerScheme = await fr.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+      const norm = (s) => (s === "dark" ? "dark" : "light");
+      assert.equal(
+        norm(ownerScheme),
+        norm(innerScheme),
+        `Sandbox iframe owner color-scheme (${ownerScheme}) must match its document (${innerScheme}) at ${fr.url()}`,
+      );
+    }
+
     assert.deepEqual(pageErrors, [], `Split TheaterWindow smoke must have 0 uncaught pageerror exceptions, got: ${pageErrors.join("; ")}`);
 
     await appContext.close();
@@ -2650,8 +3015,344 @@ async function runPlaywrightSandboxChecks() {
       `SillyTavern.saveSettingsDebounced & Cat Oracle must produce 0 missingApis, got: ${JSON.stringify(finalMeowssiah.diagnostics)}`,
     );
 
+    // Scenario N: Virtual parent document/window shim inside opaque-origin iframe exposes full
+    // `Document` & `Window` APIs (`doc.createElement('style')`, `parent.document.createElement('div')`,
+    // `createTextNode`, `createDocumentFragment`, `createTreeWalker`, `doc.head.append`, `doc.body`,
+    // `doc.documentElement`, `doc.defaultView`, `$(window.parent.document).find('#send_textarea')`)
+    // without `TypeError: doc.createElement is not a function`.
+    const parentDocRes = await runScenario(
+      "sc_parent_doc_full_api",
+      `<div id="chat"><div class="mes_text">楼层正文</div></div>
+      <div id="pdoc-out"></div>
+      <script>
+        let host = window;
+        try {
+          if (window.parent.document) host = window.parent;
+        } catch {}
+        const doc = host.document;
+        const style = doc.createElement("style");
+        style.id = "pdoc-test-style";
+        style.textContent = ".pdoc-box { color: rgb(1, 2, 3); }";
+        doc.head.append(style);
+        const div = parent.document.createElement("div");
+        div.className = "pdoc-box";
+        const frag = top.document.createDocumentFragment();
+        frag.appendChild(window.parent.document.createTextNode("PDOC_OK"));
+        div.appendChild(frag);
+        doc.body.appendChild(div);
+        const tw = doc.createTreeWalker(doc.getElementById("chat"), NodeFilter.SHOW_TEXT);
+        const walked = tw.nextNode()?.nodeValue || "";
+        const $ta = window.jQuery(window.parent.document).find("#send_textarea");
+        const sym = Symbol.for("elaina_pdoc_test");
+        doc.defaultView[sym] = "SYM_OK";
+        const csColor = doc.defaultView.getComputedStyle(div).color;
+        const hasWorldInfoActivated = window.tavern_events.WORLD_INFO_ACTIVATED === "world_info_activated";
+        (async () => {
+          await window.TavernHelper.createWorldbook("清理测试书", [
+            { id: "e1", name: "TEMP_甲", content: "a" },
+            { id: "e2", name: "KEEP_乙", content: "b" },
+          ]);
+          const delRes = await window.deleteWorldbookEntries(
+            "清理测试书",
+            (entry) => entry && typeof entry.name === "string" && entry.name.startsWith("TEMP_"),
+          );
+          const birpcMod = await window.__elainaSafeDynamicImport("https://testingcf.jsdelivr.net/npm/birpc/+esm");
+          document.getElementById("pdoc-out").textContent = [
+            doc instanceof Document,
+            style.isConnected,
+            div.textContent,
+            walked,
+            $ta.length === 1 && $ta[0].id === "send_textarea",
+            window[sym],
+            csColor,
+            Boolean(doc.documentElement),
+            doc.querySelectorAll("iframe").length,
+            hasWorldInfoActivated,
+            delRes.deleted_entries.length === 1 && delRes.worldbook.length === 1,
+            typeof birpcMod.createBirpc === "function",
+          ].join("|");
+        })();
+      </script>`,
+      "#pdoc-out",
+    );
+    assert.equal(
+      parentDocRes.text,
+      "true|true|PDOC_OK|楼层正文|true|SYM_OK|rgb(1, 2, 3)|true|0|true|true|true",
+      `Virtual parent document shim + #264 fixes must pass end-to-end, got: ${parentDocRes.text}`,
+    );
+    assert.deepEqual(
+      parentDocRes.diagnostics?.scriptErrors ?? [],
+      [],
+      `Virtual parent document scenario must produce 0 scriptErrors, got: ${JSON.stringify(parentDocRes.diagnostics)}`,
+    );
+
+    // Scenario M2 (#226): Android/Mobile `390x844` `?mobile=1` Direct Mount, Zero Overflow, Hidden TTS & Sync Pairing
+    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const mobilePage = await mobileContext.newPage();
+    const mobilePageErrors = [];
+    mobilePage.on("pageerror", (err) => mobilePageErrors.push(String(err)));
+    await mobilePage.addInitScript(() => {
+      const mobileCard = {
+        id: "card_mobile_rose",
+        name: "星轨旅人 · 妮可",
+        description: "移动端冒烟测试卡",
+        firstMessage: "夜色笼罩着古老的钟楼，微风吹动了旅人的斗篷。\n「今晚的星轨格外清晰，我们出发吧？」",
+        alternateGreetings: [],
+        avatarPath: null,
+        tags: ["mobile"],
+        lorebook: [],
+        regexScripts: [],
+        tavernHelperScripts: [],
+      };
+      const mobileTurn = {
+        id: "m_turn_1",
+        role: "stage",
+        createdAt: "2026-12-26T00:00:00Z",
+        rawOutput: mobileCard.firstMessage,
+        beats: [
+          {
+            sequence: 1,
+            speakerId: "narrator",
+            speakerName: "旁白",
+            emotion: "neutral",
+            displayText: mobileCard.firstMessage,
+            speechText: "",
+            pauseAfterMs: 0,
+          },
+        ],
+      };
+      const mobileSession = {
+        id: "sess_mobile_1",
+        cardId: mobileCard.id,
+        title: "钟楼初遇",
+        createdAt: "2026-12-26T00:00:00Z",
+        updatedAt: "2026-12-26T00:00:00Z",
+        turns: [mobileTurn],
+        storyNodes: [
+          {
+            id: mobileTurn.id,
+            parentId: null,
+            userInput: null,
+            stageTurn: mobileTurn,
+            createdAt: mobileTurn.createdAt,
+          },
+        ],
+        activeLeafId: mobileTurn.id,
+        variables: {},
+      };
+      const mobileSyncState = {
+        ok: true,
+        deviceId: "dev_android_phone",
+        config: {
+          lanEnabled: false,
+          lanPort: 17865,
+          lanPeerUrl: "",
+          lanPeerToken: "",
+          webdavUrl: "https://dav.jianguoyun.com/dav/",
+          webdavUsername: "",
+          webdavPasswordSet: false,
+          webdavAutoSync: false,
+          includeAvatars: true,
+          includeApiKeys: false,
+        },
+        lanServer: null,
+        localCounts: { cards: 1, sessions: 1, presets: 0, worldbooks: 0 },
+      };
+      let lastSyncPayload = null;
+      window.__mobileSyncLastPayload = () => lastSyncPayload;
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: "main" },
+          currentWebview: { label: "main", windowLabel: "main" },
+        },
+        convertFileSrc: (p) => String(p || ""),
+        transformCallback: () => 1,
+        invoke: async (cmd, args = {}) => {
+          if (cmd === "get_my_label") return "main";
+          if (cmd === "plugin:window|is_maximized") return true;
+          if (cmd.startsWith("plugin:event|")) return 1;
+          if (cmd !== "dispatch_app_command") return null;
+          const envelope = args.command || {};
+          const kind = envelope.kind;
+          const payload = envelope.payload || {};
+          const ok = (data) => ({
+            protocol_version: "elaina.backend.v1.0",
+            command_id: envelope.id || "mock_mobile_cmd",
+            ok: true,
+            status: "completed",
+            payload: data,
+            timestamp: new Date().toISOString(),
+          });
+          if (kind === "settings_read") {
+            if (payload.scope === "runtime_config") {
+              return ok({
+                reason_primary: { provider: "openai", model: "claude-sonnet-4" },
+                providers: {},
+              });
+            }
+            if (payload.scope === "model_catalog") {
+              return ok({ version: 1, providers: {} });
+            }
+            if (payload.scope === "theater_state") {
+              return ok({
+                activeSessionId: mobileSession.id,
+                cards: [mobileCard],
+                sessions: [
+                  {
+                    id: mobileSession.id,
+                    cardId: mobileCard.id,
+                    title: mobileSession.title,
+                    createdAt: mobileSession.createdAt,
+                    updatedAt: mobileSession.updatedAt,
+                    turnCount: 1,
+                  },
+                ],
+                presets: [],
+                worldbooks: [],
+                regexScripts: [],
+                personas: [],
+                modelProfiles: [],
+                cardRenderModePrefs: {},
+                globalVars: {},
+              });
+            }
+            if (payload.scope === "theater_session") {
+              return ok(mobileSession);
+            }
+            if (payload.scope === "theater_card") {
+              return ok({ ok: true, card: mobileCard });
+            }
+            if (payload.scope === "theater_card_gallery_files") {
+              return ok({
+                cardId: mobileCard.id,
+                defaultDir: "",
+                effectiveDir: "",
+                exists: false,
+                files: [],
+              });
+            }
+            if (payload.scope === "theater_sync_status") {
+              return ok(mobileSyncState);
+            }
+            return ok({});
+          }
+          if (kind === "settings_write") {
+            if (payload.action === "theater_sync_config") {
+              mobileSyncState.config = { ...mobileSyncState.config, ...payload };
+              return ok(mobileSyncState);
+            }
+            if (payload.action === "theater_sync_now") {
+              lastSyncPayload = payload;
+              return ok({
+                ok: true,
+                target: payload.target === "webdav" ? "webdav" : "lan",
+                pulledCards: 2,
+                pushedCards: 1,
+                pulledAvatars: 2,
+                mergedSessions: 3,
+                preservedBranches: 1,
+                syncedConfigBundle: true,
+                syncedAt: new Date().toISOString(),
+                message: "移动端双向同步完成",
+              });
+            }
+            return ok({ ok: true });
+          }
+          return ok({});
+        },
+      };
+    });
+
+    await mobilePage.goto(`${baseUrl}/index.html?mobile=1`, { waitUntil: "networkidle" });
+    await mobilePage.locator('[data-theater-mobile-root="1"]').waitFor({ state: "visible", timeout: 10000 });
+    await mobilePage
+      .locator('.theater-stage-root[data-mobile-runtime="1"]')
+      .waitFor({ state: "visible", timeout: 10000 });
+    await mobilePage.getByText("夜色笼罩着古老的钟楼").waitFor({ state: "visible", timeout: 10000 });
+
+    const mobileLayoutAudit = await mobilePage.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      chapterReadBtnCount: document.querySelectorAll('[data-testid="chapter-read-btn"]').length,
+      readerBarCount: document.querySelectorAll('[data-testid="theater-reader-bar"]').length,
+      winChromeCount: document.querySelectorAll(
+        'button[aria-label="最小化妮可冒险谭"], button[aria-label="最大化妮可冒险谭窗口"], button[aria-label="还原妮可冒险谭窗口"], button[aria-label="关闭妮可冒险谭"]',
+      ).length,
+      leftFolioCount: document.querySelectorAll(".theater-folio-left").length,
+    }));
+    assert.ok(
+      mobileLayoutAudit.scrollWidth <= mobileLayoutAudit.innerWidth,
+      `Mobile 390x844 must have 0 horizontal overflow, got: ${JSON.stringify(mobileLayoutAudit)}`,
+    );
+    assert.equal(
+      mobileLayoutAudit.chapterReadBtnCount,
+      0,
+      `Mobile runtime must hide TTS 朗读 button, got: ${JSON.stringify(mobileLayoutAudit)}`,
+    );
+    assert.equal(
+      mobileLayoutAudit.readerBarCount,
+      0,
+      `Mobile runtime must not render TheaterReaderBar, got: ${JSON.stringify(mobileLayoutAudit)}`,
+    );
+    assert.equal(
+      mobileLayoutAudit.winChromeCount,
+      0,
+      `Mobile runtime must hide desktop -/□/× window chrome, got: ${JSON.stringify(mobileLayoutAudit)}`,
+    );
+    assert.equal(
+      mobileLayoutAudit.leftFolioCount,
+      0,
+      `Mobile 390x844 must collapse left folio column, got: ${JSON.stringify(mobileLayoutAudit)}`,
+    );
+
+    // Verify compact mobile menu sheet opens and stays within 390px viewport
+    await mobilePage.locator('[data-testid="mobile-menu-btn"]').click();
+    await mobilePage.locator('[data-testid="mobile-menu-sheet"]').waitFor({ state: "visible", timeout: 5000 });
+    const overflowWithMenu = await mobilePage.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    );
+    assert.equal(overflowWithMenu, true, "Mobile menu sheet must not cause horizontal overflow");
+    await mobilePage.locator('[data-testid="mobile-menu-btn"]').click();
+    await mobilePage.locator('[data-testid="mobile-menu-sheet"]').waitFor({ state: "hidden", timeout: 5000 });
+
+    // Open TheaterSyncModal on mobile, paste elaina-sync:// pairing URI, verify auto-fill & sync report
+    await mobilePage.locator('[data-testid="topbar-sync-btn"]').click();
+    const mobileSyncModal = mobilePage.locator('[data-testid="theater-sync-modal"]');
+    await mobileSyncModal.waitFor({ state: "visible", timeout: 5000 });
+    await mobileSyncModal
+      .locator('input[aria-label="粘贴配对码"]')
+      .fill("elaina-sync://pair?url=http%3A%2F%2F192.168.1.50%3A17865&token=abcdef0123456789");
+    assert.equal(
+      await mobileSyncModal.locator('input[aria-label="同步服务地址"]').inputValue(),
+      "http://192.168.1.50:17865",
+      "Pasting elaina-sync:// URI must auto-fill LAN URL",
+    );
+    assert.equal(
+      await mobileSyncModal.locator('input[aria-label="配对密钥"]').inputValue(),
+      "abcdef0123456789",
+      "Pasting elaina-sync:// URI must auto-fill pairing token",
+    );
+    await mobileSyncModal.locator('button:has-text("立即双向同步")').click();
+    const mobileMergeReport = mobileSyncModal.locator('[data-testid="sync-merge-report"]');
+    await mobileMergeReport.waitFor({ state: "visible", timeout: 5000 });
+    const mobileMergeText = await mobileMergeReport.innerText();
+    assert.ok(
+      mobileMergeText.includes("合并存档：3") && mobileMergeText.includes("保留双端分支：1"),
+      `Mobile LAN sync report must display mergedSessions & preservedBranches, got: ${mobileMergeText}`,
+    );
+    const mobileOverflowWithModal = await mobilePage.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    );
+    assert.equal(mobileOverflowWithModal, true, "TheaterSyncModal on 390x844 must not overflow horizontally");
+    assert.deepEqual(
+      mobilePageErrors,
+      [],
+      `Mobile 390x844 runtime must produce 0 uncaught pageerror exceptions, got: ${mobilePageErrors.join("; ")}`,
+    );
+    await mobileContext.close();
+
     console.log(
-      "Playwright sandbox isolation, lazy-load, /proxy routing, Proxy diagnostics, 20-turn reload, Route A gates, WOFF2 font loading, split TheaterWindow interactive smoke & Meowssiah Cat Oracle parentWindow shim (Scenarios A-M) passed.",
+      "Playwright sandbox isolation, lazy-load, /proxy routing, Proxy diagnostics, 20-turn reload, Route A gates, WOFF2 font loading, split TheaterWindow interactive smoke, Mobile 390x844 & Sync Modal, and Meowssiah/ParentDoc shims (Scenarios A-N, M2) passed.",
     );
   } finally {
     await browser.close();

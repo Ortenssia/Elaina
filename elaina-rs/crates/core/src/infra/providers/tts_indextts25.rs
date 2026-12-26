@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
+#[cfg(feature = "local-tts")]
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "local-tts")]
 use elaina_tts_native::{IndexTts25Engine, INDEXTTS25_EMOTION_LABELS};
 use serde_json::{json, Value};
 
@@ -8,8 +10,15 @@ use crate::infra::loader::paths::get_project_root;
 
 pub const INDEXTTS25_PROVIDER_ID: &str = "indextts25-native";
 
+#[cfg(not(feature = "local-tts"))]
+const INDEXTTS25_EMOTION_LABELS: [&str; 8] = [
+    "happy", "angry", "sad", "afraid", "disgusted", "melancholic", "surprised", "calm",
+];
+
+#[cfg(feature = "local-tts")]
 static SHARED_INDEXTTS25: OnceLock<Arc<IndexTts25Engine>> = OnceLock::new();
 
+#[cfg(feature = "local-tts")]
 pub fn shared_indextts25_engine() -> &'static Arc<IndexTts25Engine> {
     SHARED_INDEXTTS25.get_or_init(|| {
         let root = get_project_root();
@@ -21,9 +30,16 @@ pub fn shared_indextts25_engine() -> &'static Arc<IndexTts25Engine> {
 }
 
 pub fn unload_shared_indextts25() -> bool {
-    SHARED_INDEXTTS25
-        .get()
-        .is_some_and(|engine| engine.unload())
+    #[cfg(feature = "local-tts")]
+    {
+        SHARED_INDEXTTS25
+            .get()
+            .is_some_and(|engine| engine.unload())
+    }
+    #[cfg(not(feature = "local-tts"))]
+    {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,16 +203,30 @@ pub fn indextts25_voices_section_for_root(root: &Path, ready: bool, bundle_dir: 
 
 pub fn indextts25_voices_section() -> Value {
     let root = get_project_root();
-    let status = shared_indextts25_engine().bundle_status();
-    let bundle_dir = status
-        .paths
-        .as_ref()
-        .map(|p| p.root_dir.to_string_lossy().to_string())
-        .or_else(|| {
-            status
-                .searched_dirs
-                .first()
-                .map(|p| p.to_string_lossy().to_string())
-        });
-    indextts25_voices_section_for_root(&root, status.ready, bundle_dir)
+    #[cfg(feature = "local-tts")]
+    {
+        let status = shared_indextts25_engine().bundle_status();
+        let bundle_dir = status
+            .paths
+            .as_ref()
+            .map(|p| p.root_dir.to_string_lossy().to_string())
+            .or_else(|| {
+                status
+                    .searched_dirs
+                    .first()
+                    .map(|p| p.to_string_lossy().to_string())
+            });
+        indextts25_voices_section_for_root(&root, status.ready, bundle_dir)
+    }
+    #[cfg(not(feature = "local-tts"))]
+    {
+        let mut val = indextts25_voices_section_for_root(&root, false, None);
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert(
+                "error".into(),
+                json!("Local TTS disabled on mobile build"),
+            );
+        }
+        val
+    }
 }

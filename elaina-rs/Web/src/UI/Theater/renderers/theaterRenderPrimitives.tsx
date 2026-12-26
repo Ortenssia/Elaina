@@ -20,11 +20,13 @@ export const TheaterStaticRichText = React.memo(function TheaterStaticRichText({
   typography,
   worldbookTerms,
   calmGlossMode = false,
+  isDarkSurface = false,
 }: {
   text: string;
   typography: TheaterTypographyConfig;
   worldbookTerms?: TheaterWorldbookGlossTerm[];
   calmGlossMode?: boolean;
+  isDarkSurface?: boolean;
 }) {
   const runs = useMemo(
     () =>
@@ -37,7 +39,15 @@ export const TheaterStaticRichText = React.memo(function TheaterStaticRichText({
   return (
     <>
       {runs.map((run, idx) =>
-        renderTheaterStyledRun(run, run.text, `sr-${idx}`, typography, undefined, calmGlossMode),
+        renderTheaterStyledRun(
+          run,
+          run.text,
+          `sr-${idx}`,
+          typography,
+          undefined,
+          calmGlossMode,
+          isDarkSurface,
+        ),
       )}
     </>
   );
@@ -52,6 +62,7 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
   typography,
   worldbookTerms,
   calmGlossMode = false,
+  isDarkSurface = false,
 }: {
   text: string;
   beatKey: string;
@@ -61,6 +72,7 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
   typography: TheaterTypographyConfig;
   worldbookTerms?: TheaterWorldbookGlossTerm[];
   calmGlossMode?: boolean;
+  isDarkSurface?: boolean;
 }) {
   const runs = useMemo(
     () =>
@@ -71,7 +83,12 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
     [text, worldbookTerms, typography.inferActionDialogue],
   );
   const totalChars = useMemo(
-    () => runs.reduce((acc, r) => acc + (r.isLineBreak ? 1 : r.text.length), 0),
+    () =>
+      runs.reduce(
+        (acc, r) =>
+          acc + (r.isHorizontalRule || r.isLineBreak || r.inlineImage || r.scriptCgTag ? 1 : r.text.length),
+        0,
+      ),
     [runs],
   );
 
@@ -217,6 +234,7 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
               typography,
               undefined,
               calmGlossMode,
+              isDarkSurface,
             )
           ),
         )}
@@ -230,14 +248,15 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
 
   for (let i = 0; i < runs.length; i++) {
     const run = runs[i];
-    const len = run.isLineBreak ? 1 : run.text.length;
+    const isAtomicVisual = Boolean(run.isHorizontalRule || run.inlineImage || run.scriptCgTag);
+    const len = run.isLineBreak || isAtomicVisual ? 1 : run.text.length;
     if (cursor >= typedLen) break;
 
     const visibleEnd = Math.min(len, typedLen - cursor);
     if (run.isLineBreak) {
       rendered.push(<br key={`${beatKey}-r-${i}`} />);
     } else {
-      const slice = run.text.slice(0, visibleEnd);
+      const slice = isAtomicVisual ? run.text : run.text.slice(0, visibleEnd);
       const localFreshStart = Math.max(0, freshWindowStart - cursor);
       rendered.push(
         renderTheaterStyledRun(
@@ -247,6 +266,7 @@ export const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
           typography,
           localFreshStart < slice.length ? localFreshStart : undefined,
           calmGlossMode,
+          isDarkSurface,
         ),
       );
     }
@@ -270,6 +290,179 @@ const STATUS_METER_TONE: Record<NonNullable<TheaterStatusField["tone"]>, string>
   muted: "bg-[#A89A89]",
 };
 
+function isBlankStatusPlaceholder(value: string): boolean {
+  const trimmed = (value ?? "").trim();
+  return (
+    trimmed === "" ||
+    trimmed === '""' ||
+    trimmed === "''" ||
+    trimmed === "—" ||
+    trimmed === "——" ||
+    trimmed === "-" ||
+    trimmed === "--"
+  );
+}
+
+interface GroupedStatusEntity {
+  prefix: string;
+  fields: TheaterStatusField[];
+  summaryBadges: TheaterStatusField[];
+}
+
+function partitionStatusFieldsForDisplay(fields: TheaterStatusField[]): {
+  visibleFields: TheaterStatusField[];
+  omittedCount: number;
+  ungroupedFields: TheaterStatusField[];
+  entityGroups: GroupedStatusEntity[];
+} {
+  let visibleFields = fields;
+  let omittedCount = 0;
+  if (fields.length > 16) {
+    const filtered = fields.filter((f) => !isBlankStatusPlaceholder(f.value));
+    if (filtered.length > 0) {
+      omittedCount = fields.length - filtered.length;
+      visibleFields = filtered;
+    }
+  }
+
+  if (visibleFields.length <= 12) {
+    return { visibleFields, omittedCount, ungroupedFields: visibleFields, entityGroups: [] };
+  }
+
+  const prefixCounts = new Map<string, number>();
+  const parsed: Array<{ field: TheaterStatusField; prefix: string | null; restKey: string }> = [];
+  for (const field of visibleFields) {
+    const sepIdx = field.key.indexOf("·");
+    if (sepIdx > 0 && sepIdx < field.key.length - 1) {
+      const prefix = field.key.slice(0, sepIdx).trim();
+      const restKey = field.key.slice(sepIdx + 1).trim();
+      if (prefix && restKey && prefix.length <= 24) {
+        prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
+        parsed.push({ field, prefix, restKey });
+        continue;
+      }
+    }
+    parsed.push({ field, prefix: null, restKey: field.key });
+  }
+
+  const repeatedPrefixes = new Set<string>();
+  for (const [prefix, count] of prefixCounts.entries()) {
+    if (count >= 2) repeatedPrefixes.add(prefix);
+  }
+  if (repeatedPrefixes.size < 2) {
+    return { visibleFields, omittedCount, ungroupedFields: visibleFields, entityGroups: [] };
+  }
+
+  const ungroupedFields: TheaterStatusField[] = [];
+  const groupMap = new Map<string, TheaterStatusField[]>();
+  for (const item of parsed) {
+    if (item.prefix && repeatedPrefixes.has(item.prefix)) {
+      let list = groupMap.get(item.prefix);
+      if (!list) {
+        list = [];
+        groupMap.set(item.prefix, list);
+      }
+      list.push({ ...item.field, key: item.restKey });
+    } else {
+      ungroupedFields.push(item.field);
+    }
+  }
+
+  const entityGroups: GroupedStatusEntity[] = Array.from(groupMap.entries()).map(
+    ([prefix, groupFields]) => ({
+      prefix,
+      fields: groupFields,
+      summaryBadges: groupFields.filter((f) => f.kind !== "text").slice(0, 2),
+    }),
+  );
+
+  return { visibleFields, omittedCount, ungroupedFields, entityGroups };
+}
+
+function renderStatusFieldCollection(fields: TheaterStatusField[], keyPrefix: string) {
+  const compactFields = fields.filter((f) => f.kind !== "text");
+  const textFields = fields.filter((f) => f.kind === "text");
+  return (
+    <div className="space-y-2">
+      {compactFields.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2">
+          {compactFields.map((field, idx) => {
+            const tone = field.tone ?? "gold";
+            if (field.kind === "meter") {
+              return (
+                <div
+                  key={`${keyPrefix}-${field.key}-${idx}`}
+                  className="flex flex-col gap-1 min-w-0 overflow-hidden"
+                >
+                  <div className="flex items-baseline justify-between gap-1.5 min-w-0">
+                    <span
+                      className="theater-status-field-key text-[11px] text-[#7A6857] truncate"
+                      title={field.key}
+                    >
+                      {field.key}
+                    </span>
+                    <span className="theater-status-field-value font-mono text-[11px] font-semibold text-[#3A2B22] shrink-0">
+                      {field.value}
+                    </span>
+                  </div>
+                  <div className="theater-status-meter-track">
+                    <div
+                      className={`theater-status-meter-fill ${STATUS_METER_TONE[tone]}`}
+                      style={{ width: `${Math.max(0, Math.min(100, field.percent ?? 0))}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            }
+            return (
+              <div
+                key={`${keyPrefix}-${field.key}-${idx}`}
+                className="flex items-center justify-between gap-2 min-w-0 overflow-hidden"
+              >
+                <span
+                  className="theater-status-field-key text-[11px] text-[#7A6857] min-w-0 flex-1 truncate"
+                  title={field.key}
+                >
+                  {field.key}
+                </span>
+                <span
+                  title={field.value}
+                  data-tone={tone}
+                  className={`theater-status-pill max-w-[62%] truncate px-2 py-0.5 rounded-full text-[10.5px] font-medium border shrink-0 ${STATUS_BADGE_TONE[tone]}`}
+                >
+                  {field.value}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {textFields.length > 0 && (
+        <div className="space-y-1.5">
+          {textFields.map((field, idx) => (
+            <div
+              key={`${keyPrefix}-txt-${field.key}-${idx}`}
+              className={`theater-status-text-row text-[12px] leading-[1.68] ${
+                idx > 0 || compactFields.length > 0
+                  ? "border-t border-[#E6D7BA]/70 pt-1.5"
+                  : ""
+              }`}
+            >
+              <span className="theater-status-field-key font-medium text-[#6B4E2D] mr-1.5">
+                {field.key}：
+              </span>
+              <span className="theater-status-field-value text-[#352820] whitespace-pre-wrap">
+                {field.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const TheaterStatusCard = React.memo(function TheaterStatusCard({
   block,
   onOpenDrawer,
@@ -278,9 +471,13 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
   onOpenDrawer?: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
-  const preview = block.fields.slice(0, 3);
-  const compactFields = block.fields.filter((f) => f.kind !== "text");
-  const textFields = block.fields.filter((f) => f.kind === "text");
+  const [collapsedEntities, setCollapsedEntities] = useState<Record<string, boolean>>({});
+  const { visibleFields, omittedCount, ungroupedFields, entityGroups } = useMemo(
+    () => partitionStatusFieldsForDisplay(block.fields),
+    [block.fields],
+  );
+  const preview = visibleFields.slice(0, 3);
+  const hasEntityGroups = entityGroups.length > 0;
 
   return (
     <div
@@ -311,7 +508,10 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
             {block.title}
           </span>
           <span className="theater-status-card-count text-[10.5px] text-[#9A8362] shrink-0">
-            {block.fields.length} 项
+            {hasEntityGroups
+              ? `${entityGroups.length} 组 · ${visibleFields.length} 项`
+              : `${visibleFields.length} 项`}
+            {omittedCount > 0 ? `（已略 ${omittedCount} 空项）` : ""}
           </span>
           {!expanded && preview.length > 0 && (
             <span className="theater-status-card-preview text-[11px] text-[#7D6D5E] truncate">
@@ -345,71 +545,67 @@ export const TheaterStatusCard = React.memo(function TheaterStatusCard({
 
       {expanded && (
         <div className="theater-status-card-body mt-2.5 pt-2.5 border-t border-[#C5A265]/28 space-y-2.5">
-          {compactFields.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2">
-              {compactFields.map((field, idx) => {
-                const tone = field.tone ?? "gold";
-                if (field.kind === "meter") {
+          {!hasEntityGroups ? (
+            renderStatusFieldCollection(visibleFields, "flat")
+          ) : (
+            <>
+              {ungroupedFields.length > 0 &&
+                renderStatusFieldCollection(ungroupedFields, "ungrouped")}
+              <div className="space-y-2">
+                {entityGroups.map((group, groupIdx) => {
+                  const defaultCollapsed = groupIdx >= 2;
+                  const isCollapsed = collapsedEntities[group.prefix] ?? defaultCollapsed;
                   return (
-                    <div key={`${field.key}-${idx}`} className="flex flex-col gap-1 min-w-0 overflow-hidden">
-                      <div className="flex items-baseline justify-between gap-1.5 min-w-0">
-                        <span className="theater-status-field-key text-[11px] text-[#7A6857] truncate" title={field.key}>
-                          {field.key}
+                    <div
+                      key={group.prefix}
+                      className="rounded-lg border border-[#C5A265]/30 bg-[#FAF4E8]/45 px-2.5 py-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          setCollapsedEntities((prev) => ({
+                            ...prev,
+                            [group.prefix]: !isCollapsed,
+                          }));
+                        }}
+                        className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5 flex-wrap">
+                          <span className="theater-status-card-title text-[11.5px] font-semibold text-[#5C4426] shrink-0">
+                            {group.prefix}
+                          </span>
+                          <span className="theater-status-card-count text-[10px] text-[#9A8362] shrink-0">
+                            {group.fields.length} 项
+                          </span>
+                          {isCollapsed &&
+                            group.summaryBadges.map((badge, bIdx) => {
+                              const tone = badge.tone ?? "muted";
+                              return (
+                                <span
+                                  key={`${group.prefix}-sum-${bIdx}`}
+                                  data-tone={tone}
+                                  className={`theater-status-pill max-w-[140px] truncate px-1.5 py-0.5 rounded-full text-[10px] font-medium border ${STATUS_BADGE_TONE[tone]}`}
+                                >
+                                  {badge.key}: {badge.value}
+                                </span>
+                              );
+                            })}
+                        </div>
+                        <span className="theater-status-card-action text-[10.5px] text-[#8E6F42] shrink-0">
+                          {isCollapsed ? "展开 ▾" : "收起 ▴"}
                         </span>
-                        <span className="theater-status-field-value font-mono text-[11px] font-semibold text-[#3A2B22] shrink-0">
-                          {field.value}
-                        </span>
-                      </div>
-                      <div className="theater-status-meter-track">
-                        <div
-                          className={`theater-status-meter-fill ${STATUS_METER_TONE[tone]}`}
-                          style={{ width: `${Math.max(0, Math.min(100, field.percent ?? 0))}%` }}
-                        />
-                      </div>
+                      </button>
+                      {!isCollapsed && (
+                        <div className="mt-2 pt-2 border-t border-[#C5A265]/22">
+                          {renderStatusFieldCollection(group.fields, `grp-${groupIdx}`)}
+                        </div>
+                      )}
                     </div>
                   );
-                }
-                return (
-                  <div
-                    key={`${field.key}-${idx}`}
-                    className="flex items-center justify-between gap-2 min-w-0 overflow-hidden"
-                  >
-                    <span className="theater-status-field-key text-[11px] text-[#7A6857] min-w-0 flex-1 truncate" title={field.key}>
-                      {field.key}
-                    </span>
-                    <span
-                      title={field.value}
-                      data-tone={tone}
-                      className={`theater-status-pill max-w-[62%] truncate px-2 py-0.5 rounded-full text-[10.5px] font-medium border shrink-0 ${STATUS_BADGE_TONE[tone]}`}
-                    >
-                      {field.value}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {textFields.length > 0 && (
-            <div className="space-y-1.5">
-              {textFields.map((field, idx) => (
-                <div
-                  key={`txt-${field.key}-${idx}`}
-                  className={`theater-status-text-row text-[12px] leading-[1.68] ${
-                    idx > 0 || compactFields.length > 0
-                      ? "border-t border-[#E6D7BA]/70 pt-1.5"
-                      : ""
-                  }`}
-                >
-                  <span className="theater-status-field-key font-medium text-[#6B4E2D] mr-1.5">
-                    {field.key}：
-                  </span>
-                  <span className="theater-status-field-value text-[#352820] whitespace-pre-wrap">
-                    {field.value}
-                  </span>
-                </div>
-              ))}
-            </div>
+                })}
+              </div>
+            </>
           )}
         </div>
       )}

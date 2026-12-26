@@ -834,7 +834,7 @@ pub fn save_runtime_config(config: &RuntimeConfig) -> crate::Result<()> {
     save_runtime_config_to(config, &setting_path)
 }
 
-fn save_runtime_config_to(config: &RuntimeConfig, setting_path: &Path) -> Result<()> {
+pub(crate) fn save_runtime_config_to(config: &RuntimeConfig, setting_path: &Path) -> Result<()> {
     let yaml = document::encode(config)?;
     atomic::replace(setting_path, yaml.as_bytes())
 }

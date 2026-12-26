@@ -67,10 +67,43 @@ pub(crate) fn select_due_tasks(
     due
 }
 
-fn strip_paired_tag_blocks(input: &str, tag: &str) -> String {
+fn cached_paired_tag_regex(tag: &str, capture_inner: bool) -> Option<Arc<regex::Regex>> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+
+    static CACHE: OnceLock<Mutex<HashMap<(String, bool), Option<Arc<regex::Regex>>>>> =
+        OnceLock::new();
+    const MAX_ENTRIES: usize = 128;
+
+    let key = (tag.to_ascii_lowercase(), capture_inner);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return hit.clone();
+        }
+    }
+
     let escaped = regex::escape(tag);
-    let pat = format!(r"(?is)<{escaped}\b[^>]*>.*?</{escaped}>");
-    if let Ok(re) = regex::Regex::new(&pat) {
+    let pat = if capture_inner {
+        format!(r"(?is)<{escaped}\b[^>]*>(.*?)</{escaped}>")
+    } else {
+        format!(r"(?is)<{escaped}\b[^>]*>.*?</{escaped}>")
+    };
+    let compiled = regex::Regex::new(&pat).ok().map(Arc::new);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, compiled.clone());
+    }
+    compiled
+}
+
+fn strip_paired_tag_blocks(input: &str, tag: &str) -> String {
+    if !input.contains('<') {
+        return input.to_string();
+    }
+    if let Some(re) = cached_paired_tag_regex(tag, false) {
         re.replace_all(input, "").into_owned()
     } else {
         input.to_string()
@@ -78,6 +111,9 @@ fn strip_paired_tag_blocks(input: &str, tag: &str) -> String {
 }
 
 fn extract_paired_tag_blocks(input: &str, tags: &[String]) -> String {
+    if !input.contains('<') {
+        return String::new();
+    }
     let mut parts = Vec::new();
     for raw_tag in tags {
         let tag = raw_tag
@@ -88,9 +124,7 @@ fn extract_paired_tag_blocks(input: &str, tags: &[String]) -> String {
         if tag.is_empty() {
             continue;
         }
-        let escaped = regex::escape(tag);
-        let pat = format!(r"(?is)<{escaped}\b[^>]*>(.*?)</{escaped}>");
-        if let Ok(re) = regex::Regex::new(&pat) {
+        if let Some(re) = cached_paired_tag_regex(tag, true) {
             for cap in re.captures_iter(input) {
                 if let Some(inner) = cap.get(1) {
                     let t = inner.as_str().trim();
@@ -105,11 +139,15 @@ fn extract_paired_tag_blocks(input: &str, tags: &[String]) -> String {
 }
 
 fn strip_html_tags_plain(input: &str) -> String {
-    if let Ok(re) = regex::Regex::new(r"(?is)<[^>]+>") {
-        re.replace_all(input, "").into_owned()
-    } else {
-        input.to_string()
+    use std::sync::OnceLock;
+    static HTML_TAG_RE: OnceLock<regex::Regex> = OnceLock::new();
+    if !input.contains('<') {
+        return input.to_string();
     }
+    let re = HTML_TAG_RE.get_or_init(|| {
+        regex::Regex::new(r"(?is)<[^>]+>").expect("valid static HTML strip regex")
+    });
+    re.replace_all(input, "").into_owned()
 }
 
 /// Clean a single turn's prose for persona analysis: strip `<think>`, `<UpdateVariable>`,
@@ -468,6 +506,12 @@ pub(crate) fn build_persona_dossier_lorebook_hits(
     hits
 }
 
+/// Detect third-party API proxy empty-response / HTML error banners (e.g. `<!-- 响应内容为空... --><div><style>...`)
+/// so poisoned relay pages are never saved into a branch's Persona Dossier or injected at `@D2`.
+pub(crate) fn detect_proxy_empty_or_html_error(raw: &str) -> Option<&'static str> {
+    detect_proxy_error(raw, SanitizeProfile::SidecarPlainText).map(ProxyErrorKind::sidecar_message)
+}
+
 fn emit_persona_analyzer_event(
     event_bus: &EventBus,
     session_id: &str,
@@ -672,6 +716,159 @@ impl TheaterManager {
             .await
     }
 
+    /// Executes specific RUBY tasks matched by `id`, `displayName`, `outputKey`, `promptKey`,
+    /// or `extraKeys` (falling back to `card.ruby_analyzer_config` when `session.persona_analyzer_config`
+    /// is unset) and returns a RUBY-compatible `{ ok, summary, tasks }` payload.
+    pub(crate) async fn run_ruby_tasks_by_specs(
+        &self,
+        session_id: &str,
+        task_specs: &[String],
+        config: &RuntimeConfig,
+        event_bus: &EventBus,
+    ) -> Result<Value> {
+        let analyzer_cfg = {
+            let mut catalog = self.lock_catalog();
+            let session_idx = catalog
+                .sessions
+                .iter()
+                .position(|s| s.id == session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            let card_id = catalog.sessions[session_idx].card_id.clone();
+            let card_ruby_cfg = catalog
+                .cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .and_then(|c| c.ruby_analyzer_config.clone());
+
+            let mut synced_card_cfg = false;
+            let resolved_cfg = {
+                let session = &mut catalog.sessions[session_idx];
+                if session.persona_analyzer_config.is_none() {
+                    if let Some(cfg) = card_ruby_cfg.clone() {
+                        session.persona_analyzer_config = Some(cfg);
+                        session.persona_analyzer_enabled = true;
+                        session.updated_at = Utc::now().to_rfc3339();
+                        synced_card_cfg = true;
+                    }
+                }
+                session
+                    .persona_analyzer_config
+                    .clone()
+                    .or(card_ruby_cfg)
+                    .unwrap_or_else(default_universal_persona_analyzer_config)
+            };
+            if synced_card_cfg {
+                let _ = self.save_single_session(&catalog, session_id);
+            }
+            resolved_cfg
+        };
+
+        let mut matched_tasks: Vec<TheaterPersonaAnalyzerTask> = Vec::new();
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut task_results: Vec<Value> = Vec::new();
+
+        if task_specs.is_empty() {
+            for t in &analyzer_cfg.tasks {
+                if t.enabled && seen_ids.insert(t.id.clone()) {
+                    matched_tasks.push(t.clone());
+                }
+            }
+        } else {
+            for raw_spec in task_specs {
+                let spec = raw_spec.trim();
+                if spec.is_empty() {
+                    continue;
+                }
+                let hit = analyzer_cfg.tasks.iter().find(|t| {
+                    t.id.trim().eq_ignore_ascii_case(spec)
+                        || t.display_name.trim().eq_ignore_ascii_case(spec)
+                        || t.output_key.trim().eq_ignore_ascii_case(spec)
+                        || t.prompt_key.trim().eq_ignore_ascii_case(spec)
+                        || t.extra_keys
+                            .iter()
+                            .any(|ek| ek.trim().eq_ignore_ascii_case(spec))
+                });
+                if let Some(task) = hit {
+                    if seen_ids.insert(task.id.clone()) {
+                        matched_tasks.push(task.clone());
+                    }
+                } else {
+                    task_results.push(json!({
+                        "ok": false,
+                        "taskId": "",
+                        "displayName": spec,
+                        "outputKey": "",
+                        "reason": format!("未找到任务「{spec}」"),
+                    }));
+                }
+            }
+        }
+
+        for task in matched_tasks {
+            let eff_output_key = if task.output_key.trim().is_empty() {
+                task.display_name.clone()
+            } else {
+                task.output_key.clone()
+            };
+            match self
+                .run_persona_analyzer_for_node(
+                    session_id,
+                    None,
+                    Some(task.id.as_str()),
+                    false,
+                    config,
+                    event_bus,
+                )
+                .await
+            {
+                Ok(_) => {
+                    task_results.push(json!({
+                        "ok": true,
+                        "taskId": task.id,
+                        "displayName": task.display_name,
+                        "outputKey": eff_output_key,
+                    }));
+                }
+                Err(err) => {
+                    task_results.push(json!({
+                        "ok": false,
+                        "taskId": task.id,
+                        "displayName": task.display_name,
+                        "outputKey": eff_output_key,
+                        "reason": err.to_string(),
+                    }));
+                }
+            }
+        }
+
+        let all_ok = !task_results.is_empty()
+            && task_results
+                .iter()
+                .all(|item| item["ok"].as_bool() == Some(true));
+        let summary = if all_ok {
+            format!("已完成 {} 项 RUBY 分析任务", task_results.len())
+        } else {
+            let reasons: Vec<String> = task_results
+                .iter()
+                .filter(|item| item["ok"].as_bool() != Some(true))
+                .filter_map(|item| item["reason"].as_str().map(ToOwned::to_owned))
+                .collect();
+            if reasons.is_empty() {
+                "未找到匹配的 RUBY 任务".into()
+            } else {
+                reasons.join("；")
+            }
+        };
+
+        Ok(json!({
+            "ok": all_ok,
+            "summary": summary,
+            "tasks": task_results,
+        }))
+    }
+
     pub(super) async fn run_persona_analyzer_for_node(
         &self,
         session_id: &str,
@@ -721,10 +918,7 @@ impl TheaterManager {
                     .or_else(|| session.active_leaf_id.clone());
                 let branch_nodes = session.path_to_node(leaf_id.as_deref());
                 let branch_state = session.resolve_branch_persona_state(leaf_id.as_deref());
-                let cfg = session
-                    .persona_analyzer_config
-                    .clone()
-                    .unwrap_or_else(default_universal_persona_analyzer_config);
+                let session_cfg = session.persona_analyzer_config.clone();
                 let session_clone = session.clone();
                 let card = catalog
                     .cards
@@ -732,6 +926,9 @@ impl TheaterManager {
                     .find(|c| c.id == session_clone.card_id)
                     .cloned()
                     .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
+                let cfg = session_cfg
+                    .or_else(|| card.ruby_analyzer_config.clone())
+                    .unwrap_or_else(default_universal_persona_analyzer_config);
                 let persona = resolve_effective_persona(&catalog, Some(&session_clone));
                 let worldbooks = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
                 (
@@ -802,6 +999,8 @@ impl TheaterManager {
             .find_map(|n| n.stage_turn.stat_data.as_ref().or(n.stat_data.as_ref()));
 
         let mut updated_entries: Vec<TheaterPersonaDossierEntry> = Vec::new();
+        let mut completed_bookmarks: Vec<(String, String)> = Vec::new();
+        let mut latest_run_ts: Option<u64> = None;
         let mut ran_count = 0usize;
 
         for task in &tasks_to_run {
@@ -845,17 +1044,10 @@ impl TheaterManager {
                 latest_stat_data,
                 &incremental_turns,
             );
-            let thinking = if matches!(
-                client.api_type(),
-                ProviderApiType::Gemini | ProviderApiType::VertexAi
-            ) {
-                None
-            } else {
-                Some("off")
-            };
+            let thinking = None;
             let mut sampling = crate::domain::stage::SamplingParams::default();
             sampling.temperature = Some(0.35);
-            sampling.max_tokens = Some(2048);
+            sampling.max_tokens = Some(4096);
 
             let reply = match client
                 .chat_raw_messages_once(&model_name, &messages, Some(&sampling), thinking)
@@ -864,10 +1056,12 @@ impl TheaterManager {
                 Ok(r) => r,
                 Err(err) => {
                     let msg = err.to_string();
-                    branch_state.last_error = Some(msg.clone());
                     let mut catalog = self.lock_catalog();
                     if let Some(target) = catalog.sessions.iter_mut().find(|s| s.id == session_id) {
-                        target.set_branch_persona_state(&resolved_leaf_id, branch_state.clone());
+                        let mut latest_state =
+                            target.resolve_branch_persona_state(Some(resolved_leaf_id.as_str()));
+                        latest_state.last_error = Some(msg.clone());
+                        target.set_branch_persona_state(&resolved_leaf_id, latest_state);
                         let _ = self.save_single_session(&catalog, session_id);
                     }
                     emit_persona_analyzer_event(
@@ -881,17 +1075,37 @@ impl TheaterManager {
                 }
             };
 
-            let (cleaned_reply, _) = extract_thinking_blocks(&reply.content);
+            let sanitized = sanitize_output(&reply.content, SanitizeProfile::SidecarPlainText);
+            if let Some(err_kind) = sanitized.proxy_error {
+                let msg = err_kind.sidecar_message().to_string();
+                let mut catalog = self.lock_catalog();
+                if let Some(target) = catalog.sessions.iter_mut().find(|s| s.id == session_id) {
+                    let mut latest_state =
+                        target.resolve_branch_persona_state(Some(resolved_leaf_id.as_str()));
+                    latest_state.last_error = Some(msg.clone());
+                    target.set_branch_persona_state(&resolved_leaf_id, latest_state);
+                    let _ = self.save_single_session(&catalog, session_id);
+                }
+                emit_persona_analyzer_event(
+                    event_bus,
+                    session_id,
+                    "error",
+                    Some(&task.display_name),
+                    Some(&msg),
+                );
+                return Err(AppError::Other(msg));
+            }
             let (final_content, sanitized_hits) = if analyzer_cfg.sanitize_cliches {
-                sanitize_persona_cliches(&cleaned_reply)
+                sanitize_persona_cliches(&sanitized.clean_text)
             } else {
-                (cleaned_reply.trim().to_string(), 0)
+                (sanitized.clean_text.trim().to_string(), 0)
             };
             if final_content.trim().is_empty() {
                 continue;
             }
 
             let now_ts = unix_now_secs();
+            latest_run_ts = Some(now_ts);
             if let Some(existing) = branch_state.entries.iter_mut().find(|e| e.task_id == task.id) {
                 existing.content = final_content;
                 existing.updated_at = now_ts;
@@ -929,11 +1143,15 @@ impl TheaterManager {
             branch_state
                 .task_bookmarks
                 .insert(task.id.clone(), resolved_leaf_id.clone());
+            completed_bookmarks.push((task.id.clone(), resolved_leaf_id.clone()));
             branch_state.last_run_at = Some(now_ts);
             branch_state.last_error = None;
             ran_count += 1;
         }
 
+        // Replay per-task deltas under the catalog lock against the LATEST branch persona state
+        // (and forward-propagate to concurrently created descendant dossier snapshots) so manual
+        // `update_persona_dossier_entry` edits made while the LLM ran are never clobbered.
         let updated_session = {
             let mut catalog = self.lock_catalog();
             let target = catalog
@@ -943,7 +1161,59 @@ impl TheaterManager {
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
-            target.set_branch_persona_state(&resolved_leaf_id, branch_state);
+            target.ensure_story_tree();
+            let replay_deltas = |state: &mut TheaterBranchPersonaState| {
+                for delta_entry in &updated_entries {
+                    if let Some(existing) = state
+                        .entries
+                        .iter_mut()
+                        .find(|e| e.task_id == delta_entry.task_id)
+                    {
+                        existing.content = delta_entry.content.clone();
+                        existing.updated_at = delta_entry.updated_at;
+                        existing.source_node_id = delta_entry.source_node_id.clone();
+                        existing.sanitized_hits = delta_entry.sanitized_hits;
+                    } else {
+                        state.entries.push(delta_entry.clone());
+                    }
+                }
+                for (tid, bmark) in &completed_bookmarks {
+                    state.task_bookmarks.insert(tid.clone(), bmark.clone());
+                }
+                if let Some(ts) = latest_run_ts {
+                    state.last_run_at = Some(ts);
+                }
+                state.last_error = None;
+            };
+
+            let mut latest_state =
+                target.resolve_branch_persona_state(Some(resolved_leaf_id.as_str()));
+            replay_deltas(&mut latest_state);
+            target.set_branch_persona_state(&resolved_leaf_id, latest_state);
+
+            // Forward-propagate deltas onto any descendant node that already has its own
+            // `branch_persona_dossiers` snapshot (e.g. concurrent manual edit on a newer turn).
+            let mut descendant_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+            queue.push_back(resolved_leaf_id.clone());
+            while let Some(pid) = queue.pop_front() {
+                let children: Vec<String> = target
+                    .story_nodes
+                    .iter()
+                    .filter(|n| n.parent_id.as_deref() == Some(pid.as_str()))
+                    .map(|n| n.id.clone())
+                    .collect();
+                for cid in children {
+                    if descendant_ids.insert(cid.clone()) {
+                        if let Some(desc_state) = target.branch_persona_dossiers.get_mut(&cid) {
+                            replay_deltas(desc_state);
+                        }
+                        queue.push_back(cid);
+                    }
+                }
+            }
+
             target.updated_at = Utc::now().to_rfc3339();
             let cloned = target.clone();
             self.save_single_session(&catalog, session_id)?;
@@ -1004,5 +1274,28 @@ impl TheaterManager {
                 );
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod proxy_guard_tests {
+    use super::detect_proxy_empty_or_html_error;
+
+    #[test]
+    fn rejects_xiaoyi_relay_empty_response_html_card() {
+        let poisoned = "<!-- 响应内容为空,本条免费——小忆API交流群：1107821347 -->\n<div><style>.xy6{position:relative}</style><div class=\"xy6\">空响应</div></div>";
+        assert!(detect_proxy_empty_or_html_error(poisoned).is_some());
+    }
+
+    #[test]
+    fn rejects_raw_html_style_error_page() {
+        let page = "<div>\n<style>.err{color:red}</style>\n<p>Error</p></div>";
+        assert!(detect_proxy_empty_or_html_error(page).is_some());
+    }
+
+    #[test]
+    fn allows_normal_structured_persona_dossier() {
+        let normal = "【当前心境】她表面克制礼貌，实则对你的来意仍存戒心。\n【关系动向】愿意暂时合作，但尚未交付底牌。";
+        assert!(detect_proxy_empty_or_html_error(normal).is_none());
     }
 }

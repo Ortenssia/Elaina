@@ -16,7 +16,7 @@ export interface TheaterSelectionPopoverProps {
   onRewriteWithDirector: (text: string) => void;
   onAppendToNotes: (text: string) => void;
   onAddToWorldbook: (text: string) => void;
-  onSpeakSnippet: (text: string) => void;
+  onSpeakSnippet?: (text: string) => void;
 }
 
 /**
@@ -138,18 +138,22 @@ export const TheaterSelectionPopover: React.FC<TheaterSelectionPopoverProps> = (
       >
         <span>收录世界书</span>
       </button>
-      <span className="h-3 w-px bg-[#D9C5A0]/80" aria-hidden="true" />
-      <button
-        type="button"
-        className={`${btnCls} ${speaking ? "!text-[#8E3535]" : ""}`}
-        onClick={() => {
-          theaterFoley.playClick("soft");
-          onSpeakSnippet(anchor.text);
-        }}
-        title="使用当前角色音色朗读选中片段"
-      >
-        <span>{speaking ? "停止朗读" : "朗读"}</span>
-      </button>
+      {onSpeakSnippet && (
+        <>
+          <span className="h-3 w-px bg-[#D9C5A0]/80" aria-hidden="true" />
+          <button
+            type="button"
+            className={`${btnCls} ${speaking ? "!text-[#8E3535]" : ""}`}
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              onSpeakSnippet(anchor.text);
+            }}
+            title="使用当前角色音色朗读选中片段"
+          >
+            <span>{speaking ? "停止朗读" : "朗读"}</span>
+          </button>
+        </>
+      )}
     </div>
   );
 };
@@ -205,31 +209,49 @@ export const TheaterContextMenu: React.FC<{
     window.addEventListener("mousedown", onMouseDown, true);
     window.addEventListener("scroll", close, true);
     window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("elaina:theater-dismiss-contextmenu", close);
     return () => {
       window.removeEventListener("mousedown", onMouseDown, true);
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("elaina:theater-dismiss-contextmenu", close);
     };
   }, [menu, onClose]);
 
   if (!menu) return null;
 
   return (
-    <div
-      ref={menuRef}
-      role="menu"
-      onContextMenu={(e) => {
-        if (!e.shiftKey) e.preventDefault();
-      }}
-      onClick={(e) => e.stopPropagation()}
-      style={{
-        position: "fixed",
-        left: pos ? `${pos.left}px` : `${menu.x}px`,
-        top: pos ? `${pos.top}px` : `${menu.y}px`,
-        opacity: pos ? 1 : 0,
-      }}
-      className="theater-subpanel z-[80] min-w-[208px] max-w-[260px] rounded-[10px] border border-[#C5A265]/80 bg-[#FBF6EA]/98 py-1.5 shadow-[0_14px_34px_rgba(40,28,14,0.24),inset_0_1px_0_rgba(255,253,246,0.9)] backdrop-blur-sm select-none"
-    >
+    <>
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 z-[99] bg-transparent"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        onContextMenu={(e) => {
+          if (!e.shiftKey) e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }}
+      />
+      <div
+        ref={menuRef}
+        role="menu"
+        onContextMenu={(e) => {
+          if (!e.shiftKey) e.preventDefault();
+        }}
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: "fixed",
+          left: pos ? `${pos.left}px` : `${menu.x}px`,
+          top: pos ? `${pos.top}px` : `${menu.y}px`,
+          opacity: pos ? 1 : 0,
+        }}
+        className="theater-subpanel z-[100] min-w-[208px] max-w-[260px] rounded-[10px] border border-[#C5A265]/80 bg-[#FBF6EA]/98 py-1.5 shadow-[0_14px_34px_rgba(40,28,14,0.24),inset_0_1px_0_rgba(255,253,246,0.9)] backdrop-blur-sm select-none"
+      >
       {menu.title && (
         <div className="border-b border-[#E5D6B8]/80 px-3 pb-1 mb-1 text-[10px] font-medium tracking-[0.06em] text-[#8A7354] truncate">
           {menu.title}
@@ -267,7 +289,8 @@ export const TheaterContextMenu: React.FC<{
           </button>
         </React.Fragment>
       ))}
-    </div>
+      </div>
+    </>
   );
 };
 

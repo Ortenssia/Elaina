@@ -25,16 +25,19 @@ export interface SandboxOriginResolution {
 
 const ALLOWED_SANDBOX_HOST_ACTIONS: Record<SandboxToHostMessage["type"], true> = {
   elaina_sandbox_ready: true,
+  elaina_sandbox_scripts_ready: true,
   elaina_iframe_height: true,
   elaina_sandbox_diagnostics: true,
   elaina_sandbox_health: true,
   elaina_sandbox_custom_event: true,
+  elaina_sandbox_peer_message: true,
   elaina_th_update_vars: true,
   elaina_th_set_message: true,
   elaina_th_create_messages: true,
   elaina_th_trigger_slash: true,
   elaina_th_notice: true,
   elaina_th_script_buttons: true,
+  elaina_sandbox_contextmenu: true,
   elaina_sandbox_rpc_request: true,
   elaina_sandbox_prompt_ready_response: true,
 };
@@ -162,7 +165,10 @@ export function resolveMaxLiveSandboxIframes(
       : typeof navigator !== "undefined"
         ? navigator.userAgent
         : "";
-  if (/android|mobile|iphone|ipad/i.test(ua) || width < 768) {
+  const isMobileFlag =
+    typeof window !== "undefined" &&
+    (window as unknown as { __ELAINA_MOBILE__?: boolean }).__ELAINA_MOBILE__ === true;
+  if (isMobileFlag || /android|mobile|iphone|ipad/i.test(ua) || width <= 768) {
     return 2;
   }
   return 6;
@@ -314,17 +320,175 @@ export async function dispatchSandboxHostRpc(
   }
 }
 
-type HostEventListener = (
+export type HostEventListener = (
   eventName: TavernHostEventName | string,
   payload?: unknown,
   originInstanceId?: string,
+  args?: unknown[],
+  sessionId?: string | null,
 ) => void;
-const hostEventListeners = new Set<HostEventListener>();
 
-export function subscribeTheaterHostEvents(listener: HostEventListener): () => void {
-  hostEventListeners.add(listener);
+interface HostEventSubscription {
+  listener: HostEventListener;
+  sessionId: string | null;
+}
+
+const hostEventSubscriptions = new Set<HostEventSubscription>();
+
+export interface BroadcastHostEventOptions {
+  args?: unknown[];
+  sessionId?: string | null;
+  replayable?: boolean;
+}
+
+export type PeerMessageListener = (
+  payload: unknown,
+  originInstanceId: string,
+  sessionId: string | null,
+) => void;
+
+interface PeerMessageSubscription {
+  listener: PeerMessageListener;
+  sessionId: string | null;
+}
+
+const peerMessageSubscriptions = new Set<PeerMessageSubscription>();
+
+export interface SessionBootReplayItem {
+  kind: "custom_event" | "peer_message";
+  ts: number;
+  originInstanceId: string;
+  eventName?: string;
+  payload?: unknown;
+  args?: unknown[];
+}
+
+const MAX_REPLAY_SESSIONS = 16;
+const MAX_REPLAY_ITEMS_PER_SESSION = 32;
+const REPLAY_TTL_MS = 5_000;
+const MAX_PEER_PAYLOAD_BYTES = 256 * 1024;
+const PEER_RATE_LIMIT_PER_SEC = 120;
+
+const sessionBootReplayBuffers = new Map<string, SessionBootReplayItem[]>();
+const peerRateBuckets = new Map<string, { windowStart: number; count: number }>();
+
+function normalizeSessionKey(sessionId?: string | null): string | null {
+  if (typeof sessionId !== "string") return null;
+  const trimmed = sessionId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function recordSessionBootReplay(
+  sessionId: string | null,
+  item: Omit<SessionBootReplayItem, "ts">,
+): void {
+  if (!sessionId) return;
+  const now = Date.now();
+  let list = sessionBootReplayBuffers.get(sessionId);
+  if (!list) {
+    if (sessionBootReplayBuffers.size >= MAX_REPLAY_SESSIONS) {
+      const oldestKey = sessionBootReplayBuffers.keys().next().value;
+      if (oldestKey !== undefined) sessionBootReplayBuffers.delete(oldestKey);
+    }
+    list = [];
+    sessionBootReplayBuffers.set(sessionId, list);
+  }
+  // Prune expired items before appending
+  const cutoff = now - REPLAY_TTL_MS;
+  while (list.length > 0 && list[0].ts < cutoff) {
+    list.shift();
+  }
+  list.push({ ...item, ts: now });
+  if (list.length > MAX_REPLAY_ITEMS_PER_SESSION) {
+    list.splice(0, list.length - MAX_REPLAY_ITEMS_PER_SESSION);
+  }
+}
+
+export function getSessionBootReplayItems(
+  sessionId: string | null | undefined,
+  excludeOriginInstanceId?: string,
+): SessionBootReplayItem[] {
+  const key = normalizeSessionKey(sessionId);
+  if (!key) return [];
+  const list = sessionBootReplayBuffers.get(key);
+  if (!list || list.length === 0) return [];
+  const cutoff = Date.now() - REPLAY_TTL_MS;
+  const active = list.filter((item) => item.ts >= cutoff);
+  if (active.length !== list.length) {
+    if (active.length === 0) sessionBootReplayBuffers.delete(key);
+    else sessionBootReplayBuffers.set(key, active);
+  }
+  return excludeOriginInstanceId
+    ? active.filter((item) => item.originInstanceId !== excludeOriginInstanceId)
+    : active.slice();
+}
+
+export function clearSessionBootReplay(sessionId?: string | null): void {
+  const key = normalizeSessionKey(sessionId);
+  if (key) sessionBootReplayBuffers.delete(key);
+}
+
+function allowPeerRateLimit(originInstanceId: string): boolean {
+  const now = Date.now();
+  const bucket = peerRateBuckets.get(originInstanceId);
+  if (!bucket || now - bucket.windowStart >= 1_000) {
+    if (peerRateBuckets.size > 64) {
+      peerRateBuckets.clear();
+    }
+    peerRateBuckets.set(originInstanceId, { windowStart: now, count: 1 });
+    return true;
+  }
+  if (bucket.count >= PEER_RATE_LIMIT_PER_SEC) {
+    return false;
+  }
+  bucket.count += 1;
+  return true;
+}
+
+export function sanitizePeerMessagePayload(payload: unknown): { ok: true; value: unknown } | { ok: false } {
+  if (payload === undefined) return { ok: false };
+  // Never permit a card iframe to spoof the host control channel into a sibling iframe.
+  if (
+    payload &&
+    typeof payload === "object" &&
+    (payload as { channel?: unknown }).channel === SANDBOX_CHANNEL
+  ) {
+    return { ok: false };
+  }
+  try {
+    const serialized = JSON.stringify(payload);
+    if (typeof serialized !== "string") return { ok: false };
+    // Fast UTF-16 worst-case byte estimate (<= 2x length for BMP, <= 3x for CJK)
+    if (serialized.length * 3 > MAX_PEER_PAYLOAD_BYTES) {
+      const byteLen =
+        typeof TextEncoder !== "undefined"
+          ? new TextEncoder().encode(serialized).byteLength
+          : serialized.length * 2;
+      if (byteLen > MAX_PEER_PAYLOAD_BYTES) {
+        return { ok: false };
+      }
+    }
+    return { ok: true, value: JSON.parse(serialized) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function subscribeTheaterHostEvents(
+  listener: HostEventListener,
+  sessionId?: string | null,
+): () => void {
+  const normalized = normalizeSessionKey(sessionId);
+  if (!normalized) {
+    return () => {};
+  }
+  const sub: HostEventSubscription = {
+    listener,
+    sessionId: normalized,
+  };
+  hostEventSubscriptions.add(sub);
   return () => {
-    hostEventListeners.delete(listener);
+    hostEventSubscriptions.delete(sub);
   };
 }
 
@@ -332,14 +496,84 @@ export function broadcastTheaterHostEvent(
   eventName: TavernHostEventName | string,
   payload?: unknown,
   originInstanceId?: string,
+  options?: BroadcastHostEventOptions,
 ): void {
-  for (const listener of Array.from(hostEventListeners)) {
+  const payloadSessionId =
+    payload && typeof payload === "object" && typeof (payload as { sessionId?: unknown }).sessionId === "string"
+      ? normalizeSessionKey((payload as { sessionId: string }).sessionId)
+      : null;
+  const eventSessionId = normalizeSessionKey(options?.sessionId) ?? payloadSessionId;
+  // Never allow iframe-originated events without a valid sessionId to broadcast across sessions.
+  if (originInstanceId && !eventSessionId) {
+    return;
+  }
+  const args = Array.isArray(options?.args) ? options?.args : undefined;
+  if (options?.replayable && eventSessionId && originInstanceId) {
+    recordSessionBootReplay(eventSessionId, {
+      kind: "custom_event",
+      originInstanceId,
+      eventName,
+      payload,
+      args,
+    });
+  }
+  for (const sub of Array.from(hostEventSubscriptions)) {
+    if (!sub.sessionId) continue;
+    if (eventSessionId && sub.sessionId !== eventSessionId) {
+      continue;
+    }
     try {
-      listener(eventName, payload, originInstanceId);
+      sub.listener(eventName, payload, originInstanceId, args, eventSessionId);
     } catch {
       // ignore subscriber failures
     }
   }
+}
+
+export function subscribeTheaterPeerMessages(
+  listener: PeerMessageListener,
+  sessionId?: string | null,
+): () => void {
+  const normalized = normalizeSessionKey(sessionId);
+  if (!normalized) {
+    return () => {};
+  }
+  const sub: PeerMessageSubscription = {
+    listener,
+    sessionId: normalized,
+  };
+  peerMessageSubscriptions.add(sub);
+  return () => {
+    peerMessageSubscriptions.delete(sub);
+  };
+}
+
+export function broadcastTheaterPeerMessage(
+  payload: unknown,
+  originInstanceId: string,
+  sessionId?: string | null,
+): boolean {
+  if (!originInstanceId || !allowPeerRateLimit(originInstanceId)) return false;
+  const eventSessionId = normalizeSessionKey(sessionId);
+  if (!eventSessionId) return false;
+  const sanitized = sanitizePeerMessagePayload(payload);
+  if (!sanitized.ok) return false;
+  recordSessionBootReplay(eventSessionId, {
+    kind: "peer_message",
+    originInstanceId,
+    payload: sanitized.value,
+  });
+  for (const sub of Array.from(peerMessageSubscriptions)) {
+    if (!sub.sessionId || sub.sessionId !== eventSessionId) {
+      continue;
+    }
+    try {
+      sub.listener(sanitized.value, originInstanceId, eventSessionId);
+    } catch {
+      // ignore subscriber failures
+    }
+  }
+  return true;
 }
 
 export function purgeSandboxProxyCache(): Promise<number> {
@@ -351,29 +585,49 @@ type PromptReadyInterceptor = (payload: {
   dryRun?: boolean;
 }) => Promise<Array<Record<string, unknown>>>;
 
-const promptReadyInterceptors = new Set<PromptReadyInterceptor>();
+interface ScopedPromptReadyInterceptor {
+  interceptor: PromptReadyInterceptor;
+  sessionId: string | null;
+}
+
+const promptReadyInterceptors = new Set<ScopedPromptReadyInterceptor>();
 
 export function registerSessionPromptReadyInterceptor(
   interceptor: PromptReadyInterceptor,
+  sessionId?: string | null,
 ): () => void {
-  promptReadyInterceptors.add(interceptor);
+  const entry: ScopedPromptReadyInterceptor = {
+    interceptor,
+    sessionId: normalizeSessionKey(sessionId),
+  };
+  promptReadyInterceptors.add(entry);
   return () => {
-    promptReadyInterceptors.delete(interceptor);
+    promptReadyInterceptors.delete(entry);
   };
 }
 
 /**
- * Sequentially dispatches `CHAT_COMPLETION_PROMPT_READY` to active isolated session
- * script hosts before `sendTurn`, allowing `tavern_helper.scripts` (e.g. TRANS-AM kernel)
- * to inspect or mutate outgoing `messages[]` within a bounded timeout.
+ * Sequentially dispatches `CHAT_COMPLETION_PROMPT_READY` / `CHAT_COMPLETION_SETTINGS_READY`
+ * to active isolated session script hosts before `sendTurn`, allowing `tavern_helper.scripts`
+ * (e.g. TRANS-AM kernel, 命定之诗/命定·织梦 post-processor) to inspect or mutate outgoing
+ * `messages[]` within a bounded timeout.
  */
 export async function dispatchSessionPromptReady(
   messages: Array<Record<string, unknown>>,
   timeoutMs = 2500,
+  sessionId?: string | null,
 ): Promise<Array<Record<string, unknown>>> {
   if (promptReadyInterceptors.size === 0) return messages;
+  const targetSessionId = normalizeSessionKey(sessionId);
+  const matched = Array.from(promptReadyInterceptors).filter((entry) => {
+    if (targetSessionId) {
+      return entry.sessionId !== null && entry.sessionId === targetSessionId;
+    }
+    return entry.sessionId === null;
+  });
+  if (matched.length === 0) return messages;
   let current = messages;
-  for (const fn of Array.from(promptReadyInterceptors)) {
+  for (const { interceptor: fn } of matched) {
     let timerId: number | null = null;
     try {
       const timeoutPromise = new Promise<Array<Record<string, unknown>>>((resolve) => {

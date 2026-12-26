@@ -26,6 +26,7 @@ mod native_stage;
 mod companion_shortcuts;
 mod global_shortcuts;
 pub mod sandbox_protocol;
+pub mod sync_server;
 pub mod window_manager;
 
 pub struct AppState {
@@ -108,6 +109,14 @@ async fn organize_startup_offline_story(context: &Arc<AppContext>) {
         tracing::info!("Offline travel story archived to the Lumos handbook");
     }
     tracing::info!("Contextual offline travel story organized");
+}
+
+fn should_prevent_exit_for_low_memory_sleep(code: Option<i32>, low_memory_sleeping: bool) -> bool {
+    code.is_none() && low_memory_sleeping
+}
+
+fn is_window_effectively_visible(is_visible: bool, is_minimized: bool) -> bool {
+    is_visible && !is_minimized
 }
 
 fn low_memory_sleep_requested() -> bool {
@@ -334,7 +343,8 @@ fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) 
                 .map(|mode| *mode == elaina_core::runtime::ProactiveModeId::Companion)
                 .unwrap_or(false);
             let in_place_modal_open = app_handle
-                .try_state::<Arc<window_manager::WindowManager>>()
+                .try_state::<ManagedAppState>()
+                .and_then(|state| state.lock().ok().and_then(|s| s.window_manager.clone()))
                 .is_some_and(|wm| wm.is_in_place_modal_open());
             let decision = if idle_due
                 && companion_mode
@@ -787,8 +797,9 @@ fn collect_system_stats_windows() -> String {
 #[cfg(test)]
 mod system_stats_collector_tests {
     use super::{
-        compute_prewake_point, run_system_stats_collector,
-        CLICK_THROUGH_POLL_MS, CLICK_THROUGH_PREWAKE_MAX_PX, SYSTEM_STATS_FALLBACK,
+        compute_prewake_point, is_window_effectively_visible, run_system_stats_collector,
+        should_prevent_exit_for_low_memory_sleep, CLICK_THROUGH_POLL_MS,
+        CLICK_THROUGH_PREWAKE_MAX_PX, SYSTEM_STATS_FALLBACK,
     };
     use elaina_core::domain::life::time_awareness::TimePhase;
 
@@ -817,6 +828,21 @@ mod system_stats_collector_tests {
                 .unwrap();
         assert!((clamped.0 - 128.0).abs() < 1e-6);
         assert!((clamped.1 - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn low_memory_sleep_exit_guard_and_minimized_visibility_contracts() {
+        // Closing the last WebView during low-memory sleep (code: None) must prevent exit.
+        assert!(should_prevent_exit_for_low_memory_sleep(None, true));
+        // Explicit quit (code: Some(0)) must still exit even while sleeping.
+        assert!(!should_prevent_exit_for_low_memory_sleep(Some(0), true));
+        // Normal close when not sleeping must exit.
+        assert!(!should_prevent_exit_for_low_memory_sleep(None, false));
+
+        // Minimized Windows HWND still reports IsWindowVisible == true, so treat as hidden.
+        assert!(is_window_effectively_visible(true, false));
+        assert!(!is_window_effectively_visible(true, true));
+        assert!(!is_window_effectively_visible(false, false));
     }
 
     #[cfg(target_os = "windows")]
@@ -915,17 +941,54 @@ pub fn run() {
             },
         )
         .manage(sandbox_proxy_cache)
+        .manage(Arc::new(sync_server::LanSyncServerManager::new()))
         .manage(Mutex::new(AppState {
             app_context: None,
             bootstrap_error: None,
             event_bus: forward_bus,
             window_manager: None,
-            low_memory_sleeping: false,
+            low_memory_sleeping: low_memory_boot,
         }))
         .manage(native_stage::NativeStageBridge::new())
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        let app_handle = window.app_handle().clone();
+                        let wm = app_handle
+                            .state::<ManagedAppState>()
+                            .lock()
+                            .ok()
+                            .and_then(|s| s.window_manager.clone());
+                        if let Some(wm) = wm {
+                            if let Some(active_id) = wm.active_in_place_modal_id() {
+                                api.prevent_close();
+                                let close_handle = app_handle.clone();
+                                let _ = close_handle.run_on_main_thread(move || {
+                                    if let Err(err) = wm.close_window(&active_id) {
+                                        tracing::warn!(
+                                            modal = %active_id,
+                                            "Failed to close in-place modal on CloseRequested: {err}"
+                                        );
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        let sleeping = window
+                            .app_handle()
+                            .state::<ManagedAppState>()
+                            .lock()
+                            .map(|s| s.low_memory_sleeping)
+                            .unwrap_or(false);
+                        if sleeping {
+                            window
+                                .app_handle()
+                                .state::<native_stage::NativeStageBridge>()
+                                .shutdown();
+                        }
+                    }
                     tauri::WindowEvent::Focused(true) => {
                         wake_companion_stage_if_idle(window.app_handle());
                     }
@@ -1041,6 +1104,38 @@ pub fn run() {
                             });
 
                             start_scheduler_loop(ctx.clone(), app_handle.clone());
+
+                            // Auto-start PC embedded LAN/Tailscale sync server if previously enabled.
+                            tauri::async_runtime::spawn({
+                                let sync_runtime = ctx.runtime.clone();
+                                let sync_app = app_handle.clone();
+                                async move {
+                                    let sync_cfg = sync_runtime
+                                        .theater()
+                                        .load_sync_config()
+                                        .unwrap_or_default();
+                                    if sync_cfg.lan_enabled {
+                                        let mgr = sync_app
+                                            .state::<Arc<sync_server::LanSyncServerManager>>()
+                                            .inner()
+                                            .clone();
+                                        match mgr.reconcile_with_config(&sync_runtime, &sync_cfg).await {
+                                            Ok(status) => {
+                                                tracing::info!(
+                                                    port = status.port,
+                                                    urls = ?status.urls,
+                                                    "Auto-started LAN Theater sync server"
+                                                );
+                                            }
+                                            Err(err) => {
+                                                tracing::warn!(
+                                                    "Failed to auto-start LAN Theater sync server: {err}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            });
 
                             // Refresh provider model lists in the background.
                             // The Models and Providers settings surfaces read
@@ -1222,6 +1317,9 @@ pub fn run() {
                                             let _ = window.set_ignore_cursor_events(false);
                                             last_ignore = Some(false);
                                         }
+                                        if window.is_always_on_top().unwrap_or(false) {
+                                            let _ = window.set_always_on_top(false);
+                                        }
                                         last_cursor_pos = None;
                                         last_rel_point = None;
                                         capture = pointer_capture::PointerCaptureLatch::default();
@@ -1238,7 +1336,9 @@ pub fn run() {
                                         capture = pointer_capture::PointerCaptureLatch::default();
                                         still_ticks = 0;
                                     }
-                                    if !window.is_visible().unwrap_or(true) {
+                                    if !window.is_visible().unwrap_or(true)
+                                        || window.is_minimized().unwrap_or(false)
+                                    {
                                         last_cursor_pos = None;
                                         last_rel_point = None;
                                         last_ignore = None;
@@ -1386,7 +1486,14 @@ pub fn run() {
                             });
 
                             if low_memory_sleep_requested() {
-                                enter_low_memory_sleep(&app_handle);
+                                let still_sleeping = app_handle
+                                    .state::<ManagedAppState>()
+                                    .lock()
+                                    .map(|s| s.low_memory_sleeping)
+                                    .unwrap_or(false);
+                                if still_sleeping {
+                                    enter_low_memory_sleep(&app_handle);
+                                }
                             }
                         }
                         Err(e) => {
@@ -1471,7 +1578,44 @@ pub fn run() {
         ])
         .build(tauri_context)
         .expect("error while building tauri application")
-        .run(|_app_handle, _event| {});
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                let sleeping = app_handle
+                    .state::<ManagedAppState>()
+                    .lock()
+                    .map(|s| s.low_memory_sleeping)
+                    .unwrap_or(false);
+                if should_prevent_exit_for_low_memory_sleep(code, sleeping) {
+                    api.prevent_exit();
+                    return;
+                }
+                let runtime_opt = app_handle
+                    .state::<ManagedAppState>()
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.app_context.as_ref().map(|ctx| ctx.runtime.clone()));
+                if let Some(runtime) = runtime_opt {
+                    runtime.stop_colab_on_app_exit();
+                }
+            }
+            tauri::RunEvent::Exit => {
+                if let Some(sync_mgr) =
+                    app_handle.try_state::<Arc<sync_server::LanSyncServerManager>>()
+                {
+                    sync_mgr.stop();
+                }
+                app_handle.state::<native_stage::NativeStageBridge>().shutdown();
+                let runtime_opt = app_handle
+                    .state::<ManagedAppState>()
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.app_context.as_ref().map(|ctx| ctx.runtime.clone()));
+                if let Some(runtime) = runtime_opt {
+                    runtime.stop_colab_on_app_exit();
+                }
+            }
+            _ => {}
+        });
 }
 
 #[cfg(all(debug_assertions, target_os = "windows"))]
@@ -1480,12 +1624,37 @@ pub fn run_audio_identity_smoke() -> i32 {
 }
 
 #[cfg(target_os = "windows")]
+fn resolve_pre_setup_webview2_root() -> std::path::PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let env_override = std::env::var_os("ELAINA_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from);
+    // Match Tauri v2's Windows `app_data_dir()` (`%APPDATA%\com.elaina.rust`) so installed
+    // builds do not fall back to `cwd` before `.setup()` runs `configure_runtime_paths`.
+    let installed_app_data = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
+        .filter(|value| !value.is_empty())
+        .map(|base| std::path::PathBuf::from(base).join("com.elaina.rust"));
+    elaina_core::infra::loader::paths::resolve_runtime_paths(
+        &cwd,
+        exe_dir.as_deref(),
+        env_override,
+        installed_app_data,
+        None,
+    )
+    .data_root
+}
+
+#[cfg(target_os = "windows")]
 fn configure_webview2_user_data_folder() {
     if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
         return;
     }
 
-    let root = elaina_core::infra::loader::paths::get_project_root();
+    let root = resolve_pre_setup_webview2_root();
     let primary_dir = root.join("Data").join("Runtime").join("WebView2").join("main");
     let profile_dir = if std::fs::create_dir_all(&primary_dir).is_ok() {
         primary_dir
@@ -1547,7 +1716,10 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             {
                 let app = tray.app_handle();
                 if let Some(window) = app.get_webview_window("main") {
-                    let visible = window.is_visible().unwrap_or(false);
+                    let visible = is_window_effectively_visible(
+                        window.is_visible().unwrap_or(false),
+                        window.is_minimized().unwrap_or(false),
+                    );
                     if visible {
                         enter_low_memory_sleep(app);
                     } else {

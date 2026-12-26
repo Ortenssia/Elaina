@@ -342,22 +342,11 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
           </div>
         </div>
 
-        {/* Concise Status Badges */}
-        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-          <span className="grimoire-stamp brass">
-            每 {config?.cycleLength ?? 4} 幕自动分析
-          </span>
-          <span className="grimoire-stamp indigo">
-            {config?.useKvSafeDepth !== false
-              ? `@D${config?.kvSafeDepth ?? 2} 保护缓存`
-              : "模板原始深度"}
-          </span>
-          <span className="grimoire-stamp">
-            {config?.sourceLabel?.toUpperCase().includes("RUBY") ? "RUBY 模板" : "通用模板"}
-          </span>
-          {config?.sanitizeCliches !== false && (
-            <span className="grimoire-stamp brass">机械去八股</span>
-          )}
+        {/* Plain-language auto-run status line (technical options live inside 设置 & 模板) */}
+        <div className="text-[11px] text-[#6E5C48]">
+          {enabled
+            ? `已开启 · 每 ${config?.cycleLength ?? 4} 幕在后台自动更新角色心理与关系档案（不打断前台对话），细节可在「设置 & 模板」调整。`
+            : `已关闭 · 开启后每 ${config?.cycleLength ?? 4} 幕会在后台自动追踪角色心理与关系变化，平时无需手动操作。`}
         </div>
 
         {branchState?.lastError && (
@@ -446,6 +435,12 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
 
           {/* RUBY Import / Export Actions */}
           <div className="space-y-2 border-t border-[#DECBA8]/70 pt-2.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#5D4A35]">
+              <span>当前模板来源</span>
+              <span className="grimoire-stamp !py-0 !text-[10.5px]">
+                {config?.sourceLabel?.toUpperCase().includes("RUBY") ? "RUBY 模板" : "通用模板"}
+              </span>
+            </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <input
                 ref={fileInputRef}
@@ -588,36 +583,38 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
         </div>
       )}
 
-      {/* Group Filter Pills */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="档案分组筛选">
-          {(
-            [
-              { key: "all", label: `全部 (${groupCounts.all})` },
-              { key: "active", label: `在场 (${groupCounts.active})` },
-              { key: "history", label: `历史 (${groupCounts.history})` },
-              { key: "pinned", label: `固定 (${groupCounts.pinned})` },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                setGroupFilter(item.key);
-              }}
-              className={`rounded-full border px-2.5 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
-                groupFilter === item.key
-                  ? "border-[#8E3535]/60 bg-[#9E3B49]/12 font-semibold text-[#7A2A34]"
-                  : "border-[#C5A265]/45 bg-[#FBF6EA]/75 text-[#6B5741] hover:border-[#9E3B49]/45"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+      {/* Group Filter Pills (shown only when there are multiple dossier entries) */}
+      {allEntries.length > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="档案分组筛选">
+            {(
+              [
+                { key: "all", label: `全部 (${groupCounts.all})` },
+                { key: "active", label: `在场 (${groupCounts.active})` },
+                { key: "history", label: `历史 (${groupCounts.history})` },
+                { key: "pinned", label: `固定 (${groupCounts.pinned})` },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  setGroupFilter(item.key);
+                }}
+                className={`rounded-full border px-2.5 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                  groupFilter === item.key
+                    ? "border-[#8E3535]/60 bg-[#9E3B49]/12 font-semibold text-[#7A2A34]"
+                    : "border-[#C5A265]/45 bg-[#FBF6EA]/75 text-[#6B5741] hover:border-[#9E3B49]/45"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <span className="text-[10px] text-[#8A7455]">按分支隔离</span>
         </div>
-        <span className="text-[10px] text-[#8A7455]">分支隔离 · 互不串线</span>
-      </div>
+      )}
 
       {/* Dossier Entries List or Empty State */}
       <div data-testid="persona-analyzer-dossiers" className="space-y-2.5">

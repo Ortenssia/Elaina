@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { TheaterRegexScript, TheaterTurn } from "../../../Service/theaterApi";
-import type { TheaterTypographyConfig } from "../theaterTypography";
+import {
+  resolveEffectiveTavernTypography,
+  type TheaterTypographyConfig,
+} from "../theaterTypography";
 import type { TheaterWorldbookGlossTerm } from "../theaterRichText";
-import { extractTheaterThinkingBlocks } from "../theaterRichText";
 import {
   prepareTavernCompatPageContent,
   splitTavernProseAndHtmlSegments,
@@ -56,44 +58,22 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
       stageTheme === "nocturne" ||
       (stageTheme === "adaptive" && Boolean(cardAccent?.isDarkCard));
 
-    const effectiveTypography = useMemo<TheaterTypographyConfig>(() => {
-      if (!isModernSurface) {
-        return {
-          ...typography,
-          roles: {
-            ...typography.roles,
-            dialogue: { ...typography.roles.dialogue, fontWeight: 500 },
-          },
-        };
-      }
-      const narrationColor = isDark ? "#E5E7EB" : "#1F2328";
-      const dialogueColor =
-        cardAccent?.accentInkHex || (isDark ? "#F3F4F6" : "#111827");
-      const actionColor = isDark ? "#9CA3AF" : "#6B7280";
-      const subtleAccentInk =
-        cardAccent?.accentInkHex || (isDark ? "#D1D5DB" : "#374151");
-      return {
-        ...typography,
-        worldbookGlossColor: subtleAccentInk,
-        roles: {
-          ...typography.roles,
-          narration: { ...typography.roles.narration, color: narrationColor },
-          dialogue: { ...typography.roles.dialogue, color: dialogueColor, bold: true, fontWeight: 500 },
-          action: { ...typography.roles.action, color: actionColor },
-          term: { ...typography.roles.term, color: subtleAccentInk, subtleBg: false },
-          location: { ...typography.roles.location, color: subtleAccentInk, subtleBg: false },
-          bookTitle: { ...typography.roles.bookTitle, color: isDark ? "#D1D5DB" : "#374151" },
-        },
-      };
-    }, [isModernSurface, isDark, cardAccent?.accentInkHex, typography]);
+    const effectiveTypography = useMemo<TheaterTypographyConfig>(
+      () =>
+        resolveEffectiveTavernTypography({
+          typography,
+          stageTheme,
+          cardAccent,
+        }),
+      [typography, stageTheme, cardAccent],
+    );
 
     const prepared = useMemo(() => {
       const rawSource =
         page.stageTurn.rawOutput ??
         page.stageTurn.beats.map((b) => b.displayText).join("\n\n");
-      const split = extractTheaterThinkingBlocks(rawSource);
       return prepareTavernCompatPageContent({
-        rawSource: split.prose || rawSource,
+        rawSource,
         scripts: mergedDisplayRegexScripts,
         statData: page.stageTurn.statData ?? null,
         charName,
@@ -187,6 +167,7 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
                             preserveWhitespace={!item.isBlockHtml}
                             stageTheme={stageTheme}
                             cardAccent={cardAccent}
+                            sharedStyles={prepared.sharedStyles}
                             className={
                               item.isBlockHtml
                                 ? "text-[0.96em] select-text"
@@ -215,6 +196,7 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
                               typography={effectiveTypography}
                               worldbookTerms={worldbookTerms}
                               calmGlossMode={true}
+                              isDarkSurface={isDark}
                             />
                           </p>
                         ))}
@@ -232,6 +214,7 @@ const TheaterCanvasStreamFloorCard: React.FC<TheaterCanvasStreamFloorCardProps> 
                     title={blk.widget.name}
                     stageTheme={stageTheme}
                     cardAccent={cardAccent}
+                    sharedStyles={prepared.sharedStyles}
                   />
                 </div>
               );

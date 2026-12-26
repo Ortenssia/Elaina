@@ -1,6 +1,7 @@
 //! Integrated Card Workshop ("写卡工坊") authoring, export, AI Copilot, cover generation, and workspace sync.
 
 use super::*;
+use crate::service::performance::card_workshop::ensure_png_cover_bytes;
 
 impl TheaterManager {
     // ── Integrated Card Authoring Workbench ("写卡工坊") ────────────────────
@@ -44,19 +45,13 @@ impl TheaterManager {
             if bytes.len() > 24 * 1024 * 1024 {
                 return Err(AppError::Parse("封面图片超过 24 MiB 上限。".into()));
             }
-            let ext = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                "png"
-            } else if bytes.starts_with(b"\xff\xd8") {
-                "jpg"
-            } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-                "webp"
-            } else {
-                "png"
-            };
+            let png_bytes = ensure_png_cover_bytes(&bytes)?;
             let avatars_dir = self.theater_dir.join("Avatars");
             std::fs::create_dir_all(&avatars_dir)?;
-            let avatar_file = avatars_dir.join(format!("{}.{ext}", card.id));
-            std::fs::write(&avatar_file, &bytes)?;
+            let safe_file = safe_entity_filename(&card.id);
+            let safe_stem = safe_file.strip_suffix(".json").unwrap_or(&safe_file);
+            let avatar_file = avatars_dir.join(format!("{safe_stem}.png"));
+            std::fs::write(&avatar_file, &png_bytes)?;
             card.avatar_path = Some(avatar_file.to_string_lossy().to_string());
         }
 
@@ -121,7 +116,9 @@ impl TheaterManager {
                     .unwrap_or("png");
                 let avatars_dir = self.theater_dir.join("Avatars");
                 let _ = std::fs::create_dir_all(&avatars_dir);
-                let dst = avatars_dir.join(format!("{}.{ext}", cloned.id));
+                let safe_file = safe_entity_filename(&cloned.id);
+                let safe_stem = safe_file.strip_suffix(".json").unwrap_or(&safe_file);
+                let dst = avatars_dir.join(format!("{safe_stem}.{ext}"));
                 if std::fs::copy(src_path, &dst).is_ok() {
                     cloned.avatar_path = Some(dst.to_string_lossy().to_string());
                 }
@@ -151,10 +148,15 @@ impl TheaterManager {
 
         match format.trim().to_ascii_lowercase().as_str() {
             "png" => {
-                let cover_bytes = card
+                let cover_bytes = match card
                     .avatar_path
                     .as_deref()
-                    .and_then(|p| std::fs::read(p).ok());
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(p) if Path::new(p).is_file() => Some(std::fs::read(p)?),
+                    _ => None,
+                };
                 let png = encode_chara_card_png(card, cover_bytes.as_deref())?;
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
                 Ok(json!({
@@ -235,29 +237,157 @@ impl TheaterManager {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn generate_card_cover(
         &self,
         card_id: &str,
         prompt: &str,
         config: &RuntimeConfig,
+        provider_override: Option<&str>,
+        model_override: Option<&str>,
+        comfy_workflow_id_override: Option<&str>,
+        session_id: Option<&str>,
     ) -> Result<Value> {
         let trimmed_prompt = prompt.trim();
         if trimmed_prompt.is_empty() {
             return Err(AppError::Parse("封面生图提示词不能为空。".into()));
         }
-        let card = {
+        let (card, fallback_drawing) = {
             let catalog = self.lock_catalog();
-            catalog
+            let card = catalog
                 .cards
                 .iter()
                 .find(|c| c.id == card_id)
                 .cloned()
-                .ok_or_else(|| AppError::NotFound(format!("Theater card '{card_id}' not found")))?
+                .ok_or_else(|| AppError::NotFound(format!("Theater card '{card_id}' not found")))?;
+            let drawing = session_id
+                .and_then(|sid| catalog.sessions.iter().find(|s| s.id == sid))
+                .or_else(|| {
+                    catalog
+                        .sessions
+                        .iter()
+                        .filter(|s| {
+                            s.drawing
+                                .provider
+                                .as_deref()
+                                .is_some_and(|p| !p.trim().is_empty())
+                        })
+                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                })
+                .map(|s| s.drawing.clone());
+            (card, drawing)
         };
 
+        let colab_ready = self.colab_comfy.snapshot().phase == "ready";
+        let explicit_provider = provider_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                fallback_drawing
+                    .as_ref()
+                    .and_then(|d| d.provider.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                (!config.image_primary.is_enabled() && colab_ready)
+                    .then(|| MANAGED_COLAB_PROVIDER_ID.to_string())
+            });
+        let explicit_workflow_id = comfy_workflow_id_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                fallback_drawing
+                    .as_ref()
+                    .and_then(|d| d.comfy_workflow_id.clone())
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let explicit_model = model_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                fallback_drawing
+                    .as_ref()
+                    .and_then(|d| d.model.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| explicit_workflow_id.clone())
+            .or_else(|| {
+                (explicit_provider.as_deref() == Some(MANAGED_COLAB_PROVIDER_ID))
+                    .then(|| MANAGED_COLAB_WORKFLOW_ID.to_string())
+            });
+
+        let effective_provider = explicit_provider
+            .as_deref()
+            .or_else(|| {
+                config
+                    .image_primary
+                    .is_enabled()
+                    .then_some(config.image_primary.provider.as_str())
+            });
+        let is_managed_colab = effective_provider == Some(MANAGED_COLAB_PROVIDER_ID);
+        let is_comfy = is_managed_colab
+            || effective_provider
+                .and_then(|p| config.providers.get(p))
+                .is_some_and(|c| c.api_type == ProviderApiType::ComfyUi);
+
+        // If routing to a non-Colab ComfyUI provider without an explicit workflow ID, fall back
+        // to the first imported ComfyUI workflow so cover generation works out of the box.
+        let resolved_wf_id = if is_comfy && explicit_workflow_id.is_none() && !is_managed_colab {
+            comfyui_image::list_comfy_workflows(&self.project_root)
+                .ok()
+                .and_then(|list| list.into_iter().next().map(|w| w.id))
+        } else {
+            explicit_workflow_id.clone()
+        };
+
+        let effective_model = explicit_model
+            .or_else(|| resolved_wf_id.clone())
+            .or_else(|| {
+                config
+                    .image_primary
+                    .is_enabled()
+                    .then(|| config.image_primary.model.clone())
+            });
+
+        let route_override = match (explicit_provider.as_deref(), effective_model.as_deref()) {
+            (Some(p), Some(m)) if !p.trim().is_empty() && !m.trim().is_empty() => {
+                Some(DrawingRoute {
+                    provider: p.to_string(),
+                    model: m.to_string(),
+                })
+            }
+            _ => None,
+        };
+
+        let comfy_workflow_json = self.resolve_comfy_workflow_json(
+            config,
+            effective_provider,
+            resolved_wf_id.as_deref(),
+            fallback_drawing
+                .as_ref()
+                .and_then(|d| d.comfy_workflow_id.as_deref()),
+            effective_model.as_deref(),
+        )?;
+
+        let effective_negative_prompt = fallback_drawing
+            .as_ref()
+            .map(|d| d.negative_prompt.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
         let drawing_options = DrawingOptions {
-            size: Some("1024x1536".into()),
+            size: Some(if is_comfy {
+                "832x1216".into()
+            } else {
+                "1024x1536".into()
+            }),
             quality: None,
+            negative_prompt: effective_negative_prompt,
+            comfy_workflow_json,
+            seed: None,
         };
         let cover_tag = format!("cover_{}_{}", card.id, Utc::now().timestamp_millis());
         let key = SceneCacheKey::new(
@@ -267,33 +397,39 @@ impl TheaterManager {
             Some("character_portrait"),
         );
         let gen_params = SceneGenerationParams {
-            route_override: None,
+            route_override,
             use_elaina_settei: false,
             force_regenerate: true,
             extra_references: Vec::new(),
         };
+        let effective_config =
+            self.runtime_config_with_managed_colab(config, effective_provider);
         let resolution = self
             .scene_visuals
             .resolve_or_generate_with_params(
-                config,
+                &effective_config,
                 &key,
                 trimmed_prompt,
                 &drawing_options,
                 &gen_params,
             )
             .await?;
-        let generated_path = resolution
-            .image_path
-            .ok_or_else(|| AppError::Other("生图接口未返回有效图片文件。".into()))?;
+        let generated_path = resolution.image_path.ok_or_else(|| {
+            AppError::Other(
+                resolution
+                    .detail
+                    .unwrap_or_else(|| "生图接口未返回有效图片文件。".into()),
+            )
+        })?;
 
+        let raw_generated = std::fs::read(&generated_path)?;
+        let png_bytes = ensure_png_cover_bytes(&raw_generated)?;
         let avatars_dir = self.theater_dir.join("Avatars");
         std::fs::create_dir_all(&avatars_dir)?;
-        let ext = generated_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("png");
-        let dst = avatars_dir.join(format!("{}.{ext}", card.id));
-        std::fs::copy(&generated_path, &dst)?;
+        let safe_file = safe_entity_filename(&card.id);
+        let safe_stem = safe_file.strip_suffix(".json").unwrap_or(&safe_file);
+        let dst = avatars_dir.join(format!("{safe_stem}.png"));
+        std::fs::write(&dst, &png_bytes)?;
         let dst_str = dst.to_string_lossy().to_string();
 
         let updated = {
@@ -340,4 +476,42 @@ impl TheaterManager {
         self.save_authored_card(loaded, None)
     }
 
+}
+
+#[cfg(test)]
+mod workshop_security_tests {
+    use super::*;
+
+    #[test]
+    fn save_authored_card_sanitizes_path_traversal_card_id_for_avatar_png() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_workshop_traversal_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+        let png_1x1_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0R8AAAAASUVORK5CYII=";
+        let card: CharacterCard = serde_json::from_value(json!({
+            "id": "../../evil_escape",
+            "name": "恶意路径测试卡",
+            "description": "desc",
+            "firstMes": "hi"
+        }))
+        .unwrap();
+
+        let saved = mgr.save_authored_card(card, Some(png_1x1_b64)).unwrap();
+        let avatar_path = PathBuf::from(saved.avatar_path.expect("avatar_path set"));
+        let avatars_dir = root.join("Data").join("Theater").join("Avatars");
+        assert!(avatar_path.is_file(), "sanitized avatar PNG must exist");
+        assert_eq!(
+            avatar_path.parent(),
+            Some(avatars_dir.as_path()),
+            "avatar PNG must stay strictly inside Data/Theater/Avatars, got {:?}",
+            avatar_path
+        );
+        assert!(
+            !root.join("Data").join("evil_escape.png").exists(),
+            "traversal target outside Avatars must never be created"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

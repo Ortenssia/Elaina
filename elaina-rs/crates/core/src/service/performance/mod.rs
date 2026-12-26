@@ -5,12 +5,14 @@ pub mod beat_stream;
 pub mod card_workshop;
 pub mod cbs_macros;
 pub mod chara_card;
+pub mod chatu8_preset;
 pub mod asset_updater;
 pub mod ejs_template;
 pub mod history_rag;
 pub mod lorebook_retriever;
 pub mod memory_table;
 pub mod mvu_engine;
+pub mod output_sanitizer;
 pub mod preset_importer;
 pub mod prompt_assembler;
 pub mod regex_engine;
@@ -39,6 +41,11 @@ pub use chara_card::{
     parse_chara_card_bytes, parse_chara_card_json, parse_chara_card_png, parse_imported_card_bytes,
     ParsedImportedCard,
 };
+pub use chatu8_preset::{
+    compile_chatu8_messages, delete_chatu8_preset, import_chatu8_preset, list_chatu8_presets,
+    load_chatu8_preset, parse_chatu8_images_output, parse_chatu8_preset_json, Chatu8PresetEntry,
+    Chatu8PresetRecord, Chatu8PresetSummary, CompiledChatu8Prompt, PlannedInlineIllustration,
+};
 pub use ejs_template::{evaluate_ejs_template, EjsEvalContext, EjsEvalResult};
 pub use history_rag::{
     HistoryEmbeddingCache, HistoryRagBudget, HistoryRagCandidate, HybridHistoryRetriever,
@@ -47,8 +54,9 @@ pub use history_rag::{
 pub use lorebook_retriever::{HybridLorebookRetriever, LorebookEmbeddingCache};
 pub use memory_table::{
     apply_memory_table_json_body, build_memory_table_backfill_messages,
-    build_memory_table_update_protocol, default_theater_memory_tables,
-    extract_and_apply_memory_table_updates, format_memory_tables_for_prompt,
+    build_memory_table_update_protocol, build_memory_table_update_protocol_with_mvu,
+    default_theater_memory_tables, extract_and_apply_memory_table_updates,
+    format_memory_tables_for_prompt, format_mvu_readonly_context_for_ledger,
     strip_memory_table_tags, upgrade_memory_tables_to_six_sheet_template, MemoryTableUpdateResult,
     TheaterMemoryTable,
 };
@@ -56,6 +64,10 @@ pub use mvu_engine::{
     extract_and_apply_mvu_updates, extract_init_stat_data, format_stat_data_for_prompt,
     get_stat_data_path, set_stat_data_path, strip_mvu_tags_for_display_and_history,
     MvuUpdateResult,
+};
+pub use output_sanitizer::{
+    detect_proxy_error, sanitize_output, trim_partial_streaming_tail, ProxyErrorKind,
+    SanitizeProfile, SanitizedOutput, StreamSanitizer,
 };
 pub use preset_importer::{
     export_sillytavern_worldbook_json, import_sillytavern_preset_json,
@@ -70,7 +82,7 @@ pub use prompt_assembler::{
     PromptAssemblyInput, StreamPreviewState,
 };
 pub use regex_engine::{
-    apply_regex_scripts, apply_regex_scripts_with_depth, is_html_ui_regex_script, RegexRunReport,
+    apply_regex_scripts, apply_regex_scripts_with_depth, RegexRunReport,
 };
 pub use scene_compiler::{
     clean_opening_speech_text, compile_empty_stage_backdrop_prompt, infer_weather_from_context,

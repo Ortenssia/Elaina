@@ -4,6 +4,7 @@ import type {
   TheaterCharacterCard,
   TheaterSession,
 } from "../../Service/theaterApi";
+import { extractScriptCgGalleryFromCard, resolveScriptCgTag } from "./scriptCgGallery";
 
 export type CardGalleryItemSource =
   | "local_pack"
@@ -30,6 +31,7 @@ export interface CardGalleryItem {
 
 let activeLocalByFileName = new Map<string, string>();
 let activeLocalByRelPath = new Map<string, string>();
+let activeLocalGalleryCardId: string | null = null;
 let activeLocalGallerySandboxMap: {
   cardId: string;
   byRelPath: Record<string, string>;
@@ -37,6 +39,26 @@ let activeLocalGallerySandboxMap: {
 } | null = null;
 let localGalleryVersion = 0;
 const localGalleryListeners = new Set<() => void>();
+let localGalleryNotifyScheduled = false;
+
+function scheduleLocalGalleryNotify(): void {
+  if (localGalleryNotifyScheduled || localGalleryListeners.size === 0) return;
+  localGalleryNotifyScheduled = true;
+  queueMicrotask(() => {
+    localGalleryNotifyScheduled = false;
+    for (const fn of localGalleryListeners) {
+      try {
+        fn();
+      } catch {
+        // ignore subscriber errors
+      }
+    }
+  });
+}
+
+export function getActiveLocalGalleryCardId(): string | null {
+  return activeLocalGalleryCardId;
+}
 
 export function getActiveLocalGallerySandboxMap() {
   return activeLocalGallerySandboxMap;
@@ -62,6 +84,18 @@ function normalizeLookupKey(raw: string): string {
 }
 
 export function setActiveLocalGalleryFiles(scan: TheaterCardGalleryScan | null | undefined): void {
+  const nextCardId = scan?.cardId ?? null;
+  const hasIncomingFiles = Boolean(scan && Array.isArray(scan.files) && scan.files.length > 0);
+  if (
+    !hasIncomingFiles &&
+    nextCardId === null &&
+    activeLocalGalleryCardId === null &&
+    activeLocalByFileName.size === 0 &&
+    activeLocalByRelPath.size === 0 &&
+    activeLocalGallerySandboxMap === null
+  ) {
+    return;
+  }
   const byName = new Map<string, string>();
   const byRel = new Map<string, string>();
   const sandboxByRel: Record<string, string> = {};
@@ -83,6 +117,7 @@ export function setActiveLocalGalleryFiles(scan: TheaterCardGalleryScan | null |
       }
     }
   }
+  activeLocalGalleryCardId = nextCardId;
   activeLocalByRelPath = byRel;
   activeLocalByFileName = byName;
   activeLocalGallerySandboxMap =
@@ -94,13 +129,7 @@ export function setActiveLocalGalleryFiles(scan: TheaterCardGalleryScan | null |
         }
       : null;
   localGalleryVersion += 1;
-  for (const fn of localGalleryListeners) {
-    try {
-      fn();
-    } catch {
-      // ignore subscriber errors
-    }
-  }
+  scheduleLocalGalleryNotify();
 }
 
 /**
@@ -220,6 +249,7 @@ export function collectCardGalleryItems(params: {
   const { card, session, localScan } = params;
   const items: CardGalleryItem[] = [];
   const seenKey = new Set<string>();
+  const scriptGallery = extractScriptCgGalleryFromCard(card);
 
   const pushItem = (item: CardGalleryItem) => {
     const dedup = `${item.source}:${item.rawUrl}`;
@@ -267,6 +297,19 @@ export function collectCardGalleryItems(params: {
           isLocal: true,
         });
       }
+      for (const ill of turn.inlineIllustrations ?? []) {
+        if (!ill.imagePath || ill.status !== "ready") continue;
+        pushItem({
+          id: `inline_ill_${turn.id}_${ill.id}`,
+          src: convertFileSrc(ill.imagePath),
+          rawUrl: ill.imagePath,
+          title: ill.title?.trim() || `第 ${chapterNo} 幕 · 段落插画`,
+          source: "session_unlocked",
+          sourceLabel: "本篇已出现",
+          groupName: `CAPUT ${chapterNo}`,
+          isLocal: true,
+        });
+      }
       const turnText =
         turn.rawOutput || turn.beats.map((b) => b.displayText).join("\n\n");
       const imgs = extractImageUrlsFromText(turnText);
@@ -282,6 +325,31 @@ export function collectCardGalleryItems(params: {
           groupName: `CAPUT ${chapterNo}`,
           isLocal: Boolean(localOverride),
         });
+      }
+      if (scriptGallery) {
+        const cgRe = /\[cg:([^\]\r\n]+)\]/gi;
+        let cgMatch: RegExpExecArray | null;
+        let cgIdx = 0;
+        while ((cgMatch = cgRe.exec(turnText)) !== null) {
+          const resolved = resolveScriptCgTag(cgMatch[1], scriptGallery);
+          if (!resolved) continue;
+          for (const url of resolved.urls) {
+            cgIdx += 1;
+            const localOverride = resolveLocalGalleryOverride(url);
+            pushItem({
+              id: `sess_cg_${turn.id}_${cgIdx}`,
+              src: localOverride || url,
+              rawUrl: url,
+              title: resolved.note
+                ? `${resolved.displayName} · ${resolved.poseKey} — ${resolved.note}`
+                : `${resolved.displayName} · ${resolved.poseKey}`,
+              source: "session_unlocked",
+              sourceLabel: "本篇已出现",
+              groupName: `CAPUT ${chapterNo}`,
+              isLocal: Boolean(localOverride),
+            });
+          }
+        }
       }
     }
   }
@@ -350,6 +418,15 @@ export function collectCardGalleryItems(params: {
       if (!greet) continue;
       for (const hit of extractImageUrlsFromText(greet)) {
         addCardAsset(hit.url, hit.alt, `开场白 #${idx + 1}`);
+      }
+    }
+    if (scriptGallery) {
+      for (const asset of scriptGallery.allAssets) {
+        addCardAsset(
+          asset.url,
+          `${asset.charName} · ${asset.poseName} #${asset.index + 1}`,
+          `${asset.charName} · ${asset.poseName}`,
+        );
       }
     }
   }

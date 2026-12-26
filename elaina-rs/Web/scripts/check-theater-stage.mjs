@@ -14,13 +14,15 @@ const backdropStagePath = join(webRoot, "src", "UI", "Theater", "BackdropStage.t
 const grimoireRendererPath = join(webRoot, "src", "UI", "Theater", "renderers", "GrimoirePageRenderer.tsx");
 const tavernCompatRendererPath = join(webRoot, "src", "UI", "Theater", "renderers", "TavernCompatRenderer.tsx");
 const tavernCompatPipelinePath = join(webRoot, "src", "UI", "Theater", "renderers", "tavernCompatPipeline.ts");
+const theaterDisplayRegexPath = join(webRoot, "src", "UI", "Theater", "renderers", "theaterDisplayRegex.ts");
+const theaterTurnPipelinePath = join(webRoot, "src", "UI", "Theater", "renderers", "theaterTurnPipeline.ts");
 
 const tempDir = mkdtempSync(join(tmpdir(), "elaina-theater-stage-check-"));
 try {
   // Stub commandBus so theaterApi helpers execute purely in Node without Tauri runtime.
   writeFileSync(
     join(tempDir, "commandBus.mjs"),
-    "export const commandBus = {};\n",
+    "export const commandBus = {};\nexport async function dispatchProtocolPayload() { return null; }\n",
     "utf8",
   );
   const transpiled = ts.transpileModule(readFileSync(theaterApiPath, "utf8"), {
@@ -105,15 +107,36 @@ try {
   assert.match(windowSrc, /useTheaterEventStream\(/, "TheaterWindow must wire useTheaterEventStream");
 
   // 5. Executable display regex pipeline, parchment foldables, banners & truncated protocol guard
-  const richTranspiled = ts.transpileModule(readFileSync(theaterRichTextPath, "utf8"), {
+  const displayRegexTranspiled = ts.transpileModule(readFileSync(theaterDisplayRegexPath, "utf8"), {
     compilerOptions: {
       module: ts.ModuleKind.ES2022,
       target: ts.ScriptTarget.ES2022,
     },
   }).outputText;
+  writeFileSync(join(tempDir, "theaterDisplayRegex.mjs"), displayRegexTranspiled, "utf8");
+
+  const richTranspiled = ts
+    .transpileModule(readFileSync(theaterRichTextPath, "utf8"), {
+      compilerOptions: {
+        module: ts.ModuleKind.ES2022,
+        target: ts.ScriptTarget.ES2022,
+      },
+    })
+    .outputText.replaceAll('from "./renderers/theaterDisplayRegex"', 'from "./theaterDisplayRegex.mjs"');
   const outRichPath = join(tempDir, "theaterRichText.mjs");
   writeFileSync(outRichPath, richTranspiled, "utf8");
   const rich = await import(`${pathToFileURL(outRichPath).href}?t=${Date.now()}`);
+
+  const turnPipelineTranspiled = ts
+    .transpileModule(readFileSync(theaterTurnPipelinePath, "utf8"), {
+      compilerOptions: {
+        module: ts.ModuleKind.ES2022,
+        target: ts.ScriptTarget.ES2022,
+      },
+    })
+    .outputText.replaceAll('from "../theaterRichText"', 'from "./theaterRichText.mjs"')
+    .replaceAll('from "./theaterDisplayRegex"', 'from "./theaterDisplayRegex.mjs"');
+  writeFileSync(join(tempDir, "theaterTurnPipeline.mjs"), turnPipelineTranspiled, "utf8");
 
   const presetDisplayScripts = [
     {
@@ -309,7 +332,9 @@ try {
         target: ts.ScriptTarget.ES2022,
       },
     })
-    .outputText.replace('from "../theaterRichText"', 'from "./theaterRichText.mjs"');
+    .outputText.replaceAll('from "../theaterRichText"', 'from "./theaterRichText.mjs"')
+    .replaceAll('from "./theaterDisplayRegex"', 'from "./theaterDisplayRegex.mjs"')
+    .replaceAll('from "./theaterTurnPipeline"', 'from "./theaterTurnPipeline.mjs"');
   const outPipelinePath = join(tempDir, "tavernCompatPipeline.mjs");
   writeFileSync(outPipelinePath, pipelineTranspiled, "utf8");
   const tavernPipeline = await import(`${pathToFileURL(outPipelinePath).href}?t=${Date.now()}`);
@@ -349,6 +374,68 @@ try {
   );
   assert.equal(compatResult.inlineWidgets.length, 1, "TavernCompat must extract inline HTML widget");
   assert.equal(compatResult.statusWidgets.length, 1, "TavernCompat must synthesize StatusPlaceHolderImpl widget when statData exists");
+
+  // Shared-stylesheet propagation (Hemini `<div hidden><style>...</style></div>`) + TRANS-AM & Ny-Gemini sparks
+  const heminiSheetScript = {
+    id: "rx_hemini_sheet",
+    name: "Hemini · 界面样式表",
+    enabled: true,
+    markdownOnly: true,
+    promptOnly: false,
+    placement: ["ai_output"],
+    findRegex: "/^(?=[\\s\\S]*?<(?:clock|options)\\b)/i",
+    replaceString: "<div hidden><style>.hm-clock{color:var(--hm-ink)}.hm-options option{display:block}</style></div>",
+  };
+  const heminiClockScript = {
+    id: "rx_hemini_clock",
+    name: "Hemini · 时间栏",
+    enabled: true,
+    markdownOnly: true,
+    promptOnly: false,
+    placement: ["ai_output"],
+    findRegex: "/<clock>([^<]+)<\\/clock>/gi",
+    replaceString: "<div class=\"hm-clock\">$1</div>",
+  };
+  assert.equal(
+    tavernPipeline.scriptProducesHtmlSkinWidget(heminiSheetScript),
+    false,
+    "Pure shared-stylesheet helper regex must not be stripped as a conflicting full-page card skin",
+  );
+  const heminiPage = tavernPipeline.prepareTavernCompatPageContent({
+    rawSource: "<clock>21:30 | 雨夜</clock>\n\n雨水敲打着窗棂。\n\n<options><option>推开木门</option><option>留在窗边</option></options>",
+    scripts: [heminiSheetScript, heminiClockScript],
+  });
+  assert.equal(
+    heminiPage.inlineWidgets.length,
+    1,
+    "Pure stylesheet regex must NOT emit an empty ghost widget (only the real clock widget mounts)",
+  );
+  assert.ok(
+    Array.isArray(heminiPage.sharedStyles) &&
+      heminiPage.sharedStyles.some((s) => s.includes(".hm-clock")),
+    "Shared stylesheet CSS must be hoisted into prepared.sharedStyles for Shadow DOM widgets",
+  );
+  assert.deepEqual(
+    rich.extractTheaterNativeSparks(
+      "<ta_choices><ta_plot>查明线索</ta_plot><ta_bond>轻声安慰她</ta_bond><ta_fun>开个玩笑</ta_fun><ta_explore>检查书桌</ta_explore></ta_choices>",
+    ),
+    ["查明线索", "轻声安慰她", "开个玩笑", "检查书桌"],
+    "TRANS-AM <ta_choices> must extract cleanly into native sparks",
+  );
+  assert.deepEqual(
+    rich.extractTheaterNativeSparks(
+      "<small>下一步：\n1️⃣ 靠近她身旁\n2️⃣ 假装没看见\n3️⃣ 直接开口询问\n4️⃣ 转身离开</small>",
+    ),
+    ["靠近她身旁", "假装没看见", "直接开口询问", "转身离开"],
+    "Ny-Gemini <small> 1️⃣..4️⃣ block must extract cleanly into native sparks",
+  );
+  assert.deepEqual(
+    rich.extractTheaterNativeSparks(
+      "<action_options>\n1. 推开图书馆的门\n2. 在走廊继续观察\n</action_options>",
+    ),
+    ["推开图书馆的门", "在走廊继续观察"],
+    "Prime-1.18 <action_options> must extract cleanly into native sparks",
+  );
 
   // Structural invariants for GrimoirePageRenderer, TavernCompatRenderer, and TheaterWindow dual-pipeline toggle
   const grimoireSrc = readFileSync(grimoireRendererPath, "utf8");
@@ -810,8 +897,8 @@ try {
   // 21. Session deletion during streaming + TheaterSessionScriptHost ESM import transform & host.ts module promotion
   assert.match(
     windowSrc,
-    /if\s*\(\s*sending\s*&&\s*activeSession\?\.id\s*===\s*sessionId\s*\)/,
-    "handleDeleteSession must allow deleting inactive sessions while sending and warn when deleting the active streaming session",
+    /if\s*\(\s*sendingRef\.current\s*&&\s*activeSessionIdRef\.current\s*===\s*sessionId\s*\)/,
+    "handleDeleteSession must allow deleting inactive sessions while sending and warn when deleting the active streaming session (using refs)",
   );
   const catalogDrawerSrc = readFileSync(
     join(webRoot, "src", "UI", "Theater", "overlays", "TheaterCatalogDrawer.tsx"),
@@ -1012,7 +1099,7 @@ try {
   );
   assert.match(
     windowSrc,
-    /\{!isModernTavernSurface && !isWindowMaximized && \(\s*<div[\s\S]*?border-\[#C5A265\]\/28/,
+    /\{!isModernTavernSurface && !isWindowMaximized(?:\s*&&\s*!isMobileRuntime)? && \(\s*<div[\s\S]*?border-\[#C5A265\]\/28/,
     "TheaterWindow must hide the brass inner border frame on modern tavern_compat surfaces and maximized windows",
   );
   assert.match(
@@ -1090,8 +1177,8 @@ try {
   );
   assert.match(
     tavernSrc,
-    /fontWeight:\s*500/,
-    "TavernCompatRenderer must set dialogue emphasis weight to 500",
+    /resolveEffectiveTavernTypography/,
+    "TavernCompatRenderer must resolve stage typography via resolveEffectiveTavernTypography",
   );
   assert.match(
     tavernSrc,
@@ -1105,8 +1192,17 @@ try {
   );
   assert.match(
     canvasStreamSrc,
+    /resolveEffectiveTavernTypography/,
+    "TheaterCanvasStreamView must resolve stage typography via resolveEffectiveTavernTypography",
+  );
+  const typographyHelperSrc = readFileSync(
+    join(webRoot, "src", "UI", "Theater", "theaterTypography.ts"),
+    "utf8",
+  );
+  assert.match(
+    typographyHelperSrc,
     /fontWeight:\s*500/,
-    "TheaterCanvasStreamView must set dialogue emphasis weight to 500",
+    "resolveEffectiveTavernTypography must set dialogue emphasis weight to 500",
   );
   assert.match(
     canvasStreamSrc,
@@ -1524,8 +1620,8 @@ try {
   );
   assert.match(
     windowSrc,
-    /if\s*\(!chapterJumpOpen && bookmarkRailHidden\)\s*\{\s*return\s*\[\];/,
-    "TheaterWindow must defer chapterIndexEntries scan while chapter jump & bookmark rail are hidden",
+    /if\s*\(!chapterJumpOpen && bookmarkRailHidden\)\s*\{\s*const activePage = stagePages\[activePageIndex\];[\s\S]{0,160}onDemand\[activePageIndex\] = buildEntry\(activePage, activePageIndex\);/,
+    "TheaterWindow must defer full chapterIndexEntries scan while building only the active page entry on demand when chapter jump & bookmark rail are hidden",
   );
   assert.match(
     windowSrc,
@@ -1554,8 +1650,8 @@ try {
   );
   assert.match(
     htmlWidgetSrc,
-    /galleryCard:\s*curGalleryCount > 0 \? \(seed\.localGallery\?\.cardId \?\? ""\) : ""/,
-    "TheaterHtmlWidget heavySig must normalize empty localGallery to avoid redundant post-mount state patch",
+    /computeHeavySeedSignature[\s\S]*?galleryEntries\.length > 0 \? \(seed\.localGallery\?\.cardId \?\? ""\) : ""/,
+    "TheaterHtmlWidget computeHeavySeedSignature must normalize empty localGallery to avoid redundant post-mount state patch",
   );
   assert.match(
     canvasStreamSrc,
@@ -1583,11 +1679,12 @@ try {
     .transpileModule(readFileSync(readingSegmentsPath, "utf8"), {
       compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
     })
-    .outputText.replace(
+    .outputText.replaceAll(
       'from "./renderers/tavernCompatPipeline"',
       'from "./tavernCompatPipeline.mjs"',
     )
-    .replace('from "./theaterRichText"', 'from "./theaterRichText.mjs"');
+    .replaceAll('from "./renderers/theaterTurnPipeline"', 'from "./theaterTurnPipeline.mjs"')
+    .replaceAll('from "./theaterRichText"', 'from "./theaterRichText.mjs"');
   const outReadingSegsPath = join(tempDir, "theaterReadingSegments.mjs");
   writeFileSync(outReadingSegsPath, readingSegmentsTranspiled, "utf8");
   const readingSegsMod = await import(`${pathToFileURL(outReadingSegsPath).href}?t=${Date.now()}`);
@@ -1711,12 +1808,12 @@ try {
   const companionStageSrc = readFileSync(join(webRoot, "src", "UI", "CompanionStage.tsx"), "utf8");
   assert.match(
     windowSrc,
-    /data-window-maximized=\{isWindowMaximized \? "1" : "0"\}/,
+    /data-window-maximized=\{isWindowMaximized(?:\s*\|\|\s*isMobileRuntime)? \? "1" : "0"\}/,
     "TheaterWindow must expose data-window-maximized hook on .theater-stage-root",
   );
   assert.match(
     windowSrc,
-    /isWindowMaximized \? "rounded-none border-0"/,
+    /isWindowMaximized(?:\s*\|\|\s*isMobileRuntime)? \? "rounded-none border-0"/,
     "TheaterWindow must drop rounded corners and border when maximized to eliminate 4-corner cutouts",
   );
   assert.match(
@@ -1830,9 +1927,14 @@ try {
     "TheaterNotesDrawer must render the 4th 动态人设 tab backed by TheaterPersonaAnalyzerPanel",
   );
   assert.match(
+    eventStreamSrc,
+    /persona_analyzer_updated[\s\S]{0,120}theater-persona-analyzer-updated/,
+    "useTheaterEventStream must handle persona_analyzer_updated / theater-persona-analyzer-updated background events",
+  );
+  assert.doesNotMatch(
     windowSrc,
     /safeListen<[\s\S]{0,200}"theater-persona-analyzer-updated"/,
-    "TheaterWindow must subscribe to theater-persona-analyzer-updated background events via safeListen",
+    "TheaterWindow must not keep a duplicate theater-persona-analyzer-updated safeListen subscriber",
   );
   assert.match(
     topBarSrc,
@@ -1861,6 +1963,525 @@ try {
     /nextAudio\.preload = "auto";[\s\S]{0,160}preloadedAudioRef\.current = \{ segId, wavPath, audio: nextAudio \}/,
     "preloadStandbyAudio must eagerly decode next segment's <audio> with preload='auto'",
   );
+
+  // 37. Zero-Eval Script CG Gallery Extractor, Inline [cg:...] Parser & Card Gallery Indexer
+  {
+    const scriptCgGalleryPath = join(webRoot, "src", "UI", "Theater", "scriptCgGallery.ts");
+    const cardGalleryPath = join(webRoot, "src", "UI", "Theater", "cardGallery.ts");
+    const styledRunPath = join(webRoot, "src", "UI", "Theater", "TheaterStyledRun.tsx");
+    const galleryCacheHookPath = join(webRoot, "src", "UI", "Theater", "hooks", "useTheaterGalleryCache.ts");
+    const renderPrimitivesPath = join(webRoot, "src", "UI", "Theater", "renderers", "theaterRenderPrimitives.tsx");
+
+    const transpiledScriptCg = ts.transpileModule(readFileSync(scriptCgGalleryPath, "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const outScriptCgPath = join(tempDir, "scriptCgGallery.mjs");
+    writeFileSync(outScriptCgPath, transpiledScriptCg, "utf8");
+
+    writeFileSync(
+      join(tempDir, "tauriCoreStub.mjs"),
+      "export const convertFileSrc = (p) => `asset://local/${p}`;\n",
+      "utf8",
+    );
+    const transpiledCardGallery = ts
+      .transpileModule(readFileSync(cardGalleryPath, "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+      })
+      .outputText.replace('from "@tauri-apps/api/core"', 'from "./tauriCoreStub.mjs"')
+      .replace('from "./scriptCgGallery"', 'from "./scriptCgGallery.mjs"');
+    const outCardGalleryPath = join(tempDir, "cardGallery.mjs");
+    writeFileSync(outCardGalleryPath, transpiledCardGallery, "utf8");
+
+    const scriptCgMod = await import(`${pathToFileURL(outScriptCgPath).href}?t=${Date.now()}`);
+    const cardGalleryMod = await import(`${pathToFileURL(outCardGalleryPath).href}?t=${Date.now()}`);
+
+    const mockCgCard = {
+      id: "card_cg_test",
+      name: "测试图库卡",
+      firstMes: "",
+      alternateGreetings: [],
+      lorebook: [],
+      regexScripts: [],
+      expressionSprites: {},
+      tavernHelperScripts: [
+        {
+          id: "script_gallery_v2",
+          name: "图库与立绘联动脚本",
+          enabled: true,
+          content: `(() => {
+            const GALLERY = {
+              林岚: {
+                shortName: '干妈',
+                title: '市委大权在握的女市长',
+                accent: '#d97a72',
+                poses: {
+                  立绘: ['https://thumbs4.imgbox.com/aa/bb/linlan_01_t.png'],
+                  背后位骑乘: [
+                    'https://thumbs4.imgbox.com/cc/dd/linlan_ride_01_t.png',
+                    'https://thumbs4.imgbox.com/ee/ff/linlan_ride_02_t.png',
+                  ],
+                },
+              },
+            };
+            const CHAR_ALIASES = { 干妈: '林岚', 林市长: '林岚' };
+            const POSE_ALIASES = { 背骑: '背后位骑乘' };
+            window.parent.document.querySelectorAll('.mes_text');
+          })();`,
+        },
+      ],
+    };
+
+    const cgIndex = scriptCgMod.extractScriptCgGalleryFromCard(mockCgCard);
+    assert.ok(cgIndex, "extractScriptCgGalleryFromCard must parse static GALLERY object without eval");
+    assert.equal(cgIndex.allAssets.length, 3, "must index all 3 unique gallery URLs");
+
+    const resolvedCarousel = scriptCgMod.resolveScriptCgTag(
+      "干妈_背后位骑乘#轮播|背靠绒布墙洞盲目坐吞的女市长",
+      cgIndex,
+    );
+    assert.ok(resolvedCarousel, "resolveScriptCgTag must resolve alias + pose + layout + caption");
+    assert.equal(resolvedCarousel.charKey, "林岚");
+    assert.equal(resolvedCarousel.poseKey, "背后位骑乘");
+    assert.equal(resolvedCarousel.layout, "carousel");
+    assert.equal(resolvedCarousel.note, "背靠绒布墙洞盲目坐吞的女市长");
+    assert.equal(resolvedCarousel.urls.length, 2);
+
+    const resolvedDual = scriptCgMod.resolveScriptCgTag("林市长/背骑#双图|并列预览", cgIndex);
+    assert.ok(resolvedDual, "resolveScriptCgTag must resolve secondary char/pose aliases & dual layout");
+    assert.equal(resolvedDual.charKey, "林岚");
+    assert.equal(resolvedDual.poseKey, "背后位骑乘");
+    assert.equal(resolvedDual.layout, "dual");
+
+    const cgRuns = rich.parseTheaterInlineRuns(
+      "一段正文\n\n[cg:干妈_背后位骑乘#轮播|背靠绒布墙洞盲目坐吞的女市长]",
+    );
+    const cgTokenRun = cgRuns.find((r) => r.scriptCgTag);
+    assert.ok(cgTokenRun, "parseTheaterInlineRuns must tokenize [cg:...] into a scriptCgTag run");
+    assert.equal(cgTokenRun.text, "", "scriptCgTag run must keep empty text for atomic visual reveal");
+    assert.equal(
+      cgTokenRun.scriptCgTag.body,
+      "干妈_背后位骑乘#轮播|背靠绒布墙洞盲目坐吞的女市长",
+    );
+
+    const collectedGallery = cardGalleryMod.collectCardGalleryItems({
+      card: mockCgCard,
+      session: {
+        id: "sess_cg",
+        turns: [
+          {
+            id: "t1",
+            role: "stage",
+            rawOutput: "[cg:干妈_背后位骑乘#轮播|背靠绒布墙洞盲目坐吞的女市长]",
+            beats: [],
+          },
+        ],
+      },
+      localScan: null,
+    });
+    assert.equal(
+      collectedGallery.filter((i) => i.source === "card_assets").length,
+      3,
+      "collectCardGalleryItems must expose all script GALLERY assets under card_assets",
+    );
+    assert.equal(
+      collectedGallery.filter((i) => i.source === "session_unlocked").length,
+      2,
+      "collectCardGalleryItems must unlock resolved [cg:...] URLs from active session turns",
+    );
+
+    const styledRunCgSrc = readFileSync(styledRunPath, "utf8");
+    const galleryCacheHookSrc = readFileSync(galleryCacheHookPath, "utf8");
+    const renderPrimitivesSrc = readFileSync(renderPrimitivesPath, "utf8");
+    assert.match(
+      styledRunCgSrc,
+      /const ScriptCgImageSlot[\s\S]*?referrerPolicy="no-referrer"[\s\S]*?const TheaterScriptCgCard[\s\S]*?if \(run\.scriptCgTag\)/,
+      "TheaterStyledRun must render TheaterScriptCgCard with no-referrer for scriptCgTag runs",
+    );
+    assert.match(
+      galleryCacheHookSrc,
+      /setActiveScriptCgGalleryForCard\(activeCard\)/,
+      "useTheaterGalleryCache must sync activeCard into the script CG gallery store",
+    );
+    assert.match(
+      renderPrimitivesSrc,
+      /r\.isLineBreak \|\| r\.inlineImage \|\| r\.scriptCgTag \? 1 : r\.text\.length/,
+      "TheaterInkBleedText must count atomic inlineImage/scriptCgTag runs as 1 char so standalone CG beats render immediately",
+    );
+  }
+
+  // 38. Adaptive/Dark Dialogue Highlight & Zero-Eval Card Prose Color Extraction
+  {
+    const tokensPath = join(webRoot, "src", "Sandbox", "themeTokens.ts");
+    const accentExtractorPath = join(webRoot, "src", "UI", "Theater", "cardAccentExtractor.ts");
+    const typographyPath = join(webRoot, "src", "UI", "Theater", "theaterTypography.ts");
+    const transpiledThemeTokens = ts.transpileModule(readFileSync(tokensPath, "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    writeFileSync(join(tempDir, "themeTokens.mjs"), transpiledThemeTokens, "utf8");
+
+    const transpiledAccentExtractor = ts
+      .transpileModule(readFileSync(accentExtractorPath, "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+      })
+      .outputText.replace('from "../../Sandbox/themeTokens"', 'from "./themeTokens.mjs"');
+    const outAccentExtractorPath = join(tempDir, "cardAccentExtractor.mjs");
+    writeFileSync(outAccentExtractorPath, transpiledAccentExtractor, "utf8");
+
+    const transpiledTypography = ts
+      .transpileModule(readFileSync(typographyPath, "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+      })
+      .outputText.replace('from "./cardAccentExtractor"', 'from "./cardAccentExtractor.mjs"');
+    const outTypographyPath = join(tempDir, "theaterTypography.mjs");
+    writeFileSync(outTypographyPath, transpiledTypography, "utf8");
+
+    const accentMod = await import(`${pathToFileURL(outAccentExtractorPath).href}?t=${Date.now()}`);
+    const typoMod = await import(`${pathToFileURL(outTypographyPath).href}?t=${Date.now()}`);
+
+    const proseColors = accentMod.extractProseColorsFromCardScripts([
+      {
+        enabled: true,
+        content: `
+          #chat .mes .mes_text strong,
+          #chat .mes .mes_text b,
+          #chat .mes .mes_text q {
+            color: #ff7a9c !important;
+            font-weight: 700 !important;
+          }
+          #chat .mes .mes_text p > em {
+            color: #f3dce6 !important;
+          }
+        `,
+      },
+    ]);
+    assert.equal(proseColors.dialogueHex, "#ff7a9c", "must extract .mes_text q dialogue color statically");
+    assert.equal(proseColors.actionHex, "#f3dce6", "must extract .mes_text p > em action color statically");
+
+    const defaultTypo = typoMod.createDefaultTypographyConfig();
+    const darkWithProse = typoMod.resolveEffectiveTavernTypography({
+      typography: defaultTypo,
+      stageTheme: "adaptive",
+      cardAccent: {
+        accentHex: "#9CA3AF",
+        accentInkHex: "#E5E7EB",
+        tintRgba: "rgba(255,255,255,0.05)",
+        borderRgba: "rgba(148,163,184,0.24)",
+        isDarkCard: true,
+        dialogueHex: "#ff7a9c",
+        actionHex: "#f3dce6",
+      },
+    });
+    assert.notEqual(
+      darkWithProse.roles.dialogue.color.toLowerCase(),
+      darkWithProse.roles.narration.color.toLowerCase(),
+      "dark stage dialogue color must remain unmistakably distinct from narration",
+    );
+    assert.notEqual(
+      darkWithProse.roles.dialogue.color.toLowerCase(),
+      "#f3f4f6",
+      "dark stage dialogue must not fall back to neutral gray #f3f4f6",
+    );
+
+    const darkNeutralFallback = typoMod.resolveEffectiveTavernTypography({
+      typography: defaultTypo,
+      stageTheme: "nocturne",
+      cardAccent: accentMod.createNeutralCardAccentPalette(true),
+    });
+    assert.notEqual(
+      darkNeutralFallback.roles.dialogue.color.toLowerCase(),
+      "#f3f4f6",
+      "nocturne neutral fallback must still render chromatic dialogue adapted from user palette",
+    );
+    assert.notEqual(
+      darkNeutralFallback.roles.dialogue.color.toLowerCase(),
+      darkNeutralFallback.roles.narration.color.toLowerCase(),
+    );
+
+    // Bold-wrapped Markdown dialogue (`**“...”**` / `**「...」**`) must classify as `dialogue`, not `narration`.
+    const boldDialogueRuns = rich.parseTheaterInlineRuns(
+      "**“幽幽，多吃点排骨。”**\n\n**「谢谢伯母，您也吃。」**",
+    );
+    const boldCurly = boldDialogueRuns.find((r) => r.text.includes("多吃点排骨"));
+    const boldCorner = boldDialogueRuns.find((r) => r.text.includes("谢谢伯母"));
+    assert.ok(boldCurly && boldCurly.semantic === "dialogue" && boldCurly.bold, "bold curly-quoted dialogue must emit semantic='dialogue' + bold");
+    assert.ok(boldCorner && boldCorner.semantic === "dialogue" && boldCorner.bold, "bold corner-quoted dialogue must emit semantic='dialogue' + bold");
+  }
+
+  // 39. Chained-Regex Nested Widget Sentinel Expansion, Script Autoplay/Button API, Opener Player Name & DeepSeek DSML Stripping
+  {
+    const chainedPrepared = tavernPipeline.prepareTavernCompatPageContent({
+      rawSource: "<panel><card>宿主属性A</card><card>宿主属性B</card></panel>",
+      scripts: [
+        {
+          id: "rx_child",
+          name: "01_子卡片",
+          enabled: true,
+          markdownOnly: true,
+          findRegex: "/<card>([\\s\\S]*?)<\\/card>/g",
+          replaceString: "<div class=\"sub-card\" style=\"color:#0f0\">$1</div>",
+        },
+        {
+          id: "rx_parent",
+          name: "02_主面板",
+          enabled: true,
+          markdownOnly: true,
+          findRegex: "/<panel>([\\s\\S]*?)<\\/panel>/g",
+          replaceString: "<div class=\"main-panel\" style=\"padding:8px\">$1</div>",
+        },
+      ],
+    });
+    assert.equal(
+      chainedPrepared.inlineWidgets.length,
+      1,
+      "consumed child widgets wrapped by a later regex must not remain as orphan inlineWidgets",
+    );
+    assert.ok(
+      !chainedPrepared.inlineWidgets[0].html.includes("@@ELAINA_TAVERN_WIDGET_"),
+      "outer regex widget HTML must expand nested @@ELAINA_TAVERN_WIDGET_N@@ sentinels",
+    );
+    assert.ok(
+      chainedPrepared.inlineWidgets[0].html.includes("宿主属性A") &&
+        chainedPrepared.inlineWidgets[0].html.includes("宿主属性B"),
+      "expanded outer widget HTML must preserve all nested child widget contents",
+    );
+
+    const dsmlCleaned = rich.stripRawVariableUpdateBlocks(
+      '<｜DSML｜calls>\n<｜DSML｜invoke name="game_content" string="true">\n电梯在三十四层停下。\n</｜DSML｜invoke>\n</｜DSML｜calls>',
+    );
+    assert.ok(!dsmlCleaned.includes("DSML"), "stripRawVariableUpdateBlocks must strip leaked DeepSeek DSML tags");
+    assert.ok(dsmlCleaned.includes("电梯在三十四层停下。"), "DSML stripping must preserve inner narrative prose");
+
+    const bridgeSrc = readFileSync(join(webRoot, "src", "Sandbox", "tavernBridge.ts"), "utf8");
+    const sessionHostSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterSessionScriptHost.tsx"), "utf8");
+    const htmlWidgetSrc = readFileSync(theaterHtmlWidgetPath, "utf8");
+    assert.match(
+      bridgeSrc,
+      /win\.appendInexistentScriptButtons = appendInexistentScriptButtons/,
+      "tavernBridge must expose appendInexistentScriptButtons globally and in scoped script bridge",
+    );
+    assert.match(
+      bridgeSrc,
+      /seed\.personaName = explicitUserName/,
+      "createChatMessages must forward custom player name and sync seed.personaName",
+    );
+    assert.match(
+      sessionHostSrc,
+      /var appendInexistentScriptButtons = __scoped \? __scoped\.appendInexistentScriptButtons/,
+      "TheaterSessionScriptHost must bind scoped appendInexistentScriptButtons for each script",
+    );
+    assert.match(
+      htmlWidgetSrc,
+      /allow="autoplay"/,
+      "TheaterHtmlWidget iframe must declare allow='autoplay' so cross-iframe BGM controls can play audio",
+    );
+  }
+
+  // 40. Meowssiah Auxiliary DSML/Options Filtering, MVU Epoch Timestamp Formatting & Compact Thinking Pill
+  {
+    const meowDsmlSample = [
+      "<｜DSML｜calls>",
+      '<｜DSML｜invoke name="soliumbra_reply">',
+      '<｜DSML｜parameter name="think_nya" string="true">先梳理世界观与视角限制，确保人物小动作自然。</｜DSML｜parameter>',
+      '<｜DSML｜parameter name="game_content" string="true">',
+      "玉筒的青色光晕还悬在两人之间。",
+      "<options>",
+      "🥺 把脸在她颈窝里又蹭了蹭，闷闷地说“没事”。",
+      "😊 抬起头，迎着她的视线慢慢开口。",
+      "</options>",
+      "</｜DSML｜parameter>",
+      '<｜DSML｜parameter name="summary_nya" string="true">【时空与在场】洞府藏书阁最深处，深夜。</｜DSML｜parameter>',
+      '<｜DSML｜parameter name="after_nya" string="true">对了，本喵特意没让她发现，小鱼干记得备着喵！🐟</｜DSML｜parameter>',
+      "</｜DSML｜invoke>",
+      "</｜DSML｜calls>",
+    ].join("\n");
+
+    const cleanedDsml = rich.stripRawVariableUpdateBlocks(meowDsmlSample);
+    assert.ok(cleanedDsml.includes("玉筒的青色光晕"), "DSML strip must keep game_content prose");
+    assert.ok(!cleanedDsml.includes("【时空与在场】"), "DSML strip must drop summary_nya parameter");
+    assert.ok(!cleanedDsml.includes("小鱼干"), "DSML strip must drop after_nya parameter");
+    assert.ok(!cleanedDsml.includes("先梳理世界观"), "DSML strip must drop think_nya parameter");
+
+    const preparedMeow = tavernPipeline.prepareTavernCompatPageContent({
+      rawSource: meowDsmlSample,
+      scripts: [],
+      statData: null,
+      userName: "龙傲天",
+      charName: "苏晚照",
+    });
+    assert.equal(preparedMeow.nativeSparks?.length, 2, "Meowssiah <options> lines must be harvested into nativeSparks");
+    assert.ok(
+      !preparedMeow.prose.includes("把脸在她颈窝里") && !preparedMeow.prose.includes("<options>"),
+      "harvested <options> block must be stripped from narrative prose",
+    );
+    assert.ok(
+      !preparedMeow.prose.includes("【时空与在场】") && !preparedMeow.prose.includes("小鱼干"),
+      "auxiliary summary_nya/after_nya content must not leak into tavern_compat prose",
+    );
+
+    const mvuEpochBlocks = rich.convertStatDataToStatusBlocks({
+      世界状态: {
+        当前时间: 1722500000000,
+        灵气浓度: 65,
+      },
+      苏晚照: {
+        堕落值: 15,
+        堕落事件记录: {
+          "1722400000000-发现玉筒": {
+            事件类型: "契约影响",
+            描述: "儿子在藏书阁发现先祖玉筒",
+            时间戳: 1722400000000,
+            堕落值变化: 0,
+            契约强度变化: 10,
+          },
+        },
+      },
+    });
+    const worldBlock = mvuEpochBlocks.find((b) => b.title === "世界状态");
+    assert.ok(worldBlock, "must emit 世界状态 block");
+    const timeItem = worldBlock.fields.find((it) => it.key === "当前时间");
+    assert.ok(
+      timeItem && timeItem.kind === "badge" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(timeItem.value),
+      `13-digit Unix ms timestamp must format to YYYY-MM-DD HH:mm, got: ${JSON.stringify(timeItem)}`,
+    );
+    const charBlock = mvuEpochBlocks.find((b) => b.title === "苏晚照");
+    assert.ok(charBlock, "must emit 苏晚照 block");
+    const eventItems = charBlock.fields.filter((it) => it.key.includes("发现玉筒"));
+    assert.equal(
+      eventItems.length,
+      1,
+      `nested event record must condense into 1 readable entry instead of 5 exploded rows, got ${eventItems.length}`,
+    );
+    assert.ok(
+      !eventItems[0].key.includes("1722400000000") && eventItems[0].kind === "text" && eventItems[0].value.includes("契约影响"),
+      `condensed event record must strip raw ms prefix and summarize fields, got: ${JSON.stringify(eventItems[0])}`,
+    );
+
+    const stageSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterManuscriptStage.tsx"), "utf8");
+    const grimoireSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "renderers", "GrimoirePageRenderer.tsx"), "utf8");
+    assert.match(
+      stageSrc,
+      /思绪折页 · \$\{p\.effectiveThinkingText!\.length\} 字/,
+      "TheaterManuscriptStage must render compact pill for collapsed thinking foldout",
+    );
+    assert.match(
+      grimoireSrc,
+      /<div\s+data-reader-para=\{globalParaIdx\}[\s\S]*?theater-para-read-btn[\s\S]*?<p\s+className=\{`theater-manuscript-para/,
+      "GrimoirePageRenderer must place .theater-para-read-btn outside <p> so ::first-letter drop-cap is unaffected",
+    );
+  }
+
+  // 41. #226 Android mobile shell, offline pure-TS SVG QR encoder & TheaterSyncModal contracts
+  {
+    const qrTsPath = join(webRoot, "src", "UI", "Theater", "utils", "miniQrSvg.ts");
+    const qrJsOut = join(tempDir, "miniQrSvg.mjs");
+    const qrCode = ts.transpileModule(readFileSync(qrTsPath, "utf8"), {
+      compilerOptions: {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+      },
+    }).outputText;
+    writeFileSync(qrJsOut, qrCode, "utf8");
+    const qrMod = await import(`${pathToFileURL(qrJsOut).href}?v=1`);
+
+    const pairingUri =
+      "elaina-sync://pair?url=http%3A%2F%2F192.168.1.88%3A17865&token=0123456789abcdef0123456789abcdef";
+    const matrix = qrMod.encodeQrMatrix(pairingUri, "M");
+    assert.ok(
+      matrix.version >= 1 && matrix.version <= 10,
+      `QR version must be in 1..10, got ${matrix.version}`,
+    );
+    assert.equal(
+      matrix.size,
+      17 + 4 * matrix.version,
+      `QR size must equal 17 + 4*version (${17 + 4 * matrix.version}), got ${matrix.size}`,
+    );
+    assert.equal(matrix.modules.length, matrix.size);
+    assert.equal(
+      matrix.modules[4 * matrix.version + 9][8],
+      true,
+      "QR dark module at (4*version + 9, 8) must be true",
+    );
+
+    // Verify all 3 finder patterns (7x7 outer ring dark, 5x5 inner ring light, 3x3 center dark)
+    const verifyFinder = (r0, c0, label) => {
+      for (let dr = 0; dr < 7; dr++) {
+        for (let dc = 0; dc < 7; dc++) {
+          const onOuter = dr === 0 || dr === 6 || dc === 0 || dc === 6;
+          const onCore = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+          const expected = onOuter || onCore;
+          assert.equal(
+            matrix.modules[r0 + dr][c0 + dc],
+            expected,
+            `QR finder ${label} mismatch at (${dr},${dc})`,
+          );
+        }
+      }
+    };
+    verifyFinder(0, 0, "TL");
+    verifyFinder(0, matrix.size - 7, "TR");
+    verifyFinder(matrix.size - 7, 0, "BL");
+
+    // Verify alternating timing patterns along row 6 and col 6
+    for (let i = 8; i < matrix.size - 8; i++) {
+      assert.equal(
+        matrix.modules[6][i],
+        i % 2 === 0,
+        `QR horizontal timing mismatch at col ${i}`,
+      );
+      assert.equal(
+        matrix.modules[i][6],
+        i % 2 === 0,
+        `QR vertical timing mismatch at row ${i}`,
+      );
+    }
+
+    const svgStr = qrMod.renderQrSvgString(pairingUri, { ecLevel: "M", quietZone: 4 });
+    assert.ok(
+      svgStr.includes("<svg ") &&
+        svgStr.includes('shape-rendering="crispEdges"') &&
+        svgStr.includes('<path d="M'),
+      "renderQrSvgString must emit crispEdges SVG with non-empty path",
+    );
+
+    const mobileUtilSrc = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "utils", "mobileRuntime.ts"),
+      "utf8",
+    );
+    const appSrc = readFileSync(join(webRoot, "src", "App.tsx"), "utf8");
+    const syncModalSrc = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "overlays", "TheaterSyncModal.tsx"),
+      "utf8",
+    );
+    const topBarSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterTopBar.tsx"), "utf8");
+    const winSrc = readFileSync(join(webRoot, "src", "UI", "Theater", "TheaterWindow.tsx"), "utf8");
+    const bridgeHostSrc = readFileSync(
+      join(webRoot, "src", "Service", "theaterBridgeHost.ts"),
+      "utf8",
+    );
+    const htmlWidgetSrc = readFileSync(
+      join(webRoot, "src", "UI", "Theater", "TheaterHtmlWidget.tsx"),
+      "utf8",
+    );
+
+    assert.match(mobileUtilSrc, /export function isTheaterMobileRuntime\b/);
+    assert.match(mobileUtilSrc, /export function useIsCompactViewport\b/);
+    assert.match(appSrc, /data-theater-mobile-root="1"/);
+    assert.match(appSrc, /h-\[100dvh\]/);
+    assert.match(syncModalSrc, /export function parseElainaSyncPairingUri\b/);
+    assert.match(syncModalSrc, /data-testid="sync-qr-svg"/);
+    assert.ok(
+      !/[▶⏸⏹🔊⏭⏮]/.test(syncModalSrc),
+      "TheaterSyncModal must not use crude Unicode playback symbols",
+    );
+    assert.match(topBarSrc, /data-testid="topbar-sync-btn"/);
+    assert.match(topBarSrc, /data-testid="mobile-menu-btn"/);
+    assert.match(winSrc, /data-mobile-runtime=\{isMobileRuntime \? "1" : "0"\}/);
+    assert.match(winSrc, /onToggleReadPage=\{isMobileRuntime \? undefined : theaterReader\.startPage\}/);
+    assert.match(winSrc, /!isMobileRuntime && \(\s*<TheaterReaderBar/);
+    assert.match(winSrc, /if \(except !== "sync"\) setSyncOpen\(false\);/);
+    assert.match(bridgeHostSrc, /__ELAINA_MOBILE__/);
+    assert.match(htmlWidgetSrc, /overflow-x-auto/);
+  }
 
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {

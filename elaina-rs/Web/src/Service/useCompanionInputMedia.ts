@@ -6,6 +6,7 @@ import { isModelRouteEnabled } from "./settings/modelRoutePolicy";
 
 interface CompanionInputMediaOptions {
   runtimeConfig: RuntimeConfig | null;
+  suspended?: boolean;
   onStopAudio: () => void;
   setStatusText: (statusText: string) => void;
   showSystemNotice: (text: string, durationMs?: number) => void;
@@ -13,6 +14,7 @@ interface CompanionInputMediaOptions {
 
 export const useCompanionInputMedia = ({
   runtimeConfig,
+  suspended = false,
   onStopAudio,
   setStatusText,
   showSystemNotice,
@@ -37,6 +39,8 @@ export const useCompanionInputMedia = ({
   const asrEnabled = isModelRouteEnabled(runtimeConfig?.asr_primary);
   const enabledRef = useRef({ vision: visionEnabled, asr: asrEnabled });
   enabledRef.current = { vision: visionEnabled, asr: asrEnabled };
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
   // A generation also invalidates pending permission/conversion work if the
   // user disables then re-enables input before that work finishes.
   const visionGeneration = useRef(0);
@@ -87,7 +91,32 @@ export const useCompanionInputMedia = ({
     setMicActive(false);
   }, [asrEnabled]);
 
+  useEffect(() => {
+    if (!suspended) return;
+    ++visionGeneration.current;
+    ++cameraGeneration.current;
+    ++asrGeneration.current;
+    cameraStartingRef.current = false;
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    setCameraOpen(false);
+    setMascotOnlyCapture(false);
+    micChunksRef.current = [];
+    teardownSilenceMonitor();
+    if (mediaRecorderRef.current?.state === "recording") {
+      mediaRecorderRef.current.stop();
+    }
+    mediaRecorderRef.current = null;
+    micStreamRef.current?.getTracks().forEach((track) => track.stop());
+    micStreamRef.current = null;
+    micActiveRef.current = false;
+    setMicActive(false);
+    setMediaBusy(false);
+    setStatusText("ready");
+  }, [suspended, setStatusText]);
+
   const requireInput = (kind: "vision" | "asr") => {
+    if (suspendedRef.current) return false;
     if (enabledRef.current[kind]) return true;
     showSystemNotice(`${kind === "vision" ? "视觉观测" : "语音听写"}未启用，请在魔力回路中选择模型并保存。`, 5000);
     return false;
@@ -184,7 +213,8 @@ export const useCompanionInputMedia = ({
   const handleDesktopVision = async (includeMascot: boolean) => {
     if (!requireInput("vision")) return;
     const generation = visionGeneration.current;
-    const stillEnabled = () => enabledRef.current.vision && generation === visionGeneration.current;
+    const stillEnabled = () =>
+      !suspendedRef.current && enabledRef.current.vision && generation === visionGeneration.current;
     let captureUiSuppressed = false;
     try {
       setMediaBusy(true);
@@ -235,7 +265,7 @@ export const useCompanionInputMedia = ({
     cameraStartingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      if (!enabledRef.current.vision || generation !== cameraGeneration.current) {
+      if (suspendedRef.current || !enabledRef.current.vision || generation !== cameraGeneration.current) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
@@ -264,7 +294,7 @@ export const useCompanionInputMedia = ({
       const path = await commandBus.saveCameraFrame({
         data_url: canvas.toDataURL("image/jpeg", 0.85),
       });
-      if (!enabledRef.current.vision || generation !== visionGeneration.current) {
+      if (suspendedRef.current || !enabledRef.current.vision || generation !== visionGeneration.current) {
         setMediaBusy(false);
         return;
       }
@@ -281,7 +311,8 @@ export const useCompanionInputMedia = ({
   const toggleMicRecording = async () => {
     if (!requireInput("asr")) return;
     const generation = asrGeneration.current;
-    const stillEnabled = () => enabledRef.current.asr && generation === asrGeneration.current;
+    const stillEnabled = () =>
+      !suspendedRef.current && enabledRef.current.asr && generation === asrGeneration.current;
     // 使用 ref 同步判断，避免 React state 异步更新导致的竞态
     if (mediaRecorderRef.current && micActiveRef.current) {
       stopMicRecording();

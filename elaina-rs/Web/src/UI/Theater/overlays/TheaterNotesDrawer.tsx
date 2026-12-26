@@ -1,7 +1,8 @@
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   resolveActiveBranchPersonaState,
   THEATER_PERSONA_CARD_NATIVE_ID,
+  type TheaterCharacterCard,
   type TheaterChronicleEntry,
   type TheaterCompactionSettings,
   type TheaterMemoryTable,
@@ -12,6 +13,10 @@ import {
 } from "../../../Service/theaterApi";
 import { GrimoireButton, GrimoireCheckbox } from "../../Grimoire/GrimoireControls";
 import { theaterFoley } from "../theaterFoley";
+import {
+  CURATED_KOKORO_ZH_FEMALE_VOICES,
+  CURATED_KOKORO_ZH_MALE_VOICES,
+} from "../theaterVoiceCasting";
 import { TheaterMemoryLedgerPanel } from "../TheaterMemoryLedgerPanel";
 import { TheaterPersonaAnalyzerPanel } from "../TheaterPersonaAnalyzerPanel";
 
@@ -98,6 +103,15 @@ export interface TheaterNotesDrawerProps {
     extraKeys?: string[];
     delete?: boolean;
   }) => Promise<void>;
+  hasCardStatusBar?: boolean;
+  onOpenStatusDock?: () => void;
+  availableGuestCards?: TheaterCharacterCard[];
+  guestCardIds?: string[];
+  speakerVoiceMap?: Record<string, string>;
+  onUpdateSessionCast?: (payload: {
+    guestCardIds?: string[];
+    speakerVoiceMap?: Record<string, string>;
+  }) => void | Promise<void>;
   onShowNotice: (msg: string) => void;
 }
 
@@ -154,12 +168,150 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   onUpdatePersonaAnalyzer,
   onRunPersonaAnalyzer,
   onUpdatePersonaDossierEntry,
+  hasCardStatusBar = false,
+  onOpenStatusDock,
+  availableGuestCards,
+  guestCardIds,
+  speakerVoiceMap,
+  onUpdateSessionCast,
   onShowNotice,
 }) => {
   const activePersonaBranchState = resolveActiveBranchPersonaState(activeSession);
   const enabledPersonaDossierCount = (activePersonaBranchState?.entries ?? []).filter(
     (e) => e.enabled,
   ).length;
+
+  const [castSectionOpen, setCastSectionOpen] = useState(false);
+  const [savingCast, setSavingCast] = useState(false);
+  const [newSpeakerName, setNewSpeakerName] = useState("");
+  const [newSpeakerVoice, setNewSpeakerVoice] = useState<string>("mute");
+  const [editingSpeakerKey, setEditingSpeakerKey] = useState<string | null>(null);
+  const [editingSpeakerNameDraft, setEditingSpeakerNameDraft] = useState("");
+  const [editingSpeakerVoiceDraft, setEditingSpeakerVoiceDraft] = useState<string>("mute");
+
+  useEffect(() => {
+    setEditingSpeakerKey(null);
+    setEditingSpeakerNameDraft("");
+    setNewSpeakerName("");
+  }, [activeSession.id]);
+
+  const currentGuestIds = useMemo(
+    () => guestCardIds ?? activeSession.guestCardIds ?? [],
+    [guestCardIds, activeSession.guestCardIds],
+  );
+  const currentVoiceMap = useMemo(
+    () => speakerVoiceMap ?? activeSession.speakerVoiceMap ?? {},
+    [speakerVoiceMap, activeSession.speakerVoiceMap],
+  );
+  const voiceMapEntries = useMemo(
+    () => Object.entries(currentVoiceMap),
+    [currentVoiceMap],
+  );
+  const selectableGuestCards = useMemo(
+    () => (availableGuestCards ?? []).filter((c) => c.id !== activeSession.cardId),
+    [availableGuestCards, activeSession.cardId],
+  );
+  const knownPresetVoiceSet = useMemo(
+    () =>
+      new Set<string>([
+        "mute",
+        ...CURATED_KOKORO_ZH_FEMALE_VOICES,
+        ...CURATED_KOKORO_ZH_MALE_VOICES,
+      ]),
+    [],
+  );
+
+  const commitCastUpdate = async (payload: {
+    guestCardIds?: string[];
+    speakerVoiceMap?: Record<string, string>;
+  }) => {
+    if (!onUpdateSessionCast || savingCast) return;
+    setSavingCast(true);
+    try {
+      await onUpdateSessionCast(payload);
+    } catch (err) {
+      onShowNotice(`更新客串与声线分配失败：${String(err)}`);
+    } finally {
+      setSavingCast(false);
+    }
+  };
+
+  const handleToggleGuestCard = async (cardId: string) => {
+    if (!onUpdateSessionCast || savingCast) return;
+    theaterFoley.playClick("soft");
+    const exists = currentGuestIds.includes(cardId);
+    if (!exists && currentGuestIds.length >= 3) {
+      onShowNotice("同场客串最多同时启用 3 位只读角色");
+      return;
+    }
+    const nextIds = exists
+      ? currentGuestIds.filter((id) => id !== cardId)
+      : [...currentGuestIds, cardId];
+    await commitCastUpdate({ guestCardIds: nextIds });
+  };
+
+  const handleAddSpeakerVoice = async () => {
+    const speaker = newSpeakerName.trim();
+    if (!speaker || !onUpdateSessionCast || savingCast) return;
+    theaterFoley.playClick("soft");
+    const nextMap = { ...currentVoiceMap, [speaker]: newSpeakerVoice };
+    setNewSpeakerName("");
+    await commitCastUpdate({ speakerVoiceMap: nextMap });
+  };
+
+  const handleChangeSpeakerVoice = async (speaker: string, voice: string) => {
+    if (!onUpdateSessionCast || savingCast) return;
+    const nextMap = { ...currentVoiceMap, [speaker]: voice };
+    await commitCastUpdate({ speakerVoiceMap: nextMap });
+  };
+
+  const handleRemoveSpeakerVoice = async (speaker: string) => {
+    if (!onUpdateSessionCast || savingCast) return;
+    theaterFoley.playClick("soft");
+    const nextMap = { ...currentVoiceMap };
+    delete nextMap[speaker];
+    if (editingSpeakerKey === speaker) {
+      setEditingSpeakerKey(null);
+    }
+    await commitCastUpdate({ speakerVoiceMap: nextMap });
+  };
+
+  const handleSaveSpeakerEdit = async (originalSpeaker: string) => {
+    const nextSpeaker = editingSpeakerNameDraft.trim();
+    if (!nextSpeaker || !onUpdateSessionCast || savingCast) return;
+    theaterFoley.playClick("soft");
+    const nextMap: Record<string, string> = {};
+    for (const [k, v] of Object.entries(currentVoiceMap)) {
+      if (k === originalSpeaker) continue;
+      nextMap[k] = v;
+    }
+    nextMap[nextSpeaker] = editingSpeakerVoiceDraft;
+    setEditingSpeakerKey(null);
+    await commitCastUpdate({ speakerVoiceMap: nextMap });
+  };
+
+  const renderVoiceSelectOptions = (currentValue: string) => (
+    <>
+      <option value="mute">静音跳过 (mute)</option>
+      {currentValue && !knownPresetVoiceSet.has(currentValue) && (
+        <option value={currentValue}>当前：{currentValue}</option>
+      )}
+      <optgroup label="Kokoro 中文女声 (zf_*)">
+        {CURATED_KOKORO_ZH_FEMALE_VOICES.map((v) => (
+          <option key={v} value={v}>
+            女声 · {v}
+          </option>
+        ))}
+      </optgroup>
+      <optgroup label="Kokoro 中文男声 (zm_*)">
+        {CURATED_KOKORO_ZH_MALE_VOICES.map((v) => (
+          <option key={v} value={v}>
+            男声 · {v}
+          </option>
+        ))}
+      </optgroup>
+    </>
+  );
 
   return (
     <aside
@@ -211,7 +363,7 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
           onClick={() => setNotesTab("persona")}
           className={`grimoire-subtab ${notesTab === "persona" ? "active" : ""}`}
         >
-          ◆ 人设 · 作者注
+          ◆ 我的人设 · 作者注
         </button>
         <button
           type="button"
@@ -244,19 +396,40 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
           onShowNotice={onShowNotice}
         />
       ) : notesTab === "tables" ? (
-        <TheaterMemoryLedgerPanel
-          tables={activeSession.memoryTables ?? []}
-          enabled={Boolean(activeSession.memoryTableEnabled)}
-          autoExtract={activeSession.memoryTableAutoExtract ?? true}
-          updateMode={
-            activeSession.memoryTableUpdateMode ??
-            (activeSession.memoryTableAutoExtract === false ? "manual" : "sidecar")
-          }
-          busy={savingMemoryTables}
-          refreshing={refreshingMemoryTables}
-          onUpdate={onUpdateMemoryTables}
-          onRefreshWithAi={onRefreshMemoryTables}
-        />
+        <div className="flex flex-1 min-h-0 flex-col">
+          {hasCardStatusBar && !activeSession.memoryTableEnabled && (
+            <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-lg border border-[#C5A265]/45 bg-[#FBF6EA]/85 px-3 py-2 text-[11.5px] text-[#5D4A35]">
+              <span>
+                当前角色卡已自带状态栏，通用记忆表册主要用于无状态栏的纯文字卡。
+              </span>
+              {onOpenStatusDock && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    theaterFoley.playDrawerRustle();
+                    onOpenStatusDock();
+                  }}
+                  className="shrink-0 font-medium text-[#862D3A] hover:underline cursor-pointer"
+                >
+                  打开右侧状态栏 →
+                </button>
+              )}
+            </div>
+          )}
+          <TheaterMemoryLedgerPanel
+            tables={activeSession.memoryTables ?? []}
+            enabled={Boolean(activeSession.memoryTableEnabled)}
+            autoExtract={activeSession.memoryTableAutoExtract ?? true}
+            updateMode={
+              activeSession.memoryTableUpdateMode ??
+              (activeSession.memoryTableAutoExtract === false ? "manual" : "sidecar")
+            }
+            busy={savingMemoryTables}
+            refreshing={refreshingMemoryTables}
+            onUpdate={onUpdateMemoryTables}
+            onRefreshWithAi={onRefreshMemoryTables}
+          />
+        </div>
       ) : notesTab === "chronicles" ? (
         <div className="flex-1 min-h-0 overflow-y-auto space-y-4 p-4 text-[12px]">
           <div className="border-b border-[#DECBA8] pb-3 space-y-2.5">
@@ -765,10 +938,263 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
               className="grimoire-ledger-area font-serif resize-y"
             />
           </div>
+
+          {(onUpdateSessionCast ||
+            availableGuestCards ||
+            guestCardIds ||
+            speakerVoiceMap) && (
+            <div className="space-y-2.5 border-t border-[#DECBA8] pt-3">
+              <button
+                type="button"
+                aria-expanded={castSectionOpen}
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  setCastSectionOpen((prev) => !prev);
+                }}
+                className="grimoire-section-rule w-full justify-between cursor-pointer text-left"
+              >
+                <div className="flex items-center gap-2">
+                  <span>IV</span>
+                  <span>同场客串与声线分配</span>
+                </div>
+                <div className="flex items-center gap-2 font-normal text-[10.5px] text-[#7D6A50]">
+                  {(currentGuestIds.length > 0 || voiceMapEntries.length > 0) && (
+                    <span className="tabular-nums text-[#7A2A34]">
+                      客串 {currentGuestIds.length}/3 · 声线 {voiceMapEntries.length}
+                    </span>
+                  )}
+                  <span>{castSectionOpen ? "收起 ▴" : "展开 ▾"}</span>
+                </div>
+              </button>
+
+              {castSectionOpen && (
+                <div className="space-y-3.5 pt-1">
+                  {/* Read-only Guest Cards (max 3) */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-[#3E2F20]">
+                        同场客串角色（最多 3 位）
+                      </span>
+                      <span className="font-mono text-[10.5px] text-[#8E6F42]">
+                        {currentGuestIds.length}/3
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] leading-relaxed text-[#7A5B3A] bg-[#F4EAD8]/75 border border-[#C9B38C]/50 rounded-[3px] px-2.5 py-1.5">
+                      只读客串档案注入 @D2，不影响主卡状态栏/MVU
+                    </p>
+
+                    {selectableGuestCards.length === 0 ? (
+                      <div className="border border-dashed border-[#D6C19B] bg-[#FBF6EA]/70 px-3 py-2.5 text-[11px] text-[#7F6B51]">
+                        藏书架中暂无其他角色卡可供客串，导入更多角色卡后可在此勾选。
+                      </div>
+                    ) : (
+                      <div className="max-h-40 overflow-y-auto divide-y divide-[#E2D0B0]/70 rounded-[4px] border border-[#D8C29B]/80 bg-[#FBF6EA]/60">
+                        {selectableGuestCards.map((card) => {
+                          const checked = currentGuestIds.includes(card.id);
+                          const disabledToggle =
+                            !onUpdateSessionCast ||
+                            savingCast ||
+                            (!checked && currentGuestIds.length >= 3);
+                          return (
+                            <div
+                              key={card.id}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] ${
+                                disabledToggle && !checked ? "opacity-55" : ""
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <GrimoireCheckbox
+                                  checked={checked}
+                                  disabled={disabledToggle}
+                                  onChange={() => void handleToggleGuestCard(card.id)}
+                                  ariaLabel={`客串角色 ${card.name}`}
+                                  className="shrink-0"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={disabledToggle}
+                                  onClick={() => void handleToggleGuestCard(card.id)}
+                                  className="truncate text-left text-[#2F231D] cursor-pointer disabled:cursor-not-allowed"
+                                  title={card.name}
+                                >
+                                  {card.name}
+                                </button>
+                              </div>
+                              {card.voiceBinding?.model && (
+                                <span
+                                  className="grimoire-stamp shrink-0 !py-0 !px-1.5 !text-[9.5px]"
+                                  title={`角色卡自带声线：${card.voiceBinding.model}`}
+                                >
+                                  声线
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Speaker -> Voice Map */}
+                  <div className="space-y-2 border-t border-[#E2D0B0]/85 pt-2.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-[#3E2F20]">角色声线分配表</span>
+                      <span className="text-[10px] text-[#8A7455]">
+                        多角色配音开启时按说话人匹配
+                      </span>
+                    </div>
+
+                    {voiceMapEntries.length === 0 ? (
+                      <div className="border border-dashed border-[#D6C19B] bg-[#FBF6EA]/70 px-3 py-2 text-[11px] text-[#7F6B51]">
+                        尚未指定角色声线。可为玩家名设为「静音跳过 (mute)」，或为常驻 NPC 固定 Kokoro 声线。
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[#E2D0B0]/70 rounded-[4px] border border-[#D8C29B]/80 bg-[#FBF6EA]/60">
+                        {voiceMapEntries.map(([speaker, voice]) => {
+                          const isEditing = editingSpeakerKey === speaker;
+                          return (
+                            <div
+                              key={speaker}
+                              className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 text-[11px]"
+                            >
+                              {isEditing ? (
+                                <>
+                                  <input
+                                    type="text"
+                                    value={editingSpeakerNameDraft}
+                                    onChange={(e) => setEditingSpeakerNameDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        void handleSaveSpeakerEdit(speaker);
+                                      } else if (e.key === "Escape") {
+                                        setEditingSpeakerKey(null);
+                                      }
+                                    }}
+                                    className="grimoire-ledger-input min-w-0 flex-1 !py-0.5 !text-[11px]"
+                                    placeholder="说话人姓名"
+                                  />
+                                  <select
+                                    value={editingSpeakerVoiceDraft}
+                                    onChange={(e) => setEditingSpeakerVoiceDraft(e.target.value)}
+                                    className="grimoire-ledger-input !w-auto !py-0.5 !text-[11px]"
+                                  >
+                                    {renderVoiceSelectOptions(editingSpeakerVoiceDraft)}
+                                  </select>
+                                  <GrimoireButton
+                                    variant="seal"
+                                    size="xs"
+                                    disabled={savingCast || !editingSpeakerNameDraft.trim()}
+                                    onClick={() => void handleSaveSpeakerEdit(speaker)}
+                                  >
+                                    保存
+                                  </GrimoireButton>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingSpeakerKey(null)}
+                                    className="text-[10.5px] text-[#7D6A50] hover:text-[#2F231D] cursor-pointer"
+                                  >
+                                    取消
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <span
+                                    className="min-w-0 flex-1 truncate font-medium text-[#2F231D]"
+                                    title={speaker}
+                                  >
+                                    {speaker}
+                                  </span>
+                                  <select
+                                    value={voice}
+                                    disabled={!onUpdateSessionCast || savingCast}
+                                    onChange={(e) =>
+                                      void handleChangeSpeakerVoice(speaker, e.target.value)
+                                    }
+                                    aria-label={`${speaker} 的声线`}
+                                    className="grimoire-ledger-input !w-auto max-w-[155px] !py-0.5 !text-[11px]"
+                                  >
+                                    {renderVoiceSelectOptions(voice)}
+                                  </select>
+                                  {onUpdateSessionCast && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={savingCast}
+                                        onClick={() => {
+                                          theaterFoley.playClick("soft");
+                                          setEditingSpeakerKey(speaker);
+                                          setEditingSpeakerNameDraft(speaker);
+                                          setEditingSpeakerVoiceDraft(voice);
+                                        }}
+                                        className="shrink-0 text-[10.5px] text-[#6E5941] hover:text-[#2F231D] hover:underline cursor-pointer disabled:opacity-45"
+                                        title="编辑说话人名称与声线"
+                                      >
+                                        编辑
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={savingCast}
+                                        onClick={() => void handleRemoveSpeakerVoice(speaker)}
+                                        className="shrink-0 text-[11px] text-[#9E3B49] hover:underline cursor-pointer disabled:opacity-45"
+                                        title="移除此声线分配"
+                                      >
+                                        ✕
+                                      </button>
+                                    </>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {onUpdateSessionCast && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <input
+                          type="text"
+                          value={newSpeakerName}
+                          disabled={savingCast}
+                          onChange={(e) => setNewSpeakerName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void handleAddSpeakerVoice();
+                            }
+                          }}
+                          placeholder="说话人名（如：店老板 / 旅人）"
+                          className="grimoire-ledger-input min-w-[120px] flex-1 !py-1 !text-[11px]"
+                        />
+                        <select
+                          value={newSpeakerVoice}
+                          disabled={savingCast}
+                          onChange={(e) => setNewSpeakerVoice(e.target.value)}
+                          aria-label="选择声线预设"
+                          className="grimoire-ledger-input !w-auto max-w-[150px] !py-1 !text-[11px]"
+                        >
+                          {renderVoiceSelectOptions(newSpeakerVoice)}
+                        </select>
+                        <GrimoireButton
+                          variant="parchment"
+                          size="xs"
+                          disabled={savingCast || !newSpeakerName.trim()}
+                          onClick={() => void handleAddSpeakerVoice()}
+                        >
+                          + 添加
+                        </GrimoireButton>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
-      {notesTab !== "tables" && (
+      {notesTab !== "tables" && notesTab !== "analyzer" && (
         <div className="flex items-center justify-between gap-2 border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-4 py-2.5">
           <button
             type="button"

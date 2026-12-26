@@ -137,12 +137,18 @@ impl SemanticMemoryRetriever {
     /// Read from the in-memory cache, scoping the read guard to this call so it
     /// can never overlap a later write acquisition on the same lock.
     fn cache_get(&self, key: &str) -> Option<SharedEmbedding> {
-        self.embedding_cache.read().unwrap().get(key)
+        self.embedding_cache
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(key)
     }
 
     /// Insert into the in-memory cache, scoping the write guard to this call.
     fn cache_put(&self, key: String, value: SharedEmbedding) {
-        self.embedding_cache.write().unwrap().insert(key, value);
+        self.embedding_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key, value);
     }
 
     /// Discard embeddings that can be reconstructed from the durable database

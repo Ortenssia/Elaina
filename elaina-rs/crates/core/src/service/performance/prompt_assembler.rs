@@ -18,13 +18,12 @@ use crate::service::performance::cbs_macros::{
 use crate::service::performance::ejs_template::EjsEvalSession;
 use crate::service::performance::history_rag::RecalledHistoryExcerpt;
 use crate::service::performance::memory_table::{
-    build_memory_table_update_protocol, format_memory_tables_for_prompt, strip_memory_table_tags,
-    TheaterMemoryTable,
+    build_memory_table_update_protocol, build_memory_table_update_protocol_with_mvu,
+    format_memory_tables_for_prompt, format_mvu_readonly_context_for_ledger,
+    strip_memory_table_tags, TheaterMemoryTable,
 };
 use crate::service::performance::mvu_engine::strip_mvu_tags_for_display_and_history;
-use crate::service::performance::regex_engine::{
-    apply_regex_scripts, apply_regex_scripts_with_context,
-};
+use crate::service::performance::regex_engine::apply_regex_scripts_with_context;
 use crate::service::performance::scene_compiler::clean_opening_speech_text;
 /// Estimate real BPE token count using cached `tiktoken_rs` (`o200k_base` via `gpt-4o`),
 /// falling back to a conservative UTF-8 char estimate only for oversized >128 KiB single blobs.
@@ -49,11 +48,13 @@ pub struct AttributedLoreHit {
     pub hit: LorebookMatch,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct HistoryTurnPair {
     pub node_id: Option<String>,
     pub user_text: Option<String>,
     pub assistant_text: String,
+    /// Optional base64 `data:image/...` URLs attached to this turn's user message.
+    pub attachments: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +69,99 @@ struct DraftMessage {
     role: PromptRole,
     source: String,
     content: String,
+    attachments: Vec<String>,
+    cached_tokens: Option<usize>,
+    /// True ONLY for chat-history turns and the current user message (which already ran
+    /// `UserInput`/`AiOutput` regexes and participate in SillyTavern chat depth numbering).
+    from_chat_history: bool,
+}
+
+impl DraftMessage {
+    fn new(role: PromptRole, source: String, content: String) -> Self {
+        Self {
+            role,
+            source,
+            content,
+            attachments: Vec::new(),
+            cached_tokens: None,
+            from_chat_history: false,
+        }
+    }
+
+    fn new_with_attachments(
+        role: PromptRole,
+        source: String,
+        content: String,
+        attachments: Vec<String>,
+    ) -> Self {
+        Self {
+            role,
+            source,
+            content,
+            attachments,
+            cached_tokens: None,
+            from_chat_history: false,
+        }
+    }
+
+    fn new_chat(role: PromptRole, source: String, content: String) -> Self {
+        Self {
+            role,
+            source,
+            content,
+            attachments: Vec::new(),
+            cached_tokens: None,
+            from_chat_history: true,
+        }
+    }
+
+    fn new_chat_with_attachments(
+        role: PromptRole,
+        source: String,
+        content: String,
+        attachments: Vec<String>,
+    ) -> Self {
+        Self {
+            role,
+            source,
+            content,
+            attachments,
+            cached_tokens: None,
+            from_chat_history: true,
+        }
+    }
+
+    fn token_count_with_overhead(&mut self) -> usize {
+        if let Some(toks) = self.cached_tokens {
+            toks
+        } else {
+            let image_toks = self.attachments.len().saturating_mul(256);
+            let toks = estimate_prompt_tokens(&self.content)
+                .saturating_add(4)
+                .saturating_add(image_toks);
+            self.cached_tokens = Some(toks);
+            toks
+        }
+    }
+}
+
+fn find_pre_history_boundary_idx(pre_history: &[DraftMessage]) -> Option<usize> {
+    pre_history.iter().position(|m| {
+        m.content.contains("<<<|catgodml|historyStart>>>")
+            || m.content.contains("catgodml|historyStart")
+            || m.content.contains("<historyStart>")
+    })
+}
+
+fn insert_into_pre_history_before_history_boundary(
+    pre_history: &mut Vec<DraftMessage>,
+    msg: DraftMessage,
+) {
+    if let Some(boundary_idx) = find_pre_history_boundary_idx(pre_history) {
+        pre_history.insert(boundary_idx, msg);
+    } else {
+        pre_history.push(msg);
+    }
 }
 
 struct DepthInjection {
@@ -76,6 +170,30 @@ struct DepthInjection {
     role: PromptRole,
     source: String,
     content: String,
+    cached_tokens: Option<usize>,
+}
+
+impl DepthInjection {
+    fn new(depth: usize, order: i32, role: PromptRole, source: String, content: String) -> Self {
+        Self {
+            depth,
+            order,
+            role,
+            source,
+            content,
+            cached_tokens: None,
+        }
+    }
+
+    fn token_count_with_overhead(&mut self) -> usize {
+        if let Some(toks) = self.cached_tokens {
+            toks
+        } else {
+            let toks = estimate_prompt_tokens(&self.content).saturating_add(4);
+            self.cached_tokens = Some(toks);
+            toks
+        }
+    }
 }
 
 pub struct PromptAssemblyInput<'a> {
@@ -108,6 +226,12 @@ pub struct PromptAssemblyInput<'a> {
     pub inject_typography_guide: bool,
     pub history_window_anchor_node_id: Option<&'a str>,
     pub sink_green_light_to_tail: bool,
+    /// Optional base64 `data:image/...` URLs attached to the current user message.
+    pub current_user_attachments: &'a [String],
+    /// Ephemeral `@D0` system injections for this turn (e.g. TRPG `/roll` outcomes).
+    pub extra_d0_injections: &'a [String],
+    /// Read-only co-star character dossiers `(name, bio)` injected at `@D2`.
+    pub guest_character_bios: &'a [(String, String)],
 }
 
 /// Resolve effective lorebook placement for prompt assembly.
@@ -383,9 +507,13 @@ pub fn assemble_theater_prompt(
                             ejs_count: &mut usize,
                             roll_seq: &mut usize|
      -> String {
-        let after_ejs = if raw.contains("<%") {
+        // Expand CBS macros BEFORE EJS within the same block so `{{setvar}}` mutations are
+        // visible to subsequent `<% getvar(...) %>` calls and untaken `{{#if false}}<% ... %>{{/if}}`
+        // branches are pruned before EJS evaluates them.
+        let after_cbs = expand_cbs_macros_stateful_with_seq(raw, cbs_ctx, cbs_state, roll_seq);
+        if after_cbs.contains("<%") {
             let res = ejs_session.evaluate_with_globals(
-                raw,
+                &after_cbs,
                 cbs_state.local_vars,
                 cbs_state.global_vars,
             );
@@ -393,11 +521,15 @@ pub fn assemble_theater_prompt(
                 *ejs_count += 1;
             }
             warnings.extend(res.warnings);
-            res.output
+            // If EJS (e.g. `getwi(...)`) dynamically emitted new CBS/angle macros, expand them too.
+            if res.output.contains("{{") || res.output.contains('<') {
+                expand_cbs_macros_stateful_with_seq(&res.output, cbs_ctx, cbs_state, roll_seq)
+            } else {
+                res.output
+            }
         } else {
-            raw.to_string()
-        };
-        expand_cbs_macros_stateful_with_seq(&after_ejs, cbs_ctx, cbs_state, roll_seq)
+            after_cbs
+        }
     };
 
     // Pre-partition lorebook hits by effective placement and sort deterministically by
@@ -447,12 +579,12 @@ pub fn assemble_theater_prompt(
         }
     };
 
-    // Prepare protocol framing block.
-    // For user-imported SillyTavern presets (`!preset.builtin` in DirectNarrative mode),
-    // preserve token 0 of the preset's own system prompt untouched and avoid injecting
-    // conflicting end-of-turn stage tag mandates.
+    // Prepare protocol framing block governed by `caps.inject_stage_protocol`
+    // (or `DirectorNdjson` wire mode) so external SillyTavern presets preserve Token 0
+    // untouched unless explicitly opting into host stage-tag protocols.
+    let caps = preset.effective_capabilities();
     let protocol_block =
-        if preset.builtin || preset.output_mode == OutputProtocolMode::DirectorNdjson {
+        if caps.inject_stage_protocol || preset.output_mode == OutputProtocolMode::DirectorNdjson {
             build_protocol_instruction(preset.output_mode, &card.name, input.voice_lang)
         } else {
             String::new()
@@ -471,14 +603,14 @@ pub fn assemble_theater_prompt(
     let mut saw_post_history = false;
 
     if !protocol_block.is_empty() {
-        pre_history.push(DraftMessage {
-            role: PromptRole::System,
-            source: match preset.output_mode {
+        pre_history.push(DraftMessage::new(
+            PromptRole::System,
+            match preset.output_mode {
                 OutputProtocolMode::DirectNarrative => "演出标签协议（直出模式）".into(),
                 OutputProtocolMode::DirectorNdjson => "NDJSON 导演协议".into(),
             },
-            content: protocol_block,
-        });
+            protocol_block,
+        ));
     }
 
     for block in &preset.prompts {
@@ -490,11 +622,18 @@ pub fn assemble_theater_prompt(
             saw_history_marker = true;
             continue;
         }
+        // Skip builtin `typography_guide` in DirectorNdjson mode (pure-JSON NDJSON output
+        // conflicts with Markdown/punctuation rules) and when `inject_typography_guide` is off.
+        if ident == "typography_guide"
+            && (preset.output_mode == OutputProtocolMode::DirectorNdjson
+                || (preset.builtin && !input.inject_typography_guide))
+        {
+            continue;
+        }
 
-        // Imported SillyTavern presets (`!preset.builtin`) author their own XML/Markdown framing
-        // around anchor markers (`worldInfoBefore`, `charDescription`, etc.). Only emit synthetic
-        // Chinese Markdown headers for Elaina's builtin presets so imported presets stay 100% raw.
-        let use_builtin_headers = preset.builtin;
+        // Only emit synthetic Chinese Markdown headers around anchor markers when
+        // `caps.wrap_marker_headers` is enabled so imported ST presets stay 100% raw.
+        let use_builtin_headers = caps.wrap_marker_headers;
         let resolved_content = match ident {
             "worldInfoBefore" => {
                 saw_wi_before = true;
@@ -693,15 +832,6 @@ pub fn assemble_theater_prompt(
             }
             "postHistory" => {
                 saw_post_history = true;
-                let char_post_history = cached_char_post_history.get_or_insert_with(|| {
-                    expand_field(
-                        &card.post_history_instructions,
-                        cbs_state,
-                        &mut warnings,
-                        &mut ejs_eval_count,
-                        &mut cbs_roll_seq,
-                    )
-                });
                 let custom = expand_field(
                     &block.content,
                     cbs_state,
@@ -710,8 +840,19 @@ pub fn assemble_theater_prompt(
                     &mut cbs_roll_seq,
                 );
                 let mut parts = Vec::new();
-                if !char_post_history.trim().is_empty() {
-                    parts.push(char_post_history.trim().to_string());
+                if !block.forbid_overrides {
+                    let char_post_history = cached_char_post_history.get_or_insert_with(|| {
+                        expand_field(
+                            &card.post_history_instructions,
+                            cbs_state,
+                            &mut warnings,
+                            &mut ejs_eval_count,
+                            &mut cbs_roll_seq,
+                        )
+                    });
+                    if !char_post_history.trim().is_empty() {
+                        parts.push(char_post_history.trim().to_string());
+                    }
                 }
                 if !custom.trim().is_empty() {
                     parts.push(custom.trim().to_string());
@@ -732,19 +873,15 @@ pub fn assemble_theater_prompt(
         }
 
         if block.injection_position == InjectionPosition::InChat {
-            depth_injections.push(DepthInjection {
-                depth: block.injection_depth,
-                order: block.injection_order,
-                role: block.role,
-                source: format!("预设「{}」@D{}", block.name, block.injection_depth),
-                content: resolved_content,
-            });
+            depth_injections.push(DepthInjection::new(
+                block.injection_depth,
+                block.injection_order,
+                block.role,
+                format!("预设「{}」@D{}", block.name, block.injection_depth),
+                resolved_content,
+            ));
         } else {
-            let msg = DraftMessage {
-                role: block.role,
-                source: block.name.clone(),
-                content: resolved_content,
-            };
+            let msg = DraftMessage::new(block.role, block.name.clone(), resolved_content);
             if saw_history_marker {
                 post_history_rel.push(msg);
             } else {
@@ -755,8 +892,9 @@ pub fn assemble_theater_prompt(
 
     // Optional user-enabled semantic punctuation guide for imported/external presets that do not
     // ship their own `『』`/`【】` marking instructions. Inserted into the leading static system
-    // prefix (before any user/assistant anchors) so cloud Prompt Cache remains stable across turns.
-    if input.inject_typography_guide {
+    // prefix (before any user/assistant anchors and before `<<<|catgodml|historyStart>>>`) so
+    // cloud Prompt Cache remains stable across turns and CatGodML phase classification stays intact.
+    if input.inject_typography_guide && preset.output_mode != OutputProtocolMode::DirectorNdjson {
         let already_guided = preset.prompts.iter().any(|b| {
             b.enabled
                 && (b.identifier == "typography_guide"
@@ -764,15 +902,18 @@ pub fn assemble_theater_prompt(
                     || b.content.contains("『...』"))
         });
         if !already_guided {
-            let guide_msg = DraftMessage {
-                role: PromptRole::System,
-                source: "墨韵标点排版约定（可选注入）".into(),
-                content: "排版约定（与原有叙事及状态栏格式规则并行，切勿破坏任何标签或状态栏）：角色说出口的台词用“”或「」包裹；动作神态与心理描写可用（）或 *斜体*；剧情中的关键物品、道具、法术或专有名词用『』标出；地点或场景切换抬头可用【】单独成行。".into(),
-            };
-            let insert_idx = pre_history
+            let guide_msg = DraftMessage::new(
+                PromptRole::System,
+                "墨韵标点排版约定（可选注入）".into(),
+                "排版约定（与原有叙事及状态栏格式规则并行，切勿破坏任何标签或状态栏）：角色说出口的台词用“”或「」包裹；动作神态与心理描写可用（）或 *斜体*；剧情中的关键物品、道具、法术或专有名词用『』标出；地点或场景切换抬头可用【】单独成行。".into(),
+            );
+            let non_sys_idx = pre_history
                 .iter()
                 .position(|m| m.role != PromptRole::System)
                 .unwrap_or(pre_history.len());
+            let boundary_idx =
+                find_pre_history_boundary_idx(&pre_history).unwrap_or(pre_history.len());
+            let insert_idx = non_sys_idx.min(boundary_idx);
             pre_history.insert(insert_idx, guide_msg);
         }
     }
@@ -791,15 +932,18 @@ pub fn assemble_theater_prompt(
         if !expanded_persona.trim().is_empty() {
             let pname = input.user_persona_name.trim();
             let label = if pname.is_empty() { cbs_ctx.user_name } else { pname };
-            pre_history.push(DraftMessage {
-                role: PromptRole::System,
-                source: format!("玩家人设 · {label}"),
-                content: if preset.builtin {
-                    format!("# 玩家人设档案 · {label}\n{}", expanded_persona.trim())
-                } else {
-                    expanded_persona.trim().to_string()
-                },
-            });
+            insert_into_pre_history_before_history_boundary(
+                &mut pre_history,
+                DraftMessage::new(
+                    PromptRole::System,
+                    format!("玩家人设 · {label}"),
+                    if caps.wrap_marker_headers {
+                        format!("# 玩家人设档案 · {label}\n{}", expanded_persona.trim())
+                    } else {
+                        expanded_persona.trim().to_string()
+                    },
+                ),
+            );
         }
     }
     if !saw_wi_before {
@@ -841,15 +985,18 @@ pub fn assemble_theater_prompt(
             parts.join("\n\n")
         });
         if !lore_before_text.is_empty() {
-            pre_history.push(DraftMessage {
-                role: PromptRole::System,
-                source: "世界书（角色前）".into(),
-                content: if preset.builtin {
-                    format!("# 世界观设定\n{lore_before_text}")
-                } else {
-                    lore_before_text.clone()
-                },
-            });
+            insert_into_pre_history_before_history_boundary(
+                &mut pre_history,
+                DraftMessage::new(
+                    PromptRole::System,
+                    "世界书（角色前）".into(),
+                    if caps.wrap_marker_headers {
+                        format!("# 世界观设定\n{lore_before_text}")
+                    } else {
+                        lore_before_text.clone()
+                    },
+                ),
+            );
         }
     }
     if !saw_wi_after {
@@ -891,15 +1038,18 @@ pub fn assemble_theater_prompt(
             parts.join("\n\n")
         });
         if !lore_after_text.is_empty() {
-            pre_history.push(DraftMessage {
-                role: PromptRole::System,
-                source: "世界书（命中典籍）".into(),
-                content: if preset.builtin {
-                    format!("# 本轮命中世界书\n{lore_after_text}")
-                } else {
-                    lore_after_text.clone()
-                },
-            });
+            insert_into_pre_history_before_history_boundary(
+                &mut pre_history,
+                DraftMessage::new(
+                    PromptRole::System,
+                    "世界书（命中典籍）".into(),
+                    if caps.wrap_marker_headers {
+                        format!("# 本轮命中世界书\n{lore_after_text}")
+                    } else {
+                        lore_after_text.clone()
+                    },
+                ),
+            );
         }
     }
     // Expand `@D` depth-injected lorebook entries in deterministic `(Reverse(depth), order, id)` order
@@ -935,17 +1085,17 @@ pub fn assemble_theater_prompt(
             score: item.hit.score,
             chars: wi_rx.output.chars().count(),
         });
-        depth_injections.push(DepthInjection {
-            depth: *effective_depth,
-            order: item.hit.order,
-            role: item.hit.role,
-            source: if *sunk_to_tail {
+        depth_injections.push(DepthInjection::new(
+            *effective_depth,
+            item.hit.order,
+            item.hit.role,
+            if *sunk_to_tail {
                 format!("世界书「{}」@D{}（绿灯沉底）", item.hit.name, effective_depth)
             } else {
                 format!("世界书「{}」@D{}", item.hit.name, effective_depth)
             },
-            content: wi_rx.output,
-        });
+            wi_rx.output,
+        ));
     }
     if !input.companion_facts.is_empty() {
         let joined = input
@@ -954,25 +1104,29 @@ pub fn assemble_theater_prompt(
             .map(|f| format!("- {f}"))
             .collect::<Vec<_>>()
             .join("\n");
-        pre_history.push(DraftMessage {
-            role: PromptRole::System,
-            source: "主伴侣共享记忆".into(),
-            content: format!("# 与主伴侣共享的长期记忆参考\n{joined}"),
-        });
+        insert_into_pre_history_before_history_boundary(
+            &mut pre_history,
+            DraftMessage::new(
+                PromptRole::System,
+                "主伴侣共享记忆".into(),
+                format!("# 与主伴侣共享的长期记忆参考\n{joined}"),
+            ),
+        );
     }
-    // Only inject synthetic `当前舞台状态` for builtin presets or NDJSON director mode;
-    // sink it to `@D1` (order 84, right before history RAG `@D1` at 86 and Memory Ledger `@D1` at 88)
-    // so per-turn scene/lighting/weather changes never bust the static pre-history + history KV cache.
-    if (preset.builtin || preset.output_mode == OutputProtocolMode::DirectorNdjson)
+    // Only inject synthetic `当前舞台状态` when `caps.inject_stage_protocol` is enabled
+    // or in NDJSON director mode; sink it to `@D1` (order 84, right before history RAG `@D1`
+    // at 86 and Memory Ledger `@D1` at 88) so per-turn scene/lighting/weather changes never
+    // bust the static pre-history + history KV cache.
+    if (caps.inject_stage_protocol || preset.output_mode == OutputProtocolMode::DirectorNdjson)
         && !input.stage_state_note.trim().is_empty()
     {
-        depth_injections.push(DepthInjection {
-            depth: 1,
-            order: 84,
-            role: PromptRole::System,
-            source: "当前舞台状态 (@D1)".into(),
-            content: input.stage_state_note.trim().to_string(),
-        });
+        depth_injections.push(DepthInjection::new(
+            1,
+            84,
+            PromptRole::System,
+            "当前舞台状态 (@D1)".into(),
+            input.stage_state_note.trim().to_string(),
+        ));
     }
     let expanded_story_summary = expand_field(
         input.story_summary,
@@ -982,11 +1136,14 @@ pub fn assemble_theater_prompt(
         &mut cbs_roll_seq,
     );
     if !expanded_story_summary.trim().is_empty() {
-        pre_history.push(DraftMessage {
-            role: PromptRole::System,
-            source: "前情提要 (Story Summary)".into(),
-            content: format!("# 前情提要（长期剧情摘要）\n{}", expanded_story_summary.trim()),
-        });
+        insert_into_pre_history_before_history_boundary(
+            &mut pre_history,
+            DraftMessage::new(
+                PromptRole::System,
+                "前情提要 (Story Summary)".into(),
+                format!("# 前情提要（长期剧情摘要）\n{}", expanded_story_summary.trim()),
+            ),
+        );
     }
     if input.memory_table_enabled && !input.memory_tables.is_empty() {
         let md_tables =
@@ -995,26 +1152,38 @@ pub fn assemble_theater_prompt(
             // Inject at `@D1` (after all historical turns, right before current user turn) so
             // sidecar table updates NEVER invalidate the Prompt Cache prefix of earlier turns
             // while giving the model maximum recency focus on outfits, map exits, and inventory.
-            depth_injections.push(DepthInjection {
-                depth: 1,
-                order: 88,
-                role: PromptRole::System,
-                source: "结构化记忆表册 (Memory Ledger @D1)".into(),
-                content: format!(
+            depth_injections.push(DepthInjection::new(
+                1,
+                88,
+                PromptRole::System,
+                "结构化记忆表册 (Memory Ledger @D1)".into(),
+                format!(
                     "# 结构化记忆表册（当前最新场景、地图、人物状态与背包事实，写作时须严格对齐细节）\n{md_tables}"
                 ),
-            });
+            ));
         }
         if input.memory_table_auto_extract {
-            let proto = build_memory_table_update_protocol(input.memory_tables);
+            let active_mvu_stat = input.stat_data.or(cbs_state.stat_data);
+            let mvu_ctx = active_mvu_stat
+                .map(format_mvu_readonly_context_for_ledger)
+                .unwrap_or_default();
+            let proto = if !mvu_ctx.is_empty() {
+                build_memory_table_update_protocol_with_mvu(
+                    input.memory_tables,
+                    true,
+                    Some(&mvu_ctx),
+                )
+            } else {
+                build_memory_table_update_protocol(input.memory_tables)
+            };
             if !proto.trim().is_empty() {
-                depth_injections.push(DepthInjection {
-                    depth: 0,
-                    order: 92,
-                    role: PromptRole::System,
-                    source: "记忆表册自动更新协议 @D0".into(),
-                    content: proto,
-                });
+                depth_injections.push(DepthInjection::new(
+                    0,
+                    92,
+                    PromptRole::System,
+                    "记忆表册自动更新协议 @D0".into(),
+                    proto,
+                ));
             }
         }
     }
@@ -1025,16 +1194,16 @@ pub fn assemble_theater_prompt(
         }
         // Sink per-turn history RAG excerpts to `@D1` (order 86, between stage state 84 and
         // Memory Ledger 88) so dynamic RAG hits never invalidate pre-history or history KV cache.
-        depth_injections.push(DepthInjection {
-            depth: 1,
-            order: 86,
-            role: PromptRole::System,
-            source: format!("远古剧情精准召回 (RAG · {} 段 @D1)", input.recalled_memories.len()),
-            content: format!(
+        depth_injections.push(DepthInjection::new(
+            1,
+            86,
+            PromptRole::System,
+            format!("远古剧情精准召回 (RAG · {} 段 @D1)", input.recalled_memories.len()),
+            format!(
                 "# 远古剧情精准召回（当前时间线历史原文片段，供细节核对）\n{}",
                 lines.join("\n\n")
             ),
-        });
+        ));
         applied_regex_names.push(format!(
             "历史精准召回 (RAG · {} 段)",
             input.recalled_memories.len()
@@ -1048,13 +1217,13 @@ pub fn assemble_theater_prompt(
         &mut cbs_roll_seq,
     );
     if !expanded_author_note.trim().is_empty() {
-        depth_injections.push(DepthInjection {
-            depth: input.author_note_depth,
-            order: 85,
-            role: input.author_note_role,
-            source: format!("作者注释 (@D{})", input.author_note_depth),
-            content: format!("[Author's Note]\n{}", expanded_author_note.trim()),
-        });
+        depth_injections.push(DepthInjection::new(
+            input.author_note_depth,
+            85,
+            input.author_note_role,
+            format!("作者注释 (@D{})", input.author_note_depth),
+            format!("[Author's Note]\n{}", expanded_author_note.trim()),
+        ));
     }
     if !saw_post_history {
         let char_post_history = cached_char_post_history.get_or_insert_with(|| {
@@ -1067,13 +1236,72 @@ pub fn assemble_theater_prompt(
             )
         });
         if !char_post_history.trim().is_empty() {
-            depth_injections.push(DepthInjection {
-                depth: 0,
-                order: 95,
-                role: PromptRole::System,
-                source: "角色卡 Post-History @D0".into(),
-                content: char_post_history.clone(),
-            });
+            depth_injections.push(DepthInjection::new(
+                0,
+                95,
+                PromptRole::System,
+                "角色卡 Post-History @D0".into(),
+                char_post_history.clone(),
+            ));
+        }
+    }
+    if !input.guest_character_bios.is_empty() {
+        let mut guest_sections = Vec::new();
+        for (guest_name, guest_bio) in input.guest_character_bios {
+            let clean_name = guest_name.trim();
+            let expanded_bio = expand_field(
+                guest_bio,
+                cbs_state,
+                &mut warnings,
+                &mut ejs_eval_count,
+                &mut cbs_roll_seq,
+            );
+            let clean_bio = expanded_bio.trim();
+            if clean_name.is_empty() && clean_bio.is_empty() {
+                continue;
+            }
+            if clean_bio.is_empty() {
+                guest_sections.push(format!("## {clean_name}"));
+            } else {
+                guest_sections.push(format!("## {clean_name}\n{clean_bio}"));
+            }
+        }
+        if !guest_sections.is_empty() {
+            depth_injections.push(DepthInjection::new(
+                2,
+                80,
+                PromptRole::System,
+                format!("同场客串角色档案 ({} 位 @D2)", guest_sections.len()),
+                format!(
+                    "# 同场客串角色档案（只读参考；主控角色「{}」与 MVU 状态栏仍以主卡为准）\n\n{}",
+                    card.name,
+                    guest_sections.join("\n\n")
+                ),
+            ));
+        }
+    }
+    if !input.extra_d0_injections.is_empty() {
+        for (idx, raw_inj) in input.extra_d0_injections.iter().enumerate() {
+            let trimmed = raw_inj.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let expanded = expand_field(
+                trimmed,
+                cbs_state,
+                &mut warnings,
+                &mut ejs_eval_count,
+                &mut cbs_roll_seq,
+            );
+            if !expanded.trim().is_empty() {
+                depth_injections.push(DepthInjection::new(
+                    0,
+                    97,
+                    PromptRole::System,
+                    format!("本轮附加事件注入 (@D0 #{})", idx + 1),
+                    expanded.trim().to_string(),
+                ));
+            }
         }
     }
     if let Some(raw_guide) = input
@@ -1089,16 +1317,16 @@ pub fn assemble_theater_prompt(
             &mut cbs_roll_seq,
         );
         if !expanded_guide.trim().is_empty() {
-            depth_injections.push(DepthInjection {
-                depth: 0,
-                order: 99,
-                role: PromptRole::System,
-                source: "本轮导演引导 (Guided OOC @D0)".into(),
-                content: format!(
+            depth_injections.push(DepthInjection::new(
+                0,
+                99,
+                PromptRole::System,
+                "本轮导演引导 (Guided OOC @D0)".into(),
+                format!(
                     "[本轮导演引导 · 仅对当前这一幕生效，请自然融入叙事，切勿在正文中直接提及本指令]\n{}",
                     expanded_guide.trim()
                 ),
-            });
+            ));
         }
     }
 
@@ -1120,18 +1348,33 @@ pub fn assemble_theater_prompt(
         &mut cbs_roll_seq,
     );
 
-    // Real BPE token-aware budget calculation for history messages (removes 5x CJK/Latin distortion).
-    let fixed_tokens: usize = pre_history
+    // Real BPE token-aware budget calculation for history messages (caches per-message counts
+    // on `DraftMessage`/`DepthInjection` to avoid repeated `tiktoken_rs` passes later).
+    let current_attachments: Vec<String> = input
+        .current_user_attachments
         .iter()
-        .chain(post_history_rel.iter())
-        .map(|m| estimate_prompt_tokens(&m.content).saturating_add(4))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let effective_user_tokens = estimate_prompt_tokens(&effective_user_text)
+        .saturating_add(4)
+        .saturating_add(current_attachments.len().saturating_mul(256));
+    let fixed_tokens: usize = pre_history
+        .iter_mut()
+        .chain(post_history_rel.iter_mut())
+        .map(DraftMessage::token_count_with_overhead)
         .sum::<usize>()
         + depth_injections
-            .iter()
-            .map(|d| estimate_prompt_tokens(&d.content).saturating_add(4))
+            .iter_mut()
+            .map(DepthInjection::token_count_with_overhead)
             .sum::<usize>()
-        + estimate_prompt_tokens(&effective_user_text).saturating_add(4);
-    let context_budget_tokens = (preset.sampling.context_budget_chars.max(4_000) / 3).max(1_024);
+        + effective_user_tokens;
+    let context_budget_tokens = preset
+        .sampling
+        .context_budget_tokens
+        .filter(|&t| t > 0)
+        .map(|t| t.max(1_024))
+        .unwrap_or_else(|| (preset.sampling.context_budget_chars.max(4_000) / 3).max(1_024));
     let output_reserve_tokens =
         compute_output_reserve_tokens(preset.sampling.max_tokens, context_budget_tokens);
     let history_token_budget = context_budget_tokens
@@ -1155,7 +1398,7 @@ pub fn assemble_theater_prompt(
     }
 
     let total_history_len = input.history.len();
-    let anchor_idx = input
+    let mut anchor_idx = input
         .history_window_anchor_node_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1165,6 +1408,40 @@ pub fn assemble_theater_prompt(
                 .iter()
                 .position(|pair| pair.node_id.as_deref() == Some(anchor))
         });
+    // Recover earlier history when a previously sticky anchor is no longer needed (e.g. user
+    // switched to a larger-budget preset or archived/deleted older turns so full history from
+    // index 0 fits comfortably within <= 82% of `history_token_budget`).
+    if let Some(a_idx) = anchor_idx {
+        if a_idx == 0 {
+            anchor_idx = None;
+        } else {
+            let full_history_tokens: usize = input
+                .history
+                .iter()
+                .map(|pair| {
+                    let mut toks = 0usize;
+                    let u = pair.user_text.as_deref().map(str::trim).unwrap_or("");
+                    if !u.is_empty() || !pair.attachments.is_empty() {
+                        toks = toks
+                            .saturating_add(estimate_prompt_tokens(u))
+                            .saturating_add(4)
+                            .saturating_add(pair.attachments.len().saturating_mul(256));
+                    }
+                    let a = pair.assistant_text.trim();
+                    if !a.is_empty() {
+                        toks = toks
+                            .saturating_add(estimate_prompt_tokens(a))
+                            .saturating_add(4);
+                    }
+                    toks
+                })
+                .sum();
+            let recovery_threshold = (history_token_budget.saturating_mul(82)) / 100;
+            if full_history_tokens <= recovery_threshold {
+                anchor_idx = None;
+            }
+        }
+    }
     let candidate_start = anchor_idx.unwrap_or(0);
 
     // Compute exact per-message SillyTavern depth (`depth = (chat.len() - 1) - msg_idx`):
@@ -1172,11 +1449,12 @@ pub fn assemble_theater_prompt(
     let candidate_slice = &input.history[candidate_start..];
     let mut msg_depths: Vec<(Option<usize>, Option<usize>)> =
         vec![(None, None); candidate_slice.len()];
-    let mut running_depth: usize = if effective_user_text.trim().is_empty() {
-        0
-    } else {
-        1
-    };
+    let mut running_depth: usize =
+        if effective_user_text.trim().is_empty() && current_attachments.is_empty() {
+            0
+        } else {
+            1
+        };
     for offset in (0..candidate_slice.len()).rev() {
         let pair = &candidate_slice[offset];
         let has_ai = !pair.assistant_text.trim().is_empty();
@@ -1184,7 +1462,8 @@ pub fn assemble_theater_prompt(
             .user_text
             .as_deref()
             .map(str::trim)
-            .is_some_and(|s| !s.is_empty());
+            .is_some_and(|s| !s.is_empty())
+            || !pair.attachments.is_empty();
         let ai_depth = if has_ai {
             let d = running_depth;
             running_depth += 1;
@@ -1202,8 +1481,35 @@ pub fn assemble_theater_prompt(
         msg_depths[offset] = (user_depth, ai_depth);
     }
 
+    // Stride-aligned batch status pruning (KV-Cache prefix lock, monotonic over absolute turn count):
+    // Compute cutoff against `total_all_stage_turns` (`hidden_archived_turns + pre_anchor + candidate`)
+    // so evicting turns via stride anchor or hiding turns via chronicles NEVER causes previously
+    // pruned turns to resurrect un-stripped.
+    const STATUS_PRUNE_STRIDE: usize = 4;
+    let pre_anchor_stage_turns = input.history[..candidate_start]
+        .iter()
+        .filter(|pair| !pair.assistant_text.trim().is_empty())
+        .count();
+    let candidate_stage_turns = candidate_slice
+        .iter()
+        .filter(|pair| !pair.assistant_text.trim().is_empty())
+        .count();
+    let abs_stage_offset = input
+        .hidden_archived_turns
+        .saturating_add(pre_anchor_stage_turns);
+    let total_all_stage_turns = abs_stage_offset.saturating_add(candidate_stage_turns);
+    let abs_strip_count = if !input.prune_old_status_blocks {
+        0
+    } else if input.keep_recent_status_turns == 0 {
+        total_all_stage_turns
+    } else {
+        (total_all_stage_turns.saturating_sub(input.keep_recent_status_turns) / STATUS_PRUNE_STRIDE)
+            * STATUS_PRUNE_STRIDE
+    };
+
     let mut rendered_turns: Vec<RenderedHistoryTurn> =
         Vec::with_capacity(candidate_slice.len());
+    let mut abs_stage_idx = abs_stage_offset;
     for (offset, pair) in candidate_slice.iter().enumerate() {
         let orig_idx = candidate_start + offset;
         let rev_idx = total_history_len.saturating_sub(1 + orig_idx);
@@ -1213,9 +1519,16 @@ pub fn assemble_theater_prompt(
         let mut turn_warnings = Vec::new();
         let mut pruned_status = false;
 
-        if let Some(u) = pair.user_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let u_trimmed = pair.user_text.as_deref().map(str::trim).unwrap_or("");
+        let pair_attachments: Vec<String> = pair
+            .attachments
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !u_trimmed.is_empty() || !pair_attachments.is_empty() {
             let rx = apply_regex_scripts_with_context(
-                u,
+                u_trimmed,
                 input.regex_scripts,
                 RegexPlacement::UserInput,
                 false,
@@ -1224,17 +1537,18 @@ pub fn assemble_theater_prompt(
             );
             turn_regex_names.extend(rx.applied_names);
             turn_warnings.extend(rx.warnings);
-            turn_msgs.push(DraftMessage {
-                role: PromptRole::User,
-                source: format!("历史玩家 #{rev_idx}"),
-                content: rx.output,
-            });
+            turn_msgs.push(DraftMessage::new_chat_with_attachments(
+                PromptRole::User,
+                format!("历史玩家 #{rev_idx}"),
+                rx.output,
+                pair_attachments,
+            ));
         }
         let assistant_trimmed = pair.assistant_text.trim();
         if !assistant_trimmed.is_empty() {
-            let candidate_text = if input.prune_old_status_blocks
-                && rev_idx >= input.keep_recent_status_turns
-            {
+            let should_strip_status = abs_stage_idx < abs_strip_count;
+            abs_stage_idx += 1;
+            let candidate_text = if should_strip_status {
                 let stripped = strip_status_blocks_for_prompt(assistant_trimmed);
                 if stripped.len() < assistant_trimmed.len() && !stripped.is_empty() {
                     pruned_status = true;
@@ -1255,15 +1569,15 @@ pub fn assemble_theater_prompt(
             );
             turn_regex_names.extend(rx.applied_names);
             turn_warnings.extend(rx.warnings);
-            turn_msgs.push(DraftMessage {
-                role: PromptRole::Assistant,
-                source: format!("历史角色 #{rev_idx}"),
-                content: rx.output,
-            });
+            turn_msgs.push(DraftMessage::new_chat(
+                PromptRole::Assistant,
+                format!("历史角色 #{rev_idx}"),
+                rx.output,
+            ));
         }
         let turn_tokens: usize = turn_msgs
-            .iter()
-            .map(|m| estimate_prompt_tokens(&m.content).saturating_add(4))
+            .iter_mut()
+            .map(DraftMessage::token_count_with_overhead)
             .sum();
         rendered_turns.push(RenderedHistoryTurn {
             node_id: pair.node_id.clone(),
@@ -1324,11 +1638,14 @@ pub fn assemble_theater_prompt(
     }
 
     // Append current user turn
-    if !effective_user_text.trim().is_empty() {
+    if !effective_user_text.trim().is_empty() || !current_attachments.is_empty() {
         selected_history.push(DraftMessage {
             role: PromptRole::User,
             source: "当前玩家输入".into(),
             content: effective_user_text,
+            attachments: current_attachments,
+            cached_tokens: Some(effective_user_tokens),
+            from_chat_history: true,
         });
     }
 
@@ -1345,12 +1662,15 @@ pub fn assemble_theater_prompt(
             role: inj.role,
             source: inj.source,
             content: inj.content,
+            attachments: Vec::new(),
+            cached_tokens: inj.cached_tokens,
+            from_chat_history: false,
         });
     }
     let mut chat_with_injections: Vec<DraftMessage> = Vec::with_capacity(base_len + 8);
-    for idx in 0..base_len {
+    for (idx, msg) in selected_history.into_iter().enumerate() {
         chat_with_injections.append(&mut bucket_at_slot[idx]);
-        chat_with_injections.push(selected_history.remove(0));
+        chat_with_injections.push(msg);
     }
     chat_with_injections.append(&mut bucket_at_slot[base_len]);
 
@@ -1374,53 +1694,101 @@ pub fn assemble_theater_prompt(
             PrefillMode::Disabled => {}
             PrefillMode::AssistantMessage => {
                 prefill_prefix = expanded_prefill.clone();
-                combined.push(DraftMessage {
-                    role: PromptRole::Assistant,
-                    source: "Assistant Prefill".into(),
-                    content: expanded_prefill,
-                });
+                combined.push(DraftMessage::new(
+                    PromptRole::Assistant,
+                    "Assistant Prefill".into(),
+                    expanded_prefill,
+                ));
             }
             PrefillMode::FallbackUserHint => {
-                combined.push(DraftMessage {
-                    role: PromptRole::User,
-                    source: "Prefill 续写引导".into(),
-                    content: format!(
+                combined.push(DraftMessage::new(
+                    PromptRole::User,
+                    "Prefill 续写引导".into(),
+                    format!(
                         "（请紧接以下开头自然续写本轮正文，保持衔接顺畅）\n{expanded_prefill}"
                     ),
-                });
+                ));
             }
         }
     }
 
-    // Apply role merge strategy
-    let mut merged = apply_role_merge(combined, preset.role_merge);
+    // Apply role merge strategy (honoring SPreset `ForcedPostProcessing` when active)
+    let mut merged = apply_role_merge(combined, preset.effective_role_merge());
 
-    // Apply legacy prompt-wide `PromptOnly` regex scripts across outgoing messages.
-    // (`WorldInfo` placement=5 scripts run exclusively on worldbook entries above so scripts with
-    // `placement: [UserInput, AiOutput, WorldInfo]` never double-execute on chat turns.)
-    let has_prompt_only_scripts = input.regex_scripts.iter().any(|s| {
-        s.enabled
-            && !s.find_regex.trim().is_empty()
-            && s.placement.contains(&RegexPlacement::PromptOnly)
-            && (!s.markdown_only || s.prompt_only)
-    });
-    if has_prompt_only_scripts {
-        let total_merged = merged.len();
+    // Apply legacy prompt-wide `PromptOnly` regex scripts across outgoing messages:
+    // - On chat-history/current-user messages (`from_chat_history == true`), skip scripts that
+    //   already ran as `UserInput` / `AiOutput` so dual-placement scripts like
+    //   `[UserInput, AiOutput, PromptOnly]` never double-execute, and compute exact ST chat depth
+    //   relative to the actual chat-history tail (`0` = current user, `1` = latest AI, ...),
+    //   ignoring `post_history_rel`, `@D` injections, and prefill.
+    // - On non-chat preset blocks / injections / prefill (`from_chat_history == false`), run ALL
+    //   `PromptOnly` scripts (including dual-placement ones that never ran on preset blocks) with
+    //   `message_depth = None` so depth-gated chat-history scripts cleanly skip non-chat blocks.
+    let prompt_only_scripts: Vec<&RegexScript> = input
+        .regex_scripts
+        .iter()
+        .filter(|s| {
+            s.enabled
+                && !s.find_regex.trim().is_empty()
+                && s.placement.contains(&RegexPlacement::PromptOnly)
+                && (!s.markdown_only || s.prompt_only)
+        })
+        .collect();
+    if !prompt_only_scripts.is_empty() {
+        let user_only_scripts: Vec<RegexScript> = prompt_only_scripts
+            .iter()
+            .filter(|s| !s.placement.contains(&RegexPlacement::UserInput))
+            .map(|s| (*s).clone())
+            .collect();
+        let ai_only_scripts: Vec<RegexScript> = prompt_only_scripts
+            .iter()
+            .filter(|s| !s.placement.contains(&RegexPlacement::AiOutput))
+            .map(|s| (*s).clone())
+            .collect();
+        let all_prompt_only_scripts: Vec<RegexScript> = prompt_only_scripts
+            .iter()
+            .map(|s| (*s).clone())
+            .collect();
+
+        let mut chat_depths: Vec<Option<usize>> = vec![None; merged.len()];
+        let mut next_chat_depth = 0usize;
+        for idx in (0..merged.len()).rev() {
+            if merged[idx].from_chat_history {
+                chat_depths[idx] = Some(next_chat_depth);
+                next_chat_depth += 1;
+            }
+        }
+
         for (idx, msg) in merged.iter_mut().enumerate() {
-            let msg_depth = if msg.role == PromptRole::System {
-                None
+            let scripts_for_msg: &[RegexScript] = if msg.from_chat_history {
+                match msg.role {
+                    PromptRole::User => &user_only_scripts,
+                    PromptRole::Assistant => &ai_only_scripts,
+                    PromptRole::System => &all_prompt_only_scripts,
+                }
             } else {
-                Some(total_merged.saturating_sub(1 + idx))
+                &all_prompt_only_scripts
+            };
+            if scripts_for_msg.is_empty() {
+                continue;
+            }
+            let msg_depth = if msg.from_chat_history && msg.role != PromptRole::System {
+                chat_depths[idx]
+            } else {
+                None
             };
             let rx = apply_regex_scripts_with_context(
                 &msg.content,
-                input.regex_scripts,
+                scripts_for_msg,
                 RegexPlacement::PromptOnly,
                 false,
                 msg_depth,
                 Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
             );
-            msg.content = rx.output;
+            if rx.output != msg.content {
+                msg.content = rx.output;
+                msg.cached_tokens = None;
+            }
             applied_regex_names.extend(rx.applied_names);
             warnings.extend(rx.warnings);
         }
@@ -1428,24 +1796,58 @@ pub fn assemble_theater_prompt(
 
     let total_chars: usize = merged.iter().map(|m| m.content.chars().count()).sum();
     let estimated_tokens: usize = merged
-        .iter()
-        .map(|m| estimate_prompt_tokens(&m.content).saturating_add(4))
+        .iter_mut()
+        .map(DraftMessage::token_count_with_overhead)
         .sum();
     let messages: Vec<Value> = merged
         .iter()
         .map(|m| {
-            json!({
-                "role": m.role.as_api_str(),
-                "content": m.content,
-            })
+            if m.attachments.is_empty() {
+                json!({
+                    "role": m.role.as_api_str(),
+                    "content": m.content,
+                })
+            } else {
+                let mut parts: Vec<Value> = Vec::with_capacity(m.attachments.len() + 1);
+                let text_part = if m.content.is_empty() {
+                    "（玩家发送了图片）"
+                } else {
+                    m.content.as_str()
+                };
+                parts.push(json!({
+                    "type": "text",
+                    "text": text_part,
+                }));
+                for url in &m.attachments {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": url,
+                        },
+                    }));
+                }
+                json!({
+                    "role": m.role.as_api_str(),
+                    "content": parts,
+                })
+            }
         })
         .collect();
     let trace_messages: Vec<PromptTraceMessage> = merged
         .into_iter()
-        .map(|m| PromptTraceMessage {
-            role: m.role.as_api_str().to_string(),
-            source: m.source,
-            content: m.content,
+        .map(|m| {
+            let trace_content = if m.attachments.is_empty() {
+                m.content
+            } else if m.content.is_empty() {
+                format!("[附带 {} 张图片]", m.attachments.len())
+            } else {
+                format!("{}\n[附带 {} 张图片]", m.content, m.attachments.len())
+            };
+            PromptTraceMessage {
+                role: m.role.as_api_str().to_string(),
+                source: m.source,
+                content: trace_content,
+            }
         })
         .collect();
 
@@ -1525,14 +1927,17 @@ fn apply_role_merge(
     if strategy == RoleMergeStrategy::SingleUser {
         let mut system_parts = Vec::new();
         let mut user_parts = Vec::new();
+        let mut user_attachments = Vec::new();
         let mut passed_leading_system = false;
+        let mut any_chat_history = false;
         for m in msgs {
-            if !passed_leading_system && m.role == PromptRole::System {
+            if !passed_leading_system && m.role == PromptRole::System && m.attachments.is_empty() {
                 if !m.content.trim().is_empty() {
                     system_parts.push(m.content);
                 }
             } else {
                 passed_leading_system = true;
+                any_chat_history |= m.from_chat_history;
                 if !m.content.trim().is_empty() {
                     let prefix = match m.role {
                         PromptRole::Assistant => "[Assistant]\n",
@@ -1541,22 +1946,28 @@ fn apply_role_merge(
                     };
                     user_parts.push(format!("{prefix}{}", m.content));
                 }
+                if !m.attachments.is_empty() {
+                    user_attachments.extend(m.attachments);
+                }
             }
         }
         let mut out = Vec::new();
         if !system_parts.is_empty() {
-            out.push(DraftMessage {
-                role: PromptRole::System,
-                source: "Single-User System".into(),
-                content: system_parts.join("\n\n"),
-            });
+            out.push(DraftMessage::new(
+                PromptRole::System,
+                "Single-User System".into(),
+                system_parts.join("\n\n"),
+            ));
         }
-        if !user_parts.is_empty() {
-            out.push(DraftMessage {
-                role: PromptRole::User,
-                source: "Single-User Folded Prompt".into(),
-                content: user_parts.join("\n\n"),
-            });
+        if !user_parts.is_empty() || !user_attachments.is_empty() {
+            let mut folded = DraftMessage::new_with_attachments(
+                PromptRole::User,
+                "Single-User Folded Prompt".into(),
+                user_parts.join("\n\n"),
+                user_attachments,
+            );
+            folded.from_chat_history = any_chat_history;
+            out.push(folded);
         }
         return out;
     }
@@ -1576,6 +1987,7 @@ fn apply_role_merge(
                 m.role = PromptRole::User;
                 if strategy == RoleMergeStrategy::StrictAlternating {
                     m.content = format!("[System Note]\n{}", m.content);
+                    m.cached_tokens = None;
                 }
             }
         }
@@ -1590,14 +2002,291 @@ fn apply_role_merge(
                     last.content.push_str("\n\n");
                 }
                 last.content.push_str(&m.content);
+                if !m.attachments.is_empty() {
+                    last.attachments.extend(m.attachments);
+                }
+                last.from_chat_history |= m.from_chat_history;
                 last.source.push_str(" + ");
                 last.source.push_str(&m.source);
+                last.cached_tokens = None;
                 continue;
             }
         }
         out.push(m);
     }
     out
+}
+
+/// Strip multimodal `content` arrays (`[{"type":"text",...},{"type":"image_url",...}]`) down to
+/// plain `Value::String` text before sending `request.messages` into SPreset JS preprocessing so
+/// scripts calling `msg.content.replace(...)` never crash on array content.
+pub fn strip_multimodal_images_for_spreset(messages: &mut [Value]) -> bool {
+    let mut stripped_any = false;
+    for msg in messages.iter_mut() {
+        let Some(parts) = msg.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        let joined_text = parts
+            .iter()
+            .filter_map(|p| {
+                if p.get("type").and_then(Value::as_str) == Some("text") {
+                    p.get("text").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(obj) = msg.as_object_mut() {
+            obj.insert("content".into(), Value::String(joined_text));
+            stripped_any = true;
+        }
+    }
+    stripped_any
+}
+
+fn extract_message_plain_text(msg: &Value) -> String {
+    match msg.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| {
+                if p.get("type").and_then(Value::as_str) == Some("text") {
+                    p.get("text").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn user_text_snippet_matches(target_msg: &Value, source_text: &str) -> bool {
+    let trimmed = source_text.trim();
+    if trimmed.is_empty() || trimmed == "（玩家发送了图片）" {
+        return false;
+    }
+    let target_text = extract_message_plain_text(target_msg);
+    if target_text.trim().is_empty() {
+        return false;
+    }
+    let snippet: String = trimmed.chars().take(32).collect();
+    if snippet.chars().count() >= 2 && target_text.contains(&snippet) {
+        return true;
+    }
+    let tail_snippet: String = trimmed
+        .chars()
+        .rev()
+        .take(32)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    tail_snippet.chars().count() >= 2 && target_text.contains(&tail_snippet)
+}
+
+/// Re-attach multimodal `image_url` blocks from the intact assembled `source_multimodal_messages`
+/// back onto `target_messages` after SPreset JS preprocessing finishes (right before LLM dispatch).
+///
+/// - When SPreset preserves `role: "user"` turns (normal or single-user folded presets), attaches
+///   each turn's images to its matching `role: "user"` message by text snippet or reverse ordinal.
+/// - When tool-call SPresets (e.g. `Meowssiah`) move later user turns into `role: "tool"` /
+///   `function` payloads leaving only Turn 0 as `role: "user"`, avoids gluing Turn N's images onto
+///   Turn 0 (which would detach them from Turn N and bust Token 0's KV cache) and instead appends
+///   a trailing `role: "user"` multimodal message carrying the images.
+pub fn reattach_multimodal_images_after_spreset(
+    target_messages: &mut Vec<Value>,
+    source_multimodal_messages: &[Value],
+) -> usize {
+    let source_user_entries: Vec<(String, Vec<Value>)> = source_multimodal_messages
+        .iter()
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        .map(|m| {
+            let text = extract_message_plain_text(m);
+            let images = m
+                .get("content")
+                .and_then(Value::as_array)
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter(|p| p.get("type").and_then(Value::as_str) == Some("image_url"))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (text, images)
+        })
+        .collect();
+
+    if source_user_entries.iter().all(|(_, imgs)| imgs.is_empty()) {
+        return 0;
+    }
+
+    // Snapshot already-attached image URLs across `target_messages` for guaranteed idempotency.
+    let mut existing_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for msg in target_messages.iter() {
+        if let Some(parts) = msg.get("content").and_then(Value::as_array) {
+            for p in parts {
+                if p.get("type").and_then(Value::as_str) == Some("image_url") {
+                    if let Some(url) = p.pointer("/image_url/url").and_then(Value::as_str) {
+                        existing_urls.insert(url.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let target_user_indices: Vec<usize> = target_messages
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, m)| {
+            (m.get("role").and_then(Value::as_str) == Some("user")).then_some(idx)
+        })
+        .collect();
+    let last_tool_idx: Option<usize> = target_messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(idx, m)| {
+            matches!(
+                m.get("role").and_then(Value::as_str),
+                Some("tool" | "function")
+            )
+            .then_some(idx)
+        });
+    let has_tool_messages = last_tool_idx.is_some();
+
+    let total_source_users = source_user_entries.len();
+    let mut pending_by_target: std::collections::BTreeMap<usize, Vec<Value>> =
+        std::collections::BTreeMap::new();
+    let mut trailing_append_images: Vec<Value> = Vec::new();
+
+    for (src_idx, (src_text, raw_imgs)) in source_user_entries.into_iter().enumerate() {
+        let imgs: Vec<Value> = raw_imgs
+            .into_iter()
+            .filter(|p| {
+                p.pointer("/image_url/url")
+                    .and_then(Value::as_str)
+                    .map(|url| !existing_urls.contains(url))
+                    .unwrap_or(true)
+            })
+            .collect();
+        if imgs.is_empty() {
+            continue;
+        }
+
+        // 1. Try matching an eligible target `role: "user"` message by non-empty text snippet.
+        let snippet_match = target_user_indices.iter().rev().copied().find(|&t_idx| {
+            let after_tools = last_tool_idx.is_none_or(|tool_i| t_idx > tool_i);
+            after_tools && user_text_snippet_matches(&target_messages[t_idx], &src_text)
+        });
+        if let Some(target_msg_idx) = snippet_match {
+            pending_by_target
+                .entry(target_msg_idx)
+                .or_default()
+                .extend(imgs);
+            continue;
+        }
+
+        // 2. If SPreset restructured chat into tool-call messages, only attach to an existing
+        //    `role: "user"` message if one exists AFTER the last `tool`/`function` message.
+        //    Otherwise append a trailing `role: "user"` message so Turn 0's cache prefix stays intact.
+        if has_tool_messages {
+            if let Some(&tail_u) = target_user_indices
+                .last()
+                .filter(|&&u_idx| last_tool_idx.is_none_or(|tool_i| u_idx > tool_i))
+            {
+                pending_by_target.entry(tail_u).or_default().extend(imgs);
+            } else {
+                trailing_append_images.extend(imgs);
+            }
+            continue;
+        }
+
+        if target_user_indices.is_empty() {
+            trailing_append_images.extend(imgs);
+            continue;
+        }
+
+        // 3. Non-tool SPreset positional reverse-ordinal match (handling normal & folded layouts).
+        let rev_offset = total_source_users - 1 - src_idx;
+        let candidate_idx = if rev_offset < target_user_indices.len() {
+            target_user_indices[target_user_indices.len() - 1 - rev_offset]
+        } else {
+            *target_user_indices.last().unwrap()
+        };
+        let assistants_after = target_messages[candidate_idx + 1..]
+            .iter()
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+            .count();
+        let collapsed_before_history = target_user_indices.len() < total_source_users
+            && ((src_idx == total_source_users - 1 && assistants_after >= 1)
+                || assistants_after >= 2);
+        if collapsed_before_history {
+            trailing_append_images.extend(imgs);
+        } else {
+            pending_by_target
+                .entry(candidate_idx)
+                .or_default()
+                .extend(imgs);
+        }
+    }
+
+    let mut reattached_count = 0usize;
+    for (target_idx, image_parts) in pending_by_target {
+        let Some(obj) = target_messages.get_mut(target_idx).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        match obj.get_mut("content") {
+            Some(Value::Array(arr)) => {
+                reattached_count += image_parts.len();
+                arr.extend(image_parts);
+            }
+            Some(Value::String(text)) => {
+                let text_owned = if text.is_empty() {
+                    "（玩家发送了图片）".to_string()
+                } else {
+                    text.clone()
+                };
+                let mut parts = Vec::with_capacity(image_parts.len() + 1);
+                parts.push(json!({
+                    "type": "text",
+                    "text": text_owned,
+                }));
+                reattached_count += image_parts.len();
+                parts.extend(image_parts);
+                obj.insert("content".into(), Value::Array(parts));
+            }
+            _ => {
+                let mut parts = Vec::with_capacity(image_parts.len() + 1);
+                parts.push(json!({
+                    "type": "text",
+                    "text": "（玩家发送了图片）",
+                }));
+                reattached_count += image_parts.len();
+                parts.extend(image_parts);
+                obj.insert("content".into(), Value::Array(parts));
+            }
+        }
+    }
+
+    if !trailing_append_images.is_empty() {
+        let mut parts = Vec::with_capacity(trailing_append_images.len() + 1);
+        parts.push(json!({
+            "type": "text",
+            "text": "（玩家本轮附带图片）",
+        }));
+        reattached_count += trailing_append_images.len();
+        parts.extend(trailing_append_images);
+        target_messages.push(json!({
+            "role": "user",
+            "content": parts,
+        }));
+    }
+
+    reattached_count
 }
 
 fn tail_char_start(text: &str, max_tail_bytes: usize) -> usize {
@@ -1859,20 +2548,6 @@ fn strip_paired_cot_tags(text: &str, chunks: &mut Vec<String>) -> String {
     out
 }
 
-fn contains_thinking_or_cot_tag_marker(lower: &str) -> bool {
-    lower.contains("<think")
-        || lower.contains("</think")
-        || lower.contains("<report_nya")
-        || lower.contains("</report_nya")
-        || lower.contains("<cot")
-        || lower.contains("</cot")
-        || lower.contains("_cot>")
-        || lower.contains("_cot ")
-        || lower.contains("_cot\t")
-        || lower.contains("_cot\n")
-        || lower.contains("_cot\r")
-}
-
 /// Extract `<think>...</think>`, `<thinking>...</thinking>`, `<thought>...</thought>`,
 /// `<think_nya>...</think_nya>`, `<report_nya>...</report_nya>`, `<cot>...</cot>`,
 /// and generic `<[a-zA-Z0-9_-]*_cot>...</..._cot>` blocks (including trailing unclosed
@@ -2020,145 +2695,18 @@ pub fn combine_thinking_texts(
     }
 }
 
-fn strip_stream_control_tags_from_cleaned(mut text: String) -> String {
-    use std::sync::LazyLock;
-
-    static STAGE_TAG_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?is)<stage\b[^>]*(?:/>|>[\s\S]*?</stage>)").expect("valid stage re")
-    });
-    static SPARKS_TAG_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?is)<sparks\b[^>]*>[\s\S]*?</sparks>").expect("valid sparks re")
-    });
-    static LEADING_HTML_COMMENT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?is)^(?:\s*<!--[\s\S]*?-->\s*)+")
-            .expect("valid leading html comment re")
-    });
-
-    if !text.contains('<') {
-        return text.trim().to_string();
-    }
-
-    // Remove complete <stage .../> or <stage ...>...</stage>
-    if STAGE_TAG_RE.is_match(&text) {
-        text = STAGE_TAG_RE.replace_all(&text, "").into_owned();
-    }
-    // Remove complete <sparks>...</sparks>
-    if SPARKS_TAG_RE.is_match(&text) {
-        text = SPARKS_TAG_RE.replace_all(&text, "").into_owned();
-    }
-    // Remove complete and unclosed trailing MVU update blocks (`<*UpdateVariable*>`, `<*JSONPatch*>`),
-    // memory table updates, and card HTML placeholders.
-    text = strip_mvu_tags_for_display_and_history(&text);
-    text = strip_memory_table_tags(&text);
-    if text.trim_start().starts_with("<!--") {
-        text = LEADING_HTML_COMMENT_RE.replace(&text, "").into_owned();
-    }
-    // Trim partial unclosed control/MVU tag at the very end of the stream buffer (before `>` arrives).
-    let lower = text.to_ascii_lowercase();
-    let mut mvu_cut: Option<usize> = None;
-    for prefix in [
-        "<updatevariable",
-        "<update_variable",
-        "<jsonpatch",
-        "<memorytableupdate",
-        "<statusplaceholderimpl",
-        "<createcardplaceholder",
-    ] {
-        if let Some(idx) = lower.rfind(prefix) {
-            mvu_cut = Some(mvu_cut.map_or(idx, |prev| prev.min(idx)));
-        }
-    }
-    if let Some(idx) = mvu_cut {
-        text.truncate(idx);
-    }
-    if let Some(last_lt) = text.rfind('<') {
-        if !text[last_lt..].contains('>') {
-            let tail_tag = text[last_lt..].to_ascii_lowercase();
-            if tail_tag.contains("updatevariable")
-                || tail_tag.contains("update_variable")
-                || tail_tag.contains("jsonpatch")
-                || tail_tag.starts_with("<globalupdate")
-                || tail_tag.starts_with("</globalupdate")
-                || tail_tag.starts_with("<updatevar")
-                || tail_tag.starts_with("</updatevar")
-                || tail_tag.starts_with("<gvujson")
-                || tail_tag.starts_with("</gvujson")
-                || tail_tag.starts_with("<stage")
-                || tail_tag.starts_with("</stage")
-                || tail_tag.starts_with("<sparks")
-                || tail_tag.starts_with("</sparks")
-            {
-                text.truncate(last_lt);
-            }
-        }
-    }
-    text.trim().to_string()
-}
-
 /// Stateful incremental stream preview extractor (`O(N)` over long 15k+ character replies).
-/// Once a leading `<think>...</think>` or `<think_nya>...</think_nya>` closes without another
-/// thinking tag reopening in the tail, locks the thinking boundary so 32ms ticks only slice and
-/// strip control tags on the post-thinking prose instead of re-running full-text regex passes.
+/// Delegates to `output_sanitizer::StreamSanitizer` so `<think>` boundaries are locked once
+/// closed and partial protocol tags (`<｜DSML`, `<tool_ca`, `<antml:`, `<|im_`, `<UpdateVar`,
+/// `<think`) never flash into the UI during streaming.
 #[derive(Debug, Default)]
 pub struct StreamPreviewState {
-    locked_prose_start: Option<usize>,
-    locked_thinking: Option<String>,
+    sanitizer: crate::service::performance::output_sanitizer::StreamSanitizer,
 }
 
 impl StreamPreviewState {
     pub fn extract(&mut self, raw: &str, include_preview: bool) -> (String, Option<String>) {
-        if let Some(start) = self.locked_prose_start {
-            if start <= raw.len() && raw.is_char_boundary(start) {
-                let tail = &raw[start..];
-                let tail_lower = tail.to_ascii_lowercase();
-                if !contains_thinking_or_cot_tag_marker(&tail_lower) {
-                    let preview = if include_preview {
-                        strip_stream_control_tags_from_cleaned(tail.trim_start().to_string())
-                    } else {
-                        String::new()
-                    };
-                    return (preview, self.locked_thinking.clone());
-                }
-            }
-            // A second thinking/CoT block appeared later in the stream -> fall back to full scan.
-            self.locked_prose_start = None;
-            self.locked_thinking = None;
-        }
-
-        let (cleaned, inline_thinking) = extract_thinking_blocks(raw);
-        if inline_thinking.is_some() && !cleaned.is_empty() {
-            // If raw starts with a closed leading thinking tag and the remaining tail has no further
-            // thinking/CoT tags, cache the byte offset immediately after the closing tag.
-            let lower = raw.to_ascii_lowercase();
-            let close_end = [
-                "</think_nya~>",
-                "</think_nya>",
-                "</thinking>",
-                "</think>",
-                "</report_nya~>",
-                "</report_nya>",
-                "</cot>",
-            ]
-            .iter()
-            .filter_map(|tag| lower.find(tag).map(|i| i + tag.len()))
-            .max();
-            if let Some(end_idx) = close_end {
-                if end_idx <= raw.len() && raw.is_char_boundary(end_idx) {
-                    let after = &raw[end_idx..];
-                    let after_lower = after.to_ascii_lowercase();
-                    if !contains_thinking_or_cot_tag_marker(&after_lower) {
-                        self.locked_prose_start = Some(end_idx);
-                        self.locked_thinking = inline_thinking.clone();
-                    }
-                }
-            }
-        }
-        let preview = if include_preview {
-            strip_stream_control_tags_from_cleaned(cleaned)
-        } else {
-            String::new()
-        };
-        (preview, inline_thinking)
+        self.sanitizer.extract(raw, include_preview)
     }
 }
 
@@ -2168,28 +2716,40 @@ pub fn extract_stream_preview_and_thinking(
     raw: &str,
     include_preview: bool,
 ) -> (String, Option<String>) {
-    let (cleaned, inline_thinking) = extract_thinking_blocks(raw);
+    let res = crate::service::performance::output_sanitizer::sanitize_output(
+        raw,
+        crate::service::performance::output_sanitizer::SanitizeProfile::MainTurnStream,
+    );
     let preview = if include_preview {
-        strip_stream_control_tags_from_cleaned(cleaned)
+        res.clean_text
     } else {
         String::new()
     };
-    (preview, inline_thinking)
+    (preview, res.thinking)
 }
 
-/// Strip `<think>` blocks and incomplete or complete trailing `<stage .../>` / `<sparks>...</sparks>`
-/// tags while streaming DirectNarrative prose so readers never see CoT or control markup flicker.
+/// Strip `<think>` blocks, model protocol/tool-call wrappers, and incomplete or complete trailing
+/// `<stage .../>` / `<sparks>...</sparks>` tags while streaming DirectNarrative prose so readers
+/// never see CoT or control markup flicker.
 pub fn strip_direct_narrative_tags_for_stream(raw: &str) -> String {
-    let (cleaned, _) = extract_thinking_blocks(raw);
-    strip_stream_control_tags_from_cleaned(cleaned)
+    crate::service::performance::output_sanitizer::sanitize_output(
+        raw,
+        crate::service::performance::output_sanitizer::SanitizeProfile::MainTurnStream,
+    )
+    .clean_text
 }
 
 /// Parse a completed DirectNarrative response into a single rich `StageBeat` + `sparks`.
+///
+/// Single Display-Regex Ownership: Rust owns semantic/protocol sanitization and state extraction
+/// ONLY (`output_sanitizer`, `<stage>`, `<sparks>`, `<options>`). `beats[].display_text` stays
+/// canonical clean plain prose (zero commit-time `markdownOnly` display-regex mutation), while
+/// immutable `raw_output` feeds the frontend's unified JS display-regex engine.
 pub fn parse_direct_narrative_output(
     raw: &str,
     default_speaker: &str,
     voice_lang: &str,
-    regex_scripts: &[RegexScript],
+    _regex_scripts: &[RegexScript],
 ) -> (Vec<StageBeat>, Vec<String>, Vec<String>, Vec<String>) {
     let mut mood = "gentle".to_string();
     let mut camera = CameraCue::FocusSpeaker;
@@ -2209,22 +2769,36 @@ pub fn parse_direct_narrative_output(
         regex::Regex::new(r"(?is)<sparks\b[^>]*>([\s\S]*?)</sparks>")
             .expect("valid parse sparks re")
     });
-    static PARSE_OPTIONS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?is)<(?:options|choices|suggestions)\b[^>]*>([\s\S]*?)</(?:options|choices|suggestions)>")
-            .expect("valid parse options re")
+    static PARSE_OPTIONS_OPEN_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)<(option_list|options_list|action_options|action_list|choice_list|options|choices|suggestions|sparks|ta_choices|tw_choices)\b[^>]*>",
+        )
+        .expect("valid parse options open re")
     });
     static PARSE_OPTION_ITEM_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?is)<(?:option|choice|item)\b[^>]*>([\s\S]*?)</(?:option|choice|item)>")
-            .expect("valid parse option item re")
+        regex::Regex::new(
+            r"(?is)<(?:option|choice|item|ta_plot|ta_bond|ta_fun|ta_explore|tw_plot|tw_bond|tw_fun|tw_explore)\b[^>]*>([\s\S]*?)</(?:option|choice|item|ta_plot|ta_bond|ta_fun|ta_explore|tw_plot|tw_bond|tw_fun|tw_explore)>",
+        )
+        .expect("valid parse option item re")
     });
     static STRIP_HTML_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?is)<[^>]+>").expect("valid strip html re")
+    });
+    static NUMBERED_OR_BULLET_LINE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(?:[-*•▪▸►]|(?:\d{1,2}|[A-Da-d])(?:\u{fe0f}?\u{20e3}|[.、\)）:：])|[①②③④⑤⑥⑦⑧]|[\[\(【（](?:\d{1,2}|[A-Da-d])[\]\)】）])\s*",
+        )
+        .expect("valid list prefix re")
     });
 
     // Extract thinking first (including any escaped story body recovered from inside `<think_nya>`)
     // so `<stage>`, `<sparks>`, `<options>` and prose are always parsed from the real body,
     // never from planning examples inside thinking blocks.
-    let (body_without_thinking, _) = extract_thinking_blocks(raw);
+    let sanitized_commit = crate::service::performance::output_sanitizer::sanitize_output(
+        raw,
+        crate::service::performance::output_sanitizer::SanitizeProfile::MainTurnCommit,
+    );
+    let body_without_thinking = sanitized_commit.clean_text;
     let parse_src = body_without_thinking.as_str();
 
     if let Some(caps) = PARSE_STAGE_RE.captures(parse_src) {
@@ -2280,45 +2854,72 @@ pub fn parse_direct_narrative_output(
             }
     }
     if sparks.is_empty() {
-        if let Some(caps) = PARSE_OPTIONS_RE.captures(parse_src) {
-            let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let tagged: Vec<String> = PARSE_OPTION_ITEM_RE
-                .captures_iter(inner)
-                .filter_map(|c| c.get(1).map(|m| STRIP_HTML_RE.replace_all(m.as_str(), "").trim().to_string()))
-                .filter(|s| !s.is_empty())
-                .take(4)
-                .collect();
-            if !tagged.is_empty() {
-                sparks = tagged;
-            } else {
-                sparks = inner
-                    .lines()
-                    .map(|line| {
-                        STRIP_HTML_RE
-                            .replace_all(line, "")
-                            .trim()
-                            .trim_start_matches(['-', '*', '•', '1', '2', '3', '4', '.', '、', ' '])
-                            .trim()
-                            .to_string()
-                    })
-                    .filter(|s| !s.is_empty())
-                    .take(4)
-                    .collect();
+        if let Some(open_caps) = PARSE_OPTIONS_OPEN_RE.captures(parse_src) {
+            if let (Some(whole), Some(tag_m)) = (open_caps.get(0), open_caps.get(1)) {
+                let tag_name = tag_m.as_str();
+                let body_start = whole.end();
+                let close_needle = format!("</{tag_name}");
+                let rest_lower = parse_src[body_start..].to_ascii_lowercase();
+                if let Some(rel_close) = rest_lower.find(&close_needle.to_ascii_lowercase()) {
+                    let inner = &parse_src[body_start..body_start + rel_close];
+                    let tagged: Vec<String> = PARSE_OPTION_ITEM_RE
+                        .captures_iter(inner)
+                        .filter_map(|c| {
+                            c.get(1).map(|m| {
+                                STRIP_HTML_RE.replace_all(m.as_str(), "").trim().to_string()
+                            })
+                        })
+                        .filter(|s| !s.is_empty())
+                        .take(4)
+                        .collect();
+                    if !tagged.is_empty() {
+                        sparks = tagged;
+                    } else {
+                        let raw_lines: Vec<String> = inner
+                            .lines()
+                            .map(|line| STRIP_HTML_RE.replace_all(line, "").trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        let prefixed_lines: Vec<String> = raw_lines
+                            .iter()
+                            .filter(|line| NUMBERED_OR_BULLET_LINE_RE.is_match(line))
+                            .map(|line| {
+                                NUMBERED_OR_BULLET_LINE_RE
+                                    .replace(line, "")
+                                    .trim()
+                                    .to_string()
+                            })
+                            .filter(|s| !s.is_empty())
+                            .take(4)
+                            .collect();
+                        if prefixed_lines.len() >= 2 {
+                            // Header-aware: when >=2 numbered/bulleted items exist, ignore any
+                            // leading unnumbered title line (e.g. "可选行动：") so Choice #1 is real.
+                            sparks = prefixed_lines;
+                        } else {
+                            sparks = raw_lines
+                                .into_iter()
+                                .map(|line| {
+                                    NUMBERED_OR_BULLET_LINE_RE
+                                        .replace(&line, "")
+                                        .trim()
+                                        .to_string()
+                                })
+                                .filter(|s| !s.is_empty())
+                                .take(4)
+                                .collect();
+                        }
+                    }
+                }
             }
         }
     }
 
-    let cleaned_prose = strip_stream_control_tags_from_cleaned(body_without_thinking);
-    let rx_report = apply_regex_scripts(
-        &cleaned_prose,
-        regex_scripts,
-        RegexPlacement::AiOutput,
-        true,
-    );
-    let display_text = if rx_report.output.trim().is_empty() {
+    let cleaned_prose = strip_direct_narrative_tags_for_stream(&body_without_thinking);
+    let display_text = if cleaned_prose.trim().is_empty() {
         "……".to_string()
     } else {
-        rx_report.output.trim().to_string()
+        cleaned_prose.trim().to_string()
     };
 
     let speech_text = speech_override.unwrap_or_else(|| extract_dialogue_for_tts(&display_text));
@@ -2348,12 +2949,7 @@ pub fn parse_direct_narrative_output(
         final_beat: true,
     };
 
-    (
-        vec![beat],
-        sparks,
-        rx_report.applied_names,
-        rx_report.warnings,
-    )
+    (vec![beat], sparks, Vec::new(), Vec::new())
 }
 
 fn extract_xml_attr(attrs: &str, name: &str) -> Option<String> {
@@ -2422,6 +3018,33 @@ mod tests {
     }
 
     #[test]
+    fn parses_option_list_variants_and_skips_unnumbered_header_line() {
+        let raw = concat!(
+            "雨声渐渐小了。\n\n",
+            "<Option_List>\n",
+            "接下来你会怎么做？\n",
+            "1. 推开旧书店的木门\n",
+            "2. 在屋檐下再等片刻\n",
+            "3. 转身回到石桥旁\n",
+            "</Option_List>"
+        );
+        let (_beats, sparks, _, _) =
+            parse_direct_narrative_output(raw, "伊蕾娜", "zh", &[]);
+        assert_eq!(
+            sparks,
+            vec![
+                "推开旧书店的木门".to_string(),
+                "在屋檐下再等片刻".to_string(),
+                "转身回到石桥旁".to_string(),
+            ]
+        );
+
+        let ta_raw = "<ta_choices><ta_plot>调查阁楼</ta_plot><ta_bond>轻声安慰她</ta_bond></ta_choices>";
+        let (_b2, s2, _, _) = parse_direct_narrative_output(ta_raw, "伊蕾娜", "zh", &[]);
+        assert_eq!(s2, vec!["调查阁楼".to_string(), "轻声安慰她".to_string()]);
+    }
+
+    #[test]
     fn assembles_multi_turn_messages_with_depth_injection_and_prefill() {
         let mut preset = default_direct_narrative_preset();
         preset.role_merge = RoleMergeStrategy::Native;
@@ -2434,11 +3057,13 @@ mod tests {
                 node_id: None,
                 user_text: None,
                 assistant_text: "学弟，来啦？".into(),
+                attachments: Vec::new(),
             },
             HistoryTurnPair {
                 node_id: None,
                 user_text: Some("学姐找我有什么事？".into()),
                 assistant_text: "只是想请你喝杯红茶。".into(),
+                attachments: Vec::new(),
             },
         ];
         let lore_hits = vec![AttributedLoreHit {
@@ -2471,6 +3096,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "学姐找我有什么事？",
             last_char_message: "只是想请你喝杯红茶。",
@@ -2510,6 +3136,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -2577,11 +3206,13 @@ mod tests {
                 node_id: None,
                 user_text: Some("第一轮输入".into()),
                 assistant_text: "第一轮回复".into(),
+                attachments: Vec::new(),
             },
             HistoryTurnPair {
                 node_id: None,
                 user_text: Some("第二轮输入".into()),
                 assistant_text: "第二轮回复".into(),
+                attachments: Vec::new(),
             },
         ];
         let ctx = CbsContext {
@@ -2594,6 +3225,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "第二轮输入",
             last_char_message: "第二轮回复",
@@ -2632,6 +3264,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -2661,101 +3296,152 @@ mod tests {
     }
 
     #[test]
-    fn prunes_old_status_blocks_while_keeping_recent_turns_intact() {
+    fn prunes_old_status_blocks_with_stride_locked_prefix_preservation() {
         let mut preset = default_direct_narrative_preset();
         preset.role_merge = RoleMergeStrategy::Native;
         let card = sample_card();
-        let history = vec![
-            HistoryTurnPair {
-                node_id: None,
-                user_text: Some("第一句".into()),
-                assistant_text: "第一段正文。\n[STATUS]\n好感: 10\n[/STATUS]".into(),
-            },
-            HistoryTurnPair {
-                node_id: None,
-                user_text: Some("第二句".into()),
-                assistant_text: "第二段正文。\n[STATUS]\n好感: 20\n[/STATUS]".into(),
-            },
-            HistoryTurnPair {
-                node_id: None,
-                user_text: Some("第三句".into()),
-                assistant_text: "第三段正文。\n[STATUS]\n好感: 30\n[/STATUS]".into(),
-            },
-        ];
-        let ctx = CbsContext {
-            char_name: &card.name,
-            user_name: "旅人",
-            session_id: "sess_prune",
-            turn_index: 3,
+        let make_history = |count: usize| -> Vec<HistoryTurnPair> {
+            (0..count)
+                .map(|idx| HistoryTurnPair {
+                    node_id: Some(format!("n_{idx}")),
+                    user_text: Some(format!("第 {} 句", idx + 1)),
+                    assistant_text: format!(
+                        "第 {} 段正文。\n[STATUS]\n好感: {}\n[/STATUS]",
+                        idx + 1,
+                        (idx + 1) * 10
+                    ),
+                    attachments: Vec::new(),
+                })
+                .collect()
         };
-        let mut local = BTreeMap::new();
-        let mut global = BTreeMap::new();
-        let mut state = CbsRuntimeState {
-            local_vars: &mut local,
-            global_vars: &mut global,
-            last_user_message: "第三句",
-            last_char_message: "第三段正文。",
-            stat_data: None,
-            generation_type: "normal",
-            model_name: "",
-        };
-        let assembled = assemble_theater_prompt(
-            PromptAssemblyInput {
-                preset: &preset,
-                card: &card,
-                history: &history,
-                current_user_text: "第四句",
-                lore_hits: &[],
-                companion_facts: &[],
-                stage_state_note: "",
-                voice_lang: "zh",
-                regex_scripts: &[],
-                user_persona_name: "旅人",
-                user_persona_description: "",
-                story_summary: "",
-                author_note: "",
-                author_note_depth: 4,
-                author_note_role: PromptRole::System,
-                prune_old_status_blocks: true,
-                keep_recent_status_turns: 2,
-                hidden_archived_turns: 4,
+        let run = |history: &[HistoryTurnPair], keep_recent: usize, hidden_archived: usize| {
+            let ctx = CbsContext {
+                char_name: &card.name,
+                user_name: "旅人",
+                session_id: "sess_prune",
+                turn_index: history.len(),
+            };
+            let mut local = BTreeMap::new();
+            let mut global = BTreeMap::new();
+            let mut state = CbsRuntimeState {
+                local_vars: &mut local,
+                card_vars: None,
+                global_vars: &mut global,
+                last_user_message: "",
+                last_char_message: "",
                 stat_data: None,
-                all_lorebook_entries: &[],
-            all_lorebook_book_names: &[],
-                guided_instruction: None,
-                memory_tables: &[],
-                memory_table_enabled: false,
-                memory_table_auto_extract: false,
-                recalled_memories: &[],
-                inject_typography_guide: false,
-                history_window_anchor_node_id: None,
-                sink_green_light_to_tail: false,
-            },
-            &ctx,
-            &mut state,
-        );
-        let all_assistant: Vec<&str> = assembled
+                generation_type: "normal",
+                model_name: "",
+            };
+            assemble_theater_prompt(
+                PromptAssemblyInput {
+                    preset: &preset,
+                    card: &card,
+                    history,
+                    current_user_text: "下一句",
+                    lore_hits: &[],
+                    companion_facts: &[],
+                    stage_state_note: "",
+                    voice_lang: "zh",
+                    regex_scripts: &[],
+                    user_persona_name: "旅人",
+                    user_persona_description: "",
+                    story_summary: "",
+                    author_note: "",
+                    author_note_depth: 4,
+                    author_note_role: PromptRole::System,
+                    prune_old_status_blocks: true,
+                    keep_recent_status_turns: keep_recent,
+                    hidden_archived_turns: hidden_archived,
+                    stat_data: None,
+                    all_lorebook_entries: &[],
+                    all_lorebook_book_names: &[],
+                    guided_instruction: None,
+                    memory_tables: &[],
+                    memory_table_enabled: false,
+                    memory_table_auto_extract: false,
+                    recalled_memories: &[],
+                    inject_typography_guide: false,
+                    history_window_anchor_node_id: None,
+                    sink_green_light_to_tail: false,
+                    current_user_attachments: &[],
+                    extra_d0_injections: &[],
+                    guest_character_bios: &[],
+                },
+                &ctx,
+                &mut state,
+            )
+        };
+
+        // 1) With stride=4 and keep=2: at 6 turns, strip_count = ((6 - 2) / 4) * 4 = 4.
+        let h6 = make_history(6);
+        let a6 = run(&h6, 2, 4);
+        let asst6: Vec<&str> = a6
             .trace
             .messages
             .iter()
             .filter(|m| m.role == "assistant")
             .map(|m| m.content.as_str())
             .collect();
-        assert_eq!(all_assistant.len(), 3);
-        // Oldest turn (#0) had its [STATUS] pruned; two newest turns kept theirs!
-        assert!(all_assistant[0].contains("第一段正文") && !all_assistant[0].contains("好感: 10"));
-        assert!(all_assistant[1].contains("好感: 20"));
-        assert!(all_assistant[2].contains("好感: 30"));
-        assert!(assembled
+        assert_eq!(asst6.len(), 6);
+        for (i, txt) in asst6.iter().take(4).enumerate() {
+            assert!(
+                txt.contains(&format!("第 {} 段正文", i + 1)) && !txt.contains("好感:"),
+                "turn {i} should have status pruned"
+            );
+        }
+        assert!(asst6[4].contains("好感: 50"));
+        assert!(asst6[5].contains("好感: 60"));
+        assert!(a6
             .trace
             .applied_regex_names
             .iter()
-            .any(|n| n.contains("旧状态块减脂 (1 轮)")));
-        assert!(assembled
+            .any(|n| n.contains("旧状态块减脂 (4 轮)")));
+        assert!(a6
             .trace
             .applied_regex_names
             .iter()
             .any(|n| n.contains("卷宗归档隐藏 (4 幕)")));
+
+        // 2) Prefix KV-Cache lock across stride-1 consecutive turns (7, 8, 9):
+        //    strip_count stays 4, so every message up through turn 6 is 100% byte-identical!
+        let last_h6_pos = a6
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.content.contains("第 6 段正文"))
+            .expect("turn 6 assistant present");
+        for len in [7usize, 8, 9] {
+            let h = make_history(len);
+            let assembled = run(&h, 2, 0);
+            assert_eq!(
+                a6.messages[..=last_h6_pos],
+                assembled.messages[..=last_h6_pos],
+                "turn 0..6 prompt prefix must stay 100% byte-identical at {len} turns (stride=4 lock)"
+            );
+        }
+
+        // 3) At 10 turns, strip_count advances to ((10 - 2) / 4) * 4 = 8 (batch prune).
+        let h10 = make_history(10);
+        let a10 = run(&h10, 2, 0);
+        assert!(a10
+            .trace
+            .applied_regex_names
+            .iter()
+            .any(|n| n.contains("旧状态块减脂 (8 轮)")));
+
+        // 4) keep_recent_status_turns == 0 strips ALL historical turns immediately.
+        let h3 = make_history(3);
+        let a3_zero = run(&h3, 0, 0);
+        let asst3: Vec<&str> = a3_zero
+            .trace
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(asst3.len(), 3);
+        assert!(asst3.iter().all(|c| !c.contains("好感:")));
     }
 
     #[test]
@@ -2797,6 +3483,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 10,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "p_card".into(),
@@ -2809,6 +3496,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 20,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "p_anchor_u".into(),
@@ -2821,6 +3509,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 30,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "p_anchor_a".into(),
@@ -2833,6 +3522,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 31,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "p_hist".into(),
@@ -2845,6 +3535,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 40,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "p_tail_sys".into(),
@@ -2857,6 +3548,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 90,
+                forbid_overrides: false,
             },
         ];
 
@@ -2901,6 +3593,7 @@ mod tests {
             node_id: None,
             user_text: None,
             assistant_text: "<demo_plan>内部规划</demo_plan>\n她点亮了灯塔。".into(),
+            attachments: Vec::new(),
         }];
 
         let ctx = CbsContext {
@@ -2913,6 +3606,7 @@ mod tests {
         let mut global_vars = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local_vars,
+            card_vars: None,
             global_vars: &mut global_vars,
             last_user_message: "",
             last_char_message: "",
@@ -2952,6 +3646,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -2998,8 +3695,9 @@ mod tests {
     #[test]
     fn reports_real_bpe_token_counts_and_budgets_history_by_tokens() {
         let mut preset = default_direct_narrative_preset();
-        // 4_500 chars -> 1_500 token budget
+        // 4_500 chars -> 1_500 token budget (test char-fallback path explicitly)
         preset.sampling.context_budget_chars = 4_500;
+        preset.sampling.context_budget_tokens = None;
         let card = sample_card();
         let long_turn = "The lantern glows softly along the harbor quay while distant bells ring across the misty water. ".repeat(18);
         let history: Vec<HistoryTurnPair> = (0..6)
@@ -3007,6 +3705,7 @@ mod tests {
                 node_id: Some(format!("node_{i}")),
                 user_text: Some(format!("Turn {i} user action.")),
                 assistant_text: long_turn.clone(),
+                attachments: Vec::new(),
             })
             .collect();
         let ctx = CbsContext {
@@ -3019,6 +3718,7 @@ mod tests {
         let mut global_vars = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local_vars,
+            card_vars: None,
             global_vars: &mut global_vars,
             last_user_message: "",
             last_char_message: "",
@@ -3057,6 +3757,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -3106,6 +3809,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 10,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "p_anchor_u".into(),
@@ -3118,6 +3822,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 20,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "p_hist".into(),
@@ -3130,6 +3835,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 30,
+                forbid_overrides: false,
             },
         ];
         let card = sample_card();
@@ -3143,6 +3849,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "",
             last_char_message: "",
@@ -3182,6 +3889,9 @@ mod tests {
                 inject_typography_guide: true,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -3203,11 +3913,13 @@ mod tests {
                 node_id: None,
                 user_text: Some("第一幕进入大厅".into()),
                 assistant_text: "大厅壁炉正暖。".into(),
+                attachments: Vec::new(),
             },
             HistoryTurnPair {
                 node_id: None,
                 user_text: Some("第二幕走上楼梯".into()),
                 assistant_text: "二楼走廊铺着暗红地毯。".into(),
+                attachments: Vec::new(),
             },
         ];
         let mut tables = crate::service::performance::default_theater_memory_tables();
@@ -3228,6 +3940,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "第二幕走上楼梯",
             last_char_message: "二楼走廊铺着暗红地毯。",
@@ -3266,6 +3979,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -3345,6 +4061,7 @@ mod tests {
             node_id: Some("n1".into()),
             user_text: Some("走进灯塔一层。".into()),
             assistant_text: "木梯发出轻微声响。".into(),
+            attachments: Vec::new(),
         }];
         let lore_hits = vec![
             AttributedLoreHit {
@@ -3397,6 +4114,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "",
             last_char_message: "",
@@ -3436,6 +4154,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: true,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -3485,8 +4206,9 @@ mod tests {
     fn stride_eviction_keeps_anchor_stable_on_append_and_evicts_in_batches_on_overflow() {
         let mut preset = default_direct_narrative_preset();
         preset.role_merge = RoleMergeStrategy::Native;
-        // 6_000 chars -> 2_000 token total context budget
+        // 6_000 chars -> 2_000 token total context budget (test char-fallback path explicitly)
         preset.sampling.context_budget_chars = 6_000;
+        preset.sampling.context_budget_tokens = None;
         let card = sample_card();
         let make_turn = |i: usize| HistoryTurnPair {
             node_id: Some(format!("node_{i}")),
@@ -3496,6 +4218,7 @@ mod tests {
                 "The rain patters against the arched library windows while candle flames flicker steadily. "
                     .repeat(8)
             ),
+            attachments: Vec::new(),
         };
 
         let ctx = CbsContext {
@@ -3508,6 +4231,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "",
             last_char_message: "",
@@ -3549,6 +4273,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -3596,6 +4323,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: Some(anchor_after_overflow.as_str()),
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -3643,6 +4373,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: Some("deleted_branch_node"),
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -3731,6 +4464,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 1,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "p_wi".into(),
@@ -3743,6 +4477,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 2,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "p_char".into(),
@@ -3755,6 +4490,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 3,
+                forbid_overrides: false,
             },
             PromptBlock {
                 id: "p_hist".into(),
@@ -3767,6 +4503,7 @@ mod tests {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 4,
+                forbid_overrides: false,
             },
         ];
 
@@ -3872,11 +4609,13 @@ mod tests {
                 node_id: Some("n0".into()),
                 user_text: Some("第一问".into()),
                 assistant_text: "旧回复<plan>旧思考</plan><mini_sum>旧总结</mini_sum> WI_SECRET".into(),
+                attachments: Vec::new(),
             },
             HistoryTurnPair {
                 node_id: Some("n1".into()),
                 user_text: Some("第二问".into()),
                 assistant_text: "最新回复<plan>最新思考</plan><mini_sum>最新总结</mini_sum>".into(),
+                attachments: Vec::new(),
             },
         ];
 
@@ -3890,6 +4629,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "当前输入",
             last_char_message: "最新回复",
@@ -3929,6 +4669,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -3974,11 +4717,13 @@ mod tests {
                 node_id: Some("n1".into()),
                 user_text: Some("第一幕进入大厅".into()),
                 assistant_text: "大厅壁炉正暖。".into(),
+                attachments: Vec::new(),
             },
             HistoryTurnPair {
                 node_id: Some("n2".into()),
                 user_text: Some("第二幕走向露台".into()),
                 assistant_text: "夜风掠过栏杆。".into(),
+                attachments: Vec::new(),
             },
         ];
         let mut tables = crate::service::performance::default_theater_memory_tables();
@@ -3999,6 +4744,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "看向远方灯塔",
             last_char_message: "夜风掠过栏杆。",
@@ -4053,6 +4799,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -4089,6 +4838,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -4157,6 +4909,7 @@ mod tests {
                 node_id: Some(format!("n_{i}")),
                 user_text: Some(format!("Turn {i} prompt.")),
                 assistant_text: long_turn.clone(),
+                attachments: Vec::new(),
             })
             .collect();
         let ctx = CbsContext {
@@ -4169,6 +4922,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "Continue.",
             last_char_message: "",
@@ -4183,6 +4937,7 @@ mod tests {
         // while reserving more headroom than max_tokens = 1_024.
         let mut preset_small = default_direct_narrative_preset();
         preset_small.sampling.context_budget_chars = 24_000;
+        preset_small.sampling.context_budget_tokens = None;
         preset_small.sampling.max_tokens = Some(1_024);
 
         let mut preset_huge = preset_small.clone();
@@ -4219,6 +4974,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -4254,6 +5012,9 @@ mod tests {
                 inject_typography_guide: false,
                 history_window_anchor_node_id: None,
                 sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
             },
             &ctx,
             &mut state,
@@ -4272,5 +5033,1788 @@ mod tests {
             res_huge.trace.history_turns_included <= res_small.trace.history_turns_included,
             "larger output reserve must never include more history than smaller reserve"
         );
+    }
+
+    #[test]
+    fn cbs_expands_before_ejs_in_same_block_and_skips_prompt_only_double_run_and_honors_forced_post_processing() {
+        let mut preset = default_direct_narrative_preset();
+        preset.builtin = false;
+        preset.role_merge = RoleMergeStrategy::Native;
+        preset.spreset_enabled = true;
+        preset.spreset = Some(crate::domain::stage::TheaterSPresetConfig {
+            forced_post_processing: crate::domain::stage::SPresetForcedPostProcessing {
+                enabled: true,
+                mode: "single".into(),
+            },
+            ..Default::default()
+        });
+        preset.prompts = vec![
+            crate::domain::stage::PromptBlock {
+                id: "blk_cbs_ejs".into(),
+                name: "CBS+EJS".into(),
+                identifier: "main".into(),
+                role: PromptRole::System,
+                // 1) CBS `{{setvar}}` sets `flag` before `<% getvar('flag') %>` reads it
+                // 2) Untaken `{{#if false}}` prunes `<% setvar('dead_var', 'bad') %>` before EJS runs
+                content: "{{setvar::flag::yes}}<% if (getvar('flag') === 'yes') { %>EJS_SAW_CBS<% } %>{{#if false}}<% setvar('dead_var', 'bad') %>DEAD{{/if}}".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 10,
+                forbid_overrides: false,
+            },
+            crate::domain::stage::PromptBlock {
+                id: "blk_hist".into(),
+                name: "History".into(),
+                identifier: "chatHistory".into(),
+                role: PromptRole::System,
+                content: String::new(),
+                enabled: true,
+                marker: true,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 20,
+                forbid_overrides: false,
+            },
+        ];
+
+        let card = sample_card();
+        let history = vec![HistoryTurnPair {
+            node_id: Some("n1".into()),
+            user_text: Some("PING".into()),
+            assistant_text: "PING".into(),
+            attachments: Vec::new(),
+        }];
+        let dual_rx = RegexScript {
+            id: "rx_dual".into(),
+            name: "Dual PromptOnly".into(),
+            enabled: true,
+            find_regex: "/PING/g".into(),
+            replace_string: "PING!".into(),
+            placement: vec![
+                RegexPlacement::UserInput,
+                RegexPlacement::AiOutput,
+                RegexPlacement::PromptOnly,
+            ],
+            markdown_only: false,
+            prompt_only: true,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+        };
+
+        let ctx = CbsContext {
+            char_name: "Elaina",
+            user_name: "Traveler",
+            session_id: "s_p1",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "PING",
+            last_char_message: "PING",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "PING",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "en",
+                regex_scripts: &[dual_rx],
+                user_persona_name: "Traveler",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+
+        // 1. CBS ran before EJS & pruned dead branch
+        let sys_content = assembled.messages[0]["content"].as_str().unwrap();
+        assert!(sys_content.contains("EJS_SAW_CBS"), "got: {sys_content}");
+        assert!(!sys_content.contains("DEAD"));
+        assert!(!local.contains_key("dead_var"));
+
+        // 2. SPreset ForcedPostProcessing mode="single" folded history + current user into 1 user message
+        assert_eq!(assembled.messages.len(), 2);
+        assert_eq!(assembled.messages[0]["role"], "system");
+        assert_eq!(assembled.messages[1]["role"], "user");
+
+        // 3. Dual `[UserInput, AiOutput, PromptOnly]` regex ran ONCE (PING -> PING!, NOT PING!!)
+        let user_content = assembled.messages[1]["content"].as_str().unwrap();
+        assert!(user_content.contains("PING!"));
+        assert!(
+            !user_content.contains("PING!!"),
+            "PromptOnly must not double-execute scripts already run as UserInput/AiOutput: {user_content}"
+        );
+    }
+
+    #[test]
+    fn honors_native_context_budget_tokens_and_injects_typography_guide_for_external_presets() {
+        let mut preset = default_direct_narrative_preset();
+        preset.builtin = false;
+        preset.role_merge = RoleMergeStrategy::Native;
+        preset.prompts.retain(|p| p.identifier != "typography_guide");
+        // Set conflicting char vs native token budgets: native `context_budget_tokens` must win.
+        preset.sampling.context_budget_chars = 12_000; // would be 4_000 tokens
+        preset.sampling.context_budget_tokens = Some(16_384);
+
+        let card = sample_card();
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_native_tok",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "出发",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "出发",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: true,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: true,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+
+        assert_eq!(assembled.trace.context_budget_tokens, 16_384);
+        assert!(
+            assembled
+                .trace
+                .messages
+                .iter()
+                .any(|m| m.source.contains("墨韵标点排版约定")),
+            "external preset must receive optional typography guide when inject_typography_guide=true"
+        );
+    }
+
+    #[test]
+    fn multimodal_attachments_materialize_after_prompt_only_regex_and_survive_role_merge() {
+        let img_hist = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string();
+        let img_curr = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==".to_string();
+
+        let card = sample_card();
+        let history = vec![HistoryTurnPair {
+            node_id: Some("n1".into()),
+            user_text: Some("上一幕拍的 SECRET_WORD 照片".into()),
+            assistant_text: "照片拍得很清楚。".into(),
+            attachments: vec![img_hist.clone()],
+        }];
+        let prompt_only_rx = RegexScript {
+            id: "rx_po_img".into(),
+            name: "Mask Secret PromptOnly".into(),
+            enabled: true,
+            find_regex: "/SECRET_WORD/g".into(),
+            replace_string: "REDACTED".into(),
+            placement: vec![RegexPlacement::PromptOnly],
+            markdown_only: false,
+            prompt_only: true,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+        };
+
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_mm",
+            turn_index: 2,
+        };
+
+        for strategy in [
+            RoleMergeStrategy::Native,
+            RoleMergeStrategy::MergeConsecutive,
+            RoleMergeStrategy::StrictAlternating,
+            RoleMergeStrategy::SingleUser,
+        ] {
+            let mut preset = default_direct_narrative_preset();
+            preset.role_merge = strategy;
+            let mut local = BTreeMap::new();
+            let mut global = BTreeMap::new();
+            let mut state = CbsRuntimeState {
+                local_vars: &mut local,
+                card_vars: None,
+                global_vars: &mut global,
+                last_user_message: "看看这张 SECRET_WORD 新图",
+                last_char_message: "照片拍得很清楚。",
+                stat_data: None,
+                generation_type: "normal",
+                model_name: "",
+            };
+            let curr_imgs = vec![img_curr.clone()];
+            let assembled = assemble_theater_prompt(
+                PromptAssemblyInput {
+                    preset: &preset,
+                    card: &card,
+                    history: &history,
+                    current_user_text: "看看这张 SECRET_WORD 新图",
+                    lore_hits: &[],
+                    companion_facts: &[],
+                    stage_state_note: "",
+                    voice_lang: "zh",
+                    regex_scripts: &[prompt_only_rx.clone()],
+                    user_persona_name: "旅人",
+                    user_persona_description: "",
+                    story_summary: "",
+                    author_note: "",
+                    author_note_depth: 4,
+                    author_note_role: PromptRole::System,
+                    prune_old_status_blocks: false,
+                    keep_recent_status_turns: 2,
+                    hidden_archived_turns: 0,
+                    stat_data: None,
+                    all_lorebook_entries: &[],
+                    all_lorebook_book_names: &[],
+                    guided_instruction: None,
+                    memory_tables: &[],
+                    memory_table_enabled: false,
+                    memory_table_auto_extract: false,
+                    recalled_memories: &[],
+                    inject_typography_guide: false,
+                    history_window_anchor_node_id: None,
+                    sink_green_light_to_tail: false,
+                    current_user_attachments: &curr_imgs,
+                    extra_d0_injections: &[],
+                    guest_character_bios: &[],
+                },
+                &ctx,
+                &mut state,
+            );
+
+            // Collect all image_url URLs and all text parts across messages.
+            let mut found_urls: Vec<String> = Vec::new();
+            let mut all_text = String::new();
+            for msg in &assembled.messages {
+                if let Some(arr) = msg["content"].as_array() {
+                    assert_eq!(msg["role"].as_str(), Some("user"));
+                    for part in arr {
+                        match part["type"].as_str() {
+                            Some("text") => {
+                                all_text.push_str(part["text"].as_str().unwrap_or(""));
+                                all_text.push('\n');
+                            }
+                            Some("image_url") => {
+                                found_urls.push(
+                                    part["image_url"]["url"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string(),
+                                );
+                            }
+                            other => panic!("unexpected multimodal content part: {other:?}"),
+                        }
+                    }
+                } else if let Some(s) = msg["content"].as_str() {
+                    all_text.push_str(s);
+                    all_text.push('\n');
+                }
+            }
+
+            assert_eq!(
+                found_urls,
+                vec![img_hist.clone(), img_curr.clone()],
+                "strategy {strategy:?} must carry both history & current attachments intact"
+            );
+            assert!(
+                all_text.contains("REDACTED") && !all_text.contains("SECRET_WORD"),
+                "PromptOnly regex must run on plain text before multimodal materialization for {strategy:?}"
+            );
+            if strategy == RoleMergeStrategy::SingleUser {
+                assert_eq!(
+                    assembled
+                        .messages
+                        .iter()
+                        .filter(|m| m["role"] == "user")
+                        .count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn spreset_multimodal_strip_and_reattach_preserves_text_edits_and_images() {
+        let img1 = "data:image/png;base64,AAAA";
+        let img2 = "data:image/webp;base64,BBBB";
+        let source_messages = vec![
+            json!({ "role": "system", "content": "System head" }),
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "旧图说明" },
+                    { "type": "image_url", "image_url": { "url": img1 } }
+                ]
+            }),
+            json!({ "role": "assistant", "content": "看到了第一张图。" }),
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "新图说明" },
+                    { "type": "image_url", "image_url": { "url": img2 } }
+                ]
+            }),
+        ];
+
+        // 1. Strip before SPreset JS preprocessing -> every content becomes plain String
+        let mut spreset_messages = source_messages.clone();
+        assert!(strip_multimodal_images_for_spreset(&mut spreset_messages));
+        for msg in &spreset_messages {
+            assert!(
+                msg["content"].is_string(),
+                "SPreset JS must receive plain String content, got: {msg}"
+            );
+        }
+        assert_eq!(spreset_messages[1]["content"].as_str(), Some("旧图说明"));
+        assert_eq!(spreset_messages[3]["content"].as_str(), Some("新图说明"));
+
+        // 2. Simulate SPreset JS inserting a system message and rewriting user text via .replace()
+        spreset_messages.insert(0, json!({ "role": "system", "content": "Injected by SPreset" }));
+        spreset_messages[4]["content"] = json!("[SPreset包装] 新图说明");
+
+        // 3. Re-attach multimodal blocks right before LLM dispatch
+        let attached =
+            reattach_multimodal_images_after_spreset(&mut spreset_messages, &source_messages);
+        assert_eq!(attached, 2);
+
+        let u1_parts = spreset_messages[2]["content"].as_array().expect("u1 multimodal");
+        assert_eq!(u1_parts[0]["text"].as_str(), Some("旧图说明"));
+        assert_eq!(u1_parts[1]["image_url"]["url"].as_str(), Some(img1));
+
+        let u2_parts = spreset_messages[4]["content"].as_array().expect("u2 multimodal");
+        assert_eq!(u2_parts[0]["text"].as_str(), Some("[SPreset包装] 新图说明"));
+        assert_eq!(u2_parts[1]["image_url"]["url"].as_str(), Some(img2));
+
+        // 4. Calling reattach a second time must be idempotent (zero duplicate images)
+        assert_eq!(
+            reattach_multimodal_images_after_spreset(&mut spreset_messages, &source_messages),
+            0
+        );
+
+        // 5. If SPreset folded all user turns into 1 user message, both images land on it in order
+        let mut folded = vec![
+            json!({ "role": "system", "content": "System" }),
+            json!({ "role": "user", "content": "Folded conversation" }),
+        ];
+        assert_eq!(
+            reattach_multimodal_images_after_spreset(&mut folded, &source_messages),
+            2
+        );
+        let folded_urls: Vec<&str> = folded[1]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.pointer("/image_url/url").and_then(Value::as_str))
+            .collect();
+        assert_eq!(folded_urls, vec![img1, img2]);
+    }
+
+    #[test]
+    fn injects_guest_character_bios_at_d2_without_mutating_prefix_or_primary_char() {
+        let mut preset = default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::Native;
+        let card = sample_card();
+        let history = vec![
+            HistoryTurnPair {
+                node_id: Some("n1".into()),
+                user_text: Some("第一句".into()),
+                assistant_text: "第一幕回复".into(),
+                attachments: Vec::new(),
+            },
+            HistoryTurnPair {
+                node_id: Some("n2".into()),
+                user_text: Some("第二句".into()),
+                assistant_text: "第二幕回复".into(),
+                attachments: Vec::new(),
+            },
+        ];
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_guest_d2",
+            turn_index: 3,
+        };
+        let run = |guests: &[(String, String)]| {
+            let mut local = BTreeMap::new();
+            let mut global = BTreeMap::new();
+            let mut state = CbsRuntimeState {
+                local_vars: &mut local,
+                card_vars: None,
+                global_vars: &mut global,
+                last_user_message: "看向沙耶",
+                last_char_message: "第二幕回复",
+                stat_data: None,
+                generation_type: "normal",
+                model_name: "",
+            };
+            assemble_theater_prompt(
+                PromptAssemblyInput {
+                    preset: &preset,
+                    card: &card,
+                    history: &history,
+                    current_user_text: "看向沙耶",
+                    lore_hits: &[],
+                    companion_facts: &[],
+                    stage_state_note: "",
+                    voice_lang: "zh",
+                    regex_scripts: &[],
+                    user_persona_name: "旅人",
+                    user_persona_description: "",
+                    story_summary: "",
+                    author_note: "",
+                    author_note_depth: 4,
+                    author_note_role: PromptRole::System,
+                    prune_old_status_blocks: false,
+                    keep_recent_status_turns: 2,
+                    hidden_archived_turns: 0,
+                    stat_data: None,
+                    all_lorebook_entries: &[],
+                    all_lorebook_book_names: &[],
+                    guided_instruction: None,
+                    memory_tables: &[],
+                    memory_table_enabled: false,
+                    memory_table_auto_extract: false,
+                    recalled_memories: &[],
+                    inject_typography_guide: false,
+                    history_window_anchor_node_id: None,
+                    sink_green_light_to_tail: false,
+                    current_user_attachments: &[],
+                    extra_d0_injections: &[],
+                    guest_character_bios: guests,
+                },
+                &ctx,
+                &mut state,
+            )
+        };
+
+        let without_guests = run(&[]);
+        let guests = vec![(
+            "沙耶".to_string(),
+            "设定：炭之魔女，与{{char}}重逢在港湾咖啡馆。".to_string(),
+        )];
+        let with_guests = run(&guests);
+
+        // Leading system prefix must remain byte-identical (KV cache preserved)
+        assert_eq!(without_guests.messages[0], with_guests.messages[0]);
+
+        let guest_pos = with_guests
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.source.contains("同场客串角色档案"))
+            .expect("guest bios injected at @D2");
+        let last_ai_pos = with_guests
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.content.contains("第二幕回复"))
+            .expect("last assistant turn present");
+        let cur_user_pos = with_guests
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.source == "当前玩家输入")
+            .expect("current user present");
+
+        // @D2 sits 2 messages before the end of history+current_user (right before last assistant & current user)
+        assert!(guest_pos < last_ai_pos && last_ai_pos < cur_user_pos);
+        let guest_content = &with_guests.trace.messages[guest_pos].content;
+        assert!(guest_content.contains("# 同场客串角色档案"));
+        assert!(guest_content.contains("## 沙耶"));
+        assert!(guest_content.contains("与阮轻梦重逢在港湾咖啡馆"));
+        assert!(guest_content.contains("主控角色「阮轻梦」"));
+    }
+
+    #[test]
+    fn injects_extra_d0_roll_results_at_depth_zero_after_current_user() {
+        let mut preset = default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::Native;
+        preset.prefill_mode = PrefillMode::AssistantMessage;
+        preset.assistant_prefill = "（骰子落在木桌上）".into();
+        let card = sample_card();
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_roll_d0",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "尝试撬开锈蚀铁锁",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+        let d0_rolls = vec![
+            "[掷骰检定 @D0] 1d20+3（开锁） → [17] + 3 = 20（请将本次公开掷骰结果自然纳入本幕剧情判定）".to_string(),
+        ];
+
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "尝试撬开锈蚀铁锁",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &d0_rolls,
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+
+        let cur_user_pos = assembled
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.source == "当前玩家输入")
+            .expect("current user present");
+        let roll_pos = assembled
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.source.contains("本轮附加事件注入 (@D0"))
+            .expect("roll injection at @D0 present");
+        let prefill_pos = assembled
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.source == "Assistant Prefill")
+            .expect("prefill present");
+
+        assert!(
+            cur_user_pos < roll_pos && roll_pos < prefill_pos,
+            "extra @D0 roll injection must sit after current user ({cur_user_pos}) and before prefill ({prefill_pos}), got {roll_pos}"
+        );
+        assert!(assembled.trace.messages[roll_pos]
+            .content
+            .contains("1d20+3（开锁） → [17] + 3 = 20"));
+    }
+
+    #[test]
+    fn prompt_only_regex_uses_chat_tail_depth_skips_system_depth_and_runs_dual_scripts_on_preset_blocks() {
+        use crate::domain::stage::PromptBlock;
+
+        let mut preset = default_direct_narrative_preset();
+        preset.builtin = false;
+        preset.role_merge = RoleMergeStrategy::Native;
+        preset.prefill_mode = PrefillMode::AssistantMessage;
+        preset.assistant_prefill = "PREFILL_HEAD".into();
+        preset.prompts = vec![
+            PromptBlock {
+                id: "p_sys".into(),
+                name: "Sys".into(),
+                identifier: "main".into(),
+                role: PromptRole::System,
+                content: "SYS_KEEP_OLD_TAG DUAL_TOK".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 1,
+                forbid_overrides: false,
+            },
+            PromptBlock {
+                id: "p_preset_u".into(),
+                name: "Preset User".into(),
+                identifier: "preset_u".into(),
+                role: PromptRole::User,
+                content: "PRESET_U DUAL_TOK OLD_TAG".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 2,
+                forbid_overrides: false,
+            },
+            PromptBlock {
+                id: "p_preset_a".into(),
+                name: "Preset Assistant".into(),
+                identifier: "preset_a".into(),
+                role: PromptRole::Assistant,
+                content: "PRESET_A DUAL_TOK OLD_TAG".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 3,
+                forbid_overrides: false,
+            },
+            PromptBlock {
+                id: "p_hist".into(),
+                name: "History".into(),
+                identifier: "chatHistory".into(),
+                role: PromptRole::System,
+                content: String::new(),
+                enabled: true,
+                marker: true,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 4,
+                forbid_overrides: false,
+            },
+            // Several post_history_rel blocks to verify they do NOT skew chat depth!
+            PromptBlock {
+                id: "p_post_1".into(),
+                name: "Post 1".into(),
+                identifier: "post_1".into(),
+                role: PromptRole::System,
+                content: "POST_1 OLD_TAG".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 50,
+                forbid_overrides: false,
+            },
+            PromptBlock {
+                id: "p_post_2".into(),
+                name: "Post 2".into(),
+                identifier: "post_2".into(),
+                role: PromptRole::User,
+                content: "POST_2 DUAL_TOK OLD_TAG".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 51,
+                forbid_overrides: false,
+            },
+        ];
+
+        let card = sample_card();
+        let history = vec![
+            HistoryTurnPair {
+                node_id: Some("n0".into()),
+                user_text: Some("HIST_U0 OLD_TAG".into()),
+                assistant_text: "HIST_A0 OLD_TAG DUAL_TOK".into(),
+                attachments: Vec::new(),
+            },
+            HistoryTurnPair {
+                node_id: Some("n1".into()),
+                user_text: Some("HIST_U1 OLD_TAG".into()),
+                assistant_text: "HIST_A1 OLD_TAG DUAL_TOK".into(),
+                attachments: Vec::new(),
+            },
+        ];
+
+        let scripts = vec![
+            // Depth-gated PromptOnly (`min_depth = 2`): must strip OLD_TAG on depth >= 2 chat turns
+            // (HIST_U1=2, HIST_A0=3, HIST_U0=4), NOT on latest AI (depth=1), current user (depth=0),
+            // System blocks (depth=None), or preset User/Assistant blocks (depth=None)!
+            RegexScript {
+                id: "po_depth2".into(),
+                name: "Prune Old Tag D2+".into(),
+                enabled: true,
+                find_regex: "/OLD_TAG/g".into(),
+                replace_string: "STRIPPED".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: Some(2),
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            // Dual-placement `[UserInput, AiOutput, PromptOnly]`: runs ONCE on chat turns and ALSO
+            // runs on preset User/Assistant/System blocks!
+            RegexScript {
+                id: "dual_tok".into(),
+                name: "Dual Token".into(),
+                enabled: true,
+                find_regex: "/DUAL_TOK/g".into(),
+                replace_string: "DUAL_TOK!".into(),
+                placement: vec![
+                    RegexPlacement::UserInput,
+                    RegexPlacement::AiOutput,
+                    RegexPlacement::PromptOnly,
+                ],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+        ];
+
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_po_fix",
+            turn_index: 3,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "CUR_U OLD_TAG DUAL_TOK",
+            last_char_message: "HIST_A1",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "CUR_U OLD_TAG DUAL_TOK",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &scripts,
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+
+        let find_msg = |needle: &str| {
+            assembled
+                .trace
+                .messages
+                .iter()
+                .find(|m| m.content.contains(needle))
+                .map(|m| m.content.as_str())
+                .unwrap_or_else(|| panic!("missing message containing {needle}"))
+        };
+
+        // 1. System & preset blocks MUST NOT run depth-gated `min_depth=2` script,
+        //    and MUST run dual-placement `[UserInput, AiOutput, PromptOnly]` script!
+        assert_eq!(find_msg("SYS_KEEP_OLD_TAG"), "SYS_KEEP_OLD_TAG DUAL_TOK!");
+        assert_eq!(find_msg("PRESET_U"), "PRESET_U DUAL_TOK! OLD_TAG");
+        assert_eq!(find_msg("PRESET_A"), "PRESET_A DUAL_TOK! OLD_TAG");
+        assert_eq!(find_msg("POST_1"), "POST_1 OLD_TAG");
+        assert_eq!(find_msg("POST_2"), "POST_2 DUAL_TOK! OLD_TAG");
+
+        // 2. Chat turns get exact ST depth unaffected by post_history_rel / @D0 / prefill,
+        //    and dual-placement script runs ONCE (not DUAL_TOK!!).
+        assert_eq!(find_msg("CUR_U"), "CUR_U OLD_TAG DUAL_TOK!");
+        assert_eq!(find_msg("HIST_A1"), "HIST_A1 OLD_TAG DUAL_TOK!");
+        assert_eq!(find_msg("HIST_U1"), "HIST_U1 STRIPPED");
+        assert_eq!(find_msg("HIST_A0"), "HIST_A0 STRIPPED DUAL_TOK!");
+        assert_eq!(find_msg("HIST_U0"), "HIST_U0 STRIPPED");
+
+        // 3. Single Display-Regex Ownership: `parse_direct_narrative_output` MUST leave
+        //    `beat.display_text` as clean plain prose free of `markdownOnly` display-regex mutation
+        //    (both depth-0/unbounded and depth-gated display scripts are owned solely by frontend).
+        let display_unbounded = RegexScript {
+            id: "disp_all".into(),
+            name: "Rewrite Prose For Display".into(),
+            enabled: true,
+            find_regex: "/<ephemeral>[\\s\\S]*?<\\/ephemeral>/g".into(),
+            replace_string: "<b>REPLACED</b>".into(),
+            placement: vec![RegexPlacement::AiOutput],
+            markdown_only: true,
+            prompt_only: false,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+        };
+        let (beats, _, rx_names, rx_warnings) = parse_direct_narrative_output(
+            "正文<ephemeral>本轮保留</ephemeral>",
+            "艾莉",
+            "zh",
+            &[display_unbounded],
+        );
+        assert_eq!(
+            beats[0].display_text,
+            "正文<ephemeral>本轮保留</ephemeral>",
+            "commit-time parse_direct_narrative_output must not run markdownOnly display regexes"
+        );
+        assert!(rx_names.is_empty());
+        assert!(rx_warnings.is_empty());
+    }
+
+    #[test]
+    fn reattach_multimodal_images_appends_trailing_user_for_tool_call_spreset_without_touching_turn0() {
+        let img_turn5 = "data:image/png;base64,TURN5IMG";
+        let source_messages = vec![
+            json!({ "role": "system", "content": "System" }),
+            json!({ "role": "user", "content": "第零轮开场" }),
+            json!({ "role": "assistant", "content": "开场回复" }),
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "看看这张第五轮附图" },
+                    { "type": "image_url", "image_url": { "url": img_turn5 } }
+                ]
+            }),
+        ];
+
+        // Simulate Meowssiah FRP restructuring: only Turn 0 (index 1) has `role: "user"`;
+        // all later user inputs live inside `role: "tool"` payloads.
+        let mut meowssiah_messages = vec![
+            json!({ "role": "system", "content": "CatGod System" }),
+            json!({ "role": "user", "content": "请读取 context 并开始第零轮" }),
+            json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": "c1" }] }),
+            json!({ "role": "tool", "tool_call_id": "c1", "content": "第零轮开场" }),
+            json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": "c2" }] }),
+            json!({ "role": "tool", "tool_call_id": "c2", "content": "看看这张第五轮附图" }),
+        ];
+
+        let attached = reattach_multimodal_images_after_spreset(
+            &mut meowssiah_messages,
+            &source_messages,
+        );
+        assert_eq!(attached, 1);
+        // Turn 0 user message at index 1 MUST stay plain String (KV cache prefix untouched!)
+        assert_eq!(
+            meowssiah_messages[1]["content"].as_str(),
+            Some("请读取 context 并开始第零轮")
+        );
+        // Image must land in a newly appended trailing `role: "user"` multimodal message
+        let tail = meowssiah_messages.last().expect("trailing user appended");
+        assert_eq!(tail["role"].as_str(), Some("user"));
+        let tail_parts = tail["content"].as_array().expect("multimodal parts array");
+        assert_eq!(tail_parts[0]["text"].as_str(), Some("（玩家本轮附带图片）"));
+        assert_eq!(tail_parts[1]["image_url"]["url"].as_str(), Some(img_turn5));
+
+        // Second call must be idempotent (0 new attachments, no extra message appended)
+        let len_after_first = meowssiah_messages.len();
+        assert_eq!(
+            reattach_multimodal_images_after_spreset(&mut meowssiah_messages, &source_messages),
+            0
+        );
+        assert_eq!(meowssiah_messages.len(), len_after_first);
+    }
+
+    #[test]
+    fn pre_history_injections_insert_before_catgodml_history_start_sentinel() {
+        use crate::domain::stage::PromptBlock;
+
+        let mut preset = default_direct_narrative_preset();
+        preset.builtin = false;
+        preset.role_merge = RoleMergeStrategy::Native;
+        preset.prompts = vec![
+            PromptBlock {
+                id: "p_main".into(),
+                name: "Main".into(),
+                identifier: "main".into(),
+                role: PromptRole::System,
+                content: "CATGOD_HEAD".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 1,
+                forbid_overrides: false,
+            },
+            PromptBlock {
+                id: "p_hist_start".into(),
+                name: "History Start".into(),
+                identifier: "history_start".into(),
+                role: PromptRole::System,
+                content: "<<<|catgodml|historyStart>>>".into(),
+                enabled: true,
+                marker: false,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 14,
+                forbid_overrides: false,
+            },
+            PromptBlock {
+                id: "p_hist".into(),
+                name: "Chat History".into(),
+                identifier: "chatHistory".into(),
+                role: PromptRole::System,
+                content: String::new(),
+                enabled: true,
+                marker: true,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 15,
+                forbid_overrides: false,
+            },
+        ];
+
+        let card = sample_card();
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_catgod_boundary",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "继续",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+        let facts = vec!["喜欢红茶".to_string()];
+
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "继续",
+                lore_hits: &[],
+                companion_facts: &facts,
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "佩戴银怀表的旅人",
+                story_summary: "第一幕在钟楼立下约定。",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: true,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+
+        let boundary_pos = assembled
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.content.contains("<<<|catgodml|historyStart>>>"))
+            .expect("historyStart sentinel present");
+        let typo_pos = assembled
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.source.contains("墨韵标点排版约定"))
+            .expect("typography guide present");
+        let persona_pos = assembled
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.content.contains("佩戴银怀表的旅人"))
+            .expect("fallback persona present");
+        let facts_pos = assembled
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.content.contains("喜欢红茶"))
+            .expect("companion facts present");
+        let summary_pos = assembled
+            .trace
+            .messages
+            .iter()
+            .position(|m| m.content.contains("第一幕在钟楼立下约定"))
+            .expect("story summary present");
+
+        assert!(typo_pos < boundary_pos);
+        assert!(persona_pos < boundary_pos);
+        assert!(facts_pos < boundary_pos);
+        assert!(summary_pos < boundary_pos);
+    }
+
+    #[test]
+    fn sticky_history_anchor_recovers_full_history_when_budget_expands() {
+        let mut preset = default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::Native;
+        preset.sampling.context_budget_chars = 6_000;
+        preset.sampling.context_budget_tokens = None;
+
+        let card = sample_card();
+        let history: Vec<HistoryTurnPair> = (0..10)
+            .map(|i| HistoryTurnPair {
+                node_id: Some(format!("node_{i}")),
+                user_text: Some(format!("Turn {i} prompt.")),
+                assistant_text: format!(
+                    "Turn {i} narrative: {}",
+                    "Lantern light flickers along the damp stone hallway as rain falls outside. "
+                        .repeat(8)
+                ),
+                attachments: Vec::new(),
+            })
+            .collect();
+
+        let ctx = CbsContext {
+            char_name: "Elaina",
+            user_name: "Traveler",
+            session_id: "s_anchor_recover",
+            turn_index: 10,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        // 1. Tight budget sets an anchor beyond node_0.
+        let tight = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "Go on.",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "en",
+                regex_scripts: &[],
+                user_persona_name: "Traveler",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        let old_anchor = tight
+            .next_history_window_anchor_node_id
+            .expect("tight budget must emit anchor");
+        assert_ne!(old_anchor, "node_0");
+        assert!(tight.trace.history_turns_included < history.len());
+
+        // 2. Switch to a large-budget preset (64k tokens) while still passing `old_anchor`:
+        //    full history now fits comfortably <= 82% of budget, so all 10 turns recover and anchor clears!
+        let mut large_preset = preset.clone();
+        large_preset.sampling.context_budget_tokens = Some(64_000);
+        let recovered = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &large_preset,
+                card: &card,
+                history: &history,
+                current_user_text: "Go on.",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "en",
+                regex_scripts: &[],
+                user_persona_name: "Traveler",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: Some(old_anchor.as_str()),
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        assert_eq!(recovered.trace.history_turns_included, history.len());
+        assert_eq!(recovered.next_history_window_anchor_node_id, None);
+    }
+
+    #[test]
+    fn status_prune_stride_never_resurrects_stripped_turns_after_chronicle_hide_or_anchor_shift() {
+        let mut preset = default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::Native;
+        let card = sample_card();
+        let make_turn = |idx: usize| HistoryTurnPair {
+            node_id: Some(format!("n_{idx}")),
+            user_text: Some(format!("玩家 {idx}")),
+            assistant_text: format!("第 {idx} 幕正文。\n[STATUS]\n数值: {idx}\n[/STATUS]"),
+            attachments: Vec::new(),
+        };
+
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_no_resurrect",
+            turn_index: 14,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        // 14 total turns, keep=2 -> abs_strip_count = ((14 - 2) / 4) * 4 = 12.
+        // Turns 0..12 (including 10 and 11!) are stripped; turns 12 and 13 keep status.
+        // Now simulate a chronicle hiding turns 0..10 (10 % 4 != 0!), leaving only turns 10..14 visible:
+        // Turns 10 and 11 MUST STAY STRIPPED (must NOT resurrect!).
+        let visible_after_chronicle: Vec<HistoryTurnPair> = (10..14).map(make_turn).collect();
+        let after_chronicle = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &visible_after_chronicle,
+                current_user_text: "继续",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: true,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 10,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        let asst_msgs: Vec<&str> = after_chronicle
+            .trace
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(asst_msgs.len(), 4);
+        assert!(!asst_msgs[0].contains("数值: 10"), "turn 10 must stay stripped");
+        assert!(!asst_msgs[1].contains("数值: 11"), "turn 11 must stay stripped");
+        assert!(asst_msgs[2].contains("数值: 12"), "turn 12 must keep status");
+        assert!(asst_msgs[3].contains("数值: 13"), "turn 13 must keep status");
+    }
+
+    #[test]
+    fn builtin_typography_guide_skips_director_ndjson_and_honors_toggle() {
+        let card = sample_card();
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "s_typo_builtin",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        // 1. Builtin DirectNarrative with inject_typography_guide=false skips blk_typography_guide.
+        let direct = default_direct_narrative_preset();
+        let off = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &direct,
+                card: &card,
+                history: &[],
+                current_user_text: "出发",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        assert!(
+            !off.trace.messages.iter().any(|m| m.content.contains("用『』")),
+            "builtin DirectNarrative must omit typography_guide when inject_typography_guide=false"
+        );
+
+        // 2. Builtin DirectNarrative with inject_typography_guide=true emits blk_typography_guide once.
+        let on = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &direct,
+                card: &card,
+                history: &[],
+                current_user_text: "出发",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: true,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        assert_eq!(
+            on.trace
+                .messages
+                .iter()
+                .filter(|m| m.content.contains("用『』"))
+                .count(),
+            1
+        );
+
+        // 3. DirectorNdjson MUST skip typography_guide even if block.enabled=true and toggle=true.
+        let mut ndjson = default_direct_narrative_preset();
+        ndjson.output_mode = OutputProtocolMode::DirectorNdjson;
+        let nd_out = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &ndjson,
+                card: &card,
+                history: &[],
+                current_user_text: "出发",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: true,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        assert!(
+            !nd_out.trace.messages.iter().any(|m| m.content.contains("用『』")),
+            "DirectorNdjson must never receive Markdown typography_guide instructions"
+        );
+    }
+
+    #[test]
+    fn preset_prompt_capabilities_override_controls_stage_protocol_and_marker_headers() {
+        use crate::domain::stage::codex::PresetPromptCapabilities;
+
+        let card = sample_card();
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "sess_caps",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "继续",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        // Cloned / external preset (`builtin = false`) opting into builtin stage protocol & headers.
+        let mut cloned_with_caps = default_direct_narrative_preset();
+        cloned_with_caps.id = "custom_cloned".into();
+        cloned_with_caps.builtin = false;
+        cloned_with_caps.capabilities = Some(PresetPromptCapabilities {
+            inject_stage_protocol: true,
+            wrap_marker_headers: true,
+            prefer_raw_history: false,
+            sink_dynamic_lore_to_tail: true,
+        });
+
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &cloned_with_caps,
+                card: &card,
+                history: &[],
+                current_user_text: "继续",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "# 当前舞台状态\n- sceneTag: library",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "戴帽子的旅行者",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: cloned_with_caps.effective_capabilities().sink_dynamic_lore_to_tail,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+
+        let all_content = assembled
+            .trace
+            .messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            all_content.contains("# 舞台直出协议"),
+            "inject_stage_protocol=true on non-builtin preset must emit stage protocol"
+        );
+        assert!(
+            all_content.contains("# 角色档案 · 阮轻梦"),
+            "wrap_marker_headers=true on non-builtin preset must emit synthetic headers"
+        );
+        assert!(
+            all_content.contains("sceneTag: library"),
+            "inject_stage_protocol=true must emit stage_state_note at @D1"
+        );
+
+        // Builtin preset explicitly disabling stage protocol & marker headers via capabilities.
+        let mut stripped_builtin = default_direct_narrative_preset();
+        stripped_builtin.builtin = true;
+        stripped_builtin.capabilities = Some(PresetPromptCapabilities::for_external());
+
+        let assembled_off = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &stripped_builtin,
+                card: &card,
+                history: &[],
+                current_user_text: "继续",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "# 当前舞台状态\n- sceneTag: library",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "戴帽子的旅行者",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: stripped_builtin.effective_capabilities().sink_dynamic_lore_to_tail,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        let off_content = assembled_off
+            .trace
+            .messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!off_content.contains("# 舞台直出协议"));
+        assert!(!off_content.contains("# 角色档案 · 阮轻梦"));
+        assert!(!off_content.contains("sceneTag: library"));
+    }
+
+    #[test]
+    fn inline_memory_table_d0_protocol_includes_mvu_readonly_guard_only_when_stat_data_non_empty() {
+        use crate::service::performance::memory_table::default_theater_memory_tables;
+
+        let card = sample_card();
+        let preset = default_direct_narrative_preset();
+        let tables = default_theater_memory_tables();
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "sess_mvu_inline",
+            turn_index: 1,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "查看状态",
+            last_char_message: "",
+            stat_data: None,
+            generation_type: "normal",
+            model_name: "",
+        };
+
+        let stat = json!({
+            "角色": { "HP": [95, "生命值"], "好感度": 72 },
+            "$meta": { "hidden": true }
+        });
+        let with_mvu = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "查看状态",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: Some(&stat),
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &tables,
+                memory_table_enabled: true,
+                memory_table_auto_extract: true,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: true,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        let proto_mvu = with_mvu
+            .trace
+            .messages
+            .iter()
+            .find(|m| m.source.contains("记忆表册自动更新协议 @D0"))
+            .expect("inline @D0 memory table protocol must exist");
+        assert!(proto_mvu.content.contains("MVU"));
+        assert!(proto_mvu.content.contains("HP=95"));
+        assert!(!proto_mvu.content.contains("$meta"));
+
+        let without_mvu = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "查看状态",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &tables,
+                memory_table_enabled: true,
+                memory_table_auto_extract: true,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: true,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        let proto_plain = without_mvu
+            .trace
+            .messages
+            .iter()
+            .find(|m| m.source.contains("记忆表册自动更新协议 @D0"))
+            .expect("inline @D0 memory table protocol must exist without MVU");
+        assert!(!proto_plain.content.contains("MVU"));
     }
 }

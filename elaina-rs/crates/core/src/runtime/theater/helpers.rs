@@ -225,6 +225,64 @@ pub(super) fn resolve_persona_for_ids(
     resolved
 }
 
+/// Expand an opening greeting (`first_mes` / `alternate_greetings`) using stateful CBS macros
+/// so `{{setvar::...}}`, `{{getglobalvar::...}}`, `{{get_message_variable::stat_data...}}`, and
+/// `{{format_message_variable::stat_data}}` execute against the card's `[initvar]` `stat_data`
+/// and persist variable mutations onto the root story node and global catalog.
+pub(crate) fn expand_opening_greeting_stateful(
+    raw_greeting: &str,
+    card: &CharacterCard,
+    user_name: &str,
+    session_id: &str,
+    init_stat_data: Option<&Value>,
+    local_vars: &mut BTreeMap<String, String>,
+    global_vars: &mut BTreeMap<String, String>,
+) -> (String, String, String) {
+    expand_opening_greeting_stateful_with_card_vars(
+        raw_greeting,
+        card,
+        user_name,
+        session_id,
+        init_stat_data,
+        local_vars,
+        None,
+        global_vars,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn expand_opening_greeting_stateful_with_card_vars(
+    raw_greeting: &str,
+    card: &CharacterCard,
+    user_name: &str,
+    session_id: &str,
+    init_stat_data: Option<&Value>,
+    local_vars: &mut BTreeMap<String, String>,
+    card_vars: Option<&BTreeMap<String, String>>,
+    global_vars: &mut BTreeMap<String, String>,
+) -> (String, String, String) {
+    let cbs_ctx = CbsContext {
+        char_name: &card.name,
+        user_name,
+        session_id,
+        turn_index: 0,
+    };
+    let mut cbs_state = CbsRuntimeState {
+        local_vars,
+        card_vars,
+        global_vars,
+        last_user_message: "",
+        last_char_message: "",
+        stat_data: init_stat_data,
+        generation_type: "normal",
+        model_name: "",
+    };
+    let expanded_raw = expand_cbs_macros_stateful(raw_greeting, &cbs_ctx, &mut cbs_state);
+    let cleaned_display = strip_mvu_tags_for_display_and_history(&expanded_raw);
+    let opening_speech = clean_opening_speech_text(&cleaned_display);
+    (expanded_raw, cleaned_display, opening_speech)
+}
+
 pub(crate) fn resolve_effective_persona(
     catalog: &TheaterCatalog,
     session: Option<&TheaterSession>,
@@ -307,6 +365,65 @@ pub(crate) fn collect_active_worldbooks(
         .collect()
 }
 
+pub(super) const MAX_HISTORY_ATTACHMENT_USER_TURNS: usize = 2;
+
+fn truncate_concise_bio(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return trimmed.to_string();
+    }
+    let clipped: String = trimmed.chars().take(max_chars).collect();
+    format!("{}…", clipped.trim_end())
+}
+
+/// Collect concise read-only character dossiers `(name, bio)` for up to 3 guest cards
+/// co-starring in `session.guest_card_ids` (never duplicating the primary `session.card_id`).
+pub(super) fn collect_guest_character_bios(
+    catalog: &TheaterCatalog,
+    session: &TheaterSession,
+) -> Vec<(String, String)> {
+    if session.guest_card_ids.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(session.card_id.as_str());
+    let mut out = Vec::new();
+    for gid in &session.guest_card_ids {
+        let trimmed = gid.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed) {
+            continue;
+        }
+        let Some(guest) = catalog.cards.iter().find(|c| c.id == trimmed) else {
+            continue;
+        };
+        let mut sections = Vec::new();
+        let desc = truncate_concise_bio(&guest.description, 600);
+        if !desc.is_empty() {
+            sections.push(format!("设定：{desc}"));
+        }
+        let pers = truncate_concise_bio(&guest.personality, 300);
+        if !pers.is_empty() {
+            sections.push(format!("性格：{pers}"));
+        }
+        let scen = truncate_concise_bio(&guest.scenario, 300);
+        if !scen.is_empty() {
+            sections.push(format!("背景：{scen}"));
+        }
+        let bio = sections.join("\n");
+        if !guest.name.trim().is_empty() || !bio.is_empty() {
+            out.push((guest.name.clone(), bio));
+        }
+        if out.len() >= 3 {
+            break;
+        }
+    }
+    out
+}
+
 pub(super) fn turns_to_history_pairs(turns: &[TheaterTurn]) -> Vec<HistoryTurnPair> {
     turns_to_history_pairs_with_mode(turns, false)
 }
@@ -319,28 +436,50 @@ pub(super) fn turns_to_history_pairs_with_mode(
     turns: &[TheaterTurn],
     prefer_raw_output: bool,
 ) -> Vec<HistoryTurnPair> {
-    let mut pairs: Vec<HistoryTurnPair> = Vec::new();
+    turns_to_history_pairs_with_attachments(turns, prefer_raw_output, |_| None)
+}
+
+/// Converts active-branch turns into `(user, assistant)` history pairs and resolves disk
+/// image attachments ONLY for the latest `MAX_HISTORY_ATTACHMENT_USER_TURNS` (2) turns so
+/// multi-turn chats never blow the 16 MiB LLM request cap.
+pub(super) fn turns_to_history_pairs_with_attachments<F>(
+    turns: &[TheaterTurn],
+    prefer_raw_output: bool,
+    mut load_attachment_data_url: F,
+) -> Vec<HistoryTurnPair>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let mut raw_pairs: Vec<(HistoryTurnPair, Vec<String>)> = Vec::new();
     let mut pending_user: Option<String> = None;
+    let mut pending_user_attachments: Vec<String> = Vec::new();
     for turn in turns {
         if turn.role == "user" {
-            if let Some(prev_u) = pending_user.take() {
-                pairs.push(HistoryTurnPair {
-                    node_id: None,
-                    user_text: Some(prev_u),
-                    assistant_text: String::new(),
-                });
+            if pending_user.is_some() || !pending_user_attachments.is_empty() {
+                raw_pairs.push((
+                    HistoryTurnPair {
+                        node_id: None,
+                        user_text: pending_user.take(),
+                        assistant_text: String::new(),
+                        attachments: Vec::new(),
+                    },
+                    std::mem::take(&mut pending_user_attachments),
+                ));
             }
             pending_user = turn.user_input.clone();
+            pending_user_attachments = turn.user_attachments.clone();
         } else {
             let assistant_text = if prefer_raw_output {
                 turn.raw_output
                     .as_deref()
                     .map(|raw| {
-                        let (cleaned, _) =
-                            crate::service::performance::prompt_assembler::extract_thinking_blocks(
-                                raw,
-                            );
-                        cleaned.trim().to_string()
+                        crate::service::performance::sanitize_output(
+                            raw,
+                            crate::service::performance::SanitizeProfile::MainTurnCommit,
+                        )
+                        .clean_text
+                        .trim()
+                        .to_string()
                     })
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| {
@@ -359,27 +498,50 @@ pub(super) fn turns_to_history_pairs_with_mode(
                     .collect::<Vec<_>>()
                     .join("\n\n")
             };
-            pairs.push(HistoryTurnPair {
-                node_id: Some(turn.id.clone()),
-                user_text: pending_user.take(),
-                assistant_text,
-            });
+            raw_pairs.push((
+                HistoryTurnPair {
+                    node_id: Some(turn.id.clone()),
+                    user_text: pending_user.take(),
+                    assistant_text,
+                    attachments: Vec::new(),
+                },
+                std::mem::take(&mut pending_user_attachments),
+            ));
         }
     }
-    if let Some(u) = pending_user {
-        pairs.push(HistoryTurnPair {
-            node_id: None,
-            user_text: Some(u),
-            assistant_text: String::new(),
-        });
+    if pending_user.is_some() || !pending_user_attachments.is_empty() {
+        raw_pairs.push((
+            HistoryTurnPair {
+                node_id: None,
+                user_text: pending_user,
+                assistant_text: String::new(),
+                attachments: Vec::new(),
+            },
+            pending_user_attachments,
+        ));
     }
-    pairs
+
+    let total_pairs = raw_pairs.len();
+    let recent_start = total_pairs.saturating_sub(MAX_HISTORY_ATTACHMENT_USER_TURNS);
+    raw_pairs
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (mut pair, rel_paths))| {
+            if idx >= recent_start && !rel_paths.is_empty() {
+                pair.attachments = rel_paths
+                    .iter()
+                    .take(4)
+                    .filter_map(|p| load_attachment_data_url(p))
+                    .collect();
+            }
+            pair
+        })
+        .collect()
 }
 
-/// For external presets, disable host status-block pruning ONLY when the active preset or
-/// active card actually defines at least one enabled `promptOnly` regex script. Plain
-/// status-block cards without `promptOnly` regexes keep host pruning active to prevent
-/// piling up dozens of identical status tables.
+/// Disable host status-block pruning ONLY when the active preset or active card actually
+/// defines at least one enabled `promptOnly` regex script. Builtin presets and plain cards
+/// without `promptOnly` regexes keep host pruning active to prevent piling up identical tables.
 pub(super) fn should_prune_old_status_blocks(
     preset: &TheaterPreset,
     card: &CharacterCard,
@@ -387,9 +549,6 @@ pub(super) fn should_prune_old_status_blocks(
 ) -> bool {
     if !session_setting {
         return false;
-    }
-    if preset.builtin {
-        return true;
     }
     let has_prompt_only_regex = preset
         .regex_scripts
@@ -405,14 +564,41 @@ pub(super) fn should_prune_old_status_blocks(
     !has_prompt_only_regex
 }
 
+/// Extract the continuation seed text for `continue` mode: when `prefer_raw_history` is true,
+/// prefer `raw_output` cleaned of thinking/protocol wrappers so external presets continue from
+/// their original structured markup; otherwise use clean `beats[].display_text`.
+pub(super) fn extract_continue_existing_prose(
+    node: &TheaterStoryNode,
+    prefer_raw_history: bool,
+) -> String {
+    if prefer_raw_history {
+        if let Some(raw) = node.stage_turn.raw_output.as_deref() {
+            let cleaned = sanitize_output(raw, SanitizeProfile::MainTurnCommit)
+                .clean_text
+                .trim_end()
+                .to_string();
+            if !cleaned.is_empty() {
+                return cleaned;
+            }
+        }
+    }
+    node.stage_turn
+        .beats
+        .iter()
+        .map(|b| b.display_text.trim_end())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// Build the fallback user continuation nudge when assistant prefill is disabled or rejected.
-/// Built-in presets retain the host continuation prompt; external presets receive a clean,
-/// minimal neutral instruction without quoting `tail_snippet` or mentioning host stage tags.
+/// Presets with `inject_stage_protocol` retain the host continuation prompt; external presets
+/// receive a clean, minimal neutral instruction without quoting `tail_snippet` or stage tags.
 pub(super) fn build_continue_fallback_user_instruction(
     preset: &TheaterPreset,
     existing_prose: &str,
 ) -> String {
-    if !preset.builtin {
+    if !preset.effective_capabilities().inject_stage_protocol {
         return "请从中断处直接继续往下写，不要重复前文已写过的内容。".to_string();
     }
     let tail_snippet: String = {
@@ -480,6 +666,87 @@ pub(super) fn apply_chat_extra_updates_to_session(
     }
 }
 
+/// Returns `true` when a `@D0` lorebook entry carries dynamic EJS/MVU/shujuku/BaiBai syntax
+/// that SPreset engines like `Meowssiah` intentionally route to `liveDynamicD0Chunks` instead
+/// of storing inside static `ledger.baseD0Chunks`.
+#[allow(dead_code)]
+pub(super) fn is_dynamic_d0_lorebook_entry(name: &str, content: &str) -> bool {
+    if content.contains("<%") {
+        return true;
+    }
+    let lower_name = name.to_ascii_lowercase();
+    if lower_name.starts_with("taverndb-acu-")
+        || lower_name.contains("shujuku")
+        || lower_name.contains("baibai")
+        || lower_name.contains("mvu")
+        || lower_name.contains("updatevariable")
+        || name.contains("总结条目")
+        || name.contains("重要人物条目")
+        || name.trim() == "大总结"
+    {
+        return true;
+    }
+    if content.is_empty() {
+        return false;
+    }
+    let lower = content.to_ascii_lowercase();
+    [
+        "updatevariable",
+        "update_variable",
+        "globalupdatevariable",
+        "jsonpatch",
+        "memorytableupdate",
+        "shujuku",
+        "baibai",
+        "stat_data",
+        "get_message_variable",
+        "get_chat_variable",
+        "get_character_variable",
+        "get_preset_variable",
+        "get_global_variable",
+        "format_message_variable",
+        "{{getvar::",
+        "{{setvar::",
+        "{{getglobalvar::",
+        "{{incvar::",
+        "{{decvar::",
+        "{{addvar::",
+        "{{random::",
+        "{{roll::",
+        "{{pick::",
+        "{[db.",
+        "{[sql ",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Returns `true` when `hits` contains at least one active **static** `@D0` lorebook entry
+/// (excluding synthetic host injections and dynamic EJS/MVU/shujuku/BaiBai entries).
+#[allow(dead_code)]
+pub(super) fn has_static_active_d0_lorebook(
+    hits: &[crate::domain::stage::LorebookHitTrace],
+    entries: &[LorebookEntry],
+) -> bool {
+    hits.iter().any(|hit| {
+        if hit.position != crate::domain::stage::LorebookPosition::AtDepth || hit.depth != 0 {
+            return false;
+        }
+        if hit.entry_id.starts_with("__elaina_") {
+            return false;
+        }
+        if let Some(entry) = entries
+            .iter()
+            .find(|e| e.id == hit.entry_id)
+            .or_else(|| entries.iter().find(|e| e.name == hit.entry_name))
+        {
+            !is_dynamic_d0_lorebook_entry(&entry.name, &entry.content)
+        } else {
+            !is_dynamic_d0_lorebook_entry(&hit.entry_name, "")
+        }
+    })
+}
+
 /// Returns `true` when `chat_metadata` carries a `catgod_oracle.ledger` whose `baseD0Chunks`
 /// is an empty array `[]` (e.g., sessions started before CCv2 `AtDepth` auto-heal).
 pub(super) fn has_stale_empty_d0_catgod_ledger(
@@ -493,6 +760,19 @@ pub(super) fn has_stale_empty_d0_catgod_ledger(
         .and_then(|ledger| ledger.get("baseD0Chunks"))
         .and_then(Value::as_array)
         .is_some_and(|arr| arr.is_empty())
+}
+
+/// Static-aware stale-ledger check: only treats an empty `baseD0Chunks` array as stale when
+/// there is at least one **static** active `@D0` lorebook entry, preventing per-turn ledger
+/// wipes when a session's only `@D0` entries are dynamic (EJS/MVU/shujuku/BaiBai).
+#[allow(dead_code)]
+pub(super) fn has_stale_empty_d0_catgod_ledger_for_hits(
+    chat_metadata: &serde_json::Map<String, Value>,
+    hits: &[crate::domain::stage::LorebookHitTrace],
+    entries: &[LorebookEntry],
+) -> bool {
+    has_stale_empty_d0_catgod_ledger(chat_metadata)
+        && has_static_active_d0_lorebook(hits, entries)
 }
 
 /// Strip `catgod_oracle.ledger` from `chat_metadata` (removing the container if empty)
@@ -540,6 +820,11 @@ pub(super) fn strip_catgod_oracle_extra_from_map(
 pub(super) fn invalidate_session_catgod_oracle_ledger(session: &mut TheaterSession) -> bool {
     let mut changed = clear_catgod_oracle_ledger_from_metadata(&mut session.chat_metadata);
     for node in &mut session.story_nodes {
+        if let Some(ref mut meta) = node.chat_metadata {
+            if clear_catgod_oracle_ledger_from_metadata(meta) {
+                changed = true;
+            }
+        }
         if strip_catgod_oracle_extra_from_map(&mut node.extra) {
             changed = true;
         }
@@ -812,6 +1097,15 @@ pub(super) fn build_local_gallery_worldbook_hit(
     })
 }
 
+#[derive(Default)]
+pub(super) struct TurnAssemblyExtras<'a> {
+    pub(super) current_user_attachments: &'a [String],
+    pub(super) extra_d0_injections: &'a [String],
+    pub(super) guest_character_bios: &'a [(String, String)],
+    pub(super) card_vars: Option<&'a BTreeMap<String, String>>,
+    pub(super) attachment_manager: Option<&'a TheaterManager>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_turn_assembly(
     session: &TheaterSession,
@@ -836,7 +1130,7 @@ pub(super) async fn build_turn_assembly(
     global_vars: &mut BTreeMap<String, String>,
     lorebook_state: &mut LorebookTemporalState,
 ) -> crate::service::performance::AssembledPrompt {
-    build_turn_assembly_with_continue_seed(
+    build_turn_assembly_with_extras(
         session,
         card,
         preset,
@@ -851,6 +1145,7 @@ pub(super) async fn build_turn_assembly(
         None,
         inject_typography_guide,
         local_gallery_files,
+        TurnAssemblyExtras::default(),
         config,
         local_e5,
         embedding_cache,
@@ -863,7 +1158,7 @@ pub(super) async fn build_turn_assembly(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(super) async fn build_turn_assembly_with_continue_seed(
     session: &TheaterSession,
     card: &CharacterCard,
@@ -879,6 +1174,60 @@ pub(super) async fn build_turn_assembly_with_continue_seed(
     continue_seed_prose: Option<&str>,
     inject_typography_guide: bool,
     local_gallery_files: &[String],
+    config: &RuntimeConfig,
+    local_e5: LocalE5Embedder,
+    embedding_cache: &LorebookEmbeddingCache,
+    history_embedding_cache: &HistoryEmbeddingCache,
+    repo: &Arc<dyn MemoryRepo>,
+    local_vars: &mut BTreeMap<String, String>,
+    global_vars: &mut BTreeMap<String, String>,
+    lorebook_state: &mut LorebookTemporalState,
+) -> crate::service::performance::AssembledPrompt {
+    build_turn_assembly_with_extras(
+        session,
+        card,
+        preset,
+        persona,
+        worldbooks,
+        global_regex,
+        context_turns,
+        branch_memory_tables,
+        user_text,
+        guided_instruction,
+        generation_type,
+        continue_seed_prose,
+        inject_typography_guide,
+        local_gallery_files,
+        TurnAssemblyExtras::default(),
+        config,
+        local_e5,
+        embedding_cache,
+        history_embedding_cache,
+        repo,
+        local_vars,
+        global_vars,
+        lorebook_state,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn build_turn_assembly_with_extras(
+    session: &TheaterSession,
+    card: &CharacterCard,
+    preset: &TheaterPreset,
+    persona: &UserPersona,
+    worldbooks: &[Worldbook],
+    global_regex: &[RegexScript],
+    context_turns: &[TheaterTurn],
+    branch_memory_tables: &[TheaterMemoryTable],
+    user_text: &str,
+    guided_instruction: Option<&str>,
+    generation_type: &str,
+    continue_seed_prose: Option<&str>,
+    inject_typography_guide: bool,
+    local_gallery_files: &[String],
+    extras: TurnAssemblyExtras<'_>,
     config: &RuntimeConfig,
     local_e5: LocalE5Embedder,
     embedding_cache: &LorebookEmbeddingCache,
@@ -943,12 +1292,10 @@ pub(super) async fn build_turn_assembly_with_continue_seed(
     }
     let e5_retriever =
         HybridLorebookRetriever::with_local_e5_cached(local_e5.clone(), embedding_cache.clone());
-    let kw_retriever = HybridLorebookRetriever::keyword_only();
     let current_branch_turn = ordered_stage_ids.len().saturating_add(1);
     let roll_seed = Utc::now().timestamp_nanos_opt().unwrap_or(0) as u64;
     let preset_scan_depth = preset.lorebook_scan_depth.max(1);
 
-    let mut all_attributed: Vec<AttributedLoreHit> = Vec::new();
     let global_budget = LorebookBudget {
         max_entries: preset.lorebook_max_entries.max(1),
         max_chars: preset.lorebook_max_chars.max(400),
@@ -956,120 +1303,111 @@ pub(super) async fn build_turn_assembly_with_continue_seed(
         recursive_depth: preset.lorebook_recursive_depth,
     };
 
-    if !card.lorebook.is_empty() {
-        // Card embedded lorebooks default to strictly deterministic keyword/regex/recursive
-        // matching (zero unprompted E5 semantic activations).
-        let hits = kw_retriever
-            .retrieve_with_options(
-                &card.lorebook,
-                &turn_texts,
-                user_text,
-                global_budget,
-                LorebookMatchOptions {
-                    current_turn: current_branch_turn,
-                    default_scan_depth: Some(preset_scan_depth),
-                    roll_seed,
-                    use_semantic: false,
-                    char_name: Some(card.name.clone()),
-                    user_name: Some(persona.name.clone()),
-                },
-                Some(lorebook_state),
-            )
-            .await;
-        for hit in hits {
-            all_attributed.push(AttributedLoreHit {
-                worldbook_name: format!("{} · 内嵌世界书", card.name),
-                hit,
-            });
+    // Unify all active worldbooks (embedded card lorebook + standalone worldbooks) into ONE
+    // cross-book matching pass so:
+    // 1. Cross-book recursion (`entry A` in Book 1 triggering `entry B` in Book 2) works.
+    // 2. Cross-book mutual-exclusion `group` / `groupWeight` resolves globally.
+    // 3. `LorebookTemporalState` (`sticky` / `cooldown`) advances ONLY for entries that survive
+    //    the final global budget instead of prematurely triggering on evicted candidates.
+    let mut unified_entries: Vec<LorebookEntry> = Vec::new();
+    let mut entry_origins: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    let mut seen_unified_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut combined_semantic_scores: std::collections::HashMap<String, f32> =
+        std::collections::HashMap::new();
+
+    let mut push_book_entries = |book_key: &str,
+                                 book_display_name: &str,
+                                 entries: &[LorebookEntry],
+                                 book_scan_depth: usize|
+     -> Vec<(String, String)> {
+        let mut orig_to_unified = Vec::with_capacity(entries.len());
+        for raw_entry in entries {
+            let mut cloned = raw_entry.clone();
+            if cloned.scan_depth.is_none() {
+                cloned.scan_depth = Some(book_scan_depth);
+            }
+            let orig_id = cloned.id.clone();
+            let unified_id = if seen_unified_ids.insert(orig_id.clone()) {
+                orig_id.clone()
+            } else {
+                let mut candidate = format!("{book_key}::{orig_id}");
+                let mut suffix = 2usize;
+                while !seen_unified_ids.insert(candidate.clone()) {
+                    candidate = format!("{book_key}::{orig_id}#{suffix}");
+                    suffix += 1;
+                }
+                candidate
+            };
+            cloned.id = unified_id.clone();
+            entry_origins.insert(
+                unified_id.clone(),
+                (book_display_name.to_string(), orig_id.clone()),
+            );
+            orig_to_unified.push((orig_id, unified_id));
+            unified_entries.push(cloned);
         }
+        orig_to_unified
+    };
+
+    if !card.lorebook.is_empty() {
+        let card_book_name = format!("{} · 内嵌世界书", card.name);
+        push_book_entries("card", &card_book_name, &card.lorebook, preset_scan_depth);
     }
 
     for wb in worldbooks {
         if wb.entries.is_empty() {
             continue;
         }
-        let wb_budget = LorebookBudget {
-            max_entries: wb.max_entries.min(global_budget.max_entries).max(1),
-            max_chars: wb.max_chars.min(global_budget.max_chars).max(400),
-            semantic_threshold: global_budget.semantic_threshold,
-            recursive_depth: global_budget.recursive_depth,
-        };
         let wb_scan_depth = if wb.scan_depth > 0 {
             wb.scan_depth
         } else {
             preset_scan_depth
         };
-        let retriever = if wb.use_semantic {
-            &e5_retriever
-        } else {
-            &kw_retriever
-        };
-        let hits = retriever
-            .retrieve_with_options(
-                &wb.entries,
-                &turn_texts,
-                user_text,
-                wb_budget,
-                LorebookMatchOptions {
-                    current_turn: current_branch_turn,
-                    default_scan_depth: Some(wb_scan_depth),
-                    roll_seed,
-                    use_semantic: wb.use_semantic,
-                    char_name: Some(card.name.clone()),
-                    user_name: Some(persona.name.clone()),
-                },
-                Some(lorebook_state),
-            )
-            .await;
-        for hit in hits {
-            all_attributed.push(AttributedLoreHit {
-                worldbook_name: wb.name.clone(),
-                hit,
-            });
+        let mapping = push_book_entries(&wb.id, &wb.name, &wb.entries, wb_scan_depth);
+        if wb.use_semantic {
+            let scores = e5_retriever
+                .compute_semantic_scores(&wb.entries, &turn_texts, user_text, Some(wb_scan_depth))
+                .await;
+            for (orig_id, unified_id) in mapping {
+                if let Some(&score) = scores.get(&orig_id) {
+                    combined_semantic_scores.insert(unified_id, score);
+                }
+            }
         }
     }
 
-    let is_deterministic_hit = |h: &crate::domain::stage::LorebookMatch| {
-        h.constant || h.matched_by_sticky || h.matched_by_keyword || h.matched_by_recursion
-    };
-    all_attributed.sort_by(|a, b| {
-        b.hit
-            .constant
-            .cmp(&a.hit.constant)
-            .then_with(|| is_deterministic_hit(&b.hit).cmp(&is_deterministic_hit(&a.hit)))
-            .then_with(|| b.hit.matched_by_sticky.cmp(&a.hit.matched_by_sticky))
-            .then_with(|| b.hit.priority.cmp(&a.hit.priority))
-            .then_with(|| b.hit.score.total_cmp(&a.hit.score))
-            .then_with(|| a.hit.order.cmp(&b.hit.order))
-            .then_with(|| a.hit.id.cmp(&b.hit.id))
-    });
-    let const_entry_ceiling = global_budget.max_entries.saturating_mul(4).max(64);
-    let const_char_ceiling = global_budget.max_chars.saturating_mul(4).max(32_000);
-    let mut final_lore_hits = Vec::new();
-    let mut used_const_chars = 0usize;
-    let mut dynamic_entries = 0usize;
-    let mut dynamic_chars = 0usize;
-    for item in all_attributed {
-        let len = item.hit.content.chars().count();
-        if item.hit.constant {
-            if final_lore_hits.len() >= const_entry_ceiling
-                || used_const_chars + len > const_char_ceiling
-            {
-                continue;
+    let unified_hits = crate::domain::stage::match_lorebook_entries_with_options(
+        &unified_entries,
+        &turn_texts,
+        user_text,
+        &combined_semantic_scores,
+        global_budget,
+        LorebookMatchOptions {
+            current_turn: current_branch_turn,
+            default_scan_depth: Some(preset_scan_depth),
+            roll_seed,
+            use_semantic: !combined_semantic_scores.is_empty(),
+            char_name: Some(card.name.clone()),
+            user_name: Some(persona.name.clone()),
+        },
+        Some(lorebook_state),
+    );
+
+    let mut final_lore_hits: Vec<AttributedLoreHit> = unified_hits
+        .into_iter()
+        .map(|mut hit| {
+            let (worldbook_name, orig_id) = entry_origins
+                .get(&hit.id)
+                .cloned()
+                .unwrap_or_else(|| (format!("{} · 内嵌世界书", card.name), hit.id.clone()));
+            hit.id = orig_id;
+            AttributedLoreHit {
+                worldbook_name,
+                hit,
             }
-            used_const_chars += len;
-            final_lore_hits.push(item);
-        } else {
-            if dynamic_entries >= global_budget.max_entries
-                || dynamic_chars + len > global_budget.max_chars
-            {
-                continue;
-            }
-            dynamic_entries += 1;
-            dynamic_chars += len;
-            final_lore_hits.push(item);
-        }
-    }
+        })
+        .collect();
 
     if let Some(local_gallery_hit) = build_local_gallery_worldbook_hit(card, local_gallery_files) {
         final_lore_hits.push(local_gallery_hit);
@@ -1089,69 +1427,38 @@ pub(super) async fn build_turn_assembly_with_continue_seed(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(config.companion.tts_speech_language.as_str());
 
-    // Populate `effective_story_summary` whenever the active branch has enabled chronicles
-    // hiding covered turns OR a non-empty user/branch summary — even for external presets —
-    // so archived plot never vanishes when `hide_covered_turns` hides older turns. Because
-    // `story_summary` is anchored at the history-start boundary, it remains static between
-    // archive batches without busting prefix KV cache.
+    // Compose branch summary directly from active chronicles + branch summary (returns `""`
+    // cleanly when neither is present). Anchored before history-start so KV cache stays static.
+    let caps = preset.effective_capabilities();
     let branch_leaf_id = ordered_stage_ids.last().copied();
-    let has_hiding_chronicle = session
-        .active_chronicles_for_nodes(&active_node_set)
-        .iter()
-        .any(|c| c.hide_covered_turns);
-    let has_branch_summary = !session
-        .resolve_branch_story_summary(branch_leaf_id)
-        .trim()
-        .is_empty();
-    let effective_story_summary = if preset.builtin || has_hiding_chronicle || has_branch_summary {
-        session.compose_branch_summary_for_leaf(&active_node_set, branch_leaf_id)
-    } else {
-        String::new()
-    };
+    let effective_story_summary =
+        session.compose_branch_summary_for_leaf(&active_node_set, branch_leaf_id);
     let history_window_anchor = session.resolve_history_window_anchor(&ordered_stage_ids);
-    // Pure Preset Contract: external SillyTavern presets receive raw_output history so depth-scoped
-    // promptOnly regexes match original tags (`<game>`, `<options>`, `<ta_record>`, etc.).
-    let history_pairs = turns_to_history_pairs_with_mode(&visible_context_turns, !preset.builtin);
+    // Feed `raw_output` when `caps.prefer_raw_history` is enabled so depth-scoped `promptOnly`
+    // regexes match original tags (`<game>`, `<options>`, `<ta_record>`, etc.).
+    // Load disk attachments ONLY for the latest 2 visible history turns so multi-turn chats never
+    // blow the 16 MiB request cap.
+    let history_pairs = turns_to_history_pairs_with_attachments(
+        &visible_context_turns,
+        caps.prefer_raw_history,
+        |rel_path| {
+            extras
+                .attachment_manager
+                .and_then(|mgr| mgr.load_attachment_data_url(rel_path))
+        },
+    );
 
-    // Branch-isolated Historical Chat RAG over archived/hidden & older out-of-recent-window turns.
-    let recalled_memories = if preset.builtin && session.compaction.history_rag_enabled {
-        let recent_visible_ids: std::collections::HashSet<&str> = visible_context_turns
-            .iter()
-            .filter(|t| t.role == "stage")
-            .rev()
-            .take(6)
-            .map(|t| t.id.as_str())
-            .collect();
-        let mut rag_candidates: Vec<HistoryRagCandidate> = Vec::new();
-        let mut pending_user_text: Option<String> = None;
-        let mut chapter_counter = 0usize;
-        for turn in context_turns {
-            if turn.role == "user" {
-                pending_user_text = turn.user_input.clone();
-                continue;
-            }
-            chapter_counter += 1;
-            let u_text = pending_user_text.take().unwrap_or_default();
-            if recent_visible_ids.contains(turn.id.as_str()) {
-                continue;
-            }
-            let a_text = turn
-                .beats
-                .iter()
-                .map(|b| strip_status_blocks_for_prompt(b.display_text.trim()))
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
-            if u_text.trim().is_empty() && a_text.trim().is_empty() {
-                continue;
-            }
-            rag_candidates.push(HistoryRagCandidate {
-                node_id: turn.id.clone(),
-                chapter_index: chapter_counter,
-                user_text: u_text,
-                assistant_text: a_text,
-            });
-        }
+    // Branch-isolated Historical Chat RAG over chronicle-archived & pre-anchor evicted turns.
+    // Excludes ALL turns currently inside the active prompt history window (deduplication)
+    // AND excludes user-hidden turns (`session.hidden_turn_ids`) so explicitly hidden turns
+    // never resurrect via RAG, while chronicle-archived `hidden_node_ids` stay RAG-searchable.
+    let recalled_memories = if session.compaction.history_rag_enabled {
+        let rag_candidates = collect_history_rag_candidates(
+            session,
+            context_turns,
+            &visible_context_turns,
+            history_window_anchor,
+        );
         if rag_candidates.is_empty() {
             Vec::new()
         } else {
@@ -1218,6 +1525,11 @@ pub(super) async fn build_turn_assembly_with_continue_seed(
     merged_regex.extend(card.regex_scripts.iter().cloned());
 
     let active_stat_data = resolve_branch_stat_data(context_turns, card);
+    if let Some(mvu_reminder) =
+        maybe_build_mvu_drift_reminder(card, active_stat_data.as_ref(), context_turns)
+    {
+        final_lore_hits.push(mvu_reminder);
+    }
     let mut all_lorebook_entries: Vec<LorebookEntry> = Vec::new();
     let mut all_lorebook_book_names: Vec<String> = Vec::new();
     for entry in &card.lorebook {
@@ -1231,66 +1543,179 @@ pub(super) async fn build_turn_assembly_with_continue_seed(
         }
     }
 
-    let cbs_ctx = CbsContext {
-        char_name: &card.name,
-        user_name: &persona.name,
-        session_id: &session.id,
-        turn_index: context_turns.len(),
-    };
-    let mut cbs_state = CbsRuntimeState {
-        local_vars,
-        global_vars,
-        last_user_message,
-        last_char_message,
-        stat_data: active_stat_data.as_ref(),
-        generation_type,
-        model_name: session
-            .model_override
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&config.reason_primary.model),
-    };
+    // Offload synchronous CPU-heavy prompt assembly (Boa EJS VM, regex engine, tiktoken BPE)
+    // onto Tokio's blocking pool so async runtime worker threads never stall.
+    let preset_owned = preset.clone();
+    let card_owned = card.clone();
+    let persona_name_owned = persona.name.clone();
+    let persona_desc_owned = persona.description.clone();
+    let session_id_owned = session.id.clone();
+    let turn_index_val = context_turns.len();
+    let user_text_owned = user_text.to_string();
+    let voice_lang_owned = voice_lang.to_string();
+    let author_note_owned = session.author_note.clone();
+    let author_note_depth = session.author_note_depth;
+    let author_note_role = session.author_note_role;
+    let prune_old_status = should_prune_old_status_blocks(
+        preset,
+        card,
+        session.compaction.prune_old_status_blocks,
+    );
+    let keep_recent_status_turns = session.compaction.keep_recent_status_turns;
+    let hidden_archived_turns = hidden_node_ids.len();
+    let history_window_anchor_owned = history_window_anchor.map(ToOwned::to_owned);
+    // Sink dynamic green-light worldbooks to `@D1` according to `caps.sink_dynamic_lore_to_tail`.
+    // External SillyTavern presets default this to `false` to preserve authored XML/CatGodML slots
+    // and CBS/EJS variable evaluation order, while builtin or opt-in presets gain KV-cache stability.
+    let sink_green_light_to_tail = caps.sink_dynamic_lore_to_tail;
+    let guided_instruction_owned = guided_instruction.map(ToOwned::to_owned);
+    let branch_memory_tables_owned = branch_memory_tables.to_vec();
+    let memory_table_enabled = session.memory_table_enabled;
+    let memory_table_auto_extract = session.memory_table_enabled
+        && session.effective_memory_table_mode() == TheaterMemoryTableUpdateMode::Inline;
+    let inject_typography = inject_typography_guide;
+    let current_user_attachments_owned = extras.current_user_attachments.to_vec();
+    let extra_d0_injections_owned = extras.extra_d0_injections.to_vec();
+    let guest_character_bios_owned = extras.guest_character_bios.to_vec();
+    let card_vars_owned: Option<BTreeMap<String, String>> = extras.card_vars.cloned();
+    let last_user_message_owned = last_user_message.to_string();
+    let last_char_message_owned = last_char_message.to_string();
+    let generation_type_owned = generation_type.to_string();
+    let model_name_owned = session
+        .model_override
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&config.reason_primary.model)
+        .to_string();
+    let mut local_vars_owned = std::mem::take(local_vars);
+    let mut global_vars_owned = std::mem::take(global_vars);
 
-    assemble_theater_prompt(
-        PromptAssemblyInput {
-            preset,
-            card,
-            history: &history_pairs,
-            current_user_text: user_text,
-            lore_hits: &final_lore_hits,
-            companion_facts: &companion_facts,
-            stage_state_note: &stage_state_note,
-            voice_lang,
-            regex_scripts: &merged_regex,
-            user_persona_name: &persona.name,
-            user_persona_description: &persona.description,
-            story_summary: &effective_story_summary,
-            author_note: &session.author_note,
-            author_note_depth: session.author_note_depth,
-            author_note_role: session.author_note_role,
-            prune_old_status_blocks: should_prune_old_status_blocks(
-                preset,
-                card,
-                session.compaction.prune_old_status_blocks,
-            ),
-            keep_recent_status_turns: session.compaction.keep_recent_status_turns,
-            hidden_archived_turns: hidden_node_ids.len(),
-            history_window_anchor_node_id: history_window_anchor,
-            sink_green_light_to_tail: !preset.builtin,
+    let (assembled, next_local_vars, next_global_vars) = tokio::task::spawn_blocking(move || {
+        let cbs_ctx = CbsContext {
+            char_name: &card_owned.name,
+            user_name: &persona_name_owned,
+            session_id: &session_id_owned,
+            turn_index: turn_index_val,
+        };
+        let mut cbs_state = CbsRuntimeState {
+            local_vars: &mut local_vars_owned,
+            card_vars: card_vars_owned.as_ref(),
+            global_vars: &mut global_vars_owned,
+            last_user_message: &last_user_message_owned,
+            last_char_message: &last_char_message_owned,
             stat_data: active_stat_data.as_ref(),
-            all_lorebook_entries: &all_lorebook_entries,
-            all_lorebook_book_names: &all_lorebook_book_names,
-            guided_instruction,
-            memory_tables: branch_memory_tables,
-            memory_table_enabled: session.memory_table_enabled,
-            memory_table_auto_extract: session.memory_table_enabled
-                && session.effective_memory_table_mode() == TheaterMemoryTableUpdateMode::Inline,
-            recalled_memories: &recalled_memories,
-            inject_typography_guide: preset.builtin && inject_typography_guide,
-        },
-        &cbs_ctx,
-        &mut cbs_state,
-    )
+            generation_type: &generation_type_owned,
+            model_name: &model_name_owned,
+        };
+        let out = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset_owned,
+                card: &card_owned,
+                history: &history_pairs,
+                current_user_text: &user_text_owned,
+                lore_hits: &final_lore_hits,
+                companion_facts: &companion_facts,
+                stage_state_note: &stage_state_note,
+                voice_lang: &voice_lang_owned,
+                regex_scripts: &merged_regex,
+                user_persona_name: &persona_name_owned,
+                user_persona_description: &persona_desc_owned,
+                story_summary: &effective_story_summary,
+                author_note: &author_note_owned,
+                author_note_depth,
+                author_note_role,
+                prune_old_status_blocks: prune_old_status,
+                keep_recent_status_turns,
+                hidden_archived_turns,
+                history_window_anchor_node_id: history_window_anchor_owned.as_deref(),
+                sink_green_light_to_tail,
+                stat_data: active_stat_data.as_ref(),
+                all_lorebook_entries: &all_lorebook_entries,
+                all_lorebook_book_names: &all_lorebook_book_names,
+                guided_instruction: guided_instruction_owned.as_deref(),
+                memory_tables: &branch_memory_tables_owned,
+                memory_table_enabled,
+                memory_table_auto_extract,
+                recalled_memories: &recalled_memories,
+                inject_typography_guide: inject_typography,
+                current_user_attachments: &current_user_attachments_owned,
+                extra_d0_injections: &extra_d0_injections_owned,
+                guest_character_bios: &guest_character_bios_owned,
+            },
+            &cbs_ctx,
+            &mut cbs_state,
+        );
+        (out, local_vars_owned, global_vars_owned)
+    })
+    .await
+    .expect("prompt assembly blocking task panicked");
+    *local_vars = next_local_vars;
+    *global_vars = next_global_vars;
+    assembled
+}
+
+pub(super) fn collect_history_rag_candidates(
+    session: &TheaterSession,
+    context_turns: &[TheaterTurn],
+    visible_context_turns: &[TheaterTurn],
+    history_window_anchor: Option<&str>,
+) -> Vec<HistoryRagCandidate> {
+    let visible_stage_ids: Vec<&str> = visible_context_turns
+        .iter()
+        .filter(|t| t.role == "stage")
+        .map(|t| t.id.as_str())
+        .collect();
+    let active_window_start = history_window_anchor
+        .and_then(|anchor| visible_stage_ids.iter().position(|&id| id == anchor))
+        .unwrap_or(0);
+    let active_window_stage_ids: std::collections::HashSet<&str> = visible_stage_ids
+        [active_window_start..]
+        .iter()
+        .copied()
+        .collect();
+    let user_hidden_ids: std::collections::HashSet<&str> = session
+        .hidden_turn_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+
+    let mut rag_candidates: Vec<HistoryRagCandidate> = Vec::new();
+    let mut pending_user_text: Option<String> = None;
+    let mut chapter_counter = 0usize;
+    for turn in context_turns {
+        if turn.role == "user" {
+            pending_user_text = if user_hidden_ids.contains(turn.id.as_str()) {
+                None
+            } else {
+                turn.user_input.clone()
+            };
+            continue;
+        }
+        chapter_counter += 1;
+        let u_text = pending_user_text.take().unwrap_or_default();
+        if active_window_stage_ids.contains(turn.id.as_str())
+            || user_hidden_ids.contains(turn.id.as_str())
+        {
+            continue;
+        }
+        let a_text = turn
+            .beats
+            .iter()
+            .map(|b| strip_status_blocks_for_prompt(b.display_text.trim()))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if u_text.trim().is_empty() && a_text.trim().is_empty() {
+            continue;
+        }
+        rag_candidates.push(HistoryRagCandidate {
+            node_id: turn.id.clone(),
+            chapter_index: chapter_counter,
+            user_text: u_text,
+            assistant_text: a_text,
+        });
+    }
+    rag_candidates
 }
 
 pub(super) fn resolve_branch_stat_data(context_turns: &[TheaterTurn], card: &CharacterCard) -> Option<Value> {
@@ -1302,6 +1727,75 @@ pub(super) fn resolve_branch_stat_data(context_turns: &[TheaterTurn], card: &Cha
         return Some(latest);
     }
     extract_init_stat_data(&card.lorebook)
+}
+
+/// Detect MVU `<UpdateVariable>` few-shot drift on long conversations (e.g. when a card's
+/// update rules sit at `after_char` 50k+ tokens above the tail and an external preset's tail
+/// tags drown them out). When the card defines `<UpdateVariable>` rules, active `statData`
+/// exists, and the latest stage turn omitted `<UpdateVariable>`, inject a compact `@D1`
+/// reminder so the model resumes updating variables without busting the earlier KV prefix.
+pub(super) fn maybe_build_mvu_drift_reminder(
+    card: &CharacterCard,
+    active_stat_data: Option<&Value>,
+    context_turns: &[TheaterTurn],
+) -> Option<AttributedLoreHit> {
+    let stat = active_stat_data?;
+    if !stat.is_object() || stat.as_object().is_some_and(|m| m.is_empty()) {
+        return None;
+    }
+    let has_mvu_rule = card.lorebook.iter().any(|e| {
+        e.enabled
+            && (e.content.contains("<UpdateVariable>")
+                || e.content.to_ascii_lowercase().contains("<updatevariable"))
+    });
+    if !has_mvu_rule {
+        return None;
+    }
+    let stage_turns: Vec<&TheaterTurn> = context_turns
+        .iter()
+        .filter(|t| t.role == "stage")
+        .collect();
+    if stage_turns.len() < 2 {
+        return None;
+    }
+    let latest_raw = stage_turns.last()?.raw_output.as_deref().unwrap_or("");
+    if crate::service::performance::mvu_engine::has_mvu_update_block(latest_raw) {
+        return None;
+    }
+    let needs_placeholder = card
+        .regex_scripts
+        .iter()
+        .any(|r| r.enabled && r.find_regex.contains("StatusPlaceHolderImpl"))
+        || card
+            .lorebook
+            .iter()
+            .any(|e| e.enabled && e.content.contains("StatusPlaceHolderImpl"));
+    let placeholder_clause = if needs_placeholder {
+        "并紧跟 `<StatusPlaceHolderImpl/>`"
+    } else {
+        ""
+    };
+    Some(AttributedLoreHit {
+        worldbook_name: "MVU 防漏更新补强".into(),
+        hit: crate::domain::stage::LorebookMatch {
+            id: "__elaina_mvu_drift_reminder__".into(),
+            name: "MVU 变量续接提醒".into(),
+            content: format!(
+                "[系统协议补强] 上一幕漏输出了角色卡要求的 `<UpdateVariable>` 变量更新块。请在本幕正文结束后，务必按角色卡设定的变量路径与语法严格附带完整的 `<UpdateVariable>...</UpdateVariable>`{placeholder_clause}，同步反映剧情至今的地点、身份、进度、物品与状态变化（不要遗漏，也不要与预设末尾标签冲突）。"
+            ),
+            priority: 15,
+            order: 92,
+            position: crate::domain::stage::LorebookPosition::AtDepth,
+            depth: 1,
+            role: PromptRole::System,
+            score: 1.0,
+            matched_by_keyword: false,
+            matched_by_semantic: false,
+            matched_by_recursion: false,
+            matched_by_sticky: false,
+            constant: true,
+        },
+    })
 }
 
 pub(super) fn apply_mvu_update_if_present(
@@ -1806,6 +2300,121 @@ pub(super) fn should_retry_continue_without_prefill(err: &AppError) -> bool {
                 || lower.contains("must end with")
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::stage::{LorebookHitTrace, LorebookPosition, LorebookSelectiveLogic};
+
+    fn dummy_lorebook_entry(id: &str, name: &str, content: &str) -> LorebookEntry {
+        LorebookEntry {
+            id: id.into(),
+            name: name.into(),
+            keys: Vec::new(),
+            secondary_keys: Vec::new(),
+            content: content.into(),
+            priority: 10,
+            order: 0,
+            position: LorebookPosition::AtDepth,
+            depth: 0,
+            role: PromptRole::System,
+            enabled: true,
+            constant: true,
+            selective: false,
+            use_regex: false,
+            recursive: false,
+            prevent_recursion: false,
+            case_sensitive: false,
+            match_whole_words: false,
+            scan_depth: None,
+            selective_logic: LorebookSelectiveLogic::AndAny,
+            exclude_recursion: false,
+            sticky: None,
+            cooldown: None,
+            delay: None,
+            use_probability: false,
+            probability: 100,
+            group: String::new(),
+            group_weight: 100,
+            extensions: None,
+        }
+    }
+
+    fn dummy_d0_hit(id: &str, name: &str) -> LorebookHitTrace {
+        LorebookHitTrace {
+            worldbook_name: "TestBook".into(),
+            entry_id: id.into(),
+            entry_name: name.into(),
+            position: LorebookPosition::AtDepth,
+            depth: 0,
+            reason: "常驻".into(),
+            score: 1.0,
+            chars: 20,
+        }
+    }
+
+    #[test]
+    fn stale_empty_d0_catgod_ledger_ignores_dynamic_d0_entries_and_flags_static_d0() {
+        let mut empty_ledger_meta = serde_json::Map::new();
+        empty_ledger_meta.insert(
+            "catgod_oracle".into(),
+            json!({ "ledger": { "schema": 4, "baseD0Chunks": [] } }),
+        );
+        let mut populated_ledger_meta = serde_json::Map::new();
+        populated_ledger_meta.insert(
+            "catgod_oracle".into(),
+            json!({ "ledger": { "schema": 4, "baseD0Chunks": ["chunk1"] } }),
+        );
+
+        let dynamic_entries = vec![
+            dummy_lorebook_entry("e_ejs", "变量面板", "<% const x = getvar('a'); %><%= x %>"),
+            dummy_lorebook_entry("e_mvu", "MVU规则", "请在末尾输出 <UpdateVariable>...</UpdateVariable>"),
+            dummy_lorebook_entry("e_acu", "TavernDB-ACU-Main", "数据库实时内容"),
+            dummy_lorebook_entry("e_bai", "BaiBai补丁", "动态补丁"),
+        ];
+        let dynamic_hits = vec![
+            dummy_d0_hit("e_ejs", "变量面板"),
+            dummy_d0_hit("e_mvu", "MVU规则"),
+            dummy_d0_hit("e_acu", "TavernDB-ACU-Main"),
+            dummy_d0_hit("e_bai", "BaiBai补丁"),
+        ];
+
+        assert!(
+            !has_stale_empty_d0_catgod_ledger_for_hits(
+                &empty_ledger_meta,
+                &dynamic_hits,
+                &dynamic_entries
+            ),
+            "sessions whose only @D0 entries are dynamic must NOT trigger stale empty ledger wipe"
+        );
+
+        let mut mixed_entries = dynamic_entries.clone();
+        mixed_entries.push(dummy_lorebook_entry(
+            "e_static",
+            "世界观总纲",
+            "魔法学院共有七座高塔，夜晚禁止随意登顶。",
+        ));
+        let mut mixed_hits = dynamic_hits.clone();
+        mixed_hits.push(dummy_d0_hit("e_static", "世界观总纲"));
+
+        assert!(
+            has_stale_empty_d0_catgod_ledger_for_hits(
+                &empty_ledger_meta,
+                &mixed_hits,
+                &mixed_entries
+            ),
+            "empty baseD0Chunks WITH a static @D0 entry must be flagged as stale"
+        );
+        assert!(
+            !has_stale_empty_d0_catgod_ledger_for_hits(
+                &populated_ledger_meta,
+                &mixed_hits,
+                &mixed_entries
+            ),
+            "non-empty baseD0Chunks must not be flagged as stale"
+        );
     }
 }
 

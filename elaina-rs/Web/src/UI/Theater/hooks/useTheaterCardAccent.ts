@@ -7,6 +7,8 @@ import {
   createNeutralCardAccentPalette,
   extractAccentFromHtmlSync,
   extractCardAccentPalette,
+  extractProseColorsFromCardScripts,
+  rebalancePaletteForSurface,
 } from "../cardAccentExtractor";
 
 export interface UseTheaterCardAccentParams {
@@ -139,6 +141,11 @@ export function useTheaterCardAccent({
     cardAccentHtmlSources,
   ]);
 
+  const scriptProseColors = useMemo(
+    () => extractProseColorsFromCardScripts(activeCard?.tavernHelperScripts),
+    [activeCard?.tavernHelperScripts],
+  );
+
   const cardAccentPalette = useMemo<CardAccentPalette>(() => {
     const forceDark = activeStageTheme === "nocturne";
     if (effectiveRenderPipeline !== "tavern_compat") {
@@ -149,19 +156,28 @@ export function useTheaterCardAccent({
       (activeCard?.id ? avatarAccentByCard[activeCard.id] : null) ??
       (activeCard?.id ? lastSettledAccentByCardRef.current[activeCard.id] : null) ??
       createNeutralCardAccentPalette(forceDark);
-    if (activeStageTheme === "nocturne" && !base.isDarkCard) {
-      return { ...base, isDarkCard: true };
+    const withProse: CardAccentPalette =
+      scriptProseColors.dialogueHex || scriptProseColors.actionHex
+        ? {
+            ...base,
+            ...(scriptProseColors.dialogueHex ? { dialogueHex: scriptProseColors.dialogueHex } : {}),
+            ...(scriptProseColors.actionHex ? { actionHex: scriptProseColors.actionHex } : {}),
+          }
+        : base;
+    if (activeStageTheme === "nocturne" && !withProse.isDarkCard) {
+      return rebalancePaletteForSurface(withProse, true);
     }
-    if (activeStageTheme === "vellum" && base.isDarkCard) {
-      return { ...base, isDarkCard: false };
+    if (activeStageTheme === "vellum" && withProse.isDarkCard) {
+      return rebalancePaletteForSurface(withProse, false);
     }
-    return base;
+    return withProse;
   }, [
     effectiveRenderPipeline,
     activeStageTheme,
     syncHtmlAccent,
     activeCard?.id,
     avatarAccentByCard,
+    scriptProseColors,
   ]);
 
   const isDarkResolvedSurface =

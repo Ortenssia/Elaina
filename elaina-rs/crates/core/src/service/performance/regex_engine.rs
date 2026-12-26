@@ -113,22 +113,27 @@ fn expand_js_replacement_with_trimmed_captures<'a>(
                 }
             }
             if next.is_ascii_digit() {
-                let mut end = i + 2;
-                if end < bytes.len() && bytes[end].is_ascii_digit() {
-                    let two_digit: usize = raw_js_replacement[i + 1..end + 1]
-                        .parse()
-                        .unwrap_or(usize::MAX);
-                    if two_digit > 0 && two_digit <= groups.len() {
-                        end += 1;
+                let two_digit = (i + 2 < bytes.len() && bytes[i + 2].is_ascii_digit())
+                    .then(|| raw_js_replacement[i + 1..i + 3].parse::<usize>().ok())
+                    .flatten();
+                if let Some(n) = two_digit.filter(|&n| n >= 1 && n <= groups.len()) {
+                    if let Some(Some(cap)) = groups.get(n - 1) {
+                        out.push_str(&strip_trim_strings(cap, trim_strings));
                     }
+                    i += 3;
+                    continue;
                 }
-                let idx: usize = raw_js_replacement[i + 1..end].parse().unwrap_or(0);
-                if idx == 0 {
-                    out.push_str(&strip_trim_strings(full_match, trim_strings));
-                } else if let Some(Some(cap)) = groups.get(idx - 1) {
-                    out.push_str(&strip_trim_strings(cap, trim_strings));
+                let one_digit = (next - b'0') as usize;
+                if one_digit >= 1 && one_digit <= groups.len() {
+                    if let Some(Some(cap)) = groups.get(one_digit - 1) {
+                        out.push_str(&strip_trim_strings(cap, trim_strings));
+                    }
+                    i += 2;
+                    continue;
                 }
-                i = end;
+                // Non-existent capture group (e.g. `$100` currency or `$0`) -> preserve literal `$`.
+                out.push('$');
+                i += 1;
                 continue;
             }
         }
@@ -177,11 +182,12 @@ impl CompiledScriptRegex {
         multi_line: bool,
         dot_matches_new_line: bool,
         global: bool,
+        unicode: bool,
     ) -> Result<std::sync::Arc<Self>, String> {
         use std::collections::HashMap;
         use std::sync::{Arc, Mutex, OnceLock};
 
-        type CacheKey = (String, bool, bool, bool, bool);
+        type CacheKey = (String, bool, bool, bool, bool, bool);
         static CACHE: OnceLock<Mutex<HashMap<CacheKey, Result<Arc<CompiledScriptRegex>, String>>>> =
             OnceLock::new();
 
@@ -192,6 +198,7 @@ impl CompiledScriptRegex {
             multi_line,
             dot_matches_new_line,
             global,
+            unicode,
         );
         if let Ok(guard) = cache.lock() {
             if let Some(hit) = guard.get(&key) {
@@ -205,6 +212,7 @@ impl CompiledScriptRegex {
             multi_line,
             dot_matches_new_line,
             global,
+            unicode,
         )
         .map(Arc::new);
 
@@ -222,6 +230,7 @@ impl CompiledScriptRegex {
         multi_line: bool,
         dot_matches_new_line: bool,
         global: bool,
+        unicode: bool,
     ) -> Result<Self, String> {
         if let Ok(re) = RegexBuilder::new(pattern)
             .size_limit(REGEX_SIZE_LIMIT_BYTES)
@@ -257,7 +266,7 @@ impl CompiledScriptRegex {
             Ok(re) => Ok(Self::Fancy(re)),
             Err(fancy_err) => {
                 // Fallback to bounded ES2018 JS RegExp via `boa_engine` for SillyTavern scripts
-                // using variable-length lookbehind `(?<!...)` or large NFA patterns.
+                // using variable-length lookbehind `(?<!...)`, Unicode `\p{...}` escapes, or large NFAs.
                 let mut js_flags = String::new();
                 if global {
                     js_flags.push('g');
@@ -271,6 +280,9 @@ impl CompiledScriptRegex {
                 if dot_matches_new_line {
                     js_flags.push('s');
                 }
+                if unicode {
+                    js_flags.push('u');
+                }
                 match validate_boa_js_regex(pattern, &js_flags) {
                     Ok(()) => Ok(Self::BoaJs {
                         pattern: pattern.to_string(),
@@ -279,6 +291,14 @@ impl CompiledScriptRegex {
                     Err(_) => Err(fancy_err.to_string()),
                 }
             }
+        }
+    }
+
+    fn capture_groups_count(&self) -> usize {
+        match self {
+            Self::Linear(re) => re.captures_len().saturating_sub(1),
+            Self::Fancy(re) => re.captures_len().saturating_sub(1),
+            Self::BoaJs { .. } => 0,
         }
     }
 
@@ -356,28 +376,9 @@ impl CompiledScriptRegex {
     }
 }
 
-/// Detect SillyTavern `markdownOnly` UI/widget regex scripts that inject rich HTML/CSS/JS
-/// (such as status dashboards or interactive `<StatusPlaceHolderImpl/>` widgets).
-/// These scripts are evaluated live inside the sandboxed frontend iframe renderer rather than
-/// mutating stored backend plain-text prose.
-pub fn is_html_ui_regex_script(script: &RegexScript) -> bool {
-    if !script.markdown_only || script.prompt_only {
-        return false;
-    }
-    let lower = script.replace_string.to_ascii_lowercase();
-    lower.contains("<!doctype")
-        || lower.contains("<html")
-        || lower.contains("<style")
-        || lower.contains("<script")
-        || lower.contains("<div")
-        || lower.contains("<iframe")
-        || lower.contains("<table")
-        || lower.contains("<svg")
-}
-
 /// Apply ordered regex scripts matching `placement` (`UserInput`, `AiOutput`, `PromptOnly`).
-/// When `for_display` is true, scripts flagged `prompt_only` and HTML/CSS/JS UI widget
-/// `markdown_only` scripts are skipped; when false, scripts flagged `markdown_only` are skipped.
+/// When `for_display` is true, scripts flagged `prompt_only` are skipped;
+/// when false, scripts flagged `markdown_only` are skipped.
 pub fn apply_regex_scripts(
     input: &str,
     scripts: &[RegexScript],
@@ -422,7 +423,10 @@ pub fn apply_regex_scripts_with_context(
         if !script.placement.contains(&placement) {
             continue;
         }
-        if let Some(depth) = message_depth {
+        if script.min_depth.is_some() || script.max_depth.is_some() {
+            let Some(depth) = message_depth else {
+                continue;
+            };
             if script.min_depth.is_some_and(|min| depth < min) {
                 continue;
             }
@@ -433,20 +437,16 @@ pub fn apply_regex_scripts_with_context(
         if for_display && script.prompt_only && !script.markdown_only {
             continue;
         }
-        if for_display && is_html_ui_regex_script(script) {
-            continue;
-        }
         if !for_display && script.markdown_only && !script.prompt_only {
             continue;
         }
 
-        let (raw_pattern, case_insensitive, multi_line, dot_matches_new_line, global) =
-            parse_js_or_plain_regex(script.find_regex.trim());
+        let spec = parse_js_or_plain_regex(script.find_regex.trim());
         let expanded_pattern_owned: Option<String> =
-            if matches!(script.substitute_regex, 1 | 2) && raw_pattern.contains("{{") {
+            if matches!(script.substitute_regex, 1 | 2) && spec.pattern.contains("{{") {
                 if let Some((ctx, ref mut state, ref mut roll_seq)) = cbs.as_mut() {
                     Some(expand_find_regex_macros(
-                        raw_pattern,
+                        spec.pattern,
                         script.substitute_regex == 2,
                         ctx,
                         state,
@@ -458,14 +458,15 @@ pub fn apply_regex_scripts_with_context(
             } else {
                 None
             };
-        let pattern = expanded_pattern_owned.as_deref().unwrap_or(raw_pattern);
+        let pattern = expanded_pattern_owned.as_deref().unwrap_or(spec.pattern);
 
         let re = match CompiledScriptRegex::compile_cached(
             pattern,
-            case_insensitive,
-            multi_line,
-            dot_matches_new_line,
-            global,
+            spec.case_insensitive,
+            spec.multi_line,
+            spec.dot_matches_new_line,
+            spec.global,
+            spec.unicode,
         ) {
             Ok(r) => r,
             Err(err) => {
@@ -500,12 +501,13 @@ pub fn apply_regex_scripts_with_context(
             .unwrap_or(&script.replace_string);
 
         let js_replacement = expand_match_macro_for_js(replace_source);
-        let rust_replacement = normalize_js_replacement(&js_replacement);
+        let rust_replacement =
+            normalize_js_replacement(&js_replacement, re.capture_groups_count());
         let next = re.apply(
             &current,
             rust_replacement.as_str(),
             js_replacement.as_str(),
-            global,
+            spec.global,
             &script.trim_strings,
         );
 
@@ -590,7 +592,16 @@ fn expand_match_macro_for_js(raw: &str) -> String {
     MATCH_MACRO_RE.replace_all(raw, "$$&").into_owned()
 }
 
-fn parse_js_or_plain_regex(raw: &str) -> (&str, bool, bool, bool, bool) {
+struct ParsedRegexSpec<'a> {
+    pattern: &'a str,
+    case_insensitive: bool,
+    multi_line: bool,
+    dot_matches_new_line: bool,
+    global: bool,
+    unicode: bool,
+}
+
+fn parse_js_or_plain_regex(raw: &str) -> ParsedRegexSpec<'_> {
     if let Some(after_first) = raw.strip_prefix('/') {
         if let Some(last_slash) = after_first.rfind('/') {
             if last_slash > 0 {
@@ -598,25 +609,36 @@ fn parse_js_or_plain_regex(raw: &str) -> (&str, bool, bool, bool, bool) {
                 let flags = &after_first[last_slash + 1..];
                 if flags
                     .bytes()
-                    .all(|b| matches!(b, b'i' | b'g' | b'm' | b'u' | b's'))
+                    .all(|b| matches!(b, b'i' | b'g' | b'm' | b'u' | b's' | b'y' | b'd' | b'v'))
                 {
-                    return (
-                        pat,
-                        flags.contains('i'),
-                        flags.contains('m'),
-                        flags.contains('s'),
-                        flags.contains('g') || flags.is_empty(),
-                    );
+                    return ParsedRegexSpec {
+                        pattern: pat,
+                        case_insensitive: flags.contains('i'),
+                        multi_line: flags.contains('m'),
+                        dot_matches_new_line: flags.contains('s'),
+                        // Match JS non-global semantics when `/pat/` omits `g`.
+                        global: flags.contains('g'),
+                        unicode: flags.contains('u') || flags.contains('v'),
+                    };
                 }
             }
         }
     }
-    (raw, false, false, false, true)
+    ParsedRegexSpec {
+        pattern: raw,
+        case_insensitive: false,
+        multi_line: false,
+        dot_matches_new_line: false,
+        global: true,
+        unicode: false,
+    }
 }
 
 /// Convert common JS replacement sequences (`$1`, `$&`, `$<name>`) into Rust regex syntax
-/// (`${1}`, `${0}`, `${name}`).
-fn normalize_js_replacement(raw: &str) -> String {
+/// (`${1}`, `${0}`, `${name}`), only rewriting `$N`/`$NN` when that capture group exists
+/// (`1..=max_group`) and escaping non-group `$` (e.g. `$100` currency) as `$$` so Rust `regex`
+/// preserves it literally instead of erasing it.
+fn normalize_js_replacement(raw: &str, max_group: usize) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
     let bytes = raw.as_bytes();
     let mut i = 0;
@@ -650,15 +672,26 @@ fn normalize_js_replacement(raw: &str) -> String {
                     }
                 }
                 b'0'..=b'9' => {
-                    let start = i + 1;
-                    let mut end = start + 1;
-                    while end < bytes.len() && bytes[end].is_ascii_digit() {
-                        end += 1;
+                    let two_digit = (i + 2 < bytes.len() && bytes[i + 2].is_ascii_digit())
+                        .then(|| raw[i + 1..i + 3].parse::<usize>().ok())
+                        .flatten();
+                    if two_digit.is_some_and(|n| n >= 1 && n <= max_group) {
+                        out.push_str("${");
+                        out.push_str(&raw[i + 1..i + 3]);
+                        out.push('}');
+                        i += 3;
+                        continue;
                     }
-                    out.push_str("${");
-                    out.push_str(&raw[start..end]);
-                    out.push('}');
-                    i = end;
+                    let one_digit = (bytes[i + 1] - b'0') as usize;
+                    if one_digit >= 1 && one_digit <= max_group {
+                        out.push_str("${");
+                        out.push(bytes[i + 1] as char);
+                        out.push('}');
+                        i += 2;
+                        continue;
+                    }
+                    out.push_str("$$");
+                    i += 1;
                     continue;
                 }
                 _ => {}
@@ -770,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_markdown_only_html_ui_widget_scripts_in_backend_text_pass() {
+    fn skips_markdown_only_html_ui_widget_scripts_in_prompt_only_pass() {
         let html_widget = RegexScript {
             id: "status_panel".into(),
             name: "Status HTML Panel".into(),
@@ -786,13 +819,14 @@ mod tests {
             trim_strings: Vec::new(),
             substitute_regex: 0,
         };
-        assert!(is_html_ui_regex_script(&html_widget));
 
+        // Backend prompt pass (`for_display = false`) always skips `markdown_only` scripts,
+        // leaving display-regex HTML rendering strictly to the frontend display engine.
         let report = apply_regex_scripts(
             "旅途继续。<StatusPlaceHolderImpl/>",
             &[html_widget],
             RegexPlacement::AiOutput,
-            true,
+            false,
         );
         assert_eq!(report.output, "旅途继续。<StatusPlaceHolderImpl/>");
         assert!(report.applied_names.is_empty());
@@ -939,6 +973,7 @@ mod tests {
         let mut global = BTreeMap::new();
         let mut state = CbsRuntimeState {
             local_vars: &mut local,
+            card_vars: None,
             global_vars: &mut global,
             last_user_message: "",
             last_char_message: "",
@@ -995,5 +1030,140 @@ mod tests {
             report.output,
             "&lt;&#8203;think_nya&gt;hi&lt;&#8203;/think_nya&gt; AXB (1) vs [顾清澜→A.B (1)]"
         );
+    }
+
+    #[test]
+    fn skips_depth_gated_scripts_when_message_depth_is_none() {
+        let scripts = vec![
+            RegexScript {
+                id: "min_d1".into(),
+                name: "Min Depth 1".into(),
+                enabled: true,
+                find_regex: "/OLD_TAG/g".into(),
+                replace_string: "STRIPPED".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: Some(1),
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "unbounded".into(),
+                name: "Unbounded".into(),
+                enabled: true,
+                find_regex: "/ALWAYS/g".into(),
+                replace_string: "DONE".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+        ];
+
+        // When message_depth is None (e.g. System/preset block), depth-gated script MUST be skipped
+        // while unbounded script still executes.
+        let none_rep = apply_regex_scripts_with_depth(
+            "OLD_TAG ALWAYS",
+            &scripts,
+            RegexPlacement::PromptOnly,
+            false,
+            None,
+        );
+        assert_eq!(none_rep.output, "OLD_TAG DONE");
+
+        let d1_rep = apply_regex_scripts_with_depth(
+            "OLD_TAG ALWAYS",
+            &scripts,
+            RegexPlacement::PromptOnly,
+            false,
+            Some(1),
+        );
+        assert_eq!(d1_rep.output, "STRIPPED DONE");
+    }
+
+    #[test]
+    fn supports_es_flags_dv_non_global_empty_flags_boa_unicode_and_literal_currency_dollars() {
+        let scripts = vec![
+            // 1. Empty flags `/foo/` must replace ONLY the first match (JS non-global semantics).
+            RegexScript {
+                id: "non_global".into(),
+                name: "First Only".into(),
+                enabled: true,
+                find_regex: "/foo/".into(),
+                replace_string: "BAR".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            // 2. ES `d` / `v` flags accepted cleanly rather than falling back to literal `/.../`.
+            RegexScript {
+                id: "es_dv".into(),
+                name: "ES d/v Flags".into(),
+                enabled: true,
+                find_regex: "/alpha/gd".into(),
+                replace_string: "ALPHA".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            // 3. `$100` currency in replacement with 0 capture groups must NOT be erased!
+            RegexScript {
+                id: "currency".into(),
+                name: "Price Currency".into(),
+                enabled: true,
+                find_regex: "/PRICE/g".into(),
+                replace_string: "$100".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            // 4. BoaJs fallback (variable-length lookbehind) preserves `u` flag for `\p{Script=Han}`.
+            RegexScript {
+                id: "boa_unicode".into(),
+                name: "Boa Unicode Lookbehind".into(),
+                enabled: true,
+                find_regex: r"/(?<!「\s*|\p{Script=Han})\p{Script=Han}+/gu".into(),
+                replace_string: "[$&]".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+        ];
+
+        let rep = apply_regex_scripts(
+            "foo foo alpha alpha PRICE 汉字 「保留」",
+            &scripts,
+            RegexPlacement::PromptOnly,
+            false,
+        );
+        assert!(rep.warnings.is_empty(), "warnings: {:?}", rep.warnings);
+        assert_eq!(rep.output, "BAR foo ALPHA ALPHA $100 [汉字] 「保留」");
     }
 }

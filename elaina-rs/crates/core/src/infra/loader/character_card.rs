@@ -15,6 +15,20 @@ const MAX_EXIF_DIRECTORIES: usize = 16;
 const MAX_EXIF_ENTRIES: usize = 512;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
+const LENIENT_STANDARD_BASE64: base64::engine::GeneralPurpose =
+    base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+    );
+
+const LENIENT_URL_SAFE_BASE64: base64::engine::GeneralPurpose =
+    base64::engine::GeneralPurpose::new(
+        &base64::alphabet::URL_SAFE,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+    );
+
 /// Decode user-selected JSON or image-embedded JSON. No paths, external assets,
 /// scripts, archive members or image pixels are opened or evaluated.
 pub fn decode_character_card_file(bytes: &[u8]) -> Result<Value> {
@@ -43,13 +57,21 @@ pub fn decode_character_card_file(bytes: &[u8]) -> Result<Value> {
     bail!("Unsupported character-card file; use JSON or a PNG/APNG, JPEG or WebP with embedded card metadata")
 }
 
+fn trim_trailing_nuls(mut bytes: &[u8]) -> &[u8] {
+    while let Some(0) = bytes.last() {
+        bytes = &bytes[..bytes.len() - 1];
+    }
+    bytes
+}
+
 fn decode_json(bytes: &[u8]) -> Result<Value> {
     ensure!(
         bytes.len() <= MAX_CHARACTER_CARD_JSON_BYTES,
         "Character-card JSON exceeds the 32 MiB limit"
     );
+    let json = trim_trailing_nuls(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes));
     let value: Value =
-        serde_json::from_slice(bytes).context("Invalid character-card UTF-8 JSON")?;
+        serde_json::from_slice(json).context("Invalid character-card UTF-8 JSON")?;
     ensure!(value.is_object(), "Character-card JSON must be an object");
     Ok(value)
 }
@@ -59,19 +81,140 @@ fn decode_card_text(bytes: &[u8]) -> Result<Value> {
         bytes.len() <= MAX_METADATA_TEXT_BYTES,
         "Character-card encoded metadata exceeds the 48 MiB limit"
     );
-    let encoded = bytes
+    let trimmed = trim_trailing_nuls(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes));
+    let encoded = trimmed
         .iter()
         .copied()
         .filter(|byte| !byte.is_ascii_whitespace())
         .collect::<Vec<_>>();
     ensure!(
+        !encoded.is_empty(),
+        "Character-card encoded metadata is empty"
+    );
+    ensure!(
         encoded.len() <= MAX_CHARACTER_CARD_JSON_BYTES.div_ceil(3) * 4,
         "Character-card encoded JSON exceeds the 32 MiB decoded limit"
     );
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
+    let decoded = LENIENT_STANDARD_BASE64
+        .decode(&encoded)
+        .or_else(|err| {
+            if encoded.iter().any(|&b| b == b'-' || b == b'_') {
+                LENIENT_URL_SAFE_BASE64.decode(&encoded)
+            } else {
+                Err(err)
+            }
+        })
         .context("Invalid character-card base64 metadata")?;
     decode_json(&decoded)
+}
+
+fn has_non_empty_string_field(map: &serde_json::Map<String, Value>, key: &str) -> bool {
+    map.get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn looks_like_v3_data(data: &serde_json::Map<String, Value>) -> bool {
+    const V3_KEYS: &[&str] = &[
+        "assets",
+        "nickname",
+        "group_only_greetings",
+        "source",
+        "creation_date",
+        "modification_date",
+    ];
+    V3_KEYS.iter().any(|k| data.contains_key(*k))
+}
+
+/// Validate that a decoded PNG text-chunk JSON object is a character card (V1 flat,
+/// V2, or V3) and normalize `spec` / `spec_version` from the JSON content rather than
+/// rejecting real-world keyword-vs-spec mismatches (`chara` carrying V3, `ccv3`
+/// carrying V2 or V1, missing `spec_version`, etc.).
+fn normalize_png_card_value(mut value: Value) -> Result<Value> {
+    let Some(root) = value.as_object_mut() else {
+        bail!("Character-card JSON must be an object");
+    };
+
+    let parsed_spec: Option<&'static str> = match root.get("spec") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.eq_ignore_ascii_case("chara_card_v3") {
+                Some("chara_card_v3")
+            } else if trimmed.eq_ignore_ascii_case("chara_card_v2") {
+                Some("chara_card_v2")
+            } else if trimmed.eq_ignore_ascii_case("chara_card_v1") {
+                Some("chara_card_v1")
+            } else {
+                bail!("Unsupported character-card specification: {trimmed}");
+            }
+        }
+        Some(_) => bail!("Invalid character-card 'spec' field"),
+    };
+
+    let has_data_object = match root.get("data") {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(_)) => true,
+        Some(_) => bail!("Character-card 'data' field must be an object"),
+    };
+
+    let data_has_name = root
+        .get("data")
+        .and_then(Value::as_object)
+        .is_some_and(|data| has_non_empty_string_field(data, "name"));
+    let root_has_name = has_non_empty_string_field(root, "name");
+    ensure!(
+        data_has_name || root_has_name,
+        "Character-card JSON is missing a non-empty 'name' field"
+    );
+
+    let raw_spec_version = root
+        .get("spec_version")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if has_data_object {
+        let effective_spec = parsed_spec.unwrap_or_else(|| {
+            let version_is_v3 = raw_spec_version
+                .as_deref()
+                .is_some_and(|v| v.starts_with('3'));
+            let data_is_v3 = root
+                .get("data")
+                .and_then(Value::as_object)
+                .is_some_and(looks_like_v3_data);
+            if version_is_v3 || data_is_v3 {
+                "chara_card_v3"
+            } else {
+                "chara_card_v2"
+            }
+        });
+        root.insert(
+            "spec".to_string(),
+            Value::String(effective_spec.to_string()),
+        );
+        let default_ver = match effective_spec {
+            "chara_card_v3" => "3.0",
+            "chara_card_v1" => "1.0",
+            _ => "2.0",
+        };
+        let expected_major = &default_ver[..1];
+        let version_matches_spec = raw_spec_version
+            .as_deref()
+            .is_some_and(|v| v == expected_major || v.starts_with(&format!("{expected_major}.")));
+        if !version_matches_spec {
+            root.insert(
+                "spec_version".to_string(),
+                Value::String(default_ver.to_string()),
+            );
+        }
+    } else if let Some(spec) = parsed_spec {
+        root.insert("spec".to_string(), Value::String(spec.to_string()));
+    }
+
+    Ok(value)
 }
 
 fn region(bytes: &[u8], offset: usize, length: usize) -> Result<&[u8]> {
@@ -313,23 +456,31 @@ fn decode_png(bytes: &[u8]) -> Result<Value> {
         }
     }
     ensure!(complete, "Truncated PNG: missing IEND");
-    let (key, text) = if let Some(text) = v3 {
-        (PngCardKey::V3, text)
-    } else if let Some(text) = v2 {
-        (PngCardKey::V2, text)
-    } else {
+    // Align with SillyTavern (`character-card-parser`): prefer `ccv3` when present,
+    // fall back to `chara` if `ccv3` fails to decode, and accept V1/V2/V3 payloads
+    // under either keyword.
+    let mut candidates = Vec::with_capacity(2);
+    if let Some(text) = v3 {
+        candidates.push(text);
+    }
+    if let Some(text) = v2 {
+        candidates.push(text);
+    }
+    if candidates.is_empty() {
         bail!("This PNG image has no embedded character-card metadata; a plain image is not a character card")
-    };
-    let value = decode_card_text(&text)?;
-    let (spec, version) = match key {
-        PngCardKey::V2 => ("chara_card_v2", "2.0"),
-        PngCardKey::V3 => ("chara_card_v3", "3.0"),
-    };
-    ensure!(
-        value["spec"] == spec && value["spec_version"] == version,
-        "PNG character-card keyword does not match its supported specification/version"
-    );
-    Ok(value)
+    }
+    let mut first_err = None;
+    for text in candidates {
+        match decode_card_text(&text).and_then(normalize_png_card_value) {
+            Ok(value) => return Ok(value),
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+    Err(first_err.expect("PNG candidate loop had at least one error"))
 }
 
 #[derive(Clone, Copy)]
@@ -859,9 +1010,10 @@ mod tests {
     }
 
     #[test]
-    fn png_standard_text_and_apng_choose_v3_without_using_v2_fallback() {
+    fn png_standard_text_and_apng_prefer_ccv3_with_fallback_and_cross_spec_tolerance() {
         let v2 = card(false);
         let v3 = card(true);
+        let v1_flat = json!({"name": "FlatV1", "description": "Legacy V1 flat card."});
         let simple = png(&[text_chunk(b"tEXt", "ChArA", &encoded(&v2), false)]);
         assert_eq!(decode_character_card_file(&simple).unwrap(), v2);
         let mut fc = Vec::new();
@@ -876,23 +1028,65 @@ mod tests {
             text_chunk(b"tEXt", "ccv3", &encoded(&v3), false),
         ]);
         assert_eq!(decode_character_card_file(&animated).unwrap(), v3);
-        for bad in [
-            text_chunk(b"tEXt", "ccv3", b"not-base64", false),
-            text_chunk(b"tEXt", "ccv3", &encoded(&v2), false),
+
+        // `chara` carrying V3 JSON and `ccv3` carrying V2 or V1 flat JSON must all succeed.
+        assert_eq!(
+            decode_character_card_file(&png(&[text_chunk(b"tEXt", "chara", &encoded(&v3), false)]))
+                .unwrap(),
+            v3
+        );
+        assert_eq!(
+            decode_character_card_file(&png(&[text_chunk(b"tEXt", "CCV3", &encoded(&v2), false)]))
+                .unwrap(),
+            v2
+        );
+        assert_eq!(
+            decode_character_card_file(&png(&[text_chunk(
+                b"tEXt",
+                "ccv3",
+                &encoded(&v1_flat),
+                false
+            )]))
+            .unwrap(),
+            v1_flat
+        );
+
+        // Corrupt or non-card `ccv3` falls back cleanly to valid `chara`.
+        for bad_ccv3 in [
+            text_chunk(b"tEXt", "ccv3", b"not-base64!!!", false),
+            text_chunk(b"tEXt", "ccv3", &encoded(&json!({})), false),
+            text_chunk(
+                b"tEXt",
+                "ccv3",
+                &encoded(&json!({"spec": "unsupported_spec", "data": {"name": "X"}})),
+                false,
+            ),
         ] {
-            assert!(decode_character_card_file(&png(&[
-                text_chunk(b"tEXt", "chara", &encoded(&v2), false),
-                bad
-            ]))
+            assert_eq!(
+                decode_character_card_file(&png(&[
+                    text_chunk(b"tEXt", "chara", &encoded(&v2), false),
+                    bad_ccv3
+                ]))
+                .unwrap(),
+                v2
+            );
+        }
+
+        // Genuinely non-card or unsupported-spec payloads without a valid fallback still fail.
+        for invalid in [
+            json!({}),
+            json!({"foo": "bar"}),
+            json!({"spec": "lorebook_v2", "data": {"name": "NotACard"}}),
+            json!({"spec": "chara_card_v2", "data": "not-an-object"}),
+        ] {
+            assert!(decode_character_card_file(&png(&[text_chunk(
+                b"tEXt",
+                "chara",
+                &encoded(&invalid),
+                false
+            )]))
             .is_err());
         }
-        assert!(decode_character_card_file(&png(&[text_chunk(
-            b"tEXt",
-            "chara",
-            &encoded(&v3),
-            false
-        )]))
-        .is_err());
     }
 
     #[test]

@@ -1,3 +1,15 @@
+import {
+  applyTheaterDisplayRegexScripts,
+  stripRegexLookarounds,
+  type TheaterDisplayRegexScriptLike,
+} from "./renderers/theaterDisplayRegex";
+
+export {
+  applyTheaterDisplayRegexScripts,
+  stripRegexLookarounds,
+  type TheaterDisplayRegexScriptLike,
+};
+
 export type TheaterStatusExtractMode = "auto" | "standard_only" | "preserve_raw";
 export type TheaterStatusDisplayPlacement = "smart" | "left" | "footer" | "hidden";
 
@@ -25,23 +37,14 @@ export interface TheaterInlineFoldBlock {
   summary: string;
   body: string;
   isTruncated?: boolean;
+  /** Optional rendering hint: `"thought"` renders as a subtle italicized inner-thought block. */
+  variant?: "fold" | "thought";
 }
 
 export interface TheaterInlineBannerBlock {
   id: string;
   label?: string;
   text: string;
-}
-
-export interface TheaterDisplayRegexScriptLike {
-  id?: string;
-  name?: string;
-  enabled: boolean;
-  findRegex: string;
-  replaceString: string;
-  placement?: string[];
-  markdownOnly?: boolean;
-  promptOnly?: boolean;
 }
 
 export interface ExtractedTheaterContent {
@@ -70,6 +73,10 @@ export interface TheaterWorldbookGlossTerm {
   worldbookName: string;
   content: string;
   category?: TheaterGlossCategory;
+  /** Target worldbook key in Codex (`"card:<cardId>"` for card-embedded lorebook, or standalone `wb.id`). */
+  worldbookId?: string;
+  /** Target entry ID inside the worldbook for direct jump-to-entry in Codex. */
+  entryId?: string;
 }
 
 export interface TheaterTextRun {
@@ -83,8 +90,14 @@ export interface TheaterTextRun {
   codeBlock?: boolean;
   codeLang?: string;
   quote?: boolean;
+  /** Click-to-reveal concealed spoiler span (e.g. TRANS-AM `<ta_inner>`). */
+  spoiler?: boolean;
   color?: string;
+  /** Original author-specified CSS color before surface contrast adaptation. */
+  rawColor?: string;
   isLineBreak?: boolean;
+  /** Standalone `<hr>` thematic divider */
+  isHorizontalRule?: boolean;
   /** Standalone `【...】` scene/location header line */
   isHeadingLine?: boolean;
   /** Inline story illustration parsed from Markdown `![alt](url)` or bare `<img src="...">` */
@@ -92,12 +105,19 @@ export interface TheaterTextRun {
     url: string;
     alt: string;
   };
-  /** Matched active Worldbook / session entity for inline tinted underline + hover gloss */
+  /** Card-script gallery CG tag `[cg:角色_动作#轮播/双图|说明]` resolved natively without eval */
+  scriptCgTag?: {
+    body: string;
+    rawToken: string;
+  };
+  /** Matched active Worldbook / session entity for inline tinted underline + hover/click gloss */
   worldbookGloss?: {
     entryName: string;
     worldbookName: string;
     content: string;
     category?: TheaterGlossCategory;
+    worldbookId?: string;
+    entryId?: string;
   };
 }
 
@@ -194,6 +214,42 @@ export function adaptColorForParchment(rawColor?: string | null): string | undef
     r = Math.round(r * factor);
     g = Math.round(g * factor);
     b = Math.round(b * factor);
+  }
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+/**
+ * Surface-aware author color adaptation so `<font color>` and `<span style="color:...">`
+ * stay legible (>= 4.5:1) on BOTH light parchment/vellum surfaces AND dark nocturne/adaptive surfaces.
+ */
+export function adaptAuthorColorForSurface(
+  rawColor?: string | null,
+  isDarkSurface = false,
+): string | undefined {
+  if (!rawColor) return undefined;
+  if (!isDarkSurface) {
+    return adaptColorForParchment(rawColor);
+  }
+  const rgb = parseCssColorToRgb(rawColor);
+  if (!rgb) return undefined;
+  let [r, g, b] = rgb;
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  const sat = maxC === 0 ? 0 : (maxC - minC) / maxC;
+
+  // Nearly black or dark neutral gray -> crisp light neutral ink on dark stages
+  if (lum < 0.22 && sat < 0.18) {
+    return "#E5E7EB";
+  }
+
+  // Lift dark/muddy hues toward luminous readable tones while preserving hue identity
+  const targetMinLum = 0.62;
+  if (lum < targetMinLum) {
+    const blend = Math.min(0.82, (targetMinLum - lum) / Math.max(0.18, 1 - lum));
+    r = Math.round(r + (248 - r) * blend);
+    g = Math.round(g + (248 - g) * blend);
+    b = Math.round(b + (248 - b) * blend);
   }
   return `rgb(${r}, ${g}, ${b})`;
 }
@@ -610,16 +666,116 @@ export function expandLegacyAngleMacros(
   return out;
 }
 
+const DSML_NARRATIVE_PARAM_NAME_RE =
+  /\bname\s*=\s*["']?(?:game_content|game|story_body|story|content|prose|text|response|message|reply|narrative|正文)["']?/i;
+const DSML_METADATA_PARAM_NAME_RE =
+  /\bname\s*=\s*["']?(?:think(?:ing|_nya~?)?|thought|reasoning|analysis|plan|cot|summary(?:_nya~?)?|recap|report(?:_nya~?)?|after(?:_nya~?)?|chat_nya~?|comment(?:_nya~?)?|ooc|author_note|meta(?:data)?|status|stat(?:_?data)?|variables?|update_?variable|json_?patch|memory|options?|sparks?|choices?|mood|emotion|camera|scene|lighting|bgm)["']?/i;
+
+/**
+ * Strips leaked LLM protocol/tool-call/control tokens:
+ * - DeepSeek DSML markup (`<｜DSML｜...>`): strips pure metadata/JSON `<｜DSML｜parameter>`
+ *   blocks while preserving actual narrative prose wrapped in `<｜DSML｜invoke name="game_content">`.
+ * - Qwen / Hermes / OpenAI XML tool calls (`<tool_call>`, `<function_calls>`, etc.).
+ * - Anthropic / Claude XML internal tags (`<antml:...>`).
+ * - ChatML / Llama / DeepSeek / Gemma special stop/control tokens (`<|im_end|>`, `<|eot_id|>`, etc.).
+ * - Unclosed trailing streaming protocol prefixes so raw tags never flash mid-stream.
+ */
+export function stripLeakedProtocolTokens(text: string): string {
+  if (!text) return text;
+  let out = text;
+
+  // 1. DeepSeek DSML parameter blocks: drop pure metadata/JSON parameters, keep narrative prose.
+  if (/DSML/i.test(out)) {
+    out = out.replace(
+      /<[｜|]\s*DSML\s*[｜|]\s*parameter\b([^>\r\n]*)>([\s\S]*?)<\/[｜|]\s*DSML\s*[｜|]\s*parameter\s*>/gi,
+      (_full, attrs: string, body: string) => {
+        const trimmed = (body ?? "").trim();
+        if (!trimmed) return "";
+        if (DSML_NARRATIVE_PARAM_NAME_RE.test(attrs)) return body;
+        if (DSML_METADATA_PARAM_NAME_RE.test(attrs)) return "";
+        const looksLikeJsonOrScalar =
+          /^[\[{][\s\S]*[\]}]$/.test(trimmed) ||
+          /^(?:true|false|null|-?\d+(?:\.\d+)?)$/i.test(trimmed);
+        if (looksLikeJsonOrScalar) return "";
+        return body;
+      },
+    );
+    // Strip all remaining DSML wrapper open/close tags (`<｜DSML｜calls>`, `<｜DSML｜invoke ...>`, etc.)
+    out = out
+      .replace(/<\/?[｜|]\s*DSML\s*[｜|][^>\r\n]*>/gi, "")
+      .replace(/<[｜|]\s*DSML\b[^>\r\n]*$/i, "");
+  }
+
+  if (out.includes("<")) {
+    out = out
+      .replace(
+        /<(summary_nya~?|after_nya~?|chat_nya~?|comment_nya~?|recap)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+        "",
+      );
+  }
+
+  // 2. Qwen / Hermes / OpenAI XML tool call blocks (closed & unclosed trailing).
+  if (out.includes("<")) {
+    out = out
+      .replace(
+        /<(tool_call|tool_response|function_call|function_calls|function_results)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+        "",
+      )
+      .replace(
+        /<(?:tool_call|tool_response|function_call|function_calls|function_results)\b[^>]*>[\s\S]*$/i,
+        "",
+      )
+      // 3. Anthropic / Claude `<antml:...>` blocks & stray tags.
+      .replace(
+        /<(antml:[A-Za-z0-9_-]+)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+        "",
+      )
+      .replace(/<\/?antml:[A-Za-z0-9_-]+\b[^>]*>/gi, "")
+      .replace(/<antml:[A-Za-z0-9_-]*[^>\r\n]*$/i, "");
+  }
+
+  // 4. Special LLM stop / chat template control tokens.
+  if (out.includes("<|") || out.includes("<｜") || out.includes("</s>") || out.includes("_of_turn>") || out.includes("[INST]")) {
+    out = out
+      .replace(/<\|start_header_id\|>[\s\S]*?<\|end_header_id\|>/gi, "")
+      .replace(
+        /<\|(?:im_start|im_end|endoftext|eot_id|end_of_text|begin_of_text|begin_of_box|end_of_box|reserved_special_token_\d+|channel|message|end)\|>/gi,
+        "",
+      )
+      .replace(/<｜(?:begin|end)▁of▁sentence｜>|<｜(?:User|Assistant)｜>/gi, "")
+      .replace(/<(?:start|end)_of_turn>|<\/s>|\[\/?INST\]/gi, "");
+  }
+
+  // 5. Partial unclosed protocol prefix at the very tail of a streaming buffer.
+  out = out.replace(
+    /<(?:[｜|]\s*DSML|tool_ca|tool_re|function_ca|function_re|antml:|\|im_|\|eot_|\|end_of_|\|begin_of_|UpdateVar|GlobalUpdate|JSONPatch|MemoryTableUpdate)[^>\r\n]*$/i,
+    "",
+  );
+
+  return out;
+}
+
+/**
+ * Strips inline `[cg:...]` script gallery markers so TTS speech & plain-text previews
+ * never read raw gallery commands aloud.
+ */
+export function stripScriptCgTags(text: string): string {
+  if (!text || !text.includes("[")) return text;
+  return text.replace(/\[cg:[^\]\r\n]+\]/gi, "");
+}
+
 /**
  * Strips raw MVU/GVU variable-update protocol blocks (`<UpdateVariable>`,
  * `<GlobalUpdateVariable_nsfw_body>`, `<*UpdateVariable*>`, `<*update_variable*>`,
- * `<*JSONPatch*>`, self-closing StatusPlaceHolderImpl markers, and unclosed trailing
- * variants during streaming) plus `<cot>` / `<*_cot>` fallback tags so raw variable
- * JSON never leaks into prose.
+ * `<*JSONPatch*>`, `<MemoryTableUpdate>`, self-closing StatusPlaceHolderImpl markers,
+ * and unclosed trailing variants during streaming) plus `<cot>` / `<*_cot>` and leaked
+ * LLM protocol tokens so raw variable JSON / tool-call noise never leaks into prose.
  */
 export function stripRawVariableUpdateBlocks(text: string): string {
-  if (!text || !text.includes("<")) return text;
-  return text
+  if (!text) return text;
+  let out = stripLeakedProtocolTokens(text);
+  if (!out.includes("<")) return out;
+  out = out
     .replace(
       /<([A-Za-z0-9_-]*Update_?Variable[A-Za-z0-9_-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
       "",
@@ -630,15 +786,26 @@ export function stripRawVariableUpdateBlocks(text: string): string {
       "",
     )
     .replace(/<[A-Za-z0-9_-]*JSONPatch[A-Za-z0-9_-]*\b[^>]*>[\s\S]*$/i, "")
+    .replace(
+      /<(MemoryTableUpdate)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+      "",
+    )
+    .replace(/<MemoryTableUpdate\b[^>]*>[\s\S]*$/i, "")
     .replace(/<[A-Za-z0-9_-]*StatusPlaceHolderImpl[A-Za-z0-9_-]*\s*\/?>/gi, "")
+    .replace(/<CreateCardPlaceHolder\s*\/?>/gi, "")
     .replace(/<(cot|[A-Za-z0-9_-]+_cot)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
     .replace(/<(?:cot|[A-Za-z0-9_-]+_cot)\b[^>]*>[\s\S]*$/i, "");
+  return out;
 }
 
+const THINK_TAG_PATTERN =
+  "think_nya~?|report_nya~?|recorder_thinking|antml:thinking|seed:think|thinking|thought|think|reasoning|scratchpad|cot|[a-zA-Z0-9_-]+_cot";
+
 /**
- * Extracts `<think>`, `<thinking>`, `<thought>`, `<think_nya~?>`, `<report_nya~?>`,
- * `<cot>`, and `<*_cot>` blocks (including unclosed trailing blocks mid-stream)
- * from raw narrative text.
+ * Extracts `<think>`, `<thinking>`, `<thought>`, `<reasoning>`, `<scratchpad>`,
+ * `<antml:thinking>`, `<seed:think>`, `<think_nya~?>`, `<report_nya~?>`, `<cot>`,
+ * and `<*_cot>` blocks (including unclosed trailing blocks mid-stream AND orphan
+ * leading `...reasoning...</think>` when the opening tag was stripped by prefill).
  */
 export function extractTheaterThinkingBlocks(rawText: string): {
   prose: string;
@@ -648,27 +815,49 @@ export function extractTheaterThinkingBlocks(rawText: string): {
   const chunks: string[] = [];
   let prose = recoverEscapedBodyFromThinkingWrapper(rawText);
 
-  // Closed thinking blocks (standard + preset CoT variants like Meowssiah `<think_nya>` & `<cot>`/`<*_cot>`)
-  prose = prose.replace(
-    /<(think_nya~?|report_nya~?|thinking|thought|think|cot|[a-zA-Z0-9_-]+_cot)(?:\s[^>]*)?>([\s\S]*?)<\/\1>(?:\s*<!--\s*<\/(?:think|cot)>\s*-->)?/gi,
-    (_m, _tag: string, inner: string) => {
-      const body = inner.trim();
-      if (body) chunks.push(body);
-      return "";
-    },
+  const closedRe = new RegExp(
+    `<(${THINK_TAG_PATTERN})(?:\\s[^>]*)?>([\\s\\S]*?)<\\/\\1>(?:\\s*<!--\\s*<\\/(?:think|cot)>\\s*-->)?`,
+    "gi",
+  );
+  const openRe = new RegExp(
+    `<(${THINK_TAG_PATTERN})(?:\\s[^>]*)?>([\\s\\S]*)$`,
+    "i",
   );
 
-  // Unclosed trailing thinking block (streaming or truncated)
-  prose = prose.replace(
-    /<(think_nya~?|report_nya~?|thinking|thought|think|cot|[a-zA-Z0-9_-]+_cot)(?:\s[^>]*)?>([\s\S]*)$/i,
-    (_m, _tag: string, inner: string) => {
-      const body = inner.trim();
-      if (body) chunks.push(body);
-      return "";
-    },
-  );
+  // 1. Closed thinking blocks (standard + preset CoT variants)
+  prose = prose.replace(closedRe, (_m, _tag: string, inner: string) => {
+    const body = inner.trim();
+    if (body) chunks.push(body);
+    return "";
+  });
 
-  prose = prose.replace(/^(?:[ \t]*\r?\n)+/, "");
+  // 2. Orphan leading `...reasoning...</think>` when opening tag was consumed by assistant prefill
+  const orphanCloseMatch = prose.match(
+    /^([\s\S]*?)<\/(think_nya~?|report_nya~?|recorder_thinking|antml:thinking|seed:think|thinking|thought|think|reasoning|cot)\s*>(?:\s*<!--\s*<\/(?:think|cot)>\s*-->)?([\s\S]*)$/i,
+  );
+  if (orphanCloseMatch) {
+    const beforeClose = orphanCloseMatch[1] ?? "";
+    const tagName = orphanCloseMatch[2] ?? "";
+    const afterClose = orphanCloseMatch[3] ?? "";
+    const hasOpeningInBefore = new RegExp(`<${tagName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(
+      beforeClose,
+    );
+    const looksLikeHtmlUi = /<(?:!doctype|html|style|script|div|table)\b/i.test(beforeClose);
+    if (!hasOpeningInBefore && !looksLikeHtmlUi && afterClose.trim().length > 0) {
+      const leadThinking = beforeClose.trim();
+      if (leadThinking) chunks.push(leadThinking);
+      prose = afterClose;
+    }
+  }
+
+  // 3. Unclosed trailing thinking block (streaming or truncated)
+  prose = prose.replace(openRe, (_m, _tag: string, inner: string) => {
+    const body = inner.trim();
+    if (body) chunks.push(body);
+    return "";
+  });
+
+  prose = stripLeakedProtocolTokens(prose).replace(/^(?:[ \t]*\r?\n)+/, "");
 
   return {
     prose,
@@ -677,51 +866,122 @@ export function extractTheaterThinkingBlocks(rawText: string): {
 }
 
 /**
- * Extracts structured continuation sparks/options emitted natively by presets
- * (`<sparks>`, `<options><option>...</option></options>`, `<choices>`, `<suggestions>`).
+ * Clean plain-text / speech projection for TS helpers: strips thinking, MVU/protocol tokens,
+ * `[cg:...]` gallery tags, Markdown images/emphasis, HTML blocks, and decodes entities.
+ */
+export function cleanTheaterTextForSpeech(raw: string): string {
+  if (!raw) return "";
+  const { prose } = extractTheaterThinkingBlocks(raw);
+  let text = stripScriptCgTags(stripRawVariableUpdateBlocks(prose));
+  text = text
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(style|script|details)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/?(?:p|div|li|blockquote|h[1-6]|tr)\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/^\s{0,3}(?:#{1,6}|>+)\s+/gm, "")
+    .replace(/(\*\*\*|\*\*|__|~~|`)/g, "");
+  text = decodeBasicHtmlEntities(text);
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export const NATIVE_SPARKS_BLOCK_RE =
+  /<(sparks|options|option_list|options_list|action_options|action_list|choices|choice_list|suggestions|ta_choices|tw_choices)\b[^>]*>([\s\S]*?)<\/\1\s*>/i;
+const NATIVE_SPARKS_STRIP_RE =
+  /<(sparks|options|option_list|options_list|action_options|action_list|choices|choice_list|suggestions|ta_choices|tw_choices)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+
+/**
+ * Extracts structured continuation sparks/options emitted natively by presets & cards
+ * (`<sparks>`, `<Option_List>`, `<options><option>...</option></options>`, `<choices>`,
+ * `<action_options>`, `<suggestions>`, `<ta_choices>`, `<tw_choices>`, `<small> 1️⃣...`).
+ * Uses header-aware numbered/bulleted list parsing so intro headings like
+ * `{{user}}的晨间行动参考` are never mistaken for Choice #1.
  */
 export function extractTheaterNativeSparks(rawText: string): string[] {
   if (!rawText || !rawText.includes("<")) return [];
-  const blockMatch = rawText.match(
-    /<(sparks|options|choices|suggestions)\b[^>]*>([\s\S]*?)<\/\1>/i,
-  );
-  if (!blockMatch) return [];
-  const inner = (blockMatch[2] ?? "").trim();
-  if (!inner) return [];
-
-  if (inner.startsWith("[")) {
-    try {
-      const arr = JSON.parse(inner);
-      if (Array.isArray(arr)) {
-        return arr
-          .map((item) => String(item ?? "").trim())
-          .filter(Boolean)
-          .slice(0, 4);
+  const blockMatch = rawText.match(NATIVE_SPARKS_BLOCK_RE);
+  if (blockMatch) {
+    const inner = (blockMatch[2] ?? "").trim();
+    if (inner) {
+      if (inner.startsWith("[")) {
+        try {
+          const arr = JSON.parse(inner);
+          if (Array.isArray(arr)) {
+            return arr
+              .map((item) => String(item ?? "").trim())
+              .filter(Boolean)
+              .slice(0, 4);
+          }
+        } catch {
+          // fall through to tag/line parsing
+        }
       }
-    } catch {
-      // fall through to tag/line parsing
+
+      const tagged: string[] = [];
+      const itemRe =
+        /<(option|choice|item|ta_plot|ta_bond|ta_fun|ta_explore|tw_plot|tw_bond|tw_fun|tw_explore)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = itemRe.exec(inner)) !== null) {
+        const cleaned = htmlFragmentToCleanText(m[2] ?? "", false);
+        if (cleaned) tagged.push(cleaned);
+        if (tagged.length >= 4) break;
+      }
+      if (tagged.length > 0) return tagged;
+
+      const rawLines = inner
+        .split(/\r?\n/)
+        .map((line) => htmlFragmentToCleanText(line, false).trim())
+        .filter(Boolean);
+
+      // Header-aware list detection: if >=2 lines carry explicit list prefixes (`1.`, `2、`, `- `, `•`),
+      // extract ONLY the list items so leading title headers (`xxx的行动参考`) are never Choice #1.
+      const listPrefixRe = /^(?:\d{1,2}\s*[.、)）:：]|[-*•▪▸►])\s*/;
+      const listItems = rawLines
+        .filter((line) => listPrefixRe.test(line))
+        .map((line) => line.replace(listPrefixRe, "").trim())
+        .filter(Boolean);
+      if (listItems.length >= 2) {
+        return listItems.slice(0, 4);
+      }
+
+      return inner
+        .split(/\r?\n|\||｜/)
+        .map((line) =>
+          htmlFragmentToCleanText(line, false)
+            .replace(/^[-*•\d]+[.、)）\s]+/, "")
+            .trim(),
+        )
+        .filter(Boolean)
+        .slice(0, 4);
     }
   }
 
-  const tagged: string[] = [];
-  const itemRe = /<(option|choice|item)\b[^>]*>([\s\S]*?)<\/\1>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = itemRe.exec(inner)) !== null) {
-    const cleaned = htmlFragmentToCleanText(m[2] ?? "", false);
-    if (cleaned) tagged.push(cleaned);
-    if (tagged.length >= 4) break;
+  // Fallback for Ny-Gemini `<small> 1️⃣ ... 2️⃣ ... 3️⃣ ... 4️⃣ ... tips: ...</small>` choice blocks.
+  const smallMatch = rawText.match(
+    /<small\b[^>]*>([\s\S]*?1\uFE0F?\u20E3[\s\S]*?2\uFE0F?\u20E3[\s\S]*?)<\/small>/i,
+  );
+  if (smallMatch) {
+    const bodyWithoutTips = (smallMatch[1] ?? "").replace(
+      /(?:^|[\r\n]|<br\s*\/?>|\s+)tips\s*[:：][\s\S]*$/i,
+      "",
+    );
+    const parts = bodyWithoutTips
+      .split(/[1-4]\uFE0F?\u20E3/)
+      .slice(1)
+      .map((s) => htmlFragmentToCleanText(s, false).trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    if (parts.length > 0) return parts;
   }
-  if (tagged.length > 0) return tagged;
 
-  return inner
-    .split(/\r?\n|\||｜/)
-    .map((line) =>
-      htmlFragmentToCleanText(line, false)
-        .replace(/^[-*•\d]+[.、)\s]+/, "")
-        .trim(),
-    )
-    .filter(Boolean)
-    .slice(0, 4);
+  return [];
 }
 
 function extractUnfencedBoxStatusBlocks(
@@ -824,7 +1084,7 @@ function htmlFragmentToCleanText(html: string, preserveNewlines: boolean): strin
       .replace(/<br\s*\/?>/gi, " · ")
       .replace(/<\/(?:p|div|li)>/gi, " · ");
   }
-  out = decodeBasicHtmlEntities(out.replace(/<[^>]+>/g, ""));
+  out = decodeBasicHtmlEntities(stripScriptCgTags(out.replace(/<[^>]+>/g, "")));
   if (preserveNewlines) {
     return out
       .replace(/\r\n?/g, "\n")
@@ -834,119 +1094,10 @@ function htmlFragmentToCleanText(html: string, preserveNewlines: boolean): strin
   }
   return out
     .replace(/\s+/g, " ")
+    .trim()
     .replace(/(?:\s*·\s*){2,}/g, " · ")
-    .replace(/^·\s*|\s*·$/g, "")
+    .replace(/^(?:·\s*)+|(?:\s*·)+$/g, "")
     .trim();
-}
-
-const DISPLAY_REGEX_CACHE = new Map<string, RegExp | null>();
-const DISPLAY_REGEX_CACHE_MAX = 512;
-
-function parseDisplayJsRegex(raw: string): RegExp | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (DISPLAY_REGEX_CACHE.has(trimmed)) {
-    const cached = DISPLAY_REGEX_CACHE.get(trimmed) ?? null;
-    if (cached) cached.lastIndex = 0;
-    return cached;
-  }
-  let compiled: RegExp | null = null;
-  try {
-    if (trimmed.startsWith("/")) {
-      const lastSlash = trimmed.lastIndexOf("/");
-      if (lastSlash > 0) {
-        const pattern = trimmed.slice(1, lastSlash);
-        const rawFlags = trimmed.slice(lastSlash + 1);
-        const validFlags = rawFlags.replace(/[^gimsuyd]/g, "");
-        compiled = new RegExp(pattern, validFlags || "g");
-      }
-    }
-    if (!compiled) {
-      compiled = new RegExp(trimmed, "g");
-    }
-  } catch {
-    compiled = null;
-  }
-  if (DISPLAY_REGEX_CACHE.size >= DISPLAY_REGEX_CACHE_MAX) {
-    DISPLAY_REGEX_CACHE.clear();
-  }
-  DISPLAY_REGEX_CACHE.set(trimmed, compiled);
-  return compiled;
-}
-
-function isFullHtmlDisplayWidget(replaceString: string): boolean {
-  const lower = (replaceString ?? "").toLowerCase();
-  return (
-    lower.includes("<!doctype") ||
-    lower.includes("<html") ||
-    lower.includes("<script") ||
-    lower.includes("<style") ||
-    lower.includes("<iframe") ||
-    lower.includes("```html") ||
-    lower.includes("```htm")
-  );
-}
-
-function isStatusWidgetPlaceholderScript(script: TheaterDisplayRegexScriptLike): boolean {
-  const combined = `${script.name ?? ""} ${script.findRegex}`.toLowerCase();
-  const replLower = (script.replaceString ?? "").toLowerCase();
-  const hasHtml =
-    isFullHtmlDisplayWidget(script.replaceString) ||
-    replLower.includes("<div") ||
-    replLower.includes("<table") ||
-    replLower.includes("<svg");
-  return (
-    hasHtml &&
-    (combined.includes("statusplaceholderimpl") ||
-      combined.includes("updatevariable") ||
-      combined.includes("状态栏") ||
-      combined.includes("状态面板") ||
-      combined.includes("statusbar") ||
-      combined.includes("status_bar"))
-  );
-}
-
-/**
- * Evaluates SillyTavern display-side (`markdownOnly` / `ai_output`) regex scripts in the
- * browser's native JS RegExp engine (full ES2018 variable-length lookbehind support).
- * Full HTML/JS widgets (handled separately by sandboxed `<TheaterHtmlWidget>`) have their
- * raw source tags stripped from prose so they never leak as naked protocol markup.
- */
-export function applyTheaterDisplayRegexScripts(
-  rawText: string,
-  scripts?: TheaterDisplayRegexScriptLike[] | null,
-): string {
-  if (!rawText || !scripts || scripts.length === 0) return rawText;
-  let current = rawText;
-
-  for (const script of scripts) {
-    if (!script.enabled || !script.findRegex?.trim()) continue;
-    if (
-      script.placement &&
-      script.placement.length > 0 &&
-      !script.placement.includes("ai_output")
-    ) {
-      continue;
-    }
-    if (script.promptOnly && !script.markdownOnly) continue;
-
-    const re = parseDisplayJsRegex(script.findRegex);
-    if (!re) continue;
-
-    try {
-      if (isFullHtmlDisplayWidget(script.replaceString) || isStatusWidgetPlaceholderScript(script)) {
-        // Strip raw placeholder/control markup from prose; the widget itself renders in `<TheaterHtmlWidget>`
-        current = current.replace(re, "");
-      } else {
-        const replacement = (script.replaceString ?? "").replace(/\{\{match\}\}/gi, "$$&");
-        current = current.replace(re, replacement);
-      }
-    } catch {
-      // Ignore malformed runtime replacement gracefully
-    }
-  }
-
-  return current;
 }
 
 const JSON_SKIP_KEYS = new Set(["version", "schema", "schema_version", "$schema"]);
@@ -1106,6 +1257,282 @@ function extractClosedJsonProtocolBlocks(
   );
 }
 
+const STREAM_HOLD_TAG_RE =
+  /<(ta_plan|tw_plan|recorder_thinking|options|option_list|options_list|action_options|action_list|choices|choice_list|suggestions|ta_choices|tw_choices|sparks|summary|comment|small|clock|scene_time|mind_log|mind_veil|mind|ta_hub|tw_hub|ta_record|tw_record|ta_status|tw_status|ta_npc_inner|tw_npc_inner|ta_inner|tw_inner|tp|details|disclaimer|appendix)\b[^>]*>/gi;
+
+/**
+ * During live Grimoire streaming, quietly holds any trailing unclosed preset protocol,
+ * options, summary, comment, clock, or inner-thought tag (plus half-typed `<tag` prefixes)
+ * so raw XML/JSON fragments never flash into prose or trigger false truncation alarms.
+ */
+function stripUnclosedStreamingBlocks(text: string): string {
+  if (!text || !text.includes("<")) return text;
+  let out = text;
+
+  STREAM_HOLD_TAG_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  let earliestUnclosedIdx = -1;
+  while ((m = STREAM_HOLD_TAG_RE.exec(out)) !== null) {
+    const tag = m[1].toLowerCase();
+    const afterOpen = m.index + m[0].length;
+    const closeRe = new RegExp(`</${tag}\\s*>`, "i");
+    if (!closeRe.test(out.slice(afterOpen))) {
+      earliestUnclosedIdx = m.index;
+      break;
+    }
+  }
+  if (earliestUnclosedIdx !== -1) {
+    // Also strip an immediately preceding fenced code opener (` ```lang\n`) if it only wrapped this held tag
+    let cutIdx = earliestUnclosedIdx;
+    const before = out.slice(0, cutIdx);
+    const fenceTail = before.match(/(?:^|\n)[ \t]*```[a-zA-Z]*[ \t]*\r?\n?[ \t]*$/);
+    if (fenceTail && fenceTail.index !== undefined) {
+      cutIdx = fenceTail.index;
+    }
+    out = out.slice(0, cutIdx);
+  }
+
+  // Quietly hold a partial tag prefix at the very end of the streaming buffer (`<ta_pl`, `<optio`, etc.)
+  out = out.replace(/<\/?[a-zA-Z][a-zA-Z0-9_-]{0,31}(?:\s[^>\r\n]*)?$/, "");
+  return out;
+}
+
+/**
+ * Extracts Hemini `<clock>`, `<mind_log>`, `<mind_veil>`, and `<mind>` blocks (both raw tags
+ * and pre-transformed `hm-clock` / `hm-log` / `hm-vo` HTML emitted when display regexes ran
+ * server-side) into clean Grimoire parchment banners, foldouts, and italicized inner-thought
+ * blocks BEFORE CSS-dependent display regexes mangle them.
+ */
+function extractHeminiPresetBlocks(
+  text: string,
+  outBannerBlocks: TheaterInlineBannerBlock[],
+  outFoldBlocks: TheaterInlineFoldBlock[],
+): string {
+  if (!text || !text.includes("<")) return text;
+  let out = text;
+
+  // 1. Raw `<clock>HH:MM tail | date | place | weather</clock>` -> clean parchment TIME banner
+  out = out.replace(
+    /(?:```[a-zA-Z]*[ \t]*\r?\n?)?<clock\b[^>]*>([\s\S]*?)<\/clock\s*>(?:\r?\n?[ \t]*```)?/gi,
+    (_m, inner: string) => {
+      const rawParts = inner
+        .split(/[|｜]/)
+        .map((p) => htmlFragmentToCleanText(p, false).replace(/(\d{1,2})：(\d{2})/g, "$1:$2").trim())
+        .filter(Boolean);
+      if (rawParts.length === 0) return "";
+      const idx = outBannerBlocks.length;
+      outBannerBlocks.push({
+        id: `banner_clock_${idx}`,
+        label: "TIME",
+        text: rawParts.join(" · "),
+      });
+      return `\n\n@@ELAINA_BANNER_BLOCK_${idx}@@\n\n`;
+    },
+  );
+
+  // 1b. Pre-transformed `<div class="hm-clock ...">...</div>` (if server-side display regex ran)
+  out = out.replace(
+    /<div\b[^>]*class=["'][^"']*\bhm-clock\b[^"']*["'][^>]*>[\s\S]*?<span\b[^>]*class=["'][^"']*\bhm-ck-wt\b[^"']*["'][^>]*>([\s\S]*?)<\/span>\s*<\/span>\s*<\/div>\s*<\/div>/gi,
+    (fullMatch) => {
+      const pick = (cls: string) => {
+        const m = fullMatch.match(
+          new RegExp(`<span\\b[^>]*class=["'][^"']*\\b${cls}\\b[^"']*["'][^>]*>([\\s\\S]*?)<\\/span>`, "i"),
+        );
+        return m ? htmlFragmentToCleanText(m[1], false) : "";
+      };
+      const hh = pick("hm-ck-hh");
+      const mm = pick("hm-ck-mm");
+      const tx = pick("hm-ck-tx");
+      const tail = pick("hm-ck-tail");
+      const date = pick("hm-ck-date");
+      const place = pick("hm-ck-place");
+      const weather = pick("hm-ck-wt");
+      const timeCore = hh && mm ? `${hh}:${mm}` : tx || `${hh}${mm}`;
+      const timeWithTail = [timeCore, tail].filter(Boolean).join(" ");
+      const parts = [timeWithTail, date, place, weather].filter(Boolean);
+      if (parts.length === 0) return "";
+      const idx = outBannerBlocks.length;
+      outBannerBlocks.push({
+        id: `banner_clock_${idx}`,
+        label: "TIME",
+        text: parts.join(" · "),
+      });
+      return `\n\n@@ELAINA_BANNER_BLOCK_${idx}@@\n\n`;
+    },
+  );
+
+  // 2. Raw `<mind_log>...</mind_log>` -> clean Grimoire foldout with speaker/mood formatting
+  out = out.replace(
+    /(?:```[a-zA-Z]*[ \t]*\r?\n?)?<mind_log\b[^>]*>([\s\S]*?)<\/mind_log\s*>(?:\r?\n?[ \t]*```)?/gi,
+    (_m, inner: string) => {
+      const formattedLines: string[] = [];
+      const speakers: string[] = [];
+      for (const rawLine of inner.split(/\r?\n/)) {
+        const cleaned = htmlFragmentToCleanText(rawLine, false);
+        if (!cleaned) continue;
+        const rowMatch = cleaned.match(
+          /^([^：:（(]{1,16}?)\s*(?:[（(]([^）)：:]{1,14})[）)])?\s*[：:]\s*(.+)$/,
+        );
+        if (rowMatch) {
+          const who = rowMatch[1].trim();
+          const note = (rowMatch[2] ?? "").trim();
+          const say = rowMatch[3].trim();
+          if (who && !speakers.includes(who)) speakers.push(who);
+          formattedLines.push(note ? `${who}（${note}）：${say}` : `${who}：${say}`);
+        } else {
+          formattedLines.push(cleaned);
+        }
+      }
+      if (formattedLines.length === 0) return "";
+      const idx = outFoldBlocks.length;
+      outFoldBlocks.push({
+        id: `fold_mind_log_${idx}`,
+        summary: speakers.length > 0 ? `独白 · ${speakers.slice(0, 3).join(" / ")}` : "心声独白",
+        body: formattedLines.join("\n"),
+        variant: "fold",
+      });
+      return `\n\n@@ELAINA_FOLD_BLOCK_${idx}@@\n\n`;
+    },
+  );
+
+  // 2b. Pre-transformed `<div class="hm-log">...</div>`
+  out = out.replace(
+    /<div\b[^>]*class=["'][^"']*\bhm-log\b[^"']*["'][^>]*>[\s\S]*?<div\b[^>]*class=["'][^"']*\bhm-lg-body\b[^"']*["'][^>]*>([\s\S]*?)<\/div>\s*<\/div>/gi,
+    (_m, bodyHtml: string) => {
+      const formattedLines: string[] = [];
+      const speakers: string[] = [];
+      const rowRe =
+        /<span\b[^>]*class=["'][^"']*\bhm-lg-row\b[^"']*["'][^>]*>[\s\S]*?<b\b[^>]*class=["'][^"']*\bhm-lg-who\b[^"']*["'][^>]*>([\s\S]*?)<\/b>[\s\S]*?<span\b[^>]*class=["'][^"']*\bhm-lg-say\b[^"']*["'][^>]*>([\s\S]*?)<\/span>\s*<\/span>/gi;
+      let rm: RegExpExecArray | null;
+      while ((rm = rowRe.exec(bodyHtml)) !== null) {
+        const whoRaw = rm[1] ?? "";
+        const noteMatch = whoRaw.match(/<small\b[^>]*>([\s\S]*?)<\/small>/i);
+        const note = noteMatch ? htmlFragmentToCleanText(noteMatch[1], false) : "";
+        const who = htmlFragmentToCleanText(
+          whoRaw.replace(/<small\b[^>]*>[\s\S]*?<\/small>/gi, ""),
+          false,
+        );
+        const say = htmlFragmentToCleanText(rm[2] ?? "", false);
+        if (who && !speakers.includes(who)) speakers.push(who);
+        if (who && say) {
+          formattedLines.push(note ? `${who}（${note}）：${say}` : `${who}：${say}`);
+        } else if (say) {
+          formattedLines.push(say);
+        }
+      }
+      if (formattedLines.length === 0) {
+        const fallback = htmlFragmentToCleanText(bodyHtml, true);
+        if (!fallback) return "";
+        formattedLines.push(fallback);
+      }
+      const idx = outFoldBlocks.length;
+      outFoldBlocks.push({
+        id: `fold_mind_log_${idx}`,
+        summary: speakers.length > 0 ? `独白 · ${speakers.slice(0, 3).join(" / ")}` : "心声独白",
+        body: formattedLines.join("\n"),
+        variant: "fold",
+      });
+      return `\n\n@@ELAINA_FOLD_BLOCK_${idx}@@\n\n`;
+    },
+  );
+
+  // 3. Raw `<mind_veil>speaker | thought</mind_veil>` -> collapsed Grimoire foldout
+  out = out.replace(
+    /(?:```[a-zA-Z]*[ \t]*\r?\n?)?<mind_veil\b[^>]*>([\s\S]*?)<\/mind_veil\s*>(?:\r?\n?[ \t]*```)?/gi,
+    (_m, inner: string) => {
+      const splitMatch = inner.match(/^\s*([^|｜:：<>\r\n]{1,24}?)\s*[|｜:：]\s*([\s\S]+?)\s*$/);
+      const who = splitMatch ? htmlFragmentToCleanText(splitMatch[1], false) : "";
+      const body = htmlFragmentToCleanText(splitMatch ? splitMatch[2] : inner, true);
+      if (!body) return "";
+      const idx = outFoldBlocks.length;
+      outFoldBlocks.push({
+        id: `fold_mind_veil_${idx}`,
+        summary: who ? `${who} · 心声遮盖` : "心声遮盖",
+        body,
+        variant: "fold",
+      });
+      return `\n\n@@ELAINA_FOLD_BLOCK_${idx}@@\n\n`;
+    },
+  );
+
+  // 4. Raw `<mind>speaker | thought</mind>` -> subtle italicized inner-thought block (never crimson TIME banner)
+  out = out.replace(
+    /(?:```[a-zA-Z]*[ \t]*\r?\n?)?<mind\b[^>]*>([\s\S]*?)<\/mind\s*>(?:\r?\n?[ \t]*```)?/gi,
+    (_m, inner: string) => {
+      const splitMatch = inner.match(/^\s*([^|｜:：<>\r\n]{1,24}?)\s*[|｜:：]\s*([\s\S]+?)\s*$/);
+      const who = splitMatch ? htmlFragmentToCleanText(splitMatch[1], false) : "";
+      const body = htmlFragmentToCleanText(splitMatch ? splitMatch[2] : inner, true);
+      if (!body) return "";
+      const idx = outFoldBlocks.length;
+      outFoldBlocks.push({
+        id: `fold_mind_${idx}`,
+        summary: who || "人物心声",
+        body,
+        variant: "thought",
+      });
+      return `\n\n@@ELAINA_FOLD_BLOCK_${idx}@@\n\n`;
+    },
+  );
+
+  // 4b. Pre-transformed `<div class="hm-vo"><span class="hm-vo-who">...</span><span class="hm-vo-say">...</span></div>`
+  out = out.replace(
+    /<div\b[^>]*class=["'][^"']*\bhm-vo\b[^"']*["'][^>]*>\s*<span\b[^>]*class=["'][^"']*\bhm-vo-who\b[^"']*["'][^>]*>([\s\S]*?)<\/span>\s*<span\b[^>]*class=["'][^"']*\bhm-vo-say\b[^"']*["'][^>]*>([\s\S]*?)<\/span>\s*<\/div>/gi,
+    (_m, rawWho: string, rawSay: string) => {
+      const who = htmlFragmentToCleanText(rawWho, false);
+      const body = htmlFragmentToCleanText(rawSay, true);
+      if (!body) return "";
+      const idx = outFoldBlocks.length;
+      outFoldBlocks.push({
+        id: `fold_mind_${idx}`,
+        summary: who || "人物心声",
+        body,
+        variant: "thought",
+      });
+      return `\n\n@@ELAINA_FOLD_BLOCK_${idx}@@\n\n`;
+    },
+  );
+
+  return out;
+}
+
+/**
+ * Normalizes TRANS-AM `<ta_inner>` / `<tw_inner>` and `color:transparent` + `background`
+ * concealed-thought spans into canonical `<span data-elaina-spoiler="1">...</span>` markers
+ * so Grimoire renders them as click-to-reveal spoilers instead of unmasking hidden thoughts.
+ */
+function normalizeInlineSpoilerSpans(text: string): string {
+  if (!text || !text.includes("<")) return text;
+  let out = text;
+
+  // 1. Raw `<ta_inner>...</ta_inner>` / `<tw_inner>...</tw_inner>` (when preset regex did not run)
+  out = out.replace(
+    /<(?:ta|tw)_inner\b[^>]*>([\s\S]*?)<\/(?:ta|tw)_inner\s*>/gi,
+    (_m, inner: string) => {
+      const cleaned = htmlFragmentToCleanText(inner, false);
+      return cleaned ? `<span data-elaina-spoiler="1">${cleaned}</span>` : "";
+    },
+  );
+
+  // 2. Concealed `<span>` emitted by TRANS-AM `[R14]` (`data-ta-inline-inner` without direct mode,
+  //    or `style` combining `color: transparent` with `background`)
+  out = out.replace(
+    /<span\b([^>]*)>([\s\S]*?)<\/span>/gi,
+    (fullMatch, attrs: string, inner: string) => {
+      if (/\bdata-elaina-spoiler\b/i.test(attrs)) return fullMatch;
+      if (/\bdata-ta-inline-direct\b/i.test(attrs)) return fullMatch;
+      const isTaInner = /\bdata-ta-inline-inner\b/i.test(attrs);
+      const hasTransparentText =
+        /\bstyle\s*=\s*["'][^"']*(?:^|;|\s)color\s*:\s*transparent\b[^"']*["']/i.test(attrs) &&
+        /\bstyle\s*=\s*["'][^"']*background(?:-color)?\s*:/i.test(attrs);
+      if (!isTaInner && !hasTransparentText) return fullMatch;
+      const cleaned = htmlFragmentToCleanText(inner, false);
+      return cleaned ? `<span data-elaina-spoiler="1">${cleaned}</span>` : "";
+    },
+  );
+
+  return out;
+}
+
 /**
  * Extracts SillyTavern status blocks ([STATUS], <status>, <details> status panels,
  * ```status```, bare fenced Unicode box-drawing / KV blocks, unfenced box frames,
@@ -1119,40 +1546,59 @@ export function extractTheaterStatusBlocks(
   extractHtmlWidgets = true,
   displayRegexScripts?: TheaterDisplayRegexScriptLike[] | null,
   macroNames?: { userName?: string; charName?: string },
+  options?: {
+    isStreaming?: boolean;
+    floorDepth?: number;
+  },
 ): ExtractedTheaterContent {
   if (!rawText) return { prose: "", statusBlocks: [] };
+  const isStreaming = Boolean(options?.isStreaming);
   const statusBlocks: TheaterStatusBlock[] = [];
   const inlineHtmlBlocks: TheaterInlineHtmlBlock[] = [];
   const inlineFoldBlocks: TheaterInlineFoldBlock[] = [];
   const inlineBannerBlocks: TheaterInlineBannerBlock[] = [];
 
-  // Extract thinking blocks & native preset options BEFORE display regexes strip full-HTML widgets
-  // (e.g. Meowssiah's `<think_nya>` & `<options>/<summary>/<comment>` regexes) so Grimoire keeps
-  // the user's thinking trace, continuation choices, and parchment foldouts intact.
+  // Extract thinking blocks BEFORE display regexes strip full-HTML widgets
+  // (e.g. Meowssiah `<think_nya>` & 命定 `<recorder_thinking>`) so Grimoire keeps
+  // the user's thinking trace intact.
   const preThink = extractTheaterThinkingBlocks(rawText);
-  const nativeSparks = extractTheaterNativeSparks(preThink.prose);
   let workingInput = macroNames
     ? expandLegacyAngleMacros(preThink.prose, macroNames.userName, macroNames.charName)
     : preThink.prose;
+  let nativeSparks: string[] = [];
 
   if (mode !== "preserve_raw") {
     // Strip raw MVU/GVU variable update blocks & `<cot>`/`<*_cot>` noise cleanly
     workingInput = stripRawVariableUpdateBlocks(workingInput);
 
-    // Unwrap `<game>...</game>` and standalone `<正文>...</正文>` prose wrappers cleanly (preserving inner text).
+    // Unwrap `<game>`, `<game_content>`, `<maintext>`, `<story_body>`, `<gametxt>`, and `<正文>` prose wrappers cleanly.
     workingInput = workingInput
-      .replace(/<game\b[^>]*>([\s\S]*?)<\/game>/gi, "$1")
-      .replace(/<\/?game\b[^>]*>/gi, "")
+      .replace(/<(game|game_content|maintext|story_body|gametxt)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi, "$2")
+      .replace(/<\/?(?:game|game_content|maintext|story_body|gametxt)\b[^>]*>/gi, "")
       .replace(/<正文\s*>([\s\S]*?)<\/正文\s*>/g, "$1")
       .replace(/<\/?正文\s*>/g, "");
 
-    // Strip `<options>/<choices>/<suggestions>` from Grimoire prose once harvested into `nativeSparks`.
-    if (nativeSparks.length > 0) {
-      workingInput = workingInput.replace(
-        /<(options|choices|suggestions)\b[^>]*>[\s\S]*?<\/\1>/gi,
-        "",
-      );
+    // While live streaming, quietly hold trailing unclosed protocol/options/summary/clock/mind tags
+    // BEFORE harvesting or applying display regexes so raw markup never flashes or triggers false alarms.
+    if (isStreaming) {
+      workingInput = stripUnclosedStreamingBlocks(workingInput);
     }
+
+    nativeSparks = extractTheaterNativeSparks(workingInput);
+
+    // Strip `<options>/<Option_List>/<choices>/<suggestions>/<small>1️⃣...` from Grimoire prose once harvested into `nativeSparks`.
+    if (nativeSparks.length > 0) {
+      workingInput = workingInput
+        .replace(NATIVE_SPARKS_STRIP_RE, "")
+        .replace(
+          /<small\b[^>]*>[\s\S]*?1\uFE0F?\u20E3[\s\S]*?2\uFE0F?\u20E3[\s\S]*?<\/small>/gi,
+          "",
+        );
+    }
+
+    // Extract Hemini `<clock>`, `<mind_log>`, `<mind_veil>`, `<mind>` cleanly into Grimoire
+    // banners / foldouts / inner-thought blocks BEFORE CSS-dependent display regexes run.
+    workingInput = extractHeminiPresetBlocks(workingInput, inlineBannerBlocks, inlineFoldBlocks);
 
     // Fold standalone preset `<summary>...</summary>` (outside `<details>`) and `<comment>...</comment>`
     // into clean Grimoire parchment foldouts before preset HTML-widget regexes delete them.
@@ -1193,9 +1639,15 @@ export function extractTheaterStatusBlocks(
       ? workingInput
       : extractClosedJsonProtocolBlocks(workingInput, inlineFoldBlocks);
 
+  // When `mode === "preserve_raw"`, skip preset display regexes so raw HTML widgets
+  // (`<div class="transam-time-badge">`, `<details>`) are never dumped into raw text.
   const preprocessed =
-    displayRegexScripts && displayRegexScripts.length > 0
-      ? applyTheaterDisplayRegexScripts(withJsonPreserved, displayRegexScripts)
+    mode !== "preserve_raw" && displayRegexScripts && displayRegexScripts.length > 0
+      ? applyTheaterDisplayRegexScripts(withJsonPreserved, displayRegexScripts, {
+          floorDepth: options?.floorDepth,
+          charName: macroNames?.charName,
+          userName: macroNames?.userName,
+        })
       : withJsonPreserved;
   const postThink = extractTheaterThinkingBlocks(preprocessed);
   const combinedThinking = [preThink.thinkingText, postThink.thinkingText]
@@ -1278,12 +1730,15 @@ export function extractTheaterStatusBlocks(
 
   if (mode === "preserve_raw") {
     return {
-      prose: prose.replace(/\n{3,}/g, "\n\n").trim(),
+      prose: prose.replace(/<!--[\s\S]*?-->/g, "").replace(/\n{3,}/g, "\n\n").trim(),
       statusBlocks: [],
       ...(thinkExtracted.thinkingText ? { thinkingText: thinkExtracted.thinkingText } : {}),
       ...(inlineHtmlBlocks.length > 0 ? { inlineHtmlBlocks } : {}),
     };
   }
+
+  // Preserve TRANS-AM `<ta_inner>` / `color:transparent` concealed spans as Grimoire inline spoilers.
+  prose = normalizeInlineSpoilerSpans(prose);
 
   // 1. Bracketed blocks: [STATUS]...[/STATUS], [状态栏]...[/状态栏], [STATS]...[/STATS]
   prose = prose.replace(
@@ -1299,27 +1754,34 @@ export function extractTheaterStatusBlocks(
     },
   );
 
-  // 2. XML-like blocks: <status>...</status>, <stats>...</stats>, <statusbar>...</statusbar>
+  // 2. XML-like blocks: <status>...</status>, <Status_block>...</Status_block>, <ta_status>...</ta_status>, <stats>...</stats>, <statusbar>...</statusbar>
   prose = prose.replace(
-    /<(status|stats|state|statusbar|状态栏)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/gi,
+    /<(status|status_block|status_panel|status_bar|stats|state|statusbar|ta_status|tw_status|状态栏)(?:\s[^>]*)?>([\s\S]*?)<\/\1\s*>/gi,
     (_m, tag: string, inner: string) => {
-      const label = /^(status|stats|state|statusbar)$/i.test(tag) ? "状态栏" : tag;
-      const blocks = parseStatusSections(inner, label);
+      const label = /^(status|status_block|status_panel|status_bar|stats|state|statusbar|ta_status|tw_status)$/i.test(tag)
+        ? "状态栏"
+        : tag;
+      const blocks = parseStatusSections(htmlFragmentToCleanText(inner, true), label);
       if (blocks.length > 0) {
         statusBlocks.push(...blocks);
         return "";
       }
-      return _m;
+      return inner;
     },
   );
 
   if (mode === "auto") {
     // 3b. HTML <details><summary>...状态...</summary>...</details> status cards
+    // Supports nested HTML elements inside `<summary>` (e.g. TRANS-AM `[R11]` `<span>` headers).
     prose = prose.replace(
-      /<details(?:\s[^>]*)?>\s*<summary(?:\s[^>]*)?>([^<]*(?:状态|属性|面板|档案|status|stats)[^<]*)<\/summary>([\s\S]*?)<\/details>/gi,
-      (_m, summary: string, inner: string) => {
-        const cleanTitle = summary.replace(/<[^>]+>/g, "").trim() || "状态档案";
-        const blocks = parseStatusSections(inner, cleanTitle);
+      /<details(?:\s[^>]*)?>\s*<summary(?:\s[^>]*)?>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/gi,
+      (_m, rawSummary: string, inner: string) => {
+        const cleanTitle = htmlFragmentToCleanText(rawSummary, false);
+        if (!/(?:状态|属性|面板|档案|status|stats)/i.test(cleanTitle)) {
+          return _m;
+        }
+        const cleanedInner = htmlFragmentToCleanText(inner, true);
+        const blocks = parseStatusSections(cleanedInner, cleanTitle || "状态档案");
         if (blocks.length > 0) {
           statusBlocks.push(...blocks);
           return "";
@@ -1332,17 +1794,42 @@ export function extractTheaterStatusBlocks(
     prose = extractUnfencedBoxStatusBlocks(prose, statusBlocks);
 
     // 3e. Trailing Markdown status table (| 属性 | 数值 | + separator + >=2 rows)
-    prose = prose.replace(
-      /(?:^|\n)((?:\|[^\n]+\|\s*\n)(?:\|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|\s*\n)(?:\|[^\n]+\|\s*\n?){2,})\s*$/g,
-      (_m, table: string) => {
-        const blocks = parseStatusSections(table, "状态档案");
-        if (blocks.length > 0 && blocks.reduce((acc, b) => acc + b.fields.length, 0) >= 2) {
-          statusBlocks.push(...blocks);
-          return "";
+    // Linear O(N) tail line scanner to avoid catastrophic backtracking on long tables.
+    {
+      const lines = prose.split("\n");
+      let end = lines.length - 1;
+      while (end >= 0 && /^[ \t\r]*$/.test(lines[end])) {
+        end -= 1;
+      }
+      if (end >= 3) {
+        const isPipeRow = (line: string): boolean => {
+          const trimmed = line.replace(/\r$/, "").replace(/[ \t]+$/, "");
+          return trimmed.length >= 3 && trimmed.startsWith("|") && trimmed.endsWith("|");
+        };
+        const isSeparatorRow = (line: string): boolean => {
+          const trimmed = line.replace(/\r$/, "").replace(/[ \t]+$/, "");
+          if (!trimmed.startsWith("|") || !trimmed.endsWith("|")) return false;
+          const cells = trimmed.slice(1, -1).split("|");
+          if (cells.length < 2) return false;
+          return cells.every((cell) => /^[ \t]*:?-{2,}:?[ \t]*$/.test(cell));
+        };
+        let bodyStart = end;
+        let bodyCount = 0;
+        while (bodyStart >= 0 && isPipeRow(lines[bodyStart]) && !isSeparatorRow(lines[bodyStart])) {
+          bodyCount += 1;
+          bodyStart -= 1;
         }
-        return _m;
-      },
-    );
+        if (bodyCount >= 2 && bodyStart >= 1 && isSeparatorRow(lines[bodyStart]) && isPipeRow(lines[bodyStart - 1])) {
+          const headerIdx = bodyStart - 1;
+          const table = lines.slice(headerIdx, end + 1).join("\n");
+          const blocks = parseStatusSections(table, "状态档案");
+          if (blocks.length > 0 && blocks.reduce((acc, b) => acc + b.fields.length, 0) >= 2) {
+            statusBlocks.push(...blocks);
+            prose = headerIdx === 0 ? "" : lines.slice(0, headerIdx).join("\n");
+          }
+        }
+      }
+    }
   }
 
   // 4. Trailing Chinese header section: 【状态栏】 / 【当前状态】 followed by >=2 Key:Value lines
@@ -1434,6 +1921,7 @@ export function extractTheaterStatusBlocks(
 
   // 8. Guard against unclosed trailing custom protocol tags truncated mid-stream by upstream
   // content filters or max_tokens (e.g. `<ta_hub>\n{"version":1,...` without `</ta_hub>`).
+  // During active live streaming, quietly hold the unclosed block instead of firing a false alarm.
   prose = prose.replace(
     /(?:^|\n)[ \t]*<([a-zA-Z][a-zA-Z0-9_-]{1,31})(?:\s[^>]*)?>[ \t]*\r?\n?([\s\S]*)$/,
     (fullMatch, tagName: string, body: string) => {
@@ -1445,6 +1933,9 @@ export function extractTheaterStatusBlocks(
         /[a-z][A-Z]/.test(tagName) ||
         /^[\[{]/.test(trimmedBody);
       if (!looksLikeProtocolTag) return fullMatch;
+      if (isStreaming) {
+        return "";
+      }
       const idx = inlineFoldBlocks.length;
       inlineFoldBlocks.push({
         id: `fold_trunc_${idx}`,
@@ -1474,48 +1965,60 @@ export function extractTheaterStatusBlocks(
 
 interface StyleFrame {
   tag: string;
+  semantic?: TheaterRunSemantic;
+  quote?: boolean;
+  spoiler?: boolean;
   bold?: boolean;
   italic?: boolean;
   strike?: boolean;
   underline?: boolean;
   color?: string;
+  rawColor?: string;
 }
 
 function mergeStyleFrames(stack: StyleFrame[]): Omit<TheaterTextRun, "text"> {
   const out: Omit<TheaterTextRun, "text"> = {};
   for (const frame of stack) {
+    if (frame.semantic) out.semantic = frame.semantic;
+    if (frame.quote) out.quote = true;
+    if (frame.spoiler) out.spoiler = true;
     if (frame.bold) out.bold = true;
     if (frame.italic) out.italic = true;
     if (frame.strike) out.strike = true;
     if (frame.underline) out.underline = true;
     if (frame.color) out.color = frame.color;
+    if (frame.rawColor) out.rawColor = frame.rawColor;
   }
   return out;
 }
 
-function extractColorAttr(tagBody: string): string | undefined {
+function extractColorAttr(tagBody: string): { color?: string; rawColor?: string } {
   const styleMatch = tagBody.match(/style\s*=\s*["']([^"']+)["']/i);
   if (styleMatch) {
     const colorProp = styleMatch[1].match(/(?:^|;)\s*color\s*:\s*([^;]+)/i);
     if (colorProp) {
-      const adapted = adaptColorForParchment(colorProp[1]);
-      if (adapted) return adapted;
+      const raw = colorProp[1].trim();
+      const adapted = adaptColorForParchment(raw);
+      if (adapted) return { color: adapted, rawColor: raw };
     }
   }
   const colorAttr = tagBody.match(/\bcolor\s*=\s*["']?([^"'\s>]+)["']?/i);
   if (colorAttr) {
-    return adaptColorForParchment(colorAttr[1]);
+    const raw = colorAttr[1].trim();
+    const adapted = adaptColorForParchment(raw);
+    if (adapted) return { color: adapted, rawColor: raw };
   }
-  return undefined;
+  return {};
 }
 
 function tokenizeInsideDialogue(
   inner: string,
   baseStyle: Omit<TheaterTextRun, "text">,
   out: TheaterTextRun[],
+  depth = 0,
 ) {
   const innerPattern =
-    /(\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉)/g;
+    /(!\[[^\]]*\]\((?:(?:https?:\/\/|data:image\/|\/|assets\/)[^)\s]+|<?[^()\r\n<>]+?\.(?:png|jpe?g|webp|gif|avif|bmp|svg)(?:\?[^)\s]*)?>?)(?:\s+"[^"]*")?\)|\[cg:[^\]\r\n]+\]|\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉)/gi;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = innerPattern.exec(inner)) !== null) {
@@ -1528,13 +2031,53 @@ function tokenizeInsideDialogue(
       });
     }
     const token = match[0];
-    if (
+    if (token.startsWith("![")) {
+      const imgMatch = token.match(
+        /^!\[([^\]]*)\]\((?:<([^>\r\n]+)>|([^)\r\n]+?))(?:\s+"[^"]*")?\)$/,
+      );
+      const rawImgUrl = (imgMatch?.[2] ?? imgMatch?.[3] ?? "").trim();
+      if (rawImgUrl && !/^(?:javascript|vbscript):/i.test(rawImgUrl)) {
+        out.push({
+          text: "",
+          inlineImage: { url: rawImgUrl, alt: (imgMatch?.[1] ?? "").trim() },
+        });
+      }
+    } else if (/^\[cg:/i.test(token) && token.endsWith("]")) {
+      const cgBody = token.slice(4, -1).trim();
+      if (cgBody) {
+        out.push({ text: "", scriptCgTag: { body: cgBody, rawToken: token } });
+      }
+    } else if (token.startsWith("***") && token.endsWith("***") && token.length > 6) {
+      const body = token.slice(3, -3);
+      if (depth < 2 && body.length > 0) {
+        tokenizeInsideDialogue(body, { ...baseStyle, bold: true, italic: true }, out, depth + 1);
+      } else {
+        out.push({ ...baseStyle, quote: true, semantic: "dialogue", bold: true, italic: true, text: body });
+      }
+    } else if (
       (token.startsWith("**") && token.endsWith("**")) ||
       (token.startsWith("__") && token.endsWith("__"))
     ) {
-      out.push({ ...baseStyle, quote: true, semantic: "dialogue", bold: true, text: token.slice(2, -2) });
+      const body = token.slice(2, -2);
+      if (depth < 2 && body.length > 0) {
+        tokenizeInsideDialogue(body, { ...baseStyle, bold: true }, out, depth + 1);
+      } else {
+        out.push({ ...baseStyle, quote: true, semantic: "dialogue", bold: true, text: body });
+      }
     } else if (token.startsWith("~~") && token.endsWith("~~")) {
-      out.push({ ...baseStyle, quote: true, semantic: "dialogue", strike: true, text: token.slice(2, -2) });
+      const body = token.slice(2, -2);
+      if (depth < 2 && body.length > 0) {
+        tokenizeInsideDialogue(body, { ...baseStyle, strike: true }, out, depth + 1);
+      } else {
+        out.push({ ...baseStyle, quote: true, semantic: "dialogue", strike: true, text: body });
+      }
+    } else if (token.startsWith("*") && token.endsWith("*") && token.length > 2) {
+      const body = token.slice(1, -1);
+      if (depth < 2 && body.length > 0) {
+        tokenizeInsideDialogue(body, { ...baseStyle, italic: true }, out, depth + 1);
+      } else {
+        out.push({ ...baseStyle, quote: true, semantic: "dialogue", italic: true, text: body });
+      }
     } else if (token.startsWith("`") && token.endsWith("`")) {
       out.push({ ...baseStyle, quote: true, code: true, text: token.slice(1, -1) });
     } else if (token.startsWith("『") && token.endsWith("』")) {
@@ -1565,12 +2108,19 @@ function tokenizeMarkdownSegment(
   segment: string,
   baseStyle: Omit<TheaterTextRun, "text">,
   out: TheaterTextRun[],
+  depth = 0,
 ) {
+  if (baseStyle.quote || baseStyle.semantic === "dialogue") {
+    tokenizeInsideDialogue(segment, baseStyle, out, depth);
+    return;
+  }
+
   // Strip markdown heading hashes at line start cleanly while bolding headings
-  const normalized = segment.replace(/(^|\n)#{1,4}\s+([^\n]+)/g, "$1**$2**");
+  const normalized =
+    depth === 0 ? segment.replace(/(^|\n)#{1,4}\s+([^\n]+)/g, "$1**$2**") : segment;
 
   const pattern =
-    /(!\[[^\]]*\]\((?:(?:https?:\/\/|data:image\/|\/|assets\/)[^)\s]+|<?[^()\r\n<>]+?\.(?:png|jpe?g|webp|gif|avif|bmp|svg)(?:\?[^)\s]*)?>?)(?:\s+"[^"]*")?\)|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|「[^」\n]+?」|“[^”\n]+?”|「(?:[^」“”"\n]|“[^”\n]*”)+?[”"]|“(?:[^”「」"\n]|「[^」\n]*」)+?[」"]|"(?!\s)[^"\n]{2,}?(?<!\s)"|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉|（(?:[^（）()\n]|（[^（）\n]*）|\([^()\n]*\)){2,}?）|\((?:[^()\n（）]|（[^（）\n]*）|\([^()\n]*\)){2,}?\))/gi;
+    /(!\[[^\]]*\]\((?:(?:https?:\/\/|data:image\/|\/|assets\/)[^)\s]+|<?[^()\r\n<>]+?\.(?:png|jpe?g|webp|gif|avif|bmp|svg)(?:\?[^)\s]*)?>?)(?:\s+"[^"]*")?\)|\[cg:[^\]\r\n]+\]|\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*|「[^」\n]+?」|“[^”\n]+?”|「(?:[^」“”"\n]|“[^”\n]*”)+?[”"]|“(?:[^”「」"\n]|「[^」\n]*」)+?[」"]|"(?!\s)[^"\n]{2,}?(?<!\s)"|『[^』\n]+?』|【[^】\n]+?】|《[^》\n]+?》|〈[^〉\n]+?〉|（(?:[^（）()\n]|（[^（）\n]*）|\([^()\n]*\)){2,}?）|\((?:[^()\n（）]|（[^（）\n]*）|\([^()\n]*\)){2,}?\))/gi;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -1597,22 +2147,86 @@ function tokenizeMarkdownSegment(
           },
         });
       }
+    } else if (/^\[cg:/i.test(token) && token.endsWith("]")) {
+      const cgBody = token.slice(4, -1).trim();
+      if (cgBody) {
+        out.push({
+          text: "",
+          scriptCgTag: {
+            body: cgBody,
+            rawToken: token,
+          },
+        });
+      }
+    } else if (token.startsWith("***") && token.endsWith("***") && token.length > 6) {
+      const inner = token.slice(3, -3);
+      if (depth < 2 && inner.length > 0) {
+        tokenizeMarkdownSegment(inner, { ...baseStyle, bold: true, italic: true }, out, depth + 1);
+      } else {
+        out.push({
+          ...baseStyle,
+          semantic: baseStyle.semantic ?? "narration",
+          bold: true,
+          italic: true,
+          text: inner,
+        });
+      }
     } else if (
       (token.startsWith("**") && token.endsWith("**")) ||
       (token.startsWith("__") && token.endsWith("__"))
     ) {
-      out.push({ ...baseStyle, semantic: baseStyle.semantic ?? "narration", bold: true, text: token.slice(2, -2) });
+      const inner = token.slice(2, -2);
+      if (depth < 2 && inner.length > 0) {
+        tokenizeMarkdownSegment(inner, { ...baseStyle, bold: true }, out, depth + 1);
+      } else {
+        out.push({
+          ...baseStyle,
+          semantic: baseStyle.semantic ?? "narration",
+          bold: true,
+          text: inner,
+        });
+      }
     } else if (token.startsWith("~~") && token.endsWith("~~")) {
-      out.push({ ...baseStyle, semantic: baseStyle.semantic ?? "narration", strike: true, text: token.slice(2, -2) });
+      const inner = token.slice(2, -2);
+      if (depth < 2 && inner.length > 0) {
+        tokenizeMarkdownSegment(inner, { ...baseStyle, strike: true }, out, depth + 1);
+      } else {
+        out.push({ ...baseStyle, semantic: baseStyle.semantic ?? "narration", strike: true, text: inner });
+      }
     } else if (token.startsWith("`") && token.endsWith("`")) {
       out.push({ ...baseStyle, code: true, text: token.slice(1, -1) });
     } else if (token.startsWith("*") && token.endsWith("*")) {
-      out.push({ ...baseStyle, semantic: "action", italic: true, text: token.slice(1, -1) });
+      const inner = token.slice(1, -1);
+      const hasNestedInline =
+        depth < 2 &&
+        (/[“”「」『』【】《》〈〉"]/.test(inner) ||
+          inner.includes("**") ||
+          inner.includes("~~") ||
+          inner.includes("`") ||
+          /\[cg:/i.test(inner));
+      if (hasNestedInline) {
+        tokenizeMarkdownSegment(
+          inner,
+          { ...baseStyle, semantic: baseStyle.semantic ?? "action", italic: true },
+          out,
+          depth + 1,
+        );
+      } else {
+        out.push({ ...baseStyle, semantic: "action", italic: true, text: inner });
+      }
     } else if (
       (token.startsWith("（") && token.endsWith("）")) ||
       (token.startsWith("(") && token.endsWith(")"))
     ) {
-      out.push({ ...baseStyle, semantic: "action", text: token });
+      const inner = token.slice(1, -1);
+      const hasNestedQuote = depth < 2 && /[“”「」]/.test(inner);
+      if (hasNestedQuote) {
+        out.push({ ...baseStyle, semantic: "action", text: token[0] });
+        tokenizeMarkdownSegment(inner, { ...baseStyle, semantic: "action" }, out, depth + 1);
+        out.push({ ...baseStyle, semantic: "action", text: token[token.length - 1] });
+      } else {
+        out.push({ ...baseStyle, semantic: "action", text: token });
+      }
     } else if (token.startsWith("『") && token.endsWith("』")) {
       out.push({ ...baseStyle, semantic: "term", text: token });
     } else if (token.startsWith("【") && token.endsWith("】")) {
@@ -1633,8 +2247,8 @@ function tokenizeMarkdownSegment(
     ) {
       out.push({ ...baseStyle, semantic: "bookTitle", text: token });
     } else {
-      // Spoken dialogue (`“...”`, `「...」`, `"..."`) — preserve nested terms/locations/bold
-      tokenizeInsideDialogue(token, baseStyle, out);
+      // Spoken dialogue (`“...”`, `「...」`, `"..."`) — preserve nested terms/locations/bold/italic
+      tokenizeInsideDialogue(token, baseStyle, out, depth);
     }
     lastIndex = match.index + token.length;
   }
@@ -1935,6 +2549,7 @@ function annotateWorldbookTerms(
       run.codeBlock ||
       run.isHeadingLine ||
       run.inlineImage ||
+      run.scriptCgTag ||
       !run.text ||
       BOX_DRAWING_RE.test(run.text)
     ) {
@@ -1960,6 +2575,8 @@ function annotateWorldbookTerms(
           worldbookName: hit.worldbookName,
           content: hit.content,
           ...(hit.category ? { category: hit.category } : {}),
+          ...(hit.worldbookId ? { worldbookId: hit.worldbookId } : {}),
+          ...(hit.entryId ? { entryId: hit.entryId } : {}),
         },
       });
       lastIndex = match.index + match[0].length;
@@ -1982,7 +2599,13 @@ function inferDialogueOutsideActions(runs: TheaterTextRun[]): TheaterTextRun[] {
   // Split any run containing `\n` into line-level sub-runs so inference stays paragraph-local
   const lineSplit: TheaterTextRun[] = [];
   for (const run of runs) {
-    if (run.isLineBreak || run.codeBlock || run.inlineImage || !run.text.includes("\n")) {
+    if (
+      run.isLineBreak ||
+      run.codeBlock ||
+      run.inlineImage ||
+      run.scriptCgTag ||
+      !run.text.includes("\n")
+    ) {
       lineSplit.push(run);
       continue;
     }
@@ -2027,7 +2650,7 @@ function inferDialogueOutsideActions(runs: TheaterTextRun[]): TheaterTextRun[] {
   };
 
   for (const run of lineSplit) {
-    if (run.isLineBreak || run.codeBlock || run.inlineImage) {
+    if (run.isLineBreak || run.codeBlock || run.inlineImage || run.scriptCgTag) {
       flushParagraph();
       out.push(run);
     } else {
@@ -2058,10 +2681,12 @@ export function parseTheaterInlineRuns(
 
   // Strip dangerous or non-prose blocks cleanly first, and eliminate leading/trailing blank lines
   // left behind by stripped HTML comments (e.g. `<!-- 推演 ... -->`) or `<script>`/`<style>` tags.
-  const sanitized = rawText
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
-    .replace(/<!--[\s\S]*?-->/g, "")
+  const sanitized = stripLeakedProtocolTokens(
+    rawText
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+      .replace(/<!--[\s\S]*?-->/g, ""),
+  )
     .replace(/\r\n?/g, "\n")
     .replace(/^(?:[ \t]*\n)+/, "")
     .replace(/(?:\n[ \t]*)+$/, "")
@@ -2072,17 +2697,130 @@ export function parseTheaterInlineRuns(
   const parseProseChunk = (chunk: string) => {
     if (!chunk) return;
     const stack: StyleFrame[] = [];
-    const tagRegex = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g;
+    // Accept valid XML/custom-element tag names including underscores `_` and hyphens `-`
+    // so `<Status_block>`, `<Option_List>`, etc. never leak verbatim as raw ASCII text.
+    const tagRegex = /<(\/?)([a-zA-Z][a-zA-Z0-9_-]*)\b([^>]*)>/g;
+
+    let openQuoteCloseChar: string | null = null;
+    let crossBoldOpen = false;
+    let crossStrikeOpen = false;
+
+    const emitTextSegment = (seg: string, restOfChunk: string) => {
+      if (!seg) return;
+      let text = seg;
+      const hasMoreAfter = restOfChunk.length > 0;
+
+      // Handle cross-HTML-tag `**...**` and `~~...~~` wrappers (e.g. `**加粗<u>下划线</u>文本**`)
+      if (crossBoldOpen) {
+        const closeIdx = text.indexOf("**");
+        if (closeIdx !== -1) {
+          const before = text.slice(0, closeIdx);
+          if (before) emitTextSegment(before, "");
+          crossBoldOpen = false;
+          for (let i = stack.length - 1; i >= 0; i--) {
+            if (stack[i].tag === "__md_bold") {
+              stack.splice(i, 1);
+              break;
+            }
+          }
+          emitTextSegment(text.slice(closeIdx + 2), restOfChunk);
+          return;
+        }
+      }
+      if (crossStrikeOpen) {
+        const closeIdx = text.indexOf("~~");
+        if (closeIdx !== -1) {
+          const before = text.slice(0, closeIdx);
+          if (before) emitTextSegment(before, "");
+          crossStrikeOpen = false;
+          for (let i = stack.length - 1; i >= 0; i--) {
+            if (stack[i].tag === "__md_strike") {
+              stack.splice(i, 1);
+              break;
+            }
+          }
+          emitTextSegment(text.slice(closeIdx + 2), restOfChunk);
+          return;
+        }
+      }
+
+      // If currently inside a quote that started before an inline HTML tag (`“你好，<font>旅人</font>！”`),
+      // keep dialogue semantics active until the matching closing quote arrives.
+      if (openQuoteCloseChar !== null) {
+        const closeIdx = text.indexOf(openQuoteCloseChar);
+        if (closeIdx === -1) {
+          tokenizeInsideDialogue(text, mergeStyleFrames(stack), runs);
+          return;
+        }
+        const spokenPart = text.slice(0, closeIdx + 1);
+        tokenizeInsideDialogue(spokenPart, mergeStyleFrames(stack), runs);
+        openQuoteCloseChar = null;
+        emitTextSegment(text.slice(closeIdx + 1), restOfChunk);
+        return;
+      }
+
+      if (hasMoreAfter) {
+        // Check for an unclosed `**` or `~~` at/near the end of this segment whose pair sits after a tag
+        const boldMatches = text.match(/\*\*/g);
+        if (!crossBoldOpen && boldMatches && boldMatches.length % 2 === 1) {
+          const lastBold = text.lastIndexOf("**");
+          const nextNewline = restOfChunk.indexOf("\n");
+          const sameLineRest = nextNewline === -1 ? restOfChunk : restOfChunk.slice(0, nextNewline);
+          if (sameLineRest.includes("**")) {
+            const before = text.slice(0, lastBold);
+            if (before) tokenizeMarkdownSegment(before, mergeStyleFrames(stack), runs);
+            crossBoldOpen = true;
+            stack.push({ tag: "__md_bold", bold: true });
+            emitTextSegment(text.slice(lastBold + 2), restOfChunk);
+            return;
+          }
+        }
+        const strikeMatches = text.match(/~~/g);
+        if (!crossStrikeOpen && strikeMatches && strikeMatches.length % 2 === 1) {
+          const lastStrike = text.lastIndexOf("~~");
+          const nextNewline = restOfChunk.indexOf("\n");
+          const sameLineRest = nextNewline === -1 ? restOfChunk : restOfChunk.slice(0, nextNewline);
+          if (sameLineRest.includes("~~")) {
+            const before = text.slice(0, lastStrike);
+            if (before) tokenizeMarkdownSegment(before, mergeStyleFrames(stack), runs);
+            crossStrikeOpen = true;
+            stack.push({ tag: "__md_strike", strike: true });
+            emitTextSegment(text.slice(lastStrike + 2), restOfChunk);
+            return;
+          }
+        }
+
+        // Check for an unclosed dialogue quote (`“` or `「`) crossing into an inline HTML tag
+        const nextNewline = restOfChunk.indexOf("\n");
+        const sameLineRest = nextNewline === -1 ? restOfChunk : restOfChunk.slice(0, nextNewline);
+        const quotePairs: Array<[string, string]> = [
+          ["“", "”"],
+          ["「", "」"],
+        ];
+        for (const [openCh, closeCh] of quotePairs) {
+          const lastOpen = text.lastIndexOf(openCh);
+          const lastClose = text.lastIndexOf(closeCh);
+          if (lastOpen > lastClose && sameLineRest.includes(closeCh)) {
+            const before = text.slice(0, lastOpen);
+            if (before) tokenizeMarkdownSegment(before, mergeStyleFrames(stack), runs);
+            openQuoteCloseChar = closeCh;
+            tokenizeInsideDialogue(text.slice(lastOpen), mergeStyleFrames(stack), runs);
+            return;
+          }
+        }
+      }
+
+      tokenizeMarkdownSegment(text, mergeStyleFrames(stack), runs);
+    };
 
     let lastIndex = 0;
     let match: RegExpExecArray | null;
 
     while ((match = tagRegex.exec(chunk)) !== null) {
       if (match.index > lastIndex) {
-        tokenizeMarkdownSegment(
+        emitTextSegment(
           chunk.slice(lastIndex, match.index),
-          mergeStyleFrames(stack),
-          runs,
+          chunk.slice(match.index + match[0].length),
         );
       }
 
@@ -2093,7 +2831,7 @@ export function parseTheaterInlineRuns(
       if (!isClosing && tagName === "br") {
         runs.push({ text: "\n", isLineBreak: true });
       } else if (!isClosing && tagName === "hr") {
-        runs.push({ text: "\n", isLineBreak: true });
+        runs.push({ text: "", isHorizontalRule: true });
       } else if (!isClosing && tagName === "img") {
         const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
         const rawSrc = (srcMatch?.[1] || srcMatch?.[2] || "").trim();
@@ -2117,14 +2855,29 @@ export function parseTheaterInlineRuns(
         else if (tagName === "i" || tagName === "em") frame.italic = true;
         else if (tagName === "s" || tagName === "del" || tagName === "strike") frame.strike = true;
         else if (tagName === "u") frame.underline = true;
+        else if (tagName === "q") {
+          frame.semantic = "dialogue";
+          frame.quote = true;
+        }
 
-        const color = extractColorAttr(attrs);
-        if (color) frame.color = color;
+        const extractedColor = extractColorAttr(attrs);
+        if (extractedColor.color) frame.color = extractedColor.color;
+        if (extractedColor.rawColor) frame.rawColor = extractedColor.rawColor;
 
         if (attrs.includes("font-weight") && /bold|[6-9]00/i.test(attrs)) {
           frame.bold = true;
         }
         if (attrs.includes("font-style") && /italic/i.test(attrs)) {
+          frame.italic = true;
+        }
+        if (
+          /\bdata-elaina-spoiler\b/i.test(attrs) ||
+          (/\bdata-ta-inline-inner\b/i.test(attrs) && !/\bdata-ta-inline-direct\b/i.test(attrs)) ||
+          (/\bstyle\s*=\s*["'][^"']*(?:^|;|\s)color\s*:\s*transparent\b[^"']*["']/i.test(attrs) &&
+            /\bstyle\s*=\s*["'][^"']*background(?:-color)?\s*:/i.test(attrs))
+        ) {
+          frame.spoiler = true;
+        } else if (/\bdata-ta-inline-direct\b/i.test(attrs)) {
           frame.italic = true;
         }
 
@@ -2134,6 +2887,8 @@ export function parseTheaterInlineRuns(
           frame.strike ||
           frame.underline ||
           frame.color ||
+          frame.quote ||
+          frame.spoiler ||
           tagName === "span" ||
           tagName === "font"
         ) {
@@ -2156,7 +2911,7 @@ export function parseTheaterInlineRuns(
     }
 
     if (lastIndex < chunk.length) {
-      tokenizeMarkdownSegment(chunk.slice(lastIndex), mergeStyleFrames(stack), runs);
+      emitTextSegment(chunk.slice(lastIndex), "");
     }
   };
 
@@ -2231,9 +2986,81 @@ function isCompactMvuBadge(key: string, val: string): boolean {
   return valWidth <= 12 && keyWidth + valWidth <= 22;
 }
 
+function formatEpochTimestamp(rawNum: number, key: string): string | null {
+  if (!Number.isInteger(rawNum) || rawNum <= 0) return null;
+  const isMsEpoch = rawNum >= 1_000_000_000_000 && rawNum <= 4_102_444_800_000;
+  const isSecEpoch =
+    rawNum >= 946_684_800 &&
+    rawNum <= 4_102_444_800 &&
+    /时间|time|timestamp|ts\b|date|日期/i.test(key);
+  if (!isMsEpoch && !isSecEpoch) return null;
+  const ms = isMsEpoch ? rawNum : rawNum * 1000;
+  const dt = new Date(ms);
+  if (Number.isNaN(dt.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
+function cleanMvuKeyLabel(rawKey: string): string {
+  const stripped = rawKey.replace(/^\d{10,13}[-_]/, "").trim();
+  return stripped || rawKey;
+}
+
+function trySummarizeMvuEventRecord(
+  label: string,
+  obj: Record<string, unknown>,
+): TheaterStatusField | null {
+  const keys = Object.keys(obj).filter((k) => !k.startsWith("$"));
+  if (keys.length < 2 || keys.length > 8) return null;
+  const descKey = keys.find((k) => /描述|说明|内容|详情|desc|summary|detail/i.test(k));
+  const tsKey = keys.find((k) => /时间戳|timestamp|time\b/i.test(k));
+  if (!descKey || !tsKey) return null;
+  const descVal = unwrapMvuTupleValue(obj[descKey]);
+  if (typeof descVal !== "string" || !descVal.trim()) return null;
+
+  const parts: string[] = [];
+  const typeKey = keys.find((k) => /类型|分类|type|kind/i.test(k));
+  if (typeKey) {
+    const tv = unwrapMvuTupleValue(obj[typeKey]);
+    if (typeof tv === "string" && tv.trim()) parts.push(`[${tv.trim()}]`);
+  }
+  parts.push(descVal.trim());
+  const deltas: string[] = [];
+  for (const k of keys) {
+    if (k === descKey || k === tsKey || k === typeKey) continue;
+    const v = unwrapMvuTupleValue(obj[k]);
+    if (typeof v === "number" && Number.isFinite(v) && v !== 0) {
+      deltas.push(`${k}${v > 0 ? `+${v}` : v}`);
+    } else if (typeof v === "string" && v.trim()) {
+      deltas.push(`${k}:${v.trim()}`);
+    }
+  }
+  if (deltas.length > 0) parts.push(`（${deltas.join("，")}）`);
+  const tsRaw = unwrapMvuTupleValue(obj[tsKey]);
+  if (typeof tsRaw === "number") {
+    const formattedTs = formatEpochTimestamp(tsRaw, tsKey);
+    if (formattedTs) parts.push(`· ${formattedTs}`);
+  }
+  return {
+    key: label,
+    value: parts.join(" "),
+    kind: "text",
+    tone: classifyStatusTone(label, parts.join(" ")),
+  };
+}
+
 function formatMvuScalarField(key: string, val: unknown): TheaterStatusField {
   const unwrapped = unwrapMvuTupleValue(val);
   if (typeof unwrapped === "number" && Number.isFinite(unwrapped)) {
+    const epochStr = formatEpochTimestamp(unwrapped, key);
+    if (epochStr) {
+      return {
+        key,
+        value: epochStr,
+        kind: "badge",
+        tone: "gold",
+      };
+    }
     const strVal = Number.isInteger(unwrapped) ? String(unwrapped) : unwrapped.toFixed(1);
     const isPercentScale = unwrapped >= 0 && unwrapped <= 100;
     return {
@@ -2324,7 +3151,8 @@ function collectMvuFieldsRecursive(
 ): void {
   for (const [rawKey, rawVal] of Object.entries(obj)) {
     if (!rawKey || rawKey.startsWith("$")) continue;
-    const label = prefix ? `${prefix} · ${rawKey}` : rawKey;
+    const cleanKey = cleanMvuKeyLabel(rawKey);
+    const label = prefix ? `${prefix} · ${cleanKey}` : cleanKey;
     const unwrapped = unwrapMvuTupleValue(rawVal);
     if (
       unwrapped !== null &&
@@ -2335,6 +3163,11 @@ function collectMvuFieldsRecursive(
       const nested = unwrapped as Record<string, unknown>;
       const validKeys = Object.keys(nested).filter((k) => !k.startsWith("$"));
       if (validKeys.length === 0) continue;
+      const summarizedEvent = trySummarizeMvuEventRecord(label, nested);
+      if (summarizedEvent) {
+        out.push(summarizedEvent);
+        continue;
+      }
       collectMvuFieldsRecursive(nested, label, out, depth + 1);
     } else {
       out.push(formatMvuScalarField(label, unwrapped));

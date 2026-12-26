@@ -265,6 +265,17 @@ impl SharedControl {
         self.control_version = self.control_version.wrapping_add(1);
         true
     }
+
+    /// Update `desired_layout_path`, clearing any stale `last_error` from a previous
+    /// failed outfit load so `sync()` does not abort its outfit-switch Condvar wait early.
+    /// Returns `true` when `loaded_layout_path` does not yet match `path`.
+    pub(crate) fn update_desired_layout_path(&mut self, path: &PathBuf) -> bool {
+        if self.desired_layout_path.as_ref() != Some(path) {
+            self.desired_layout_path = Some(path.clone());
+            self.last_error = None;
+        }
+        self.loaded_layout_path.as_ref() != Some(path)
+    }
 }
 
 pub struct EmbeddedNativeStage {
@@ -329,10 +340,7 @@ impl EmbeddedNativeStage {
                 guard.css_pixel_ratio = update.css_pixel_ratio;
             }
             if let Some(ref path) = requested_path {
-                if guard.desired_layout_path.as_ref() != Some(path) {
-                    guard.desired_layout_path = Some(path.clone());
-                }
-                if guard.loaded_layout_path.as_ref() != Some(path) {
+                if guard.update_desired_layout_path(path) {
                     need_wait_for_outfit = true;
                 }
             }
@@ -1489,5 +1497,24 @@ mod tests {
         assert!((resolve_effective_stage_scale(0.0, 120) - 1.25).abs() < 1e-6);
         assert!((resolve_effective_stage_scale(f32::NAN, 144) - 1.5).abs() < 1e-6);
         assert!((resolve_effective_stage_scale(0.0, 0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn switching_desired_layout_path_clears_stale_last_error() {
+        let mut ctrl = SharedControl::default();
+        let broken = std::path::PathBuf::from("broken/manifest.json");
+        let valid = std::path::PathBuf::from("valid/manifest.json");
+
+        assert!(ctrl.update_desired_layout_path(&broken));
+        ctrl.last_error = Some("missing manifest".into());
+
+        // Re-requesting the same broken path preserves last_error so sync doesn't stall.
+        assert!(ctrl.update_desired_layout_path(&broken));
+        assert!(ctrl.last_error.is_some());
+
+        // Switching to a different outfit path clears stale last_error for the Condvar wait.
+        assert!(ctrl.update_desired_layout_path(&valid));
+        assert_eq!(ctrl.desired_layout_path.as_ref(), Some(&valid));
+        assert!(ctrl.last_error.is_none());
     }
 }

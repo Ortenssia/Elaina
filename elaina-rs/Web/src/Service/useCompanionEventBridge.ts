@@ -136,6 +136,8 @@ interface CompanionEventBridgeOptions {
   voiceEnabled: boolean;
   /** True while an in-place modal such as Theater owns the audio surface; silences background companion voice/proactive playback. */
   companionAudioMuted?: boolean;
+  /** True while any in-place modal (Settings or Theater) covers CompanionStage; blocks ASR/manual-vision dialogue auto-submit. */
+  inPlaceModalOpen?: boolean;
 }
 
 const VOICE_OUTCOME_WATCHDOG_MS = 15000;
@@ -169,6 +171,7 @@ export const useCompanionEventBridge = ({
   onCharacterChanged,
   voiceEnabled,
   companionAudioMuted = false,
+  inPlaceModalOpen = false,
 }: CompanionEventBridgeOptions) => {
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
   const sessionIdRef = useRef(sessionId);
@@ -187,6 +190,8 @@ export const useCompanionEventBridge = ({
   const voiceEnabledRef = useRef(voiceEnabled);
   const companionAudioMutedRef = useRef(companionAudioMuted);
   companionAudioMutedRef.current = companionAudioMuted;
+  const inPlaceModalOpenRef = useRef(inPlaceModalOpen);
+  inPlaceModalOpenRef.current = inPlaceModalOpen;
   const finishDialogueTurnRef = useRef(finishDialogueTurn);
   const scheduleDialogueIdleFinishRef = useRef(scheduleDialogueIdleFinish);
   const reserveSubmissionLockRef = useRef(reserveSubmissionLock);
@@ -452,6 +457,11 @@ export const useCompanionEventBridge = ({
         setMediaBusy(false);
 
         if (status === "finished") {
+          if (companionAudioMutedRef.current || inPlaceModalOpenRef.current) {
+            releaseSubmissionLockRef.current(active.operationId);
+            setStatusText("ready");
+            return;
+          }
           const text = typeof payload.text === "string" ? payload.text.trim() : "";
           if (text && submitUserPromptRef.current) {
             void submitUserPromptRef.current(
@@ -870,6 +880,8 @@ export const useCompanionEventBridge = ({
         const proactiveRoast = isProactiveRoastFollowUp(effect.visionFollowUpKind);
         if (proactiveRoast) {
           void submitProactiveTimedRoast(promptText, "看完啦，正在整理围观吐槽。", visionContext);
+        } else if (companionAudioMutedRef.current || inPlaceModalOpenRef.current) {
+          // Suppress manual vision follow-up while an in-place modal (Settings/Theater) is active.
         } else if (submitUserPromptRef.current) {
           showSystemNotice("我看到了，正在整理回应。", 2500);
           void submitUserPromptRef.current(promptText, {

@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use tauri::{Manager, State};
 
+use crate::sync_server::LanSyncServerManager;
 use crate::ManagedAppState;
 use elaina_core::interface::{
     AppCommand, CommandKind, CommandResult, ProtocolError,
@@ -79,6 +81,19 @@ pub async fn dispatch_app_command(
         }
     }
 
+    let is_theater_sync_status = matches!(&command.kind, CommandKind::SettingsRead)
+        && command
+            .payload
+            .get("scope")
+            .and_then(serde_json::Value::as_str)
+            == Some("theater_sync_status");
+    let is_theater_sync_config = matches!(&command.kind, CommandKind::SettingsWrite)
+        && command
+            .payload
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            == Some("theater_sync_config");
+
     let restore_main_window = prepare_transport_side_effects(&app, &command).await;
     let error_cmd_meta = (
         command.id.clone(),
@@ -87,7 +102,7 @@ pub async fn dispatch_app_command(
         command.kind.clone(),
         command.correlation_id.clone(),
     );
-    let result: Result<CommandResult, String> = match runtime.dispatch(command).await {
+    let mut result: Result<CommandResult, String> = match runtime.dispatch(command).await {
         Ok(result) => Ok(result),
         Err(error) => {
             let (id, source, target, kind, correlation_id) = error_cmd_meta;
@@ -96,6 +111,43 @@ pub async fn dispatch_app_command(
             Ok(CommandResult::failed(&stub, ProtocolError::from(&error)))
         }
     };
+
+    if (is_theater_sync_status || is_theater_sync_config)
+        && result.as_ref().is_ok_and(|r| r.ok)
+    {
+        if let Some(sync_mgr) = app.try_state::<Arc<LanSyncServerManager>>() {
+            let sync_cfg = runtime.theater().load_sync_config().unwrap_or_default();
+            let lan_res = if is_theater_sync_config || (sync_cfg.lan_enabled && !sync_mgr.is_running()) {
+                sync_mgr.reconcile_with_config(&runtime, &sync_cfg).await
+            } else {
+                Ok(sync_mgr.status(sync_cfg.lan_port, &sync_cfg.lan_token))
+            };
+            if let Ok(ref mut cmd_res) = result {
+                if let Some(obj) = cmd_res.payload.as_object_mut() {
+                    match lan_res {
+                        Ok(lan_status) => {
+                            if let Ok(val) = serde_json::to_value(lan_status) {
+                                obj.insert("lanServer".to_string(), val);
+                            }
+                        }
+                        Err(err) => {
+                            let stopped = crate::sync_server::LanSyncServerStatus::stopped(
+                                sync_cfg.lan_port,
+                                &sync_cfg.lan_token,
+                            );
+                            if let Ok(val) = serde_json::to_value(stopped) {
+                                obj.insert("lanServer".to_string(), val);
+                            }
+                            obj.insert(
+                                "lanServerError".to_string(),
+                                serde_json::Value::String(err),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if restore_main_window {
         if let Some(window) = app.get_webview_window("main") {

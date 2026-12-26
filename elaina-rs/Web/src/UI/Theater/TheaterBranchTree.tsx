@@ -32,13 +32,14 @@ function toRoman(n: number): string {
   return out;
 }
 
-interface TheaterBranchTreeProps {
+export interface TheaterBranchTreeProps {
   nodes: TheaterStoryNode[];
   activeLeafId?: string | null;
   currentPageNodeId?: string | null;
   busy: boolean;
   onSelectNode: (nodeId: string, followLatestDescendant: boolean) => void;
   onDeleteNode: (nodeId: string, mode?: "single" | "prune") => void;
+  onForkNode?: (nodeId: string) => void | Promise<void>;
 }
 
 const ROW_HEIGHT = 82;
@@ -51,7 +52,8 @@ function getNodePreviewText(node: TheaterStoryNode): string {
   const cached = previewCache.get(node);
   if (cached !== undefined) return cached;
   const firstBeat = node.stageTurn.beats[0];
-  const prose = extractTheaterStatusBlocks(firstBeat?.displayText ?? "").prose;
+  const prose = extractTheaterStatusBlocks(firstBeat?.displayText ?? "", "auto", false)
+    .prose.replace(/@@ELAINA_(?:HTML|FOLD|BANNER)_BLOCK_\d+@@/g, " ");
   const preview = prose.replace(/\s+/g, " ").trim() || "（空白篇章）";
   previewCache.set(node, preview);
   return preview;
@@ -64,6 +66,7 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
   busy,
   onSelectNode,
   onDeleteNode,
+  onForkNode,
 }: TheaterBranchTreeProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -418,11 +421,25 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
                             theaterFoley.playClick("brass");
                             onSelectNode(item.node.id, false);
                           }}
-                          className="text-[#38487E] hover:underline cursor-pointer"
+                          className="text-[#38487E] hover:underline cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                           title="定位到此页作为分支起点，下一句输入将由此分岔"
                         >
                           从此续写
                         </button>
+                        {onForkNode && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              theaterFoley.playClick("brass");
+                              void onForkNode(item.node.id);
+                            }}
+                            className="text-[#7A5628] hover:text-[#5B3C14] hover:underline cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                            title="将根节点至此节点另存为独立新篇章"
+                          >
+                            分叉建档
+                          </button>
+                        )}
                         {nodes.length > 1 && (
                           <button
                             type="button"
@@ -431,7 +448,7 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
                               theaterFoley.playClick("soft");
                               setConfirmDeleteId(item.node.id);
                             }}
-                            className="text-[#8E7A69] hover:text-[#9E3B49] cursor-pointer"
+                            className="text-[#8E7A69] hover:text-[#9E3B49] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                             title="剪除此节点及其子分支"
                           >
                             剪枝

@@ -2,6 +2,9 @@
 //! plus native Google Gemini & Vertex AI `:generateContent` / Imagen `:predict`).
 //! Provider selection belongs to RuntimeConfig (or explicit route override).
 use super::auxiliary_http::{bounded_body, client, http_url};
+use super::comfyui_image::{
+    generate_comfyui_image, normalize_comfy_base_url, parse_comfy_size,
+};
 use super::key_pool;
 use super::openai_compat_client::protocol;
 use crate::infra::loader::config::{ProviderApiType, ProviderConfig, RuntimeConfig};
@@ -33,9 +36,15 @@ pub struct DrawingRoute {
 pub struct DrawingOptions {
     pub size: Option<String>,
     pub quality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negative_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comfy_workflow_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
 }
 
-const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub struct GeneratedImage {
     pub bytes: Vec<u8>,
     pub extension: &'static str,
@@ -144,23 +153,37 @@ pub fn validate_request(
             "绘图描述需要1–12000个字符，且不能包含NUL；内容未截断".into(),
         ));
     }
-    validate_options(options)?;
     let provider = config
         .providers
         .get(&route.provider)
         .ok_or_else(|| AppError::Config("绘图供应商不存在，请重新选择模型。".into()))?;
+    validate_options_for_api(provider.api_type, options)?;
     if !matches!(
         provider.api_type,
         ProviderApiType::OpenaiChat
             | ProviderApiType::OpenaiResponses
             | ProviderApiType::Gemini
             | ProviderApiType::VertexAi
+            | ProviderApiType::ComfyUi
     ) {
         return Err(AppError::Unsupported(
-            "图片生成目前支持 OpenAI 兼容接口、Google Gemini 与 Vertex AI 原生接口。".into(),
+            "图片生成目前支持 OpenAI 兼容接口、Google Gemini、Vertex AI 与 ComfyUI 工作流接口。".into(),
         ));
     }
-    if matches!(
+    if provider.api_type == ProviderApiType::ComfyUi {
+        normalize_comfy_base_url(&provider.base_url)?;
+        if options
+            .comfy_workflow_json
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            return Err(AppError::Config(
+                "ComfyUI 出图需要指定工作流 JSON，请在「本幕插画工坊」导入或选择工作流模板。".into(),
+            ));
+        }
+    } else if matches!(
         provider.api_type,
         ProviderApiType::Gemini | ProviderApiType::VertexAi
     ) {
@@ -189,6 +212,10 @@ pub async fn generate_for_route(
         .providers
         .get(&route.provider)
         .expect("validated provider");
+    if provider.api_type == ProviderApiType::ComfyUi {
+        let timeout = route_timeout(provider, &route.model);
+        return generate_comfyui_image(provider, options, prompt, &[], timeout).await;
+    }
     if matches!(
         provider.api_type,
         ProviderApiType::Gemini | ProviderApiType::VertexAi
@@ -251,6 +278,10 @@ pub async fn generate_with_references(
         .providers
         .get(&route.provider)
         .expect("validated provider");
+    if provider.api_type == ProviderApiType::ComfyUi {
+        let timeout = route_timeout(provider, &route.model);
+        return generate_comfyui_image(provider, options, prompt, references, timeout).await;
+    }
     if matches!(
         provider.api_type,
         ProviderApiType::Gemini | ProviderApiType::VertexAi
@@ -708,7 +739,11 @@ mod settei_ext_tests {
         assert!(saw_edits && saw_generations);
     }
 }
-fn validate_options(options: &DrawingOptions) -> Result<()> {
+fn validate_options_for_api(api_type: ProviderApiType, options: &DrawingOptions) -> Result<()> {
+    if api_type == ProviderApiType::ComfyUi {
+        parse_comfy_size(options.size.as_deref())?;
+        return Ok(());
+    }
     if options.size.as_deref().is_some_and(|value| {
         !matches!(
             value,
@@ -796,7 +831,7 @@ fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn raster_extension(bytes: &[u8]) -> Result<&'static str> {
+pub(super) fn raster_extension(bytes: &[u8]) -> Result<&'static str> {
     // Reject HTML, SVG and arbitrary files even when the service labels them image/*.
     if bytes.len() >= 33 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
         return Ok("png");

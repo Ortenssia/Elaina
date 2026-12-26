@@ -298,6 +298,7 @@ export interface TheaterGalleryDownloadProgress {
 
 export interface TheaterGalleryModalProps {
   open: boolean;
+  lightboxOpen?: boolean;
   cardName: string;
   items: CardGalleryItem[];
   localScan: TheaterCardGalleryScan | null;
@@ -318,6 +319,7 @@ const PAGE_SIZE = 36;
 
 export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
   open,
+  lightboxOpen = false,
   cardName,
   items,
   localScan,
@@ -349,7 +351,7 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
   }, [activeTab, search, open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || lightboxOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -359,7 +361,7 @@ export const TheaterGalleryModal: React.FC<TheaterGalleryModalProps> = ({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, onClose]);
+  }, [open, lightboxOpen, onClose]);
 
   const counts = useMemo(() => {
     const c = { all: items.length, session_unlocked: 0, card_assets: 0, local_pack: 0, expressions: 0 };

@@ -149,6 +149,23 @@ pub async fn native_mascot_stage_sync(
         });
     }
 
+    let low_memory_sleeping = window
+        .app_handle()
+        .try_state::<crate::ManagedAppState>()
+        .and_then(|state| state.lock().ok().map(|s| s.low_memory_sleeping))
+        .unwrap_or(false);
+    if low_memory_sleeping {
+        return Ok(NativeMascotStageSyncReply {
+            status: "supported".into(),
+            adapter_name: String::new(),
+            outfit_revision: payload.client_known_revision,
+            mask_aspect: 0.66,
+            hit_rects: None,
+            hit_part_rects: None,
+            error: None,
+        });
+    }
+
     #[cfg(target_os = "windows")]
     {
         let owner_hwnd = match window.hwnd() {
@@ -182,10 +199,42 @@ pub async fn native_mascot_stage_sync(
                 }
             };
             if guard.is_none() {
+                // Re-check sleep & initial modal suppression under `bridge.stage` lock so
+                // neither `enter_low_memory_sleep` nor `WindowManager` modal transitions can race
+                // with initial stage creation. Subsequent `modal_suppressed` transitions are owned
+                // exclusively by `WindowManager`.
+                let (sleeping_now, initial_suppressed) = window
+                    .app_handle()
+                    .try_state::<crate::ManagedAppState>()
+                    .and_then(|state| {
+                        state.lock().ok().map(|s| {
+                            let suppressed = s
+                                .window_manager
+                                .as_ref()
+                                .is_some_and(|wm| wm.is_native_stage_modal_suppressed());
+                            (s.low_memory_sleeping, suppressed)
+                        })
+                    })
+                    .unwrap_or((false, false));
+                if sleeping_now {
+                    return Ok(NativeMascotStageSyncReply {
+                        status: "supported".into(),
+                        adapter_name: String::new(),
+                        outfit_revision: payload.client_known_revision,
+                        mask_aspect: 0.66,
+                        hit_rects: None,
+                        hit_part_rects: None,
+                        error: None,
+                    });
+                }
                 tracing::info!("Starting embedded native D3D11 companion character stage");
-                *guard = Some(Arc::new(
+                let started = Arc::new(
                     elaina_companion_stage::embedded::EmbeddedNativeStage::start(),
-                ));
+                );
+                if initial_suppressed {
+                    started.set_modal_suppressed(true);
+                }
+                *guard = Some(started);
             }
             match guard.clone() {
                 Some(s) => s,
@@ -203,17 +252,6 @@ pub async fn native_mascot_stage_sync(
             }
         };
 
-        let in_place_modal_open = window
-            .app_handle()
-            .state::<crate::ManagedAppState>()
-            .lock()
-            .ok()
-            .and_then(|s| s.window_manager.clone())
-            .is_some_and(|wm| wm.is_in_place_modal_open());
-        // Keep modal suppression orthogonal to logical `visible` so a mount/sync racing
-        // against modal close still persists `visible = true` and restores immediately once
-        // `close_window` clears `modal_suppressed`.
-        stage.set_modal_suppressed(in_place_modal_open);
         let client_known_revision = payload.client_known_revision;
         let update = elaina_companion_stage::embedded::EmbeddedStageUpdate {
             owner_hwnd,

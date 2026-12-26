@@ -8,6 +8,7 @@ export const PROVIDER_API_TYPES: { value: ProviderApiType; label: string; baseUr
   { value: "vertex_ai", label: "Google · Vertex AI", baseUrl: "https://aiplatform.googleapis.com/v1/publishers/google", hint: "Vertex AI 原生接口（安全阈值 OFF）。支持对话、识图、原生生图（Gemini Image / Imagen）与嵌入；支持 Express Key（AQ.…）、OAuth Bearer（ya29.…）或 Service Account JSON 自动续期。" },
   { value: "ollama", label: "Ollama · 原生接口", baseUrl: "http://127.0.0.1:11434", hint: "本地 Ollama 服务，无需填写 /api/chat；可不填密钥。工具使用自动选择，不支持强制指定工具。" },
   { value: "azure_openai", label: "Azure OpenAI · v1", baseUrl: "", hint: "填写资源地址或以 /openai/v1 结尾的地址；模型列表中手动添加部署名称。使用 v1 接口，无需 api-version。" },
+  { value: "comfyui", label: "ComfyUI · 本地/云端工作流生图", baseUrl: "http://127.0.0.1:8188", hint: "本地或云端 ComfyUI 服务地址（默认 http://127.0.0.1:8188）；仅用于插画生图，支持导入 Anima3 / Flux / SDXL 等任意 API 格式工作流 JSON，本机通常无需密钥。" },
 ];
 
 export const providerApiInfo = (type?: ProviderApiType) => PROVIDER_API_TYPES.find((entry) => entry.value === (type ?? "openai_chat")) ?? PROVIDER_API_TYPES[0];
@@ -25,6 +26,7 @@ export const PROVIDER_PRESETS: { name: string; apiType: ProviderApiType; baseUrl
   { name: "硅基流动 · 中国内地", apiType: "openai_chat", baseUrl: "https://api.siliconflow.cn/v1" },
   { name: "Ollama", apiType: "ollama", baseUrl: "http://127.0.0.1:11434" },
   { name: "LM Studio", apiType: "openai_chat", baseUrl: "http://127.0.0.1:1234/v1" },
+  { name: "ComfyUI（本机）", apiType: "comfyui", baseUrl: "http://127.0.0.1:8188" },
   { name: "Azure OpenAI", apiType: "azure_openai", baseUrl: "" },
 ];
 

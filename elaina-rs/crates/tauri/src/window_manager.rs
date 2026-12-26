@@ -50,11 +50,56 @@ pub fn is_cloak_reusable(_id: &str) -> bool {
     false
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct SavedMainGeometry {
     position: tauri::PhysicalPosition<i32>,
     size: tauri::PhysicalSize<u32>,
     was_maximized: bool,
+}
+
+const DEFAULT_MAIN_POSITION: tauri::PhysicalPosition<i32> = tauri::PhysicalPosition::new(100, 100);
+const DEFAULT_MAIN_SIZE: tauri::PhysicalSize<u32> = tauri::PhysicalSize::new(850, 650);
+const ICONIC_COORD_THRESHOLD: i32 = -30_000;
+const MIN_VALID_MAIN_DIM: u32 = 100;
+
+/// Guard against Win32 iconic coordinates (`(-32000, -32000)`) or zero/collapsed sizes
+/// when snapshotting `main`'s pre-modal geometry.
+fn sanitize_saved_main_geometry(
+    position: Option<tauri::PhysicalPosition<i32>>,
+    size: Option<tauri::PhysicalSize<u32>>,
+    was_maximized: bool,
+) -> SavedMainGeometry {
+    let valid_pos =
+        position.filter(|p| p.x > ICONIC_COORD_THRESHOLD && p.y > ICONIC_COORD_THRESHOLD);
+    let valid_size =
+        size.filter(|s| s.width >= MIN_VALID_MAIN_DIM && s.height >= MIN_VALID_MAIN_DIM);
+    SavedMainGeometry {
+        position: valid_pos.unwrap_or(DEFAULT_MAIN_POSITION),
+        size: valid_size.unwrap_or(DEFAULT_MAIN_SIZE),
+        was_maximized,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InPlaceWardrobeStageAction {
+    NotInPlaceSettings,
+    LiftStageSuppression,
+    RestoreStageSuppression,
+}
+
+pub(crate) fn decide_in_place_settings_stage_action(
+    in_place_settings_open: bool,
+    theater_open: bool,
+    wardrobe_preview_active: bool,
+) -> InPlaceWardrobeStageAction {
+    if !in_place_settings_open || theater_open {
+        return InPlaceWardrobeStageAction::NotInPlaceSettings;
+    }
+    if wardrobe_preview_active {
+        InPlaceWardrobeStageAction::LiftStageSuppression
+    } else {
+        InPlaceWardrobeStageAction::RestoreStageSuppression
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -167,10 +212,38 @@ impl WindowManager {
             .unwrap_or(false)
     }
 
+    pub fn active_in_place_modal_id(&self) -> Option<String> {
+        self.in_place_modal
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|m| m.active_id.clone()))
+    }
+
     pub fn is_in_place_settings_open(&self) -> bool {
         self.in_place_modal
             .lock()
             .map(|guard| guard.as_ref().is_some_and(|m| m.active_id == "settings"))
+            .unwrap_or(false)
+    }
+
+    /// Authoritative native D3D11 stage modal-suppression state for initial stage
+    /// creation: respects in-place Theater, in-place Settings + Wardrobe preview,
+    /// and legacy separate modal windows.
+    pub fn is_native_stage_modal_suppressed(&self) -> bool {
+        if let Some(active_id) = self.active_in_place_modal_id() {
+            if active_id == "settings" {
+                let preview = self
+                    .wardrobe_preview_active
+                    .lock()
+                    .map(|flag| *flag)
+                    .unwrap_or(false);
+                return !preview;
+            }
+            return true;
+        }
+        self.companion_hidden_for_modal
+            .lock()
+            .map(|flag| *flag)
             .unwrap_or(false)
     }
     pub fn set_wardrobe_preview_active(&self, active: bool) {
@@ -203,8 +276,40 @@ impl WindowManager {
             !cloaked && self.app_handle.get_webview_window(id).is_some()
         };
 
+        let in_place_settings_open =
+            closing_id != Some("settings") && self.is_in_place_settings_open();
         let settings_open = is_open("settings");
         let theater_open = is_open("theater");
+
+        // In-place Settings renders inside `main`, so never hide `main`.
+        // Only toggle native D3D11 stage modal suppression for Wardrobe preview.
+        if in_place_settings_open {
+            let wardrobe_preview = self
+                .wardrobe_preview_active
+                .lock()
+                .map(|flag| *flag)
+                .unwrap_or(false);
+            match decide_in_place_settings_stage_action(
+                in_place_settings_open,
+                theater_open,
+                wardrobe_preview,
+            ) {
+                InPlaceWardrobeStageAction::LiftStageSuppression => {
+                    self.app_handle
+                        .state::<crate::native_stage::NativeStageBridge>()
+                        .set_modal_suppressed(false);
+                    return;
+                }
+                InPlaceWardrobeStageAction::RestoreStageSuppression => {
+                    self.app_handle
+                        .state::<crate::native_stage::NativeStageBridge>()
+                        .set_modal_suppressed(true);
+                    return;
+                }
+                InPlaceWardrobeStageAction::NotInPlaceSettings => {}
+            }
+        }
+
         let wardrobe_preview = if settings_open {
             self.wardrobe_preview_active
                 .lock()
@@ -292,6 +397,11 @@ impl WindowManager {
         // morph the existing main WebView in-place (0 extra WebView2 processes, <30ms switch).
         if is_in_place_modal_window(&descriptor.id) && visible {
             if let Some(main) = self.app_handle.get_webview_window("main") {
+                // Restore iconic/hidden `main` BEFORE snapshotting SavedMainGeometry and
+                // BEFORE applying set_size()/center(), so Win32 never reports (-32000,-32000)/(0,0).
+                let _ = main.show();
+                let _ = main.unminimize();
+
                 let mut previous_active: Option<String> = None;
                 let needs_morph = {
                     let mut slot = self.in_place_modal.lock().unwrap();
@@ -304,20 +414,14 @@ impl WindowManager {
                         }
                         None => {
                             let was_maximized = main.is_maximized().unwrap_or(false);
-                            let position = main
-                                .outer_position()
-                                .unwrap_or(tauri::PhysicalPosition::new(100, 100));
-                            let size = main
-                                .inner_size()
-                                .or_else(|_| main.outer_size())
-                                .unwrap_or(tauri::PhysicalSize::new(850, 650));
+                            let saved = sanitize_saved_main_geometry(
+                                main.outer_position().ok(),
+                                main.inner_size().or_else(|_| main.outer_size()).ok(),
+                                was_maximized,
+                            );
                             *slot = Some(InPlaceModalState {
                                 active_id: descriptor.id.clone(),
-                                saved: SavedMainGeometry {
-                                    position,
-                                    size,
-                                    was_maximized,
-                                },
+                                saved,
                             });
                             true
                         }
@@ -326,6 +430,9 @@ impl WindowManager {
 
                 if let Some(prev_id) = previous_active {
                     if prev_id == "settings" {
+                        if let Ok(mut preview) = self.wardrobe_preview_active.lock() {
+                            *preview = false;
+                        }
                         if let Some(child) = self.app_handle.get_webview_window("provider_setup") {
                             let _ = child.destroy();
                         }
@@ -363,6 +470,7 @@ impl WindowManager {
                     let _ = main.set_size(tauri::LogicalSize::new(descriptor.width, descriptor.height));
                     let _ = main.center();
                 }
+                let _ = main.set_always_on_top(false);
                 let _ = main.show();
                 let _ = main.unminimize();
                 let _ = main.set_focus();
@@ -532,6 +640,9 @@ impl WindowManager {
             };
             if let Some(state) = closed_state {
                 if id == "settings" {
+                    if let Ok(mut preview) = self.wardrobe_preview_active.lock() {
+                        *preview = false;
+                    }
                     if let Some(child) = self.app_handle.get_webview_window("provider_setup") {
                         let _ = child.destroy();
                     }
@@ -604,6 +715,9 @@ impl WindowManager {
         if let Ok(mut slot) = self.in_place_modal.lock() {
             *slot = None;
         }
+        if let Ok(mut preview) = self.wardrobe_preview_active.lock() {
+            *preview = false;
+        }
         let mut ids: HashSet<String> = self
             .managed_windows
             .lock()
@@ -632,6 +746,7 @@ trait GeometryTarget {
     fn set_position(&self, pos: tauri::PhysicalPosition<i32>);
     fn set_size(&self, size: tauri::PhysicalSize<u32>);
     fn maximize(&self);
+    fn unmaximize(&self);
     fn current_outer_position(&self) -> Option<tauri::PhysicalPosition<i32>>;
     fn current_inner_size(&self) -> Option<tauri::PhysicalSize<u32>>;
 }
@@ -646,6 +761,9 @@ impl GeometryTarget for tauri::WebviewWindow {
     fn maximize(&self) {
         let _ = tauri::WebviewWindow::maximize(self);
     }
+    fn unmaximize(&self) {
+        let _ = tauri::WebviewWindow::unmaximize(self);
+    }
     fn current_outer_position(&self) -> Option<tauri::PhysicalPosition<i32>> {
         self.outer_position().ok()
     }
@@ -655,10 +773,14 @@ impl GeometryTarget for tauri::WebviewWindow {
 }
 
 /// Restore `main`'s saved geometry after closing an in-place modal:
-/// Always move (`set_position`) to the target monitor BEFORE applying `set_size` (or `maximize`)
-/// so cross-monitor `WM_DPICHANGED` settles first; re-apply once if DPI rescaling shifted
-/// the resulting inner size or position.
+/// Unmaximize first whenever `!saved.was_maximized` (so a maximized Settings/Theater
+/// window returns cleanly to normal companion bounds), then move (`set_position`) to
+/// the target monitor BEFORE applying `set_size` (or `maximize`) so cross-monitor
+/// `WM_DPICHANGED` settles first; re-apply once if DPI rescaling shifted the result.
 fn restore_saved_main_geometry(window: &impl GeometryTarget, saved: &SavedMainGeometry) {
+    if !saved.was_maximized {
+        window.unmaximize();
+    }
     window.set_position(saved.position);
     if saved.was_maximized {
         window.maximize();
@@ -785,6 +907,9 @@ mod tests {
             fn maximize(&self) {
                 self.ops.borrow_mut().push("maximize");
             }
+            fn unmaximize(&self) {
+                self.ops.borrow_mut().push("unmaximize");
+            }
             fn current_outer_position(&self) -> Option<tauri::PhysicalPosition<i32>> {
                 Some(*self.pos.borrow())
             }
@@ -807,7 +932,7 @@ mod tests {
         restore_saved_main_geometry(&mock, &saved);
         assert_eq!(
             *mock.ops.borrow(),
-            vec!["set_position", "set_size", "set_size"]
+            vec!["unmaximize", "set_position", "set_size", "set_size"]
         );
         assert_eq!(*mock.pos.borrow(), saved.position);
         assert_eq!(*mock.size.borrow(), saved.size);
@@ -828,6 +953,54 @@ mod tests {
             },
         );
         assert_eq!(*mock_max.ops.borrow(), vec!["set_position", "maximize"]);
+    }
+
+    #[test]
+    fn sanitize_saved_main_geometry_rejects_iconic_and_zero_bounds() {
+        let iconic = sanitize_saved_main_geometry(
+            Some(tauri::PhysicalPosition::new(-32000, -32000)),
+            Some(tauri::PhysicalSize::new(0, 0)),
+            false,
+        );
+        assert_eq!(iconic.position, DEFAULT_MAIN_POSITION);
+        assert_eq!(iconic.size, DEFAULT_MAIN_SIZE);
+
+        let collapsed = sanitize_saved_main_geometry(
+            Some(tauri::PhysicalPosition::new(-1920, 120)),
+            Some(tauri::PhysicalSize::new(160, 28)),
+            false,
+        );
+        assert_eq!(collapsed.position, tauri::PhysicalPosition::new(-1920, 120));
+        assert_eq!(collapsed.size, DEFAULT_MAIN_SIZE);
+
+        let normal = sanitize_saved_main_geometry(
+            Some(tauri::PhysicalPosition::new(-1920, 120)),
+            Some(tauri::PhysicalSize::new(900, 700)),
+            true,
+        );
+        assert_eq!(normal.position, tauri::PhysicalPosition::new(-1920, 120));
+        assert_eq!(normal.size, tauri::PhysicalSize::new(900, 700));
+        assert!(normal.was_maximized);
+    }
+
+    #[test]
+    fn in_place_settings_wardrobe_preview_only_toggles_stage_suppression() {
+        assert_eq!(
+            decide_in_place_settings_stage_action(true, false, true),
+            InPlaceWardrobeStageAction::LiftStageSuppression
+        );
+        assert_eq!(
+            decide_in_place_settings_stage_action(true, false, false),
+            InPlaceWardrobeStageAction::RestoreStageSuppression
+        );
+        assert_eq!(
+            decide_in_place_settings_stage_action(true, true, true),
+            InPlaceWardrobeStageAction::NotInPlaceSettings
+        );
+        assert_eq!(
+            decide_in_place_settings_stage_action(false, false, true),
+            InPlaceWardrobeStageAction::NotInPlaceSettings
+        );
     }
 
     #[test]

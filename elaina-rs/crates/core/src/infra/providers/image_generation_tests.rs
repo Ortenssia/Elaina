@@ -205,6 +205,7 @@ async fn explicit_route_literal_options_and_legacy_wrapper_use_real_images() {
     let options = DrawingOptions {
         size: Some("1024x1536".into()),
         quality: Some("high".into()),
+        ..Default::default()
     };
     let output = generate_for_route(&config, &route(), &options, prompt)
         .await
@@ -279,6 +280,7 @@ async fn rotated_provider_capture_and_auto_options_do_not_reuse_legacy_route() {
     let options = DrawingOptions {
         size: Some("auto".into()),
         quality: Some("auto".into()),
+        ..Default::default()
     };
     generate_for_route(&config, &route(), &options, "first")
         .await
@@ -312,10 +314,12 @@ async fn validation_rejects_before_network_and_model_timeout_is_exact() {
         DrawingOptions {
             size: Some("4096x4096".into()),
             quality: None,
+            ..Default::default()
         },
         DrawingOptions {
             size: None,
             quality: Some("ultra".into()),
+            ..Default::default()
         },
     ] {
         assert!(generate_for_route(&config, &route(), &options, "x")
@@ -473,6 +477,7 @@ async fn gemini_and_vertex_native_image_generation_support_generate_content_refe
         &DrawingOptions {
             size: Some("1536x1024".into()),
             quality: None,
+            ..Default::default()
         },
         "anime sunlit library scene",
         &refs,
@@ -510,6 +515,7 @@ async fn gemini_and_vertex_native_image_generation_support_generate_content_refe
         &DrawingOptions {
             size: Some("1792x1024".into()),
             quality: None,
+            ..Default::default()
         },
         "moonlit harbor",
     )

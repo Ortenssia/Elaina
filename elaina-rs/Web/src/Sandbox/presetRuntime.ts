@@ -138,6 +138,8 @@ export interface PresetRuntimeContext {
   chatMetadata?: Record<string, unknown>;
   chatCompletionSettings?: Record<string, unknown>;
   variables?: Record<string, unknown>;
+  localVars?: Record<string, unknown>;
+  cardVars?: Record<string, unknown>;
   globalVars?: Record<string, unknown>;
   statData?: Record<string, unknown>;
   lorebookEntries?: Array<{ book: string; name: string; content: string }>;
@@ -253,6 +255,7 @@ function createSandboxEnvironment(
   liveStateRef: {
     chatMetadata: Record<string, unknown>;
     variables: Record<string, unknown>;
+    cardVars: Record<string, unknown>;
     globalVars: Record<string, unknown>;
     statData: Record<string, unknown>;
   },
@@ -264,6 +267,7 @@ function createSandboxEnvironment(
     const out: Record<string, unknown> = {};
     if (!src || typeof src !== "object") return out;
     for (const [k, v] of Object.entries(src)) {
+      if (v === undefined) continue;
       if (typeof v === "string") {
         const trimmed = v.trim();
         if (
@@ -310,8 +314,13 @@ function createSandboxEnvironment(
     getVariables: (opt?: { type?: string }) => {
       const kind = String(opt?.type ?? "chat").toLowerCase();
       if (kind === "global") return { ...hydrateMap(liveStateRef.globalVars) };
+      if (kind === "character" || kind === "card") return { ...hydrateMap(liveStateRef.cardVars) };
       if (kind === "message") return { stat_data: { ...liveStateRef.statData } };
-      return { ...hydrateMap(liveStateRef.variables), stat_data: { ...liveStateRef.statData } };
+      return {
+        ...hydrateMap(liveStateRef.cardVars),
+        ...hydrateMap(liveStateRef.variables),
+        stat_data: { ...liveStateRef.statData },
+      };
     },
     getChatMessages: (range?: number | string) => {
       const list = Array.isArray(contextRef.current.chat) ? contextRef.current.chat : [];
@@ -334,7 +343,12 @@ function createSandboxEnvironment(
     getVariables: (scope) => {
       if (scope === "global") return { ...hydrateMap(liveStateRef.globalVars) };
       if (scope === "message") return { stat_data: { ...liveStateRef.statData } };
-      return { ...hydrateMap(liveStateRef.variables), stat_data: { ...liveStateRef.statData } };
+      // Precedence in `ejsRuntime.getvar`: localVars -> cardVars -> globalVars -> stat_data.
+      return {
+        ...hydrateMap(liveStateRef.cardVars),
+        ...hydrateMap(liveStateRef.variables),
+        stat_data: { ...liveStateRef.statData },
+      };
     },
     setVariable: (path, value, scope) => {
       if (scope === "global") liveStateRef.globalVars[path] = value;
@@ -449,6 +463,57 @@ function hydrateKnownOracleState(
   }
 }
 
+/**
+ * Applies optional SPreset `forcedPostProcessing` (`merge`, `semi`, `strict`, etc.).
+ * Treats `enabled !== true` or empty/whitespace/`"none"` `mode` (e.g. `Meowssiah-2.1.9-3`
+ * `{ enabled: true, mode: "" }`) as a strict no-op without mutating `request.messages`.
+ */
+export function applyForcedPostProcessing(
+  request: Record<string, unknown>,
+  fp?: { enabled?: boolean; mode?: string } | null,
+): void {
+  if (!fp?.enabled) return;
+  const mode = String(fp.mode ?? "").trim().toLowerCase();
+  if (!mode || mode === "none") return;
+  if (!Array.isArray(request.messages) || request.messages.length <= 1) return;
+
+  const isMergeMode =
+    mode === "merge" ||
+    mode === "merge_tools" ||
+    mode === "semi" ||
+    mode === "semi_tools" ||
+    mode === "strict" ||
+    mode === "strict_tools";
+  if (!isMergeMode) return;
+
+  const isStrict = mode === "strict" || mode === "strict_tools";
+  const rawMsgs = request.messages as Array<Record<string, unknown>>;
+  const normalized: Array<Record<string, unknown>> = [];
+
+  for (let i = 0; i < rawMsgs.length; i += 1) {
+    const item = rawMsgs[i];
+    if (!item || typeof item !== "object") continue;
+    const role = String(item.role ?? "user");
+    const effectiveRole = isStrict && i > 0 && role === "system" ? "user" : role;
+    const prev = normalized[normalized.length - 1];
+    if (
+      prev &&
+      String(prev.role ?? "") === effectiveRole &&
+      typeof prev.content === "string" &&
+      typeof item.content === "string" &&
+      !("tool_calls" in prev) &&
+      !("tool_calls" in item) &&
+      effectiveRole !== "tool"
+    ) {
+      prev.content = prev.content ? `${prev.content}\n\n${item.content}` : item.content;
+    } else {
+      normalized.push(effectiveRole === role ? { ...item } : { ...item, role: effectiveRole });
+    }
+  }
+
+  request.messages = normalized;
+}
+
 function applyChatSquash(
   request: Record<string, unknown>,
   cs: SPresetChatSquashPayload,
@@ -470,21 +535,34 @@ function applyChatSquash(
       parts.push(text);
     }
   }
+  const squashedRole =
+    cs.role === "user" || cs.role === "assistant" || cs.role === "system"
+      ? cs.role
+      : "system";
   request.messages = [
     {
-      role: cs.role === "user" ? "user" : "system",
+      role: squashedRole,
       content: parts.join(sep),
     },
   ];
   if (cs.enableStopString && cs.stopString.trim()) {
+    let extraStops: string[] = [];
     try {
       const parsed = JSON.parse(cs.stopString);
       if (Array.isArray(parsed)) {
-        const existing = Array.isArray(request.stop) ? (request.stop as string[]) : [];
-        request.stop = [...new Set([...existing, ...parsed.map(String)])];
+        extraStops = parsed.map(String).filter((s) => s.length > 0);
+      } else if (typeof parsed === "string" && parsed.length > 0) {
+        extraStops = [parsed];
       }
     } catch {
-      // Ignore invalid stop_string JSON
+      extraStops = cs.stopString
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+    }
+    if (extraStops.length > 0) {
+      const existing = Array.isArray(request.stop) ? (request.stop as string[]) : [];
+      request.stop = [...new Set([...existing, ...extraStops])];
     }
   }
 }
@@ -560,6 +638,7 @@ export function bootPresetRuntime(): void {
   const liveStateRef = {
     chatMetadata: {} as Record<string, unknown>,
     variables: {} as Record<string, unknown>,
+    cardVars: {} as Record<string, unknown>,
     globalVars: {} as Record<string, unknown>,
     statData: {} as Record<string, unknown>,
   };
@@ -652,9 +731,16 @@ export function bootPresetRuntime(): void {
       payload.context?.chatMetadata && typeof payload.context.chatMetadata === "object"
         ? JSON.parse(initialMetaJson)
         : {};
-    liveStateRef.variables =
+    const incomingLocalVars =
       payload.context?.variables && typeof payload.context.variables === "object"
-        ? { ...payload.context.variables }
+        ? payload.context.variables
+        : payload.context?.localVars && typeof payload.context.localVars === "object"
+          ? payload.context.localVars
+          : {};
+    liveStateRef.variables = { ...incomingLocalVars };
+    liveStateRef.cardVars =
+      payload.context?.cardVars && typeof payload.context.cardVars === "object"
+        ? { ...payload.context.cardVars }
         : {};
     liveStateRef.globalVars =
       payload.context?.globalVars && typeof payload.context.globalVars === "object"
@@ -720,6 +806,11 @@ export function bootPresetRuntime(): void {
           }
         }
       }
+    }
+
+    // 4. Optional ForcedPostProcessing (empty `mode: ""` is guarded as a clean no-op)
+    if (sp?.forcedPostProcessing?.enabled) {
+      applyForcedPostProcessing(req, sp.forcedPostProcessing);
     }
 
     const storageMutations = vLocal.drainMutations();
@@ -898,14 +989,42 @@ export function bootPresetRuntime(): void {
       streamingOutputState = {};
     }
 
+    const storageMutations = payload.final ? vLocal.drainMutations() : {};
+
     return {
       output: text,
       consumedToolCalls,
+      storageMutations,
       warnings,
     };
   }
 
+  let verifiedHostOrigin = "";
+  try {
+    const rawParentOrigin = new URLSearchParams(window.location.search).get("parentOrigin") || "";
+    if (rawParentOrigin && rawParentOrigin !== "null") {
+      verifiedHostOrigin = new URL(rawParentOrigin).origin;
+    }
+  } catch {
+    verifiedHostOrigin = "";
+  }
+
   window.addEventListener("message", (event: MessageEvent) => {
+    if (event.source !== window.parent) {
+      return;
+    }
+    const incomingOrigin = typeof event.origin === "string" ? event.origin : "";
+    if (verifiedHostOrigin) {
+      if (incomingOrigin !== verifiedHostOrigin) {
+        return;
+      }
+    } else if (incomingOrigin && incomingOrigin !== "null") {
+      verifiedHostOrigin = incomingOrigin;
+    } else if (incomingOrigin === "null") {
+      // Allow opaque-origin fallback only when no parentOrigin was pinned
+    } else {
+      return;
+    }
     const data = event.data;
     if (!data || typeof data !== "object" || data.channel !== PRESET_RUNTIME_CHANNEL) {
       return;
@@ -915,6 +1034,12 @@ export function bootPresetRuntime(): void {
       action: string;
       payload: unknown;
     };
+    const replyOrigin =
+      verifiedHostOrigin && verifiedHostOrigin !== "null"
+        ? verifiedHostOrigin
+        : incomingOrigin && incomingOrigin !== "null"
+          ? incomingOrigin
+          : "*";
     const reply = (ok: boolean, result?: unknown, error?: string) => {
       window.parent.postMessage(
         {
@@ -925,7 +1050,7 @@ export function bootPresetRuntime(): void {
           result,
           error,
         },
-        "*",
+        replyOrigin,
       );
     };
 
@@ -960,6 +1085,6 @@ export function bootPresetRuntime(): void {
       channel: PRESET_RUNTIME_CHANNEL,
       type: "ready",
     },
-    "*",
+    verifiedHostOrigin || "*",
   );
 }

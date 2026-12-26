@@ -5,8 +5,11 @@
 //! hardened bounded `.charx` archive extraction for CCv3 multi-expression packages.
 //! Imported cards ALWAYS default to `MemoryScope::Isolated`.
 
+use base64::Engine;
+use regex::Regex;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 use crate::domain::memory::semantic::stable_text_hash;
 use crate::domain::stage::{
@@ -41,13 +44,91 @@ pub fn parse_imported_card_bytes(bytes: &[u8]) -> Result<ParsedImportedCard> {
     if bytes.starts_with(ZIP_LOCAL_HEADER) {
         return parse_charx_archive(bytes);
     }
-    let card = parse_chara_card_bytes(bytes, None)?;
-    let avatar_bytes = detect_container_extension(bytes).map(|ext| (ext.to_string(), bytes.to_vec()));
+    let root = decode_character_card_file(bytes)
+        .map_err(|e| AppError::Parse(format!("Failed to decode Chara Card container: {e}")))?;
+    let card = parse_chara_card_value(&root, None)?;
+    let avatar_bytes = detect_container_extension(bytes)
+        .map(|ext| (ext.to_string(), bytes.to_vec()))
+        .or_else(|| extract_embedded_data_uri_avatar(&root));
     Ok(ParsedImportedCard {
         card,
         avatar_bytes,
         expression_assets: Vec::new(),
     })
+}
+
+fn decode_image_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
+    let trimmed = uri.trim();
+    let rest = trimmed.strip_prefix("data:image/")?;
+    let (meta, b64) = rest.split_once(',')?;
+    if !meta.to_ascii_lowercase().contains(";base64") {
+        return None;
+    }
+    let raw_ext = meta.split(';').next()?.trim().to_ascii_lowercase();
+    let ext = match raw_ext.as_str() {
+        "png" => "png",
+        "jpeg" | "jpg" => "jpg",
+        "webp" => "webp",
+        "gif" => "gif",
+        _ => return None,
+    };
+    let compact: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if compact.is_empty() || compact.len() > 24 * 1024 * 1024 * 4 / 3 {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD.decode(compact).ok()?;
+    if decoded.is_empty() {
+        return None;
+    }
+    Some((ext.to_string(), decoded))
+}
+
+fn extract_embedded_data_uri_avatar(root: &Value) -> Option<(String, Vec<u8>)> {
+    let data = root.get("data").filter(|v| v.is_object()).unwrap_or(root);
+    for candidate in [
+        data.get("avatar").and_then(Value::as_str),
+        root.get("avatar").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(decoded) = decode_image_data_uri(candidate) {
+            return Some(decoded);
+        }
+    }
+    if let Some(assets) = data.get("assets").and_then(Value::as_array) {
+        let mut fallback: Option<(String, Vec<u8>)> = None;
+        for asset in assets {
+            let asset_type = asset
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if asset_type != "icon" && asset_type != "avatar" && asset_type != "cover" {
+                continue;
+            }
+            let Some(uri) = asset.get("uri").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(decoded) = decode_image_data_uri(uri) {
+                let is_main = asset
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case("main"));
+                if is_main {
+                    return Some(decoded);
+                }
+                if fallback.is_none() {
+                    fallback = Some(decoded);
+                }
+            }
+        }
+        if fallback.is_some() {
+            return fallback;
+        }
+    }
+    None
 }
 
 /// Auto-detect PNG/JPEG/WebP vs JSON card bytes and parse into a unified `CharacterCard`.
@@ -73,7 +154,8 @@ pub fn parse_chara_card_json(json_str: &str, avatar_path: Option<String>) -> Res
     if json_str.len() > MAX_CARD_JSON_BYTES {
         return Err(AppError::Parse("Chara Card JSON exceeds 32 MiB limit".into()));
     }
-    let root: Value = serde_json::from_str(json_str)
+    let trimmed = json_str.strip_prefix('\u{feff}').unwrap_or(json_str);
+    let root: Value = serde_json::from_str(trimmed)
         .map_err(|e| AppError::Parse(format!("Invalid Chara Card JSON: {e}")))?;
     parse_chara_card_value(&root, avatar_path)
 }
@@ -84,7 +166,14 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
         .filter(|v| v.is_object())
         .unwrap_or(root);
 
-    let name = str_field(data, "name");
+    let name = {
+        let primary = str_field(data, "name");
+        if !primary.is_empty() {
+            primary
+        } else {
+            str_field(root, "name")
+        }
+    };
     if name.is_empty() {
         return Err(AppError::Parse("Chara Card is missing a non-empty 'name'".into()));
     }
@@ -178,8 +267,8 @@ fn detect_container_extension(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Extract SillyTavern primary (`extensions.world`) and auxiliary (`extensions.extra_worlds`)
-/// external worldbook links declared by a character card.
+/// Extract SillyTavern primary (`extensions.world`), auxiliary (`extensions.extra_worlds`),
+/// and MVU (`extensions.mvu_worldbook_name`) external worldbook links declared by a character card.
 fn extract_linked_worldbooks(data: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let mut push_unique = |raw: &str| {
@@ -198,6 +287,19 @@ fn extract_linked_worldbooks(data: &Value) -> Vec<String> {
         if let Some(primary) = ext.get("world").and_then(Value::as_str) {
             push_unique(primary);
         }
+        if let Some(mvu_wb) = ext.get("mvu_worldbook_name") {
+            match mvu_wb {
+                Value::String(s) => push_unique(s),
+                Value::Array(arr) => {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            push_unique(s);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         if let Some(extra) = ext.get("extra_worlds").and_then(Value::as_array) {
             for item in extra {
                 if let Some(s) = item.as_str() {
@@ -209,23 +311,152 @@ fn extract_linked_worldbooks(data: &Value) -> Vec<String> {
     out
 }
 
-/// Auto-discover a card's declared HTTP(S) update URL from standard SillyTavern/community extensions.
+/// Auto-discover a card's declared HTTP(S) update URL from standard SillyTavern/community
+/// extensions, CCv3 `data.source`, `extensions.chub.full_path`, or explicit manifest/release
+/// URLs in `creator_notes`, strictly excluding media/image/audio/font/Discord/MVU-lib CDNs.
 fn extract_source_update_url(data: &Value) -> Option<String> {
-    let ext = data.get("extensions")?;
-    let candidates = [
-        ext.get("elaina_update_url"),
-        ext.get("update_url"),
-        ext.get("updateUrl"),
-        ext.get("tavern_helper").and_then(|t| t.get("update_url")),
-        ext.get("tavern_helper").and_then(|t| t.get("updateUrl")),
-        ext.get("source_url"),
-    ];
-    for cand in candidates.into_iter().flatten() {
-        if let Some(raw) = cand.as_str() {
+    use crate::service::performance::asset_updater::{
+        is_excluded_explicit_update_url, is_excluded_update_candidate_url,
+    };
+
+    // 1. Explicit SillyTavern / Elaina update URL extensions
+    if let Some(ext) = data.get("extensions") {
+        let candidates = [
+            ext.get("elaina_update_url"),
+            ext.get("update_url"),
+            ext.get("updateUrl"),
+            ext.get("tavern_helper").and_then(|t| t.get("update_url")),
+            ext.get("tavern_helper").and_then(|t| t.get("updateUrl")),
+            ext.get("source_url"),
+        ];
+        for cand in candidates.into_iter().flatten() {
+            if let Some(raw) = cand.as_str() {
+                let trimmed = raw.trim();
+                if is_safe_http_update_candidate(trimmed)
+                    && !is_excluded_explicit_update_url(trimmed)
+                {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+
+    // 2. CCv3 `data.source` (string or array of strings)
+    if let Some(src) = data.get("source") {
+        let mut raw_sources: Vec<&str> = Vec::new();
+        match src {
+            Value::String(s) => raw_sources.push(s),
+            Value::Array(arr) => {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        raw_sources.push(s);
+                    }
+                }
+            }
+            _ => {}
+        }
+        for raw in raw_sources {
             let trimmed = raw.trim();
-            if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+            if is_safe_http_update_candidate(trimmed) && !is_excluded_update_candidate_url(trimmed)
+            {
                 return Some(trimmed.to_string());
             }
+        }
+    }
+
+    // 3. `extensions.chub.full_path` normalized to safe HTTPS
+    if let Some(full_path) = data
+        .get("extensions")
+        .and_then(|e| e.get("chub"))
+        .and_then(|c| c.get("full_path"))
+        .and_then(Value::as_str)
+    {
+        if let Some(normalized) = normalize_chub_full_path(full_path) {
+            return Some(normalized);
+        }
+    }
+
+    // 4. Explicit `manifest.json` / `update.json` / `/releases` URLs in `creator_notes`
+    if let Some(notes) = data.get("creator_notes").and_then(Value::as_str) {
+        if let Some(found) = extract_explicit_update_url_from_notes(notes) {
+            return Some(found);
+        }
+    }
+
+    None
+}
+
+fn is_safe_http_update_candidate(url: &str) -> bool {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return false;
+    }
+    crate::service::performance::asset_updater::validate_public_http_url(trimmed).is_ok()
+}
+
+fn normalize_chub_full_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        let parsed = crate::service::performance::asset_updater::validate_public_http_url(trimmed).ok()?;
+        let host = parsed.host_str()?.to_ascii_lowercase();
+        if host == "chub.ai" || host.ends_with(".chub.ai") || host == "characterhub.org" {
+            let mut normalized = parsed;
+            let _ = normalized.set_scheme("https");
+            return Some(normalized.to_string());
+        }
+        return None;
+    }
+    let clean = trimmed
+        .trim_start_matches('/')
+        .trim_start_matches("characters/")
+        .trim_matches('/');
+    let parts: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() != 2 {
+        return None;
+    }
+    let valid_seg = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if !valid_seg(parts[0]) || !valid_seg(parts[1]) {
+        return None;
+    }
+    Some(format!("https://chub.ai/characters/{}/{}", parts[0], parts[1]))
+}
+
+fn extract_explicit_update_url_from_notes(notes: &str) -> Option<String> {
+    use crate::service::performance::asset_updater::is_excluded_update_candidate_url;
+    static URL_RE: OnceLock<Regex> = OnceLock::new();
+    let re = URL_RE.get_or_init(|| {
+        Regex::new(r#"https?://[^\s"'<>\\`\]\)]+"#).expect("valid url regex")
+    });
+    for m in re.find_iter(notes) {
+        let cleaned = m
+            .as_str()
+            .trim_end_matches(|c: char| {
+                matches!(
+                    c,
+                    '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '>' | '"' | '\''
+                        | '）' | '】' | '》' | '。' | '，' | '；' | '！' | '？'
+                )
+            });
+        if !is_safe_http_update_candidate(cleaned) || is_excluded_update_candidate_url(cleaned) {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        let path_part = lower.split(['?', '#']).next().unwrap_or(&lower);
+        let is_manifest = path_part.ends_with("/manifest.json")
+            || path_part.ends_with("/update.json");
+        let is_releases = (lower.contains("github.com/") || lower.contains("gitlab.com/") || lower.contains("codeberg.org/"))
+            && (path_part.contains("/releases") || path_part.ends_with("/releases"));
+        if is_manifest || is_releases {
+            return Some(cleaned.to_string());
         }
     }
     None
@@ -237,8 +468,7 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
     };
     let book_scan_depth = book
         .get("scan_depth")
-        .and_then(Value::as_u64)
-        .and_then(|v| usize::try_from(v).ok())
+        .and_then(value_as_usize_lenient)
         .filter(|&v| v > 0);
     let Some(entries_val) = book.get("entries") else {
         return Vec::new();
@@ -278,12 +508,12 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
             );
             let priority = item
                 .get("priority")
-                .and_then(Value::as_i64)
+                .and_then(value_as_i64_lenient)
                 .unwrap_or(10) as i32;
             let order = item
                 .get("insertion_order")
                 .or_else(|| item.get("order"))
-                .and_then(Value::as_i64)
+                .and_then(value_as_i64_lenient)
                 .unwrap_or(100) as i32;
             let position = parse_lore_position(item);
             let depth = item
@@ -291,8 +521,7 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
                 .and_then(|e| e.get("depth"))
                 .filter(|v| !v.is_null())
                 .or_else(|| item.get("depth").filter(|v| !v.is_null()))
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok())
+                .and_then(value_as_usize_lenient)
                 .unwrap_or(4);
             let role = parse_lore_role(item);
             let enabled = item
@@ -338,7 +567,7 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
             let probability = item
                 .get("probability")
                 .or_else(|| item.get("extensions").and_then(|e| e.get("probability")))
-                .and_then(Value::as_u64)
+                .and_then(value_as_u64_lenient)
                 .map(|v| v.min(100) as u8)
                 .unwrap_or(100);
             let group = item
@@ -352,7 +581,7 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
                 .get("groupWeight")
                 .or_else(|| item.get("group_weight"))
                 .or_else(|| item.get("extensions").and_then(|e| e.get("group_weight")))
-                .and_then(Value::as_u64)
+                .and_then(value_as_u64_lenient)
                 .map(|v| v.min(u32::MAX as u64) as u32)
                 .unwrap_or(100);
             let case_sensitive = item
@@ -368,8 +597,7 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
             let scan_depth = item
                 .get("scan_depth")
                 .or_else(|| item.get("scanDepth"))
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok())
+                .and_then(value_as_usize_lenient)
                 .filter(|&v| v > 0)
                 .or(book_scan_depth);
             let extensions = item
@@ -481,10 +709,54 @@ pub(crate) fn parse_lore_selective_logic(
     }
 }
 
+/// Parse an unsigned integer from either a JSON number or a stringified integer (e.g. `"1"`, `"100001"`).
+pub(crate) fn value_as_u64_lenient(val: &Value) -> Option<u64> {
+    match val {
+        Value::Number(n) => n
+            .as_u64()
+            .or_else(|| n.as_i64().and_then(|i| u64::try_from(i).ok()))
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0)
+                    .map(|f| f as u64)
+            }),
+        Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+/// Parse a signed integer from either a JSON number or a stringified integer (e.g. `"-1"`, `"100"`).
+pub(crate) fn value_as_i64_lenient(val: &Value) -> Option<i64> {
+    match val {
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite() && f.fract() == 0.0)
+                    .map(|f| f as i64)
+            }),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// Parse a `usize` from either a JSON number or a stringified non-negative integer.
+pub(crate) fn value_as_usize_lenient(val: &Value) -> Option<usize> {
+    value_as_u64_lenient(val).and_then(|v| usize::try_from(v).ok())
+}
+
+/// Parse a finite `f64` from either a JSON number or a stringified float.
+pub(crate) fn value_as_f64_lenient(val: &Value) -> Option<f64> {
+    match val {
+        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
+        Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_opt_usize_positive(val: Option<&Value>) -> Option<usize> {
-    val.and_then(Value::as_u64)
-        .and_then(|v| usize::try_from(v).ok())
-        .filter(|&v| v > 0)
+    val.and_then(value_as_usize_lenient).filter(|&v| v > 0)
 }
 
 pub(crate) fn extract_card_regex_scripts(data: &Value) -> Vec<RegexScript> {
@@ -553,12 +825,14 @@ pub(crate) fn parse_regex_script_value(item: &Value, idx: usize) -> Option<Regex
                     _ => {}
                 },
                 Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-                    "user_input" | "user" => placement.push(RegexPlacement::UserInput),
-                    "ai_output" | "ai" | "assistant" => placement.push(RegexPlacement::AiOutput),
-                    "world_info" | "worldinfo" | "lorebook" => {
+                    "1" | "user_input" | "user" => placement.push(RegexPlacement::UserInput),
+                    "2" | "ai_output" | "ai" | "assistant" => {
+                        placement.push(RegexPlacement::AiOutput)
+                    }
+                    "5" | "world_info" | "worldinfo" | "lorebook" => {
                         placement.push(RegexPlacement::WorldInfo)
                     }
-                    "reasoning" | "thinking" => placement.push(RegexPlacement::Reasoning),
+                    "6" | "reasoning" | "thinking" => placement.push(RegexPlacement::Reasoning),
                     "prompt_only" | "prompt" => placement.push(RegexPlacement::PromptOnly),
                     _ => {}
                 },
@@ -587,13 +861,11 @@ pub(crate) fn parse_regex_script_value(item: &Value, idx: usize) -> Option<Regex
     let min_depth = item
         .get("minDepth")
         .or_else(|| item.get("min_depth"))
-        .and_then(Value::as_u64)
-        .map(|v| v as usize);
+        .and_then(value_as_usize_lenient);
     let max_depth = item
         .get("maxDepth")
         .or_else(|| item.get("max_depth"))
-        .and_then(Value::as_u64)
-        .map(|v| v as usize);
+        .and_then(value_as_usize_lenient);
     let trim_strings = string_list(
         item.get("trimStrings")
             .or_else(|| item.get("trim_strings")),
@@ -672,7 +944,11 @@ fn parse_charx_archive(bytes: &[u8]) -> Result<ParsedImportedCard> {
     if card_entry.bytes.len() > MAX_CARD_JSON_BYTES {
         return Err(AppError::Parse("CHARX card.json exceeds 32 MiB limit".into()));
     }
-    let root: Value = serde_json::from_slice(&card_entry.bytes)
+    let card_bytes = card_entry
+        .bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(&card_entry.bytes);
+    let root: Value = serde_json::from_slice(card_bytes)
         .map_err(|e| AppError::Parse(format!("Invalid CHARX card.json: {e}")))?;
     let mut card = parse_chara_card_value(&root, None)?;
 
@@ -704,6 +980,14 @@ fn parse_charx_archive(bytes: &[u8]) -> Result<ParsedImportedCard> {
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            if let Some((ext, decoded)) = decode_image_data_uri(uri) {
+                if matches!(asset_type.as_str(), "icon" | "avatar" | "cover") {
+                    if avatar_bytes.is_none() || asset_name.eq_ignore_ascii_case("main") {
+                        avatar_bytes = Some((ext, decoded));
+                    }
+                }
+                continue;
+            }
             let Some(rel_path) = resolve_charx_asset_uri(uri) else {
                 continue;
             };
@@ -713,7 +997,7 @@ fn parse_charx_archive(bytes: &[u8]) -> Result<ParsedImportedCard> {
             let Some(ext) = allowed_image_ext(matched_path, asset.get("ext").and_then(Value::as_str)) else {
                 continue;
             };
-            if asset_type == "icon" {
+            if matches!(asset_type.as_str(), "icon" | "avatar" | "cover") {
                 seen_paths.insert(matched_path.to_ascii_lowercase());
                 if avatar_bytes.is_none() || asset_name.eq_ignore_ascii_case("main") {
                     avatar_bytes = Some((ext.clone(), file_bytes.to_vec()));
@@ -740,9 +1024,14 @@ fn parse_charx_archive(bytes: &[u8]) -> Result<ParsedImportedCard> {
         };
         let lower_path = entry.normalized_path.to_ascii_lowercase();
         let is_icon_path = lower_path == format!("icon.{ext}")
+            || lower_path == format!("avatar.{ext}")
+            || lower_path == format!("cover.{ext}")
+            || lower_path == format!("card.{ext}")
             || lower_path.contains("/icon/")
             || lower_path.starts_with("icon/")
-            || lower_path.ends_with(&format!("/icon.{ext}"));
+            || lower_path.ends_with(&format!("/icon.{ext}"))
+            || lower_path.ends_with(&format!("/avatar.{ext}"))
+            || lower_path.ends_with(&format!("/cover.{ext}"));
         if is_icon_path {
             if avatar_bytes.is_none() {
                 avatar_bytes = Some((ext.clone(), entry.bytes.clone()));
@@ -759,6 +1048,23 @@ fn parse_charx_archive(bytes: &[u8]) -> Result<ParsedImportedCard> {
             let key = normalize_emotion_key(stem, &entry.normalized_path);
             if !key.is_empty() && seen_emotions.insert(key.clone()) {
                 expression_assets.push((key, ext, entry.bytes.clone()));
+            }
+        }
+    }
+
+    if avatar_bytes.is_none() {
+        avatar_bytes = extract_embedded_data_uri_avatar(&root);
+    }
+
+    if avatar_bytes.is_none() {
+        // Fallback: pick any root-level image file in the archive if no explicit icon was declared.
+        for entry in &entries {
+            if entry.normalized_path.contains('/') {
+                continue;
+            }
+            if let Some(ext) = allowed_image_ext(&entry.normalized_path, None) {
+                avatar_bytes = Some((ext, entry.bytes.clone()));
+                break;
             }
         }
     }
@@ -797,9 +1103,19 @@ fn find_charx_card_json(entries: &[ZipEntryData]) -> Option<&ZipEntryData> {
 
 fn resolve_charx_asset_uri(uri: &str) -> Option<String> {
     let trimmed = uri.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("ccdefault:")
+    {
+        return None;
+    }
     let raw = trimmed
         .strip_prefix("embeded://")
-        .or_else(|| trimmed.strip_prefix("embedded://"))?;
+        .or_else(|| trimmed.strip_prefix("embedded://"))
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed);
     sanitize_zip_path(raw).ok()
 }
 
@@ -1397,5 +1713,397 @@ mod tests {
         let normal = &parsed.card.lorebook[1];
         assert_eq!(normal.position, LorebookPosition::BeforeChar);
         assert_eq!(normal.depth, 4);
+    }
+
+    #[test]
+    fn parses_stringified_st_numbers_in_regex_and_lorebook() {
+        let card_json = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "StringNumberCard",
+                "first_mes": "Hello.",
+                "character_book": {
+                    "scan_depth": "6",
+                    "entries": [
+                        {
+                            "id": 1,
+                            "keys": ["tower"],
+                            "content": "Tall spire.",
+                            "priority": "25",
+                            "insertion_order": "150",
+                            "depth": "2",
+                            "sticky": "3",
+                            "probability": "85",
+                            "extensions": { "position": "4", "depth": "1", "role": "2" }
+                        }
+                    ]
+                },
+                "extensions": {
+                    "regex_scripts": [
+                        {
+                            "id": "rx_str_depth",
+                            "scriptName": "Hide Old Summary",
+                            "findRegex": "/<small>[\\s\\S]*?<\\/small>/g",
+                            "replaceString": "",
+                            "placement": ["1", "2", "5", "6"],
+                            "minDepth": "1",
+                            "maxDepth": "12",
+                            "promptOnly": true,
+                            "disabled": false
+                        }
+                    ]
+                }
+            }
+        })
+        .to_string();
+        let card = parse_chara_card_json(&card_json, None).expect("parse stringified card");
+        assert_eq!(card.lorebook.len(), 1);
+        let entry = &card.lorebook[0];
+        assert_eq!(entry.position, LorebookPosition::AtDepth);
+        assert_eq!(entry.depth, 1);
+        assert_eq!(entry.role, PromptRole::Assistant);
+        assert_eq!(entry.priority, 25);
+        assert_eq!(entry.order, 150);
+        assert_eq!(entry.sticky, Some(3));
+        assert_eq!(entry.probability, 85);
+        assert_eq!(entry.scan_depth, Some(6));
+
+        assert_eq!(card.regex_scripts.len(), 1);
+        let rx = &card.regex_scripts[0];
+        assert_eq!(rx.min_depth, Some(1));
+        assert_eq!(rx.max_depth, Some(12));
+        assert_eq!(
+            rx.placement,
+            vec![
+                RegexPlacement::UserInput,
+                RegexPlacement::AiOutput,
+                RegexPlacement::WorldInfo,
+                RegexPlacement::Reasoning,
+            ]
+        );
+    }
+
+    #[test]
+    fn extracts_embedded_data_uri_and_root_cover_avatars_on_json_and_charx() {
+        let png = build_png_with_chunk("tEXt_ignore", "unused", false);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        let json_card = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "JsonEmbeddedAvatar",
+                "first_mes": "你好。",
+                "avatar": format!("data:image/png;base64,{b64}")
+            }
+        })
+        .to_string();
+        let parsed_json = parse_imported_card_bytes(json_card.as_bytes()).unwrap();
+        assert_eq!(parsed_json.avatar_bytes.as_ref().map(|(e, _)| e.as_str()), Some("png"));
+        assert_eq!(parsed_json.avatar_bytes.as_ref().map(|(_, b)| b.as_slice()), Some(png.as_slice()));
+
+        let charx_card_json = serde_json::json!({
+            "spec": "chara_card_v3",
+            "data": {
+                "name": "BareCoverCharx",
+                "first_mes": "开场。",
+                "assets": [
+                    { "type": "icon", "name": "main", "uri": "assets/main_cover.png", "ext": "png" }
+                ]
+            }
+        })
+        .to_string();
+        let zip = build_stored_zip(&[
+            ("card.json", charx_card_json.as_bytes()),
+            ("assets/main_cover.png", &png),
+        ]);
+        let parsed_charx = parse_imported_card_bytes(&zip).unwrap();
+        assert_eq!(parsed_charx.avatar_bytes.as_ref().map(|(e, _)| e.as_str()), Some("png"));
+        assert_eq!(parsed_charx.avatar_bytes.as_ref().map(|(_, b)| b.as_slice()), Some(png.as_slice()));
+    }
+
+    #[test]
+    fn preserves_mvu_worldbook_name_and_extracts_broadened_card_update_urls() {
+        // 1. mvu_worldbook_name + CCv3 data.source array (skipping discord/image noise)
+        let card_source_arr = serde_json::json!({
+            "spec": "chara_card_v3",
+            "data": {
+                "name": "MVU Source Card",
+                "first_mes": "hi",
+                "source": [
+                    "https://discord.com/channels/1/2",
+                    "https://files.catbox.moe/portrait.png",
+                    "https://raw.githubusercontent.com/org/card-repo/main/manifest.json"
+                ],
+                "extensions": {
+                    "world": "PrimaryLore",
+                    "mvu_worldbook_name": "MVU_State_Book",
+                    "extra_worlds": ["mvu_state_book", "ExtraLore"]
+                }
+            }
+        })
+        .to_string();
+        let c1 = parse_chara_card_json(&card_source_arr, None).unwrap();
+        assert_eq!(
+            c1.linked_worldbooks,
+            vec![
+                "PrimaryLore".to_string(),
+                "MVU_State_Book".to_string(),
+                "ExtraLore".to_string()
+            ]
+        );
+        assert_eq!(
+            c1.source_update_url.as_deref(),
+            Some("https://raw.githubusercontent.com/org/card-repo/main/manifest.json")
+        );
+
+        // 2. extensions.chub.full_path normalized to https://chub.ai/characters/...
+        let card_chub = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "Chub Card",
+                "first_mes": "hi",
+                "extensions": {
+                    "chub": { "full_path": "alice/witch-elaina" }
+                }
+            }
+        })
+        .to_string();
+        let c2 = parse_chara_card_json(&card_chub, None).unwrap();
+        assert_eq!(
+            c2.source_update_url.as_deref(),
+            Some("https://chub.ai/characters/alice/witch-elaina")
+        );
+
+        // 3. creator_notes with manifest.json / releases, rejecting media & MVU CDNs
+        let card_notes = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "Notes Release Card",
+                "first_mes": "hi",
+                "creator_notes": "立绘来自 https://i.postimg.cc/abc/pic.png 与 https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate/artifact/bundle.js ，最新更新请见 https://github.com/author/my-card/releases。"
+            }
+        })
+        .to_string();
+        let c3 = parse_chara_card_json(&card_notes, None).unwrap();
+        assert_eq!(
+            c3.source_update_url.as_deref(),
+            Some("https://github.com/author/my-card/releases")
+        );
+
+        // 4. creator_notes with ONLY media / Discord / MVU URLs must return None
+        let card_noise = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "Noise Only Card",
+                "first_mes": "hi",
+                "creator_notes": "讨论区 https://discord.gg/abc123 ，图床 https://files.catbox.moe/a.png ，MVU https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource/dist/util/mvu_zod.js"
+            }
+        })
+        .to_string();
+        let c4 = parse_chara_card_json(&card_noise, None).unwrap();
+        assert_eq!(c4.source_update_url, None);
+    }
+
+    fn build_png_with_chunks(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(PNG_SIGNATURE);
+        let ihdr_data: [u8; 13] = [0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0];
+        push_png_chunk(&mut out, b"IHDR", &ihdr_data);
+        push_png_chunk(&mut out, b"IDAT", &minimal_valid_idat());
+        for (kind, data) in chunks {
+            push_png_chunk(&mut out, kind, data);
+        }
+        push_png_chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    fn make_text_chunk_data(keyword: &str, text: &[u8]) -> Vec<u8> {
+        let mut data = keyword.as_bytes().to_vec();
+        data.push(0);
+        data.extend_from_slice(text);
+        data
+    }
+
+    fn make_itxt_chunk_data(keyword: &str, text: &[u8], compressed: bool) -> Vec<u8> {
+        let mut data = keyword.as_bytes().to_vec();
+        data.push(0);
+        data.push(u8::from(compressed));
+        data.push(0); // zlib method
+        data.extend_from_slice(b"en\0");
+        data.extend_from_slice(b"\0");
+        if compressed {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(text).unwrap();
+            data.extend_from_slice(&encoder.finish().unwrap());
+        } else {
+            data.extend_from_slice(text);
+        }
+        data
+    }
+
+    #[test]
+    fn imports_chara_chunk_with_v3_json_and_ccv3_chunk_with_v2_or_v1_json() {
+        // 1. `chara` chunk carrying `chara_card_v3` JSON (very common in real SillyTavern exports)
+        let v3_json = serde_json::json!({
+            "spec": "chara_card_v3",
+            "spec_version": "3.0",
+            "data": {
+                "name": "ElainaV3InChara",
+                "description": "Ashen Witch in chara chunk.",
+                "first_mes": "你好。"
+            }
+        })
+        .to_string();
+        let v3_b64 = base64::engine::general_purpose::STANDARD.encode(v3_json.as_bytes());
+        let png_v3_in_chara = build_png_with_chunk("ChArA", &v3_b64, false);
+        let parsed = parse_imported_card_bytes(&png_v3_in_chara).unwrap();
+        assert_eq!(parsed.card.name, "ElainaV3InChara");
+        assert_eq!(parsed.card.memory_scope, MemoryScope::Isolated);
+
+        // 2. `ccv3` chunk carrying `chara_card_v2` JSON
+        let v2_json = serde_json::json!({
+            "spec": "chara_card_v2",
+            "spec_version": "2.0",
+            "data": {
+                "name": "SayaV2InCcv3",
+                "description": "V2 payload stored under ccv3 keyword.",
+                "first_mes": "早安！"
+            }
+        })
+        .to_string();
+        let v2_b64 = base64::engine::general_purpose::STANDARD.encode(v2_json.as_bytes());
+        let png_v2_in_ccv3 = build_png_with_chunk("CCV3", &v2_b64, false);
+        let parsed = parse_imported_card_bytes(&png_v2_in_ccv3).unwrap();
+        assert_eq!(parsed.card.name, "SayaV2InCcv3");
+
+        // 3. `ccv3` chunk carrying legacy V1 flat JSON (no `spec` / `spec_version` / `data`)
+        let v1_flat = serde_json::json!({
+            "name": "FlatV1InCcv3",
+            "description": "Legacy flat card without spec wrapper.",
+            "personality": "Calm",
+            "first_mes": "旅途愉快。"
+        })
+        .to_string();
+        let v1_b64 = base64::engine::general_purpose::STANDARD.encode(v1_flat.as_bytes());
+        let png_v1_in_ccv3 = build_png_with_chunk("ccv3", &v1_b64, false);
+        let parsed = parse_imported_card_bytes(&png_v1_in_ccv3).unwrap();
+        assert_eq!(parsed.card.name, "FlatV1InCcv3");
+        assert_eq!(parsed.card.personality, "Calm");
+
+        // 4. `chara` chunk with `data` object but omitted `spec`/`spec_version`
+        let missing_spec = serde_json::json!({
+            "data": {
+                "name": "NoSpecWrapper",
+                "first_mes": "Hello."
+            }
+        })
+        .to_string();
+        let ms_b64 = base64::engine::general_purpose::STANDARD.encode(missing_spec.as_bytes());
+        let png_no_spec = build_png_with_chunk("chara", &ms_b64, false);
+        let parsed = parse_imported_card_bytes(&png_no_spec).unwrap();
+        assert_eq!(parsed.card.name, "NoSpecWrapper");
+    }
+
+    #[test]
+    fn dual_chunks_prefer_ccv3_and_fallback_to_chara_when_ccv3_is_corrupt_or_non_card() {
+        let chara_json = serde_json::json!({
+            "spec": "chara_card_v2",
+            "spec_version": "2.0",
+            "data": { "name": "FallbackChara", "first_mes": "From chara." }
+        })
+        .to_string();
+        let ccv3_valid_json = serde_json::json!({
+            "spec": "chara_card_v3",
+            "spec_version": "3.0",
+            "data": { "name": "PreferredCcv3", "first_mes": "From ccv3." }
+        })
+        .to_string();
+        let chara_b64 = base64::engine::general_purpose::STANDARD.encode(chara_json.as_bytes());
+        let ccv3_b64 = base64::engine::general_purpose::STANDARD.encode(ccv3_valid_json.as_bytes());
+
+        // Both valid -> prefer `ccv3`
+        let both_valid = build_png_with_chunks(&[
+            (b"tEXt", make_text_chunk_data("chara", chara_b64.as_bytes())),
+            (b"tEXt", make_text_chunk_data("ccv3", ccv3_b64.as_bytes())),
+        ]);
+        assert_eq!(parse_chara_card_bytes(&both_valid, None).unwrap().name, "PreferredCcv3");
+
+        // Corrupt base64 / invalid JSON / empty object / unsupported spec in `ccv3` -> fallback to `chara`
+        let bad_payloads: Vec<Vec<u8>> = vec![
+            b"%%%not-valid-base64%%%".to_vec(),
+            base64::engine::general_purpose::STANDARD.encode(b"{broken json").into_bytes(),
+            base64::engine::general_purpose::STANDARD.encode(b"{}").into_bytes(),
+            base64::engine::general_purpose::STANDARD
+                .encode(br#"{"spec":"unknown_spec","data":{"name":"Bad"}}"#)
+                .into_bytes(),
+        ];
+        for bad in bad_payloads {
+            let png = build_png_with_chunks(&[
+                (b"tEXt", make_text_chunk_data("chara", chara_b64.as_bytes())),
+                (b"tEXt", make_text_chunk_data("ccv3", &bad)),
+            ]);
+            let card = parse_chara_card_bytes(&png, None).unwrap();
+            assert_eq!(card.name, "FallbackChara");
+        }
+
+        // Both corrupt -> must fail
+        let both_bad = build_png_with_chunks(&[
+            (b"tEXt", make_text_chunk_data("chara", b"%%%")),
+            (b"tEXt", make_text_chunk_data("ccv3", b"%%%")),
+        ]);
+        assert!(parse_chara_card_bytes(&both_bad, None).is_err());
+    }
+
+    #[test]
+    fn tolerates_itxt_ztxt_bom_whitespace_and_unpadded_base64_in_png_cards() {
+        let raw_json = format!(
+            "\u{feff}{}",
+            serde_json::json!({
+                "spec": "chara_card_v3",
+                "spec_version": "3.0",
+                "data": {
+                    "name": "LenientBase64Card",
+                    "description": "Tests BOM, whitespace, and stripped padding.",
+                    "first_mes": "你好！"
+                }
+            })
+        );
+        // Strip trailing `=` padding and inject UTF-8 BOM + CRLF/spaces into base64
+        let unpadded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(raw_json.as_bytes());
+        let mut messy_b64 = Vec::from(b"\xef\xbb\xbf  \r\n".as_slice());
+        for (i, ch) in unpadded.bytes().enumerate() {
+            if i > 0 && i % 37 == 0 {
+                messy_b64.extend_from_slice(b"\r\n ");
+            }
+            messy_b64.push(ch);
+        }
+        messy_b64.extend_from_slice(b"\n\0");
+
+        // Uncompressed iTXt
+        let png_itxt_raw = build_png_with_chunks(&[(
+            b"iTXt",
+            make_itxt_chunk_data("chara", &messy_b64, false),
+        )]);
+        assert_eq!(
+            parse_chara_card_bytes(&png_itxt_raw, None).unwrap().name,
+            "LenientBase64Card"
+        );
+
+        // Compressed iTXt
+        let png_itxt_zip = build_png_with_chunks(&[(
+            b"iTXt",
+            make_itxt_chunk_data("ccv3", &messy_b64, true),
+        )]);
+        assert_eq!(
+            parse_chara_card_bytes(&png_itxt_zip, None).unwrap().name,
+            "LenientBase64Card"
+        );
+
+        // Compressed zTXt with V3 JSON under `chara` keyword
+        let messy_str = String::from_utf8(messy_b64.clone()).unwrap();
+        let png_ztxt = build_png_with_chunk("chara", &messy_str, true);
+        assert_eq!(
+            parse_chara_card_bytes(&png_ztxt, None).unwrap().name,
+            "LenientBase64Card"
+        );
     }
 }

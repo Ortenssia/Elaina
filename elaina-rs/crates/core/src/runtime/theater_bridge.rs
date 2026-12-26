@@ -3,26 +3,26 @@
 //! Keeps bridge CRUD logic modular outside `theater.rs` while sharing debounced
 //! `TheaterCatalog` persistence (`400ms` idle coalescing + immediate read-after-write).
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::stage::{
-    LorebookEntry, LorebookPosition, PromptRole, StageBeat, StageSurface, Worldbook,
-    STAGE_BEAT_SCHEMA_ID,
+    LorebookEntry, LorebookPosition, PromptRole, StageBeat, StageSurface,
+    TheaterPersonaDossierEntry, Worldbook, STAGE_BEAT_SCHEMA_ID,
 };
 use crate::infra::database::MemoryRepo;
 use crate::infra::embedding::local_e5::LocalE5Embedder;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::bus::EventBus;
 use crate::interface::new_protocol_id;
-use crate::service::performance::{
-    clean_opening_speech_text, evaluate_slash_pipeline, expand_cbs_macros,
-    strip_mvu_tags_for_display_and_history, CbsContext, SlashExecutionHost,
+use crate::service::performance::slash_engine::{
+    RubyAction, RubyCommandRequest, SlashPromptInjection,
 };
+use crate::service::performance::{evaluate_slash_pipeline, SlashExecutionHost};
 use crate::{AppError, Result};
 
 use super::theater::{
@@ -113,12 +113,17 @@ pub struct MessageBatchOp {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LorebookBatchOp {
-    /// `"get_char_worldbook_names"` | `"get_entries"` | `"set_entries"` | `"create_entries"` | `"delete_entries"`
+    /// `"get_char_worldbook_names"` | `"list_worldbook_names"` | `"get_chat_worldbook_name"` |
+    /// `"create_worldbook"` | `"delete_worldbook"` | `"rebind_chat_worldbook"` |
+    /// `"rebind_char_worldbooks"` | `"get_entries"` | `"set_entries"` | `"create_entries"` |
+    /// `"delete_entries"`
     pub op: String,
     #[serde(default)]
     pub worldbook_name: Option<String>,
     #[serde(default)]
     pub worldbook_id: Option<String>,
+    #[serde(default)]
+    pub worldbook_names: Option<Vec<String>>,
     #[serde(default)]
     pub entries: Option<Vec<Value>>,
     #[serde(default)]
@@ -398,6 +403,104 @@ fn normalize_wb_name(raw: &str) -> String {
         .to_string()
 }
 
+fn card_matches_worldbook_name(
+    card: &crate::domain::stage::CharacterCard,
+    requested_name: &str,
+) -> bool {
+    let norm = normalize_wb_name(requested_name);
+    if norm.is_empty() {
+        return false;
+    }
+    if normalize_wb_name(&card.name) == norm {
+        return true;
+    }
+    card.linked_worldbooks
+        .iter()
+        .any(|link| normalize_wb_name(link) == norm)
+}
+
+fn upsert_lorebook_entries(entries: &mut Vec<LorebookEntry>, patches: &[Value]) -> usize {
+    let mut touched = 0usize;
+    for patch in patches {
+        let Some(obj) = patch.as_object() else {
+            continue;
+        };
+        if obj.is_empty() {
+            continue;
+        }
+        let target_id = obj
+            .get("id")
+            .or_else(|| obj.get("uid"))
+            .map(value_to_scalar_string);
+        let target_name = obj
+            .get("name")
+            .or_else(|| obj.get("comment"))
+            .and_then(Value::as_str);
+        if let Some(entry) = entries.iter_mut().find(|e| {
+            target_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && e.id == id)
+                || target_name.is_some_and(|n| !n.is_empty() && e.name == n)
+        }) {
+            patch_lorebook_entry(entry, patch);
+            touched += 1;
+        } else {
+            entries.push(new_lorebook_entry_from_json(patch));
+            touched += 1;
+        }
+    }
+    touched
+}
+
+fn ruby_unix_now_secs() -> u64 {
+    Utc::now().timestamp().max(0) as u64
+}
+
+fn build_ruby_record_json(
+    uid: &str,
+    requested_key: &str,
+    extra_keys: Vec<String>,
+    title: &str,
+    content: &str,
+) -> Value {
+    let mut keys: Vec<String> = Vec::new();
+    let req_trimmed = requested_key.trim();
+    if !req_trimmed.is_empty() {
+        keys.push(req_trimmed.to_string());
+    }
+    for k in extra_keys {
+        let kt = k.trim();
+        if !kt.is_empty() && !keys.iter().any(|existing| existing.eq_ignore_ascii_case(kt)) {
+            keys.push(kt.to_string());
+        }
+    }
+    let display_title = if title.trim().is_empty() {
+        req_trimmed
+    } else {
+        title.trim()
+    };
+    json!({
+        "uid": uid,
+        "key": req_trimmed,
+        "keys": keys,
+        "comment": display_title,
+        "name": display_title,
+        "content": content,
+    })
+}
+
+fn lorebook_entry_matches_ruby_key(entry: &LorebookEntry, key: &str) -> bool {
+    let target = key.trim();
+    if target.is_empty() {
+        return false;
+    }
+    entry.name.trim().eq_ignore_ascii_case(target)
+        || entry
+            .keys
+            .iter()
+            .any(|k| k.trim().eq_ignore_ascii_case(target))
+}
+
 fn parse_lorebook_position(raw: Option<&str>) -> LorebookPosition {
     match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
         "before_char" | "before" | "0" => LorebookPosition::BeforeChar,
@@ -486,6 +589,70 @@ fn patch_lorebook_entry(entry: &mut LorebookEntry, patch: &Value) {
         .and_then(Value::as_bool)
     {
         entry.prevent_recursion = prevent;
+        if obj.get("recursive").is_none() {
+            entry.recursive = !prevent;
+        }
+    }
+    if let Some(exclude_rec) = obj
+        .get("excludeRecursion")
+        .or_else(|| obj.get("exclude_recursion"))
+        .and_then(Value::as_bool)
+    {
+        entry.exclude_recursion = exclude_rec;
+    }
+    if obj.contains_key("selectiveLogic") || obj.contains_key("selective_logic") {
+        entry.selective_logic =
+            crate::service::performance::chara_card::parse_lore_selective_logic(patch);
+    }
+    if let Some(cs) = obj
+        .get("caseSensitive")
+        .or_else(|| obj.get("case_sensitive"))
+        .and_then(Value::as_bool)
+    {
+        entry.case_sensitive = cs;
+    }
+    if let Some(mww) = obj
+        .get("matchWholeWords")
+        .or_else(|| obj.get("match_whole_words"))
+        .and_then(Value::as_bool)
+    {
+        entry.match_whole_words = mww;
+    }
+    if let Some(sd_val) = obj.get("scanDepth").or_else(|| obj.get("scan_depth")) {
+        entry.scan_depth =
+            crate::service::performance::chara_card::parse_opt_usize_positive(Some(sd_val));
+    }
+    if let Some(sticky_val) = obj.get("sticky") {
+        entry.sticky =
+            crate::service::performance::chara_card::parse_opt_usize_positive(Some(sticky_val));
+    }
+    if let Some(cooldown_val) = obj.get("cooldown") {
+        entry.cooldown =
+            crate::service::performance::chara_card::parse_opt_usize_positive(Some(cooldown_val));
+    }
+    if let Some(delay_val) = obj.get("delay") {
+        entry.delay =
+            crate::service::performance::chara_card::parse_opt_usize_positive(Some(delay_val));
+    }
+    if let Some(use_prob) = obj
+        .get("useProbability")
+        .or_else(|| obj.get("use_probability"))
+        .and_then(Value::as_bool)
+    {
+        entry.use_probability = use_prob;
+    }
+    if let Some(prob) = obj.get("probability").and_then(Value::as_u64) {
+        entry.probability = prob.min(100) as u8;
+    }
+    if let Some(group) = obj.get("group").and_then(Value::as_str) {
+        entry.group = group.trim().to_string();
+    }
+    if let Some(gw) = obj
+        .get("groupWeight")
+        .or_else(|| obj.get("group_weight"))
+        .and_then(Value::as_u64)
+    {
+        entry.group_weight = gw.min(u32::MAX as u64) as u32;
     }
     if let Some(priority) = obj.get("priority").and_then(Value::as_i64) {
         entry.priority = priority as i32;
@@ -534,7 +701,7 @@ fn new_lorebook_entry_from_json(raw: &Value) -> LorebookEntry {
         constant: false,
         selective: false,
         use_regex: false,
-        recursive: false,
+        recursive: true,
         prevent_recursion: false,
         case_sensitive: false,
         match_whole_words: false,
@@ -612,7 +779,132 @@ fn sync_chat_vars_to_active_leaf(session: &mut TheaterSession) {
     }
 }
 
+const MAX_SESSION_EPHEMERAL_INJECTIONS: usize = 32;
+
+fn session_ephemeral_injections_store(
+) -> &'static Mutex<HashMap<String, Vec<SlashPromptInjection>>> {
+    static STORE: OnceLock<Mutex<HashMap<String, Vec<SlashPromptInjection>>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 impl TheaterManager {
+    pub fn upsert_session_ephemeral_injection(
+        &self,
+        session_id: &str,
+        entry: SlashPromptInjection,
+    ) -> usize {
+        let mut store = session_ephemeral_injections_store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let list = store.entry(session_id.to_string()).or_default();
+        if let Some(existing) = list.iter_mut().find(|e| e.id == entry.id) {
+            *existing = entry;
+        } else {
+            if list.len() >= MAX_SESSION_EPHEMERAL_INJECTIONS {
+                list.remove(0);
+            }
+            list.push(entry);
+        }
+        list.len()
+    }
+
+    pub fn flush_session_ephemeral_injections(
+        &self,
+        session_id: &str,
+        id: Option<&str>,
+    ) -> usize {
+        let mut store = session_ephemeral_injections_store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(list) = store.get_mut(session_id) else {
+            return 0;
+        };
+        let removed = if let Some(target_id) = id.filter(|s| !s.trim().is_empty()) {
+            let before = list.len();
+            list.retain(|e| e.id != target_id);
+            before.saturating_sub(list.len())
+        } else {
+            let count = list.len();
+            list.clear();
+            count
+        };
+        if list.is_empty() {
+            store.remove(session_id);
+        }
+        removed
+    }
+
+    pub fn list_session_ephemeral_injections(&self, session_id: &str) -> Vec<SlashPromptInjection> {
+        let store = session_ephemeral_injections_store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        store.get(session_id).cloned().unwrap_or_default()
+    }
+
+    fn consume_ephemeral_session_injections_for_turn(&self, session_id: &str) -> Vec<String> {
+        let mut store = session_ephemeral_injections_store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(list) = store.get_mut(session_id) else {
+            return Vec::new();
+        };
+        let active: Vec<String> = list
+            .iter()
+            .filter(|e| e.position != "none" && !e.content.trim().is_empty())
+            .map(|e| format!("[注入提示:{}] {}", e.id, e.content.trim()))
+            .collect();
+        list.retain(|e| !e.ephemeral);
+        if list.is_empty() {
+            store.remove(session_id);
+        }
+        active
+    }
+
+    fn resolve_active_profile_label(
+        &self,
+        session_id: &str,
+        config: Option<&RuntimeConfig>,
+    ) -> String {
+        let (model_override, provider_override, preset_name) = {
+            let catalog = self.lock_catalog();
+            if let Some(session) = catalog.sessions.iter().find(|s| s.id == session_id) {
+                let pname = session
+                    .preset_id
+                    .as_deref()
+                    .and_then(|pid| catalog.presets.iter().find(|p| p.id == pid))
+                    .map(|p| p.name.clone());
+                (
+                    session.model_override.clone(),
+                    session.provider_override.clone(),
+                    pname,
+                )
+            } else {
+                (None, None, None)
+            }
+        };
+
+        if let Some(m) = model_override.filter(|s| !s.trim().is_empty()) {
+            return m;
+        }
+        if let Some(cfg) = config {
+            let m = cfg.reason_primary.model.trim();
+            if !m.is_empty() {
+                return m.to_string();
+            }
+            let p = cfg.reason_primary.provider.trim();
+            if !p.is_empty() {
+                return p.to_string();
+            }
+        }
+        if let Some(p) = provider_override.filter(|s| !s.trim().is_empty()) {
+            return p;
+        }
+        if let Some(name) = preset_name.filter(|s| !s.trim().is_empty()) {
+            return name;
+        }
+        "default".to_string()
+    }
+
     /// Coarse-grained four-scope variables batch handler (`global` / `chat` / `message` / `character`).
     /// Mutations apply immediately in memory and coalesce disk persistence via `mark_catalog_dirty()`.
     pub fn bridge_variables_batch(
@@ -864,7 +1156,8 @@ impl TheaterManager {
         drop(catalog);
 
         if mutated {
-            self.mark_catalog_dirty();
+            self.mark_session_dirty(session_id);
+            self.mark_meta_dirty();
         }
 
         Ok(json!({
@@ -897,22 +1190,12 @@ impl TheaterManager {
             .as_ref()
             .map(|c| c.name.clone())
             .unwrap_or_else(|| "角色".into());
-        let persona_name = catalog.sessions[session_idx]
-            .user_name_override
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                let pid = catalog.sessions[session_idx]
-                    .persona_id
-                    .as_deref()
-                    .or(catalog.default_persona_id.as_deref());
-                pid.and_then(|id| catalog.personas.iter().find(|p| p.id == id))
-                    .map(|p| p.name.clone())
-            })
-            .unwrap_or_else(|| "旅人".into());
+        let mut persona_name =
+            resolve_effective_persona(&catalog, Some(&catalog.sessions[session_idx])).name;
 
         let mut results = Vec::with_capacity(ops.len());
         let mut mutated = false;
+        let mut meta_mutated = false;
 
         for op in ops {
             let kind = op.op.trim().to_ascii_lowercase();
@@ -931,60 +1214,114 @@ impl TheaterManager {
                     results.push(Value::Array(sliced));
                 }
                 "set" => {
-                    let session = &mut catalog.sessions[session_idx];
-                    let Some(floor_idx) = op
-                        .message_id
-                        .and_then(|mid| resolve_floor_index(session.turns.len(), mid))
-                    else {
+                    let floor_lookup = {
+                        let session = &catalog.sessions[session_idx];
+                        op.message_id
+                            .and_then(|mid| resolve_floor_index(session.turns.len(), mid))
+                            .map(|floor_idx| {
+                                let turn = session.turns[floor_idx].clone();
+                                let is_user = turn.role == "user";
+                                let node_id = if is_user {
+                                    turn.id.strip_prefix("user_").unwrap_or(&turn.id).to_string()
+                                } else {
+                                    turn.id.clone()
+                                };
+                                (floor_idx, turn, is_user, node_id)
+                            })
+                    };
+                    let Some((floor_idx, turn, is_user, node_id)) = floor_lookup else {
                         results.push(Value::Bool(false));
                         continue;
                     };
-                    let turn = session.turns[floor_idx].clone();
-                    let is_user = turn.role == "user";
-                    let node_id = if is_user {
-                        turn.id.strip_prefix("user_").unwrap_or(&turn.id).to_string()
+
+                    // Pre-expand stateful CBS greeting on floor-0 `swipe_id` switch so `global_vars`,
+                    // `local_vars`, and card `[initvar]` `stat_data` stay synchronized.
+                    let prefer_swipe = !is_user
+                        && floor_idx == 0
+                        && op.swipe_id.is_some()
+                        && op.message.as_deref().map_or(true, |s| s.trim().is_empty());
+                    let swipe_expansion = if (prefer_swipe || op.message.is_none())
+                        && !is_user
+                        && floor_idx == 0
+                    {
+                        if let (Some(swipe_idx), Some(card)) = (op.swipe_id, card_opt.as_ref()) {
+                            let raw_greeting_opt = if swipe_idx == 0 {
+                                Some(card.first_mes.as_str())
+                            } else {
+                                card.alternate_greetings
+                                    .get(swipe_idx - 1)
+                                    .map(String::as_str)
+                                    .filter(|s| !s.trim().is_empty())
+                            };
+                            if let Some(raw_greeting) = raw_greeting_opt {
+                                let init_stat = crate::service::performance::extract_init_stat_data(
+                                    &card.lorebook,
+                                );
+                                let mut init_local_vars = BTreeMap::new();
+                                let prev_globals = catalog.global_vars.clone();
+                                let sid_str = catalog.sessions[session_idx].id.clone();
+                                let (expanded, cleaned, speech) =
+                                    crate::runtime::theater::expand_opening_greeting_stateful(
+                                        raw_greeting,
+                                        card,
+                                        &persona_name,
+                                        &sid_str,
+                                        init_stat.as_ref(),
+                                        &mut init_local_vars,
+                                        &mut catalog.global_vars,
+                                    );
+                                if catalog.global_vars != prev_globals {
+                                    meta_mutated = true;
+                                }
+                                Some((
+                                    swipe_idx,
+                                    card.name.clone(),
+                                    expanded,
+                                    cleaned,
+                                    speech,
+                                    init_stat,
+                                    init_local_vars,
+                                ))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
                     } else {
-                        turn.id.clone()
+                        None
                     };
+
+                    let session = &mut catalog.sessions[session_idx];
                     if let Some(node) = session.story_nodes.iter_mut().find(|n| n.id == node_id) {
                         let mut applied_text: Option<(String, String, Option<String>)> = None;
                         let mut node_changed = false;
-                        // Allow floor-0 `swipe_id` switch even when callers pass an empty `message: ""`.
-                        let prefer_swipe = !is_user
-                            && floor_idx == 0
-                            && op.swipe_id.is_some()
-                            && op.message.as_deref().map_or(true, |s| s.trim().is_empty());
                         if !prefer_swipe {
                             if let Some(msg_text) = &op.message {
                                 applied_text = Some((msg_text.clone(), msg_text.clone(), None));
                             }
                         }
-                        if applied_text.is_none() && !is_user && floor_idx == 0 {
-                            if let (Some(swipe_idx), Some(card)) = (op.swipe_id, card_opt.as_ref()) {
-                                let raw_greeting_opt = if swipe_idx == 0 {
-                                    Some(card.first_mes.as_str())
-                                } else {
-                                    card.alternate_greetings
-                                        .get(swipe_idx - 1)
-                                        .map(String::as_str)
-                                        .filter(|s| !s.trim().is_empty())
-                                };
-                                if let Some(raw_greeting) = raw_greeting_opt {
-                                    let cbs_ctx = CbsContext {
-                                        char_name: &char_name,
-                                        user_name: &persona_name,
-                                        session_id: &session.id,
-                                        turn_index: 0,
-                                    };
-                                    let expanded = expand_cbs_macros(raw_greeting, &cbs_ctx);
-                                    let cleaned = strip_mvu_tags_for_display_and_history(&expanded);
-                                    let speech = clean_opening_speech_text(&cleaned);
-                                    applied_text = Some((expanded, cleaned, Some(speech)));
-                                    session.greeting_index = Some(swipe_idx);
-                                    let prefix = format!("{} · 开场白 ", card.name);
-                                    if session.title.starts_with(&prefix) {
-                                        session.title = format!("{prefix}{}", swipe_idx + 1);
-                                    }
+                        if applied_text.is_none() {
+                            if let Some((
+                                swipe_idx,
+                                cname,
+                                expanded,
+                                cleaned,
+                                speech,
+                                init_stat,
+                                init_local_vars,
+                            )) = swipe_expansion
+                            {
+                                applied_text = Some((expanded, cleaned, Some(speech)));
+                                node.variables = Some(init_local_vars);
+                                if op.stat_data.is_none() {
+                                    node.stat_data = init_stat.clone();
+                                    node.stage_turn.stat_data = init_stat;
+                                }
+                                session.greeting_index = Some(swipe_idx);
+                                let prefix = format!("{cname} · 开场白 ");
+                                if session.title.starts_with(&prefix) {
+                                    session.title = format!("{prefix}{}", swipe_idx + 1);
                                 }
                             }
                         }
@@ -1060,6 +1397,8 @@ impl TheaterManager {
                             })
                             .unwrap_or_default()
                     });
+                    let mut card_persona_pref_update: Option<(Option<String>, Option<String>)> =
+                        None;
                     let session = &mut catalog.sessions[session_idx];
                     let mut created_count = 0usize;
                     let mut pending_user: Option<String> = None;
@@ -1079,6 +1418,25 @@ impl TheaterManager {
                             continue;
                         }
                         if role == "user" {
+                            if let Some(custom_user_name) = item
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| {
+                                    !s.is_empty()
+                                        && !s.eq_ignore_ascii_case("user")
+                                        && *s != "主角"
+                                        && *s != persona_name
+                                })
+                            {
+                                session.user_name_override = Some(custom_user_name.to_string());
+                                persona_name = custom_user_name.to_string();
+                                card_persona_pref_update = Some((
+                                    session.persona_id.clone(),
+                                    session.user_name_override.clone(),
+                                ));
+                                mutated = true;
+                            }
                             pending_user = Some(text);
                             continue;
                         }
@@ -1100,6 +1458,7 @@ impl TheaterManager {
                             id: node_id.clone(),
                             role: "stage".into(),
                             user_input: None,
+                            user_attachments: Vec::new(),
                             beats: vec![StageBeat {
                                 schema_id: STAGE_BEAT_SCHEMA_ID.into(),
                                 sequence: 1,
@@ -1120,6 +1479,8 @@ impl TheaterManager {
                             suggested_actions: Vec::new(),
                             background_path: session.current_background_path.clone(),
                             cg_path: None,
+                            cg_prompt: None,
+                            inline_illustrations: Vec::new(),
                             thinking_text: None,
                             metrics: None,
                             stat_data: stat_opt.clone(),
@@ -1132,11 +1493,13 @@ impl TheaterManager {
                             id: node_id.clone(),
                             parent_id,
                             user_input: pending_user.take(),
+                            user_attachments: Vec::new(),
                             stage_turn,
                             stat_data: stat_opt,
                             memory_tables: None,
                             variables: None,
                             lorebook_state: None,
+                            chat_metadata: None,
                             extra: serde_json::Map::new(),
                             created_at: now,
                         });
@@ -1153,10 +1516,13 @@ impl TheaterManager {
                             id: node_id.clone(),
                             role: "stage".into(),
                             user_input: None,
+                            user_attachments: Vec::new(),
                             beats: Vec::new(),
                             suggested_actions: Vec::new(),
                             background_path: session.current_background_path.clone(),
                             cg_path: None,
+                            cg_prompt: None,
+                            inline_illustrations: Vec::new(),
                             thinking_text: None,
                             metrics: None,
                             stat_data: None,
@@ -1168,11 +1534,13 @@ impl TheaterManager {
                             id: node_id.clone(),
                             parent_id,
                             user_input: Some(orphan_user),
+                            user_attachments: Vec::new(),
                             stage_turn,
                             stat_data: None,
                             memory_tables: None,
                             variables: None,
                             lorebook_state: None,
+                            chat_metadata: None,
                             extra: serde_json::Map::new(),
                             created_at: now,
                         });
@@ -1183,6 +1551,16 @@ impl TheaterManager {
                     if created_count > 0 {
                         session.rebuild_active_turns();
                         mutated = true;
+                    }
+                    if let Some((pid, name_ov)) = card_persona_pref_update {
+                        catalog.card_persona_prefs.insert(
+                            card_id.clone(),
+                            crate::runtime::theater::TheaterCardPersonaPref {
+                                persona_id: pid,
+                                user_name_override: name_ov,
+                            },
+                        );
+                        meta_mutated = true;
                     }
                     results.push(json!({ "created": created_count }));
                 }
@@ -1286,7 +1664,10 @@ impl TheaterManager {
         drop(catalog);
 
         if mutated {
-            self.mark_catalog_dirty();
+            self.mark_session_dirty(session_id);
+        }
+        if meta_mutated {
+            self.mark_meta_dirty();
         }
 
         Ok(json!({
@@ -1358,6 +1739,16 @@ impl TheaterManager {
                     let mut names: Vec<String> =
                         catalog.worldbooks.iter().map(|w| w.name.clone()).collect();
                     if let Some(c) = catalog.cards.iter().find(|c| c.id == card_id) {
+                        for link in &c.linked_worldbooks {
+                            let trimmed = link.trim();
+                            if !trimmed.is_empty()
+                                && !names.iter().any(|existing| {
+                                    normalize_wb_name(existing) == normalize_wb_name(trimmed)
+                                })
+                            {
+                                names.push(trimmed.to_string());
+                            }
+                        }
                         if !c.lorebook.is_empty()
                             && !names
                                 .iter()
@@ -1367,6 +1758,311 @@ impl TheaterManager {
                         }
                     }
                     results.push(json!(names));
+                }
+                "get_chat_worldbook_name" => {
+                    let card = catalog.cards.iter().find(|c| c.id == card_id);
+                    let primary_name = catalog.sessions[session_idx]
+                        .worldbook_ids
+                        .first()
+                        .and_then(|wid| catalog.worldbooks.iter().find(|w| &w.id == wid))
+                        .map(|w| w.name.clone())
+                        .or_else(|| {
+                            collect_active_worldbooks(
+                                &catalog,
+                                &catalog.sessions[session_idx],
+                                card,
+                            )
+                            .first()
+                            .map(|w| w.name.clone())
+                        })
+                        .or_else(|| {
+                            card.and_then(|c| {
+                                c.linked_worldbooks
+                                    .iter()
+                                    .map(|s| s.trim())
+                                    .find(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned)
+                                    .or_else(|| (!c.lorebook.is_empty()).then(|| c.name.clone()))
+                            })
+                        });
+                    results.push(match primary_name {
+                        Some(name) => Value::String(name),
+                        None => Value::Null,
+                    });
+                }
+                "create_worldbook" => {
+                    let wb_name = op
+                        .worldbook_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("动态卡内世界书")
+                        .to_string();
+                    let supplied_entries = op.entries.clone().unwrap_or_default();
+                    let norm = normalize_wb_name(&wb_name);
+
+                    if let Some(wb_idx) = catalog
+                        .worldbooks
+                        .iter()
+                        .position(|w| normalize_wb_name(&w.name) == norm)
+                    {
+                        if !supplied_entries.is_empty() {
+                            if upsert_lorebook_entries(
+                                &mut catalog.worldbooks[wb_idx].entries,
+                                &supplied_entries,
+                            ) > 0
+                            {
+                                catalog.worldbooks[wb_idx].updated_at = Utc::now().to_rfc3339();
+                                mutated = true;
+                            }
+                        }
+                        let existing_id = catalog.worldbooks[wb_idx].id.clone();
+                        let existing_name = catalog.worldbooks[wb_idx].name.clone();
+                        if !catalog.sessions[session_idx]
+                            .worldbook_ids
+                            .iter()
+                            .any(|id| id == &existing_id)
+                        {
+                            catalog.sessions[session_idx]
+                                .worldbook_ids
+                                .push(existing_id.clone());
+                            mutated = true;
+                        }
+                        results.push(json!({
+                            "ok": true,
+                            "id": existing_id,
+                            "name": existing_name,
+                            "created": false,
+                        }));
+                    } else if supplied_entries.is_empty()
+                        && catalog
+                            .cards
+                            .iter()
+                            .find(|c| c.id == card_id)
+                            .is_some_and(|c| {
+                                !c.lorebook.is_empty() && card_matches_worldbook_name(c, &wb_name)
+                            })
+                    {
+                        // Avoid shadowing a populated card-embedded lorebook with an empty standalone book.
+                        results.push(json!({
+                            "ok": true,
+                            "id": "__card__",
+                            "name": wb_name,
+                            "created": false,
+                            "embedded": true,
+                        }));
+                    } else {
+                        let wb_id = new_protocol_id("wb");
+                        let created_entries: Vec<LorebookEntry> = supplied_entries
+                            .iter()
+                            .map(new_lorebook_entry_from_json)
+                            .collect();
+                        catalog.worldbooks.push(Worldbook {
+                            id: wb_id.clone(),
+                            name: wb_name.clone(),
+                            description: "由卡内脚本动态创建".into(),
+                            scope_tag: "卡内动态生成".into(),
+                            tags: Vec::new(),
+                            enabled_globally: false,
+                            use_semantic: false,
+                            scan_depth: 8,
+                            max_entries: 32,
+                            max_chars: 24_000,
+                            entries: created_entries,
+                            updated_at: Utc::now().to_rfc3339(),
+                        });
+                        if !catalog.sessions[session_idx]
+                            .worldbook_ids
+                            .iter()
+                            .any(|id| id == &wb_id)
+                        {
+                            catalog.sessions[session_idx]
+                                .worldbook_ids
+                                .push(wb_id.clone());
+                        }
+                        mutated = true;
+                        results.push(json!({
+                            "ok": true,
+                            "id": wb_id,
+                            "name": wb_name,
+                            "created": true,
+                        }));
+                    }
+                }
+                "delete_worldbook" => {
+                    let target_idx = op
+                        .worldbook_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .and_then(|wid| catalog.worldbooks.iter().position(|w| w.id == wid))
+                        .or_else(|| {
+                            op.worldbook_name
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .and_then(|wname| {
+                                    let norm = normalize_wb_name(wname);
+                                    catalog
+                                        .worldbooks
+                                        .iter()
+                                        .position(|w| normalize_wb_name(&w.name) == norm)
+                                })
+                        });
+                    let deleted = if let Some(idx) = target_idx {
+                        let removed_id = catalog.worldbooks.remove(idx).id;
+                        catalog.sessions[session_idx]
+                            .worldbook_ids
+                            .retain(|id| id != &removed_id);
+                        mutated = true;
+                        true
+                    } else {
+                        false
+                    };
+                    results.push(json!({ "ok": true, "deleted": deleted }));
+                }
+                "rebind_chat_worldbook" => {
+                    let req_id = op
+                        .worldbook_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let req_name = op
+                        .worldbook_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let found_idx = req_id
+                        .and_then(|wid| catalog.worldbooks.iter().position(|w| w.id == wid))
+                        .or_else(|| {
+                            req_name.and_then(|wname| {
+                                let norm = normalize_wb_name(wname);
+                                catalog
+                                    .worldbooks
+                                    .iter()
+                                    .position(|w| normalize_wb_name(&w.name) == norm)
+                            })
+                        });
+
+                    if let Some(wb_idx) = found_idx {
+                        let wb_id = catalog.worldbooks[wb_idx].id.clone();
+                        let wb_name = catalog.worldbooks[wb_idx].name.clone();
+                        let ids = &mut catalog.sessions[session_idx].worldbook_ids;
+                        ids.retain(|id| id != &wb_id);
+                        ids.insert(0, wb_id.clone());
+                        mutated = true;
+                        results.push(json!({
+                            "ok": true,
+                            "id": wb_id,
+                            "name": wb_name,
+                        }));
+                    } else if let Some(wname) = req_name {
+                        let matches_card = catalog
+                            .cards
+                            .iter()
+                            .find(|c| c.id == card_id)
+                            .is_some_and(|c| card_matches_worldbook_name(c, wname));
+                        if matches_card {
+                            // Card-linked embedded lorebook: resolve cleanly without duplicating entries.
+                            results.push(json!({
+                                "ok": true,
+                                "id": "__card__",
+                                "name": wname,
+                                "embedded": true,
+                            }));
+                        } else {
+                            let wb_id = new_protocol_id("wb");
+                            catalog.worldbooks.push(Worldbook {
+                                id: wb_id.clone(),
+                                name: wname.to_string(),
+                                description: "由卡内脚本动态绑定".into(),
+                                scope_tag: "卡内动态生成".into(),
+                                tags: Vec::new(),
+                                enabled_globally: false,
+                                use_semantic: false,
+                                scan_depth: 8,
+                                max_entries: 32,
+                                max_chars: 24_000,
+                                entries: Vec::new(),
+                                updated_at: Utc::now().to_rfc3339(),
+                            });
+                            let ids = &mut catalog.sessions[session_idx].worldbook_ids;
+                            ids.retain(|id| id != &wb_id);
+                            ids.insert(0, wb_id.clone());
+                            mutated = true;
+                            results.push(json!({
+                                "ok": true,
+                                "id": wb_id,
+                                "name": wname,
+                                "created": true,
+                            }));
+                        }
+                    } else {
+                        results.push(json!({ "ok": false, "name": Value::Null }));
+                    }
+                }
+                "rebind_char_worldbooks" => {
+                    let req_names: Vec<String> = op
+                        .worldbook_names
+                        .clone()
+                        .unwrap_or_else(|| {
+                            op.worldbook_name
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| vec![s.to_string()])
+                                .unwrap_or_default()
+                        })
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+
+                    let mut next_ids: Vec<String> = Vec::new();
+                    let mut bound_names: Vec<String> = Vec::new();
+                    for wname in req_names {
+                        let norm = normalize_wb_name(&wname);
+                        if let Some(wb) = catalog
+                            .worldbooks
+                            .iter()
+                            .find(|w| normalize_wb_name(&w.name) == norm)
+                        {
+                            if !next_ids.iter().any(|id| id == &wb.id) {
+                                next_ids.push(wb.id.clone());
+                            }
+                            bound_names.push(wb.name.clone());
+                        } else if catalog
+                            .cards
+                            .iter()
+                            .find(|c| c.id == card_id)
+                            .is_some_and(|c| card_matches_worldbook_name(c, &wname))
+                        {
+                            bound_names.push(wname);
+                        } else {
+                            let wb_id = new_protocol_id("wb");
+                            catalog.worldbooks.push(Worldbook {
+                                id: wb_id.clone(),
+                                name: wname.clone(),
+                                description: "由卡内脚本动态绑定".into(),
+                                scope_tag: "卡内动态生成".into(),
+                                tags: Vec::new(),
+                                enabled_globally: false,
+                                use_semantic: false,
+                                scan_depth: 8,
+                                max_entries: 32,
+                                max_chars: 24_000,
+                                entries: Vec::new(),
+                                updated_at: Utc::now().to_rfc3339(),
+                            });
+                            next_ids.push(wb_id);
+                            bound_names.push(wname);
+                        }
+                    }
+                    if catalog.sessions[session_idx].worldbook_ids != next_ids {
+                        catalog.sessions[session_idx].worldbook_ids = next_ids;
+                        mutated = true;
+                    }
+                    results.push(json!({ "ok": true, "names": bound_names }));
                 }
                 "get_entries" => {
                     if targets_card_embedded {
@@ -1388,13 +2084,31 @@ impl TheaterManager {
                                 .unwrap_or_else(|_| json!([])),
                         );
                     } else {
-                        // Fall back to card embedded lorebook if no standalone worldbook matches.
-                        let entries = catalog
-                            .cards
-                            .iter()
-                            .find(|c| c.id == card_id)
-                            .map(|c| c.lorebook.clone())
-                            .unwrap_or_default();
+                        // Fall back to card embedded lorebook when no specific independent
+                        // worldbook ID was requested AND either no name was given or the name
+                        // matches `card.name` or `card.linked_worldbooks`.
+                        let has_explicit_id = op
+                            .worldbook_id
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty());
+                        let entries = if has_explicit_id {
+                            Vec::new()
+                        } else {
+                            catalog
+                                .cards
+                                .iter()
+                                .find(|c| c.id == card_id)
+                                .filter(|c| {
+                                    op.worldbook_name
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(|n| card_matches_worldbook_name(c, n))
+                                        .unwrap_or(true)
+                                })
+                                .map(|c| c.lorebook.clone())
+                                .unwrap_or_default()
+                        };
                         results.push(serde_json::to_value(entries).unwrap_or_else(|_| json!([])));
                     }
                 }
@@ -1404,23 +2118,7 @@ impl TheaterManager {
 
                     if targets_card_embedded {
                         if let Some(card) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
-                            for patch in &patches {
-                                let target_id = patch
-                                    .get("id")
-                                    .or_else(|| patch.get("uid"))
-                                    .map(value_to_scalar_string);
-                                let target_name = patch
-                                    .get("name")
-                                    .or_else(|| patch.get("comment"))
-                                    .and_then(Value::as_str);
-                                if let Some(entry) = card.lorebook.iter_mut().find(|e| {
-                                    target_id.as_deref().is_some_and(|id| !id.is_empty() && e.id == id)
-                                        || target_name.is_some_and(|n| !n.is_empty() && e.name == n)
-                                }) {
-                                    patch_lorebook_entry(entry, patch);
-                                    updated_count += 1;
-                                }
-                            }
+                            updated_count = upsert_lorebook_entries(&mut card.lorebook, &patches);
                         }
                     } else if let Some(wb_idx) = resolve_target_worldbook_index(
                         &catalog,
@@ -1428,43 +2126,33 @@ impl TheaterManager {
                         op.worldbook_id.as_deref(),
                         op.worldbook_name.as_deref(),
                     ) {
-                        for patch in &patches {
-                            let target_id = patch
-                                .get("id")
-                                .or_else(|| patch.get("uid"))
-                                .map(value_to_scalar_string);
-                            let target_name = patch
-                                .get("name")
-                                .or_else(|| patch.get("comment"))
-                                .and_then(Value::as_str);
-                            if let Some(entry) = catalog.worldbooks[wb_idx].entries.iter_mut().find(|e| {
-                                target_id.as_deref().is_some_and(|id| !id.is_empty() && e.id == id)
-                                    || target_name.is_some_and(|n| !n.is_empty() && e.name == n)
-                            }) {
-                                patch_lorebook_entry(entry, patch);
-                                updated_count += 1;
-                            }
-                        }
+                        updated_count = upsert_lorebook_entries(
+                            &mut catalog.worldbooks[wb_idx].entries,
+                            &patches,
+                        );
                         if updated_count > 0 {
                             catalog.worldbooks[wb_idx].updated_at = Utc::now().to_rfc3339();
                         }
-                    } else if let Some(card) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
-                        // Fall back to embedded card lorebook when no standalone worldbook matches.
-                        for patch in &patches {
-                            let target_id = patch
-                                .get("id")
-                                .or_else(|| patch.get("uid"))
-                                .map(value_to_scalar_string);
-                            let target_name = patch
-                                .get("name")
-                                .or_else(|| patch.get("comment"))
-                                .and_then(Value::as_str);
-                            if let Some(entry) = card.lorebook.iter_mut().find(|e| {
-                                target_id.as_deref().is_some_and(|id| !id.is_empty() && e.id == id)
-                                    || target_name.is_some_and(|n| !n.is_empty() && e.name == n)
-                            }) {
-                                patch_lorebook_entry(entry, patch);
-                                updated_count += 1;
+                    } else if op
+                        .worldbook_id
+                        .as_deref()
+                        .map(str::trim)
+                        .is_none_or(str::is_empty)
+                    {
+                        // Fall back to embedded card lorebook ONLY when no explicit unmatched
+                        // standalone worldbook name was requested (matches `card.name` or
+                        // `card.linked_worldbooks`).
+                        if let Some(card) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
+                            let name_matches_card = op
+                                .worldbook_name
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|n| card_matches_worldbook_name(card, n))
+                                .unwrap_or(true);
+                            if name_matches_card {
+                                updated_count =
+                                    upsert_lorebook_entries(&mut card.lorebook, &patches);
                             }
                         }
                     }
@@ -1512,6 +2200,8 @@ impl TheaterManager {
                                 id: wb_id.clone(),
                                 name: wb_name,
                                 description: "由卡内脚本动态创建".into(),
+                                scope_tag: "卡内动态生成".into(),
+                                tags: Vec::new(),
                                 enabled_globally: false,
                                 use_semantic: false,
                                 scan_depth: 8,
@@ -1553,16 +2243,25 @@ impl TheaterManager {
                             if deleted > 0 {
                                 catalog.worldbooks[wb_idx].updated_at = Utc::now().to_rfc3339();
                             }
-                        } else if let Some(card) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
-                            let name_matches_card = op
-                                .worldbook_name
-                                .as_deref()
-                                .map(|n| normalize_wb_name(n) == normalize_wb_name(&card.name))
-                                .unwrap_or(true);
-                            if name_matches_card {
-                                let before = card.lorebook.len();
-                                card.lorebook.retain(|e| !ids_to_remove.contains(&e.id));
-                                deleted = before.saturating_sub(card.lorebook.len());
+                        } else if op
+                            .worldbook_id
+                            .as_deref()
+                            .map(str::trim)
+                            .is_none_or(str::is_empty)
+                        {
+                            if let Some(card) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
+                                let name_matches_card = op
+                                    .worldbook_name
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(|n| card_matches_worldbook_name(card, n))
+                                    .unwrap_or(true);
+                                if name_matches_card {
+                                    let before = card.lorebook.len();
+                                    card.lorebook.retain(|e| !ids_to_remove.contains(&e.id));
+                                    deleted = before.saturating_sub(card.lorebook.len());
+                                }
                             }
                         }
                     }
@@ -1587,7 +2286,9 @@ impl TheaterManager {
         drop(catalog);
 
         if mutated {
-            self.mark_catalog_dirty();
+            self.mark_card_dirty(&card_id);
+            self.mark_session_dirty(session_id);
+            self.mark_meta_dirty();
         }
 
         Ok(json!({
@@ -1599,16 +2300,299 @@ impl TheaterManager {
         }))
     }
 
+    /// Handles `/ruby ... read` (and `RPC~read~...`) by searching:
+    /// (a) active branch `TheaterBranchPersonaState.entries` (`output_key`/`title`/`extra_keys`),
+    /// (b) session-mounted standalone worldbooks, and
+    /// (c) embedded `card.lorebook` entries matching `keys` or `name`.
+    fn bridge_ruby_read(&self, session_id: &str, req: &RubyCommandRequest) -> Result<String> {
+        let key = req.key.as_deref().unwrap_or("").trim();
+        if key.is_empty() {
+            return Ok(if req.all || req.is_rpc {
+                "[]".into()
+            } else if req.json {
+                "null".into()
+            } else {
+                String::new()
+            });
+        }
+
+        let catalog = self.lock_catalog();
+        let session = catalog
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
+        let card = catalog.cards.iter().find(|c| c.id == session.card_id);
+        let branch_state = session.resolve_branch_persona_state(session.active_leaf_id.as_deref());
+
+        let mut records: Vec<Value> = Vec::new();
+        let mut seen_uids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        // (a) Active branch persona dossier entries (highest priority: live RUBY writes & analyzer outputs).
+        for entry in &branch_state.entries {
+            let matched = entry.output_key.trim().eq_ignore_ascii_case(key)
+                || entry.title.trim().eq_ignore_ascii_case(key)
+                || entry
+                    .extra_keys
+                    .iter()
+                    .any(|ek| ek.trim().eq_ignore_ascii_case(key));
+            if matched && seen_uids.insert(entry.id.clone()) {
+                let mut all_keys = Vec::new();
+                if !entry.output_key.trim().is_empty() {
+                    all_keys.push(entry.output_key.clone());
+                }
+                all_keys.extend(entry.extra_keys.iter().cloned());
+                records.push(build_ruby_record_json(
+                    &entry.id,
+                    key,
+                    all_keys,
+                    &entry.title,
+                    &entry.content,
+                ));
+            }
+        }
+
+        // Helper to scan a slice of LorebookEntry, preferring enabled entries before disabled ones.
+        let mut push_lore_matches = |entries: &[LorebookEntry]| {
+            for want_enabled in [true, false] {
+                for entry in entries {
+                    if entry.enabled != want_enabled {
+                        continue;
+                    }
+                    if lorebook_entry_matches_ruby_key(entry, key)
+                        && seen_uids.insert(entry.id.clone())
+                    {
+                        records.push(build_ruby_record_json(
+                            &entry.id,
+                            key,
+                            entry.keys.clone(),
+                            &entry.name,
+                            &entry.content,
+                        ));
+                    }
+                }
+            }
+        };
+
+        // (b) Session-mounted standalone worldbooks.
+        let active_wbs = collect_active_worldbooks(&catalog, session, card);
+        for wb in &active_wbs {
+            push_lore_matches(&wb.entries);
+        }
+
+        // (c) Embedded `card.lorebook` entries (resolves Turn-0 baselines such as `设定·性奴从属状态_开局`).
+        if let Some(c) = card {
+            push_lore_matches(&c.lorebook);
+        }
+
+        if req.all {
+            if req.json || req.is_rpc {
+                return Ok(serde_json::to_string(&records).unwrap_or_else(|_| "[]".into()));
+            }
+            let joined = records
+                .iter()
+                .filter_map(|r| r["content"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            return Ok(joined);
+        }
+
+        if let Some(first) = records.first() {
+            if req.json || req.is_rpc {
+                Ok(serde_json::to_string(first).unwrap_or_else(|_| "null".into()))
+            } else {
+                Ok(first["content"].as_str().unwrap_or("").to_string())
+            }
+        } else if req.is_rpc {
+            Ok("[]".into())
+        } else if req.json {
+            Ok("null".into())
+        } else {
+            Ok(String::new())
+        }
+    }
+
+    /// Handles `/ruby ... write`, `/ruby key=... <raw_yaml>`, and `RPC~write~...`
+    /// by upserting into the active branch's `TheaterBranchPersonaState.entries`.
+    fn bridge_ruby_write(&self, session_id: &str, req: &RubyCommandRequest) -> Result<String> {
+        let key = req.key.as_deref().unwrap_or("").trim();
+        if key.is_empty() {
+            return Ok(json!({
+                "ok": false,
+                "error": "RUBY write requires a non-empty key",
+            })
+            .to_string());
+        }
+        let content = req.data.clone().unwrap_or_default();
+        let comment = req
+            .comment
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        let uid = {
+            let mut catalog = self.lock_catalog();
+            let session_idx = catalog
+                .sessions
+                .iter()
+                .position(|s| s.id == session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            catalog.sessions[session_idx].ensure_story_tree();
+            let card_id = catalog.sessions[session_idx].card_id.clone();
+            let matching_task_id = catalog.sessions[session_idx]
+                .persona_analyzer_config
+                .as_ref()
+                .or_else(|| {
+                    catalog
+                        .cards
+                        .iter()
+                        .find(|c| c.id == card_id)
+                        .and_then(|c| c.ruby_analyzer_config.as_ref())
+                })
+                .and_then(|cfg| {
+                    cfg.tasks.iter().find(|t| {
+                        t.output_key.trim().eq_ignore_ascii_case(key)
+                            || t.display_name.trim().eq_ignore_ascii_case(key)
+                    })
+                })
+                .map(|t| t.id.clone());
+
+            let session = &mut catalog.sessions[session_idx];
+            let leaf_id = session
+                .active_leaf_id
+                .clone()
+                .unwrap_or_else(|| "__root__".to_string());
+            let mut state = session.resolve_branch_persona_state(Some(leaf_id.as_str()));
+            let now_ts = ruby_unix_now_secs();
+
+            let entry_uid = if let Some(existing) = state.entries.iter_mut().find(|e| {
+                e.output_key.trim().eq_ignore_ascii_case(key)
+                    || e.title.trim().eq_ignore_ascii_case(key)
+                    || e.extra_keys
+                        .iter()
+                        .any(|ek| ek.trim().eq_ignore_ascii_case(key))
+            }) {
+                existing.content = content;
+                if let Some(c) = comment {
+                    existing.title = c;
+                }
+                if let Some(constant) = req.constant {
+                    existing.constant = constant;
+                }
+                if let Some(disable) = req.disable {
+                    existing.enabled = !disable;
+                }
+                if let Some(order) = req.order {
+                    existing.order = order;
+                }
+                if let Some(depth) = req.depth {
+                    existing.depth_override = Some(depth);
+                }
+                existing.updated_at = now_ts;
+                existing.source_node_id = Some(leaf_id.clone());
+                existing.id.clone()
+            } else {
+                let id = new_protocol_id("dossier");
+                let entry = TheaterPersonaDossierEntry {
+                    id: id.clone(),
+                    task_id: matching_task_id.unwrap_or_else(|| format!("ruby_write_{key}")),
+                    output_key: key.to_string(),
+                    title: comment.unwrap_or_else(|| key.to_string()),
+                    content,
+                    extra_keys: Vec::new(),
+                    group: "active".into(),
+                    enabled: !req.disable.unwrap_or(false),
+                    constant: req.constant.unwrap_or(true),
+                    depth_override: req.depth,
+                    order: req.order.unwrap_or(100),
+                    updated_at: now_ts,
+                    source_node_id: Some(leaf_id.clone()),
+                    sanitized_hits: 0,
+                };
+                state.entries.push(entry);
+                id
+            };
+
+            session.set_branch_persona_state(&leaf_id, state);
+            session.updated_at = Utc::now().to_rfc3339();
+            entry_uid
+        };
+
+        self.mark_session_dirty(session_id);
+        Ok(json!({
+            "ok": true,
+            "uid": uid,
+            "key": key,
+        })
+        .to_string())
+    }
+
+    /// Handles `/ruby reload` by re-syncing `session.persona_analyzer_config` from `card.ruby_analyzer_config`.
+    fn bridge_ruby_reload(&self, session_id: &str) -> Result<String> {
+        let task_count = {
+            let mut catalog = self.lock_catalog();
+            let session_idx = catalog
+                .sessions
+                .iter()
+                .position(|s| s.id == session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            let card_id = catalog.sessions[session_idx].card_id.clone();
+            let card_cfg = catalog
+                .cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .and_then(|c| c.ruby_analyzer_config.clone());
+
+            let session = &mut catalog.sessions[session_idx];
+            if let Some(cfg) = card_cfg {
+                let count = cfg.tasks.len();
+                session.persona_analyzer_config = Some(cfg);
+                session.persona_analyzer_enabled = true;
+                session.updated_at = Utc::now().to_rfc3339();
+                count
+            } else {
+                session
+                    .persona_analyzer_config
+                    .as_ref()
+                    .map(|c| c.tasks.len())
+                    .unwrap_or(0)
+            }
+        };
+
+        self.mark_session_dirty(session_id);
+        Ok(json!({
+            "ok": true,
+            "taskCount": task_count,
+        })
+        .to_string())
+    }
+
     /// Synchronous core of slash pipeline evaluation serialized under `SessionInFlightGuard`.
     pub fn execute_slash_sync(
         self: &Arc<Self>,
         session_id: &str,
         command: &str,
     ) -> Result<crate::service::performance::SlashEvalOutcome> {
+        self.execute_slash_sync_with_config(session_id, command, None)
+    }
+
+    fn execute_slash_sync_with_config(
+        self: &Arc<Self>,
+        session_id: &str,
+        command: &str,
+        config: Option<&RuntimeConfig>,
+    ) -> Result<crate::service::performance::SlashEvalOutcome> {
         let _flight_guard = self.acquire_session_flight(session_id)?;
+        let active_profile = self.resolve_active_profile_label(session_id, config);
         struct ManagerSlashHost<'a> {
             manager: &'a TheaterManager,
             session_id: &'a str,
+            active_profile: String,
         }
         impl SlashExecutionHost for ManagerSlashHost<'_> {
             fn get_var(&mut self, scope: &str, key: &str) -> Result<String> {
@@ -1671,18 +2655,40 @@ impl TheaterManager {
                 )?;
                 Ok(res["results"][0]["changed"].as_u64().unwrap_or(0) as usize)
             }
+            fn exec_ruby(&mut self, req: &RubyCommandRequest) -> Result<Option<String>> {
+                match req.action {
+                    RubyAction::Read => self.manager.bridge_ruby_read(self.session_id, req).map(Some),
+                    RubyAction::Write => self.manager.bridge_ruby_write(self.session_id, req).map(Some),
+                    RubyAction::Reload => self.manager.bridge_ruby_reload(self.session_id).map(Some),
+                    RubyAction::Run => Ok(None),
+                }
+            }
+            fn get_active_profile(&mut self) -> Result<String> {
+                Ok(self.active_profile.clone())
+            }
+            fn upsert_prompt_injection(&mut self, entry: &SlashPromptInjection) -> Result<usize> {
+                Ok(self
+                    .manager
+                    .upsert_session_ephemeral_injection(self.session_id, entry.clone()))
+            }
+            fn flush_prompt_injections(&mut self, id: Option<&str>) -> Result<usize> {
+                Ok(self
+                    .manager
+                    .flush_session_ephemeral_injections(self.session_id, id))
+            }
         }
 
         let mut host = ManagerSlashHost {
             manager: self,
             session_id,
+            active_profile,
         };
         evaluate_slash_pipeline(command, &mut host)
     }
 
     /// Executes a bounded ST Slash Command pipeline serialized through `SessionInFlightGuard`.
-    /// Synchronous variable/hide steps run immediately under the guard; queued `/send` or `/trigger`
-    /// steps optionally invoke `send_turn_with_parent` / `continue_node` cleanly without interleaving.
+    /// Synchronous variable/hide/ruby read-write-reload steps run immediately under the guard;
+    /// async `/ruby run` and queued `/send` or `/trigger` steps execute cleanly afterward.
     #[allow(clippy::too_many_arguments)]
     pub async fn execute_slash_command(
         self: &Arc<Self>,
@@ -1694,9 +2700,20 @@ impl TheaterManager {
         repo: &Arc<dyn MemoryRepo>,
         event_bus: &EventBus,
     ) -> Result<Value> {
-        let outcome = self.execute_slash_sync(session_id, command)?;
+        let mut outcome = self.execute_slash_sync_with_config(session_id, command, Some(config))?;
         if outcome.variables_mutated || outcome.messages_mutated {
             self.flush_catalog_now()?;
+        }
+
+        if !outcome.ruby_runs.is_empty() {
+            for ruby_req in &outcome.ruby_runs {
+                let run_val = self
+                    .run_ruby_tasks_by_specs(session_id, &ruby_req.tasks, config, event_bus)
+                    .await?;
+                outcome.pipe_output = serde_json::to_string(&run_val).unwrap_or_else(|_| {
+                    json!({ "ok": false, "summary": "序列化 RUBY 结果失败", "tasks": [] }).to_string()
+                });
+            }
         }
 
         let mut turn_response: Option<Value> = None;
@@ -1715,12 +2732,18 @@ impl TheaterManager {
                 .join("\n\n");
 
             if !combined_send.trim().is_empty() {
+                let mut merged_d0 = outcome.d0_injections.clone();
+                merged_d0.extend(self.consume_ephemeral_session_injections_for_turn(session_id));
+                let extra_d0 = (!merged_d0.is_empty()).then_some(merged_d0);
                 let res = self
-                    .send_turn_with_parent(
+                    .send_turn_with_extras(
                         session_id,
                         &combined_send,
                         None,
                         None,
+                        None,
+                        None,
+                        extra_d0,
                         config,
                         local_e5,
                         repo,
@@ -1739,6 +2762,7 @@ impl TheaterManager {
         let session = self.get_session(session_id)?;
         let queued_send_texts: Vec<String> =
             outcome.queued_sends.iter().map(|s| s.text.clone()).collect();
+        let active_injections = self.list_session_ephemeral_injections(session_id);
 
         Ok(json!({
             "pipeOutput": outcome.pipe_output,
@@ -1749,6 +2773,9 @@ impl TheaterManager {
             "variablesMutated": outcome.variables_mutated,
             "messagesMutated": outcome.messages_mutated,
             "unsupportedCommands": outcome.unsupported_commands,
+            "d0Injections": outcome.d0_injections,
+            "bgmDirectives": outcome.bgm_directives,
+            "ephemeralInjections": active_injections,
             "session": session,
             "turnResponse": turn_response,
         }))
@@ -2071,7 +3098,7 @@ impl TheaterManager {
 
             let cloned = preset.clone();
             if changed {
-                self.mark_catalog_dirty();
+                self.mark_preset_dirty(&cloned.id);
             }
             (cloned, changed)
         };
@@ -2164,11 +3191,15 @@ impl TheaterManager {
                 };
 
             let mut any_mutated = false;
+            let mut card_mutated = false;
+            let mut preset_mutated = false;
+            let mut global_mutated = false;
             for raw in regexes {
                 let mut matched = false;
                 if let Some(card) = catalog.cards.iter_mut().find(|c| c.id == card_id) {
                     if apply_patch_to_list(&mut card.regex_scripts, raw) {
                         any_mutated = true;
+                        card_mutated = true;
                         matched = true;
                     }
                 }
@@ -2177,6 +3208,7 @@ impl TheaterManager {
                         if let Some(preset) = catalog.presets.iter_mut().find(|p| p.id == pid) {
                             if apply_patch_to_list(&mut preset.regex_scripts, raw) {
                                 any_mutated = true;
+                                preset_mutated = true;
                                 matched = true;
                             }
                         }
@@ -2184,11 +3216,22 @@ impl TheaterManager {
                 }
                 if !matched && apply_patch_to_list(&mut catalog.regex_scripts, raw) {
                     any_mutated = true;
+                    global_mutated = true;
                 }
             }
 
             if any_mutated {
-                self.mark_catalog_dirty();
+                if card_mutated {
+                    self.mark_card_dirty(&card_id);
+                }
+                if preset_mutated {
+                    if let Some(pid) = preset_id.as_deref() {
+                        self.mark_preset_dirty(pid);
+                    }
+                }
+                if global_mutated {
+                    self.mark_meta_dirty();
+                }
             }
             let card_clone = catalog.cards.iter().find(|c| c.id == card_id).cloned();
             let preset_clone = preset_id
@@ -2325,7 +3368,7 @@ mod tests {
                         hidden: None,
                         stat_data: None,
                         messages: Some(vec![
-                            json!({ "role": "user", "message": "推开旅店大门" }),
+                            json!({ "role": "user", "name": "白石傲天", "message": "推开旅店大门" }),
                             json!({ "role": "assistant", "message": "暖黄的壁炉光迎面扑来。" }),
                         ]),
                     },
@@ -2361,6 +3404,7 @@ mod tests {
         assert_eq!(all_msgs.len(), 3);
         assert_eq!(all_msgs[0]["hidden"].as_bool(), Some(true));
         assert_eq!(all_msgs[1]["role"].as_str(), Some("user"));
+        assert_eq!(all_msgs[1]["name"].as_str(), Some("白石傲天"));
         assert_eq!(all_msgs[2]["message"].as_str(), Some("暖黄的壁炉光迎面扑来。"));
 
         // Edit the newest floor and then delete it.
@@ -2424,6 +3468,7 @@ mod tests {
                     op: "create_entries".into(),
                     worldbook_name: Some("旅途设定集".into()),
                     worldbook_id: None,
+                    worldbook_names: None,
                     entries: Some(vec![json!({
                         "id": "entry_clocktower",
                         "name": "钟楼密室",
@@ -2451,6 +3496,7 @@ mod tests {
                     op: "set_entries".into(),
                     worldbook_name: Some("旅途设定集".into()),
                     worldbook_id: None,
+                    worldbook_names: None,
                     entries: Some(vec![json!({
                         "id": "entry_clocktower",
                         "content": format!("钟楼设定第 {i} 版")
@@ -2485,6 +3531,7 @@ mod tests {
                     op: "get_entries".into(),
                     worldbook_name: Some("旅途设定集".into()),
                     worldbook_id: None,
+                    worldbook_names: None,
                     entries: None,
                     entry_ids: None,
                 }],
@@ -2520,6 +3567,7 @@ mod tests {
                     op: "get_entries".into(),
                     worldbook_name: Some("旅途设定集".into()),
                     worldbook_id: None,
+                    worldbook_names: None,
                     entries: None,
                     entry_ids: None,
                 }],
@@ -2639,6 +3687,7 @@ mod tests {
                     op: "get_char_worldbook_names".into(),
                     worldbook_name: None,
                     worldbook_id: None,
+                    worldbook_names: None,
                     entries: None,
                     entry_ids: None,
                 }],
@@ -2654,6 +3703,7 @@ mod tests {
                     op: "set_entries".into(),
                     worldbook_name: Some(primary.to_string()),
                     worldbook_id: None,
+                    worldbook_names: None,
                     entries: Some(vec![
                         json!({ "name": "路线A专属规则", "enabled": false }),
                         json!({ "name": "路线B专属规则", "enabled": true }),
@@ -2763,6 +3813,875 @@ mod tests {
             .unwrap();
         assert!(!rx_after.enabled);
         assert_eq!(rx_after.replace_string, "baz");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lorebook_bridge_preserves_all_12_st_fields_and_does_not_clobber_card_lorebook_on_unmatched_name() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_wb_st12_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+
+        let mut card: crate::domain::stage::CharacterCard = serde_json::from_value(json!({
+            "id": "card_st12",
+            "name": "测试角色卡",
+            "description": "desc",
+            "firstMes": "hello",
+            "lorebook": [
+                {
+                    "id": "e1",
+                    "name": "卡内词条",
+                    "keys": ["触发"],
+                    "content": "原始内容",
+                    "enabled": true
+                }
+            ]
+        }))
+        .unwrap();
+        card = mgr.save_authored_card(card, None).unwrap();
+        let session = mgr.create_session(&card.id, None, None).unwrap();
+
+        // 1. set_entries targeting an UNMATCHED standalone worldbook name MUST NOT overwrite card.lorebook
+        let noop_res = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![LorebookBatchOp {
+                    op: "set_entries".into(),
+                    worldbook_name: Some("不存在的独立世界书".into()),
+                    worldbook_id: None,
+                    worldbook_names: None,
+                    entries: Some(vec![json!({
+                        "id": "e1",
+                        "content": "不应被覆盖"
+                    })]),
+                    entry_ids: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(noop_res["results"][0]["updated"], json!(0));
+        let card_check = mgr
+            .lock_catalog()
+            .cards
+            .iter()
+            .find(|c| c.id == card.id)
+            .cloned()
+            .unwrap();
+        assert_eq!(card_check.lorebook[0].content, "原始内容");
+
+        // 2. Patching card lorebook explicitly with all 12 ST fields preserves every single one
+        let patch_res = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![LorebookBatchOp {
+                    op: "set_entries".into(),
+                    worldbook_name: Some("__card__".into()),
+                    worldbook_id: None,
+                    worldbook_names: None,
+                    entries: Some(vec![json!({
+                        "id": "e1",
+                        "selectiveLogic": 3,
+                        "excludeRecursion": true,
+                        "caseSensitive": true,
+                        "matchWholeWords": true,
+                        "scanDepth": 6,
+                        "sticky": 4,
+                        "cooldown": 3,
+                        "delay": 2,
+                        "useProbability": true,
+                        "probability": 75,
+                        "group": "weather_group",
+                        "groupWeight": 250
+                    })]),
+                    entry_ids: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(patch_res["results"][0]["updated"], json!(1));
+        let updated_entry = mgr
+            .lock_catalog()
+            .cards
+            .iter()
+            .find(|c| c.id == card.id)
+            .unwrap()
+            .lorebook[0]
+            .clone();
+        assert_eq!(
+            updated_entry.selective_logic,
+            crate::domain::stage::LorebookSelectiveLogic::AndAll
+        );
+        assert!(updated_entry.exclude_recursion);
+        assert!(updated_entry.case_sensitive);
+        assert!(updated_entry.match_whole_words);
+        assert_eq!(updated_entry.scan_depth, Some(6));
+        assert_eq!(updated_entry.sticky, Some(4));
+        assert_eq!(updated_entry.cooldown, Some(3));
+        assert_eq!(updated_entry.delay, Some(2));
+        assert!(updated_entry.use_probability);
+        assert_eq!(updated_entry.probability, 75);
+        assert_eq!(updated_entry.group, "weather_group");
+        assert_eq!(updated_entry.group_weight, 250);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stateful_greeting_cbs_and_persona_truth_source_stay_synchronized() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_persona_cbs_test_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+
+        // Save a custom default persona so PERSONA_CARD_NATIVE_ID resolves to it (NOT hardcoded "旅人").
+        let custom_persona = mgr
+            .save_persona(crate::domain::stage::UserPersona {
+                id: "persona_custom_1".into(),
+                name: "林澄".into(),
+                description: "测试主角".into(),
+                avatar_path: None,
+                updated_at: String::new(),
+            })
+            .unwrap();
+        mgr.set_default_persona(&custom_persona.id).unwrap();
+
+        let card_json = json!({
+            "id": "card_cbs_greeting",
+            "name": "灰之魔女",
+            "description": "d",
+            "firstMes": "{{setvar::chapter::1}}{{setglobalvar::world_seed::ash}}你好，{{user}}！当前地点：{{get_message_variable::stat_data.世界.地点}}",
+            "alternateGreetings": [
+                "{{setvar::chapter::2}}二号开场，{{user}}（地点：{{get_message_variable::stat_data.世界.地点}}）"
+            ],
+            "lorebook": [
+                {
+                    "id": "init_1",
+                    "name": "[InitVar]",
+                    "keys": [],
+                    "content": "世界:\n  地点: 雾港钟楼\n",
+                    "enabled": false
+                }
+            ]
+        });
+        let card: crate::domain::stage::CharacterCard = serde_json::from_value(card_json).unwrap();
+        let card = mgr.save_authored_card(card, None).unwrap();
+
+        // 1. create_session runs stateful CBS: reads init_stat_data, writes local_vars & global_vars!
+        let session = mgr.create_session(&card.id, None, None).unwrap();
+        assert_eq!(
+            session.turns[0].beats[0].display_text,
+            "你好，林澄！当前地点：雾港钟楼"
+        );
+        assert_eq!(session.variables.get("chapter").map(String::as_str), Some("1"));
+        assert_eq!(
+            mgr.lock_catalog().global_vars.get("world_seed").map(String::as_str),
+            Some("ash")
+        );
+
+        // 2. Switch persona_id to PERSONA_CARD_NATIVE_ID ("__card_native__"): bridge_messages_batch
+        //    must still resolve persona name via resolve_effective_persona -> "林澄" (NOT "旅人").
+        mgr.update_session_narrative_meta(
+            &session.id,
+            Some(Some(crate::runtime::theater::PERSONA_CARD_NATIVE_ID.into())),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let swipe_res = mgr
+            .bridge_messages_batch(
+                &session.id,
+                vec![MessageBatchOp {
+                    op: "set".into(),
+                    range: None,
+                    message_id: Some(0),
+                    message_ids: None,
+                    message: None,
+                    role: None,
+                    swipe_id: Some(1),
+                    hidden: None,
+                    stat_data: None,
+                    messages: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            swipe_res["messages"][0]["message"].as_str(),
+            Some("二号开场，林澄（地点：雾港钟楼）")
+        );
+        let after_swipe = mgr.get_session(&session.id).unwrap();
+        assert_eq!(
+            after_swipe.variables.get("chapter").map(String::as_str),
+            Some("2")
+        );
+
+        // 3. Opener createChatMessages with explicit user name persists `card_persona_prefs`.
+        mgr.bridge_messages_batch(
+            &session.id,
+            vec![MessageBatchOp {
+                op: "create".into(),
+                range: None,
+                message_id: None,
+                message_ids: None,
+                message: None,
+                role: None,
+                swipe_id: None,
+                hidden: None,
+                stat_data: None,
+                messages: Some(vec![
+                    json!({ "role": "user", "name": "苏御", "message": "开始旅程" }),
+                    json!({ "role": "assistant", "message": "欢迎，苏御。" }),
+                ]),
+            }],
+        )
+        .unwrap();
+        {
+            let cat = mgr.lock_catalog();
+            let pref = cat
+                .card_persona_prefs
+                .get(&card.id)
+                .expect("card_persona_prefs must be persisted on opener createChatMessages");
+            assert_eq!(pref.user_name_override.as_deref(), Some("苏御"));
+        }
+
+        // 4. delete_persona must clean deleted persona_id out of `card_persona_prefs`.
+        mgr.update_session_narrative_meta(
+            &session.id,
+            Some(Some(custom_persona.id.clone())),
+            Some(None),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        mgr.delete_persona(&custom_persona.id).unwrap();
+        {
+            let cat = mgr.lock_catalog();
+            assert!(
+                !cat.card_persona_prefs
+                    .values()
+                    .any(|p| p.persona_id.as_deref() == Some(custom_persona.id.as_str())),
+                "delete_persona must prune deleted persona IDs from card_persona_prefs"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn execute_slash_command_exposes_roll_d0_injections_in_payload() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_roll_d0_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = Arc::new(TheaterManager::new(&root));
+        let session = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("RollTest"), None)
+            .unwrap();
+
+        let config = RuntimeConfig::default();
+        let embedder = LocalE5Embedder::new();
+        let repo: Arc<dyn MemoryRepo> = Arc::new(
+            crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory()
+                .unwrap(),
+        );
+        let (bus, _rx) = EventBus::new(16);
+
+        let res = mgr
+            .execute_slash_command(
+                &session.id,
+                "/roll 1d20+3 侦察",
+                false,
+                &config,
+                embedder,
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+
+        let d0 = res["d0Injections"]
+            .as_array()
+            .expect("d0Injections array must be present");
+        assert_eq!(d0.len(), 1);
+        let hint = d0[0].as_str().unwrap();
+        assert!(hint.contains("[掷骰检定 @D0]") && hint.contains("1d20+3（侦察）"));
+        assert_eq!(res["echoes"].as_array().map(Vec::len), Some(1));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ruby_slash_read_write_rpc_and_reload_resolve_embedded_and_branch_dossiers() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_ruby_test_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = Arc::new(TheaterManager::new(&root));
+
+        let mut card: crate::domain::stage::CharacterCard = serde_json::from_value(json!({
+            "id": "card_ruby_haitang_test",
+            "name": "海棠测试卡",
+            "description": "RUBY 测试卡",
+            "firstMes": "开场白内容。",
+            "lorebook": [
+                {
+                    "id": "lore_2",
+                    "name": "设定·性奴从属状态_开局",
+                    "keys": ["性奴从属"],
+                    "content": "顾海棠:\n  当前主人: 秦赢关\n",
+                    "enabled": true
+                }
+            ],
+            "rubyAnalyzerConfig": {
+                "enabledByDefault": true,
+                "cycleLength": 4,
+                "tasks": [
+                    {
+                        "id": "ruby_task_1",
+                        "enabled": true,
+                        "displayName": "性奴从属",
+                        "outputKey": "性奴从属",
+                        "promptTemplate": "输出从属状态"
+                    },
+                    {
+                        "id": "ruby_task_2",
+                        "enabled": true,
+                        "displayName": "电车改装店",
+                        "outputKey": "电车改装店_货架",
+                        "promptTemplate": "输出货架"
+                    }
+                ]
+            }
+        }))
+        .unwrap();
+        card = mgr.save_authored_card(card, None).unwrap();
+        let session = mgr.create_session(&card.id, Some("RubySession"), None).unwrap();
+
+        let config = RuntimeConfig::default();
+        let embedder = LocalE5Embedder::new();
+        let repo: Arc<dyn MemoryRepo> = Arc::new(
+            crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory()
+                .unwrap(),
+        );
+        let (bus, _rx) = EventBus::new(16);
+
+        // 1. Turn-0 `/ruby read` resolves embedded card lorebook by `keys` ("性奴从属" -> `lore_2`)
+        let read0 = mgr
+            .execute_slash_command(
+                &session.id,
+                r#"/ruby key="性奴从属" json=true read"#,
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        let rec0: Value = serde_json::from_str(read0["pipeOutput"].as_str().unwrap()).unwrap();
+        assert_eq!(rec0["uid"].as_str(), Some("lore_2"));
+        assert_eq!(rec0["key"].as_str(), Some("性奴从属"));
+        assert_eq!(rec0["keys"][0].as_str(), Some("性奴从属"));
+        assert_eq!(rec0["name"].as_str(), Some("设定·性奴从属状态_开局"));
+        assert!(rec0["content"].as_str().unwrap().contains("顾海棠"));
+
+        // 2. Missing key returns "null" for `json=true read` and "[]" for `RPC~read` / `all=true`
+        let miss_json = mgr
+            .execute_slash_command(
+                &session.id,
+                r#"/ruby key="不存在的键" json=true read"#,
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        assert_eq!(miss_json["pipeOutput"].as_str(), Some("null"));
+
+        let miss_rpc = mgr
+            .execute_slash_command(
+                &session.id,
+                "/ruby RPC~read~key64=%E4%B8%8D%E5%AD%98%E5%9C%A8~book=chat~strict=true~json=true~raw=true",
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        assert_eq!(miss_rpc["pipeOutput"].as_str(), Some("[]"));
+
+        // 3. `/ruby RPC~write~key64=...~data=...` writes to active branch dossier and reads back via RPC~read
+        let rpc_write = mgr
+            .execute_slash_command(
+                &session.id,
+                "/ruby RPC~write~key64=%E7%94%B5%E8%BD%A6%E6%94%B9%E8%A3%85%E5%BA%97~data=%E8%B4%A7%E6%9E%B6%3A%20%E7%94%B5%E6%B1%A0A~chatId=c1~book=chat~strict=true~constant=false~disable=true~order=850",
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        let w_res: Value = serde_json::from_str(rpc_write["pipeOutput"].as_str().unwrap()).unwrap();
+        assert_eq!(w_res["ok"].as_bool(), Some(true));
+        assert_eq!(w_res["key"].as_str(), Some("电车改装店"));
+        assert!(!w_res["uid"].as_str().unwrap().is_empty());
+
+        let rpc_read = mgr
+            .execute_slash_command(
+                &session.id,
+                "/ruby RPC~read~key64=%E7%94%B5%E8%BD%A6%E6%94%B9%E8%A3%85%E5%BA%97~chatId=c1~book=chat~strict=true~json=true~raw=true",
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        let r_res: Value = serde_json::from_str(rpc_read["pipeOutput"].as_str().unwrap()).unwrap();
+        assert_eq!(r_res["keys"][0].as_str(), Some("电车改装店"));
+        assert_eq!(r_res["content"].as_str(), Some("货架: 电池A"));
+
+        // 4. Shorthand raw YAML write overrides Turn-0 baseline on `read`, while `all=true` returns both
+        let yaml_write = mgr
+            .execute_slash_command(
+                &session.id,
+                "/ruby key=\"性奴从属\" 顾海棠:\n  当前主人: 更新后主人",
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        let yw_res: Value = serde_json::from_str(yaml_write["pipeOutput"].as_str().unwrap()).unwrap();
+        assert_eq!(yw_res["ok"].as_bool(), Some(true));
+
+        let read_all = mgr
+            .execute_slash_command(
+                &session.id,
+                r#"/ruby key="性奴从属" json=true all=true read"#,
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        let all_arr: Vec<Value> =
+            serde_json::from_str(read_all["pipeOutput"].as_str().unwrap()).unwrap();
+        assert_eq!(all_arr.len(), 2);
+        assert!(all_arr[0]["content"].as_str().unwrap().contains("更新后主人"));
+        assert!(all_arr[1]["content"].as_str().unwrap().contains("秦赢关"));
+
+        // 5. `/ruby reload` re-syncs `session.persona_analyzer_config` from `card.ruby_analyzer_config`
+        {
+            let mut cat = mgr.lock_catalog();
+            let s = cat.sessions.iter_mut().find(|s| s.id == session.id).unwrap();
+            s.persona_analyzer_config = None;
+            s.persona_analyzer_enabled = false;
+        }
+        let reload_res = mgr
+            .execute_slash_command(
+                &session.id,
+                "/ruby json=true reload",
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        let rl_json: Value =
+            serde_json::from_str(reload_res["pipeOutput"].as_str().unwrap()).unwrap();
+        assert_eq!(rl_json["ok"].as_bool(), Some(true));
+        assert_eq!(rl_json["taskCount"].as_u64(), Some(2));
+        let refreshed = mgr.get_session(&session.id).unwrap();
+        assert!(refreshed.persona_analyzer_enabled);
+        assert_eq!(
+            refreshed
+                .persona_analyzer_config
+                .as_ref()
+                .map(|c| c.tasks.len()),
+            Some(2)
+        );
+
+        // 6. `/ruby run` with unknown task returns structured `{ ok: false, tasks: [{ ok: false, reason }] }`
+        let run_missing = mgr
+            .execute_slash_command(
+                &session.id,
+                r#"/ruby task="不存在的任务" json=true run"#,
+                false,
+                &config,
+                embedder,
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        let run_json: Value =
+            serde_json::from_str(run_missing["pipeOutput"].as_str().unwrap()).unwrap();
+        assert_eq!(run_json["ok"].as_bool(), Some(false));
+        assert_eq!(run_json["tasks"][0]["ok"].as_bool(), Some(false));
+        assert!(run_json["tasks"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("未找到"));
+
+        // 7. Verify disk durability across manager reload
+        let reloaded = TheaterManager::new(&root);
+        let persisted = reloaded.get_session(&session.id).unwrap();
+        let state = persisted.resolve_branch_persona_state(persisted.active_leaf_id.as_deref());
+        assert!(state
+            .entries
+            .iter()
+            .any(|e| e.output_key == "电车改装店" && e.content == "货架: 电池A"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn worldbook_lifecycle_linked_card_fallback_and_set_entries_upsert() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_wb_lifecycle_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root);
+
+        // Card mimics `道家仙子美母` / `云霓素心传`: `card.name` != `linked_worldbooks[0]`.
+        let mut card: crate::domain::stage::CharacterCard = serde_json::from_value(json!({
+            "id": "card_linked_wb_test",
+            "name": "云霓素心传",
+            "description": "仙侠测试卡",
+            "firstMes": "开场白",
+            "linkedWorldbooks": ["【云霓素心宗】"],
+            "lorebook": [
+                {
+                    "id": "lore_7",
+                    "name": "开场白标题库",
+                    "keys": ["标题"],
+                    "content": "0: 入门篇",
+                    "enabled": true
+                }
+            ]
+        }))
+        .unwrap();
+        card = mgr.save_authored_card(card, None).unwrap();
+        let session = mgr.create_session(&card.id, None, None).unwrap();
+
+        // 1. `list_worldbook_names` and `get_chat_worldbook_name` include linked worldbook name
+        let list_and_chat = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![
+                    LorebookBatchOp {
+                        op: "list_worldbook_names".into(),
+                        worldbook_name: None,
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: None,
+                        entry_ids: None,
+                    },
+                    LorebookBatchOp {
+                        op: "get_chat_worldbook_name".into(),
+                        worldbook_name: None,
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: None,
+                        entry_ids: None,
+                    },
+                ],
+            )
+            .unwrap();
+        let names = list_and_chat["results"][0].as_array().unwrap();
+        assert!(names.iter().any(|v| v.as_str() == Some("【云霓素心宗】")));
+        assert_eq!(
+            list_and_chat["results"][1].as_str(),
+            Some("【云霓素心宗】")
+        );
+
+        // 2. `get_entries`, `set_entries` (including upsert!), `delete_entries` match `linked_worldbooks`
+        let linked_ops = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![
+                    LorebookBatchOp {
+                        op: "get_entries".into(),
+                        worldbook_name: Some("【云霓素心宗】".into()),
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: None,
+                        entry_ids: None,
+                    },
+                    LorebookBatchOp {
+                        op: "set_entries".into(),
+                        worldbook_name: Some("【云霓素心宗】".into()),
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: Some(vec![
+                            json!({ "id": "lore_7", "content": "0: 入门篇（已更新）" }),
+                            json!({
+                                "id": "lore_pushed_1",
+                                "name": "新增动态条目",
+                                "keys": ["动态"],
+                                "content": "由 updateWorldbookWith 推入",
+                                "enabled": true
+                            }),
+                        ]),
+                        entry_ids: None,
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(linked_ops["results"][0].as_array().unwrap().len(), 1);
+        assert_eq!(
+            linked_ops["results"][0][0]["name"].as_str(),
+            Some("开场白标题库")
+        );
+        assert_eq!(linked_ops["results"][1]["updated"].as_u64(), Some(2));
+        let card_lb = linked_ops["cardLorebook"].as_array().unwrap();
+        assert_eq!(card_lb.len(), 2);
+        assert!(card_lb
+            .iter()
+            .any(|e| e["id"] == "lore_pushed_1" && e["name"] == "新增动态条目"));
+
+        // Calling `create_worldbook` / `rebind_chat_worldbook` for the linked card book does NOT shadow `card.lorebook`
+        let linked_rebind = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![
+                    LorebookBatchOp {
+                        op: "create_worldbook".into(),
+                        worldbook_name: Some("【云霓素心宗】".into()),
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: None,
+                        entry_ids: None,
+                    },
+                    LorebookBatchOp {
+                        op: "rebind_chat_worldbook".into(),
+                        worldbook_name: Some("【云霓素心宗】".into()),
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: None,
+                        entry_ids: None,
+                    },
+                    LorebookBatchOp {
+                        op: "get_entries".into(),
+                        worldbook_name: Some("【云霓素心宗】".into()),
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: None,
+                        entry_ids: None,
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(linked_rebind["results"][0]["ok"].as_bool(), Some(true));
+        assert_eq!(linked_rebind["results"][1]["ok"].as_bool(), Some(true));
+        assert_eq!(linked_rebind["results"][2].as_array().unwrap().len(), 2);
+
+        // `delete_entries` via linked worldbook name removes the pushed entry
+        let del_res = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![LorebookBatchOp {
+                    op: "delete_entries".into(),
+                    worldbook_name: Some("【云霓素心宗】".into()),
+                    worldbook_id: None,
+                    worldbook_names: None,
+                    entries: None,
+                    entry_ids: Some(vec!["lore_pushed_1".into()]),
+                }],
+            )
+            .unwrap();
+        assert_eq!(del_res["results"][0]["deleted"].as_u64(), Some(1));
+        assert_eq!(del_res["cardLorebook"].as_array().unwrap().len(), 1);
+
+        // 3. `create_worldbook` (idempotent + mount) & `rebind_chat_worldbook` (sets primary on `session.worldbook_ids`)
+        let lifecycle = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![
+                    LorebookBatchOp {
+                        op: "create_worldbook".into(),
+                        worldbook_name: Some("独立书A".into()),
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: Some(vec![json!({
+                            "id": "a1",
+                            "name": "条目A1",
+                            "content": "内容A1"
+                        })]),
+                        entry_ids: None,
+                    },
+                    LorebookBatchOp {
+                        op: "create_worldbook".into(),
+                        worldbook_name: Some("独立书A".into()),
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: None,
+                        entry_ids: None,
+                    },
+                    LorebookBatchOp {
+                        op: "rebind_chat_worldbook".into(),
+                        worldbook_name: Some("独立书B".into()),
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: None,
+                        entry_ids: None,
+                    },
+                    LorebookBatchOp {
+                        op: "get_chat_worldbook_name".into(),
+                        worldbook_name: None,
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: None,
+                        entry_ids: None,
+                    },
+                    LorebookBatchOp {
+                        op: "set_entries".into(),
+                        worldbook_name: Some("独立书B".into()),
+                        worldbook_id: None,
+                        worldbook_names: None,
+                        entries: Some(vec![json!({
+                            "id": "b_new",
+                            "name": "动态插入B",
+                            "content": "内容B"
+                        })]),
+                        entry_ids: None,
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(lifecycle["results"][0]["created"].as_bool(), Some(true));
+        assert_eq!(lifecycle["results"][1]["created"].as_bool(), Some(false));
+        assert_eq!(
+            lifecycle["results"][0]["id"],
+            lifecycle["results"][1]["id"]
+        );
+        assert_eq!(lifecycle["results"][2]["ok"].as_bool(), Some(true));
+        assert_eq!(lifecycle["results"][2]["created"].as_bool(), Some(true));
+        assert_eq!(lifecycle["results"][3].as_str(), Some("独立书B"));
+        assert_eq!(lifecycle["results"][4]["updated"].as_u64(), Some(1));
+
+        let session_after = mgr.get_session(&session.id).unwrap();
+        assert_eq!(
+            session_after.worldbook_ids.first().map(String::as_str),
+            lifecycle["results"][2]["id"].as_str()
+        );
+
+        let read_b = mgr
+            .bridge_lorebook_batch(
+                &session.id,
+                vec![LorebookBatchOp {
+                    op: "get_entries".into(),
+                    worldbook_name: Some("独立书B".into()),
+                    worldbook_id: None,
+                    worldbook_names: None,
+                    entries: None,
+                    entry_ids: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(read_b["results"][0].as_array().unwrap().len(), 1);
+        assert_eq!(read_b["results"][0][0]["id"].as_str(), Some("b_new"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn execute_slash_command_handles_plugin_commands_and_ephemeral_injections() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_bridge_plugin_slash_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = Arc::new(TheaterManager::new(&root));
+        let session = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("PluginSlashTest"), None)
+            .unwrap();
+        let initial_turns = mgr.get_session(&session.id).unwrap().turns.len();
+
+        let mut config = RuntimeConfig::default();
+        config.reason_primary.model = "gemini-2.5-flash".into();
+        let embedder = LocalE5Embedder::new();
+        let repo: Arc<dyn MemoryRepo> = Arc::new(
+            crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory()
+                .unwrap(),
+        );
+        let (bus, _rx) = EventBus::new(16);
+
+        let prof = mgr
+            .execute_slash_command(
+                &session.id,
+                "/profile",
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        assert_eq!(prof["pipeOutput"].as_str(), Some("gemini-2.5-flash"));
+        assert_eq!(prof["unsupportedCommands"].as_array().map(Vec::len), Some(0));
+
+        let inj = mgr
+            .execute_slash_command(
+                &session.id,
+                "/inject id=mood_hint depth=1 role=system ephemeral=true 保持克制叙述 | /bgm play https://cdn.example.com/ost.mp3 | /del 1",
+                false,
+                &config,
+                embedder.clone(),
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        assert_eq!(inj["unsupportedCommands"].as_array().map(Vec::len), Some(0));
+        assert_eq!(inj["bgmDirectives"].as_array().map(Vec::len), Some(1));
+        assert_eq!(inj["ephemeralInjections"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            inj["ephemeralInjections"][0]["id"].as_str(),
+            Some("mood_hint")
+        );
+        assert_eq!(
+            mgr.get_session(&session.id).unwrap().turns.len(),
+            initial_turns
+        );
+
+        let flush = mgr
+            .execute_slash_command(
+                &session.id,
+                "/flushinject",
+                false,
+                &config,
+                embedder,
+                &repo,
+                &bus,
+            )
+            .await
+            .unwrap();
+        assert_eq!(flush["unsupportedCommands"].as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            flush["ephemeralInjections"].as_array().map(Vec::len),
+            Some(0)
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
