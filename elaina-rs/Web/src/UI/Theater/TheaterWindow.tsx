@@ -1330,16 +1330,12 @@ export default function TheaterWindow() {
     [activePreset?.regexScripts],
   );
 
-  const cardHasOwnFrontendRegexes = useMemo(
-    () => (activeCard?.regexScripts ?? []).some((s) => scriptProducesHtmlSkinWidget(s)),
-    [activeCard?.regexScripts],
-  );
-
-  // In `auto` mode, suppress preset-level HTML skin widgets (e.g. Meowssiah pink cards) whenever
-  // the character card already ships its own frontend UI, preventing conflicting themes.
-  const effectiveHidePresetHtmlSkins =
-    presetHtmlSkinMode === "hide" ||
-    (presetHtmlSkinMode === "auto" && cardHasOwnFrontendRegexes);
+  // By default (`auto` / `hide`), uniformly suppress preset-level HTML skin widgets (e.g.
+  // Meowssiah pink cards, TRANS-AM fold panels, Hemini option panels) across ALL cards—pure-text,
+  // regex-frontend, and `tavernHelperScripts`-mounted 5.0 cards alike—so preset `<summary>` /
+  // `<comment>` route cleanly into the top-bar `附注` popover and `<options>` into `续写灵感`.
+  // Users can still explicitly opt in to raw preset HTML skins via `show` ("含预设皮肤").
+  const effectiveHidePresetHtmlSkins = presetHtmlSkinMode !== "show";
 
   const mergedDisplayRegexScripts = useMemo(
     () => [

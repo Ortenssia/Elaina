@@ -865,7 +865,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                           theaterFoley.playClick("soft");
                           onSetPresetHtmlSkinMode("hide");
                           onShowNotice(
-                            "已屏蔽预设美化皮肤，保留角色卡自带轻前端（预设选项仍可在「续写灵感」中点选）",
+                            "已屏蔽预设美化皮肤，正文仅保留剧情与角色卡状态栏（预设附注/小结在顶栏「附注」，选项在「续写灵感」）",
                           );
                         }}
                         className={`rounded-[6px] py-1 transition-colors cursor-pointer ${
@@ -876,7 +876,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                             : "text-[#6D5B47] hover:text-[#2B231E]"
                         }`}
                       >
-                        仅卡内前端
+                        纯净正文
                       </button>
                       <button
                         type="button"

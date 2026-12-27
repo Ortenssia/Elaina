@@ -5,7 +5,9 @@
 //! CBS variable expansion, role-merging strategies, and optional Assistant Prefill.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
+use regex::Regex;
 use serde_json::{json, Value};
 
 use crate::domain::stage::{
@@ -115,6 +117,10 @@ pub struct AssembledPrompt {
     pub trace: PromptAssemblyTrace,
     pub prefill_prefix: String,
     pub next_history_window_anchor_node_id: Option<String>,
+    /// Optional concise card-protocol preservation reminder (e.g. `<UpdateVariable>` +
+    /// `<StatusPlaceHolderImpl/>`) generated when active card directives require structured
+    /// variable updates alongside a preset output-format envelope or `SPreset` tool wrapper.
+    pub card_protocol_guard: Option<String>,
 }
 
 struct DraftMessage {
@@ -2472,6 +2478,32 @@ pub fn assemble_theater_prompt_with_extras(
         });
     }
 
+    // Generalized card variable/status protocol preservation guard:
+    // Prevents preset trailing format envelopes or SPreset tool-reply wrappers (e.g. `soliumbra_reply`
+    // / `<game>` / `<options>` / `<summary>` / `<comment>`) from causing the LLM to omit active
+    // card-required `<UpdateVariable>` / `<GlobalUpdateVariable*>` blocks or status placeholders.
+    let has_active_spreset_request_hook = preset.spreset_enabled
+        && preset.spreset.as_ref().is_some_and(|sp| {
+            (sp.final_request_processing.enabled
+                && !sp.final_request_processing.script.trim().is_empty())
+                || !sp.tool_bindings.is_empty()
+        });
+    let card_protocol_guard = build_card_mvu_protocol_guard(
+        &pre_history,
+        &depth_injections,
+        &post_history_rel,
+        has_active_spreset_request_hook,
+    );
+    if !has_active_spreset_request_hook {
+        if let Some(ref guard) = card_protocol_guard {
+            post_history_rel.push(DraftMessage::new(
+                PromptRole::System,
+                "卡内协议保留护栏".into(),
+                guard.clone(),
+            ));
+        }
+    }
+
     // Apply `@D` in-chat depth injections onto `selected_history`
     // Depth 0 = after the latest message; depth K = K messages before the end.
     depth_injections.sort_by(|a, b| a.depth.cmp(&b.depth).then_with(|| a.order.cmp(&b.order)));
@@ -2680,6 +2712,223 @@ pub fn assemble_theater_prompt_with_extras(
         trace,
         prefill_prefix,
         next_history_window_anchor_node_id,
+        card_protocol_guard,
+    }
+}
+
+const CARD_PROTOCOL_GUARD_MARKER: &str = "[卡内协议强制保留]";
+
+fn collect_card_mvu_protocol_tags(text: &str, var_tags: &mut Vec<String>, placeholder_tags: &mut Vec<String>) {
+    static VAR_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let var_re = VAR_TAG_RE.get_or_init(|| {
+        Regex::new(r"(?i)<((?:Global)?UpdateVariable(?:_[A-Za-z0-9_-]+)?)\b").unwrap()
+    });
+    for cap in var_re.captures_iter(text) {
+        if let Some(tag) = cap.get(1).map(|m| m.as_str()) {
+            if !var_tags.iter().any(|existing| existing.eq_ignore_ascii_case(tag)) {
+                var_tags.push(tag.to_string());
+            }
+        }
+    }
+
+    static PLACEHOLDER_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let ph_re = PLACEHOLDER_TAG_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)<((?:Global)?StatusPlaceHolderImpl(?:_[A-Za-z0-9_-]+)?|DesireFolio)\s*/\s*>",
+        )
+        .unwrap()
+    });
+    for cap in ph_re.captures_iter(text) {
+        if let Some(tag) = cap.get(1).map(|m| m.as_str()) {
+            let formatted = format!("<{tag}/>");
+            if !placeholder_tags
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&formatted))
+            {
+                placeholder_tags.push(formatted);
+            }
+        }
+    }
+}
+
+fn post_history_has_preset_format_envelope(post_history_rel: &[DraftMessage]) -> bool {
+    if post_history_rel.is_empty() {
+        return false;
+    }
+    let combined: String = post_history_rel
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if combined.trim().is_empty() {
+        return false;
+    }
+    let lower = combined.to_ascii_lowercase();
+    // If the preset's trailing post-history instructions already explicitly reinforce
+    // `<UpdateVariable>` / `<GlobalUpdateVariable>`, no extra reminder is needed.
+    if lower.contains("<updatevariable") || lower.contains("<globalupdatevariable") {
+        return false;
+    }
+    lower.contains("<options")
+        || lower.contains("<summary")
+        || lower.contains("<comment")
+        || lower.contains("<game>")
+        || lower.contains("game_content")
+        || lower.contains("soliumbra_reply")
+        || lower.contains("<order>")
+        || combined.contains("输出格式")
+        || combined.contains("最终输出")
+        || combined.contains("正文协议")
+}
+
+fn build_card_mvu_protocol_guard(
+    pre_history: &[DraftMessage],
+    depth_injections: &[DepthInjection],
+    post_history_rel: &[DraftMessage],
+    spreset_enabled: bool,
+) -> Option<String> {
+    let mut var_tags: Vec<String> = Vec::new();
+    let mut placeholder_tags: Vec<String> = Vec::new();
+
+    for msg in pre_history {
+        collect_card_mvu_protocol_tags(&msg.content, &mut var_tags, &mut placeholder_tags);
+    }
+    for inj in depth_injections {
+        collect_card_mvu_protocol_tags(&inj.content, &mut var_tags, &mut placeholder_tags);
+    }
+
+    if var_tags.is_empty() {
+        return None;
+    }
+    if !spreset_enabled && !post_history_has_preset_format_envelope(post_history_rel) {
+        return None;
+    }
+
+    let var_list = var_tags
+        .iter()
+        .take(3)
+        .map(|t| format!("<{t}>...</{t}>"))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let placeholder_clause = if placeholder_tags.is_empty() {
+        String::new()
+    } else {
+        let ph_list = placeholder_tags
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        format!("以及状态占位符 {ph_list}")
+    };
+
+    Some(format!(
+        "{CARD_PROTOCOL_GUARD_MARKER} 无论预设使用何种正文包裹标签或工具回复参数，均不得省略角色卡/世界书要求的变量更新块：每次回复仍须在正文闭合后完整输出 {var_list}（无变化按卡内规则留空或 []）{placeholder_clause}。"
+    ))
+}
+
+fn request_extras_is_silent_mvu_tool_call(
+    tools: Option<&[Value]>,
+    json_schema: Option<&Value>,
+) -> bool {
+    if json_schema
+        .and_then(|s| s.get("name"))
+        .and_then(Value::as_str)
+        .is_some_and(|n| n.eq_ignore_ascii_case("mvu_json_patch"))
+    {
+        return true;
+    }
+    if let Some(tool_list) = tools {
+        if tool_list.iter().any(|t| {
+            let name = t
+                .pointer("/function/name")
+                .or_else(|| t.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let lower = name.to_ascii_lowercase();
+            lower.starts_with("mvu_variableupdate") || lower.starts_with("mvu_updateround")
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Injects the compact card variable/status protocol preservation reminder into the **final
+/// turn message** of an `SPreset` / script-overridden `messages` payload without disturbing
+/// any cached prefix turns, role alternation, or OpenAI/Gemini tool-call schemas.
+pub fn attach_card_protocol_guard_after_spreset(
+    target_messages: &mut Vec<Value>,
+    guard: Option<&str>,
+    tools: Option<&[Value]>,
+    json_schema: Option<&Value>,
+) -> bool {
+    let Some(guard_text) = guard.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if target_messages.is_empty() || request_extras_is_silent_mvu_tool_call(tools, json_schema) {
+        return false;
+    }
+    let Some(last) = target_messages.last_mut() else {
+        return false;
+    };
+    let role = last.get("role").and_then(Value::as_str).unwrap_or("");
+    match role {
+        "tool" => {
+            let Some(raw) = last.get("content").and_then(Value::as_str) else {
+                return false;
+            };
+            if raw.contains(CARD_PROTOCOL_GUARD_MARKER) {
+                return false;
+            }
+            if let Ok(mut parsed) = serde_json::from_str::<serde_json::Map<String, Value>>(raw) {
+                parsed.insert(
+                    "card_protocol_reminder".into(),
+                    Value::String(guard_text.to_string()),
+                );
+                if let Ok(serialized) = serde_json::to_string(&Value::Object(parsed)) {
+                    if let Some(obj) = last.as_object_mut() {
+                        obj.insert("content".into(), Value::String(serialized));
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        "user" | "system" => {
+            if let Some(raw) = last.get("content").and_then(Value::as_str) {
+                if raw.contains(CARD_PROTOCOL_GUARD_MARKER) {
+                    return false;
+                }
+                let updated = if raw.trim().is_empty() {
+                    guard_text.to_string()
+                } else {
+                    format!("{raw}\n\n{guard_text}")
+                };
+                if let Some(obj) = last.as_object_mut() {
+                    obj.insert("content".into(), Value::String(updated));
+                    return true;
+                }
+                return false;
+            }
+            if let Some(parts) = last.get_mut("content").and_then(Value::as_array_mut) {
+                let already_present = parts.iter().any(|p| {
+                    p.get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.contains(CARD_PROTOCOL_GUARD_MARKER))
+                });
+                if already_present {
+                    return false;
+                }
+                parts.push(json!({
+                    "type": "text",
+                    "text": guard_text,
+                }));
+                return true;
+            }
+            false
+        }
+        _ => false,
     }
 }
 
@@ -9279,5 +9528,332 @@ mod tests {
             "shedding must record a visible trace warning; warnings={:?}",
             assembled.trace.warnings
         );
+    }
+
+    #[test]
+    fn card_protocol_guard_absent_for_plain_text_card_with_envelope_preset() {
+        let mut preset = default_direct_narrative_preset();
+        preset.prompts.push(crate::domain::stage::PromptBlock {
+            id: "fmt".into(),
+            name: "输出格式".into(),
+            identifier: "fmt".into(),
+            role: PromptRole::System,
+            enabled: true,
+            marker: false,
+            content: "请在正文后输出 <options> 与 <summary> 与 <comment>。".into(),
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+        let card = sample_card();
+        let cbs_ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "sess_guard_1",
+            turn_index: 1,
+        };
+        let mut local_vars = BTreeMap::new();
+        let mut global_vars = BTreeMap::new();
+        let mut cbs_state = CbsRuntimeState {
+            local_vars: &mut local_vars,
+            card_vars: None,
+            global_vars: &mut global_vars,
+            stat_data: None,
+            last_user_message: "你好",
+            last_char_message: "",
+            generation_type: "normal",
+            model_name: "",
+        };
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "你好",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh-CN",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &cbs_ctx,
+            &mut cbs_state,
+        );
+        assert!(assembled.card_protocol_guard.is_none());
+    }
+
+    #[test]
+    fn card_protocol_guard_appended_for_mvu_card_with_non_spreset_envelope_preset() {
+        let mut preset = default_direct_narrative_preset();
+        preset.prompts.push(crate::domain::stage::PromptBlock {
+            id: "fmt".into(),
+            name: "输出格式".into(),
+            identifier: "fmt".into(),
+            role: PromptRole::System,
+            enabled: true,
+            marker: false,
+            content: "正文后输出 <options>、<summary> 和 <comment>。".into(),
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 4,
+            injection_order: 100,
+            forbid_overrides: false,
+        });
+        let card = sample_card();
+        let mvu_lore = vec![AttributedLoreHit {
+            worldbook_name: "真心为你".into(),
+            hit: LorebookMatch {
+                id: "lore_38".into(),
+                name: "[mvu_update]变量输出格式".into(),
+                content: "每次回复输出 <UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable> 并放一个 <StatusPlaceHolderImpl/>。".into(),
+                priority: 10,
+                order: 200,
+                position: LorebookPosition::AtDepth,
+                depth: 0,
+                role: PromptRole::System,
+                outlet_name: None,
+                score: 1.0,
+                matched_by_keyword: false,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: true,
+            },
+        }];
+        let cbs_ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "sess_guard_2",
+            turn_index: 2,
+        };
+        let mut local_vars = BTreeMap::new();
+        let mut global_vars = BTreeMap::new();
+        let mut cbs_state = CbsRuntimeState {
+            local_vars: &mut local_vars,
+            card_vars: None,
+            global_vars: &mut global_vars,
+            stat_data: None,
+            last_user_message: "继续剧情",
+            last_char_message: "",
+            generation_type: "normal",
+            model_name: "",
+        };
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "继续剧情",
+                lore_hits: &mvu_lore,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh-CN",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &cbs_ctx,
+            &mut cbs_state,
+        );
+        let guard = assembled
+            .card_protocol_guard
+            .as_deref()
+            .expect("guard should be synthesized for MVU card + envelope preset");
+        assert!(guard.contains(CARD_PROTOCOL_GUARD_MARKER));
+        assert!(guard.contains("<UpdateVariable>...</UpdateVariable>"));
+        assert!(guard.contains("<StatusPlaceHolderImpl/>"));
+        let last_msg = assembled
+            .messages
+            .last()
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert!(
+            last_msg.contains(CARD_PROTOCOL_GUARD_MARKER),
+            "non-SPreset envelope preset must include guard at tail of assembled messages"
+        );
+    }
+
+    #[test]
+    fn card_protocol_guard_injects_into_spreset_tool_sync_payload_without_mutating_prefix() {
+        let mut preset = default_direct_narrative_preset();
+        preset.spreset_enabled = true;
+        let mut sp = crate::domain::stage::TheaterSPresetConfig::default();
+        sp.final_request_processing.enabled = true;
+        sp.final_request_processing.script = "async ({ request }) => request;".into();
+        preset.spreset = Some(sp);
+        let card = sample_card();
+        let mvu_lore = vec![AttributedLoreHit {
+            worldbook_name: "真心为你".into(),
+            hit: LorebookMatch {
+                id: "lore_38".into(),
+                name: "[mvu_update]变量输出格式".into(),
+                content: "输出 <UpdateVariable>...</UpdateVariable> 与 <StatusPlaceHolderImpl/>。".into(),
+                priority: 10,
+                order: 200,
+                position: LorebookPosition::AtDepth,
+                depth: 0,
+                role: PromptRole::System,
+                outlet_name: None,
+                score: 1.0,
+                matched_by_keyword: false,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: true,
+            },
+        }];
+        let cbs_ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "sess_guard_3",
+            turn_index: 3,
+        };
+        let mut local_vars = BTreeMap::new();
+        let mut global_vars = BTreeMap::new();
+        let mut cbs_state = CbsRuntimeState {
+            local_vars: &mut local_vars,
+            card_vars: None,
+            global_vars: &mut global_vars,
+            stat_data: None,
+            last_user_message: "测试",
+            last_char_message: "",
+            generation_type: "normal",
+            model_name: "",
+        };
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &[],
+                current_user_text: "测试",
+                lore_hits: &mvu_lore,
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh-CN",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: None,
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &[],
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &cbs_ctx,
+            &mut cbs_state,
+        );
+        let guard = assembled
+            .card_protocol_guard
+            .as_deref()
+            .expect("SPreset preset + MVU card must synthesize guard");
+        // SPreset mode must NOT pollute pre-SPreset `assembled.messages` (protects Turn-0 ledger)
+        assert!(
+            !assembled.messages.iter().any(|m| m
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains(CARD_PROTOCOL_GUARD_MARKER))),
+            "SPreset pre-FRP messages must stay untouched to preserve Turn-0 ledger KV cache"
+        );
+
+        let prefix_msg = json!({"role": "system", "content": "PREFIX_UNCHANGED"});
+        let mut spreset_msgs = vec![
+            prefix_msg.clone(),
+            json!({"role": "tool", "tool_call_id": "call_sync_final", "name": "context", "content": "{\"user_input\":\"测试\"}"}),
+        ];
+        assert!(attach_card_protocol_guard_after_spreset(
+            &mut spreset_msgs,
+            Some(guard),
+            None,
+            None,
+        ));
+        assert_eq!(spreset_msgs[0], prefix_msg);
+        let tool_json: Value = serde_json::from_str(
+            spreset_msgs[1]["content"].as_str().expect("tool content string"),
+        )
+        .expect("tool content must remain valid JSON");
+        assert_eq!(tool_json["user_input"], "测试");
+        assert!(tool_json["card_protocol_reminder"]
+            .as_str()
+            .is_some_and(|s| s.contains("<UpdateVariable>") && s.contains("<StatusPlaceHolderImpl/>")));
+
+        // Idempotent on second call
+        assert!(!attach_card_protocol_guard_after_spreset(
+            &mut spreset_msgs,
+            Some(guard),
+            None,
+            None,
+        ));
+
+        // Silent MVU tool request must be skipped
+        let mut mvu_only_msgs = vec![json!({"role": "user", "content": "patch"})];
+        let mvu_tools = vec![json!({"type": "function", "function": {"name": "mvu_VariableUpdate_v1"}})];
+        assert!(!attach_card_protocol_guard_after_spreset(
+            &mut mvu_only_msgs,
+            Some(guard),
+            Some(&mvu_tools),
+            None,
+        ));
+        assert_eq!(mvu_only_msgs[0]["content"], "patch");
     }
 }

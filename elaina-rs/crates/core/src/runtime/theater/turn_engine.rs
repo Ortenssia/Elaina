@@ -2079,6 +2079,14 @@ impl TheaterManager {
                         &assembled.messages,
                     );
                 }
+                if preset.spreset_enabled || had_override_messages {
+                    crate::service::performance::prompt_assembler::attach_card_protocol_guard_after_spreset(
+                        &mut msgs,
+                        assembled.card_protocol_guard.as_deref(),
+                        ov.extras.as_ref().and_then(|e| e.tools.as_deref()),
+                        ov.extras.as_ref().and_then(|e| e.json_schema.as_ref()),
+                    );
+                }
                 (
                     msgs,
                     ov.extras,
@@ -2088,14 +2096,18 @@ impl TheaterManager {
                     ov.spreset_messages,
                 )
             }
-            None => (
-                assembled.messages.clone(),
-                None,
-                false,
-                BTreeMap::new(),
-                None,
-                None,
-            ),
+            None => {
+                let mut msgs = assembled.messages.clone();
+                if preset.spreset_enabled {
+                    crate::service::performance::prompt_assembler::attach_card_protocol_guard_after_spreset(
+                        &mut msgs,
+                        assembled.card_protocol_guard.as_deref(),
+                        None,
+                        None,
+                    );
+                }
+                (msgs, None, false, BTreeMap::new(), None, None)
+            }
         };
         let mut user_cancelled = cancel_token.is_cancelled();
         let stream_res = if user_cancelled {
@@ -3471,11 +3483,27 @@ impl TheaterManager {
                 msgs,
                 primary_messages,
             );
+            if !use_assistant_prefill {
+                crate::service::performance::prompt_assembler::attach_card_protocol_guard_after_spreset(
+                    msgs,
+                    assembled.card_protocol_guard.as_deref(),
+                    request_extras.as_ref().and_then(|e| e.tools.as_deref()),
+                    request_extras.as_ref().and_then(|e| e.json_schema.as_ref()),
+                );
+            }
         }
         let effective_primary_messages: &[Value] = override_messages
             .as_deref()
             .unwrap_or(primary_messages);
         let mut dispatched_raw_messages: Vec<Value> = effective_primary_messages.to_vec();
+        if override_messages.is_none() && preset.spreset_enabled && !use_assistant_prefill {
+            crate::service::performance::prompt_assembler::attach_card_protocol_guard_after_spreset(
+                &mut dispatched_raw_messages,
+                assembled.card_protocol_guard.as_deref(),
+                request_extras.as_ref().and_then(|e| e.tools.as_deref()),
+                request_extras.as_ref().and_then(|e| e.json_schema.as_ref()),
+            );
+        }
         let mut fallback_retried = false;
         let used_oneshot = !session.stream_output;
         let mut continue_abort_err: Option<AppError> = None;
