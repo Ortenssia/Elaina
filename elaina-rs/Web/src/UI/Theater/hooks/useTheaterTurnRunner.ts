@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { commandBus } from "../../../Service/commandBus";
 import {
   broadcastTheaterHostEvent,
   dispatchSessionPromptReady,
@@ -27,6 +28,43 @@ import {
 } from "../theaterReadingHelpers";
 import { theaterStreamStore } from "./theaterStreamStore";
 import { markTheaterSlashRunning } from "./useTheaterSessionController";
+
+function extractCompletionPreviewText(turn: TheaterTurn | null | undefined): string {
+  if (!turn) return "";
+  const beatText = (turn.beats ?? [])
+    .map((b) => (b.displayText ?? "").trim())
+    .filter(Boolean)
+    .join(" ");
+  const source = beatText || turn.rawOutput || "";
+  return source
+    .replace(/<(thinking|thought|analysis|status|stat|system)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+}
+
+function triggerDesktopTurnReadyNotification(
+  cardName: string | undefined | null,
+  latestTurn: TheaterTurn | null | undefined,
+  actionKind: "send" | "regenerate" | "continue",
+) {
+  try {
+    if (localStorage.getItem("elaina_theater_desktop_notify") === "0") {
+      return;
+    }
+  } catch {
+    // default enabled when storage is unavailable
+  }
+  const preview = extractCompletionPreviewText(latestTurn);
+  void commandBus
+    .notifyTheaterTurnReady({
+      card_name: (cardName ?? "").trim(),
+      preview_text: preview,
+      action_kind: actionKind,
+    })
+    .catch(() => {});
+}
 
 export type TheaterSpresetPhase =
   | "idle"
@@ -840,6 +878,13 @@ export function useTheaterTurnRunner({
           sessionId: res.session.id,
           turnId: res.latestTurn?.id ?? null,
         });
+        if (!res.cancelled) {
+          triggerDesktopTurnReadyNotification(
+            activeCard?.name || res.session.title,
+            res.latestTurn,
+            "send",
+          );
+        }
         broadcastTheaterHostEvent("generation_ended", {
           sessionId: res.session.id,
           ...(res.cancelled ? { cancelled: true } : {}),
@@ -1339,6 +1384,13 @@ export function useTheaterTurnRunner({
         sessionId: res.session.id,
         turnId: res.latestTurn?.id ?? null,
       });
+      if (!res.cancelled) {
+        triggerDesktopTurnReadyNotification(
+          activeCard?.name || res.session.title,
+          res.latestTurn,
+          "regenerate",
+        );
+      }
       broadcastTheaterHostEvent("generation_ended", {
         sessionId: res.session.id,
         ...(res.cancelled ? { cancelled: true } : {}),
@@ -1504,6 +1556,13 @@ export function useTheaterTurnRunner({
           sessionId: res.session.id,
           turnId: res.latestTurn?.id ?? null,
         });
+        if (!res.cancelled) {
+          triggerDesktopTurnReadyNotification(
+            activeCard?.name || res.session.title,
+            res.latestTurn,
+            "continue",
+          );
+        }
         broadcastTheaterHostEvent("generation_ended", {
           sessionId: res.session.id,
           ...(res.cancelled ? { cancelled: true } : {}),

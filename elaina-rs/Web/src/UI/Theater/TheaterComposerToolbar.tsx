@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { commandBus } from "../../Service/commandBus";
 import type {
   TheaterModelProfile,
   TheaterSession,
@@ -236,6 +237,13 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
   const [newQpLabel, setNewQpLabel] = useState("");
   const [newQpText, setNewQpText] = useState("");
   const [newQpKind, setNewQpKind] = useState<"ooc" | "send">("ooc");
+  const [desktopNotifyEnabled, setDesktopNotifyEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("elaina_theater_desktop_notify") !== "0";
+    } catch {
+      return true;
+    }
+  });
   const toolbarRootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => theaterAmbientAudio.subscribe(setAmbientSnap), []);
@@ -809,6 +817,75 @@ export const TheaterComposerToolbar = React.memo(function TheaterComposerToolbar
                 </div>
               </div>
             )}
+
+            {/* Global Desktop Completion Bubble Quick Toggle */}
+            <div className="mt-2 border-t border-[#E2D1B2] pt-2">
+              <div className="flex items-center justify-between gap-2 px-1 py-0.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="text-[12.5px] font-medium text-[#2F2418] shrink-0">
+                    后台完成提醒
+                  </span>
+                  <span className="truncate text-[11.5px] text-[#7D6A50]">
+                    {desktopNotifyEnabled ? "切出时弹气泡一键切回" : "已关闭"}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={desktopNotifyEnabled}
+                    aria-label="快捷开关后台生成完成桌面提醒"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setDesktopNotifyEnabled((prev) => {
+                        const next = !prev;
+                        try {
+                          localStorage.setItem(
+                            "elaina_theater_desktop_notify",
+                            next ? "1" : "0",
+                          );
+                        } catch {
+                          // ignore
+                        }
+                        return next;
+                      });
+                    }}
+                    title={
+                      desktopNotifyEnabled
+                        ? "切出剧场等待生成时，写好后弹出桌面浮窗提醒（点击可立即切回剧场）"
+                        : "点击开启后台生成完成桌面气泡提醒"
+                    }
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                      desktopNotifyEnabled
+                        ? "border-[#9E3B49] bg-[#9E3B49] text-[#FDF8EE] hover:bg-[#862D3A]"
+                        : "border-[#D4BD95] bg-[#FAF2E2] text-[#6D5B47] hover:border-[#A88652] hover:text-[#2F2418]"
+                    }`}
+                  >
+                    <span>{desktopNotifyEnabled ? "已开" : "已关"}</span>
+                  </button>
+                  {desktopNotifyEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        theaterFoley.playClick("soft");
+                        void commandBus
+                          .notifyTheaterTurnReady({
+                            card_name: activeSession?.title || "《妮可冒险谭》",
+                            preview_text:
+                              "这是桌面完成提醒气泡预览：切出窗口等待生成时，写好后会在此弹出，点击卡片即可一键切回剧场。",
+                            force_show: true,
+                          })
+                          .catch(() => {});
+                      }}
+                      className="rounded-[6px] border border-[#D4BD95] bg-[#FAF2E2] px-2 py-0.5 text-[12px] text-[#5C4426] hover:border-[#A88652] hover:text-[#2F2418] transition-colors cursor-pointer"
+                      title="立刻在当前屏幕右下角预览桌面完成提醒气泡"
+                    >
+                      预览
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
 
             {/* Universal Fallback Status Bar Quick Toggle */}
             {activeSession && onToggleUniversalStatus && (

@@ -2870,6 +2870,14 @@ export const commandBus = {
       mountEpoch !== undefined ? { mountEpoch } : undefined,
     ).catch(() => {}),
 
+  notifyTheaterTurnReady: (payload: {
+    card_name: string;
+    preview_text: string;
+    action_kind?: "send" | "regenerate" | "continue";
+    force_show?: boolean;
+  }) =>
+    invoke<{ shown: boolean; reason: string }>("notify_theater_turn_ready", { payload }),
+
   getPointerPosition: () =>
     dispatchProtocolPayload<[number, number]>("window.main", "pointer_position_read", {}),
 

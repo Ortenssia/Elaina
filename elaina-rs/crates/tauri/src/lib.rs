@@ -23,6 +23,7 @@ mod commands;
 mod audio_identity;
 mod memory_release;
 mod native_stage;
+mod completion_bubble;
 mod companion_shortcuts;
 mod global_shortcuts;
 pub mod sandbox_protocol;
@@ -1836,6 +1837,7 @@ pub fn run() {
             memory_release::release_memory,
             native_stage::native_mascot_stage_sync,
             native_stage::native_mascot_stage_hide,
+            completion_bubble::notify_theater_turn_ready,
             commands::window::migrate_companion_to_monitor,
             sandbox_protocol::sandbox_proxy_cache_stats,
             sandbox_protocol::sandbox_purge_proxy_cache,
@@ -1869,6 +1871,7 @@ pub fn run() {
                     sync_mgr.stop();
                 }
                 app_handle.state::<native_stage::NativeStageBridge>().shutdown();
+                completion_bubble::shutdown_completion_bubble();
                 let runtime_opt = app_handle
                     .state::<ManagedAppState>()
                     .lock()
