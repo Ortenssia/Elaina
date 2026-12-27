@@ -584,3 +584,19 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
     - Startup sync result: Release build and deploy in progress.
     - Remaining risks/follow-up: Interactive foreground tray double-click / sleep-wake check pending user test on deployed `Startup/elaina-tauri.exe`.
     - Commit: `fix(window): prevent white box on low-memory wake and debounce tray sleep/wake toggle`.
+- **2026-12-27 (Generalized Companion Bridge Co-Injection for Dual-Script 5.0 Cards)**:
+  - Scope: Fix `变量连接尚未就绪，请检查MVU变量框架和变量事务脚本是否成功加载。` on `真心为你` and all same-architecture dual-script cards (`天下围贼`, `欲望扉页`, `汐歌流光`, etc.):
+    - In `Web/src/UI/Theater/renderers/hostMountRouter.ts`, after `findMatchingInteractiveMountScripts` matches one or more DOM-mounted UI scripts, resolve and prepend any enabled companion bridge/engine scripts on the same card whose exported `host`/`window`/`globalThis` bridge symbols (direct named exports or `"api": "<Name>"` + `host[bridgeName]` / `globalThis[...Core]` pairs) are referenced by the matched UI scripts, so both scripts share the same sandbox iframe `host` window.
+    - Keep zero false promotions when `matched.length === 0` (static display cards such as `女神堕落系统` `[SYS]` remain unpromoted).
+  - Affected surfaces: `elaina-rs/Web/src/UI/Theater/renderers/hostMountRouter.ts`.
+  - Path/OS compatibility check: Pure TypeScript renderer router.
+  - Verification: Real-card corpus check against `真心为你`, `天下围贼`, `欲望扉页`, `汐歌流光`, and `女神堕落系统`, plus `Web npm run build` (14 static gates + Vite dist) and `check-theater-corpus-compat.mjs`.
+  - Real-run plan: Verify automated script matching + Web build, then include in final Release build & deploy.
+  - Startup sync plan: Rebuild & deploy Release after verification.
+  - Rollback/follow-up risks: Never co-inject pure remote CDN-import stubs (`import 'https://...'`) or pure Zod schema scripts into message widget iframes.
+  - Result:
+    - Changed: Added `extractExportedBridgeSymbols` and `prependCompanionBridgeScripts` in `Web/src/UI/Theater/renderers/hostMountRouter.ts` so when `findMatchingInteractiveMountScripts` matches a DOM-mounted UI script, any same-card companion bridge/engine script exporting referenced `host`/`window`/`globalThis` bridge symbols (named `*Bridge`/`*Core`/etc. or config `"api": "<Name>"` + dynamic `host[...]` assignment) is automatically prepended into the same sandbox iframe before the UI script boots.
+    - Verified: `Web npm run build` (`tsc` + 14 static gates + Vite dist `6.68s` PASS), `check-theater-stage.mjs` PASS, `check-theater-corpus-compat.mjs` (13/13 synthetic, 113 cards / 477 openings / 9 presets, 11/11 invariants PASS), and real-card routing check (`真心为你`, `天下围贼`, `欲望扉页`, `汐歌流光` all resolve `[5.0自愈变量引擎, 5.0前端]`; `女神堕落系统` `系统播报与警告` remains `[]`).
+    - Startup sync result: Pending final Release re-link & Startup deploy after in-flight `task-3461` completes.
+    - Remaining risks/follow-up: Live interactive verification of `真心为你` panel banner clearing + portrait/note saving pending deployed Release playtest.
+    - Commit: `fix(theater): co-inject companion bridge/engine scripts in host-mount sandbox iframes`.

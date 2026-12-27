@@ -397,9 +397,140 @@ function scriptReferencesToken(
   return false;
 }
 
+const GENERIC_GLOBAL_EXPORTS = new Set([
+  "Mvu",
+  "mvu",
+  "SillyTavern",
+  "TavernHelper",
+  "tavernHelper",
+  "location",
+  "name",
+  "status",
+  "title",
+  "onerror",
+  "onload",
+  "onresize",
+  "onscroll",
+  "onmessage",
+  "console",
+  "document",
+  "innerHTML",
+  "outerHTML",
+  "textContent",
+  "className",
+  "style",
+  "value",
+  "checked",
+  "disabled",
+  "dataset",
+  "length",
+  "prototype",
+  "constructor",
+  "default",
+  "exports",
+  "module",
+]);
+
+const REMOTE_IMPORT_ONLY_RE = /^\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*import\s+['"]https?:\/\/[^'"]+['"]\s*;?\s*$/i;
+const BRIDGE_CONFIG_API_RE = /(?:["']api["']|\bapi)\s*:\s*["']([A-Za-z_$][\w$]{2,})["']/g;
+const DYNAMIC_HOST_ASSIGN_RE = /\b(?:host|window|globalThis|self|top|parent)\s*\[\s*[^\]]+\]\s*=/;
+const NAMED_HOST_ASSIGN_RE =
+  /\b(?:host|window|globalThis|self|top|parent)\s*(?:\.\s*([A-Za-z_$][\w$]{3,})|\[\s*['"]([A-Za-z_$][\w$]{3,})['"]\s*\])\s*=/g;
+
+function extractExportedBridgeSymbols(script: TheaterTavernHelperScript): string[] {
+  const content = script.content ?? "";
+  if (!script.enabled || !content.trim() || REMOTE_IMPORT_ONLY_RE.test(content)) {
+    return [];
+  }
+  // Never co-inject pure Zod schema registration scripts as UI bridge companions.
+  const isPureSchema =
+    PURE_SCHEMA_REGISTER_RE.test(content) ||
+    (ZOD_SCHEMA_OBJECT_RE.test(content) &&
+      SCHEMA_SCRIPT_NAME_RE.test((script.name ?? "").trim()) &&
+      !DYNAMIC_HOST_ASSIGN_RE.test(content));
+  if (isPureSchema) {
+    return [];
+  }
+
+  const codeOnly = stripCssRulesFromScript(content);
+  const symbols = new Set<string>();
+
+  // 1. Config-driven bridge engines (e.g. `CFG = { api: "SincerelyYours", ... }; host[bridgeName] = api;`)
+  if (DYNAMIC_HOST_ASSIGN_RE.test(codeOnly)) {
+    BRIDGE_CONFIG_API_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = BRIDGE_CONFIG_API_RE.exec(codeOnly)) !== null) {
+      const apiName = m[1]?.trim();
+      if (apiName && !GENERIC_GLOBAL_EXPORTS.has(apiName)) {
+        symbols.add(apiName);
+        symbols.add(`${apiName}Bridge`);
+        symbols.add(`${apiName}Core`);
+      }
+    }
+  }
+
+  // 2. Direct named global/host bridge exports (e.g. `host.FooBridge = api`, `window["FooCore"] = ...`)
+  NAMED_HOST_ASSIGN_RE.lastIndex = 0;
+  let nm: RegExpExecArray | null;
+  while ((nm = NAMED_HOST_ASSIGN_RE.exec(codeOnly)) !== null) {
+    const ident = (nm[1] ?? nm[2] ?? "").trim();
+    if (!ident || GENERIC_GLOBAL_EXPORTS.has(ident)) continue;
+    // Focus on bridge/engine/core/api/store/runtime exports to avoid pulling unrelated helper scripts.
+    if (/(?:Bridge|Core|Engine|Api|API|Runtime|Store|State|Manager|Controller|Hub)$/i.test(ident)) {
+      symbols.add(ident);
+    }
+  }
+
+  return Array.from(symbols);
+}
+
+/**
+ * Resolves companion bridge/engine scripts on the same card whose exported `host`/`window`
+ * bridge symbols are referenced by `matchedUiScripts`, returning `[...companions, ...matchedUiScripts]`
+ * so variable/bridge engines initialize on the shared sandbox `window` before the UI connects.
+ */
+function prependCompanionBridgeScripts(
+  matchedUiScripts: TheaterTavernHelperScript[],
+  allScripts: TheaterTavernHelperScript[],
+  seenKeys: Set<string>,
+): TheaterTavernHelperScript[] {
+  if (matchedUiScripts.length === 0 || allScripts.length <= matchedUiScripts.length) {
+    return matchedUiScripts;
+  }
+  const combinedUiCode = matchedUiScripts
+    .map((sc) => stripCssRulesFromScript(sc.content ?? ""))
+    .join("\n");
+  if (!combinedUiCode.trim()) {
+    return matchedUiScripts;
+  }
+
+  const companions: TheaterTavernHelperScript[] = [];
+  for (const candidate of allScripts) {
+    if (!candidate?.enabled || !candidate.content) continue;
+    const key = candidate.id || candidate.name;
+    if (key && seenKeys.has(key)) continue;
+
+    const exported = extractExportedBridgeSymbols(candidate);
+    if (exported.length === 0) continue;
+
+    const isReferenced = exported.some((sym) => {
+      if (!combinedUiCode.includes(sym)) return false;
+      const re = new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(sym)}(?![A-Za-z0-9_$])`);
+      return re.test(combinedUiCode);
+    });
+    if (isReferenced) {
+      if (key) seenKeys.add(key);
+      companions.push(candidate);
+    }
+  }
+
+  return companions.length > 0 ? [...companions, ...matchedUiScripts] : matchedUiScripts;
+}
+
 /**
  * Cross-matches static HTML mount tokens against enabled, non-schema `tavernHelperScripts`
- * that both query those tokens and mount/bind interactive UI.
+ * that both query those tokens and mount/bind interactive UI, automatically prepending any
+ * same-card companion bridge/engine scripts referenced by the matched UI scripts.
  */
 export function findMatchingInteractiveMountScripts(
   html: string,
@@ -436,7 +567,7 @@ export function findMatchingInteractiveMountScripts(
     }
   }
 
-  return matched;
+  return prependCompanionBridgeScripts(matched, scripts, seenKeys);
 }
 
 function extractSlotHeadAndBody(slotHtml: string): { extraHead: string; bodyHtml: string } {
