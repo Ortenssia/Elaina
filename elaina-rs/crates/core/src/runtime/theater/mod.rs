@@ -3234,8 +3234,12 @@ impl TheaterManager {
                 }
             });
 
-        let (inherited_persona_id, inherited_name_override) =
-            resolve_initial_session_persona(&catalog, &card, None);
+        let (inherited_persona_id, inherited_name_override) = resolve_initial_session_persona(
+            &catalog,
+            &card,
+            None,
+            (!raw_greeting.trim().is_empty()).then_some(raw_greeting),
+        );
 
         let active_persona = resolve_persona_for_ids(
             &catalog,

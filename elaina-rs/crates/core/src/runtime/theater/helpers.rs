@@ -254,55 +254,607 @@ pub(crate) struct CardNativeUserProfile {
     pub detected_name: Option<String>,
 }
 
-fn is_generic_protagonist_placeholder(name: &str) -> bool {
-    let trimmed = name.trim();
-    trimmed.is_empty()
-        || trimmed.contains("{{")
-        || trimmed.contains("}}")
-        || trimmed.contains('<')
-        || trimmed.contains('>')
-        || matches!(
-            trimmed,
-            "主角"
-                | "玩家"
-                | "女主"
-                | "男主"
-                | "女主角"
-                | "男主角"
-                | "主人公"
-                | "男性"
-                | "女性"
-                | "未知"
-                | "待定"
-                | "自定义"
-                | "无名"
-                | "少爷"
-                | "大小姐"
-        )
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NameCandidateStatus {
+    Concrete(String),
+    DynamicPlaceholder,
+    Rejected,
 }
 
-fn extract_concrete_protagonist_name(text: &str) -> Option<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NameExtractOutcome {
+    Found(String),
+    ExplicitDynamic,
+    None,
+}
+
+fn is_dynamic_protagonist_placeholder(candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains("{{")
+        || trimmed.contains("}}")
+        || lower.contains("<user>")
+        || lower.contains("<char>")
+    {
+        return true;
+    }
+    if matches!(
+        trimmed,
+        "主角"
+            | "玩家"
+            | "女主"
+            | "男主"
+            | "女主角"
+            | "男主角"
+            | "主人公"
+            | "用户"
+            | "未知"
+            | "待定"
+            | "未定"
+            | "自定义"
+            | "自定"
+            | "无名"
+            | "无名氏"
+            | "无"
+            | "暂无"
+            | "略"
+            | "默认"
+            | "本人"
+            | "自己"
+            | "你"
+            | "我"
+            | "他"
+            | "她"
+    ) {
+        return true;
+    }
+    if matches!(
+        lower.as_str(),
+        "user"
+            | "player"
+            | "protagonist"
+            | "mc"
+            | "unknown"
+            | "custom"
+            | "tbd"
+            | "none"
+            | "null"
+            | "n/a"
+            | "default"
+            | "anonymous"
+            | "unnamed"
+            | "self"
+            | "you"
+    ) {
+        return true;
+    }
+    const DYNAMIC_SUBSTRS: &[&str] = &[
+        "自定义",
+        "自行",
+        "自拟",
+        "填报",
+        "待定",
+        "未定",
+        "未知",
+        "由用户",
+        "由玩家",
+    ];
+    DYNAMIC_SUBSTRS.iter().any(|kw| trimmed.contains(kw))
+}
+
+fn is_section_metadata_or_generic_role_name(candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    const EXACT_CJK_BLOCKLIST: &[&str] = &[
+        "设定",
+        "档案",
+        "基础信息",
+        "基本信息",
+        "信息",
+        "资料",
+        "介绍",
+        "背景",
+        "人设",
+        "面板",
+        "状态",
+        "身份",
+        "卡",
+        "说明",
+        "模板",
+        "概览",
+        "档案卡",
+        "属性",
+        "详情",
+        "配置",
+        "指南",
+        "基础",
+        "核心",
+        "简介",
+        "视角",
+        "人物",
+        "角色",
+        "条目",
+        "词条",
+        "规则",
+        "机制",
+        "协议",
+        "系统",
+        "摘要",
+        "总结",
+        "备注",
+        "注释",
+        "常驻",
+        "示例",
+        "样本",
+        "测试",
+        "标题",
+        "名称",
+        "姓名",
+        "名字",
+        "称呼",
+        "全名",
+        "真名",
+        "本名",
+        "线",
+        "路线",
+        "分支",
+        "开局",
+        "开场",
+        "主线",
+        "支线",
+        "男性",
+        "女性",
+        "男",
+        "女",
+        "少爷",
+        "大小姐",
+        "太后",
+        "女帝",
+        "皇帝",
+        "太子",
+        "公主",
+        "皇子",
+        "师尊",
+        "弟子",
+        "勇者",
+        "骑士",
+        "魔王",
+        "人类",
+        "魅魔",
+        "学生",
+        "少年",
+        "少女",
+        "青年",
+        "男孩",
+        "女孩",
+        "男子",
+        "女子",
+        "普通人",
+        "穿越者",
+        "冒险者",
+        "旅人",
+        "老师",
+        "医生",
+        "奴隶",
+        "仆人",
+        "女仆",
+        "管家",
+        "一名",
+        "一个",
+        "一位",
+        "某人",
+        "某个",
+        "年轻",
+        "性别",
+        "年龄",
+        "身高",
+        "体重",
+        "外貌",
+        "性格",
+        "职业",
+        "种族",
+        "境界",
+        "修为",
+        "体质",
+        "血脉",
+        "技能",
+        "武器",
+        "装备",
+        "爱好",
+        "弱点",
+        "经历",
+        "关系",
+        "住处",
+        "居所",
+    ];
+    if EXACT_CJK_BLOCKLIST.contains(&trimmed) {
+        return true;
+    }
+
+    const CJK_METADATA_SUBSTRS: &[&str] = &[
+        "设定",
+        "档案",
+        "信息",
+        "资料",
+        "介绍",
+        "背景",
+        "人设",
+        "面板",
+        "状态",
+        "身份",
+        "说明",
+        "模板",
+        "概览",
+        "属性",
+        "详情",
+        "配置",
+        "指南",
+        "基础",
+        "基本",
+        "简介",
+        "视角",
+        "规则",
+        "机制",
+        "协议",
+        "摘要",
+        "备注",
+        "词条",
+        "条目",
+        "示例",
+        "默认",
+        "常驻",
+        "姓名",
+        "名字",
+        "名称",
+        "称呼",
+        "角色",
+        "人物",
+        "玩家",
+        "主角",
+        "女主",
+        "男主",
+        "用户",
+        "路线",
+        "分支",
+        "开局",
+        "开场",
+    ];
+    if CJK_METADATA_SUBSTRS.iter().any(|kw| trimmed.contains(kw)) {
+        return true;
+    }
+
+    const CJK_ROLE_PREFIXES: &[&str] = &[
+        "一名", "一个", "一位", "某个", "年轻", "普通", "人类", "帝国",
+    ];
+    if CJK_ROLE_PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
+        return true;
+    }
+
+    const CJK_ROLE_SUFFIXES: &[&str] = &[
+        "太后", "女帝", "皇帝", "太子", "公主", "皇子", "师尊", "弟子", "勇者", "骑士", "魔王",
+        "学生", "少年", "少女", "魅魔", "女仆", "奴隶", "少爷", "小姐",
+    ];
+    if CJK_ROLE_SUFFIXES.iter().any(|s| trimmed.ends_with(s)) {
+        return true;
+    }
+
+    const ASCII_BLOCKLIST: &[&str] = &[
+        "user",
+        "player",
+        "protagonist",
+        "mc",
+        "hero",
+        "heroine",
+        "unknown",
+        "custom",
+        "tbd",
+        "none",
+        "null",
+        "default",
+        "anonymous",
+        "unnamed",
+        "profile",
+        "info",
+        "information",
+        "setting",
+        "settings",
+        "status",
+        "sheet",
+        "card",
+        "template",
+        "overview",
+        "detail",
+        "details",
+        "config",
+        "guide",
+        "bio",
+        "background",
+        "identity",
+        "basic",
+        "meta",
+        "data",
+        "stats",
+        "attribute",
+        "attributes",
+        "description",
+        "character",
+        "persona",
+        "summary",
+        "male",
+        "female",
+        "boy",
+        "girl",
+        "man",
+        "woman",
+        "human",
+        "elf",
+        "demon",
+        "succubus",
+        "student",
+        "prince",
+        "princess",
+        "empress",
+        "emperor",
+        "knight",
+        "traveler",
+        "adventurer",
+        "orphan",
+        "maid",
+        "servant",
+        "master",
+        "lord",
+        "lady",
+        "example",
+        "sample",
+        "test",
+        "route",
+        "branch",
+        "opening",
+        "name",
+        "title",
+        "role",
+    ];
+    const ASCII_STOPWORDS: &[&str] = &[
+        "a", "an", "the", "of", "is", "are", "was", "were", "be", "to", "in", "on", "at", "for",
+        "from", "with", "by", "or", "and", "as", "your", "my", "his", "her", "this", "that",
+        "who", "young", "old", "new",
+    ];
+
+    let lower = trimmed.to_ascii_lowercase();
+    if ASCII_BLOCKLIST.contains(&lower.as_str()) {
+        return true;
+    }
+    if lower.is_ascii() {
+        for word in lower.split_whitespace() {
+            if ASCII_BLOCKLIST.contains(&word) || ASCII_STOPWORDS.contains(&word) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn strip_outer_name_decorations(raw: &str) -> &str {
+    let mut s = raw.trim();
+    loop {
+        let before = s;
+        if let Some(inner) = s.strip_prefix("**").and_then(|x| x.strip_suffix("**")) {
+            s = inner.trim();
+        }
+        for (l, r) in [
+            ('"', '"'),
+            ('\'', '\''),
+            ('“', '”'),
+            ('「', '」'),
+            ('『', '』'),
+            ('《', '》'),
+            ('【', '】'),
+            ('(', ')'),
+            ('（', '）'),
+        ] {
+            if s.starts_with(l) && s.ends_with(r) && s.len() > l.len_utf8() + r.len_utf8() {
+                let inner = &s[l.len_utf8()..s.len() - r.len_utf8()];
+                // Only unwrap balanced single pairs (do not turn `(a) (b)` into `a) (b`).
+                if !inner.contains(l) && !inner.contains(r) {
+                    s = inner.trim();
+                }
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
+}
+
+fn primary_name_segment(raw: &str) -> &str {
+    let trimmed = strip_outer_name_decorations(raw);
+    if trimmed.is_empty() {
+        return "";
+    }
+    // Preserve leading template expressions like `{{user}}` intact so dynamic detection triggers.
+    if trimmed.starts_with("{{") || trimmed.starts_with('<') {
+        return trimmed;
+    }
+    let mut end = trimmed.len();
+    for (idx, ch) in trimmed.char_indices() {
+        if matches!(
+            ch,
+            '(' | '（' | '|' | '｜' | '/' | '、' | ',' | '，' | ';' | '；' | '。' | '!' | '！' | '?' | '？' | '\t' | '—'
+        ) {
+            if idx > 0 {
+                end = idx;
+                break;
+            }
+        }
+        if ch == '-'
+            && (trimmed[idx..].starts_with("--")
+                || (idx > 0
+                    && trimmed[..idx].ends_with(' ')
+                    && trimmed[idx + 1..].starts_with(' ')))
+        {
+            end = idx;
+            break;
+        }
+    }
+    strip_outer_name_decorations(&trimmed[..end])
+}
+
+fn classify_protagonist_name_value(raw: &str) -> NameCandidateStatus {
     use std::sync::OnceLock;
-    static NAME_PATTERNS: OnceLock<Vec<regex::Regex>> = OnceLock::new();
-    let patterns = NAME_PATTERNS.get_or_init(|| {
+    static PURE_HAN_NAME_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static PURE_LATIN_NAME_RE: OnceLock<regex::Regex> = OnceLock::new();
+
+    let raw_trimmed = raw.trim();
+    if raw_trimmed.is_empty() {
+        return NameCandidateStatus::Rejected;
+    }
+
+    let primary = primary_name_segment(raw_trimmed);
+    if is_dynamic_protagonist_placeholder(primary)
+        || (primary.is_empty() && is_dynamic_protagonist_placeholder(raw_trimmed))
+    {
+        return NameCandidateStatus::DynamicPlaceholder;
+    }
+    if primary.is_empty() {
+        return NameCandidateStatus::Rejected;
+    }
+
+    // Reject markup, punctuation, underscores, or digits (e.g. `Player_01`, `角色1`, `MC1`).
+    if primary.chars().any(|ch| {
+        ch.is_ascii_digit()
+            || matches!(
+                ch,
+                '<' | '>' | '{' | '}' | '[' | ']' | '(' | ')' | ':' | '：' | '=' | '#' | '*' | '_' | '\\' | '/'
+            )
+    }) {
+        return NameCandidateStatus::Rejected;
+    }
+
+    if is_section_metadata_or_generic_role_name(primary) {
+        return NameCandidateStatus::Rejected;
+    }
+
+    let han_re = PURE_HAN_NAME_RE
+        .get_or_init(|| regex::Regex::new(r"^[\p{Han}]{2,4}(?:[·・][\p{Han}]{2,4})?$").unwrap());
+    if han_re.is_match(primary) {
+        return NameCandidateStatus::Concrete(primary.to_string());
+    }
+
+    let latin_re = PURE_LATIN_NAME_RE.get_or_init(|| {
+        regex::Regex::new(r"^[A-Za-z][A-Za-z'-]{1,15}(?: [A-Za-z][A-Za-z'-]{1,15}){0,2}$").unwrap()
+    });
+    if primary.len() <= 28 && latin_re.is_match(primary) {
+        let words: Vec<&str> = primary.split(' ').collect();
+        if words.len() == 1 || words[0].chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            return NameCandidateStatus::Concrete(primary.to_string());
+        }
+    }
+
+    NameCandidateStatus::Rejected
+}
+
+fn extract_protagonist_name_from_body(text: &str) -> NameExtractOutcome {
+    use std::sync::OnceLock;
+    static EXPLICIT_FIELD_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static PIPE_PROTAG_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static BRACKET_PROTAG_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static HEADING_ARCHIVE_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static ROLEPLAY_PROTAG_RE: OnceLock<regex::Regex> = OnceLock::new();
+
+    // 1. Explicit player-owned name fields (checked first, in document order).
+    // CJK labels must not be preceded by a Han char / ASCII word char (excludes `母亲姓名:`, `女主名字:`);
+    // ASCII labels must sit at line start after optional whitespace / Markdown bullets / bold.
+    let explicit_field_re = EXPLICIT_FIELD_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?im)(?:(?:^|[\r\n\s\-•*·>|｜，,。；;：:【\[（(])(?:\*{0,2})(?:角色姓名|角色名称|主角名称|主角名|玩家名称|玩家名|姓名|名字|全名|真名|本名)(?:\*{0,2})\s*[:：]|(?:^|[\r\n])[\s\-•*·>#\[]*(?:\*{0,2})(?:full\s+name|chinese\s+name|character\s+name|name)(?:\*{0,2})\s*[:：])[ \t]*([^\r\n]*)",
+        )
+        .unwrap()
+    });
+
+    for caps in explicit_field_re.captures_iter(text) {
+        let Some(m) = caps.get(1) else {
+            continue;
+        };
+        let raw_val = m.as_str().trim();
+        if raw_val.is_empty() {
+            continue;
+        }
+        match classify_protagonist_name_value(raw_val) {
+            NameCandidateStatus::Concrete(name) => return NameExtractOutcome::Found(name),
+            NameCandidateStatus::DynamicPlaceholder => return NameExtractOutcome::ExplicitDynamic,
+            NameCandidateStatus::Rejected => {
+                // Stop on the first non-empty explicit name field so multi-character entries
+                // (e.g. `角色一: {{user}}` followed by `角色二: 顾凛`) never steal an NPC's name.
+                return NameExtractOutcome::None;
+            }
+        }
+    }
+
+    // 2. Structured player-owned headings & roleplay framing (`王仇｜主角｜{{user}}`, `【主角：林秋】`,
+    //    `# 主角档案 林秋`, `你扮演林秋`, `扮演主角林秋`).
+    let pipe_re = PIPE_PROTAG_RE.get_or_init(|| {
+        regex::Regex::new(r"(?m)^[ \t]*([^\r\n|｜]{2,20})[ \t]*[｜|][ \t]*主角[ \t]*[｜|][ \t]*\{\{\s*user\s*\}\}")
+            .unwrap()
+    });
+    let bracket_re = BRACKET_PROTAG_RE
+        .get_or_init(|| regex::Regex::new(r"【主角[：:]\s*([^】\r\n]{1,24})\s*】").unwrap());
+    let heading_re = HEADING_ARCHIVE_RE
+        .get_or_init(|| regex::Regex::new(r"(?m)^[ \t]*#+\s*主角档案\s+([^\r\n]{1,24})").unwrap());
+    let roleplay_re = ROLEPLAY_PROTAG_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?:你扮演主角|扮演主角|你扮演)\s*[「『“\x22《]?([\p{Han}]{2,4}|[A-Z][A-Za-z'-]{1,15}(?: [A-Z][A-Za-z'-]{1,15})?)[」』”\x22》]?(?:$|[，,。；;！!？?（(\s|｜\r\n])",
+        )
+        .unwrap()
+    });
+
+    for re in [pipe_re, bracket_re, heading_re, roleplay_re] {
+        for caps in re.captures_iter(text) {
+            if let Some(m) = caps.get(1) {
+                match classify_protagonist_name_value(m.as_str()) {
+                    NameCandidateStatus::Concrete(name) => return NameExtractOutcome::Found(name),
+                    NameCandidateStatus::DynamicPlaceholder => {
+                        return NameExtractOutcome::ExplicitDynamic
+                    }
+                    NameCandidateStatus::Rejected => {}
+                }
+            }
+        }
+    }
+
+    NameExtractOutcome::None
+}
+
+fn extract_protagonist_name_from_title(title: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    static TITLE_PATTERNS: OnceLock<Vec<regex::Regex>> = OnceLock::new();
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let patterns = TITLE_PATTERNS.get_or_init(|| {
         [
-            r"扮演主角([\p{Han}]{2,4})",
-            r"【主角[：:]\s*([\p{Han}]{2,4})\s*】",
-            r"(?m)^(?:S\d+\s*)?主角\s*([\p{Han}]{2,4})(?:\s*[（(｜|]|$)",
-            r"(?m)^([\p{Han}]{2,4})\s*[｜|]\s*主角\s*[｜|]\s*\{\{\s*user\s*\}\}",
-            r#"(?i)(?:姓名|角色名称|name)\s*[:：]\s*["“”']?([\p{Han}]{2,4})["“”']?(?:\s|$|[｜|，,（(])"#,
-            r"#\s*主角档案\s+([\p{Han}]{2,4})(?:\s|$)",
+            r"^【主角[：:]\s*([^】]{1,24})\s*】$",
+            r"^#+\s*主角档案\s+([^\r\n]{1,24})$",
+            r"^([^\r\n|｜]{2,20})\s*[｜|]\s*主角(?:\s*[｜|]\s*\{\{\s*user\s*\}\})?$",
+            r"(?i)^(?:S\d+\s*)?主角\s*[：:·\-_\s]?\s*([^\s（(）)|｜【】\[\]]{2,20})(?:\s*[（(｜|]|$)",
         ]
         .iter()
         .filter_map(|p| regex::Regex::new(p).ok())
         .collect()
     });
     for re in patterns {
-        if let Some(caps) = re.captures(text) {
+        if let Some(caps) = re.captures(trimmed) {
             if let Some(m) = caps.get(1) {
-                let candidate = m.as_str().trim();
-                if !is_generic_protagonist_placeholder(candidate) {
-                    return Some(candidate.to_string());
+                if let NameCandidateStatus::Concrete(name) =
+                    classify_protagonist_name_value(m.as_str())
+                {
+                    return Some(name);
                 }
             }
         }
@@ -310,11 +862,96 @@ fn extract_concrete_protagonist_name(text: &str) -> Option<String> {
     None
 }
 
+fn extract_concrete_protagonist_name_for_entry(title: &str, content: &str) -> Option<String> {
+    match extract_protagonist_name_from_body(content) {
+        NameExtractOutcome::Found(name) => Some(name),
+        NameExtractOutcome::ExplicitDynamic => None,
+        NameExtractOutcome::None => extract_protagonist_name_from_title(title),
+    }
+}
+
+fn extract_concrete_protagonist_name(text: &str) -> Option<String> {
+    match extract_protagonist_name_from_body(text) {
+        NameExtractOutcome::Found(name) => Some(name),
+        NameExtractOutcome::ExplicitDynamic | NameExtractOutcome::None => None,
+    }
+}
+
+/// Strictly read-only trigger check for a conditional (`constant == false`) lorebook entry
+/// against the selected opening text. Never runs scripts, mutates temporal state, or expands
+/// stateful macros.
+fn conditional_entry_matches_opening(
+    entry: &LorebookEntry,
+    cleaned_opening: &str,
+    char_name: &str,
+) -> bool {
+    if !entry.enabled || cleaned_opening.is_empty() {
+        return false;
+    }
+    if entry.delay_until_recursion.is_some_and(|lvl| lvl > 0) {
+        return false;
+    }
+    if entry.use_probability && entry.probability == 0 {
+        return false;
+    }
+    if !entry.keys.iter().any(|k| !k.trim().is_empty()) {
+        return false;
+    }
+    let mut probe = entry.clone();
+    probe.constant = false;
+    probe.use_probability = false;
+    let empty_scores = std::collections::HashMap::new();
+    let options = LorebookMatchOptions {
+        current_turn: 0,
+        default_scan_depth: None,
+        roll_seed: 0,
+        use_semantic: false,
+        char_name: (!char_name.trim().is_empty()).then(|| char_name.trim().to_string()),
+        user_name: None,
+    };
+    let budget = LorebookBudget {
+        max_entries: 1,
+        max_chars: usize::MAX,
+        semantic_threshold: 1.0,
+        recursive_depth: 0,
+    };
+    !crate::domain::stage::match_lorebook_entries_with_options(
+        std::slice::from_ref(&probe),
+        &[],
+        cleaned_opening,
+        &empty_scores,
+        budget,
+        options,
+        None,
+    )
+    .is_empty()
+}
+
 /// Conservatively detect whether a character card ships its own built-in `{{user}}` /
 /// protagonist profile (e.g. a female-protagonist card or fixed-identity worldbook entry),
 /// excluding NPC heroine sheets, meta-rule entries, ability entries, and optional examples.
+///
+/// Convenience wrapper that evaluates conditional lorebook entries against `card.first_mes`
+/// when present (opening 0). Prefer `detect_card_native_user_profile_for_opening` when a
+/// specific opening greeting or imported opening turn is known.
 pub(crate) fn detect_card_native_user_profile(
     card: &CharacterCard,
+) -> Option<CardNativeUserProfile> {
+    let default_opening = (!card.first_mes.trim().is_empty()).then_some(card.first_mes.as_str());
+    detect_card_native_user_profile_for_opening(card, default_opening)
+}
+
+/// Opening-aware variant of `detect_card_native_user_profile`:
+/// - Enabled `constant == true` protagonist entries qualify unconditionally for any opening.
+/// - Enabled `constant == false` (conditional) protagonist entries ONLY qualify when
+///   `opening_text` matches their trigger keys (regex `/.../`, case sensitivity, whole-word,
+///   and `selective` + secondary keys).
+/// - Opening-matched conditional entries take precedence over generic constant entries so
+///   route-specific openings bind the matching route's protagonist.
+/// - Strictly read-only: never executes scripts, mutates lorebook state, or double-expands macros.
+pub(crate) fn detect_card_native_user_profile_for_opening(
+    card: &CharacterCard,
+    opening_text: Option<&str>,
 ) -> Option<CardNativeUserProfile> {
     use std::sync::OnceLock;
     static RULE_OR_NPC_TITLE_RE: OnceLock<regex::Regex> = OnceLock::new();
@@ -332,7 +969,7 @@ pub(crate) fn detect_card_native_user_profile(
     });
     let explicit_title_re = EXPLICIT_USER_TITLE_RE.get_or_init(|| {
         regex::Regex::new(
-            r"(?i)(?:^[\s【\[\(（]*(?:\{\{\s*user\s*\}\}|user|user[_·\-\s]?(?:档案|设定|信息|人设|基础|基础信息|身份|profile)|user(?:\s*[（(][^）)]{1,14}[）)])+|玩家(?:设定|档案|信息|角色)|主角(?:设定|档案|基础信息|_基础信息|-基础信息)?|主人公(?:设定|档案)?|(?:男|女)版\s*\{\{\s*user\s*\}\}|(?:男主|女主|女主角)(?:设定|档案)|s\d+\s*主角[^\s（(]{1,8})(?:\s*[（(][^）)]{1,14}[）)])*[\s】\]\)）]*$|\{\{\s*user\s*\}\}\s*(?:档案|设定|身份|[·|｜])|\[二选一[^\]]*\]\s*\{\{\s*user\s*\}\})",
+            r"(?i)(?:^[\s【\[\(（]*(?:\{\{\s*user\s*\}\}|user|user[_·\-\s]?(?:档案|设定|信息|人设|基础|基础信息|基本信息|身份|资料|profile)|user(?:\s*[（(][^）)]{1,14}[）)])+|玩家(?:[_·\-\s]?(?:设定|档案|信息|资料|人设|基础信息|基本信息|角色|身份))|主角(?:[_·\-\s]?(?:设定|档案|基础信息|基本信息|信息|资料|人设|身份|介绍|背景|面板|状态|档案卡|说明|概览))?|主角\s*[：:·]\s*[\p{Han}A-Za-z]{2,12}|主人公(?:[_·\-\s]?(?:设定|档案|基础信息|基本信息|资料|人设))?|(?:男|女)版\s*\{\{\s*user\s*\}\}|(?:男主|女主|女主角)(?:[_·\-\s]?(?:设定|档案|基础信息|基本信息|人设))|s\d+\s*主角[^\s（(]{1,8})(?:\s*[（(][^）)]{1,14}[）)])*[\s】\]\)）]*$|\{\{\s*user\s*\}\}\s*(?:档案|设定|身份|[·|｜])|\[二选一[^\]]*\]\s*\{\{\s*user\s*\}\})",
         )
         .unwrap()
     });
@@ -344,7 +981,7 @@ pub(crate) fn detect_card_native_user_profile(
     });
     let profile_field_re = PROFILE_FIELD_RE.get_or_init(|| {
         regex::Regex::new(
-            r"(?i)(姓名|性别|年龄|身份|外貌|体型|背景|职业|身高|三围|罩杯|name\s*[:：]|age\s*[:：]|gender\s*[:：]|角色档案|基础信息|你是\{\{\s*user\s*\}\}|扮演主角|家族|血脉|少爷|大小姐|太后|女帝|弟子|公主|皇子|皇帝)",
+            r"(?i)(姓名|性别|年龄|身份|外貌|体型|背景|职业|身高|三围|罩杯|name\s*[:：]|age\s*[:：]|gender\s*[:：]|角色档案|基础信息|你是\{\{\s*user\s*\}\}|扮演主角|你扮演|家族|血脉|少爷|大小姐|太后|女帝|弟子|公主|皇子|皇帝)",
         )
         .unwrap()
     });
@@ -358,12 +995,19 @@ pub(crate) fn detect_card_native_user_profile(
         .unwrap()
     });
 
-    // 1. Inspect enabled embedded lorebook entries (constant entries first).
-    let mut enabled_entries: Vec<&LorebookEntry> =
-        card.lorebook.iter().filter(|e| e.enabled).collect();
-    enabled_entries.sort_by_key(|e| !e.constant);
+    let cleaned_opening = opening_text
+        .map(clean_text_for_lorebook_scan)
+        .unwrap_or_default();
 
-    for entry in enabled_entries {
+    // 1. Inspect enabled embedded lorebook entries:
+    //    - Opening-matched conditional (`constant == false`) protagonist entries first (most specific).
+    //    - Constant (`constant == true`) protagonist entries second (unconditional fallback).
+    //    - Unmatched conditional entries are excluded so selecting an unrelated opening never
+    //      binds another route's protagonist or strips external persona without an active entry.
+    let mut matched_conditional: Vec<&LorebookEntry> = Vec::new();
+    let mut constant_entries: Vec<&LorebookEntry> = Vec::new();
+
+    for entry in card.lorebook.iter().filter(|e| e.enabled) {
         let title = entry.name.trim();
         let content = entry.content.trim();
         if content.is_empty() || optional_example_re.is_match(content) {
@@ -373,20 +1017,34 @@ pub(crate) fn detect_card_native_user_profile(
             continue;
         }
         let title_matches = !title.is_empty() && explicit_title_re.is_match(title);
-        let body_tag_matches = entry.constant && body_tag_re.is_match(content);
-        if (title_matches && profile_field_re.is_match(content)) || body_tag_matches {
-            let detected_name = extract_concrete_protagonist_name(title)
-                .or_else(|| extract_concrete_protagonist_name(content));
-            let source = if title.is_empty() {
-                "卡内世界书".to_string()
-            } else {
-                format!("世界书「{title}」")
-            };
-            return Some(CardNativeUserProfile {
-                source,
-                detected_name,
-            });
+        let body_tag_matches = body_tag_re.is_match(content);
+        if !((title_matches && profile_field_re.is_match(content)) || body_tag_matches) {
+            continue;
         }
+        if entry.constant {
+            constant_entries.push(entry);
+        } else if conditional_entry_matches_opening(entry, &cleaned_opening, &card.name) {
+            matched_conditional.push(entry);
+        }
+    }
+
+    if let Some(entry) = matched_conditional
+        .into_iter()
+        .chain(constant_entries)
+        .next()
+    {
+        let title = entry.name.trim();
+        let content = entry.content.trim();
+        let detected_name = extract_concrete_protagonist_name_for_entry(title, content);
+        let source = if title.is_empty() {
+            "卡内世界书".to_string()
+        } else {
+            format!("世界书「{title}」")
+        };
+        return Some(CardNativeUserProfile {
+            source,
+            detected_name,
+        });
     }
 
     // 2. Fallback: inspect card description / scenario for explicit fixed-protagonist framing.
@@ -408,14 +1066,16 @@ pub(crate) fn detect_card_native_user_profile(
 
 /// Resolve initial `(persona_id, user_name_override)` for a newly created or imported session:
 /// 1. Explicit per-card user preference (`card_persona_prefs`) always wins.
-/// 2. If no per-card preference exists and the card defines its own `{{user}}` protagonist,
-///    automatically select `PERSONA_CARD_NATIVE_ID` (suppressing external `personaDescription`)
-///    and adopt any concrete protagonist name from the card unless overridden.
+/// 2. If no per-card preference exists and the card defines its own `{{user}}` protagonist
+///    for the selected `opening_text`, automatically select `PERSONA_CARD_NATIVE_ID`
+///    (suppressing external `personaDescription`) and adopt any reliable concrete protagonist
+///    name from the card unless overridden.
 /// 3. Otherwise fall back to `catalog.default_persona_id`.
 pub(crate) fn resolve_initial_session_persona(
     catalog: &TheaterCatalog,
     card: &CharacterCard,
     header_user_name: Option<String>,
+    opening_text: Option<&str>,
 ) -> (Option<String>, Option<String>) {
     let card_pref = catalog.card_persona_prefs.get(&card.id);
     let explicit_pref_persona = card_pref
@@ -436,7 +1096,7 @@ pub(crate) fn resolve_initial_session_persona(
         return (Some(pid), clean_header_name.or(explicit_pref_name));
     }
 
-    if let Some(native_profile) = detect_card_native_user_profile(card) {
+    if let Some(native_profile) = detect_card_native_user_profile_for_opening(card, opening_text) {
         return (
             Some(PERSONA_CARD_NATIVE_ID.to_string()),
             clean_header_name

@@ -884,8 +884,26 @@ impl TheaterManager {
             .map(|s| s.chars().take(80).collect::<String>())
             .unwrap_or_else(|| format!("{} · 导入存档", card.name));
 
-        let (inherited_persona_id, inherited_name_override) =
-            resolve_initial_session_persona(&catalog, &card, header_user_name);
+        let imported_opening_text = story_nodes.first().and_then(|root| {
+            root.stage_turn
+                .raw_output
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    root.stage_turn
+                        .beats
+                        .first()
+                        .map(|b| b.display_text.trim())
+                        .filter(|s| !s.is_empty())
+                })
+        });
+        let (inherited_persona_id, inherited_name_override) = resolve_initial_session_persona(
+            &catalog,
+            &card,
+            header_user_name,
+            imported_opening_text,
+        );
         let inherited_worldbook_ids: Vec<String> = catalog
             .card_worldbook_prefs
             .get(&card.id)

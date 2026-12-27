@@ -24,6 +24,7 @@ export type TheaterNotesTabId = "persona" | "chronicles" | "tables";
 export interface TheaterNotesDrawerProps {
   activeSession: TheaterSession;
   activeCard?: TheaterCharacterCard | null;
+  openingText?: string | null;
   theaterSnapshot: TheaterStateSnapshot | null;
   notesTab: TheaterNotesTabId;
   setNotesTab: (tab: TheaterNotesTabId) => void;
@@ -99,6 +100,7 @@ export interface TheaterNotesDrawerProps {
 export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   activeSession,
   activeCard,
+  openingText,
   theaterSnapshot,
   notesTab,
   setNotesTab,
@@ -161,9 +163,34 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   const [editingSpeakerNameDraft, setEditingSpeakerNameDraft] = useState("");
   const [editingSpeakerVoiceDraft, setEditingSpeakerVoiceDraft] = useState<string>("mute");
 
+  const effectiveOpeningText = useMemo(() => {
+    if (openingText !== undefined) return openingText;
+    if (typeof activeSession.greetingIndex === "number" && activeCard) {
+      const raw =
+        activeSession.greetingIndex > 0
+          ? (activeCard.alternateGreetings?.[activeSession.greetingIndex - 1] ?? "")
+          : (activeCard.firstMes ?? "");
+      if (raw.trim()) return raw;
+    }
+    const rootTurn =
+      activeSession.storyNodes?.find((n) => !n.parentId)?.stageTurn ??
+      activeSession.storyNodes?.[0]?.stageTurn ??
+      activeSession.turns?.[0];
+    const fromTurn =
+      rootTurn?.rawOutput?.trim() ||
+      rootTurn?.beats
+        ?.map((b) => b.displayText)
+        .filter(Boolean)
+        .join("\n")
+        .trim() ||
+      "";
+    if (fromTurn) return fromTurn;
+    return activeCard?.firstMes?.trim() ? activeCard.firstMes : null;
+  }, [openingText, activeSession, activeCard]);
+
   const detectedCardNativeUser = useMemo(
-    () => detectCardNativeUserProfile(activeCard),
-    [activeCard],
+    () => detectCardNativeUserProfile(activeCard, effectiveOpeningText),
+    [activeCard, effectiveOpeningText],
   );
   const activeExternalPersona = useMemo(() => {
     if (notePersonaDraft === THEATER_PERSONA_CARD_NATIVE_ID) return null;

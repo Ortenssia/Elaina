@@ -359,13 +359,18 @@ const ConsciousnessDrawerSlot: React.FC = React.memo(() => {
   return <ConsciousnessDrawerMounted />;
 });
 
-const NotesDrawerMounted: React.FC = () => {
+interface NotesDrawerSlotProps {
+  currentOpeningGreetingIndex: number;
+}
+
+const NotesDrawerMounted: React.FC<NotesDrawerSlotProps> = ({ currentOpeningGreetingIndex }) => {
   const notesTab = useTheaterOverlayStore((s) => s.notesTab);
   const hasStatusDossierContent = useTheaterReaderStore((s) => s.hasStatusDossierContent);
   const sessionSlice = useTheaterSessionStore(
     (s) => ({
       activeSession: s.activeSession,
       activeCard: s.activeCard,
+      storyNodes: s.storyNodes,
       theaterSnapshot: s.theaterSnapshot,
       totalPages: s.totalPages,
       sending: s.sending,
@@ -402,11 +407,55 @@ const NotesDrawerMounted: React.FC = () => {
   if (!sessionSlice.activeSession) return null;
   const handlers = theaterMemoryStore.getHandlers();
 
+  const activeOpeningText = (() => {
+    const card = sessionSlice.activeCard;
+    const session = sessionSlice.activeSession;
+    const rawGreetingAt = (idx: number): string =>
+      idx > 0 ? (card?.alternateGreetings?.[idx - 1] ?? "") : (card?.firstMes ?? "");
+    const rootNode =
+      sessionSlice.storyNodes.find((n) => !n.parentId) ?? sessionSlice.storyNodes[0] ?? null;
+    const rootTurn = rootNode?.stageTurn ?? session.turns?.[0] ?? null;
+    const rootTurnText =
+      rootTurn?.rawOutput?.trim() ||
+      rootTurn?.beats
+        ?.map((b) => b.displayText)
+        .filter(Boolean)
+        .join("\n")
+        .trim() ||
+      "";
+    if (typeof session.greetingIndex === "number" && card) {
+      const raw = rawGreetingAt(session.greetingIndex).trim();
+      if (raw) return raw;
+    }
+    if (card && currentOpeningGreetingIndex > 0) {
+      const raw = rawGreetingAt(currentOpeningGreetingIndex).trim();
+      if (raw) return raw;
+    }
+    if (rootTurnText) {
+      // Preserve unexpanded `{{user}}` trigger tokens when the opening turn came from `firstMes`.
+      const firstMes = card?.firstMes?.trim() ?? "";
+      if (firstMes && !rootTurnText.includes("{{user}}") && firstMes.includes("{{user}}")) {
+        const probe = firstMes
+          .replace(/\{\{\s*(?:user|char)\s*\}\}/gi, "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 24);
+        if (probe.length >= 6 && rootTurnText.replace(/\s+/g, " ").includes(probe)) {
+          return firstMes;
+        }
+      }
+      return rootTurnText;
+    }
+    const fallbackRaw = rawGreetingAt(currentOpeningGreetingIndex).trim();
+    return fallbackRaw || null;
+  })();
+
   return (
     <React.Suspense fallback={null}>
       <TheaterNotesDrawer
         activeSession={sessionSlice.activeSession}
         activeCard={sessionSlice.activeCard}
+        openingText={activeOpeningText}
         theaterSnapshot={sessionSlice.theaterSnapshot}
         notesTab={notesTab}
         setNotesTab={theaterOverlayStore.setNotesTab}
@@ -471,11 +520,13 @@ const NotesDrawerMounted: React.FC = () => {
   );
 };
 
-const NotesDrawerSlot: React.FC = React.memo(() => {
-  const notesOpen = useTheaterOverlayStore((s) => s.notesOpen);
-  if (!notesOpen) return null;
-  return <NotesDrawerMounted />;
-});
+const NotesDrawerSlot: React.FC<NotesDrawerSlotProps> = React.memo(
+  ({ currentOpeningGreetingIndex }) => {
+    const notesOpen = useTheaterOverlayStore((s) => s.notesOpen);
+    if (!notesOpen) return null;
+    return <NotesDrawerMounted currentOpeningGreetingIndex={currentOpeningGreetingIndex} />;
+  },
+);
 
 interface WorkshopSlotProps {
   workshopDirtyRef: React.MutableRefObject<boolean>;
@@ -1187,7 +1238,7 @@ export const TheaterStageOverlays: React.FC<TheaterStageOverlaysProps> = (p) => 
         onForkNode={p.onForkNode}
       />
       <ConsciousnessDrawerSlot />
-      <NotesDrawerSlot />
+      <NotesDrawerSlot currentOpeningGreetingIndex={p.currentOpeningGreetingIndex} />
       <WorkshopSlot workshopDirtyRef={p.workshopDirtyRef} />
       <CodexSlot />
       <CgStudioSlot />

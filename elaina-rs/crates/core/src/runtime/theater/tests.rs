@@ -7620,3 +7620,426 @@ fn card_native_user_detector_prevents_global_persona_override_without_false_posi
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn card_native_user_p1_01_never_extracts_section_nouns_and_separates_profile_from_name() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_card_native_user_p1_01_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+
+    let default_persona = mgr
+        .save_persona(UserPersona {
+            id: "persona_global_traveler".into(),
+            name: "旅人".into(),
+            description: "性别：男，外部全局旅人设定。".into(),
+            avatar_path: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+    mgr.set_default_persona(&default_persona.id).unwrap();
+
+    let base_card = {
+        let mut cat = mgr.lock_catalog();
+        cat.cards.get_cloned(BUILTIN_ELAINA_CARD_ID).unwrap()
+    };
+    let mk_wb = |id: &str, name: &str, content: &str, constant: bool, enabled: bool| -> LorebookEntry {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": name,
+            "keys": [],
+            "content": content,
+            "enabled": enabled,
+            "constant": constant,
+            "position": "after_char",
+            "order": 100
+        }))
+        .unwrap()
+    };
+    let insert_card = |card: CharacterCard| {
+        let mut cat = mgr.lock_catalog();
+        let id = card.id.clone();
+        cat.cards.insert_front(card);
+        mgr.save_single_card(&mut cat, &id).unwrap();
+    };
+
+    // 1. Metadata-noun titles (`主角设定`, `主角档案`, `主角基础信息`) with explicit body `姓名: 林秋`
+    //    MUST extract `林秋` and NEVER `设定` / `档案` / `基础信息`.
+    for (idx, title) in ["主角设定", "主角档案", "主角基础信息"].iter().enumerate() {
+        let mut card = base_card.clone();
+        card.id = format!("card_meta_named_{idx}");
+        card.name = format!("标题测试_{title}");
+        card.first_mes = "欢迎，{{user}}。".into();
+        card.lorebook = vec![mk_wb(
+            "wb_p",
+            title,
+            "基础信息\n姓名: 林秋\n性别: 女\n身份: 皇家学院炼金术士",
+            true,
+            true,
+        )];
+        let detected = detect_card_native_user_profile(&card).expect("profile detected");
+        assert_eq!(detected.detected_name.as_deref(), Some("林秋"), "title={title}");
+        insert_card(card.clone());
+        let sess = mgr.create_session(&card.id, None, None).unwrap();
+        assert_eq!(sess.persona_id.as_deref(), Some(PERSONA_CARD_NATIVE_ID));
+        assert_eq!(sess.user_name_override.as_deref(), Some("林秋"));
+        assert!(sess.turns[0].beats[0].display_text.contains("欢迎，林秋。"));
+    }
+
+    // 2. `主角设定` with fixed protagonist profile but NO concrete name (`食髓知味` style):
+    //    MUST detect profile (`PERSONA_CARD_NATIVE_ID`) with `detected_name == None` and
+    //    `user_name_override == None` (NEVER `"设定"`!).
+    let mut unnamed_card = base_card.clone();
+    unnamed_card.id = "card_shisui_style".into();
+    unnamed_card.name = "食髓知味风格测试".into();
+    unnamed_card.first_mes = String::new();
+    unnamed_card.alternate_greetings = vec![
+        "开场白一：{{user}}拖着长剑走进主殿，{{user}}的披风被火燎掉了一角。".into(),
+    ];
+    unnamed_card.lorebook = vec![mk_wb(
+        "wb_protag",
+        "主角设定",
+        "<protagonist>\n身份: 人类帝国太子, 代行王命, 讨魔勇者, 七日后加冕\n生理年龄: 十六岁\n身高: 168cm\n</protagonist>",
+        true,
+        true,
+    )];
+    let unnamed_detected =
+        detect_card_native_user_profile(&unnamed_card).expect("profile detected");
+    assert_eq!(unnamed_detected.source, "世界书「主角设定」");
+    assert_eq!(unnamed_detected.detected_name, None);
+    insert_card(unnamed_card.clone());
+    let unnamed_sess = mgr.create_session(&unnamed_card.id, None, Some(1)).unwrap();
+    assert_eq!(unnamed_sess.persona_id.as_deref(), Some(PERSONA_CARD_NATIVE_ID));
+    assert_eq!(unnamed_sess.user_name_override, None);
+    let opening_text = &unnamed_sess.turns[0].beats[0].display_text;
+    assert!(
+        !opening_text.contains("设定拖着") && opening_text.contains("旅人拖着"),
+        "must not expand {{{{user}}}} to bogus '设定', got: {opening_text}"
+    );
+
+    // 3. Multi-character entry where player field is `姓名: {{user}}` and NPC block has `姓名: 顾凛`:
+    //    MUST detect profile with `detected_name == None`, NEVER stealing NPC `顾凛`.
+    let mut multi_char_card = base_card.clone();
+    multi_char_card.id = "card_multi_char_entry".into();
+    multi_char_card.name = "双角色同条目测试".into();
+    multi_char_card.lorebook = vec![mk_wb(
+        "wb_multi",
+        "主角",
+        "角色一：{{user}}\n基础信息:\n姓名: {{user}}\n性别: 男\n年龄: 20岁\n\n角色二：顾凛\n基础信息:\n姓名: 顾凛\n性别: 女",
+        true,
+        true,
+    )];
+    let multi_detected =
+        detect_card_native_user_profile(&multi_char_card).expect("profile detected");
+    assert_eq!(multi_detected.detected_name, None);
+
+    // 4. Explicit body fields (`真名:`, `Name:`, `你扮演<Name>`, `# 主角档案 <Name>`), mixed-language
+    //    rejection, placeholders, multi-clause rejection, and disabled entries.
+    let mut latin_card = base_card.clone();
+    latin_card.id = "card_latin_protag".into();
+    latin_card.lorebook = vec![mk_wb(
+        "wb_en",
+        "User Profile",
+        "Name: Elena Vance\nAge: 21\nGender: Female",
+        true,
+        true,
+    )];
+    assert_eq!(
+        detect_card_native_user_profile(&latin_card)
+            .and_then(|p| p.detected_name)
+            .as_deref(),
+        Some("Elena Vance")
+    );
+
+    let mut mixed_junk_card = base_card.clone();
+    mixed_junk_card.id = "card_mixed_junk".into();
+    mixed_junk_card.lorebook = vec![mk_wb(
+        "wb_mix",
+        "主角档案",
+        "姓名: Player_01\n性别: 女\n身份: 一个穿越到异世界的普通高中生",
+        true,
+        true,
+    )];
+    assert_eq!(
+        detect_card_native_user_profile(&mixed_junk_card)
+            .expect("profile detected")
+            .detected_name,
+        None
+    );
+
+    let mut mixed_cjk_latin_card = base_card.clone();
+    mixed_cjk_latin_card.id = "card_mixed_cjk_latin".into();
+    mixed_cjk_latin_card.lorebook = vec![mk_wb(
+        "wb_mix2",
+        "主角档案",
+        "姓名: Alice林\n性别: 女",
+        true,
+        true,
+    )];
+    assert_eq!(
+        detect_card_native_user_profile(&mixed_cjk_latin_card)
+            .expect("profile detected")
+            .detected_name,
+        None
+    );
+
+    let mut parenthetical_bilingual_card = base_card.clone();
+    parenthetical_bilingual_card.id = "card_bilingual_clean".into();
+    parenthetical_bilingual_card.lorebook = vec![mk_wb(
+        "wb_bi",
+        "主角档案",
+        "- 真名：艾莉丝 (Alice)\n- 性别：女",
+        true,
+        true,
+    )];
+    assert_eq!(
+        detect_card_native_user_profile(&parenthetical_bilingual_card)
+            .and_then(|p| p.detected_name)
+            .as_deref(),
+        Some("艾莉丝")
+    );
+
+    let mut disabled_card = base_card.clone();
+    disabled_card.id = "card_disabled_protag".into();
+    disabled_card.description = "普通日常卡片。".into();
+    disabled_card.lorebook = vec![mk_wb(
+        "wb_dis",
+        "主角设定",
+        "姓名: 林秋\n性别: 女",
+        true,
+        false,
+    )];
+    assert_eq!(detect_card_native_user_profile(&disabled_card), None);
+
+    // 5. Chat-imported header `user_name` is preserved over auto-detected card name.
+    let mut named_card = base_card;
+    named_card.id = "card_jsonl_header_keep".into();
+    named_card.name = "导入名称保留测试".into();
+    named_card.lorebook = vec![mk_wb(
+        "wb_n",
+        "主角设定",
+        "姓名: 林秋\n性别: 女",
+        true,
+        true,
+    )];
+    insert_card(named_card.clone());
+    let jsonl = "{\"user_name\":\"自定义旅人\",\"character_name\":\"导入名称保留测试\",\"create_date\":\"2026-01-01\"}\n{\"name\":\"导入名称保留测试\",\"is_user\":false,\"mes\":\"你好。\"}";
+    let imported = mgr
+        .import_session_jsonl(&named_card.id, jsonl, Some("导入存档".into()))
+        .unwrap();
+    assert_eq!(imported.persona_id.as_deref(), Some(PERSONA_CARD_NATIVE_ID));
+    assert_eq!(
+        imported.user_name_override.as_deref(),
+        Some("自定义旅人"),
+        "chat-imported header user_name must take precedence over card-detected name"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn card_native_user_p1_02_opening_aware_conditional_protagonist_end_to_end() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_card_native_user_p1_02_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = Arc::new(TheaterManager::new(&root));
+
+    let global_persona = mgr
+        .save_persona(UserPersona {
+            id: "persona_global_default".into(),
+            name: "外部默认旅人".into(),
+            description: "性别：男，来自现世的外部默认人设。".into(),
+            avatar_path: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+    mgr.set_default_persona(&global_persona.id).unwrap();
+
+    let base_card = {
+        let mut cat = mgr.lock_catalog();
+        cat.cards.get_cloned(BUILTIN_ELAINA_CARD_ID).unwrap()
+    };
+
+    let mut dual_card = base_card;
+    dual_card.id = "card_dual_opening_protags".into();
+    dual_card.name = "双开场主角测试卡".into();
+    dual_card.description = "一部多路线学园物语。".into();
+    dual_card.scenario = String::new();
+    dual_card.first_mes = "【Aroute】晨光洒进北塔教室，{{user}}推开了窗。".into();
+    dual_card.alternate_greetings = vec![
+        "【Broute】雨夜的旧图书馆里，{{user}}翻开了密封卷宗。".into(),
+        "【Croute】无主线标记的自由沙盒开局，{{user}}独自踏上旅途。".into(),
+    ];
+    dual_card.lorebook = vec![
+        serde_json::from_value(serde_json::json!({
+            "id": "wb_protag_a",
+            "name": "主角设定（A线）",
+            "keys": ["Aroute"],
+            "content": "姓名: 林秋\n性别: 女\n身份: 北塔炼金生（A线专属主角）",
+            "enabled": true,
+            "constant": false,
+            "position": "after_char",
+            "order": 100
+        }))
+        .unwrap(),
+        serde_json::from_value(serde_json::json!({
+            "id": "wb_protag_b",
+            "name": "主角设定（B线）",
+            "keys": ["/broute/i"],
+            "secondaryKeys": ["图书馆"],
+            "selective": true,
+            "selectiveLogic": "and_any",
+            "content": "姓名: 苏晴\n性别: 女\n身份: 旧馆档案员（B线专属主角）",
+            "enabled": true,
+            "constant": false,
+            "position": "after_char",
+            "order": 101
+        }))
+        .unwrap(),
+        serde_json::from_value(serde_json::json!({
+            "id": "wb_protag_disabled",
+            "name": "主角设定（禁用）",
+            "keys": ["Croute"],
+            "content": "姓名: 幽灵主角\n性别: 女",
+            "enabled": false,
+            "constant": false,
+            "position": "after_char",
+            "order": 102
+        }))
+        .unwrap(),
+    ];
+    {
+        let mut cat = mgr.lock_catalog();
+        let id = dual_card.id.clone();
+        cat.cards.insert_front(dual_card.clone());
+        mgr.save_single_card(&mut cat, &id).unwrap();
+    }
+
+    // Pure detector checks across openings A, B, C, and None.
+    assert_eq!(
+        detect_card_native_user_profile_for_opening(&dual_card, Some(&dual_card.first_mes))
+            .and_then(|p| p.detected_name)
+            .as_deref(),
+        Some("林秋")
+    );
+    assert_eq!(
+        detect_card_native_user_profile_for_opening(
+            &dual_card,
+            Some(&dual_card.alternate_greetings[0])
+        )
+        .and_then(|p| p.detected_name)
+        .as_deref(),
+        Some("苏晴")
+    );
+    assert_eq!(
+        detect_card_native_user_profile_for_opening(
+            &dual_card,
+            Some(&dual_card.alternate_greetings[1])
+        ),
+        None,
+        "unmatched conditional protagonist entries must not bind on Opening C"
+    );
+    assert_eq!(
+        detect_card_native_user_profile_for_opening(&dual_card, None),
+        None
+    );
+
+    // Opening A session -> 林秋.
+    let sess_a = mgr.create_session(&dual_card.id, None, Some(0)).unwrap();
+    assert_eq!(sess_a.persona_id.as_deref(), Some(PERSONA_CARD_NATIVE_ID));
+    assert_eq!(sess_a.user_name_override.as_deref(), Some("林秋"));
+    assert!(sess_a.turns[0].beats[0].display_text.contains("林秋推开了窗"));
+
+    // Opening B session -> 苏晴 (NOT 林秋!).
+    let sess_b = mgr.create_session(&dual_card.id, None, Some(1)).unwrap();
+    assert_eq!(sess_b.persona_id.as_deref(), Some(PERSONA_CARD_NATIVE_ID));
+    assert_eq!(sess_b.user_name_override.as_deref(), Some("苏晴"));
+    assert!(
+        sess_b.turns[0].beats[0].display_text.contains("苏晴翻开了密封卷宗"),
+        "Opening B greeting {{{{user}}}} must expand to 苏晴, got: {}",
+        sess_b.turns[0].beats[0].display_text
+    );
+
+    // Opening C session -> falls back to global default persona (neither 林秋 nor 苏晴).
+    let sess_c = mgr.create_session(&dual_card.id, None, Some(2)).unwrap();
+    assert_eq!(sess_c.persona_id.as_deref(), Some(global_persona.id.as_str()));
+    assert_eq!(sess_c.user_name_override, None);
+    assert!(sess_c.turns[0].beats[0].display_text.contains("外部默认旅人独自踏上旅途"));
+
+    // End-to-end `preview_prompt` on Opening B: activated worldbook protagonist matches greeting `苏晴`
+    // and does NOT inject `林秋` or external `personaDescription`.
+    let config = RuntimeConfig::default();
+    let repo: Arc<dyn MemoryRepo> = Arc::new(
+        crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory().unwrap(),
+    );
+    let e5 = LocalE5Embedder::new();
+    let trace_b = mgr
+        .preview_prompt(&sess_b.id, "继续调查卷宗。", &config, e5, &repo)
+        .await
+        .unwrap();
+    assert!(
+        trace_b.lorebook_hits.iter().any(|h| h.entry_id == "wb_protag_b"),
+        "Opening B must activate wb_protag_b (苏晴)"
+    );
+    assert!(
+        !trace_b.lorebook_hits.iter().any(|h| h.entry_id == "wb_protag_a"),
+        "Opening B must NOT activate wb_protag_a (林秋)"
+    );
+    let joined_prompt: String = trace_b
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined_prompt.contains("苏晴"));
+    assert!(joined_prompt.contains("旧馆档案员（B线专属主角）"));
+    assert!(!joined_prompt.contains("北塔炼金生（A线专属主角）"));
+    assert!(!joined_prompt.contains("来自现世的外部默认人设"));
+
+    // Fork / branch consistency preserves Opening B's resolved protagonist identity.
+    let root_node_id = sess_b.story_nodes[0].id.clone();
+    let forked_b = mgr
+        .fork_session_at_node(&sess_b.id, &root_node_id, Some("B线分支".into()))
+        .unwrap();
+    assert_eq!(forked_b.persona_id.as_deref(), Some(PERSONA_CARD_NATIVE_ID));
+    assert_eq!(forked_b.user_name_override.as_deref(), Some("苏晴"));
+
+    // Consciousness analyzer player-name exclusion consistency on Opening B:
+    // excludes `苏晴` (active player) while retaining NPC `沈知微`.
+    let resolved_b = {
+        let cat = mgr.lock_catalog();
+        resolve_effective_persona(&cat, Some(&forked_b))
+    };
+    assert_eq!(resolved_b.name, "苏晴");
+    let raw_mind_cards = r#"
+===NPC: 苏晴（在场）===
+- 内核底色：冷静克制的旧馆档案员
+- 知情与诠释：正在翻阅密封卷宗
+- 表里面具：不动声色
+- 动向与底线：查明卷宗真相
+
+===NPC: 沈知微（在场）===
+- 内核底色：警觉敏锐的图书馆守夜人
+- 知情与诠释：察觉到雨夜来客身份不寻常
+- 表里面具：礼貌微笑下暗中观察
+- 动向与底线：守住禁书区钥匙
+"#;
+    let parsed_npcs = parse_ontology_npc_cards(raw_mind_cards, &resolved_b.name);
+    assert_eq!(
+        parsed_npcs.len(),
+        1,
+        "consciousness analyzer must exclude Opening B's resolved player name 苏晴 and keep only NPCs"
+    );
+    assert!(
+        !parsed_npcs.iter().any(|m| m.character_name == "苏晴"),
+        "consciousness analyzer must exclude Opening B's resolved player name 苏晴"
+    );
+    assert!(
+        parsed_npcs.iter().any(|m| m.character_name == "沈知微"),
+        "consciousness analyzer must retain real NPCs"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
