@@ -1,6 +1,10 @@
 //! Theater data models, session story-tree helpers, split-storage metadata, and turn-flight structs.
 
 use super::*;
+use crate::domain::stage::{
+    build_mind_journal_summary as build_domain_mind_journal_summary, TheaterMindJournal,
+    TheaterMindJournalSummary,
+};
 
 pub(crate) const BUILTIN_ELAINA_CARD_ID: &str = "companion.elaina";
 pub const PERSONA_CARD_NATIVE_ID: &str = "__card_native__";
@@ -356,6 +360,8 @@ pub struct TheaterSession {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_persona_dossiers: BTreeMap<String, TheaterBranchPersonaState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mind_journal: Option<TheaterMindJournal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub universal_status_config: Option<TheaterUniversalStatusConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_universal_states: BTreeMap<String, TheaterUniversalWorldState>,
@@ -537,6 +543,8 @@ pub(super) struct TheaterSessionDiskRef<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_persona_dossiers: &'a BTreeMap<String, TheaterBranchPersonaState>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub mind_journal: Option<&'a TheaterMindJournal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub universal_status_config: Option<&'a TheaterUniversalStatusConfig>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_universal_states: &'a BTreeMap<String, TheaterUniversalWorldState>,
@@ -602,6 +610,7 @@ impl<'a> TheaterSessionDiskRef<'a> {
             persona_analyzer_enabled: s.persona_analyzer_enabled,
             persona_analyzer_config: s.persona_analyzer_config.as_ref(),
             branch_persona_dossiers: &s.branch_persona_dossiers,
+            mind_journal: s.mind_journal.as_ref(),
             universal_status_config: s.universal_status_config.as_ref(),
             branch_universal_states: &s.branch_universal_states,
             guest_card_ids: &s.guest_card_ids,
@@ -820,6 +829,8 @@ pub(super) struct TheaterSessionIpcRef<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_persona_dossiers: &'a BTreeMap<String, TheaterBranchPersonaState>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub mind_journal_summary: Option<TheaterMindJournalSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub universal_status_config: Option<&'a TheaterUniversalStatusConfig>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_universal_states: &'a BTreeMap<String, TheaterUniversalWorldState>,
@@ -883,6 +894,7 @@ impl<'a> TheaterSessionIpcRef<'a> {
             persona_analyzer_enabled: s.persona_analyzer_enabled,
             persona_analyzer_config: s.persona_analyzer_config.as_ref(),
             branch_persona_dossiers: &s.branch_persona_dossiers,
+            mind_journal_summary: s.build_mind_journal_summary(),
             universal_status_config: s.universal_status_config.as_ref(),
             branch_universal_states: &s.branch_universal_states,
             guest_card_ids: &s.guest_card_ids,
@@ -1293,6 +1305,35 @@ pub fn serialize_worldbook_for_ipc(wb: &Worldbook, slim: bool) -> Value {
 }
 
 impl TheaterSession {
+    /// Build the lightweight branch-local `TheaterMindJournalSummary` for IPC transport.
+    /// Returns `None` when the session has neither a `mind_journal` nor the opt-in
+    /// `living_mind_four` template configured, keeping legacy IPC payloads untouched.
+    pub fn build_mind_journal_summary(&self) -> Option<TheaterMindJournalSummary> {
+        let template_id = self
+            .persona_analyzer_config
+            .as_ref()
+            .and_then(|c| c.template_id.as_deref())
+            .unwrap_or("universal");
+        let is_four_template = template_id.eq_ignore_ascii_case("living_mind_four")
+            || template_id.eq_ignore_ascii_case("living-mind-four")
+            || template_id.eq_ignore_ascii_case("four");
+        if self.mind_journal.is_none() && !is_four_template {
+            return None;
+        }
+        let ancestor_ids: Vec<String> = self
+            .path_node_refs(self.active_leaf_id.as_deref())
+            .into_iter()
+            .map(|n| n.id.clone())
+            .collect();
+        let enabled = self.persona_analyzer_enabled && is_four_template;
+        Some(build_domain_mind_journal_summary(
+            self.mind_journal.as_ref(),
+            enabled,
+            template_id,
+            &ancestor_ids,
+        ))
+    }
+
     /// Canonicalize `stat_data` onto `TheaterStoryNode.stat_data` and strip redundant copies
     /// from `node.stage_turn.stat_data` so persisted story nodes store `stat_data` only once.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -3356,6 +3397,7 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             guest_card_ids: vec!["guest_1".into()],
@@ -3518,6 +3560,7 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
@@ -3724,6 +3767,7 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
@@ -3851,6 +3895,7 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
@@ -3970,6 +4015,7 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
@@ -4360,6 +4406,7 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
@@ -4536,6 +4583,7 @@ mod disk_persistence_tests {
             persona_analyzer_enabled: false,
             persona_analyzer_config: None,
             branch_persona_dossiers: BTreeMap::new(),
+            mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
@@ -4734,6 +4782,110 @@ mod disk_persistence_tests {
         assert!(!sess_resp["storyNodes"].as_array().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mind_journal_disk_vs_ipc_split_keeps_raw_journal_on_disk_and_summary_on_ipc() {
+        use crate::domain::stage::{
+            living_mind_four_persona_analyzer_config, TheaterMindActorRef, TheaterMindAxis,
+            TheaterMindDelta, TheaterMindDeltaOp, TheaterMindEvidenceRef, TheaterMindJournal,
+            TheaterMindStabilityKind, THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_mind_ipc_split_{}",
+            new_protocol_id("dir")
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("Mind Split"), None)
+            .unwrap();
+        let root_id = sess.active_leaf_id.clone().unwrap();
+
+        // Backward compatibility: session without mind_journal omits both disk & IPC fields.
+        let legacy_disk = serde_json::to_value(TheaterSessionDiskRef::from_session(&sess)).unwrap();
+        assert!(legacy_disk.get("mindJournal").is_none());
+        let legacy_ipc = serialize_session_for_ipc(&sess).unwrap();
+        assert!(legacy_ipc.get("mindJournal").is_none());
+        assert!(legacy_ipc.get("mindJournalSummary").is_none());
+
+        // Populate opt-in living_mind_four journal with deltas + evidence.
+        sess.persona_analyzer_enabled = true;
+        sess.persona_analyzer_config = Some(living_mind_four_persona_analyzer_config());
+        sess.mind_journal = Some(TheaterMindJournal {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            actors: vec![TheaterMindActorRef {
+                actor_id: "actor_elaina".into(),
+                author_entity_id: None,
+                canonical_name: "伊蕾娜".into(),
+                aliases: vec!["灰之魔女".into()],
+                source: "card".into(),
+                first_seen_node_id: Some(root_id.clone()),
+            }],
+            evidence: vec![TheaterMindEvidenceRef {
+                id: "ev_root".into(),
+                kind: "scene".into(),
+                source_id: format!("node:{root_id}"),
+                source_revision: "1".into(),
+                node_id: Some(root_id.clone()),
+                scope: "scene".into(),
+                owner: "actor_elaina".into(),
+                excerpt: "很长的证据摘录".repeat(20),
+                invalidated: false,
+            }],
+            deltas: vec![TheaterMindDelta {
+                id: "d1".into(),
+                node_id: root_id.clone(),
+                actor_id: "actor_elaina".into(),
+                base_revision: 0,
+                revision: 1,
+                ops: vec![TheaterMindDeltaOp::RecordObservation {
+                    claim_id: "c_travel".into(),
+                    axis: TheaterMindAxis::Field,
+                    target_id: None,
+                    conditions: None,
+                    text: "保持旅人距离观察异国规则".into(),
+                    basis: "card".into(),
+                    evidence_ids: vec!["ev_root".into()],
+                    stability: TheaterMindStabilityKind::Habitual,
+                    resistance_factors: vec![],
+                }],
+                request_id: "req_1".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 100,
+            }],
+            conflicts: Vec::new(),
+            applied_request_ids: vec!["req_1".into()],
+            settled_agenda_keys: Vec::new(),
+            revision: 1,
+            last_error: None,
+        });
+
+        // Disk view persists full `mindJournal` and roundtrips cleanly.
+        let disk_val = serde_json::to_value(TheaterSessionDiskRef::from_session(&sess)).unwrap();
+        assert!(disk_val.get("mindJournal").is_some());
+        assert!(disk_val.get("mindJournalSummary").is_none());
+        let reloaded: TheaterSession = serde_json::from_value(disk_val).unwrap();
+        assert_eq!(reloaded.mind_journal, sess.mind_journal);
+
+        // IPC view NEVER serializes raw `mindJournal` — ONLY lightweight `mindJournalSummary`!
+        let ipc_val = serialize_session_for_ipc(&sess).unwrap();
+        assert!(
+            ipc_val.get("mindJournal").is_none(),
+            "IPC payload must NEVER serialize raw mindJournal"
+        );
+        let summary = ipc_val
+            .get("mindJournalSummary")
+            .expect("IPC payload must include mindJournalSummary");
+        assert_eq!(summary["schemaVersion"].as_u64(), Some(1));
+        assert_eq!(summary["enabled"].as_bool(), Some(true));
+        assert_eq!(summary["templateId"].as_str(), Some("living_mind_four"));
+        assert_eq!(summary["journalRevision"].as_u64(), Some(1));
+        assert_eq!(summary["actors"][0]["actorId"].as_str(), Some("actor_elaina"));
+        assert_eq!(summary["actors"][0]["claimCount"].as_u64(), Some(1));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

@@ -2196,6 +2196,71 @@ export const commandBus = {
       ...(payload.delete ? { delete: true } : {}),
     }),
 
+  theaterGetMindHistory: async <T = unknown>(params: {
+    sessionId: string;
+    leafId?: string;
+    actorId?: string;
+    directorMode?: boolean;
+    cursor?: number;
+    limit?: number;
+  }): Promise<T> => {
+    const commonPayload: Record<string, unknown> = {
+      sessionId: params.sessionId,
+      session_id: params.sessionId,
+      ...(params.leafId ? { leafId: params.leafId, leaf_id: params.leafId } : {}),
+      ...(params.actorId ? { actorId: params.actorId, actor_id: params.actorId } : {}),
+      ...(params.directorMode !== undefined
+        ? { directorMode: params.directorMode, director_mode: params.directorMode }
+        : {}),
+      ...(typeof params.cursor === "number" ? { cursor: params.cursor } : {}),
+      ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+    };
+    try {
+      return await dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+        scope: "theater_get_mind_history",
+        ...commonPayload,
+      });
+    } catch (err) {
+      const msg = String(err ?? "").toLowerCase();
+      if (msg.includes("unsupported") || msg.includes("unknown")) {
+        return dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+          action: "theater_get_mind_history",
+          ...commonPayload,
+        });
+      }
+      throw err;
+    }
+  },
+
+  theaterReviewMindChange: <T = unknown>(params: {
+    sessionId: string;
+    leafId?: string;
+    actorId: string;
+    expectedRevision: number;
+    targetId: string;
+    action: string;
+    editedText?: string;
+    reason?: string;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_review_mind_change",
+      sessionId: params.sessionId,
+      session_id: params.sessionId,
+      ...(params.leafId ? { leafId: params.leafId, leaf_id: params.leafId } : {}),
+      actorId: params.actorId,
+      actor_id: params.actorId,
+      expectedRevision: params.expectedRevision,
+      expected_revision: params.expectedRevision,
+      targetId: params.targetId,
+      target_id: params.targetId,
+      reviewAction: params.action,
+      review_action: params.action,
+      ...(params.editedText !== undefined
+        ? { editedText: params.editedText, edited_text: params.editedText }
+        : {}),
+      ...(params.reason !== undefined ? { reason: params.reason } : {}),
+    }),
+
   updateTheaterUniversalStatus: <T = unknown>(payload: {
     sessionId: string;
     enabled?: boolean;

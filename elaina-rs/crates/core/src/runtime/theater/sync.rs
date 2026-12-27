@@ -23,7 +23,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::domain::stage::{TavernHelperScript, TheaterPersonaAnalyzerConfig};
+use crate::domain::stage::{
+    merge_mind_journals, TavernHelperScript, TheaterPersonaAnalyzerConfig,
+};
 use crate::infra::loader::config::{load_runtime_config, save_runtime_config_to, ProviderConfig};
 
 pub const DEFAULT_SYNC_LAN_PORT: u16 = 17865;
@@ -946,6 +948,11 @@ pub fn merge_theater_session(
     if merged.universal_status_config.is_none() && secondary.universal_status_config.is_some() {
         merged.universal_status_config = secondary.universal_status_config.clone();
     }
+    // Preserve and conflict-merge `mind_journal` independently of `branch_persona_dossiers` freshness.
+    merged.mind_journal = merge_mind_journals(
+        local_norm.mind_journal.as_ref(),
+        remote_norm.mind_journal.as_ref(),
+    );
 
     // 5. Merge auxiliary sets (worldbook_ids, guest_card_ids, hidden_turn_ids, speaker_voice_map).
     for wb_id in &secondary.worldbook_ids {
@@ -2509,6 +2516,155 @@ mod tests {
             !should_push_sync_avatar(&remote_older, Some(&local_newer)),
             "must not push older local avatar over newer remote avatar"
         );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn merge_theater_session_merges_mind_journal_with_conflict_preservation_independently_of_dossiers() {
+        use crate::domain::stage::{
+            replay_mind_journal_for_path, TheaterBranchPersonaState, TheaterMindActorRef,
+            TheaterMindAxis, TheaterMindDelta, TheaterMindDeltaOp, TheaterMindEvidenceRef,
+            TheaterMindJournal, TheaterMindStabilityKind, THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_sync_mind_merge_{}",
+            new_protocol_id("dir")
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut base = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("Mind Sync Merge"), None)
+            .unwrap();
+        let root_id = base.active_leaf_id.clone().unwrap();
+        base.updated_at = "2026-12-26T07:00:00Z".into();
+
+        let base_journal = TheaterMindJournal {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            actors: vec![TheaterMindActorRef {
+                actor_id: "actor_elaina".into(),
+                author_entity_id: None,
+                canonical_name: "伊蕾娜".into(),
+                aliases: vec![],
+                source: "card".into(),
+                first_seen_node_id: Some(root_id.clone()),
+            }],
+            evidence: vec![TheaterMindEvidenceRef {
+                id: "ev_0".into(),
+                kind: "scene".into(),
+                source_id: format!("node:{root_id}"),
+                source_revision: "1".into(),
+                node_id: Some(root_id.clone()),
+                scope: "scene".into(),
+                owner: "actor_elaina".into(),
+                excerpt: "旅店开场".into(),
+                invalidated: false,
+            }],
+            deltas: vec![TheaterMindDelta {
+                id: "d_common".into(),
+                node_id: root_id.clone(),
+                actor_id: "actor_elaina".into(),
+                base_revision: 0,
+                revision: 1,
+                ops: vec![TheaterMindDeltaOp::RecordObservation {
+                    claim_id: "c_core".into(),
+                    axis: TheaterMindAxis::Ontology,
+                    target_id: None,
+                    conditions: None,
+                    text: "共同确认版本".into(),
+                    basis: "card".into(),
+                    evidence_ids: vec!["ev_0".into()],
+                    stability: TheaterMindStabilityKind::Habitual,
+                    resistance_factors: vec![],
+                }],
+                request_id: "req_common".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 10,
+            }],
+            conflicts: Vec::new(),
+            applied_request_ids: vec!["req_common".into()],
+            settled_agenda_keys: Vec::new(),
+            revision: 1,
+            last_error: None,
+        };
+
+        let mut local = base.clone();
+        local.updated_at = "2026-12-26T09:00:00Z".into();
+        // Local has much newer legacy dossier timestamp — must NOT clobber remote mind_journal!
+        local.branch_persona_dossiers.insert(
+            root_id.clone(),
+            TheaterBranchPersonaState {
+                last_run_at: Some(9_999_999),
+                ..Default::default()
+            },
+        );
+        let mut local_j = base_journal.clone();
+        local_j.deltas.push(TheaterMindDelta {
+            id: "d_local_branch".into(),
+            node_id: root_id.clone(),
+            actor_id: "actor_elaina".into(),
+            base_revision: 1,
+            revision: 2,
+            ops: vec![TheaterMindDeltaOp::RecordObservation {
+                claim_id: "c_core".into(),
+                axis: TheaterMindAxis::Ontology,
+                target_id: None,
+                conditions: None,
+                text: "本地并发改写".into(),
+                basis: "local".into(),
+                evidence_ids: vec!["ev_0".into()],
+                stability: TheaterMindStabilityKind::Habitual,
+                resistance_factors: vec![],
+            }],
+            request_id: "req_local".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 20,
+        });
+        local_j.applied_request_ids.push("req_local".into());
+        local_j.revision = 2;
+        local.mind_journal = Some(local_j);
+
+        let mut remote = base.clone();
+        remote.updated_at = "2026-12-26T08:00:00Z".into();
+        let mut remote_j = base_journal;
+        remote_j.deltas.push(TheaterMindDelta {
+            id: "d_remote_branch".into(),
+            node_id: root_id.clone(),
+            actor_id: "actor_elaina".into(),
+            base_revision: 1,
+            revision: 2,
+            ops: vec![TheaterMindDeltaOp::RecordObservation {
+                claim_id: "c_core".into(),
+                axis: TheaterMindAxis::Ontology,
+                target_id: None,
+                conditions: None,
+                text: "远端并发改写".into(),
+                basis: "remote".into(),
+                evidence_ids: vec!["ev_0".into()],
+                stability: TheaterMindStabilityKind::Habitual,
+                resistance_factors: vec![],
+            }],
+            request_id: "req_remote".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 21,
+        });
+        remote_j.applied_request_ids.push("req_remote".into());
+        remote_j.revision = 2;
+        remote.mind_journal = Some(remote_j);
+
+        let (merged, _) = merge_theater_session(&local, &remote);
+        let mj = merged.mind_journal.as_ref().expect("merged mind_journal");
+        assert_eq!(mj.conflicts.len(), 1);
+        assert_eq!(mj.conflicts[0].common_confirmed_revision, 1);
+        assert!(mj.deltas.iter().any(|d| d.id == "d_local_branch"));
+        assert!(mj.deltas.iter().any(|d| d.id == "d_remote_branch"));
+
+        let view = &replay_mind_journal_for_path(mj, &[root_id], Some("actor_elaina"), true)[0];
+        assert_eq!(view.revision, 1);
+        assert_eq!(view.claims[0].text, "共同确认版本");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

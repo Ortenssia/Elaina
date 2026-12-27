@@ -2,6 +2,144 @@
 
 use super::*;
 
+fn dispatch_theater_get_mind_history(
+    theater: &TheaterManager,
+    payload: &Value,
+) -> Result<Value> {
+    let session_id = payload
+        .get("sessionId")
+        .or_else(|| payload.get("session_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if session_id.is_empty() {
+        return Err(AppError::Parse(
+            "theater_get_mind_history requires non-empty 'sessionId'".into(),
+        ));
+    }
+    let leaf_id = payload
+        .get("leafId")
+        .or_else(|| payload.get("leaf_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let actor_id = payload
+        .get("actorId")
+        .or_else(|| payload.get("actor_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let director_mode = payload
+        .get("directorMode")
+        .or_else(|| payload.get("director_mode"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cursor = payload
+        .get("cursor")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let limit = payload
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(30) as usize;
+
+    let page = theater.get_mind_history(
+        session_id,
+        leaf_id,
+        actor_id,
+        director_mode,
+        cursor,
+        limit,
+    )?;
+    serde_json::to_value(page).map_err(AppError::from)
+}
+
+fn dispatch_theater_review_mind_change(
+    theater: &TheaterManager,
+    payload: &Value,
+) -> Result<Value> {
+    let session_id = payload
+        .get("sessionId")
+        .or_else(|| payload.get("session_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if session_id.is_empty() {
+        return Err(AppError::Parse(
+            "theater_review_mind_change requires non-empty 'sessionId'".into(),
+        ));
+    }
+    let leaf_id = payload
+        .get("leafId")
+        .or_else(|| payload.get("leaf_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let actor_id = payload
+        .get("actorId")
+        .or_else(|| payload.get("actor_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if actor_id.is_empty() {
+        return Err(AppError::Parse(
+            "theater_review_mind_change requires non-empty 'actorId'".into(),
+        ));
+    }
+    let expected_revision = payload
+        .get("expectedRevision")
+        .or_else(|| payload.get("expected_revision"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            AppError::Parse(
+                "theater_review_mind_change requires numeric 'expectedRevision'".into(),
+            )
+        })?;
+    let target_id = payload
+        .get("targetId")
+        .or_else(|| payload.get("target_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if target_id.is_empty() {
+        return Err(AppError::Parse(
+            "theater_review_mind_change requires non-empty 'targetId'".into(),
+        ));
+    }
+    let raw_review_action = payload
+        .get("reviewAction")
+        .or_else(|| payload.get("review_action"))
+        .cloned()
+        .ok_or_else(|| {
+            AppError::Parse(
+                "theater_review_mind_change requires 'reviewAction' or 'review_action'".into(),
+            )
+        })?;
+    let review_action: TheaterMindReviewAction = serde_json::from_value(raw_review_action)
+        .map_err(|e| AppError::Parse(format!("Invalid theater_review_mind_change reviewAction: {e}")))?;
+    let edited_text = payload
+        .get("editedText")
+        .or_else(|| payload.get("edited_text"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let reason = payload
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+
+    let result = theater.review_mind_change(
+        session_id,
+        leaf_id,
+        actor_id,
+        expected_revision,
+        target_id,
+        review_action,
+        edited_text,
+        reason,
+    )?;
+    serde_json::to_value(result).map_err(AppError::from)
+}
+
 pub(in crate::runtime) fn dispatch_theater_read_with_manager(
     theater: &TheaterManager,
     scope: &str,
@@ -127,6 +265,9 @@ pub(in crate::runtime) fn dispatch_theater_read_with_manager(
                 "localCounts": theater.sync_local_counts(),
             })
         })),
+        "theater_get_mind_history" => {
+            Some(dispatch_theater_get_mind_history(theater, payload))
+        }
         _ => None,
     }
 }
@@ -636,6 +777,14 @@ impl crate::runtime::AppRuntime {
                         .await,
                 )
             }
+            "theater_get_mind_history" => Some(dispatch_theater_get_mind_history(
+                &self.theater,
+                &command.payload,
+            )),
+            "theater_review_mind_change" => Some(dispatch_theater_review_mind_change(
+                &self.theater,
+                &command.payload,
+            )),
             "theater_update_universal_status" => {
                 let session_id = command
                     .payload

@@ -813,9 +813,76 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
     }
 }
 
+/// Built-in opt-in Living Mind Four template (**「四元意识 · 试用」**): structured four-part
+/// character consciousness (Field / Ontology / Epistemology / Teleology) backed by
+/// branch-local `TheaterMindJournal`, evidence provenance, stability/fissures, and
+/// director-reviewed transformative `MindEvent`s.
+pub fn living_mind_four_persona_analyzer_config() -> TheaterPersonaAnalyzerConfig {
+    TheaterPersonaAnalyzerConfig {
+        enabled_by_default: false,
+        cycle_length: 2,
+        use_kv_safe_depth: true,
+        kv_safe_depth: 2,
+        sanitize_cliches: true,
+        provider_override: None,
+        model_override: None,
+        source_label: "living-mind-four".into(),
+        template_id: Some("living_mind_four".into()),
+        discipline_note: Some(
+            "严守角色知情盲区，不读心、不泄露场外信息；只呈现有证据支撑的外显行为与本人可承认知情，绝不将分析推测直接写成角色内心独白；忠于原作动机、执念、矛盾与作者条件，不强行拉平性格。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。"
+                .into(),
+        ),
+        format_protection: TheaterPersonaFormatProtection::default(),
+        tasks: vec![TheaterPersonaAnalyzerTask {
+            id: "mind_four_journal".into(),
+            enabled: true,
+            display_name: "四元意识增量分析".into(),
+            cycle_positions: vec![2],
+            prompt_key: String::new(),
+            prompt_template: concat!(
+                "你是「四元意识」增量侧写分析器。请结合角色原始设定、已激活世界书片段、既有四元意识状态与本轮增量剧情，仅针对当前在场或剧情强关联的非玩家角色（NPC，按「【角色名】」对应的 actorId）输出**严格 JSON** 增量操作。\n",
+                "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」输出任何 actor 或 ops！\n",
+                "【忠于原作与差异保留】完整保留角色设定中的真实动机、极端偏爱或执念、内在矛盾、个人例外与作者定义的条件变化；切勿由爱慕直接推出忠诚，也切勿由冷淡或拒绝默认推出降温或疏离；严禁凭空编造未发生的场外结果或单方面确认重大转折。\n",
+                "【四元轴定义】\n",
+                "- field（眼里的世界）：该角色默认的世界秩序、因果预期、社会约束与可想象的例外；\n",
+                "- ontology（不可替代之物）：构成其自我认同的核心执着、底线与并存矛盾；\n",
+                "- epistemology（知情与诠释）：亲历事实、传闻来源、明确疑问、误判与自我认知；\n",
+                "- teleology（追求与底线）：口头与实际目标、义务、可接受手段与红线。\n",
+                "【严格 JSON 契约（禁止输出 JSON 以外的解释文字）】\n",
+                "顶层必须为 {\"schemaVersion\": 1, \"actors\": [{\"actorId\": \"...\", \"baseRevision\": 0, \"ops\": [...]}]}。\n",
+                "当证据不足或无有效变化时，允许返回空数组 \"ops\": [] 或使用 {\"op\": \"noOp\", \"reason\": \"...\"}。\n",
+                "仅允许使用以下 7 种 op（严禁输出锁、手动编辑、确认/撤回事件或结算议程等特权操作）：\n",
+                "1. recordObservation: {op, claimId, axis(field|ontology|epistemology|teleology), targetId?, conditions?, text, basis, evidenceIds, stability(tentative|habitual|identity_bound|author_fixed), resistanceFactors?}\n",
+                "2. recordTension: {op, claimId, counterexample, evidenceIds, resistanceFactor?}\n",
+                "3. proposeInterpretation: {op, interpretationId, hypothesis, alternatives, supportEvidenceIds, counterEvidenceIds, awareness(avowed|implicit_hypothesis|recognized), directorOnly}（未自知动机必须标 awareness=\"implicit_hypothesis\" 且 directorOnly=true）\n",
+                "4. recordBelief: {op, beliefId, factRef, level(known|partially_informed|unaware|misled), believedDetail, openQuestion?, source, evidenceIds, supersedesBeliefId?}（未知秘密不得写入禁止词）\n",
+                "5. suggestAction: {op, agendaId, targetIds, intent, preconditions, authority, timeWindow?, storyDeadline?, status(intent|opportunity|deferred|cancelled), evidenceIds, disclosedTo}（严禁将 status 设为 action 或 outcome）\n",
+                "6. proposeEvent: {op, eventId, originNodeIds, recognizedAtNodeId?, beforeClaims, afterClaims, retainedClaims, reinterpretsEvidenceIds, failingAssumption, distinguishingChoice}（必须同时写明失效前提 failingAssumption 与可区分战术顺从的后续选择 distinguishingChoice，仅作提议等待导演审阅）\n",
+                "7. noOp: {op, reason?}\n",
+                "所有 evidenceIds 必须引用输入上下文中真实存在的有效证据 ID；每条文本保持精炼客观，严禁堆砌抒情套话。"
+            )
+            .into(),
+            output_key: "意识·四元增量".into(),
+            extra_keys: Vec::new(),
+            output_var_name: "mind_four_journal".into(),
+            output_constant: true,
+            position: 4,
+            depth: 2,
+            order: 78,
+            manual_only: false,
+            read_chat_vars: true,
+            read_tag_mode: String::new(),
+            read_tags: Vec::new(),
+        }],
+    }
+}
+
 /// Resolve a built-in persona analyzer / consciousness template by ID.
 pub fn persona_analyzer_config_by_template(template_id: &str) -> Option<TheaterPersonaAnalyzerConfig> {
     match template_id.trim().to_ascii_lowercase().as_str() {
+        "living_mind_four" | "living-mind-four" | "four" => {
+            Some(living_mind_four_persona_analyzer_config())
+        }
         "living_mind_lite" | "living-mind-lite" | "lite" => {
             Some(living_mind_lite_persona_analyzer_config())
         }
@@ -1693,5 +1760,39 @@ mod tests {
             resolve_effective_discipline_note(&ruby).as_deref(),
             Some("自定义 RUBY 纪律")
         );
+    }
+
+    #[test]
+    fn living_mind_four_template_is_opt_in_strict_json_and_preserves_default_template() {
+        // Default config remains untouched ("universal").
+        let default_cfg = TheaterPersonaAnalyzerConfig::default();
+        assert_eq!(default_cfg.template_id.as_deref(), Some("universal"));
+
+        let four = living_mind_four_persona_analyzer_config();
+        assert!(!four.enabled_by_default, "living_mind_four must remain opt-in");
+        assert_eq!(four.template_id.as_deref(), Some("living_mind_four"));
+        assert_eq!(
+            persona_analyzer_config_by_template("living_mind_four"),
+            Some(four.clone())
+        );
+        assert_eq!(four.tasks.len(), 1);
+
+        let prompt = &four.tasks[0].prompt_template;
+        assert!(prompt.contains("schemaVersion"));
+        assert!(prompt.contains("recordObservation"));
+        assert!(prompt.contains("recordTension"));
+        assert!(prompt.contains("proposeInterpretation"));
+        assert!(prompt.contains("recordBelief"));
+        assert!(prompt.contains("suggestAction"));
+        assert!(prompt.contains("proposeEvent"));
+        assert!(prompt.contains("noOp"));
+        assert!(prompt.contains("\"ops\": []"));
+        assert!(prompt.contains("严禁侧写玩家"));
+        assert!(prompt.contains("由爱慕直接推出忠诚"));
+        assert!(prompt.contains("降温"));
+        assert!(prompt.contains("个人例外") && prompt.contains("矛盾"));
+
+        let note = resolve_effective_discipline_note(&four).expect("four discipline note");
+        assert!(note.contains("盲区") && note.contains("绝不替{{user}}决定台词、动作或心理"));
     }
 }

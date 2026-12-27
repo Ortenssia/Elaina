@@ -3390,6 +3390,7 @@ impl TheaterManager {
             persona_analyzer_enabled: inherited_persona_analyzer_enabled,
             persona_analyzer_config: inherited_persona_analyzer_config,
             branch_persona_dossiers: BTreeMap::new(),
+            mind_journal: None,
             universal_status_config: catalog.card_universal_status_prefs.get(&card.id).cloned(),
             branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),

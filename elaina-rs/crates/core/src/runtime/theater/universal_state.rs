@@ -2865,6 +2865,11 @@ impl TheaterManager {
         target.ensure_story_tree();
 
         let mut latest_state = target.resolve_branch_universal_state(Some(resolved_leaf_id));
+        let prev_state_for_offstage = if patch.is_some() && target.mind_journal.is_some() {
+            Some(latest_state.clone())
+        } else {
+            None
+        };
         let mut applied_changes = 0usize;
         if let Some(p) = patch {
             let manual_rec = base_manual_rev
@@ -2905,6 +2910,19 @@ impl TheaterManager {
             latest_state.last_error = last_error.clone();
         }
         target.set_branch_universal_state(resolved_leaf_id, latest_state.clone());
+
+        if let Some(prev_state) = prev_state_for_offstage {
+            let report = target.evaluate_story_time_offstage_agendas_for_node(
+                resolved_leaf_id,
+                &crate::domain::stage::OffstageNodeEvaluationOptions {
+                    previous_state: Some(prev_state),
+                    ..Default::default()
+                },
+            );
+            if !report.visible_consequences.is_empty() {
+                latest_state = target.resolve_branch_universal_state(Some(resolved_leaf_id));
+            }
+        }
 
         // Forward-propagate patch onto any descendant node that already has its own
         // `branch_universal_states` snapshot using base-snapshot conflict comparison so
@@ -2947,6 +2965,36 @@ impl TheaterManager {
         let cloned = target.clone();
         self.save_single_session(&mut catalog, session_id)?;
         Ok((cloned, latest_state, applied_changes))
+    }
+
+    /// Evaluate offstage autonomous agendas for `node_id` using the branch's previous vs current
+    /// `TheaterUniversalWorldState` (story time, location, scene reunion, manual-mode flag, and
+    /// script-owned variable keys). Persists any emitted mind deltas and visible world consequences.
+    pub fn evaluate_story_time_offstage_agendas_for_node(
+        &self,
+        session_id: &str,
+        node_id: &str,
+        options: &crate::domain::stage::OffstageNodeEvaluationOptions,
+    ) -> Result<crate::domain::stage::OffstageSettlementReport> {
+        let mut catalog = self.lock_catalog();
+        let report = {
+            let target = catalog
+                .sessions
+                .get_mut(session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            target.ensure_story_tree();
+            let report = target.evaluate_story_time_offstage_agendas_for_node(node_id, options);
+            if !report.emitted_deltas.is_empty() || !report.visible_consequences.is_empty() {
+                target.updated_at = Utc::now().to_rfc3339();
+            }
+            report
+        };
+        if !report.emitted_deltas.is_empty() || !report.visible_consequences.is_empty() {
+            self.save_single_session(&mut catalog, session_id)?;
+        }
+        Ok(report)
     }
 
     /// Collect incremental active-branch turns after `last_analyzed_node_id`, run the
@@ -3336,9 +3384,323 @@ impl TheaterManager {
     }
 }
 
+fn resolve_journal_actor_id_for_universal_char(
+    journal: &crate::domain::stage::TheaterMindJournal,
+    ch: &TheaterUniversalCharacterState,
+) -> String {
+    let id_key = normalize_ontology_npc_key(&ch.id);
+    let name_key = normalize_ontology_npc_key(&ch.name);
+    for actor in &journal.actors {
+        let a_id = normalize_ontology_npc_key(&actor.actor_id);
+        let a_name = normalize_ontology_npc_key(&actor.canonical_name);
+        if (!id_key.is_empty() && (a_id == id_key || a_name == id_key))
+            || (!name_key.is_empty() && (a_id == name_key || a_name == name_key))
+            || actor.aliases.iter().any(|al| {
+                let ak = normalize_ontology_npc_key(al);
+                !ak.is_empty() && (ak == id_key || ak == name_key)
+            })
+        {
+            return actor.actor_id.clone();
+        }
+    }
+    if !ch.id.trim().is_empty() {
+        ch.id.trim().to_string()
+    } else {
+        ch.name.trim().to_string()
+    }
+}
+
+/// Inspects previous vs current branch `TheaterUniversalWorldState` (story time, location,
+/// scene reunion, commitment/resource changes, manual-mode flag, and script-owned branch
+/// variables) and delegates to `domain::stage::evaluate_offstage_agendas` when
+/// `session.mind_journal` is present.
+///
+/// Strictly a no-op when `session.mind_journal` is `None` or when `universal_status_config`
+/// is in `TheaterUniversalStatusUpdateMode::Manual`.
+pub(crate) fn evaluate_story_time_offstage_agendas_for_node(
+    session: &mut TheaterSession,
+    node_id: &str,
+    options: &crate::domain::stage::OffstageNodeEvaluationOptions,
+) -> crate::domain::stage::OffstageSettlementReport {
+    use crate::domain::stage::{
+        compare_story_time_labels, evaluate_offstage_agendas, replay_mind_journal_for_path,
+        OffstageEvaluationContext, OffstageSettlementReport, OffstageTriggerKind,
+        TheaterMindAgendaStatus,
+    };
+
+    if session.mind_journal.is_none() {
+        return OffstageSettlementReport {
+            node_id: node_id.to_string(),
+            skipped_reason: Some("no_mind_journal".into()),
+            ..Default::default()
+        };
+    }
+
+    let manual_world_state_mode = session
+        .universal_status_config
+        .as_ref()
+        .is_some_and(|cfg| cfg.update_mode == TheaterUniversalStatusUpdateMode::Manual);
+
+    let path_nodes = session.path_node_refs(Some(node_id));
+    let mut ancestor_node_ids: Vec<String> = path_nodes.iter().map(|n| n.id.clone()).collect();
+    if ancestor_node_ids.is_empty() && !node_id.trim().is_empty() {
+        ancestor_node_ids.push(node_id.to_string());
+    }
+
+    let parent_node_id = if path_nodes.len() >= 2 {
+        Some(path_nodes[path_nodes.len() - 2].id.clone())
+    } else {
+        None
+    };
+
+    let current_state = session.resolve_branch_universal_state(Some(node_id));
+    let previous_state = options.previous_state.clone().unwrap_or_else(|| {
+        parent_node_id
+            .as_deref()
+            .map(|pid| session.resolve_branch_universal_state(Some(pid)))
+            .unwrap_or_default()
+    });
+
+    let branch_vars = session.resolve_branch_variables(Some(node_id));
+    let mut script_owned_keys = options.script_owned_keys.clone();
+    for (k, v) in &branch_vars {
+        let val = v.trim();
+        if val.is_empty() || val.eq_ignore_ascii_case("false") || val == "0" {
+            continue;
+        }
+        if let Some(rest) = k
+            .strip_prefix("script_agenda:")
+            .or_else(|| k.strip_prefix("script_owned:"))
+        {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() && !script_owned_keys.iter().any(|x| x == trimmed) {
+                script_owned_keys.push(trimmed.to_string());
+            }
+        }
+    }
+
+    let mut triggers = Vec::new();
+
+    // 1. Reliable story-time crossing trigger (never fabricates minutes for vague labels).
+    let prev_time = previous_state.scene.time_label.trim();
+    let curr_time = current_state.scene.time_label.trim();
+    if !curr_time.is_empty() && curr_time != prev_time {
+        let elapsed_story_minutes = if !prev_time.is_empty() {
+            compare_story_time_labels(prev_time, curr_time).exact_minutes
+        } else {
+            None
+        };
+        triggers.push(OffstageTriggerKind::StoryTimeCrossed {
+            previous_story_time: (!prev_time.is_empty()).then(|| prev_time.to_string()),
+            current_story_time: curr_time.to_string(),
+            elapsed_story_minutes,
+        });
+    }
+
+    // 2. Present actors & scene reunion trigger.
+    let (present_actor_ids, player_present, reunion_actors) = {
+        let journal_ref = session.mind_journal.as_ref().unwrap();
+        let mut present_ids = Vec::new();
+        let mut newly_reunited = Vec::new();
+        for ch in &current_state.characters {
+            if !ch.present {
+                continue;
+            }
+            let actor_id = resolve_journal_actor_id_for_universal_char(journal_ref, ch);
+            if !actor_id.is_empty() && !present_ids.iter().any(|x| x == &actor_id) {
+                present_ids.push(actor_id.clone());
+            }
+            let was_absent = previous_state.characters.iter().any(|prev_c| {
+                !prev_c.present
+                    && ((!ch.id.trim().is_empty()
+                        && prev_c.id.eq_ignore_ascii_case(ch.id.trim()))
+                        || (!ch.name.trim().is_empty()
+                            && prev_c.name.eq_ignore_ascii_case(ch.name.trim())))
+            });
+            if was_absent && !actor_id.is_empty() && !newly_reunited.iter().any(|x| x == &actor_id)
+            {
+                newly_reunited.push(actor_id);
+            }
+        }
+
+        let player_present = if let Some(override_flag) = options.player_present_override {
+            override_flag
+        } else {
+            // Player is considered present with offstage agendas when an active agenda's owner
+            // is marked `present: true` in the current scene.
+            let views =
+                replay_mind_journal_for_path(journal_ref, &ancestor_node_ids, None, true);
+            views.iter().any(|v| {
+                v.agendas.iter().any(|a| {
+                    !matches!(
+                        a.status,
+                        TheaterMindAgendaStatus::Outcome | TheaterMindAgendaStatus::Cancelled
+                    ) && present_ids.iter().any(|pid| pid == &a.owner_id)
+                })
+            })
+        };
+
+        (present_ids, player_present, newly_reunited)
+    };
+
+    let prev_loc = previous_state.scene.current_location_name.trim();
+    let curr_loc = current_state.scene.current_location_name.trim();
+    if !curr_loc.is_empty() && (!reunion_actors.is_empty() || (curr_loc != prev_loc && !present_actor_ids.is_empty())) {
+        let actor_ids = if !reunion_actors.is_empty() {
+            reunion_actors
+        } else {
+            present_actor_ids.clone()
+        };
+        triggers.push(OffstageTriggerKind::SceneReunion {
+            actor_ids,
+            location: curr_loc.to_string(),
+        });
+    }
+
+    // 3. Commitment / resource change triggers.
+    for curr_cmt in &current_state.commitments {
+        let prev_cmt = previous_state
+            .commitments
+            .iter()
+            .find(|p| !curr_cmt.id.trim().is_empty() && p.id.eq_ignore_ascii_case(&curr_cmt.id));
+        let changed = match prev_cmt {
+            Some(p) => {
+                p.status != curr_cmt.status || p.status_note.trim() != curr_cmt.status_note.trim()
+            }
+            None => false,
+        };
+        if changed {
+            triggers.push(OffstageTriggerKind::ResourceChanged {
+                resource_key: curr_cmt.id.clone(),
+                summary: format!("{}（{}）", curr_cmt.title, curr_cmt.status.tag_zh()),
+            });
+        }
+    }
+
+    triggers.extend(options.extra_triggers.iter().cloned());
+
+    let ctx = OffstageEvaluationContext {
+        node_id: node_id.to_string(),
+        manual_world_state_mode,
+        script_owned_keys,
+        triggers,
+        present_actor_ids,
+        player_present,
+        interrupted_agenda_ids: options.interrupted_agenda_ids.clone(),
+    };
+
+    let report = {
+        let journal = session.mind_journal.as_mut().unwrap();
+        evaluate_offstage_agendas(journal, &ancestor_node_ids, &ctx)
+    };
+
+    // Apply ONLY observable physical consequences back to branch universal world state.
+    if !report.visible_consequences.is_empty() {
+        let mut updated_state = current_state;
+        let mut mutated_world = false;
+        for vc in &report.visible_consequences {
+            let evt_id = format!("offstage_evt:{}", vc.settled_key);
+            let exists = updated_state.scene.recent_events.iter().any(|ev| {
+                ev.id == evt_id
+                    || ev
+                        .summary
+                        .trim()
+                        .eq_ignore_ascii_case(vc.observable_summary.trim())
+            });
+            if !exists {
+                updated_state.scene.recent_events.push(TheaterUniversalEventRecord {
+                    id: evt_id,
+                    time_label: updated_state.scene.time_label.clone(),
+                    location_name: vc
+                        .location_hint
+                        .clone()
+                        .unwrap_or_else(|| updated_state.scene.current_location_name.clone()),
+                    summary: vc.observable_summary.clone(),
+                    participants: Vec::new(),
+                });
+                mutated_world = true;
+            }
+            if let Some(loc_hint) = vc.location_hint.as_deref() {
+                if let Some(idx) = find_location_index_local(
+                    &updated_state.locations,
+                    Some(loc_hint),
+                    Some(loc_hint),
+                ) {
+                    if push_unique_ci_local(
+                        &mut updated_state.locations[idx].persistent_details,
+                        &vc.observable_summary,
+                    ) {
+                        mutated_world = true;
+                    }
+                }
+            }
+        }
+        if updated_state.scene.recent_events.len() > MAX_UNIVERSAL_RECENT_EVENTS {
+            let excess = updated_state.scene.recent_events.len() - MAX_UNIVERSAL_RECENT_EVENTS;
+            updated_state.scene.recent_events.drain(..excess);
+        }
+        if mutated_world {
+            updated_state.last_updated_at = Some(unix_now_secs());
+            session.set_branch_universal_state(node_id, updated_state);
+        }
+    }
+
+    report
+}
+
+impl TheaterSession {
+    /// Evaluate offstage autonomous agendas on this session's branch at `node_id`.
+    /// No-op when `self.mind_journal` is `None` or manual world-state mode is enabled.
+    pub fn evaluate_story_time_offstage_agendas_for_node(
+        &mut self,
+        node_id: &str,
+        options: &crate::domain::stage::OffstageNodeEvaluationOptions,
+    ) -> crate::domain::stage::OffstageSettlementReport {
+        evaluate_story_time_offstage_agendas_for_node(self, node_id, options)
+    }
+}
+
 #[cfg(test)]
 mod runtime_tests {
     use super::*;
+
+    #[test]
+    fn offstage_hook_is_noop_without_journal_and_respects_manual_mode() {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_offstage_hook_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+            .expect("create session");
+        let leaf_id = sess.active_leaf_id.clone().unwrap_or_else(|| "__root__".into());
+
+        // 1. No mind_journal -> strict no-op.
+        let rep_no_journal = sess.evaluate_story_time_offstage_agendas_for_node(
+            &leaf_id,
+            &crate::domain::stage::OffstageNodeEvaluationOptions::default(),
+        );
+        assert_eq!(rep_no_journal.skipped_reason.as_deref(), Some("no_mind_journal"));
+        assert!(rep_no_journal.settled.is_empty());
+
+        // 2. With mind_journal + manual mode -> skipped with "manual_mode", zero mutations.
+        sess.universal_status_config = Some(TheaterUniversalStatusConfig {
+            enabled: true,
+            update_mode: TheaterUniversalStatusUpdateMode::Manual,
+            ..Default::default()
+        });
+        sess.mind_journal = Some(crate::domain::stage::TheaterMindJournal::default());
+        let rep_manual = sess.evaluate_story_time_offstage_agendas_for_node(
+            &leaf_id,
+            &crate::domain::stage::OffstageNodeEvaluationOptions::default(),
+        );
+        assert_eq!(rep_manual.skipped_reason.as_deref(), Some("manual_mode"));
+        assert!(rep_manual.settled.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn universal_status_config_persists_per_card_and_projects_at_d2_when_enabled() {

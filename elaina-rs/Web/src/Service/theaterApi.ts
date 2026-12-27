@@ -606,6 +606,211 @@ export interface TheaterBranchPersonaState {
   lastError?: string | null;
 }
 
+export type TheaterMindAxis = "field" | "ontology" | "epistemology" | "teleology";
+export type TheaterMindStabilityKind =
+  | "tentative"
+  | "habitual"
+  | "identity_bound"
+  | "author_fixed";
+export type TheaterMindAwarenessKind = "avowed" | "implicit_hypothesis" | "recognized";
+export type TheaterMindEventStatus =
+  | "proposed"
+  | "confirmed"
+  | "rejected"
+  | "withdrawn"
+  | "needs_review";
+export type TheaterMindAgendaStatus =
+  | "intent"
+  | "opportunity"
+  | "action"
+  | "outcome"
+  | "deferred"
+  | "cancelled";
+export type TheaterMindReviewAction =
+  | "confirm_event"
+  | "reject_event"
+  | "withdraw_event"
+  | "lock_claim"
+  | "unlock_claim"
+  | "edit_claim"
+  | "resolve_conflict";
+
+export interface TheaterMindActorRef {
+  actorId: string;
+  authorEntityId?: string;
+  canonicalName: string;
+  aliases: string[];
+  source: string;
+  firstSeenNodeId?: string;
+}
+
+export interface TheaterMindEvidenceRef {
+  id: string;
+  kind: string;
+  sourceId: string;
+  sourceRevision: string;
+  nodeId?: string;
+  scope: string;
+  owner: string;
+  excerpt: string;
+  invalidated: boolean;
+}
+
+export interface TheaterMindClaim {
+  id: string;
+  axis: TheaterMindAxis;
+  actorId: string;
+  targetId?: string;
+  conditions?: string;
+  text: string;
+  basis: string;
+  evidenceIds: string[];
+  stability: TheaterMindStabilityKind;
+  resistanceFactors: string[];
+  unresolvedCounterexamples: string[];
+  manualLock: boolean;
+  lockedBy?: string;
+  revision: number;
+  active: boolean;
+}
+
+export interface TheaterMindBelief {
+  id: string;
+  factRef: string;
+  actorId: string;
+  level: string;
+  believedDetail: string;
+  openQuestion?: string;
+  source: string;
+  asOfNodeId: string;
+  supersededBy?: string;
+}
+
+export interface TheaterMindInterpretation {
+  id: string;
+  actorId: string;
+  hypothesis: string;
+  alternatives: string[];
+  supportEvidenceIds: string[];
+  counterEvidenceIds: string[];
+  awareness: TheaterMindAwarenessKind;
+  directorOnly: boolean;
+}
+
+export interface TheaterMindEvent {
+  id: string;
+  actorId: string;
+  originNodeIds: string[];
+  recognizedAtNodeId?: string;
+  effectiveFromNodeId?: string;
+  beforeClaims: string[];
+  afterClaims: string[];
+  retainedClaims: string[];
+  reinterpretsEvidenceIds: string[];
+  failingAssumption: string;
+  distinguishingChoice: string;
+  status: TheaterMindEventStatus;
+  statusReason?: string;
+  revision: number;
+}
+
+export interface TheaterMindAgenda {
+  id: string;
+  ownerId: string;
+  targetIds: string[];
+  intent: string;
+  preconditions: string[];
+  authority: string;
+  timeWindow?: string;
+  storyDeadline?: string;
+  status: TheaterMindAgendaStatus;
+  outcomeRef?: string;
+  settledKey?: string;
+  disclosedTo: string[];
+}
+
+export interface TheaterMindConflictRecord {
+  id: string;
+  actorId: string;
+  baseRevision: number;
+  localDeltaId: string;
+  remoteDeltaId: string;
+  commonConfirmedRevision: number;
+  reason: string;
+  resolved: boolean;
+}
+
+export interface TheaterMindDelta {
+  id: string;
+  nodeId: string;
+  actorId: string;
+  baseRevision: number;
+  revision: number;
+  ops: Array<Record<string, unknown>>;
+  requestId: string;
+  origin: string;
+  sourceFingerprint?: string;
+  createdAt: number;
+}
+
+export interface TheaterMindActorSummaryItem {
+  actorId: string;
+  canonicalName: string;
+  aliases: string[];
+  claimCount: number;
+  tensionCount: number;
+  pendingEventCount: number;
+  confirmedEventCount: number;
+  activeAgendaCount: number;
+  lockedClaimCount: number;
+  hasConflict: boolean;
+  revision: number;
+  lastUpdatedNodeId?: string;
+}
+
+export interface TheaterMindJournalSummary {
+  schemaVersion: number;
+  enabled: boolean;
+  templateId: string;
+  journalRevision: number;
+  actors: TheaterMindActorSummaryItem[];
+  totalConflicts: number;
+  lastError?: string;
+}
+
+export interface TheaterMindActorView {
+  actor: TheaterMindActorRef;
+  revision: number;
+  claims: TheaterMindClaim[];
+  beliefs: TheaterMindBelief[];
+  interpretations: TheaterMindInterpretation[];
+  events: TheaterMindEvent[];
+  agendas: TheaterMindAgenda[];
+  conflicts: TheaterMindConflictRecord[];
+}
+
+export interface TheaterMindHistoryPage {
+  sessionId: string;
+  leafId: string;
+  directorMode: boolean;
+  journalRevision: number;
+  actors: TheaterMindActorSummaryItem[];
+  selectedActorId?: string;
+  actorView?: TheaterMindActorView;
+  evidence: TheaterMindEvidenceRef[];
+  deltas: TheaterMindDelta[];
+  nextCursor?: number;
+}
+
+export interface TheaterMindReviewResult {
+  applied: boolean;
+  conflictReason?: string;
+  journalRevision: number;
+  actorRevision: number;
+  summary: TheaterMindJournalSummary;
+  actorView?: TheaterMindActorView;
+}
+
 export function resolveActiveBranchPersonaState(
   session: TheaterSession | null | undefined,
   targetNodeId?: string | null,
@@ -1174,6 +1379,7 @@ export interface TheaterSession {
   personaAnalyzerEnabled?: boolean;
   personaAnalyzerConfig?: TheaterPersonaAnalyzerConfig | null;
   branchPersonaDossiers?: Record<string, TheaterBranchPersonaState>;
+  mindJournalSummary?: TheaterMindJournalSummary;
   universalStatusConfig?: TheaterUniversalStatusConfig | null;
   branchUniversalStates?: Record<string, TheaterUniversalWorldState>;
   compaction?: TheaterCompactionSettings;
@@ -2668,6 +2874,24 @@ export const theaterApi = {
     commandBus
       .updateTheaterPersonaDossierEntry<{ ok: boolean; session: TheaterSession }>(payload)
       .then(hydrateSessionEnvelope),
+  getMindHistory: (params: {
+    sessionId: string;
+    leafId?: string;
+    actorId?: string;
+    directorMode?: boolean;
+    cursor?: number;
+    limit?: number;
+  }) => commandBus.theaterGetMindHistory<TheaterMindHistoryPage>(params),
+  reviewMindChange: (params: {
+    sessionId: string;
+    leafId?: string;
+    actorId: string;
+    expectedRevision: number;
+    targetId: string;
+    action: TheaterMindReviewAction;
+    editedText?: string;
+    reason?: string;
+  }) => commandBus.theaterReviewMindChange<TheaterMindReviewResult>(params),
   updateUniversalStatus: async (payload: {
     sessionId: string;
     enabled?: boolean;

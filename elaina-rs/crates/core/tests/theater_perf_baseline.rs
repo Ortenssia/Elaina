@@ -123,6 +123,7 @@ fn make_empty_session(id: &str, card_id: &str) -> TheaterSession {
         persona_analyzer_enabled: false,
         persona_analyzer_config: None,
         branch_persona_dossiers: BTreeMap::new(),
+        mind_journal: None,
         universal_status_config: None,
         branch_universal_states: BTreeMap::new(),
         guest_card_ids: Vec::new(),

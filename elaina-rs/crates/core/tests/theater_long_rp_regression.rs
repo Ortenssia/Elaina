@@ -4413,3 +4413,1120 @@ fn consciousness_a1_t06_no_forced_detachment_or_affection_decay() {
         );
     }
 }
+
+// ── Increment B + C Living Mind Four End-to-End Regressions (T04, T05, T07, T08, T10) ──
+
+#[tokio::test]
+async fn consciousness_bc_t04_t05_four_part_epistemic_and_unconscious_isolation() {
+    use elaina_core::domain::stage::{
+        living_mind_four_persona_analyzer_config, validate_and_apply_analyzer_delta,
+        TheaterAwarenessLevel, TheaterMindActorRef, TheaterMindAwarenessKind, TheaterMindAxis,
+        TheaterMindDelta, TheaterMindDeltaOp, TheaterMindEvidenceRef, TheaterMindHistoryPage,
+        TheaterMindJournal, TheaterMindStabilityKind, TheaterOntologyMind,
+        DEFAULT_LIVING_MIND_CUE_MAX_CHARS, THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+    };
+    use elaina_core::interface::command::{AppCommand, CommandKind};
+    use elaina_core::interface::new_protocol_id;
+    use elaina_core::runtime::AppRuntime;
+
+    let ws = TempWorkspaceGuard::new("consciousness_bc_t04_t05");
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let (bus, _rx) = EventBus::new(256);
+
+    let server = LoopbackSseServer::start(vec![vec![
+        SseStep::Content("林管家垂目应道，门房登记已核对完毕，账册将于申时前奉上。".into()),
+        SseStep::Usage(json!({ "prompt_tokens": 1100, "completion_tokens": 28 })),
+        SseStep::Done,
+    ]])
+    .await;
+    let config = make_loopback_config(server.addr);
+
+    let runtime = AppRuntime::new_with_root(
+        config.clone(),
+        repo.clone(),
+        bus.clone(),
+        Arc::new(elaina_core::infra::vfs::VfsMount::new()),
+        &ws.root,
+    );
+    let mgr = runtime.theater();
+
+    let card = mgr
+        .save_authored_card(
+            make_card("card_bc_t04_t05", "林管家", "清晨的廊下薄雾未散。", Vec::new()),
+            None,
+        )
+        .expect("save card");
+
+    let mut sess = mgr
+        .create_session(&card.id, Some("BC T04 T05 Session".into()), None)
+        .expect("create session");
+    sess.ensure_story_tree();
+    let root_id = sess.story_nodes[0].id.clone();
+
+    let n1 = make_story_node(
+        "n1",
+        Some(&root_id),
+        Some("清晨核对府中来信"),
+        "林管家在餐桌旁习惯性先拆阅了清晨送达的来信。",
+        None,
+        "2026-01-01T01:00:00Z",
+    );
+    let n2 = make_story_node(
+        "n2",
+        Some("n1"),
+        Some("询问信使行踪"),
+        "旁人传话称信使因暴雨改道明日才到。",
+        None,
+        "2026-01-01T02:00:00Z",
+    );
+    let n5 = make_story_node(
+        "n5",
+        Some("n2"),
+        Some("查验门房登记簿"),
+        "门房登记簿上赫然写着信使已于寅时抵港。",
+        None,
+        "2026-01-01T05:00:00Z",
+    );
+    sess.story_nodes.extend([n1, n2, n5]);
+    sess.active_leaf_id = Some("n5".into());
+
+    let p1 = vec![root_id.clone(), "n1".into()];
+    let p2 = vec![root_id.clone(), "n1".into(), "n2".into()];
+    let p5 = vec![root_id.clone(), "n1".into(), "n2".into(), "n5".into()];
+
+    let mut journal = TheaterMindJournal {
+        schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+        actors: vec![TheaterMindActorRef {
+            actor_id: "actor_steward".into(),
+            author_entity_id: None,
+            canonical_name: "林管家".into(),
+            aliases: vec![],
+            source: "card".into(),
+            first_seen_node_id: Some("n1".into()),
+        }],
+        evidence: vec![
+            TheaterMindEvidenceRef {
+                id: "ev_n1".into(),
+                kind: "scene".into(),
+                source_id: "node:n1".into(),
+                source_revision: "1".into(),
+                node_id: Some("n1".into()),
+                scope: "scene".into(),
+                owner: "actor_steward".into(),
+                excerpt: "餐桌旁习惯性先拆阅府中来信。".into(),
+                invalidated: false,
+            },
+            TheaterMindEvidenceRef {
+                id: "ev_n2".into(),
+                kind: "scene".into(),
+                source_id: "node:n2".into(),
+                source_revision: "1".into(),
+                node_id: Some("n2".into()),
+                scope: "scene".into(),
+                owner: "actor_steward".into(),
+                excerpt: "旁人传话称信使暴雨改道。".into(),
+                invalidated: false,
+            },
+            TheaterMindEvidenceRef {
+                id: "ev_n5".into(),
+                kind: "scene".into(),
+                source_id: "node:n5".into(),
+                source_revision: "1".into(),
+                node_id: Some("n5".into()),
+                scope: "scene".into(),
+                owner: "actor_steward".into(),
+                excerpt: "门房登记簿记明信使寅时抵港。".into(),
+                invalidated: false,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let unconscious_text = "UNCONSCIOUS_HYPOTHESIS_暗中畏惧失权才借拆信维持控制感";
+    let unaware_secret = "UNAWARE_SECRET_银怀表藏于东厢暗格";
+
+    assert_eq!(
+        validate_and_apply_analyzer_delta(
+            &mut journal,
+            &p1,
+            "n1",
+            None,
+            &["旅人"],
+            TheaterMindDelta {
+                id: "d_n1".into(),
+                node_id: "n1".into(),
+                actor_id: "actor_steward".into(),
+                base_revision: 0,
+                revision: 0,
+                ops: vec![
+                    TheaterMindDeltaOp::RecordObservation {
+                        claim_id: "c_habit_mail".into(),
+                        axis: TheaterMindAxis::Field,
+                        target_id: None,
+                        conditions: Some("清晨来信送达时".into()),
+                        text: "习惯性先拆阅府中来信再呈报".into(),
+                        basis: "scene_observation".into(),
+                        evidence_ids: vec!["ev_n1".into()],
+                        stability: TheaterMindStabilityKind::Habitual,
+                        resistance_factors: vec!["十年管家职责惯性".into()],
+                    },
+                    TheaterMindDeltaOp::RecordBelief {
+                        belief_id: "b_deadline".into(),
+                        fact_ref: "fact:ledger_deadline".into(),
+                        level: TheaterAwarenessLevel::Known,
+                        believed_detail: "账册须于申时前核验移交".into(),
+                        open_question: None,
+                        source: "direct_order".into(),
+                        evidence_ids: vec!["ev_n1".into()],
+                        supersedes_belief_id: None,
+                    },
+                    TheaterMindDeltaOp::RecordBelief {
+                        belief_id: "b_unaware_watch".into(),
+                        fact_ref: "fact:hidden_watch".into(),
+                        level: TheaterAwarenessLevel::Unaware,
+                        believed_detail: unaware_secret.into(),
+                        open_question: None,
+                        source: "none".into(),
+                        evidence_ids: vec![],
+                        supersedes_belief_id: None,
+                    },
+                    TheaterMindDeltaOp::ProposeInterpretation {
+                        interpretation_id: "interp_unconscious_1".into(),
+                        hypothesis: unconscious_text.into(),
+                        alternatives: vec!["纯粹十年形成的职业肌肉记忆".into()],
+                        support_evidence_ids: vec!["ev_n1".into()],
+                        counter_evidence_ids: vec![],
+                        awareness: TheaterMindAwarenessKind::ImplicitHypothesis,
+                        director_only: true,
+                    },
+                ],
+                request_id: "req_t04_n1".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 100,
+            }
+        ),
+        Ok(true)
+    );
+
+    assert_eq!(
+        validate_and_apply_analyzer_delta(
+            &mut journal,
+            &p2,
+            "n2",
+            None,
+            &["旅人"],
+            TheaterMindDelta {
+                id: "d_n2".into(),
+                node_id: "n2".into(),
+                actor_id: "actor_steward".into(),
+                base_revision: 1,
+                revision: 0,
+                ops: vec![TheaterMindDeltaOp::RecordBelief {
+                    belief_id: "b_messenger_misled".into(),
+                    fact_ref: "fact:messenger_arrival".into(),
+                    level: TheaterAwarenessLevel::Misled,
+                    believed_detail: "信使因暴雨改道明日才到".into(),
+                    open_question: None,
+                    source: "testimony:B".into(),
+                    evidence_ids: vec!["ev_n2".into()],
+                    supersedes_belief_id: None,
+                }],
+                request_id: "req_t04_n2".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 200,
+            }
+        ),
+        Ok(true)
+    );
+
+    assert_eq!(
+        validate_and_apply_analyzer_delta(
+            &mut journal,
+            &p5,
+            "n5",
+            None,
+            &["旅人"],
+            TheaterMindDelta {
+                id: "d_n5".into(),
+                node_id: "n5".into(),
+                actor_id: "actor_steward".into(),
+                base_revision: 2,
+                revision: 0,
+                ops: vec![TheaterMindDeltaOp::RecordBelief {
+                    belief_id: "b_messenger_corrected".into(),
+                    fact_ref: "fact:messenger_arrival".into(),
+                    level: TheaterAwarenessLevel::Known,
+                    believed_detail: "门房登记证实信使已于寅时抵港".into(),
+                    open_question: None,
+                    source: "ledger:gatehouse".into(),
+                    evidence_ids: vec!["ev_n5".into()],
+                    supersedes_belief_id: Some("b_messenger_misled".into()),
+                }],
+                request_id: "req_t04_n5".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 500,
+            }
+        ),
+        Ok(true)
+    );
+
+    sess.mind_journal = Some(journal);
+    sess.persona_analyzer_enabled = true;
+    let mut four_cfg = living_mind_four_persona_analyzer_config();
+    for t in &mut four_cfg.tasks {
+        t.manual_only = true;
+    }
+    sess.persona_analyzer_config = Some(four_cfg);
+
+    // Seed a legacy dossier for the exact same actor to verify NO dual-generation projection!
+    let mut legacy_state = TheaterBranchPersonaState::default();
+    legacy_state.entries.push(TheaterPersonaDossierEntry {
+        id: "legacy_steward".into(),
+        task_id: "ontology_npc::林管家".into(),
+        output_key: "林管家".into(),
+        title: "林管家".into(),
+        content: "LEGACY_DUPLICATE_DOSSIER_MARKER".into(),
+        extra_keys: vec![],
+        group: "active".into(),
+        enabled: true,
+        constant: true,
+        depth_override: None,
+        order: 78,
+        updated_at: 50,
+        source_node_id: Some("n5".into()),
+        sanitized_hits: 0,
+        ontology_mind: Some(TheaterOntologyMind {
+            character_name: "林管家".into(),
+            presence: "present".into(),
+            core_being: "LEGACY_DUPLICATE_DOSSIER_MARKER".into(),
+            situational_lens: String::new(),
+            being_for_others: String::new(),
+            becoming: String::new(),
+        }),
+    });
+    sess.set_branch_persona_state("n5", legacy_state);
+
+    let sid = sess.id.clone();
+    replace_seeded_session(&mgr, sess);
+    disable_background_sidecars(&mgr, &sid);
+
+    // 1. Send foreground turn -> inspect exact loopback request wire payload!
+    mgr.send_turn(
+        &sid,
+        "我端起热茶，询问申时账册与信使的最新消息。",
+        &config,
+        local_e5,
+        &repo,
+        &bus,
+    )
+    .await
+    .expect("send_turn succeeds");
+
+    let captured = server.captured();
+    assert_eq!(captured.len(), 1);
+    let wire_text = flatten_request_messages(&captured[0]);
+
+    // Extract the projected `[角色意识 · 林管家]` cue block and verify <= 900 Unicode chars.
+    let cue_msg = captured[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m.get("content").and_then(Value::as_str))
+        .find(|c| c.contains("[角色意识 · 林管家]"))
+        .expect("wire prompt must contain projected [角色意识 · 林管家] cue");
+    let cue_only = cue_msg
+        .split_once("[角色意识 · 林管家]")
+        .map(|(_, tail)| format!("[角色意识 · 林管家]{tail}"))
+        .unwrap_or_else(|| cue_msg.to_string());
+    assert!(
+        cue_only.chars().count() <= DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+        "projected cue must stay <= {DEFAULT_LIVING_MIND_CUE_MAX_CHARS} chars, got {}",
+        cue_only.chars().count()
+    );
+    assert!(wire_text.contains("账册须于申时前核验移交"));
+    assert!(wire_text.contains("门房登记证实信使已于寅时抵港"));
+    assert!(wire_text.contains("习惯性先拆阅府中来信再呈报"));
+    assert!(
+        !wire_text.contains(unconscious_text),
+        "ImplicitHypothesis MUST NEVER leak into prose prompt:\n{wire_text}"
+    );
+    assert!(
+        !wire_text.contains(unaware_secret),
+        "Unaware unknown-unknown secret MUST NEVER leak into prose prompt:\n{wire_text}"
+    );
+    assert!(
+        !wire_text.contains("LEGACY_DUPLICATE_DOSSIER_MARKER"),
+        "legacy dossier MUST NOT duplicate mind_journal projection for same actor"
+    );
+
+    // 2. Director Mode IPC (`settings_read` scope `theater_get_mind_history`): returns ImplicitHypothesis!
+    let read_dir_cmd = AppCommand::new(
+        new_protocol_id("cmd_mind_dir"),
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsRead,
+    )
+    .with_payload(json!({
+        "scope": "theater_get_mind_history",
+        "sessionId": sid,
+        "leafId": "n5",
+        "actorId": "actor_steward",
+        "directorMode": true,
+    }));
+    let dir_res = runtime.dispatch(read_dir_cmd).await.expect("director read");
+    assert!(dir_res.ok, "director read error: {:?}", dir_res.error);
+    let dir_page: TheaterMindHistoryPage =
+        serde_json::from_value(dir_res.payload).expect("deserialize director history page");
+    assert!(dir_page.director_mode);
+    let dir_view = dir_page.actor_view.expect("director actor_view");
+    assert_eq!(dir_view.interpretations.len(), 1);
+    assert_eq!(dir_view.interpretations[0].hypothesis, unconscious_text);
+    assert!(dir_view.interpretations[0].director_only);
+    let old_b = dir_view
+        .beliefs
+        .iter()
+        .find(|b| b.id == "b_messenger_misled")
+        .expect("misled belief in history");
+    assert_eq!(old_b.superseded_by.as_deref(), Some("b_messenger_corrected"));
+
+    // 3. Player Mode IPC (`settings_read` `directorMode: false`): hides ImplicitHypothesis!
+    let read_player_cmd = AppCommand::new(
+        new_protocol_id("cmd_mind_player"),
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsRead,
+    )
+    .with_payload(json!({
+        "scope": "theater_get_mind_history",
+        "sessionId": sid,
+        "leafId": "n5",
+        "actorId": "actor_steward",
+        "directorMode": false,
+    }));
+    let player_res = runtime.dispatch(read_player_cmd).await.expect("player read");
+    assert!(player_res.ok, "player read error: {:?}", player_res.error);
+    let player_json = serde_json::to_string(&player_res.payload).unwrap();
+    assert!(
+        !player_json.contains(unconscious_text),
+        "directorMode=false MUST omit ImplicitHypothesis from IPC response: {player_json}"
+    );
+    let player_page: TheaterMindHistoryPage =
+        serde_json::from_value(player_res.payload).expect("deserialize player history page");
+    assert!(!player_page.director_mode);
+    assert!(player_page
+        .actor_view
+        .expect("player actor_view")
+        .interpretations
+        .is_empty());
+
+    // 4. `settings_write` fallback (`action: "theater_get_mind_history"`, directorMode omitted -> false).
+    let write_fallback_cmd = AppCommand::new(
+        new_protocol_id("cmd_mind_fallback"),
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(json!({
+        "action": "theater_get_mind_history",
+        "session_id": sid,
+        "leaf_id": "n5",
+        "actor_id": "actor_steward",
+    }));
+    let fb_res = runtime
+        .dispatch(write_fallback_cmd)
+        .await
+        .expect("settings_write fallback read");
+    assert!(fb_res.ok, "fallback read error: {:?}", fb_res.error);
+    let fb_json = serde_json::to_string(&fb_res.payload).unwrap();
+    assert!(!fb_json.contains(unconscious_text));
+    assert_eq!(fb_res.payload["directorMode"].as_bool(), Some(false));
+}
+
+#[tokio::test]
+async fn consciousness_bc_t07_three_timestamp_event_review_branch_and_withdraw() {
+    use elaina_core::domain::stage::{
+        living_mind_four_persona_analyzer_config, validate_and_apply_analyzer_delta,
+        TheaterMindActorRef, TheaterMindAxis, TheaterMindDelta, TheaterMindDeltaOp,
+        TheaterMindEventStatus, TheaterMindEvidenceRef, TheaterMindHistoryPage, TheaterMindJournal,
+        TheaterMindReviewResult, TheaterMindStabilityKind, THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+    };
+    use elaina_core::interface::command::{AppCommand, CommandKind};
+    use elaina_core::interface::new_protocol_id;
+    use elaina_core::runtime::AppRuntime;
+
+    let ws = TempWorkspaceGuard::new("consciousness_bc_t07");
+    let repo = make_in_memory_repo();
+    let (bus, _rx) = EventBus::new(256);
+
+    // 1 loopback sidecar call at n89 proposing MindEvent + attempting unauthorized confirm in another actor batch.
+    let propose_json = json!({
+        "schemaVersion": 1,
+        "actors": [{
+            "actorId": "actor_lin",
+            "baseRevision": 2,
+            "ops": [{
+                "op": "proposeEvent",
+                "eventId": "evt_betrayal",
+                "originNodeIds": ["n7", "n51"],
+                "recognizedAtNodeId": "n89",
+                "beforeClaims": ["c_trust_elder"],
+                "afterClaims": ["不再轻信旧管家的口头担保"],
+                "retainedClaims": ["c_protect_house"],
+                "reinterpretsEvidenceIds": ["ev_7", "ev_51"],
+                "failingAssumption": "旧管家绝不会为了私利篡改宗族账簿",
+                "distinguishingChoice": "当众撤回旧管家印鉴权限而非口头敷衍"
+            }]
+        }]
+    })
+    .to_string();
+
+    let server = LoopbackSseServer::start(vec![vec![
+        SseStep::Content(propose_json),
+        SseStep::Done,
+    ]])
+    .await;
+    let config = make_loopback_config(server.addr);
+
+    let runtime = AppRuntime::new_with_root(
+        config.clone(),
+        repo,
+        bus.clone(),
+        Arc::new(elaina_core::infra::vfs::VfsMount::new()),
+        &ws.root,
+    );
+    let mgr = runtime.theater();
+
+    let card = mgr
+        .save_authored_card(
+            make_card("card_bc_t07", "林清", "宗族老宅的石阶覆满薄霜。", Vec::new()),
+            None,
+        )
+        .expect("save card");
+
+    let mut sess = mgr
+        .create_session(&card.id, Some("BC T07 Event Review".into()), None)
+        .expect("create session");
+    sess.ensure_story_tree();
+    let root_id = sess.story_nodes[0].id.clone();
+
+    let n7_prose = "雨夜递出旧账簿却未解释缺页。";
+    let n89_prose = "在祠堂对质时终于拼出印章真相。";
+    let n92_prose = "晨光落下，林清将新印鉴锁入紫檀木匣。";
+
+    let nodes = vec![
+        make_story_node("n7", Some(&root_id), Some("核查旧账"), n7_prose, None, "2026-01-01T00:07:00Z"),
+        make_story_node("n51", Some("n7"), Some("比对印章"), "发现缺页印章与旧管家私印吻合。", None, "2026-01-01T00:51:00Z"),
+        make_story_node("n88", Some("n51"), Some("夜访祠堂"), "祠堂灯火摇曳。", None, "2026-01-01T01:28:00Z"),
+        make_story_node("n88_fork", Some("n88"), Some("选择沉默离开"), "林清转身走入雨幕，未与任何人对质。", None, "2026-01-01T01:28:30Z"),
+        make_story_node("n89", Some("n88"), Some("当面质问"), n89_prose, None, "2026-01-01T01:29:00Z"),
+        make_story_node("n92", Some("n89"), Some("收回印鉴"), n92_prose, None, "2026-01-01T01:32:00Z"),
+    ];
+    sess.story_nodes.extend(nodes);
+    sess.active_leaf_id = Some("n89".into());
+
+    let p7 = vec![root_id.clone(), "n7".into()];
+    let p51 = vec![root_id.clone(), "n7".into(), "n51".into()];
+
+    let mut journal = TheaterMindJournal {
+        schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+        actors: vec![TheaterMindActorRef {
+            actor_id: "actor_lin".into(),
+            author_entity_id: None,
+            canonical_name: "林清".into(),
+            aliases: vec![],
+            source: "card".into(),
+            first_seen_node_id: Some("n7".into()),
+        }],
+        evidence: vec![
+            TheaterMindEvidenceRef {
+                id: "ev_7".into(),
+                kind: "scene".into(),
+                source_id: "node:n7".into(),
+                source_revision: "1".into(),
+                node_id: Some("n7".into()),
+                scope: "scene".into(),
+                owner: "actor_lin".into(),
+                excerpt: n7_prose.into(),
+                invalidated: false,
+            },
+            TheaterMindEvidenceRef {
+                id: "ev_51".into(),
+                kind: "scene".into(),
+                source_id: "node:n51".into(),
+                source_revision: "1".into(),
+                node_id: Some("n51".into()),
+                scope: "scene".into(),
+                owner: "actor_lin".into(),
+                excerpt: "发现缺页印章与旧管家私印吻合。".into(),
+                invalidated: false,
+            },
+        ],
+        ..Default::default()
+    };
+
+    assert_eq!(
+        validate_and_apply_analyzer_delta(
+            &mut journal,
+            &p7,
+            "n7",
+            None,
+            &[],
+            TheaterMindDelta {
+                id: "d7".into(),
+                node_id: "n7".into(),
+                actor_id: "actor_lin".into(),
+                base_revision: 0,
+                revision: 0,
+                ops: vec![
+                    TheaterMindDeltaOp::RecordObservation {
+                        claim_id: "c_trust_elder".into(),
+                        axis: TheaterMindAxis::Ontology,
+                        target_id: None,
+                        conditions: None,
+                        text: "坚信旧管家绝不会背叛宗族".into(),
+                        basis: "card_baseline".into(),
+                        evidence_ids: vec!["ev_7".into()],
+                        stability: TheaterMindStabilityKind::IdentityBound,
+                        resistance_factors: vec!["幼年抚育之恩".into()],
+                    },
+                    TheaterMindDeltaOp::RecordObservation {
+                        claim_id: "c_protect_house".into(),
+                        axis: TheaterMindAxis::Teleology,
+                        target_id: None,
+                        conditions: None,
+                        text: "无论代价如何都要守住旧宅".into(),
+                        basis: "card_baseline".into(),
+                        evidence_ids: vec!["ev_7".into()],
+                        stability: TheaterMindStabilityKind::IdentityBound,
+                        resistance_factors: vec![],
+                    },
+                ],
+                request_id: "req_t07_7".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 7,
+            }
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        validate_and_apply_analyzer_delta(
+            &mut journal,
+            &p51,
+            "n51",
+            None,
+            &[],
+            TheaterMindDelta {
+                id: "d51".into(),
+                node_id: "n51".into(),
+                actor_id: "actor_lin".into(),
+                base_revision: 1,
+                revision: 0,
+                ops: vec![TheaterMindDeltaOp::RecordTension {
+                    claim_id: "c_trust_elder".into(),
+                    counterexample: "缺页印章与旧管家私印吻合".into(),
+                    evidence_ids: vec!["ev_51".into()],
+                    resistance_factor: Some("仍试图解释为遭人陷害".into()),
+                }],
+                request_id: "req_t07_51".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 51,
+            }
+        ),
+        Ok(true)
+    );
+
+    // Negative check: analyzer origin can NEVER auto-confirm a MindEvent!
+    let p89 = vec![root_id.clone(), "n7".into(), "n51".into(), "n88".into(), "n89".into()];
+    let illegal_auto_confirm = validate_and_apply_analyzer_delta(
+        &mut journal,
+        &p89,
+        "n89",
+        None,
+        &[],
+        TheaterMindDelta {
+            id: "d_illegal".into(),
+            node_id: "n89".into(),
+            actor_id: "actor_lin".into(),
+            base_revision: 2,
+            revision: 0,
+            ops: vec![TheaterMindDeltaOp::DirectorConfirmEvent {
+                event_id: "evt_betrayal".into(),
+                effective_from_node_id: "n89".into(),
+                reason: Some("model attempted auto confirm".into()),
+            }],
+            request_id: "req_illegal_auto_confirm".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 89,
+        },
+    );
+    assert!(
+        illegal_auto_confirm.is_err(),
+        "analyzer origin MUST NEVER be allowed to auto-confirm MindEvent"
+    );
+
+    sess.mind_journal = Some(journal);
+    sess.persona_analyzer_enabled = true;
+    let mut four_cfg = living_mind_four_persona_analyzer_config();
+    for t in &mut four_cfg.tasks {
+        t.manual_only = true;
+    }
+    sess.persona_analyzer_config = Some(four_cfg);
+    let sid = sess.id.clone();
+    replace_seeded_session(&mgr, sess);
+    disable_background_sidecars(&mgr, &sid);
+
+    // Run living_mind_four analyzer at active leaf `n89` -> proposes `evt_betrayal` (status=Proposed).
+    mgr.run_persona_analyzer(&sid, None, &config, &bus)
+        .await
+        .expect("living_mind_four proposeEvent run succeeds");
+    assert_eq!(server.captured().len(), 1);
+
+    async fn dispatch_history(
+        rt: &AppRuntime,
+        sid: &str,
+        leaf: &str,
+    ) -> TheaterMindHistoryPage {
+        let cmd = AppCommand::new(
+            new_protocol_id("cmd_hist"),
+            "ui.frontend",
+            "runtime.elaina",
+            CommandKind::SettingsRead,
+        )
+        .with_payload(json!({
+            "scope": "theater_get_mind_history",
+            "sessionId": sid,
+            "leafId": leaf,
+            "actorId": "actor_lin",
+            "directorMode": true,
+        }));
+        let res = rt.dispatch(cmd).await.expect("history dispatch");
+        assert!(res.ok, "{:?}", res.error);
+        serde_json::from_value::<TheaterMindHistoryPage>(res.payload).unwrap()
+    }
+
+    let before_confirm = dispatch_history(&runtime, &sid, "n92").await;
+    let view_before = before_confirm.actor_view.expect("view before confirm");
+    assert_eq!(view_before.revision, 3);
+    assert_eq!(view_before.events.len(), 1);
+    assert_eq!(view_before.events[0].status, TheaterMindEventStatus::Proposed);
+    assert!(view_before
+        .claims
+        .iter()
+        .find(|c| c.id == "c_trust_elder")
+        .unwrap()
+        .active);
+
+    // 1. Stale expectedRevision (1 != 3) MUST be rejected without mutating journal!
+    let stale_cmd = AppCommand::new(
+        new_protocol_id("cmd_rev_stale"),
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(json!({
+        "action": "theater_review_mind_change",
+        "sessionId": sid,
+        "leafId": "n92",
+        "actorId": "actor_lin",
+        "expectedRevision": 1,
+        "targetId": "evt_betrayal",
+        "reviewAction": "confirm_event",
+        "reason": "stale revision test"
+    }));
+    let stale_res = runtime.dispatch(stale_cmd).await.expect("stale review");
+    assert!(stale_res.ok);
+    let stale_review: TheaterMindReviewResult =
+        serde_json::from_value(stale_res.payload).unwrap();
+    assert!(!stale_review.applied);
+    assert!(stale_review.conflict_reason.is_some());
+    assert_eq!(stale_review.actor_revision, 3);
+
+    // 2. Matching expectedRevision (3) at n92 confirms event cleanly!
+    let confirm_cmd = AppCommand::new(
+        new_protocol_id("cmd_rev_ok"),
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(json!({
+        "action": "theater_review_mind_change",
+        "session_id": sid,
+        "leaf_id": "n92",
+        "actor_id": "actor_lin",
+        "expected_revision": 3,
+        "target_id": "evt_betrayal",
+        "review_action": "confirm_event",
+        "reason": "director confirmed at n92"
+    }));
+    let confirm_res = runtime.dispatch(confirm_cmd).await.expect("confirm review");
+    assert!(confirm_res.ok, "{:?}", confirm_res.error);
+    let confirm_review: TheaterMindReviewResult =
+        serde_json::from_value(confirm_res.payload).unwrap();
+    assert!(confirm_review.applied);
+    let rev_after_confirm = confirm_review.actor_revision;
+    assert_eq!(rev_after_confirm, 4);
+
+    // At n92: Confirmed, effectiveFromNodeId == "n92", before_claim deactivated, after_claim active, retained preserved!
+    let view_n92 = dispatch_history(&runtime, &sid, "n92")
+        .await
+        .actor_view
+        .expect("n92 view");
+    assert_eq!(view_n92.events[0].status, TheaterMindEventStatus::Confirmed);
+    assert_eq!(
+        view_n92.events[0].effective_from_node_id.as_deref(),
+        Some("n92")
+    );
+    assert!(!view_n92
+        .claims
+        .iter()
+        .find(|c| c.id == "c_trust_elder")
+        .unwrap()
+        .active);
+    assert!(view_n92
+        .claims
+        .iter()
+        .find(|c| c.id == "c_protect_house")
+        .unwrap()
+        .active);
+    assert!(view_n92
+        .claims
+        .iter()
+        .any(|c| c.active && c.text.contains("不再轻信旧管家的口头担保")));
+
+    // 3. Sibling fork at n88_fork MUST remain completely unaffected!
+    let view_fork = dispatch_history(&runtime, &sid, "n88_fork")
+        .await
+        .actor_view
+        .expect("n88_fork view");
+    assert!(view_fork.events.is_empty());
+    assert!(view_fork
+        .claims
+        .iter()
+        .find(|c| c.id == "c_trust_elder")
+        .unwrap()
+        .active);
+    assert!(!view_fork
+        .claims
+        .iter()
+        .any(|c| c.text.contains("不再轻信旧管家的口头担保")));
+
+    // 4. Historical node n7 MUST keep its prior view!
+    let view_n7 = dispatch_history(&runtime, &sid, "n7")
+        .await
+        .actor_view
+        .expect("n7 view");
+    assert!(view_n7.events.is_empty());
+    assert!(view_n7
+        .claims
+        .iter()
+        .find(|c| c.id == "c_trust_elder")
+        .unwrap()
+        .active);
+    assert!(!view_n7
+        .claims
+        .iter()
+        .any(|c| c.text.contains("不再轻信旧管家的口头担保")));
+
+    // 5. Withdraw event at n92 appends revision, restores prior claim, and leaves ALL prose untouched!
+    let withdraw_cmd = AppCommand::new(
+        new_protocol_id("cmd_rev_withdraw"),
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(json!({
+        "action": "theater_review_mind_change",
+        "sessionId": sid,
+        "leafId": "n92",
+        "actorId": "actor_lin",
+        "expectedRevision": rev_after_confirm,
+        "targetId": "evt_betrayal",
+        "reviewAction": "withdraw_event",
+        "reason": "re-evaluated evidence"
+    }));
+    let withdraw_res = runtime.dispatch(withdraw_cmd).await.expect("withdraw review");
+    assert!(withdraw_res.ok, "{:?}", withdraw_res.error);
+    let withdraw_review: TheaterMindReviewResult =
+        serde_json::from_value(withdraw_res.payload).unwrap();
+    assert!(withdraw_review.applied);
+    assert!(withdraw_review.journal_revision > confirm_review.journal_revision);
+
+    let view_after_withdraw = dispatch_history(&runtime, &sid, "n92")
+        .await
+        .actor_view
+        .expect("view after withdraw");
+    assert_eq!(
+        view_after_withdraw.events[0].status,
+        TheaterMindEventStatus::Withdrawn
+    );
+    assert!(view_after_withdraw
+        .claims
+        .iter()
+        .find(|c| c.id == "c_trust_elder")
+        .unwrap()
+        .active);
+    assert!(!view_after_withdraw
+        .claims
+        .iter()
+        .any(|c| c.active && c.text.contains("不再轻信旧管家的口头担保")));
+
+    let reloaded = mgr.get_session(&sid).expect("reload session");
+    for (nid, expected_prose) in [("n7", n7_prose), ("n89", n89_prose), ("n92", n92_prose)] {
+        let node = reloaded
+            .story_nodes
+            .iter()
+            .find(|n| n.id == nid)
+            .expect("node exists");
+        assert_eq!(
+            node.stage_turn.beats[0].display_text, expected_prose,
+            "withdraw_event must NOT alter prose on node {nid}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn consciousness_bc_t08_t10_guarded_single_call_ipc_bounds_and_disabled_parity() {
+    use elaina_core::domain::stage::{
+        living_mind_four_persona_analyzer_config, replay_mind_journal_for_path,
+    };
+    use elaina_core::runtime::theater::serialize_session_for_ipc;
+
+    let ws = TempWorkspaceGuard::new("consciousness_bc_t08_t10");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let (bus, _rx) = EventBus::new(256);
+
+    // Call 1: valid JSON containing 1 valid actor + 1 invalid actor (verifying per-actor isolation).
+    // Call 2: malformed non-JSON text (verifying strict parse rejection & last-good-state preservation).
+    let valid_json = json!({
+        "schemaVersion": 1,
+        "actors": [
+            {
+                "actorId": "actor_伊蕾娜",
+                "baseRevision": 0,
+                "ops": [{
+                    "op": "recordObservation",
+                    "claimId": "c_travel_pride",
+                    "axis": "ontology",
+                    "text": "以独立旅人的自尊衡量每一笔交易",
+                    "basis": "card_and_scene",
+                    "evidenceIds": ["ev_card_bio"],
+                    "stability": "habitual",
+                    "resistanceFactors": ["长期独行旅途养成的自我尺度"]
+                }]
+            },
+            {
+                "actorId": "actor_nonexistent_bad",
+                "baseRevision": 0,
+                "ops": [{
+                    "op": "recordObservation",
+                    "claimId": "c_bad",
+                    "axis": "field",
+                    "text": "无效角色批次应被独立拒绝",
+                    "basis": "bad",
+                    "evidenceIds": ["ev_fake_missing"],
+                    "stability": "tentative"
+                }]
+            }
+        ]
+    })
+    .to_string();
+
+    let server = LoopbackSseServer::start(vec![
+        vec![SseStep::Content(valid_json), SseStep::Done],
+        vec![
+            SseStep::Content("这不是合法JSON，模型输出跑偏了。".into()),
+            SseStep::Done,
+        ],
+    ])
+    .await;
+    let config = make_loopback_config(server.addr);
+
+    let card = mgr
+        .save_authored_card(
+            make_card("card_bc_t08", "伊蕾娜", "旅店壁炉里的松木轻轻作响。", Vec::new()),
+            None,
+        )
+        .expect("save card");
+
+    let mut sess = mgr
+        .create_session(&card.id, Some("BC T08 T10 Session".into()), None)
+        .expect("create session");
+    sess.ensure_story_tree();
+    let root_id = sess.story_nodes[0].id.clone();
+    let n1 = make_story_node(
+        "n1",
+        Some(&root_id),
+        Some("聊起旅费与路程"),
+        "伊蕾娜微笑着收起银币，表示自己只接等价的委托。",
+        None,
+        "2026-01-01T00:01:00Z",
+    );
+    sess.story_nodes.push(n1);
+    sess.active_leaf_id = Some("n1".into());
+    sess.persona_analyzer_enabled = true;
+    let mut four_cfg = living_mind_four_persona_analyzer_config();
+    for t in &mut four_cfg.tasks {
+        t.manual_only = true;
+    }
+    sess.persona_analyzer_config = Some(four_cfg.clone());
+    let sid = sess.id.clone();
+    replace_seeded_session(&mgr, sess);
+    disable_background_sidecars(&mgr, &sid);
+
+    // 1. First analyzer run: strictly ONE sidecar call; valid actor applies while invalid actor rejects independently!
+    let run1 = mgr
+        .run_persona_analyzer(&sid, None, &config, &bus)
+        .await
+        .expect("first living_mind_four run succeeds");
+    assert_eq!(
+        server.captured().len(),
+        1,
+        "living_mind_four MUST execute strictly 1 joint sidecar call"
+    );
+    assert_eq!(run1["ranCount"].as_u64(), Some(1));
+    assert_eq!(run1["rejectedActors"].as_array().map(Vec::len), Some(1));
+
+    let after_run1 = mgr.get_session(&sid).expect("reload after run1");
+    let j1 = after_run1.mind_journal.as_ref().expect("mind_journal created");
+    assert_eq!(j1.revision, 1);
+    let p_n1 = vec![root_id.clone(), "n1".into()];
+    let views1 = replay_mind_journal_for_path(j1, &p_n1, Some("actor_伊蕾娜"), true);
+    assert_eq!(views1.len(), 1);
+    assert_eq!(
+        views1[0].claims[0].text,
+        "以独立旅人的自尊衡量每一笔交易"
+    );
+    assert_eq!(
+        after_run1
+            .resolve_branch_persona_state(Some("n1"))
+            .task_bookmarks
+            .get("mind_four_journal")
+            .map(String::as_str),
+        Some("n1")
+    );
+
+    // 2. Append node n2 and trigger malformed sidecar response -> strictly 1 call, preserves last good state & does NOT advance bookmark!
+    {
+        let mut s = mgr.get_session(&sid).unwrap();
+        let n2 = make_story_node(
+            "n2",
+            Some("n1"),
+            Some("继续赶路"),
+            "两人走出旅店，晨雾渐散。",
+            None,
+            "2026-01-01T00:02:00Z",
+        );
+        s.story_nodes.push(n2);
+        s.active_leaf_id = Some("n2".into());
+        replace_seeded_session(&mgr, s);
+    }
+
+    let run2 = mgr.run_persona_analyzer(&sid, None, &config, &bus).await;
+    assert!(
+        run2.is_err(),
+        "malformed JSON output MUST fail strictly without fallback overwrite"
+    );
+    assert_eq!(
+        server.captured().len(),
+        2,
+        "parse failure MUST NOT trigger extra retry or fallback template calls"
+    );
+
+    let after_run2 = mgr.get_session(&sid).expect("reload after run2");
+    let j2 = after_run2
+        .mind_journal
+        .as_ref()
+        .expect("mind_journal preserved");
+    assert_eq!(j2.revision, 1, "last good revision must be preserved");
+    assert!(
+        j2.last_error.is_some(),
+        "parse failure must record journal.last_error"
+    );
+    let p_n2 = vec![root_id.clone(), "n1".into(), "n2".into()];
+    let views2 = replay_mind_journal_for_path(j2, &p_n2, Some("actor_伊蕾娜"), true);
+    assert_eq!(
+        views2[0].claims[0].text,
+        "以独立旅人的自尊衡量每一笔交易",
+        "last good claim must stay intact after parse failure"
+    );
+    assert_eq!(
+        after_run2
+            .resolve_branch_persona_state(Some("n2"))
+            .task_bookmarks
+            .get("mind_four_journal")
+            .map(String::as_str),
+        Some("n1"),
+        "bookmark MUST NOT advance to n2 on parse failure"
+    );
+
+    // 3. IPC payload carries `mindJournalSummary` WITHOUT raw `mindJournal`!
+    let ipc_val = serialize_session_for_ipc(&after_run2).expect("serialize IPC");
+    assert!(
+        ipc_val.get("mindJournal").is_none() && ipc_val.get("mind_journal").is_none(),
+        "TheaterSessionIpcRef MUST omit raw mindJournal"
+    );
+    let summary = ipc_val
+        .get("mindJournalSummary")
+        .expect("TheaterSessionIpcRef MUST carry mindJournalSummary");
+    assert_eq!(summary["schemaVersion"].as_u64(), Some(1));
+    assert_eq!(summary["journalRevision"].as_u64(), Some(1));
+    assert!(summary["lastError"].as_str().is_some());
+    assert!(summary["actors"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|a| a["actorId"] == "actor_伊蕾娜")));
+
+    // 4. Disabled parity: disabling consciousness yields byte-identical dynamic prompt to baseline!
+    let mut sess_baseline = after_run2.clone();
+    sess_baseline.id = "sess_disabled_baseline".into();
+    sess_baseline.persona_analyzer_enabled = false;
+    sess_baseline.persona_analyzer_config = None;
+    sess_baseline.mind_journal = None;
+    sess_baseline.branch_persona_dossiers.clear();
+    replace_seeded_session(&mgr, sess_baseline);
+
+    let mut sess_disabled_with_journal = after_run2.clone();
+    sess_disabled_with_journal.id = "sess_disabled_with_journal".into();
+    sess_disabled_with_journal.persona_analyzer_enabled = false;
+    sess_disabled_with_journal.persona_analyzer_config = Some(four_cfg);
+    // Keeps populated `mind_journal` intact on disk while disabled!
+    assert!(sess_disabled_with_journal.mind_journal.is_some());
+    replace_seeded_session(&mgr, sess_disabled_with_journal);
+
+    let probe = "我们沿石板路前往港口集市。";
+    let trace_baseline = mgr
+        .preview_prompt(
+            "sess_disabled_baseline",
+            probe,
+            &config,
+            local_e5.clone(),
+            &repo,
+        )
+        .await
+        .expect("baseline preview succeeds");
+    let trace_disabled = mgr
+        .preview_prompt(
+            "sess_disabled_with_journal",
+            probe,
+            &config,
+            local_e5,
+            &repo,
+        )
+        .await
+        .expect("disabled-with-journal preview succeeds");
+
+    let baseline_wire = serde_json::to_string(&trace_baseline.messages).unwrap();
+    let disabled_wire = serde_json::to_string(&trace_disabled.messages).unwrap();
+    assert_eq!(
+        disabled_wire, baseline_wire,
+        "disabling consciousness MUST produce byte-identical prompt to baseline"
+    );
+}

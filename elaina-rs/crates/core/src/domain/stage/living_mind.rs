@@ -1,0 +1,3620 @@
+//! Increment B + C Four-Part Living Mind domain schema, branch-local ancestor replay,
+//! guarded analyzer validation, stability/fissure/transformative `MindEvent` engine,
+//! bounded prose cue projection, director review actions, and conflict-preserving sync merge.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::persona_analyzer::normalize_ontology_npc_key;
+use super::universal_state::TheaterAwarenessLevel;
+
+pub const THEATER_MIND_JOURNAL_SCHEMA_VERSION: u32 = 1;
+pub const DEFAULT_LIVING_MIND_CUE_MAX_CHARS: usize = 900;
+
+const MAX_MIND_OPS_PER_DELTA: usize = 16;
+const MAX_MIND_TEXT_CHARS: usize = 360;
+const MAX_MIND_SHORT_TEXT_CHARS: usize = 160;
+const MAX_MIND_LIST_ITEMS: usize = 12;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_mind_journal_schema_version() -> u32 {
+    THEATER_MIND_JOURNAL_SCHEMA_VERSION
+}
+
+fn now_unix_secs() -> u64 {
+    chrono::Utc::now().timestamp().max(0) as u64
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterMindAxis {
+    Field,
+    Ontology,
+    Epistemology,
+    Teleology,
+}
+
+impl TheaterMindAxis {
+    pub fn cue_label_zh(self) -> &'static str {
+        match self {
+            Self::Field => "眼里的世界",
+            Self::Ontology => "不可替代",
+            Self::Epistemology => "知情与判断",
+            Self::Teleology => "追求与底线",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterMindStabilityKind {
+    #[default]
+    Tentative,
+    Habitual,
+    IdentityBound,
+    AuthorFixed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterMindAwarenessKind {
+    #[default]
+    Avowed,
+    ImplicitHypothesis,
+    Recognized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterMindEventStatus {
+    #[default]
+    Proposed,
+    Confirmed,
+    Rejected,
+    Withdrawn,
+    NeedsReview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterMindAgendaStatus {
+    #[default]
+    Intent,
+    Opportunity,
+    Action,
+    Outcome,
+    Deferred,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TheaterMindReviewAction {
+    ConfirmEvent,
+    RejectEvent,
+    WithdrawEvent,
+    LockClaim,
+    UnlockClaim,
+    EditClaim,
+    ResolveConflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindActorRef {
+    pub actor_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_entity_id: Option<String>,
+    pub canonical_name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindEvidenceRef {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub source_id: String,
+    #[serde(default)]
+    pub source_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub owner: String,
+    #[serde(default)]
+    pub excerpt: String,
+    #[serde(default)]
+    pub invalidated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindClaim {
+    pub id: String,
+    pub axis: TheaterMindAxis,
+    pub actor_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub basis: String,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub stability: TheaterMindStabilityKind,
+    #[serde(default)]
+    pub resistance_factors: Vec<String>,
+    #[serde(default)]
+    pub unresolved_counterexamples: Vec<String>,
+    #[serde(default)]
+    pub manual_lock: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_by: Option<String>,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default = "default_true")]
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindBelief {
+    pub id: String,
+    pub fact_ref: String,
+    pub actor_id: String,
+    #[serde(default)]
+    pub level: TheaterAwarenessLevel,
+    #[serde(default)]
+    pub believed_detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_question: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub as_of_node_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindInterpretation {
+    pub id: String,
+    pub actor_id: String,
+    pub hypothesis: String,
+    #[serde(default)]
+    pub alternatives: Vec<String>,
+    #[serde(default)]
+    pub support_evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub counter_evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub awareness: TheaterMindAwarenessKind,
+    #[serde(default = "default_true")]
+    pub director_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindEvent {
+    pub id: String,
+    pub actor_id: String,
+    #[serde(default)]
+    pub origin_node_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recognized_at_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_from_node_id: Option<String>,
+    #[serde(default)]
+    pub before_claims: Vec<String>,
+    #[serde(default)]
+    pub after_claims: Vec<String>,
+    #[serde(default)]
+    pub retained_claims: Vec<String>,
+    #[serde(default)]
+    pub reinterprets_evidence_ids: Vec<String>,
+    #[serde(default)]
+    pub failing_assumption: String,
+    #[serde(default)]
+    pub distinguishing_choice: String,
+    #[serde(default)]
+    pub status: TheaterMindEventStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_reason: Option<String>,
+    #[serde(default)]
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindAgenda {
+    pub id: String,
+    pub owner_id: String,
+    #[serde(default)]
+    pub target_ids: Vec<String>,
+    pub intent: String,
+    #[serde(default)]
+    pub preconditions: Vec<String>,
+    #[serde(default)]
+    pub authority: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story_deadline: Option<String>,
+    #[serde(default)]
+    pub status: TheaterMindAgendaStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_key: Option<String>,
+    #[serde(default)]
+    pub disclosed_to: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum TheaterMindDeltaOp {
+    #[serde(rename_all = "camelCase")]
+    RecordObservation {
+        claim_id: String,
+        axis: TheaterMindAxis,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conditions: Option<String>,
+        text: String,
+        #[serde(default)]
+        basis: String,
+        #[serde(default)]
+        evidence_ids: Vec<String>,
+        #[serde(default)]
+        stability: TheaterMindStabilityKind,
+        #[serde(default)]
+        resistance_factors: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    RecordTension {
+        claim_id: String,
+        counterexample: String,
+        #[serde(default)]
+        evidence_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resistance_factor: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ProposeInterpretation {
+        interpretation_id: String,
+        hypothesis: String,
+        #[serde(default)]
+        alternatives: Vec<String>,
+        #[serde(default)]
+        support_evidence_ids: Vec<String>,
+        #[serde(default)]
+        counter_evidence_ids: Vec<String>,
+        #[serde(default)]
+        awareness: TheaterMindAwarenessKind,
+        #[serde(default = "default_true")]
+        director_only: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    RecordBelief {
+        belief_id: String,
+        fact_ref: String,
+        #[serde(default)]
+        level: TheaterAwarenessLevel,
+        #[serde(default)]
+        believed_detail: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        open_question: Option<String>,
+        #[serde(default)]
+        source: String,
+        #[serde(default)]
+        evidence_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supersedes_belief_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SuggestAction {
+        agenda_id: String,
+        #[serde(default)]
+        target_ids: Vec<String>,
+        intent: String,
+        #[serde(default)]
+        preconditions: Vec<String>,
+        #[serde(default)]
+        authority: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_window: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        story_deadline: Option<String>,
+        #[serde(default)]
+        status: TheaterMindAgendaStatus,
+        #[serde(default)]
+        evidence_ids: Vec<String>,
+        #[serde(default)]
+        disclosed_to: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ProposeEvent {
+        event_id: String,
+        #[serde(default)]
+        origin_node_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recognized_at_node_id: Option<String>,
+        #[serde(default)]
+        before_claims: Vec<String>,
+        #[serde(default)]
+        after_claims: Vec<String>,
+        #[serde(default)]
+        retained_claims: Vec<String>,
+        #[serde(default)]
+        reinterprets_evidence_ids: Vec<String>,
+        failing_assumption: String,
+        distinguishing_choice: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ManualEditClaim {
+        claim_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<TheaterMindAxis>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stability: Option<TheaterMindStabilityKind>,
+        #[serde(default = "default_true")]
+        lock: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked_by: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DirectorConfirmEvent {
+        event_id: String,
+        effective_from_node_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DirectorRejectEvent {
+        event_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DirectorWithdrawEvent {
+        event_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DirectorSetClaimLock {
+        claim_id: String,
+        locked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked_by: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    InvalidateEvidence {
+        evidence_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SettleAgenda {
+        agenda_id: String,
+        status: TheaterMindAgendaStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome_ref: Option<String>,
+        settled_key: String,
+        #[serde(default)]
+        disclosed_to: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    NoOp {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindDelta {
+    pub id: String,
+    pub node_id: String,
+    pub actor_id: String,
+    #[serde(default)]
+    pub base_revision: u64,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub ops: Vec<TheaterMindDeltaOp>,
+    pub request_id: String,
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindConflictRecord {
+    pub id: String,
+    pub actor_id: String,
+    pub base_revision: u64,
+    pub local_delta_id: String,
+    pub remote_delta_id: String,
+    pub common_confirmed_revision: u64,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub resolved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindJournal {
+    #[serde(default = "default_mind_journal_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub actors: Vec<TheaterMindActorRef>,
+    #[serde(default)]
+    pub evidence: Vec<TheaterMindEvidenceRef>,
+    #[serde(default)]
+    pub deltas: Vec<TheaterMindDelta>,
+    #[serde(default)]
+    pub conflicts: Vec<TheaterMindConflictRecord>,
+    #[serde(default)]
+    pub applied_request_ids: Vec<String>,
+    #[serde(default)]
+    pub settled_agenda_keys: Vec<String>,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl Default for TheaterMindJournal {
+    fn default() -> Self {
+        Self {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            actors: Vec::new(),
+            evidence: Vec::new(),
+            deltas: Vec::new(),
+            conflicts: Vec::new(),
+            applied_request_ids: Vec::new(),
+            settled_agenda_keys: Vec::new(),
+            revision: 0,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindActorSummaryItem {
+    pub actor_id: String,
+    pub canonical_name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    pub claim_count: usize,
+    pub tension_count: usize,
+    pub pending_event_count: usize,
+    pub confirmed_event_count: usize,
+    pub active_agenda_count: usize,
+    pub locked_claim_count: usize,
+    pub has_conflict: bool,
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_updated_node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindJournalSummary {
+    pub schema_version: u32,
+    pub enabled: bool,
+    pub template_id: String,
+    pub journal_revision: u64,
+    #[serde(default)]
+    pub actors: Vec<TheaterMindActorSummaryItem>,
+    pub total_conflicts: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindActorView {
+    pub actor: TheaterMindActorRef,
+    pub revision: u64,
+    #[serde(default)]
+    pub claims: Vec<TheaterMindClaim>,
+    #[serde(default)]
+    pub beliefs: Vec<TheaterMindBelief>,
+    #[serde(default)]
+    pub interpretations: Vec<TheaterMindInterpretation>,
+    #[serde(default)]
+    pub events: Vec<TheaterMindEvent>,
+    #[serde(default)]
+    pub agendas: Vec<TheaterMindAgenda>,
+    #[serde(default)]
+    pub conflicts: Vec<TheaterMindConflictRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindHistoryPage {
+    pub session_id: String,
+    pub leaf_id: String,
+    pub director_mode: bool,
+    pub journal_revision: u64,
+    #[serde(default)]
+    pub actors: Vec<TheaterMindActorSummaryItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_actor_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_view: Option<TheaterMindActorView>,
+    #[serde(default)]
+    pub evidence: Vec<TheaterMindEvidenceRef>,
+    #[serde(default)]
+    pub deltas: Vec<TheaterMindDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterMindReviewResult {
+    pub applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_reason: Option<String>,
+    pub journal_revision: u64,
+    pub actor_revision: u64,
+    pub summary: TheaterMindJournalSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_view: Option<TheaterMindActorView>,
+}
+
+fn push_unique_string(target: &mut Vec<String>, item: String) {
+    let trimmed = item.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if !target.iter().any(|s| s == trimmed) {
+        target.push(trimmed.to_string());
+    }
+}
+
+fn merge_unique_strings(target: &mut Vec<String>, items: &[String]) {
+    for item in items {
+        push_unique_string(target, item.clone());
+    }
+}
+
+fn truncate_unicode_chars(input: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = input.chars().count();
+    if count <= max_chars {
+        return input.to_string();
+    }
+    if max_chars == 1 {
+        return "…".into();
+    }
+    let mut out: String = input.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+fn is_player_actor(actor: &TheaterMindActorRef, player_names: &[&str]) -> bool {
+    let mut player_keys: HashSet<String> = HashSet::new();
+    for &builtin in &["user", "{{user}}", "玩家", "主角(玩家)"] {
+        let k = normalize_ontology_npc_key(builtin);
+        if !k.is_empty() {
+            player_keys.insert(k);
+        }
+    }
+    for &name in player_names {
+        let k = normalize_ontology_npc_key(name);
+        if !k.is_empty() {
+            player_keys.insert(k);
+        }
+    }
+
+    let check = |s: &str| {
+        let k = normalize_ontology_npc_key(s);
+        !k.is_empty() && player_keys.contains(&k)
+    };
+
+    check(&actor.actor_id)
+        || check(&actor.canonical_name)
+        || actor.aliases.iter().any(|a| check(a))
+}
+
+fn collect_invalidated_evidence_ids(
+    journal: &TheaterMindJournal,
+    ancestor_set: &HashSet<&str>,
+) -> HashSet<String> {
+    let mut invalidated: HashSet<String> = journal
+        .evidence
+        .iter()
+        .filter(|e| e.invalidated)
+        .map(|e| e.id.clone())
+        .collect();
+    for delta in &journal.deltas {
+        if !ancestor_set.contains(delta.node_id.as_str()) {
+            continue;
+        }
+        for op in &delta.ops {
+            if let TheaterMindDeltaOp::InvalidateEvidence { evidence_id, .. } = op {
+                invalidated.insert(evidence_id.clone());
+            }
+        }
+    }
+    invalidated
+}
+
+fn extract_dropped_delta_ids(eligible_deltas: &[&TheaterMindDelta]) -> HashSet<String> {
+    let mut dropped = HashSet::new();
+    for delta in eligible_deltas {
+        if delta.origin != "director" && delta.origin != "author" {
+            continue;
+        }
+        for op in &delta.ops {
+            if let TheaterMindDeltaOp::NoOp { reason: Some(r) } = op {
+                if let Some(idx) = r.find(":drop=") {
+                    let tail = &r[idx + ":drop=".len()..];
+                    let drop_id = tail.split(':').next().unwrap_or("").trim();
+                    if !drop_id.is_empty() {
+                        dropped.insert(drop_id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    dropped
+}
+
+/// Strictly branch-local replay of `TheaterMindJournal` along `ancestor_node_ids`.
+///
+/// - Applies ONLY deltas whose `node_id` is in `ancestor_node_ids` (in ancestor order).
+/// - Enforces three-timestamp `MindEvent` semantics: a `Confirmed` event applies its
+///   `before_claims -> after_claims` transition ONLY when `effective_from_node_id` is
+///   present in `ancestor_node_ids`.
+/// - Preserves `manual_lock` claims against subsequent non-director model ops.
+/// - Excludes invalidated evidence from active support.
+/// - Holds back conflicting deltas at `common_confirmed_revision` while unresolved conflicts exist.
+/// - When `include_director_only == false`, strips `director_only` / `ImplicitHypothesis`
+///   interpretations and unconfirmed `MindEvent` proposals so player views never leak spoilers.
+pub fn replay_mind_journal_for_path(
+    journal: &TheaterMindJournal,
+    ancestor_node_ids: &[String],
+    actor_id_filter: Option<&str>,
+    include_director_only: bool,
+) -> Vec<TheaterMindActorView> {
+    let ancestor_order: HashMap<&str, usize> = ancestor_node_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let ancestor_set: HashSet<&str> = ancestor_order.keys().copied().collect();
+
+    let invalidated_evidence = collect_invalidated_evidence_ids(journal, &ancestor_set);
+
+    // Collect and sort branch-local deltas in ancestor order, then revision, then insertion order.
+    let mut eligible: Vec<(usize, usize, u64, &TheaterMindDelta)> = journal
+        .deltas
+        .iter()
+        .enumerate()
+        .filter_map(|(orig_idx, delta)| {
+            let &anc_pos = ancestor_order.get(delta.node_id.as_str())?;
+            Some((anc_pos, orig_idx, delta.revision, delta))
+        })
+        .collect();
+    eligible.sort_by_key(|&(anc_pos, orig_idx, rev, _)| (anc_pos, rev, orig_idx));
+    let eligible_refs: Vec<&TheaterMindDelta> = eligible.iter().map(|t| t.3).collect();
+
+    let dropped_delta_ids = extract_dropped_delta_ids(&eligible_refs);
+
+    // Compute held-back deltas and revision caps from unresolved sync conflicts.
+    let mut held_delta_ids: HashSet<&str> = HashSet::new();
+    let mut unresolved_cap_by_actor: HashMap<&str, u64> = HashMap::new();
+    for conflict in &journal.conflicts {
+        if conflict.resolved {
+            continue;
+        }
+        held_delta_ids.insert(conflict.local_delta_id.as_str());
+        held_delta_ids.insert(conflict.remote_delta_id.as_str());
+        unresolved_cap_by_actor
+            .entry(conflict.actor_id.as_str())
+            .and_modify(|cap| *cap = (*cap).min(conflict.common_confirmed_revision))
+            .or_insert(conflict.common_confirmed_revision);
+    }
+
+    let mut out = Vec::new();
+    for actor in &journal.actors {
+        if let Some(filter_id) = actor_id_filter {
+            if actor.actor_id != filter_id {
+                continue;
+            }
+        }
+
+        let mut actor_revision: u64 = 0;
+        let mut claims: Vec<TheaterMindClaim> = Vec::new();
+        let mut beliefs: Vec<TheaterMindBelief> = Vec::new();
+        let mut interpretations: Vec<TheaterMindInterpretation> = Vec::new();
+        let mut events: Vec<TheaterMindEvent> = Vec::new();
+        let mut agendas: Vec<TheaterMindAgenda> = Vec::new();
+
+        let mut claim_had_evidence: HashMap<String, bool> = HashMap::new();
+        let mut interp_had_support: HashMap<String, bool> = HashMap::new();
+        let mut event_deactivated_claims: HashMap<String, Vec<String>> = HashMap::new();
+
+        let conflict_cap = unresolved_cap_by_actor.get(actor.actor_id.as_str()).copied();
+
+        for &delta in &eligible_refs {
+            if delta.actor_id != actor.actor_id {
+                continue;
+            }
+            if dropped_delta_ids.contains(delta.id.as_str()) {
+                continue;
+            }
+            if held_delta_ids.contains(delta.id.as_str()) {
+                continue;
+            }
+            if let Some(cap) = conflict_cap {
+                if delta.base_revision >= cap && delta.revision > cap {
+                    continue;
+                }
+            }
+
+            let is_director = delta.origin == "director" || delta.origin == "author";
+            actor_revision = actor_revision.max(delta.revision);
+
+            for op in &delta.ops {
+                match op {
+                    TheaterMindDeltaOp::RecordObservation {
+                        claim_id,
+                        axis,
+                        target_id,
+                        conditions,
+                        text,
+                        basis,
+                        evidence_ids,
+                        stability,
+                        resistance_factors,
+                    } => {
+                        if let Some(existing) = claims.iter_mut().find(|c| c.id == *claim_id) {
+                            if existing.manual_lock && !is_director {
+                                continue;
+                            }
+                            existing.axis = *axis;
+                            existing.target_id = target_id.clone();
+                            existing.conditions = conditions.clone();
+                            existing.text = text.clone();
+                            existing.basis = basis.clone();
+                            merge_unique_strings(&mut existing.evidence_ids, evidence_ids);
+                            existing.stability = *stability;
+                            merge_unique_strings(
+                                &mut existing.resistance_factors,
+                                resistance_factors,
+                            );
+                            existing.revision = delta.revision;
+                            existing.active = true;
+                            if !existing.evidence_ids.is_empty() {
+                                claim_had_evidence.insert(claim_id.clone(), true);
+                            }
+                        } else {
+                            let had_ev = !evidence_ids.is_empty();
+                            claim_had_evidence.insert(claim_id.clone(), had_ev);
+                            claims.push(TheaterMindClaim {
+                                id: claim_id.clone(),
+                                axis: *axis,
+                                actor_id: actor.actor_id.clone(),
+                                target_id: target_id.clone(),
+                                conditions: conditions.clone(),
+                                text: text.clone(),
+                                basis: basis.clone(),
+                                evidence_ids: evidence_ids.clone(),
+                                stability: *stability,
+                                resistance_factors: resistance_factors.clone(),
+                                unresolved_counterexamples: Vec::new(),
+                                manual_lock: false,
+                                locked_by: None,
+                                revision: delta.revision,
+                                active: true,
+                            });
+                        }
+                    }
+                    TheaterMindDeltaOp::RecordTension {
+                        claim_id,
+                        counterexample,
+                        evidence_ids,
+                        resistance_factor,
+                    } => {
+                        if let Some(existing) = claims.iter_mut().find(|c| c.id == *claim_id) {
+                            if existing.manual_lock && !is_director {
+                                continue;
+                            }
+                            push_unique_string(
+                                &mut existing.unresolved_counterexamples,
+                                counterexample.clone(),
+                            );
+                            merge_unique_strings(&mut existing.evidence_ids, evidence_ids);
+                            if let Some(rf) = resistance_factor {
+                                push_unique_string(&mut existing.resistance_factors, rf.clone());
+                            }
+                            existing.revision = delta.revision;
+                        } else {
+                            let mut rf_list = Vec::new();
+                            if let Some(rf) = resistance_factor {
+                                push_unique_string(&mut rf_list, rf.clone());
+                            }
+                            let had_ev = !evidence_ids.is_empty();
+                            claim_had_evidence.insert(claim_id.clone(), had_ev);
+                            claims.push(TheaterMindClaim {
+                                id: claim_id.clone(),
+                                axis: TheaterMindAxis::Epistemology,
+                                actor_id: actor.actor_id.clone(),
+                                target_id: None,
+                                conditions: None,
+                                text: counterexample.clone(),
+                                basis: "open_tension".into(),
+                                evidence_ids: evidence_ids.clone(),
+                                stability: TheaterMindStabilityKind::Tentative,
+                                resistance_factors: rf_list,
+                                unresolved_counterexamples: vec![counterexample.clone()],
+                                manual_lock: false,
+                                locked_by: None,
+                                revision: delta.revision,
+                                active: true,
+                            });
+                        }
+                    }
+                    TheaterMindDeltaOp::ProposeInterpretation {
+                        interpretation_id,
+                        hypothesis,
+                        alternatives,
+                        support_evidence_ids,
+                        counter_evidence_ids,
+                        awareness,
+                        director_only,
+                    } => {
+                        let effective_director_only = *director_only
+                            || *awareness == TheaterMindAwarenessKind::ImplicitHypothesis;
+                        if !support_evidence_ids.is_empty() {
+                            interp_had_support.insert(interpretation_id.clone(), true);
+                        }
+                        if let Some(existing) = interpretations
+                            .iter_mut()
+                            .find(|i| i.id == *interpretation_id)
+                        {
+                            existing.hypothesis = hypothesis.clone();
+                            existing.alternatives = alternatives.clone();
+                            existing.support_evidence_ids = support_evidence_ids.clone();
+                            existing.counter_evidence_ids = counter_evidence_ids.clone();
+                            existing.awareness = *awareness;
+                            existing.director_only = effective_director_only;
+                        } else {
+                            interpretations.push(TheaterMindInterpretation {
+                                id: interpretation_id.clone(),
+                                actor_id: actor.actor_id.clone(),
+                                hypothesis: hypothesis.clone(),
+                                alternatives: alternatives.clone(),
+                                support_evidence_ids: support_evidence_ids.clone(),
+                                counter_evidence_ids: counter_evidence_ids.clone(),
+                                awareness: *awareness,
+                                director_only: effective_director_only,
+                            });
+                        }
+                    }
+                    TheaterMindDeltaOp::RecordBelief {
+                        belief_id,
+                        fact_ref,
+                        level,
+                        believed_detail,
+                        open_question,
+                        source,
+                        evidence_ids: _,
+                        supersedes_belief_id,
+                    } => {
+                        if let Some(old_id) = supersedes_belief_id {
+                            if let Some(old) = beliefs.iter_mut().find(|b| b.id == *old_id) {
+                                old.superseded_by = Some(belief_id.clone());
+                            }
+                        }
+                        for existing in &mut beliefs {
+                            if existing.fact_ref == *fact_ref
+                                && existing.id != *belief_id
+                                && existing.superseded_by.is_none()
+                            {
+                                existing.superseded_by = Some(belief_id.clone());
+                            }
+                        }
+                        if let Some(existing) = beliefs.iter_mut().find(|b| b.id == *belief_id) {
+                            existing.fact_ref = fact_ref.clone();
+                            existing.level = *level;
+                            existing.believed_detail = believed_detail.clone();
+                            existing.open_question = open_question.clone();
+                            existing.source = source.clone();
+                            existing.as_of_node_id = delta.node_id.clone();
+                            existing.superseded_by = None;
+                        } else {
+                            beliefs.push(TheaterMindBelief {
+                                id: belief_id.clone(),
+                                fact_ref: fact_ref.clone(),
+                                actor_id: actor.actor_id.clone(),
+                                level: *level,
+                                believed_detail: believed_detail.clone(),
+                                open_question: open_question.clone(),
+                                source: source.clone(),
+                                as_of_node_id: delta.node_id.clone(),
+                                superseded_by: None,
+                            });
+                        }
+                    }
+                    TheaterMindDeltaOp::SuggestAction {
+                        agenda_id,
+                        target_ids,
+                        intent,
+                        preconditions,
+                        authority,
+                        time_window,
+                        story_deadline,
+                        status,
+                        evidence_ids: _,
+                        disclosed_to,
+                    } => {
+                        let safe_status = if delta.origin == "analyzer"
+                            && matches!(
+                                status,
+                                TheaterMindAgendaStatus::Outcome | TheaterMindAgendaStatus::Action
+                            ) {
+                            TheaterMindAgendaStatus::Intent
+                        } else {
+                            *status
+                        };
+                        if let Some(existing) = agendas.iter_mut().find(|a| a.id == *agenda_id) {
+                            existing.target_ids = target_ids.clone();
+                            existing.intent = intent.clone();
+                            existing.preconditions = preconditions.clone();
+                            existing.authority = authority.clone();
+                            existing.time_window = time_window.clone();
+                            existing.story_deadline = story_deadline.clone();
+                            if !matches!(existing.status, TheaterMindAgendaStatus::Outcome) {
+                                existing.status = safe_status;
+                            }
+                            merge_unique_strings(&mut existing.disclosed_to, disclosed_to);
+                        } else {
+                            agendas.push(TheaterMindAgenda {
+                                id: agenda_id.clone(),
+                                owner_id: actor.actor_id.clone(),
+                                target_ids: target_ids.clone(),
+                                intent: intent.clone(),
+                                preconditions: preconditions.clone(),
+                                authority: authority.clone(),
+                                time_window: time_window.clone(),
+                                story_deadline: story_deadline.clone(),
+                                status: safe_status,
+                                outcome_ref: None,
+                                settled_key: None,
+                                disclosed_to: disclosed_to.clone(),
+                            });
+                        }
+                    }
+                    TheaterMindDeltaOp::ProposeEvent {
+                        event_id,
+                        origin_node_ids,
+                        recognized_at_node_id,
+                        before_claims,
+                        after_claims,
+                        retained_claims,
+                        reinterprets_evidence_ids,
+                        failing_assumption,
+                        distinguishing_choice,
+                    } => {
+                        if let Some(existing) = events.iter_mut().find(|e| e.id == *event_id) {
+                            if !is_director
+                                && !matches!(
+                                    existing.status,
+                                    TheaterMindEventStatus::Proposed
+                                        | TheaterMindEventStatus::NeedsReview
+                                )
+                            {
+                                continue;
+                            }
+                            existing.origin_node_ids = origin_node_ids.clone();
+                            existing.recognized_at_node_id = recognized_at_node_id
+                                .clone()
+                                .or_else(|| Some(delta.node_id.clone()));
+                            existing.before_claims = before_claims.clone();
+                            existing.after_claims = after_claims.clone();
+                            existing.retained_claims = retained_claims.clone();
+                            existing.reinterprets_evidence_ids = reinterprets_evidence_ids.clone();
+                            existing.failing_assumption = failing_assumption.clone();
+                            existing.distinguishing_choice = distinguishing_choice.clone();
+                            existing.revision = delta.revision;
+                        } else {
+                            events.push(TheaterMindEvent {
+                                id: event_id.clone(),
+                                actor_id: actor.actor_id.clone(),
+                                origin_node_ids: origin_node_ids.clone(),
+                                recognized_at_node_id: recognized_at_node_id
+                                    .clone()
+                                    .or_else(|| Some(delta.node_id.clone())),
+                                effective_from_node_id: None,
+                                before_claims: before_claims.clone(),
+                                after_claims: after_claims.clone(),
+                                retained_claims: retained_claims.clone(),
+                                reinterprets_evidence_ids: reinterprets_evidence_ids.clone(),
+                                failing_assumption: failing_assumption.clone(),
+                                distinguishing_choice: distinguishing_choice.clone(),
+                                status: TheaterMindEventStatus::Proposed,
+                                status_reason: None,
+                                revision: delta.revision,
+                            });
+                        }
+                    }
+                    TheaterMindDeltaOp::ManualEditClaim {
+                        claim_id,
+                        axis,
+                        text,
+                        stability,
+                        lock,
+                        locked_by,
+                    } => {
+                        if !is_director {
+                            continue;
+                        }
+                        if let Some(existing) = claims.iter_mut().find(|c| c.id == *claim_id) {
+                            if let Some(ax) = axis {
+                                existing.axis = *ax;
+                            }
+                            existing.text = text.clone();
+                            if let Some(st) = stability {
+                                existing.stability = *st;
+                            }
+                            existing.manual_lock = *lock;
+                            existing.locked_by = if *lock {
+                                locked_by.clone().or_else(|| Some("director".into()))
+                            } else {
+                                None
+                            };
+                            existing.revision = delta.revision;
+                            existing.active = true;
+                        } else {
+                            claims.push(TheaterMindClaim {
+                                id: claim_id.clone(),
+                                axis: axis.unwrap_or(TheaterMindAxis::Ontology),
+                                actor_id: actor.actor_id.clone(),
+                                target_id: None,
+                                conditions: None,
+                                text: text.clone(),
+                                basis: "manual_edit".into(),
+                                evidence_ids: Vec::new(),
+                                stability: stability
+                                    .unwrap_or(TheaterMindStabilityKind::AuthorFixed),
+                                resistance_factors: Vec::new(),
+                                unresolved_counterexamples: Vec::new(),
+                                manual_lock: *lock,
+                                locked_by: if *lock {
+                                    locked_by.clone().or_else(|| Some("director".into()))
+                                } else {
+                                    None
+                                },
+                                revision: delta.revision,
+                                active: true,
+                            });
+                        }
+                    }
+                    TheaterMindDeltaOp::DirectorSetClaimLock {
+                        claim_id,
+                        locked,
+                        locked_by,
+                    } => {
+                        if !is_director {
+                            continue;
+                        }
+                        if let Some(existing) = claims.iter_mut().find(|c| c.id == *claim_id) {
+                            existing.manual_lock = *locked;
+                            existing.locked_by = if *locked {
+                                locked_by.clone().or_else(|| Some("director".into()))
+                            } else {
+                                None
+                            };
+                            existing.revision = delta.revision;
+                        }
+                    }
+                    TheaterMindDeltaOp::DirectorConfirmEvent {
+                        event_id,
+                        effective_from_node_id,
+                        reason,
+                    } => {
+                        if !is_director {
+                            continue;
+                        }
+                        let Some(ev_idx) = events.iter().position(|e| e.id == *event_id) else {
+                            continue;
+                        };
+                        events[ev_idx].status = TheaterMindEventStatus::Confirmed;
+                        events[ev_idx].effective_from_node_id =
+                            Some(effective_from_node_id.clone());
+                        events[ev_idx].status_reason = reason.clone();
+                        events[ev_idx].revision = delta.revision;
+
+                        // Three-timestamp gate: claim revision takes effect ONLY when
+                        // `effective_from_node_id` lies on the replayed ancestor path.
+                        if ancestor_set.contains(effective_from_node_id.as_str()) {
+                            let before_list = events[ev_idx].before_claims.clone();
+                            let after_list = events[ev_idx].after_claims.clone();
+                            let retained_list = events[ev_idx].retained_claims.clone();
+                            let ev_refs = events[ev_idx].reinterprets_evidence_ids.clone();
+
+                            let mut deactivated = Vec::new();
+                            for claim in &mut claims {
+                                if claim.manual_lock {
+                                    continue;
+                                }
+                                let is_retained = retained_list
+                                    .iter()
+                                    .any(|r| r == &claim.id || r == &claim.text);
+                                if is_retained {
+                                    claim.active = true;
+                                    continue;
+                                }
+                                let is_before = before_list
+                                    .iter()
+                                    .any(|b| b == &claim.id || b == &claim.text);
+                                if is_before && claim.active {
+                                    claim.active = false;
+                                    claim.revision = delta.revision;
+                                    deactivated.push(claim.id.clone());
+                                }
+                            }
+                            event_deactivated_claims.insert(event_id.clone(), deactivated);
+
+                            for (idx, after) in after_list.iter().enumerate() {
+                                if let Some(existing) =
+                                    claims.iter_mut().find(|c| c.id == *after)
+                                {
+                                    if !existing.manual_lock {
+                                        existing.active = true;
+                                        existing.revision = delta.revision;
+                                    }
+                                } else {
+                                    let synth_id = format!("evt:{event_id}:after:{idx}");
+                                    if let Some(existing) =
+                                        claims.iter_mut().find(|c| c.id == synth_id)
+                                    {
+                                        if !existing.manual_lock {
+                                            existing.text = after.clone();
+                                            existing.active = true;
+                                            existing.revision = delta.revision;
+                                        }
+                                    } else {
+                                        claims.push(TheaterMindClaim {
+                                            id: synth_id,
+                                            axis: TheaterMindAxis::Ontology,
+                                            actor_id: actor.actor_id.clone(),
+                                            target_id: None,
+                                            conditions: None,
+                                            text: after.clone(),
+                                            basis: format!("confirmed_event:{event_id}"),
+                                            evidence_ids: ev_refs.clone(),
+                                            stability: TheaterMindStabilityKind::IdentityBound,
+                                            resistance_factors: Vec::new(),
+                                            unresolved_counterexamples: Vec::new(),
+                                            manual_lock: false,
+                                            locked_by: None,
+                                            revision: delta.revision,
+                                            active: true,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TheaterMindDeltaOp::DirectorRejectEvent { event_id, reason } => {
+                        if !is_director {
+                            continue;
+                        }
+                        if let Some(ev) = events.iter_mut().find(|e| e.id == *event_id) {
+                            ev.status = TheaterMindEventStatus::Rejected;
+                            ev.status_reason = reason.clone();
+                            ev.revision = delta.revision;
+                        }
+                    }
+                    TheaterMindDeltaOp::DirectorWithdrawEvent { event_id, reason } => {
+                        if !is_director {
+                            continue;
+                        }
+                        if let Some(ev) = events.iter_mut().find(|e| e.id == *event_id) {
+                            ev.status = TheaterMindEventStatus::Withdrawn;
+                            ev.status_reason = reason.clone();
+                            ev.revision = delta.revision;
+                            let synth_prefix = format!("evt:{event_id}:after:");
+                            let after_ids = ev.after_claims.clone();
+                            for claim in &mut claims {
+                                if claim.manual_lock {
+                                    continue;
+                                }
+                                if claim.id.starts_with(&synth_prefix)
+                                    || after_ids.iter().any(|a| a == &claim.id)
+                                {
+                                    claim.active = false;
+                                    claim.revision = delta.revision;
+                                }
+                            }
+                            if let Some(restored) = event_deactivated_claims.remove(event_id) {
+                                for cid in restored {
+                                    if let Some(claim) =
+                                        claims.iter_mut().find(|c| c.id == cid)
+                                    {
+                                        if !claim.manual_lock {
+                                            claim.active = true;
+                                            claim.revision = delta.revision;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TheaterMindDeltaOp::SettleAgenda {
+                        agenda_id,
+                        status,
+                        outcome_ref,
+                        settled_key,
+                        disclosed_to,
+                    } => {
+                        if delta.origin == "analyzer" {
+                            continue;
+                        }
+                        if let Some(existing) = agendas.iter_mut().find(|a| a.id == *agenda_id) {
+                            existing.status = *status;
+                            existing.outcome_ref = outcome_ref.clone();
+                            existing.settled_key = Some(settled_key.clone());
+                            merge_unique_strings(&mut existing.disclosed_to, disclosed_to);
+                        }
+                    }
+                    TheaterMindDeltaOp::InvalidateEvidence { .. }
+                    | TheaterMindDeltaOp::NoOp { .. } => {}
+                }
+            }
+        }
+
+        // Post-pass 1: exclude invalidated evidence from active support.
+        for claim in &mut claims {
+            claim
+                .evidence_ids
+                .retain(|id| !invalidated_evidence.contains(id));
+            let had_ev = claim_had_evidence.get(&claim.id).copied().unwrap_or(false);
+            if had_ev
+                && claim.evidence_ids.is_empty()
+                && !claim.manual_lock
+                && claim.stability != TheaterMindStabilityKind::AuthorFixed
+            {
+                claim.active = false;
+            }
+        }
+        for interp in &mut interpretations {
+            interp
+                .support_evidence_ids
+                .retain(|id| !invalidated_evidence.contains(id));
+            interp
+                .counter_evidence_ids
+                .retain(|id| !invalidated_evidence.contains(id));
+        }
+        interpretations.retain(|interp| {
+            let had_support = interp_had_support.get(&interp.id).copied().unwrap_or(false);
+            !(had_support && interp.support_evidence_ids.is_empty())
+        });
+        for ev in &mut events {
+            ev.reinterprets_evidence_ids
+                .retain(|id| !invalidated_evidence.contains(id));
+        }
+
+        // Post-pass 2: Player-view vs Director-view visibility boundary.
+        if !include_director_only {
+            interpretations.retain(|interp| {
+                !interp.director_only
+                    && interp.awareness != TheaterMindAwarenessKind::ImplicitHypothesis
+            });
+            events.retain(|ev| {
+                ev.status == TheaterMindEventStatus::Confirmed
+                    && ev
+                        .effective_from_node_id
+                        .as_deref()
+                        .is_some_and(|eff| ancestor_set.contains(eff))
+            });
+        }
+
+        let actor_conflicts: Vec<TheaterMindConflictRecord> = if include_director_only {
+            journal
+                .conflicts
+                .iter()
+                .filter(|c| c.actor_id == actor.actor_id && !c.resolved)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        out.push(TheaterMindActorView {
+            actor: actor.clone(),
+            revision: actor_revision,
+            claims,
+            beliefs,
+            interpretations,
+            events,
+            agendas,
+            conflicts: actor_conflicts,
+        });
+    }
+
+    out
+}
+
+/// Build lightweight IPC summary for `TheaterSessionIpcRef.mindJournalSummary`.
+pub fn build_mind_journal_summary(
+    journal: Option<&TheaterMindJournal>,
+    enabled: bool,
+    template_id: &str,
+    ancestor_node_ids: &[String],
+) -> TheaterMindJournalSummary {
+    let Some(journal) = journal else {
+        return TheaterMindJournalSummary {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            enabled,
+            template_id: template_id.to_string(),
+            journal_revision: 0,
+            actors: Vec::new(),
+            total_conflicts: 0,
+            last_error: None,
+        };
+    };
+
+    let ancestor_order: HashMap<&str, usize> = ancestor_node_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+
+    let views = replay_mind_journal_for_path(journal, ancestor_node_ids, None, true);
+    let mut actors = Vec::with_capacity(views.len());
+
+    for view in views {
+        let last_updated_node_id = journal
+            .deltas
+            .iter()
+            .filter(|d| d.actor_id == view.actor.actor_id)
+            .filter_map(|d| {
+                let &pos = ancestor_order.get(d.node_id.as_str())?;
+                Some((pos, d.revision, d.node_id.as_str()))
+            })
+            .max_by_key(|&(pos, rev, _)| (pos, rev))
+            .map(|(_, _, nid)| nid.to_string());
+
+        let claim_count = view.claims.iter().filter(|c| c.active).count();
+        let tension_count: usize = view
+            .claims
+            .iter()
+            .filter(|c| c.active)
+            .map(|c| c.unresolved_counterexamples.len())
+            .sum();
+        let pending_event_count = view
+            .events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.status,
+                    TheaterMindEventStatus::Proposed | TheaterMindEventStatus::NeedsReview
+                )
+            })
+            .count();
+        let confirmed_event_count = view
+            .events
+            .iter()
+            .filter(|e| e.status == TheaterMindEventStatus::Confirmed)
+            .count();
+        let active_agenda_count = view
+            .agendas
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a.status,
+                    TheaterMindAgendaStatus::Intent
+                        | TheaterMindAgendaStatus::Opportunity
+                        | TheaterMindAgendaStatus::Action
+                )
+            })
+            .count();
+        let locked_claim_count = view
+            .claims
+            .iter()
+            .filter(|c| c.active && c.manual_lock)
+            .count();
+        let has_conflict = !view.conflicts.is_empty();
+
+        actors.push(TheaterMindActorSummaryItem {
+            actor_id: view.actor.actor_id,
+            canonical_name: view.actor.canonical_name,
+            aliases: view.actor.aliases,
+            claim_count,
+            tension_count,
+            pending_event_count,
+            confirmed_event_count,
+            active_agenda_count,
+            locked_claim_count,
+            has_conflict,
+            revision: view.revision,
+            last_updated_node_id,
+        });
+    }
+
+    let total_conflicts = journal.conflicts.iter().filter(|c| !c.resolved).count();
+
+    TheaterMindJournalSummary {
+        schema_version: journal.schema_version,
+        enabled,
+        template_id: template_id.to_string(),
+        journal_revision: journal.revision,
+        actors,
+        total_conflicts,
+        last_error: journal.last_error.clone(),
+    }
+}
+
+/// Build a paginated history & inspection page for `theater_get_mind_history`.
+pub fn build_mind_history_page(
+    journal: Option<&TheaterMindJournal>,
+    session_id: &str,
+    leaf_id: &str,
+    ancestor_node_ids: &[String],
+    actor_id: Option<&str>,
+    director_mode: bool,
+    cursor: usize,
+    limit: usize,
+) -> TheaterMindHistoryPage {
+    let Some(journal) = journal else {
+        return TheaterMindHistoryPage {
+            session_id: session_id.to_string(),
+            leaf_id: leaf_id.to_string(),
+            director_mode,
+            journal_revision: 0,
+            actors: Vec::new(),
+            selected_actor_id: actor_id.map(ToOwned::to_owned),
+            actor_view: None,
+            evidence: Vec::new(),
+            deltas: Vec::new(),
+            next_cursor: None,
+        };
+    };
+
+    let mut summary = build_mind_journal_summary(
+        Some(journal),
+        true,
+        "living_mind_four",
+        ancestor_node_ids,
+    );
+    if !director_mode {
+        // Player view must never expose hidden proposal counts, conflict counts, or internal tensions.
+        for item in &mut summary.actors {
+            item.tension_count = 0;
+            item.pending_event_count = 0;
+            item.has_conflict = false;
+        }
+    }
+
+    let views = replay_mind_journal_for_path(journal, ancestor_node_ids, None, director_mode);
+    let selected_actor_id = actor_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| views.first().map(|v| v.actor.actor_id.clone()));
+
+    let actor_view = selected_actor_id
+        .as_deref()
+        .and_then(|aid| views.into_iter().find(|v| v.actor.actor_id == aid));
+
+    let ancestor_order: HashMap<&str, usize> = ancestor_node_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+
+    // Branch-local deltas for the selected actor (or all actors if none), newest first.
+    let mut matching_deltas: Vec<(usize, u64, usize, TheaterMindDelta)> = journal
+        .deltas
+        .iter()
+        .enumerate()
+        .filter_map(|(orig_idx, d)| {
+            let &anc_pos = ancestor_order.get(d.node_id.as_str())?;
+            if let Some(sel) = selected_actor_id.as_deref() {
+                if d.actor_id != sel {
+                    return None;
+                }
+            }
+            if !director_mode {
+                // In player mode do not leak raw analyzer deltas containing director-only hypotheses or proposals.
+                let has_director_only_op = d.ops.iter().any(|op| {
+                    matches!(
+                        op,
+                        TheaterMindDeltaOp::ProposeInterpretation {
+                            director_only: true,
+                            ..
+                        } | TheaterMindDeltaOp::ProposeInterpretation {
+                            awareness: TheaterMindAwarenessKind::ImplicitHypothesis,
+                            ..
+                        } | TheaterMindDeltaOp::ProposeEvent { .. }
+                    )
+                });
+                if has_director_only_op {
+                    return None;
+                }
+            }
+            Some((anc_pos, d.revision, orig_idx, d.clone()))
+        })
+        .collect();
+    matching_deltas.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+
+    let page_limit = limit.clamp(1, 100);
+    let total = matching_deltas.len();
+    let start = cursor.min(total);
+    let end = (start + page_limit).min(total);
+    let deltas: Vec<TheaterMindDelta> = matching_deltas[start..end]
+        .iter()
+        .map(|t| t.3.clone())
+        .collect();
+    let next_cursor = (end < total).then_some(end);
+
+    let evidence: Vec<TheaterMindEvidenceRef> = if director_mode {
+        journal
+            .evidence
+            .iter()
+            .filter(|e| {
+                e.node_id
+                    .as_deref()
+                    .map(|nid| ancestor_order.contains_key(nid))
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect()
+    } else {
+        journal
+            .evidence
+            .iter()
+            .filter(|e| {
+                !e.invalidated
+                    && !e.scope.eq_ignore_ascii_case("director")
+                    && !e.scope.eq_ignore_ascii_case("offstage")
+                    && e.node_id
+                        .as_deref()
+                        .map(|nid| ancestor_order.contains_key(nid))
+                        .unwrap_or(true)
+            })
+            .cloned()
+            .collect()
+    };
+
+    TheaterMindHistoryPage {
+        session_id: session_id.to_string(),
+        leaf_id: leaf_id.to_string(),
+        director_mode,
+        journal_revision: journal.revision,
+        actors: summary.actors,
+        selected_actor_id,
+        actor_view,
+        evidence,
+        deltas,
+        next_cursor,
+    }
+}
+
+fn check_text_len(label: &str, text: &str, max_chars: usize) -> Result<(), String> {
+    if text.chars().count() > max_chars {
+        return Err(format!(
+            "{label} exceeds maximum length ({} > {max_chars} chars)",
+            text.chars().count()
+        ));
+    }
+    Ok(())
+}
+
+fn check_list_caps(label: &str, list: &[String], max_item_chars: usize) -> Result<(), String> {
+    if list.len() > MAX_MIND_LIST_ITEMS {
+        return Err(format!(
+            "{label} exceeds maximum item count ({} > {MAX_MIND_LIST_ITEMS})",
+            list.len()
+        ));
+    }
+    for item in list {
+        check_text_len(label, item, max_item_chars)?;
+    }
+    Ok(())
+}
+
+/// Strictly validate and commit a single analyzer (or non-director) `TheaterMindDelta`.
+///
+/// Returns:
+/// - `Ok(false)` on duplicate `request_id` (idempotent no-op without mutation).
+/// - `Ok(true)` when validated and committed.
+/// - `Err(reason)` without mutating `journal` when any guard fails (player profiling,
+///   unknown actor, unknown/invalidated evidence, stale `base_revision`, unresolved conflict,
+///   mismatched `source_fingerprint`, unauthorized op, or runaway text length).
+pub fn validate_and_apply_analyzer_delta(
+    journal: &mut TheaterMindJournal,
+    ancestor_node_ids: &[String],
+    expected_node_id: &str,
+    expected_source_fingerprint: Option<&str>,
+    player_names: &[&str],
+    mut delta: TheaterMindDelta,
+) -> Result<bool, String> {
+    if delta.request_id.trim().is_empty() {
+        return Err("missing requestId".into());
+    }
+    // 1. Idempotent duplicate request_id check.
+    if journal
+        .applied_request_ids
+        .iter()
+        .any(|id| id == &delta.request_id)
+    {
+        return Ok(false);
+    }
+
+    // 2. Node ID & ancestry check.
+    if delta.node_id != expected_node_id {
+        return Err(format!(
+            "delta node_id '{}' does not match expected '{}'",
+            delta.node_id, expected_node_id
+        ));
+    }
+    let ancestor_set: HashSet<&str> = ancestor_node_ids.iter().map(String::as_str).collect();
+    if !ancestor_set.contains(expected_node_id) {
+        return Err(format!(
+            "expected_node_id '{}' is not on active ancestor path",
+            expected_node_id
+        ));
+    }
+
+    // 3. Source fingerprint check.
+    if let Some(expected_fp) = expected_source_fingerprint {
+        if delta.source_fingerprint.as_deref() != Some(expected_fp) {
+            return Err("stale or mismatched source_fingerprint".into());
+        }
+    }
+
+    // 4. Actor existence & player profiling exclusion.
+    let Some(actor) = journal.actors.iter().find(|a| a.actor_id == delta.actor_id) else {
+        return Err(format!("unknown actor_id '{}'", delta.actor_id));
+    };
+    if is_player_actor(actor, player_names) {
+        return Err(format!(
+            "player profiling is forbidden for actor '{}'",
+            actor.canonical_name
+        ));
+    }
+
+    // 5. Unresolved sync conflict pauses auto-updates for this actor.
+    if journal
+        .conflicts
+        .iter()
+        .any(|c| c.actor_id == delta.actor_id && !c.resolved)
+    {
+        return Err(format!(
+            "actor '{}' has unresolved sync conflict; auto-updates paused",
+            delta.actor_id
+        ));
+    }
+
+    // 6. Stale base_revision check on current ancestor path.
+    let current_view =
+        replay_mind_journal_for_path(journal, ancestor_node_ids, Some(&delta.actor_id), true)
+            .into_iter()
+            .next();
+    let current_actor_rev = current_view.map(|v| v.revision).unwrap_or(0);
+    if delta.base_revision != current_actor_rev {
+        return Err(format!(
+            "stale base_revision for actor '{}': expected {}, got {}",
+            delta.actor_id, current_actor_rev, delta.base_revision
+        ));
+    }
+
+    // 7. Evidence set & op count cap.
+    if delta.ops.len() > MAX_MIND_OPS_PER_DELTA {
+        return Err(format!(
+            "delta ops count ({}) exceeds cap ({MAX_MIND_OPS_PER_DELTA})",
+            delta.ops.len()
+        ));
+    }
+
+    let invalidated = collect_invalidated_evidence_ids(journal, &ancestor_set);
+    let valid_evidence_ids: HashSet<&str> = journal
+        .evidence
+        .iter()
+        .filter(|e| !e.invalidated && !invalidated.contains(&e.id))
+        .map(|e| e.id.as_str())
+        .collect();
+
+    let validate_evidence_refs = |refs: &[String]| -> Result<(), String> {
+        if refs.len() > MAX_MIND_LIST_ITEMS {
+            return Err(format!(
+                "evidenceIds count ({}) exceeds cap ({MAX_MIND_LIST_ITEMS})",
+                refs.len()
+            ));
+        }
+        for ev_id in refs {
+            if !valid_evidence_ids.contains(ev_id.as_str()) {
+                return Err(format!("unknown or invalidated evidence_id '{ev_id}'"));
+            }
+        }
+        Ok(())
+    };
+
+    let is_analyzer = delta.origin == "analyzer";
+
+    // 8. Per-op authorization, schema, evidence, and length checks.
+    for op in &delta.ops {
+        match op {
+            TheaterMindDeltaOp::RecordObservation {
+                claim_id,
+                conditions,
+                text,
+                basis,
+                evidence_ids,
+                resistance_factors,
+                ..
+            } => {
+                if claim_id.trim().is_empty() || text.trim().is_empty() {
+                    return Err("recordObservation requires non-empty claimId and text".into());
+                }
+                check_text_len("claimId", claim_id, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_text_len("claim text", text, MAX_MIND_TEXT_CHARS)?;
+                check_text_len("claim basis", basis, MAX_MIND_SHORT_TEXT_CHARS)?;
+                if let Some(cond) = conditions {
+                    check_text_len("claim conditions", cond, MAX_MIND_SHORT_TEXT_CHARS)?;
+                }
+                check_list_caps("resistanceFactors", resistance_factors, MAX_MIND_SHORT_TEXT_CHARS)?;
+                validate_evidence_refs(evidence_ids)?;
+            }
+            TheaterMindDeltaOp::RecordTension {
+                claim_id,
+                counterexample,
+                evidence_ids,
+                resistance_factor,
+            } => {
+                if claim_id.trim().is_empty() || counterexample.trim().is_empty() {
+                    return Err(
+                        "recordTension requires non-empty claimId and counterexample".into(),
+                    );
+                }
+                check_text_len("claimId", claim_id, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_text_len("counterexample", counterexample, MAX_MIND_TEXT_CHARS)?;
+                if let Some(rf) = resistance_factor {
+                    check_text_len("resistanceFactor", rf, MAX_MIND_SHORT_TEXT_CHARS)?;
+                }
+                validate_evidence_refs(evidence_ids)?;
+            }
+            TheaterMindDeltaOp::ProposeInterpretation {
+                interpretation_id,
+                hypothesis,
+                alternatives,
+                support_evidence_ids,
+                counter_evidence_ids,
+                ..
+            } => {
+                if interpretation_id.trim().is_empty() || hypothesis.trim().is_empty() {
+                    return Err(
+                        "proposeInterpretation requires non-empty interpretationId and hypothesis"
+                            .into(),
+                    );
+                }
+                check_text_len(
+                    "interpretationId",
+                    interpretation_id,
+                    MAX_MIND_SHORT_TEXT_CHARS,
+                )?;
+                check_text_len("hypothesis", hypothesis, MAX_MIND_TEXT_CHARS)?;
+                check_list_caps("alternatives", alternatives, MAX_MIND_TEXT_CHARS)?;
+                validate_evidence_refs(support_evidence_ids)?;
+                validate_evidence_refs(counter_evidence_ids)?;
+            }
+            TheaterMindDeltaOp::RecordBelief {
+                belief_id,
+                fact_ref,
+                believed_detail,
+                open_question,
+                source,
+                evidence_ids,
+                ..
+            } => {
+                if belief_id.trim().is_empty() || fact_ref.trim().is_empty() {
+                    return Err("recordBelief requires non-empty beliefId and factRef".into());
+                }
+                check_text_len("beliefId", belief_id, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_text_len("factRef", fact_ref, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_text_len("believedDetail", believed_detail, MAX_MIND_TEXT_CHARS)?;
+                if let Some(q) = open_question {
+                    check_text_len("openQuestion", q, MAX_MIND_TEXT_CHARS)?;
+                }
+                check_text_len("belief source", source, MAX_MIND_SHORT_TEXT_CHARS)?;
+                validate_evidence_refs(evidence_ids)?;
+            }
+            TheaterMindDeltaOp::SuggestAction {
+                agenda_id,
+                intent,
+                preconditions,
+                authority,
+                time_window,
+                story_deadline,
+                status,
+                evidence_ids,
+                disclosed_to,
+                target_ids,
+            } => {
+                if agenda_id.trim().is_empty() || intent.trim().is_empty() {
+                    return Err("suggestAction requires non-empty agendaId and intent".into());
+                }
+                if is_analyzer
+                    && matches!(
+                        status,
+                        TheaterMindAgendaStatus::Outcome | TheaterMindAgendaStatus::Action
+                    )
+                {
+                    return Err(
+                        "analyzer suggestAction cannot invent settled offstage actions or outcomes"
+                            .into(),
+                    );
+                }
+                check_text_len("agendaId", agenda_id, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_text_len("intent", intent, MAX_MIND_TEXT_CHARS)?;
+                check_text_len("authority", authority, MAX_MIND_SHORT_TEXT_CHARS)?;
+                if let Some(tw) = time_window {
+                    check_text_len("timeWindow", tw, MAX_MIND_SHORT_TEXT_CHARS)?;
+                }
+                if let Some(sd) = story_deadline {
+                    check_text_len("storyDeadline", sd, MAX_MIND_SHORT_TEXT_CHARS)?;
+                }
+                check_list_caps("targetIds", target_ids, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_list_caps("preconditions", preconditions, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_list_caps("disclosedTo", disclosed_to, MAX_MIND_SHORT_TEXT_CHARS)?;
+                validate_evidence_refs(evidence_ids)?;
+            }
+            TheaterMindDeltaOp::ProposeEvent {
+                event_id,
+                origin_node_ids,
+                before_claims,
+                after_claims,
+                retained_claims,
+                reinterprets_evidence_ids,
+                failing_assumption,
+                distinguishing_choice,
+                ..
+            } => {
+                if event_id.trim().is_empty() {
+                    return Err("proposeEvent requires non-empty eventId".into());
+                }
+                if failing_assumption.trim().is_empty() || distinguishing_choice.trim().is_empty() {
+                    return Err(
+                        "proposeEvent must specify both failingAssumption and distinguishingChoice"
+                            .into(),
+                    );
+                }
+                check_text_len("eventId", event_id, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_text_len("failingAssumption", failing_assumption, MAX_MIND_TEXT_CHARS)?;
+                check_text_len(
+                    "distinguishingChoice",
+                    distinguishing_choice,
+                    MAX_MIND_TEXT_CHARS,
+                )?;
+                check_list_caps("originNodeIds", origin_node_ids, MAX_MIND_SHORT_TEXT_CHARS)?;
+                check_list_caps("beforeClaims", before_claims, MAX_MIND_TEXT_CHARS)?;
+                check_list_caps("afterClaims", after_claims, MAX_MIND_TEXT_CHARS)?;
+                check_list_caps("retainedClaims", retained_claims, MAX_MIND_TEXT_CHARS)?;
+                validate_evidence_refs(reinterprets_evidence_ids)?;
+            }
+            TheaterMindDeltaOp::ManualEditClaim { .. }
+            | TheaterMindDeltaOp::DirectorConfirmEvent { .. }
+            | TheaterMindDeltaOp::DirectorRejectEvent { .. }
+            | TheaterMindDeltaOp::DirectorWithdrawEvent { .. }
+            | TheaterMindDeltaOp::DirectorSetClaimLock { .. }
+            | TheaterMindDeltaOp::SettleAgenda { .. } => {
+                if is_analyzer {
+                    return Err("unauthorized privileged op for analyzer origin".into());
+                }
+            }
+            TheaterMindDeltaOp::InvalidateEvidence { .. } => {
+                if is_analyzer {
+                    return Err("analyzer cannot invalidate evidence".into());
+                }
+            }
+            TheaterMindDeltaOp::NoOp { reason } => {
+                if let Some(r) = reason {
+                    check_text_len("noOp reason", r, MAX_MIND_SHORT_TEXT_CHARS)?;
+                }
+            }
+        }
+    }
+
+    // 9. Commit atomically with monotonic journal revision.
+    journal.revision += 1;
+    delta.revision = journal.revision;
+    if delta.id.trim().is_empty() {
+        delta.id = format!("delta:{}:{}:{}", delta.node_id, delta.actor_id, delta.revision);
+    }
+    if delta.created_at == 0 {
+        delta.created_at = now_unix_secs();
+    }
+    journal.applied_request_ids.push(delta.request_id.clone());
+    journal.deltas.push(delta);
+    journal.last_error = None;
+    Ok(true)
+}
+
+/// Apply a director review action with optimistic concurrency (`expected_revision`).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_director_review_action(
+    journal: &mut TheaterMindJournal,
+    ancestor_node_ids: &[String],
+    leaf_id: &str,
+    actor_id: &str,
+    expected_revision: u64,
+    target_id: &str,
+    action: TheaterMindReviewAction,
+    edited_text: Option<String>,
+    reason: Option<String>,
+    enabled: bool,
+    template_id: &str,
+) -> TheaterMindReviewResult {
+    let make_reject = |journal: &TheaterMindJournal, actor_rev: u64, msg: String| {
+        let summary =
+            build_mind_journal_summary(Some(journal), enabled, template_id, ancestor_node_ids);
+        let actor_view =
+            replay_mind_journal_for_path(journal, ancestor_node_ids, Some(actor_id), true)
+                .into_iter()
+                .next();
+        TheaterMindReviewResult {
+            applied: false,
+            conflict_reason: Some(msg),
+            journal_revision: journal.revision,
+            actor_revision: actor_rev,
+            summary,
+            actor_view,
+        }
+    };
+
+    if !journal.actors.iter().any(|a| a.actor_id == actor_id) {
+        return make_reject(journal, 0, format!("actor '{actor_id}' not found"));
+    }
+
+    let current_view =
+        replay_mind_journal_for_path(journal, ancestor_node_ids, Some(actor_id), true)
+            .into_iter()
+            .next();
+    let current_actor_rev = current_view.as_ref().map(|v| v.revision).unwrap_or(0);
+
+    if expected_revision != current_actor_rev {
+        return make_reject(
+            journal,
+            current_actor_rev,
+            format!(
+                "revision conflict: expected {expected_revision}, current actor revision is {current_actor_rev}"
+            ),
+        );
+    }
+
+    let op = match action {
+        TheaterMindReviewAction::ConfirmEvent => {
+            let exists = current_view
+                .as_ref()
+                .is_some_and(|v| v.events.iter().any(|e| e.id == target_id));
+            if !exists {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    format!("event '{target_id}' not found on active branch"),
+                );
+            }
+            TheaterMindDeltaOp::DirectorConfirmEvent {
+                event_id: target_id.to_string(),
+                effective_from_node_id: leaf_id.to_string(),
+                reason,
+            }
+        }
+        TheaterMindReviewAction::RejectEvent => {
+            let exists = current_view
+                .as_ref()
+                .is_some_and(|v| v.events.iter().any(|e| e.id == target_id));
+            if !exists {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    format!("event '{target_id}' not found on active branch"),
+                );
+            }
+            TheaterMindDeltaOp::DirectorRejectEvent {
+                event_id: target_id.to_string(),
+                reason,
+            }
+        }
+        TheaterMindReviewAction::WithdrawEvent => {
+            let exists = current_view
+                .as_ref()
+                .is_some_and(|v| v.events.iter().any(|e| e.id == target_id));
+            if !exists {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    format!("event '{target_id}' not found on active branch"),
+                );
+            }
+            TheaterMindDeltaOp::DirectorWithdrawEvent {
+                event_id: target_id.to_string(),
+                reason,
+            }
+        }
+        TheaterMindReviewAction::LockClaim => {
+            let exists = current_view
+                .as_ref()
+                .is_some_and(|v| v.claims.iter().any(|c| c.id == target_id));
+            if !exists {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    format!("claim '{target_id}' not found on active branch"),
+                );
+            }
+            TheaterMindDeltaOp::DirectorSetClaimLock {
+                claim_id: target_id.to_string(),
+                locked: true,
+                locked_by: Some("director".into()),
+            }
+        }
+        TheaterMindReviewAction::UnlockClaim => {
+            let exists = current_view
+                .as_ref()
+                .is_some_and(|v| v.claims.iter().any(|c| c.id == target_id));
+            if !exists {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    format!("claim '{target_id}' not found on active branch"),
+                );
+            }
+            TheaterMindDeltaOp::DirectorSetClaimLock {
+                claim_id: target_id.to_string(),
+                locked: false,
+                locked_by: None,
+            }
+        }
+        TheaterMindReviewAction::EditClaim => {
+            let text = edited_text.unwrap_or_default().trim().to_string();
+            if text.is_empty() {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    "edit_claim requires non-empty editedText".into(),
+                );
+            }
+            if let Err(err) = check_text_len("editedText", &text, MAX_MIND_TEXT_CHARS) {
+                return make_reject(journal, current_actor_rev, err);
+            }
+            let existing_axis = current_view
+                .as_ref()
+                .and_then(|v| v.claims.iter().find(|c| c.id == target_id))
+                .map(|c| c.axis);
+            TheaterMindDeltaOp::ManualEditClaim {
+                claim_id: target_id.to_string(),
+                axis: existing_axis,
+                text,
+                stability: None,
+                lock: true,
+                locked_by: Some("director".into()),
+            }
+        }
+        TheaterMindReviewAction::ResolveConflict => {
+            let Some(conflict) = journal
+                .conflicts
+                .iter_mut()
+                .find(|c| c.id == target_id && c.actor_id == actor_id && !c.resolved)
+            else {
+                return make_reject(
+                    journal,
+                    current_actor_rev,
+                    format!("unresolved conflict '{target_id}' not found for actor '{actor_id}'"),
+                );
+            };
+            conflict.resolved = true;
+            let choice = edited_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let dropped = match choice {
+                Some("local") => Some(conflict.remote_delta_id.clone()),
+                Some("remote") => Some(conflict.local_delta_id.clone()),
+                Some(sel) if sel == conflict.local_delta_id => {
+                    Some(conflict.remote_delta_id.clone())
+                }
+                Some(sel) if sel == conflict.remote_delta_id => {
+                    Some(conflict.local_delta_id.clone())
+                }
+                _ => None,
+            };
+            let audit_reason = match (dropped, reason) {
+                (Some(drop_id), Some(r)) => {
+                    format!("resolved_conflict:{target_id}:drop={drop_id}:{r}")
+                }
+                (Some(drop_id), None) => format!("resolved_conflict:{target_id}:drop={drop_id}"),
+                (None, Some(r)) => format!("resolved_conflict:{target_id}:{r}"),
+                (None, None) => format!("resolved_conflict:{target_id}"),
+            };
+            TheaterMindDeltaOp::NoOp {
+                reason: Some(audit_reason),
+            }
+        }
+    };
+
+    journal.revision += 1;
+    let new_rev = journal.revision;
+    let request_id = format!("director:{leaf_id}:{actor_id}:{new_rev}");
+    let delta = TheaterMindDelta {
+        id: format!("delta:director:{leaf_id}:{actor_id}:{new_rev}"),
+        node_id: leaf_id.to_string(),
+        actor_id: actor_id.to_string(),
+        base_revision: current_actor_rev,
+        revision: new_rev,
+        ops: vec![op],
+        request_id: request_id.clone(),
+        origin: "director".into(),
+        source_fingerprint: None,
+        created_at: now_unix_secs(),
+    };
+    journal.applied_request_ids.push(request_id);
+    journal.deltas.push(delta);
+
+    let summary =
+        build_mind_journal_summary(Some(journal), enabled, template_id, ancestor_node_ids);
+    let actor_view =
+        replay_mind_journal_for_path(journal, ancestor_node_ids, Some(actor_id), true)
+            .into_iter()
+            .next();
+    let actor_revision = actor_view.as_ref().map(|v| v.revision).unwrap_or(new_rev);
+
+    TheaterMindReviewResult {
+        applied: true,
+        conflict_reason: None,
+        journal_revision: journal.revision,
+        actor_revision,
+        summary,
+        actor_view,
+    }
+}
+
+/// Project bounded acting cues (`<= max_chars` Unicode characters total) for `@D2` injection.
+///
+/// - NEVER includes `ImplicitHypothesis` / `director_only` analyses, confidence scores,
+///   unknown-unknown secrets, or unconfirmed `MindEvent` proposals as facts.
+/// - Under `restricted == true`, projects ONLY actors in `present_actor_keys` (and returns
+///   empty if `!presence_known`).
+/// - Omits empty headers (returns empty `Vec` if nothing grounded).
+pub fn project_living_mind_prompt_cues(
+    journal: &TheaterMindJournal,
+    ancestor_node_ids: &[String],
+    restricted: bool,
+    present_actor_keys: &[String],
+    presence_known: bool,
+    max_chars: usize,
+) -> Vec<(String, String)> {
+    if max_chars == 0 {
+        return Vec::new();
+    }
+    if restricted && !presence_known {
+        return Vec::new();
+    }
+
+    let present_set: HashSet<String> = present_actor_keys
+        .iter()
+        .map(|k| normalize_ontology_npc_key(k))
+        .filter(|k| !k.is_empty())
+        .collect();
+    if restricted && present_set.is_empty() {
+        return Vec::new();
+    }
+
+    // Player-visible replay: automatically strips `ImplicitHypothesis`, `director_only`, and unconfirmed Events.
+    let views = replay_mind_journal_for_path(journal, ancestor_node_ids, None, false);
+
+    let mut result: Vec<(String, String)> = Vec::new();
+    let mut used_chars: usize = 0;
+
+    for view in views {
+        if restricted {
+            let is_present = [view.actor.canonical_name.as_str(), view.actor.actor_id.as_str()]
+                .into_iter()
+                .chain(view.actor.aliases.iter().map(String::as_str))
+                .any(|name| {
+                    let key = normalize_ontology_npc_key(name);
+                    !key.is_empty() && present_set.contains(&key)
+                });
+            if !is_present {
+                continue;
+            }
+        }
+
+        let mut lines: Vec<String> = Vec::new();
+
+        for axis in [
+            TheaterMindAxis::Field,
+            TheaterMindAxis::Ontology,
+            TheaterMindAxis::Epistemology,
+            TheaterMindAxis::Teleology,
+        ] {
+            let axis_texts: Vec<String> = view
+                .claims
+                .iter()
+                .filter(|c| c.active && c.axis == axis && !c.text.trim().is_empty())
+                .map(|c| {
+                    let mut piece = c.text.trim().to_string();
+                    if let Some(cond) = c.conditions.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        piece.push_str(&format!("（条件：{cond}）"));
+                    }
+                    piece
+                })
+                .collect();
+            if !axis_texts.is_empty() {
+                lines.push(format!("- {}：{}", axis.cue_label_zh(), axis_texts.join("；")));
+            }
+        }
+
+        // Active beliefs: omit `Unaware` unknown-unknowns so we never leak secrets by prohibition.
+        let mut belief_parts: Vec<String> = Vec::new();
+        for b in view.beliefs.iter().filter(|b| b.superseded_by.is_none()) {
+            let detail = b.believed_detail.trim();
+            match b.level {
+                TheaterAwarenessLevel::Known => {
+                    if !detail.is_empty() {
+                        belief_parts.push(format!("已知：{detail}"));
+                    }
+                }
+                TheaterAwarenessLevel::PartiallyInformed => {
+                    let q = b.open_question.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                    match (detail.is_empty(), q) {
+                        (false, Some(q)) => belief_parts.push(format!("线索：{detail}（疑问：{q}）")),
+                        (false, None) => belief_parts.push(format!("部分得知：{detail}")),
+                        (true, Some(q)) => belief_parts.push(format!("疑问：{q}")),
+                        (true, None) => {}
+                    }
+                }
+                TheaterAwarenessLevel::Misled => {
+                    if !detail.is_empty() {
+                        belief_parts.push(format!("误以为：{detail}"));
+                    }
+                }
+                TheaterAwarenessLevel::Unaware => {
+                    // Omit unknown-unknown propositions; only surface a grounded open question if explicitly present.
+                    if let Some(q) = b.open_question.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        belief_parts.push(format!("疑问：{q}"));
+                    }
+                }
+            }
+        }
+        if !belief_parts.is_empty() {
+            lines.push(format!("- 认知边界：{}", belief_parts.join("；")));
+        }
+
+        // Avowed / recognized (non-director-only) interpretations only.
+        let avowed_interps: Vec<&str> = view
+            .interpretations
+            .iter()
+            .filter(|i| {
+                !i.director_only
+                    && i.awareness != TheaterMindAwarenessKind::ImplicitHypothesis
+                    && !i.hypothesis.trim().is_empty()
+            })
+            .map(|i| i.hypothesis.trim())
+            .collect();
+        if !avowed_interps.is_empty() {
+            lines.push(format!("- 自述理解：{}", avowed_interps.join("；")));
+        }
+
+        // Active grounded agendas (intent/opportunity/action only).
+        let active_agendas: Vec<&str> = view
+            .agendas
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a.status,
+                    TheaterMindAgendaStatus::Intent
+                        | TheaterMindAgendaStatus::Opportunity
+                        | TheaterMindAgendaStatus::Action
+                ) && !a.intent.trim().is_empty()
+            })
+            .map(|a| a.intent.trim())
+            .collect();
+        if !active_agendas.is_empty() {
+            lines.push(format!("- 当前动向：{}", active_agendas.join("；")));
+        }
+
+        if lines.is_empty() {
+            continue;
+        }
+
+        let header = format!("[角色意识 · {}]", view.actor.canonical_name.trim());
+        let header_chars = header.chars().count();
+        // Reserve 1 char for newline between header and body when combined by caller.
+        let overhead = header_chars + 1;
+        if used_chars + overhead + 4 > max_chars {
+            break;
+        }
+        let body_budget = max_chars - used_chars - overhead;
+        let full_body = lines.join("\n");
+        let clipped_body = truncate_unicode_chars(&full_body, body_budget);
+        if clipped_body.trim().is_empty() {
+            break;
+        }
+        let added = overhead + clipped_body.chars().count();
+        used_chars += added;
+        result.push((header, clipped_body));
+        if used_chars >= max_chars {
+            break;
+        }
+    }
+
+    result
+}
+
+fn extract_strict_json_slice(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty analyzer response".into());
+    }
+    if let Some(stripped) = trimmed.strip_prefix("```") {
+        let after_lang = stripped
+            .find('\n')
+            .map(|idx| &stripped[idx + 1..])
+            .unwrap_or(stripped);
+        let body = after_lang
+            .rsplit_once("```")
+            .map(|(head, _)| head)
+            .unwrap_or(after_lang)
+            .trim();
+        if body.starts_with('{') && body.ends_with('}') {
+            return Ok(body);
+        }
+        return Err("fenced analyzer response does not contain a JSON object".into());
+    }
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return Ok(trimmed);
+    }
+    Err("analyzer response is not a strict JSON object".into())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAnalyzerPayload {
+    schema_version: u32,
+    #[serde(default, alias = "deltas")]
+    actors: Vec<RawAnalyzerActorDelta>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAnalyzerActorDelta {
+    actor_id: String,
+    #[serde(default)]
+    base_revision: u64,
+    #[serde(default)]
+    ops: Vec<TheaterMindDeltaOp>,
+}
+
+/// Strictly parse `living_mind_four` analyzer JSON into per-actor `TheaterMindDelta`s.
+///
+/// On parse or schema failure, returns `Err` and NEVER falls back to overwriting cards
+/// with free text. Empty `ops` arrays are permitted when evidence is insufficient.
+pub fn parse_living_mind_analyzer_json(
+    raw: &str,
+    node_id: &str,
+    request_id: &str,
+    source_fingerprint: Option<String>,
+) -> Result<Vec<TheaterMindDelta>, String> {
+    let json_slice = extract_strict_json_slice(raw)?;
+    let root_val: Value = serde_json::from_str(json_slice)
+        .map_err(|e| format!("invalid living_mind_four JSON: {e}"))?;
+    let Some(obj) = root_val.as_object() else {
+        return Err("living_mind_four JSON root must be an object".into());
+    };
+    if !obj.contains_key("schemaVersion") {
+        return Err("missing required schemaVersion field".into());
+    }
+    if !obj.contains_key("actors") && !obj.contains_key("deltas") {
+        return Err("missing required actors array".into());
+    }
+
+    let parsed: RawAnalyzerPayload = serde_json::from_value(root_val)
+        .map_err(|e| format!("invalid living_mind_four payload schema: {e}"))?;
+    if parsed.schema_version != THEATER_MIND_JOURNAL_SCHEMA_VERSION {
+        return Err(format!(
+            "unsupported schemaVersion {} (expected {THEATER_MIND_JOURNAL_SCHEMA_VERSION})",
+            parsed.schema_version
+        ));
+    }
+
+    let total_actors = parsed.actors.len();
+    let created_at = now_unix_secs();
+    let mut deltas = Vec::with_capacity(total_actors);
+    for (idx, item) in parsed.actors.into_iter().enumerate() {
+        let actor_id = item.actor_id.trim().to_string();
+        if actor_id.is_empty() {
+            return Err(format!("actors[{idx}] has empty actorId"));
+        }
+        let per_actor_req_id = if total_actors <= 1 {
+            request_id.to_string()
+        } else {
+            format!("{request_id}:{actor_id}")
+        };
+        deltas.push(TheaterMindDelta {
+            id: format!("delta:{node_id}:{actor_id}:{idx}"),
+            node_id: node_id.to_string(),
+            actor_id,
+            base_revision: item.base_revision,
+            revision: 0,
+            ops: item.ops,
+            request_id: per_actor_req_id,
+            origin: "analyzer".into(),
+            source_fingerprint: source_fingerprint.clone(),
+            created_at,
+        });
+    }
+    Ok(deltas)
+}
+
+/// Conflict-preserving non-destructive merge of two `TheaterMindJournal` instances.
+///
+/// - Unions actors (merging aliases), evidence (**invalidated tombstone wins**),
+///   deltas by unique `id`, `applied_request_ids`, `settled_agenda_keys`, and `conflicts`.
+/// - When `local` and `remote` contain divergent deltas with different `id`s targeting the
+///   same `(actor_id, base_revision)`, preserves BOTH deltas and records an unresolved
+///   `TheaterMindConflictRecord` at `common_confirmed_revision = base_revision` so neither
+///   side silently clobbers the other.
+pub fn merge_mind_journals(
+    local: Option<&TheaterMindJournal>,
+    remote: Option<&TheaterMindJournal>,
+) -> Option<TheaterMindJournal> {
+    match (local, remote) {
+        (None, None) => None,
+        (Some(l), None) => Some(l.clone()),
+        (None, Some(r)) => Some(r.clone()),
+        (Some(l), Some(r)) => {
+            let mut merged = TheaterMindJournal {
+                schema_version: l
+                    .schema_version
+                    .max(r.schema_version)
+                    .max(THEATER_MIND_JOURNAL_SCHEMA_VERSION),
+                actors: l.actors.clone(),
+                evidence: l.evidence.clone(),
+                deltas: Vec::new(),
+                conflicts: l.conflicts.clone(),
+                applied_request_ids: l.applied_request_ids.clone(),
+                settled_agenda_keys: l.settled_agenda_keys.clone(),
+                revision: l.revision.max(r.revision),
+                last_error: l.last_error.clone().or_else(|| r.last_error.clone()),
+            };
+
+            // 1. Merge actors by actor_id.
+            for r_actor in &r.actors {
+                if let Some(existing) = merged
+                    .actors
+                    .iter_mut()
+                    .find(|a| a.actor_id == r_actor.actor_id)
+                {
+                    if existing.author_entity_id.is_none() {
+                        existing.author_entity_id = r_actor.author_entity_id.clone();
+                    }
+                    if existing.first_seen_node_id.is_none() {
+                        existing.first_seen_node_id = r_actor.first_seen_node_id.clone();
+                    }
+                    if existing.source.trim().is_empty() {
+                        existing.source = r_actor.source.clone();
+                    }
+                    merge_unique_strings(&mut existing.aliases, &r_actor.aliases);
+                } else {
+                    merged.actors.push(r_actor.clone());
+                }
+            }
+
+            // 2. Merge evidence by id — invalidated tombstone ALWAYS wins!
+            for r_ev in &r.evidence {
+                if let Some(existing) = merged.evidence.iter_mut().find(|e| e.id == r_ev.id) {
+                    existing.invalidated = existing.invalidated || r_ev.invalidated;
+                    if existing.excerpt.trim().is_empty() && !r_ev.excerpt.trim().is_empty() {
+                        existing.excerpt = r_ev.excerpt.clone();
+                    }
+                    if existing.node_id.is_none() {
+                        existing.node_id = r_ev.node_id.clone();
+                    }
+                } else {
+                    merged.evidence.push(r_ev.clone());
+                }
+            }
+
+            // 3. Merge existing conflicts (resolved tombstone wins).
+            for r_conf in &r.conflicts {
+                if let Some(existing) = merged.conflicts.iter_mut().find(|c| c.id == r_conf.id) {
+                    existing.resolved = existing.resolved || r_conf.resolved;
+                } else {
+                    merged.conflicts.push(r_conf.clone());
+                }
+            }
+
+            // 4. Detect divergent concurrent deltas targeting the same (actor_id, base_revision).
+            let local_delta_ids: HashSet<&str> = l.deltas.iter().map(|d| d.id.as_str()).collect();
+            let remote_delta_ids: HashSet<&str> = r.deltas.iter().map(|d| d.id.as_str()).collect();
+
+            for ld in &l.deltas {
+                if remote_delta_ids.contains(ld.id.as_str()) {
+                    continue;
+                }
+                for rd in &r.deltas {
+                    if local_delta_ids.contains(rd.id.as_str()) {
+                        continue;
+                    }
+                    if ld.actor_id == rd.actor_id
+                        && ld.base_revision == rd.base_revision
+                        && ld.id != rd.id
+                    {
+                        let (a, b) = if ld.id <= rd.id {
+                            (ld.id.as_str(), rd.id.as_str())
+                        } else {
+                            (rd.id.as_str(), ld.id.as_str())
+                        };
+                        let conflict_id =
+                            format!("conflict:{}:{}:{a}:{b}", ld.actor_id, ld.base_revision);
+                        if !merged.conflicts.iter().any(|c| c.id == conflict_id) {
+                            merged.conflicts.push(TheaterMindConflictRecord {
+                                id: conflict_id,
+                                actor_id: ld.actor_id.clone(),
+                                base_revision: ld.base_revision,
+                                local_delta_id: ld.id.clone(),
+                                remote_delta_id: rd.id.clone(),
+                                common_confirmed_revision: ld.base_revision,
+                                reason: format!(
+                                    "Concurrent divergent revisions for '{}' from common revision {}",
+                                    ld.actor_id, ld.base_revision
+                                ),
+                                resolved: false,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 5. Union all deltas by unique id (preserving both sides).
+            let mut seen_delta_ids: HashSet<String> = HashSet::new();
+            for d in l.deltas.iter().chain(r.deltas.iter()) {
+                if seen_delta_ids.insert(d.id.clone()) {
+                    merged.revision = merged.revision.max(d.revision);
+                    merged.deltas.push(d.clone());
+                }
+            }
+
+            // 6. Union applied_request_ids & settled_agenda_keys.
+            merge_unique_strings(&mut merged.applied_request_ids, &r.applied_request_ids);
+            merge_unique_strings(&mut merged.settled_agenda_keys, &r.settled_agenda_keys);
+
+            Some(merged)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_journal_with_actor(actor_id: &str, name: &str) -> TheaterMindJournal {
+        TheaterMindJournal {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            actors: vec![TheaterMindActorRef {
+                actor_id: actor_id.into(),
+                author_entity_id: None,
+                canonical_name: name.into(),
+                aliases: vec![],
+                source: "card".into(),
+                first_seen_node_id: Some("n1".into()),
+            }],
+            evidence: vec![
+                TheaterMindEvidenceRef {
+                    id: "ev_1".into(),
+                    kind: "scene".into(),
+                    source_id: "node:n1".into(),
+                    source_revision: "1".into(),
+                    node_id: Some("n1".into()),
+                    scope: "scene".into(),
+                    owner: actor_id.into(),
+                    excerpt: "在餐桌上习惯性先拆开来信。".into(),
+                    invalidated: false,
+                },
+                TheaterMindEvidenceRef {
+                    id: "ev_7".into(),
+                    kind: "scene".into(),
+                    source_id: "node:n7".into(),
+                    source_revision: "1".into(),
+                    node_id: Some("n7".into()),
+                    scope: "scene".into(),
+                    owner: actor_id.into(),
+                    excerpt: "雨夜递出旧账簿却没有解释缺页。".into(),
+                    invalidated: false,
+                },
+                TheaterMindEvidenceRef {
+                    id: "ev_51".into(),
+                    kind: "scene".into(),
+                    source_id: "node:n51".into(),
+                    source_revision: "1".into(),
+                    node_id: Some("n51".into()),
+                    scope: "scene".into(),
+                    owner: actor_id.into(),
+                    excerpt: "发现缺页的印章属于旧管家而非外敌。".into(),
+                    invalidated: false,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn t04_beliefs_track_known_known_known_unknown_misled_and_provenance_correction() {
+        let mut journal = sample_journal_with_actor("actor_steward", "林管家");
+        let path_n1 = vec!["n1".to_string()];
+        let path_n2 = vec!["n1".to_string(), "n2".to_string()];
+        let path_n5 = vec!["n1".to_string(), "n2".to_string(), "n5".to_string()];
+
+        // n1: known-known + known-unknown (clue + open question without leaking answer)
+        let d1 = TheaterMindDelta {
+            id: "d1".into(),
+            node_id: "n1".into(),
+            actor_id: "actor_steward".into(),
+            base_revision: 0,
+            revision: 0,
+            ops: vec![
+                TheaterMindDeltaOp::RecordBelief {
+                    belief_id: "b_known".into(),
+                    fact_ref: "fact:accounts_handed_over".into(),
+                    level: TheaterAwarenessLevel::Known,
+                    believed_detail: "账权已于昨日移交主人".into(),
+                    open_question: None,
+                    source: "direct_witness".into(),
+                    evidence_ids: vec!["ev_1".into()],
+                    supersedes_belief_id: None,
+                },
+                TheaterMindDeltaOp::RecordBelief {
+                    belief_id: "b_unknown_q".into(),
+                    fact_ref: "fact:missing_seal".into(),
+                    level: TheaterAwarenessLevel::PartiallyInformed,
+                    believed_detail: "封蜡边缘有陌生的锯齿刻痕".into(),
+                    open_question: Some("是谁提前动过东厢信匣？".into()),
+                    source: "clue:wax_mark".into(),
+                    evidence_ids: vec!["ev_1".into()],
+                    supersedes_belief_id: None,
+                },
+                TheaterMindDeltaOp::RecordBelief {
+                    belief_id: "b_secret_unaware".into(),
+                    fact_ref: "fact:watch_in_drawer".into(),
+                    level: TheaterAwarenessLevel::Unaware,
+                    believed_detail: "绝对不能提到银怀表藏在书桌夹层".into(),
+                    open_question: None,
+                    source: "none".into(),
+                    evidence_ids: vec![],
+                    supersedes_belief_id: None,
+                },
+            ],
+            request_id: "req_t04_1".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: Some("fp1".into()),
+            created_at: 100,
+        };
+        assert_eq!(
+            validate_and_apply_analyzer_delta(&mut journal, &path_n1, "n1", Some("fp1"), &["玩家"], d1),
+            Ok(true)
+        );
+
+        // n2: misled testimony from B
+        let d2 = TheaterMindDelta {
+            id: "d2".into(),
+            node_id: "n2".into(),
+            actor_id: "actor_steward".into(),
+            base_revision: 1,
+            revision: 0,
+            ops: vec![TheaterMindDeltaOp::RecordBelief {
+                belief_id: "b_misled_v1".into(),
+                fact_ref: "fact:messenger_arrival".into(),
+                level: TheaterAwarenessLevel::Misled,
+                believed_detail: "信使因暴雨改道明日才到".into(),
+                open_question: None,
+                source: "testimony:B".into(),
+                evidence_ids: vec!["ev_1".into()],
+                supersedes_belief_id: None,
+            }],
+            request_id: "req_t04_2".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: Some("fp2".into()),
+            created_at: 200,
+        };
+        assert_eq!(
+            validate_and_apply_analyzer_delta(&mut journal, &path_n2, "n2", Some("fp2"), &["玩家"], d2),
+            Ok(true)
+        );
+
+        // n5: correction with provenance supersedes misled belief
+        let d5 = TheaterMindDelta {
+            id: "d5".into(),
+            node_id: "n5".into(),
+            actor_id: "actor_steward".into(),
+            base_revision: 2,
+            revision: 0,
+            ops: vec![TheaterMindDeltaOp::RecordBelief {
+                belief_id: "b_corrected_v2".into(),
+                fact_ref: "fact:messenger_arrival".into(),
+                level: TheaterAwarenessLevel::Known,
+                believed_detail: "门房登记显示信使已于寅时抵达".into(),
+                open_question: None,
+                source: "ledger:gatehouse".into(),
+                evidence_ids: vec!["ev_1".into()],
+                supersedes_belief_id: Some("b_misled_v1".into()),
+            }],
+            request_id: "req_t04_5".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: Some("fp5".into()),
+            created_at: 500,
+        };
+        assert_eq!(
+            validate_and_apply_analyzer_delta(&mut journal, &path_n5, "n5", Some("fp5"), &["玩家"], d5),
+            Ok(true)
+        );
+
+        // Replay at n2 keeps the earlier misled belief active!
+        let view_n2 = &replay_mind_journal_for_path(&journal, &path_n2, Some("actor_steward"), true)[0];
+        let b_at_n2 = view_n2
+            .beliefs
+            .iter()
+            .find(|b| b.id == "b_misled_v1")
+            .expect("misled belief at n2");
+        assert_eq!(b_at_n2.level, TheaterAwarenessLevel::Misled);
+        assert_eq!(b_at_n2.source, "testimony:B");
+        assert!(b_at_n2.superseded_by.is_none());
+
+        // Replay at n5 shows correction with provenance and superseded chain!
+        let view_n5 = &replay_mind_journal_for_path(&journal, &path_n5, Some("actor_steward"), true)[0];
+        let old_at_n5 = view_n5.beliefs.iter().find(|b| b.id == "b_misled_v1").unwrap();
+        let new_at_n5 = view_n5.beliefs.iter().find(|b| b.id == "b_corrected_v2").unwrap();
+        assert_eq!(old_at_n5.superseded_by.as_deref(), Some("b_corrected_v2"));
+        assert_eq!(new_at_n5.level, TheaterAwarenessLevel::Known);
+        assert_eq!(new_at_n5.source, "ledger:gatehouse");
+        assert_eq!(new_at_n5.as_of_node_id, "n5");
+
+        // Prose cues omit `Unaware` unknown-unknown secret completely!
+        let cues = project_living_mind_prompt_cues(
+            &journal,
+            &path_n5,
+            false,
+            &[],
+            true,
+            DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+        );
+        let joined: String = cues.iter().map(|(h, b)| format!("{h}\n{b}")).collect();
+        assert!(joined.contains("账权已于昨日移交主人"));
+        assert!(joined.contains("是谁提前动过东厢信匣"));
+        assert!(joined.contains("门房登记显示信使已于寅时抵达"));
+        assert!(!joined.contains("银怀表"), "Unaware proposition must never leak into cues");
+    }
+
+    #[test]
+    fn t05_implicit_hypothesis_excluded_from_prose_cues_and_player_view_but_visible_in_director_mode() {
+        let mut journal = sample_journal_with_actor("actor_steward", "林管家");
+        let path = vec!["n1".to_string()];
+        let delta = TheaterMindDelta {
+            id: "d_t05".into(),
+            node_id: "n1".into(),
+            actor_id: "actor_steward".into(),
+            base_revision: 0,
+            revision: 0,
+            ops: vec![
+                TheaterMindDeltaOp::RecordObservation {
+                    claim_id: "c_habit".into(),
+                    axis: TheaterMindAxis::Field,
+                    target_id: None,
+                    conditions: Some("早餐送达信件时".into()),
+                    text: "习惯性先拆阅府中往来函件".into(),
+                    basis: "scene_observation".into(),
+                    evidence_ids: vec!["ev_1".into()],
+                    stability: TheaterMindStabilityKind::Habitual,
+                    resistance_factors: vec!["十年管家职责惯性".into()],
+                },
+                TheaterMindDeltaOp::ProposeInterpretation {
+                    interpretation_id: "int_unconscious".into(),
+                    hypothesis: "暗中恐惧失去被需要的位置，借拆信维持控制感".into(),
+                    alternatives: vec!["纯粹肌肉记忆的职业惯性".into()],
+                    support_evidence_ids: vec!["ev_1".into()],
+                    counter_evidence_ids: vec![],
+                    awareness: TheaterMindAwarenessKind::ImplicitHypothesis,
+                    // Even if model tries to set director_only = false, domain forces true!
+                    director_only: false,
+                },
+            ],
+            request_id: "req_t05".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 100,
+        };
+        assert_eq!(
+            validate_and_apply_analyzer_delta(&mut journal, &path, "n1", None, &[], delta),
+            Ok(true)
+        );
+
+        // Director mode sees the ImplicitHypothesis and its alternatives.
+        let dir_view = &replay_mind_journal_for_path(&journal, &path, Some("actor_steward"), true)[0];
+        assert_eq!(dir_view.interpretations.len(), 1);
+        assert!(dir_view.interpretations[0].director_only);
+        assert_eq!(
+            dir_view.interpretations[0].awareness,
+            TheaterMindAwarenessKind::ImplicitHypothesis
+        );
+
+        // Player view strips ImplicitHypothesis completely.
+        let player_view =
+            &replay_mind_journal_for_path(&journal, &path, Some("actor_steward"), false)[0];
+        assert!(player_view.interpretations.is_empty());
+
+        // Prompt cues include grounded observable behavior but NEVER unconscious hypothesis.
+        let cues = project_living_mind_prompt_cues(&journal, &path, false, &[], true, 900);
+        let joined: String = cues.iter().map(|(h, b)| format!("{h}\n{b}")).collect();
+        assert!(joined.contains("习惯性先拆阅府中往来函件"));
+        assert!(!joined.contains("暗中恐惧失去被需要的位置"));
+        assert!(!joined.contains("控制感"));
+
+        // Restricted mode with unknown presence or absent actor yields empty cues.
+        assert!(project_living_mind_prompt_cues(&journal, &path, true, &["林管家".into()], false, 900).is_empty());
+        assert!(project_living_mind_prompt_cues(&journal, &path, true, &["路人乙".into()], true, 900).is_empty());
+        assert!(!project_living_mind_prompt_cues(&journal, &path, true, &["林管家".into()], true, 900).is_empty());
+    }
+
+    #[test]
+    fn t07_three_timestamp_event_branch_isolation_negative_control_and_withdrawal() {
+        let mut journal = sample_journal_with_actor("actor_lin", "林清");
+        let p7 = vec!["n7".to_string()];
+        let p51 = vec!["n7".to_string(), "n51".to_string()];
+        let p88_fork = vec![
+            "n7".to_string(),
+            "n51".to_string(),
+            "n88".to_string(),
+            "n88_fork".to_string(),
+        ];
+        let p89 = vec![
+            "n7".to_string(),
+            "n51".to_string(),
+            "n88".to_string(),
+            "n89".to_string(),
+        ];
+        let p92 = vec![
+            "n7".to_string(),
+            "n51".to_string(),
+            "n88".to_string(),
+            "n89".to_string(),
+            "n92".to_string(),
+        ];
+        let p95 = vec![
+            "n7".to_string(),
+            "n51".to_string(),
+            "n88".to_string(),
+            "n89".to_string(),
+            "n92".to_string(),
+            "n95".to_string(),
+        ];
+
+        // n7: initial claims (one will change, one will be retained).
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut journal,
+                &p7,
+                "n7",
+                None,
+                &[],
+                TheaterMindDelta {
+                    id: "d7".into(),
+                    node_id: "n7".into(),
+                    actor_id: "actor_lin".into(),
+                    base_revision: 0,
+                    revision: 0,
+                    ops: vec![
+                        TheaterMindDeltaOp::RecordObservation {
+                            claim_id: "c_trust_elder".into(),
+                            axis: TheaterMindAxis::Ontology,
+                            target_id: None,
+                            conditions: None,
+                            text: "坚信旧管家绝不会背叛宗族".into(),
+                            basis: "card_baseline".into(),
+                            evidence_ids: vec!["ev_7".into()],
+                            stability: TheaterMindStabilityKind::IdentityBound,
+                            resistance_factors: vec!["幼年抚育之恩".into()],
+                        },
+                        TheaterMindDeltaOp::RecordObservation {
+                            claim_id: "c_protect_house".into(),
+                            axis: TheaterMindAxis::Teleology,
+                            target_id: None,
+                            conditions: None,
+                            text: "无论代价如何都要守住旧宅".into(),
+                            basis: "card_baseline".into(),
+                            evidence_ids: vec!["ev_7".into()],
+                            stability: TheaterMindStabilityKind::IdentityBound,
+                            resistance_factors: vec![],
+                        },
+                    ],
+                    request_id: "req_7".into(),
+                    origin: "analyzer".into(),
+                    source_fingerprint: None,
+                    created_at: 7,
+                }
+            ),
+            Ok(true)
+        );
+
+        // n51: tension recorded.
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut journal,
+                &p51,
+                "n51",
+                None,
+                &[],
+                TheaterMindDelta {
+                    id: "d51".into(),
+                    node_id: "n51".into(),
+                    actor_id: "actor_lin".into(),
+                    base_revision: 1,
+                    revision: 0,
+                    ops: vec![TheaterMindDeltaOp::RecordTension {
+                        claim_id: "c_trust_elder".into(),
+                        counterexample: "缺页印章与旧管家私印一致".into(),
+                        evidence_ids: vec!["ev_51".into()],
+                        resistance_factor: Some("仍试图解释为遭人伪造".into()),
+                    }],
+                    request_id: "req_51".into(),
+                    origin: "analyzer".into(),
+                    source_fingerprint: None,
+                    created_at: 51,
+                }
+            ),
+            Ok(true)
+        );
+
+        // Negative control: tactical compliance proposal missing distinguishingChoice is rejected,
+        // and analyzer cannot emit DirectorConfirmEvent!
+        let bad_proposal = TheaterMindDelta {
+            id: "d_bad_prop".into(),
+            node_id: "n89".into(),
+            actor_id: "actor_lin".into(),
+            base_revision: 2,
+            revision: 0,
+            ops: vec![TheaterMindDeltaOp::ProposeEvent {
+                event_id: "evt_tactical".into(),
+                origin_node_ids: vec!["n89".into()],
+                recognized_at_node_id: Some("n89".into()),
+                before_claims: vec!["c_trust_elder".into()],
+                after_claims: vec!["彻底服从对方".into()],
+                retained_claims: vec![],
+                reinterprets_evidence_ids: vec!["ev_51".into()],
+                failing_assumption: "暂且低头以换取时间".into(),
+                distinguishing_choice: "   ".into(),
+            }],
+            request_id: "req_bad_prop".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 89,
+        };
+        assert!(validate_and_apply_analyzer_delta(&mut journal, &p89, "n89", None, &[], bad_proposal).is_err());
+
+        let illegal_confirm = TheaterMindDelta {
+            id: "d_illegal_confirm".into(),
+            node_id: "n89".into(),
+            actor_id: "actor_lin".into(),
+            base_revision: 2,
+            revision: 0,
+            ops: vec![TheaterMindDeltaOp::DirectorConfirmEvent {
+                event_id: "evt_tactical".into(),
+                effective_from_node_id: "n89".into(),
+                reason: None,
+            }],
+            request_id: "req_illegal_confirm".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 89,
+        };
+        assert!(validate_and_apply_analyzer_delta(&mut journal, &p89, "n89", None, &[], illegal_confirm).is_err());
+
+        // n89: valid transformative MindEvent proposed (still Proposed, NOT active yet!).
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut journal,
+                &p89,
+                "n89",
+                None,
+                &[],
+                TheaterMindDelta {
+                    id: "d89".into(),
+                    node_id: "n89".into(),
+                    actor_id: "actor_lin".into(),
+                    base_revision: 2,
+                    revision: 0,
+                    ops: vec![TheaterMindDeltaOp::ProposeEvent {
+                        event_id: "evt_betrayal_realized".into(),
+                        origin_node_ids: vec!["n7".into(), "n51".into()],
+                        recognized_at_node_id: Some("n89".into()),
+                        before_claims: vec!["c_trust_elder".into()],
+                        after_claims: vec!["承认旧管家才是内鬼，不再托付关键账簿".into()],
+                        retained_claims: vec!["c_protect_house".into()],
+                        reinterprets_evidence_ids: vec!["ev_7".into(), "ev_51".into()],
+                        failing_assumption: "以为旧管家会永远替宗族保密".into(),
+                        distinguishing_choice: "在无人旁观时独自更换库房暗锁并扣下真账".into(),
+                    }],
+                    request_id: "req_89".into(),
+                    origin: "analyzer".into(),
+                    source_fingerprint: None,
+                    created_at: 89,
+                }
+            ),
+            Ok(true)
+        );
+
+        // Before confirmation (at n89): c_trust_elder is STILL active, proposal is NOT projected into cues.
+        let v89 = &replay_mind_journal_for_path(&journal, &p89, Some("actor_lin"), true)[0];
+        assert!(v89.claims.iter().find(|c| c.id == "c_trust_elder").unwrap().active);
+        assert_eq!(v89.events[0].status, TheaterMindEventStatus::Proposed);
+        let cues_89: String = project_living_mind_prompt_cues(&journal, &p89, false, &[], true, 900)
+            .into_iter()
+            .map(|(h, b)| format!("{h}\n{b}"))
+            .collect();
+        assert!(!cues_89.contains("承认旧管家才是内鬼"));
+
+        // n92: Director confirms the Event -> effective_from_node_id = "n92" (never back-dated!).
+        let res = apply_director_review_action(
+            &mut journal,
+            &p92,
+            "n92",
+            "actor_lin",
+            3,
+            "evt_betrayal_realized",
+            TheaterMindReviewAction::ConfirmEvent,
+            None,
+            Some("已由库房换锁行动印证".into()),
+            true,
+            "living_mind_four",
+        );
+        assert!(res.applied);
+
+        // At n92: before_claim deactivated, after_claim active, retained_claim still active!
+        let v92 = res.actor_view.expect("actor view at n92");
+        assert!(!v92.claims.iter().find(|c| c.id == "c_trust_elder").unwrap().active);
+        assert!(v92.claims.iter().find(|c| c.id == "c_protect_house").unwrap().active);
+        assert!(v92
+            .claims
+            .iter()
+            .any(|c| c.active && c.text.contains("承认旧管家才是内鬼")));
+        assert_eq!(v92.events[0].effective_from_node_id.as_deref(), Some("n92"));
+
+        // Reading node 7 retains original pre-Event view!
+        let v7 = &replay_mind_journal_for_path(&journal, &p7, Some("actor_lin"), true)[0];
+        assert!(v7.claims.iter().find(|c| c.id == "c_trust_elder").unwrap().active);
+        assert!(v7.events.is_empty());
+
+        // Fork at node 88 never sees node 89 or node 92!
+        let v88_fork = &replay_mind_journal_for_path(&journal, &p88_fork, Some("actor_lin"), true)[0];
+        assert!(v88_fork.claims.iter().find(|c| c.id == "c_trust_elder").unwrap().active);
+        assert!(v88_fork.events.is_empty());
+
+        // n95: Director withdraws Event -> appends revision, does NOT delete history,
+        // restores pre-Event claim at n95 while keeping n92 history untouched!
+        let delta_count_before_withdraw = journal.deltas.len();
+        let withdraw_res = apply_director_review_action(
+            &mut journal,
+            &p95,
+            "n95",
+            "actor_lin",
+            v92.revision,
+            "evt_betrayal_realized",
+            TheaterMindReviewAction::WithdrawEvent,
+            None,
+            Some("误判，实为他人嫁祸".into()),
+            true,
+            "living_mind_four",
+        );
+        assert!(withdraw_res.applied);
+        assert_eq!(journal.deltas.len(), delta_count_before_withdraw + 1);
+        let v95 = withdraw_res.actor_view.unwrap();
+        assert_eq!(v95.events[0].status, TheaterMindEventStatus::Withdrawn);
+        assert!(v95.claims.iter().find(|c| c.id == "c_trust_elder").unwrap().active);
+        assert!(!v95
+            .claims
+            .iter()
+            .any(|c| c.active && c.text.contains("承认旧管家才是内鬼")));
+        // Historical view at n92 still preserves what was confirmed at n92!
+        let v92_after = &replay_mind_journal_for_path(&journal, &p92, Some("actor_lin"), true)[0];
+        assert_eq!(v92_after.events[0].status, TheaterMindEventStatus::Confirmed);
+    }
+
+    #[test]
+    fn t08_idempotency_stale_fingerprint_manual_lock_and_sync_conflict_hold() {
+        let mut journal = sample_journal_with_actor("actor_a", "沈昭");
+        let path = vec!["n1".to_string(), "n2".to_string()];
+
+        // 1. Stale source_fingerprint rejected without mutating journal.
+        let stale_fp_delta = TheaterMindDelta {
+            id: "d_stale".into(),
+            node_id: "n1".into(),
+            actor_id: "actor_a".into(),
+            base_revision: 0,
+            revision: 0,
+            ops: vec![TheaterMindDeltaOp::RecordObservation {
+                claim_id: "c1".into(),
+                axis: TheaterMindAxis::Ontology,
+                target_id: None,
+                conditions: None,
+                text: "初版核心主张".into(),
+                basis: "card".into(),
+                evidence_ids: vec!["ev_1".into()],
+                stability: TheaterMindStabilityKind::Habitual,
+                resistance_factors: vec![],
+            }],
+            request_id: "req_fp_1".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: Some("old_fp".into()),
+            created_at: 10,
+        };
+        assert!(validate_and_apply_analyzer_delta(
+            &mut journal,
+            &path,
+            "n1",
+            Some("new_fp"),
+            &["旅行者"],
+            stale_fp_delta.clone()
+        )
+        .is_err());
+        assert!(journal.deltas.is_empty());
+
+        // 2. Valid commit + idempotent duplicate request_id returns Ok(false).
+        let mut good = stale_fp_delta;
+        good.source_fingerprint = Some("new_fp".into());
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut journal,
+                &path,
+                "n1",
+                Some("new_fp"),
+                &["旅行者"],
+                good.clone()
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut journal,
+                &path,
+                "n1",
+                Some("new_fp"),
+                &["旅行者"],
+                good
+            ),
+            Ok(false)
+        );
+        assert_eq!(journal.deltas.len(), 1);
+
+        // 3. Director edits & locks c1 -> subsequent analyzer overwrite is ignored on replay!
+        let edit_res = apply_director_review_action(
+            &mut journal,
+            &path,
+            "n1",
+            "actor_a",
+            1,
+            "c1",
+            TheaterMindReviewAction::EditClaim,
+            Some("作者锁定：偏执守护誓言".into()),
+            None,
+            true,
+            "living_mind_four",
+        );
+        assert!(edit_res.applied);
+        assert_eq!(edit_res.actor_revision, 2);
+
+        let overwrite_attempt = TheaterMindDelta {
+            id: "d_overwrite".into(),
+            node_id: "n2".into(),
+            actor_id: "actor_a".into(),
+            base_revision: 2,
+            revision: 0,
+            ops: vec![TheaterMindDeltaOp::RecordObservation {
+                claim_id: "c1".into(),
+                axis: TheaterMindAxis::Ontology,
+                target_id: None,
+                conditions: None,
+                text: "模型试图覆盖成冷淡疏离".into(),
+                basis: "analyzer".into(),
+                evidence_ids: vec!["ev_1".into()],
+                stability: TheaterMindStabilityKind::Tentative,
+                resistance_factors: vec![],
+            }],
+            request_id: "req_overwrite".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 20,
+        };
+        assert_eq!(
+            validate_and_apply_analyzer_delta(&mut journal, &path, "n2", None, &[], overwrite_attempt),
+            Ok(true)
+        );
+        let view_after = &replay_mind_journal_for_path(&journal, &path, Some("actor_a"), true)[0];
+        let c1 = view_after.claims.iter().find(|c| c.id == "c1").unwrap();
+        assert!(c1.manual_lock);
+        assert_eq!(c1.text, "作者锁定：偏执守护誓言");
+
+        // 4. Sync conflict: divergent local & remote deltas from same base_revision (2)
+        // hold BOTH candidates at common_confirmed_revision = 2 and pause auto-updates!
+        let mut local_j = sample_journal_with_actor("actor_a", "沈昭");
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut local_j,
+                &path,
+                "n1",
+                None,
+                &[],
+                TheaterMindDelta {
+                    id: "d_base".into(),
+                    node_id: "n1".into(),
+                    actor_id: "actor_a".into(),
+                    base_revision: 0,
+                    revision: 0,
+                    ops: vec![TheaterMindDeltaOp::RecordObservation {
+                        claim_id: "c_shared".into(),
+                        axis: TheaterMindAxis::Ontology,
+                        target_id: None,
+                        conditions: None,
+                        text: "共同确认的起点主张".into(),
+                        basis: "base".into(),
+                        evidence_ids: vec!["ev_1".into()],
+                        stability: TheaterMindStabilityKind::Habitual,
+                        resistance_factors: vec![],
+                    }],
+                    request_id: "req_base".into(),
+                    origin: "analyzer".into(),
+                    source_fingerprint: None,
+                    created_at: 1,
+                }
+            ),
+            Ok(true)
+        );
+        let mut remote_j = local_j.clone();
+
+        // Local edits at n2 from base_revision=1
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut local_j,
+                &path,
+                "n2",
+                None,
+                &[],
+                TheaterMindDelta {
+                    id: "d_local_div".into(),
+                    node_id: "n2".into(),
+                    actor_id: "actor_a".into(),
+                    base_revision: 1,
+                    revision: 0,
+                    ops: vec![TheaterMindDeltaOp::RecordObservation {
+                        claim_id: "c_shared".into(),
+                        axis: TheaterMindAxis::Ontology,
+                        target_id: None,
+                        conditions: None,
+                        text: "本地分支改写".into(),
+                        basis: "local".into(),
+                        evidence_ids: vec!["ev_1".into()],
+                        stability: TheaterMindStabilityKind::Habitual,
+                        resistance_factors: vec![],
+                    }],
+                    request_id: "req_local_div".into(),
+                    origin: "analyzer".into(),
+                    source_fingerprint: None,
+                    created_at: 2,
+                }
+            ),
+            Ok(true)
+        );
+        // Remote edits at n2 from base_revision=1 with different delta ID
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut remote_j,
+                &path,
+                "n2",
+                None,
+                &[],
+                TheaterMindDelta {
+                    id: "d_remote_div".into(),
+                    node_id: "n2".into(),
+                    actor_id: "actor_a".into(),
+                    base_revision: 1,
+                    revision: 0,
+                    ops: vec![TheaterMindDeltaOp::RecordObservation {
+                        claim_id: "c_shared".into(),
+                        axis: TheaterMindAxis::Ontology,
+                        target_id: None,
+                        conditions: None,
+                        text: "远端分支改写".into(),
+                        basis: "remote".into(),
+                        evidence_ids: vec!["ev_1".into()],
+                        stability: TheaterMindStabilityKind::Habitual,
+                        resistance_factors: vec![],
+                    }],
+                    request_id: "req_remote_div".into(),
+                    origin: "analyzer".into(),
+                    source_fingerprint: None,
+                    created_at: 3,
+                }
+            ),
+            Ok(true)
+        );
+
+        let mut merged = merge_mind_journals(Some(&local_j), Some(&remote_j)).expect("merged");
+        assert_eq!(merged.conflicts.len(), 1);
+        assert_eq!(merged.conflicts[0].common_confirmed_revision, 1);
+        assert!(merged.deltas.iter().any(|d| d.id == "d_local_div"));
+        assert!(merged.deltas.iter().any(|d| d.id == "d_remote_div"));
+
+        // Replay holds active view at common confirmed revision (1)!
+        let held_view = &replay_mind_journal_for_path(&merged, &path, Some("actor_a"), true)[0];
+        assert_eq!(held_view.revision, 1);
+        assert_eq!(
+            held_view.claims.iter().find(|c| c.id == "c_shared").unwrap().text,
+            "共同确认的起点主张"
+        );
+        assert_eq!(held_view.conflicts.len(), 1);
+
+        // Auto-updates for actor_a are paused while conflict is unresolved!
+        let auto_while_conflict = validate_and_apply_analyzer_delta(
+            &mut merged,
+            &path,
+            "n2",
+            None,
+            &[],
+            TheaterMindDelta {
+                id: "d_auto_blocked".into(),
+                node_id: "n2".into(),
+                actor_id: "actor_a".into(),
+                base_revision: 1,
+                revision: 0,
+                ops: vec![TheaterMindDeltaOp::NoOp { reason: None }],
+                request_id: "req_blocked".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 4,
+            },
+        );
+        assert!(auto_while_conflict.is_err());
+
+        // Director resolves conflict picking "remote" -> remote candidate takes effect!
+        let cid = merged.conflicts[0].id.clone();
+        let resolve_res = apply_director_review_action(
+            &mut merged,
+            &path,
+            "n2",
+            "actor_a",
+            1,
+            &cid,
+            TheaterMindReviewAction::ResolveConflict,
+            Some("remote".into()),
+            Some("采纳远端修订".into()),
+            true,
+            "living_mind_four",
+        );
+        assert!(resolve_res.applied);
+        let resolved_view = resolve_res.actor_view.unwrap();
+        assert!(resolved_view.conflicts.is_empty());
+        assert_eq!(
+            resolved_view.claims.iter().find(|c| c.id == "c_shared").unwrap().text,
+            "远端分支改写"
+        );
+    }
+
+    #[test]
+    fn strict_json_parser_accepts_valid_and_empty_ops_and_rejects_free_text() {
+        let valid = r#"```json
+{
+  "schemaVersion": 1,
+  "actors": [
+    {
+      "actorId": "actor_elaina",
+      "baseRevision": 2,
+      "ops": [
+        {
+          "op": "recordObservation",
+          "claimId": "c_travel",
+          "axis": "field",
+          "text": "把各地传闻都视作需要亲眼核实的旅途记录",
+          "basis": "scene",
+          "evidenceIds": ["ev_1"],
+          "stability": "habitual"
+        }
+      ]
+    },
+    {
+      "actorId": "actor_b",
+      "baseRevision": 0,
+      "ops": []
+    }
+  ]
+}
+```"#;
+        let deltas = parse_living_mind_analyzer_json(valid, "n3", "req_99", Some("fp99".into()))
+            .expect("valid json");
+        assert_eq!(deltas.len(), 2);
+        assert_eq!(deltas[0].actor_id, "actor_elaina");
+        assert_eq!(deltas[0].ops.len(), 1);
+        assert_eq!(deltas[1].actor_id, "actor_b");
+        assert!(deltas[1].ops.is_empty());
+        assert_ne!(deltas[0].request_id, deltas[1].request_id);
+
+        // Free text must return Err (never overwrite card with free text).
+        assert!(parse_living_mind_analyzer_json("这是普通自然语言输出，不是JSON", "n3", "req_bad", None).is_err());
+        // Unsupported schemaVersion must return Err.
+        assert!(parse_living_mind_analyzer_json(r#"{"schemaVersion": 99, "actors": []}"#, "n3", "req_v99", None).is_err());
+    }
+
+    #[test]
+    fn cue_projection_enforces_strict_unicode_char_cap_and_omits_empty_headers() {
+        let mut journal = sample_journal_with_actor("actor_a", "长名角色甲");
+        journal.actors.push(TheaterMindActorRef {
+            actor_id: "actor_empty".into(),
+            author_entity_id: None,
+            canonical_name: "无记录角色".into(),
+            aliases: vec![],
+            source: "card".into(),
+            first_seen_node_id: Some("n1".into()),
+        });
+        let path = vec!["n1".to_string()];
+        assert_eq!(
+            validate_and_apply_analyzer_delta(
+                &mut journal,
+                &path,
+                "n1",
+                None,
+                &[],
+                TheaterMindDelta {
+                    id: "d_long".into(),
+                    node_id: "n1".into(),
+                    actor_id: "actor_a".into(),
+                    base_revision: 0,
+                    revision: 0,
+                    ops: vec![
+                        TheaterMindDeltaOp::RecordObservation {
+                            claim_id: "c_long_1".into(),
+                            axis: TheaterMindAxis::Field,
+                            target_id: None,
+                            conditions: None,
+                            text: "甲".repeat(200),
+                            basis: "scene".into(),
+                            evidence_ids: vec!["ev_1".into()],
+                            stability: TheaterMindStabilityKind::Habitual,
+                            resistance_factors: vec![],
+                        },
+                        TheaterMindDeltaOp::RecordObservation {
+                            claim_id: "c_long_2".into(),
+                            axis: TheaterMindAxis::Ontology,
+                            target_id: None,
+                            conditions: None,
+                            text: "乙".repeat(200),
+                            basis: "scene".into(),
+                            evidence_ids: vec!["ev_1".into()],
+                            stability: TheaterMindStabilityKind::IdentityBound,
+                            resistance_factors: vec![],
+                        },
+                    ],
+                    request_id: "req_long".into(),
+                    origin: "analyzer".into(),
+                    source_fingerprint: None,
+                    created_at: 1,
+                }
+            ),
+            Ok(true)
+        );
+
+        let cues = project_living_mind_prompt_cues(&journal, &path, false, &[], true, 120);
+        assert_eq!(cues.len(), 1, "empty actor must be omitted");
+        let total_chars: usize = cues
+            .iter()
+            .map(|(h, b)| h.chars().count() + 1 + b.chars().count())
+            .sum();
+        assert!(total_chars <= 120, "total cue chars {total_chars} exceeded 120");
+    }
+
+    #[test]
+    fn merge_mind_journals_invalidated_tombstone_wins_and_excludes_support() {
+        let mut local = sample_journal_with_actor("actor_a", "甲");
+        let mut remote = local.clone();
+        remote.evidence[0].invalidated = true;
+
+        let merged = merge_mind_journals(Some(&local), Some(&remote)).unwrap();
+        assert!(merged.evidence[0].invalidated, "invalidated tombstone must win");
+
+        let path = vec!["n1".to_string()];
+        // Reject new analyzer delta referencing invalidated evidence.
+        let mut merged_mut = merged;
+        let res = validate_and_apply_analyzer_delta(
+            &mut merged_mut,
+            &path,
+            "n1",
+            None,
+            &[],
+            TheaterMindDelta {
+                id: "d_inv".into(),
+                node_id: "n1".into(),
+                actor_id: "actor_a".into(),
+                base_revision: 0,
+                revision: 0,
+                ops: vec![TheaterMindDeltaOp::RecordObservation {
+                    claim_id: "c_bad_ev".into(),
+                    axis: TheaterMindAxis::Field,
+                    target_id: None,
+                    conditions: None,
+                    text: "引用已失效证据".into(),
+                    basis: "scene".into(),
+                    evidence_ids: vec!["ev_1".into()],
+                    stability: TheaterMindStabilityKind::Tentative,
+                    resistance_factors: vec![],
+                }],
+                request_id: "req_inv".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 1,
+            },
+        );
+        assert!(res.is_err());
+
+        // Player exclusion check.
+        local.actors.push(TheaterMindActorRef {
+            actor_id: "actor_player".into(),
+            author_entity_id: None,
+            canonical_name: "旅行者".into(),
+            aliases: vec![],
+            source: "user".into(),
+            first_seen_node_id: Some("n1".into()),
+        });
+        let player_res = validate_and_apply_analyzer_delta(
+            &mut local,
+            &path,
+            "n1",
+            None,
+            &["旅行者"],
+            TheaterMindDelta {
+                id: "d_player".into(),
+                node_id: "n1".into(),
+                actor_id: "actor_player".into(),
+                base_revision: 0,
+                revision: 0,
+                ops: vec![TheaterMindDeltaOp::NoOp { reason: None }],
+                request_id: "req_player".into(),
+                origin: "analyzer".into(),
+                source_fingerprint: None,
+                created_at: 1,
+            },
+        );
+        assert!(player_res.is_err());
+    }
+}

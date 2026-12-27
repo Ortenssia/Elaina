@@ -484,11 +484,14 @@ impl TheaterManager {
             .collect();
 
         let mut lines: Vec<String> = Vec::with_capacity(active_path.len() * 2 + 1);
+        let mut exported_chat_metadata = session.chat_metadata.clone();
+        exported_chat_metadata.remove("mind_journal");
+        exported_chat_metadata.remove("mindJournal");
         let header = json!({
             "user_name": persona.name,
             "character_name": char_name,
             "create_date": create_date,
-            "chat_metadata": Value::Object(session.chat_metadata.clone()),
+            "chat_metadata": Value::Object(exported_chat_metadata),
         });
         lines.push(serde_json::to_string(&header)?);
 
@@ -966,6 +969,7 @@ impl TheaterManager {
                 .is_some_and(|cfg| cfg.enabled_by_default || !cfg.tasks.is_empty()),
             persona_analyzer_config: card.ruby_analyzer_config.clone(),
             branch_persona_dossiers: BTreeMap::new(),
+            mind_journal: None,
             universal_status_config: catalog.card_universal_status_prefs.get(&card.id).cloned(),
             branch_universal_states: BTreeMap::new(),
             guest_card_ids: Vec::new(),
@@ -2098,6 +2102,96 @@ mod archive_io_tests {
         assert_eq!(
             cast_updated.speaker_voice_map.get("酒保").map(String::as_str),
             Some("zm_yunxi")
+        );
+
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn jsonl_export_strips_mind_journal_and_private_implicit_hypotheses() {
+        use crate::domain::stage::{
+            TheaterMindActorRef, TheaterMindAwarenessKind, TheaterMindDelta, TheaterMindDeltaOp,
+            TheaterMindEvidenceRef, TheaterMindJournal, THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+        };
+
+        let root_dir = std::env::temp_dir().join(format!(
+            "elaina_archive_mind_strip_test_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = TheaterManager::new(&root_dir);
+        let sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("意识隔离导出测试"), None)
+            .unwrap();
+        let root_id = sess.story_nodes[0].id.clone();
+
+        let private_hypothesis = "PRIVATE_UNCONSCIOUS_HYPOTHESIS_暗中畏惧失权才强迫拆阅密信";
+        {
+            let mut cat = mgr.lock_catalog();
+            let s = cat.sessions.get_mut(&sess.id).unwrap();
+            s.mind_journal = Some(TheaterMindJournal {
+                schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+                actors: vec![TheaterMindActorRef {
+                    actor_id: "actor_steward".into(),
+                    author_entity_id: None,
+                    canonical_name: "林管家".into(),
+                    aliases: vec![],
+                    source: "card".into(),
+                    first_seen_node_id: Some(root_id.clone()),
+                }],
+                evidence: vec![TheaterMindEvidenceRef {
+                    id: "ev_priv_1".into(),
+                    kind: "scene".into(),
+                    source_id: format!("node:{root_id}"),
+                    source_revision: "1".into(),
+                    node_id: Some(root_id.clone()),
+                    scope: "scene".into(),
+                    owner: "actor_steward".into(),
+                    excerpt: "在餐桌上习惯性拆信。".into(),
+                    invalidated: false,
+                }],
+                deltas: vec![TheaterMindDelta {
+                    id: "d_priv_1".into(),
+                    node_id: root_id.clone(),
+                    actor_id: "actor_steward".into(),
+                    base_revision: 0,
+                    revision: 1,
+                    ops: vec![TheaterMindDeltaOp::ProposeInterpretation {
+                        interpretation_id: "interp_priv_1".into(),
+                        hypothesis: private_hypothesis.into(),
+                        alternatives: vec!["纯粹职业肌肉记忆".into()],
+                        support_evidence_ids: vec!["ev_priv_1".into()],
+                        counter_evidence_ids: vec![],
+                        awareness: TheaterMindAwarenessKind::ImplicitHypothesis,
+                        director_only: true,
+                    }],
+                    request_id: "req_priv_1".into(),
+                    origin: "analyzer".into(),
+                    source_fingerprint: None,
+                    created_at: 100,
+                }],
+                conflicts: Vec::new(),
+                applied_request_ids: vec!["req_priv_1".into()],
+                settled_agenda_keys: Vec::new(),
+                revision: 1,
+                last_error: None,
+            });
+            // Defensive check: even if stale chat_metadata somehow held a mindJournal key, strip it.
+            s.chat_metadata
+                .insert("mindJournal".into(), json!({ "leak": private_hypothesis }));
+            s.chat_metadata
+                .insert("mind_journal".into(), json!({ "leak2": private_hypothesis }));
+            mgr.save_single_session(&mut cat, &sess.id).unwrap();
+        }
+
+        let exported = mgr.export_session_jsonl(&sess.id).unwrap();
+        let content = exported["content"].as_str().unwrap();
+        assert!(
+            !content.contains("mindJournal") && !content.contains("mind_journal"),
+            "exported JSONL must never emit mind_journal / mindJournal keys"
+        );
+        assert!(
+            !content.contains(private_hypothesis) && !content.contains("interp_priv_1"),
+            "exported JSONL must never leak private ImplicitHypothesis analysis text"
         );
 
         let _ = std::fs::remove_dir_all(&root_dir);

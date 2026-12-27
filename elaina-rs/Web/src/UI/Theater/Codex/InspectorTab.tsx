@@ -425,6 +425,56 @@ export default function InspectorTab({
     return null;
   };
 
+  // Read-only consciousness & visibility diagnostics (spoiler-safe: never dumps
+  // hidden offstage counts, secret titles, or unconfirmed proposals).
+  const consciousnessEnabled = Boolean(activeSession?.personaAnalyzerEnabled);
+  const consciousnessCfg = activeSession?.personaAnalyzerConfig ?? null;
+  const consciousnessTemplateRaw = (consciousnessCfg?.templateId ?? "").trim().toLowerCase();
+  const consciousnessSourceRaw = (consciousnessCfg?.sourceLabel ?? "").trim().toUpperCase();
+  const consciousnessTemplateLabel = !consciousnessEnabled
+    ? "未启用"
+    : consciousnessTemplateRaw === "living_mind_four"
+      ? "四元意识 · 试用 (living_mind_four)"
+      : consciousnessTemplateRaw === "living_mind_deep"
+        ? "深度博弈 (living_mind_deep)"
+        : consciousnessTemplateRaw === "living_mind_lite"
+          ? "日常松弛 (living_mind_lite)"
+          : consciousnessTemplateRaw === "ruby" || consciousnessSourceRaw.includes("RUBY")
+            ? "RUBY 模板"
+            : "通用模板 (universal)";
+
+  const perspectiveMode = activeSession?.universalStatusConfig?.perspectiveMode ?? "omniscient";
+  const isRestrictedPerspective = perspectiveMode === "restricted_present";
+
+  const traceLoreHits = activeTrace?.lorebookHits ?? [];
+  const constantHitCount = traceLoreHits.filter((h) =>
+    (h.reason ?? "").toLowerCase().includes("constant") || (h.reason ?? "").includes("常驻"),
+  ).length;
+  const consciousnessHitCount = traceLoreHits.filter((h) => {
+    const joined = `${h.worldbookName} ${h.entryId} ${h.entryName} ${h.reason}`.toLowerCase();
+    return (
+      joined.includes("意识") ||
+      joined.includes("persona") ||
+      joined.includes("dossier") ||
+      joined.includes("living_mind") ||
+      joined.includes("mind_journal")
+    );
+  }).length;
+  const standardTriggeredHitCount = Math.max(
+    0,
+    traceLoreHits.length - constantHitCount - consciousnessHitCount,
+  );
+  const hasConsciousnessMsgSlot = (activeTrace?.messages ?? []).some((m) => {
+    const src = (m.source ?? "").toLowerCase();
+    return (
+      src.includes("consciousness") ||
+      src.includes("persona") ||
+      src.includes("living_mind") ||
+      src.includes("意识")
+    );
+  });
+  const mindSummary = activeSession?.mindJournalSummary;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -458,7 +508,7 @@ export default function InspectorTab({
 
       {activeTrace ? (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto lg:overflow-hidden lg:grid-cols-[300px_minmax(0,1fr)]">
-          {/* Left: summary + lorebook hits */}
+          {/* Left: summary + consciousness & visibility diagnostics + lorebook hits */}
           <div className={`${cardBg} flex min-h-0 flex-col gap-3 overflow-y-auto p-3.5`}>
             <div className="space-y-1.5 text-[12.5px]">
               <div className="flex items-center justify-between gap-2">
@@ -499,6 +549,96 @@ export default function InspectorTab({
                   {w}
                 </div>
               ))}
+            </div>
+
+            {/* Read-only Consciousness & Visibility Diagnostic Block */}
+            <div
+              data-testid="inspector-consciousness-diagnostics"
+              className={`rounded-[8px] border p-2.5 text-[12px] space-y-1.5 ${
+                isDarkCodex
+                  ? "border-slate-700/80 bg-[#1B1E26] text-slate-200"
+                  : "border-[#DECBA8] bg-[#FAF4E7] text-[#3E2F20]"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={
+                    isDarkCodex
+                      ? "font-semibold text-slate-100"
+                      : "font-semibold text-[#2E2317]"
+                  }
+                >
+                  意识与可见性诊断
+                </span>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    isRestrictedPerspective
+                      ? isDarkCodex
+                        ? "border border-amber-400/40 bg-amber-500/20 text-amber-200"
+                        : "border border-[#D9A79B] bg-[#FBF0EC] text-[#8A3030]"
+                      : isDarkCodex
+                        ? "border border-slate-600/80 bg-slate-800/80 text-slate-200"
+                        : "border border-[#D6C3A0] bg-[#FFFDF8] text-[#5A452E]"
+                  }`}
+                >
+                  {isRestrictedPerspective ? "受限在场视角" : "全知视角"}
+                </span>
+              </div>
+
+              <div className="space-y-1 text-[11.5px] leading-relaxed">
+                <div className="flex items-center justify-between gap-2">
+                  <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                    意识模板
+                  </span>
+                  <span className="truncate font-medium">{consciousnessTemplateLabel}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                    注入深度
+                  </span>
+                  <span className="font-mono">
+                    {!consciousnessEnabled
+                      ? "关闭（零注入）"
+                      : consciousnessCfg?.useKvSafeDepth !== false
+                        ? `@D${consciousnessCfg?.kvSafeDepth ?? 2} · KV 保护`
+                        : "按任务配置"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                    可见性过滤
+                  </span>
+                  <span className="text-right">
+                    {isRestrictedPerspective
+                      ? "已启用离场/盲区隔离（隐藏信息不显示）"
+                      : "未限制（全知上下文）"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                    本轮接地摘要
+                  </span>
+                  <span className="font-mono">
+                    常驻 {constantHitCount} · 触发 {standardTriggeredHitCount}
+                    {consciousnessHitCount > 0 || hasConsciousnessMsgSlot
+                      ? ` · 意识 ${Math.max(consciousnessHitCount, hasConsciousnessMsgSlot ? 1 : 0)}`
+                      : ""}
+                  </span>
+                </div>
+                {consciousnessEnabled &&
+                  consciousnessTemplateRaw === "living_mind_four" &&
+                  mindSummary && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                        四元履历状态
+                      </span>
+                      <span className="font-mono">
+                        v{mindSummary.schemaVersion} · r{mindSummary.journalRevision}
+                        {mindSummary.lastError ? " · 上次异常(已保底)" : ""}
+                      </span>
+                    </div>
+                  )}
+              </div>
             </div>
 
             <div>

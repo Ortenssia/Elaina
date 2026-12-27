@@ -8,17 +8,30 @@
 use super::*;
 
 pub use crate::domain::stage::{
-    apply_format_protection, default_universal_persona_analyzer_config,
-    extract_ruby_analyzer_from_card_data, format_ontology_mind_body,
-    format_ontology_mind_for_prompt, living_mind_deep_persona_analyzer_config,
-    living_mind_lite_persona_analyzer_config, normalize_ontology_npc_key,
-    normalize_ontology_presence, parse_ontology_npc_cards, parse_ruby_analyzer_json,
-    parse_ruby_analyzer_json_str, parse_single_ontology_mind_text,
-    persona_analyzer_config_by_template, resolve_effective_discipline_note,
-    sanitize_persona_cliches, TheaterBranchPersonaState, TheaterOntologyMind,
-    TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry,
-    TheaterPersonaFormatProtection,
+    apply_director_review_action, apply_format_protection, build_mind_history_page,
+    default_universal_persona_analyzer_config, extract_ruby_analyzer_from_card_data,
+    format_ontology_mind_body, format_ontology_mind_for_prompt,
+    living_mind_deep_persona_analyzer_config, living_mind_lite_persona_analyzer_config,
+    normalize_ontology_npc_key, normalize_ontology_presence, parse_living_mind_analyzer_json,
+    parse_ontology_npc_cards, parse_ruby_analyzer_json, parse_ruby_analyzer_json_str,
+    parse_single_ontology_mind_text, persona_analyzer_config_by_template,
+    project_living_mind_prompt_cues, replay_mind_journal_for_path,
+    resolve_effective_discipline_note, sanitize_persona_cliches, validate_and_apply_analyzer_delta,
+    TheaterBranchPersonaState, TheaterMindActorRef, TheaterMindEventStatus,
+    TheaterMindEvidenceRef, TheaterMindHistoryPage, TheaterMindJournal, TheaterMindReviewAction,
+    TheaterMindReviewResult, TheaterOntologyMind, TheaterPersonaAnalyzerConfig,
+    TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry, TheaterPersonaFormatProtection,
+    DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
 };
+
+pub(crate) fn is_living_mind_four_template(template_id: Option<&str>) -> bool {
+    template_id.is_some_and(|t| {
+        matches!(
+            t.trim().to_ascii_lowercase().as_str(),
+            "living_mind_four" | "living-mind-four" | "four"
+        )
+    })
+}
 
 const MAX_INCREMENTAL_FLOORS: usize = 20;
 const MIN_RECENT_CONTEXT_FLOORS: usize = 4;
@@ -2317,6 +2330,46 @@ pub(crate) fn build_persona_dossier_lorebook_hits(
 ///     `s.present_actor_keys` / `s.present_actor_names` survive.
 ///   - Discipline note is appended ONLY AFTER visibility filtering succeeds with >= 1 non-empty hit.
 /// - When `scope` is `None` or `!s.restricted` (omniscient mode): preserves full dossier injection.
+fn actor_matches_key_set(actor_raw: &str, key_set: &std::collections::HashSet<String>) -> bool {
+    if key_set.is_empty() {
+        return false;
+    }
+    let cleaned = clean_dossier_actor_label(actor_raw);
+    let actor_key = normalize_ontology_npc_key(&cleaned);
+    let raw_key = normalize_ontology_npc_key(actor_raw);
+    (!actor_key.is_empty() && key_set.contains(&actor_key))
+        || (!raw_key.is_empty() && key_set.contains(&raw_key))
+}
+
+fn collect_mind_journal_actor_keys(
+    journal: &TheaterMindJournal,
+    projected_headers: &[(String, String)],
+) -> std::collections::HashSet<String> {
+    let mut keys = std::collections::HashSet::new();
+    let mut insert_key = |raw: &str| {
+        let cleaned = clean_dossier_actor_label(raw);
+        let ck = normalize_ontology_npc_key(&cleaned);
+        if !ck.is_empty() {
+            keys.insert(ck);
+        }
+        let rk = normalize_ontology_npc_key(raw);
+        if !rk.is_empty() {
+            keys.insert(rk);
+        }
+    };
+    for actor in &journal.actors {
+        insert_key(&actor.actor_id);
+        insert_key(&actor.canonical_name);
+        for alias in &actor.aliases {
+            insert_key(alias);
+        }
+    }
+    for (header, _) in projected_headers {
+        insert_key(header);
+    }
+    keys
+}
+
 pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
     session: &TheaterSession,
     leaf_id: Option<&str>,
@@ -2327,16 +2380,80 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
     if !session.persona_analyzer_enabled {
         return Vec::new();
     }
-    let state = session.resolve_branch_persona_state(leaf_id);
-    if state.entries.is_empty() {
-        return Vec::new();
-    }
     let cfg = session
         .persona_analyzer_config
         .clone()
         .unwrap_or_else(default_universal_persona_analyzer_config);
+    let is_four = is_living_mind_four_template(cfg.template_id.as_deref());
+    let state = session.resolve_branch_persona_state(leaf_id);
+    if !is_four && state.entries.is_empty() {
+        return Vec::new();
+    }
+    if is_four && session.mind_journal.is_none() && state.entries.is_empty() {
+        return Vec::new();
+    }
 
     let restricted_scope = scope.filter(|s| s.restricted);
+    let mut hits = Vec::new();
+    let mut suppressed_legacy_actor_keys: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+
+    if is_four {
+        if let Some(ref journal) = session.mind_journal {
+            let ancestor_ids: Vec<String> = session
+                .path_node_refs(leaf_id)
+                .into_iter()
+                .map(|n| n.id.clone())
+                .collect();
+            let restricted = restricted_scope.is_some();
+            let presence_known = restricted_scope.map(|s| s.presence_known).unwrap_or(true);
+            let mut present_keys: Vec<String> = Vec::new();
+            if let Some(s) = restricted_scope {
+                present_keys.extend(s.present_actor_keys.iter().cloned());
+                present_keys.extend(s.present_actor_names.iter().cloned());
+            }
+
+            let cues = project_living_mind_prompt_cues(
+                journal,
+                &ancestor_ids,
+                restricted,
+                &present_keys,
+                presence_known,
+                DEFAULT_LIVING_MIND_CUE_MAX_CHARS,
+            );
+            suppressed_legacy_actor_keys = collect_mind_journal_actor_keys(journal, &cues);
+
+            let depth = cfg.kv_safe_depth as usize;
+            let position = crate::domain::stage::LorebookPosition::AtDepth;
+            for (idx, (header, body)) in cues.into_iter().enumerate() {
+                let h = header.trim();
+                let b = body.trim();
+                if h.is_empty() || b.is_empty() {
+                    continue;
+                }
+                hits.push(AttributedLoreHit {
+                    worldbook_name: "四元意识投影".into(),
+                    hit: crate::domain::stage::LorebookMatch {
+                        id: format!("__elaina_living_mind_cue_{idx}__"),
+                        name: h.to_string(),
+                        content: format!("{h}\n{b}"),
+                        priority: 12,
+                        order: 78 + idx as i32,
+                        position,
+                        depth,
+                        role: PromptRole::System,
+                        outlet_name: None,
+                        score: 1.0,
+                        matched_by_keyword: false,
+                        matched_by_semantic: false,
+                        matched_by_recursion: false,
+                        matched_by_sticky: false,
+                        constant: true,
+                    },
+                });
+            }
+        }
+    }
 
     let mut scan_corpus = String::new();
     for line in recent_turn_texts.iter().rev().take(6) {
@@ -2346,7 +2463,6 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
     scan_corpus.push_str(user_text);
     let scan_lc = scan_corpus.to_ascii_lowercase();
 
-    let mut hits = Vec::new();
     for entry in &state.entries {
         if !entry.enabled
             || (entry.content.trim().is_empty()
@@ -2380,6 +2496,39 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
             entry.title.trim()
         };
 
+        // Avoid projecting BOTH generations for any actor already managed by `mind_journal`.
+        if is_four && !suppressed_legacy_actor_keys.is_empty() {
+            if let Some(ref mind) = entry.ontology_mind {
+                let actor_name = if !mind.character_name.trim().is_empty() {
+                    mind.character_name.as_str()
+                } else {
+                    header
+                };
+                if actor_matches_key_set(actor_name, &suppressed_legacy_actor_keys) {
+                    continue;
+                }
+            } else {
+                let mut owner_candidates: Vec<&str> = Vec::new();
+                if let Some(tid_actor) = entry.task_id.strip_prefix("ontology_npc::") {
+                    if !tid_actor.trim().is_empty() {
+                        owner_candidates.push(tid_actor.trim());
+                    }
+                }
+                if !is_generic_dossier_title(&entry.title) {
+                    owner_candidates.push(entry.title.trim());
+                }
+                if !is_generic_dossier_title(&entry.output_key) {
+                    owner_candidates.push(entry.output_key.trim());
+                }
+                if owner_candidates
+                    .iter()
+                    .any(|owner| actor_matches_key_set(owner, &suppressed_legacy_actor_keys))
+                {
+                    continue;
+                }
+            }
+        }
+
         let formatted_content = if let Some(s) = restricted_scope {
             if !s.presence_known {
                 // Presence unknown -> restricted mode falls back to public cues only.
@@ -2401,7 +2550,14 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
                 if !parsed_cards.is_empty() {
                     let surviving: Vec<String> = parsed_cards
                         .iter()
-                        .filter(|m| actor_matches_visibility_scope(&m.character_name, s))
+                        .filter(|m| {
+                            actor_matches_visibility_scope(&m.character_name, s)
+                                && !(is_four
+                                    && actor_matches_key_set(
+                                        &m.character_name,
+                                        &suppressed_legacy_actor_keys,
+                                    ))
+                        })
                         .map(format_ontology_mind_for_prompt)
                         .collect();
                     if surviving.is_empty() {
@@ -2413,7 +2569,14 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
                     if !actor_blocks.is_empty() {
                         let surviving: Vec<&str> = actor_blocks
                             .iter()
-                            .filter(|(actor, _)| actor_matches_visibility_scope(actor, s))
+                            .filter(|(actor, _)| {
+                                actor_matches_visibility_scope(actor, s)
+                                    && !(is_four
+                                        && actor_matches_key_set(
+                                            actor,
+                                            &suppressed_legacy_actor_keys,
+                                        ))
+                            })
                             .map(|(_, body)| body.as_str())
                             .collect();
                         if surviving.is_empty() {
@@ -2463,6 +2626,47 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
             }
         } else if let Some(ref mind) = entry.ontology_mind {
             format_ontology_mind_for_prompt(mind)
+        } else if is_four && !suppressed_legacy_actor_keys.is_empty() {
+            // In omniscient mode under `living_mind_four`, strip multi-actor legacy blocks for
+            // actors already projected from `mind_journal` so neither generation duplicates.
+            let parsed_cards = parse_ontology_npc_cards(&entry.content, "");
+            if !parsed_cards.is_empty() {
+                let surviving: Vec<String> = parsed_cards
+                    .iter()
+                    .filter(|m| {
+                        !actor_matches_key_set(&m.character_name, &suppressed_legacy_actor_keys)
+                    })
+                    .map(format_ontology_mind_for_prompt)
+                    .collect();
+                if surviving.is_empty() {
+                    continue;
+                }
+                surviving.join("\n\n")
+            } else {
+                let actor_blocks = split_multi_actor_dossier_blocks(&entry.content);
+                if !actor_blocks.is_empty() {
+                    let surviving: Vec<&str> = actor_blocks
+                        .iter()
+                        .filter(|(actor, _)| {
+                            !actor_matches_key_set(actor, &suppressed_legacy_actor_keys)
+                        })
+                        .map(|(_, body)| body.as_str())
+                        .collect();
+                    if surviving.is_empty() {
+                        continue;
+                    }
+                    let joined = surviving.join("\n\n");
+                    if header.is_empty() {
+                        joined
+                    } else {
+                        format!("[动态人设档案 · {header}]\n{joined}")
+                    }
+                } else if header.is_empty() {
+                    entry.content.trim().to_string()
+                } else {
+                    format!("[动态人设档案 · {header}]\n{}", entry.content.trim())
+                }
+            }
         } else if header.is_empty() {
             entry.content.trim().to_string()
         } else {
@@ -2835,6 +3039,525 @@ fn build_combined_deep_analyzer_messages(
             prev_blocks.join("\n\n")
         ));
     }
+    user_sections.push(format!(
+        "### 最新增量剧情（共 {} 幕）\n{}",
+        incremental_turns.len(),
+        incremental_turns.join("\n\n")
+    ));
+
+    vec![
+        json!({ "role": "system", "content": sys_parts.join("\n\n") }),
+        json!({ "role": "user", "content": user_sections.join("\n\n") }),
+    ]
+}
+
+fn is_player_name_for_mind(raw: &str, player_names: &[&str]) -> bool {
+    let key = normalize_ontology_npc_key(raw);
+    if key.is_empty() {
+        return false;
+    }
+    for &builtin in &["user", "{{user}}", "玩家", "主角(玩家)", "主角（玩家）"] {
+        if key == normalize_ontology_npc_key(builtin) {
+            return true;
+        }
+    }
+    player_names
+        .iter()
+        .any(|p| {
+            let pk = normalize_ontology_npc_key(p);
+            !pk.is_empty() && pk == key
+        })
+}
+
+fn sanitize_evidence_id_suffix(raw: &str, fallback_idx: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(48));
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            if out.len() < 48 {
+                out.push(ch);
+            }
+        } else if !out.ends_with('_') && out.len() < 48 {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        format!("item_{fallback_idx}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn merge_seeded_actors_and_evidence(
+    journal: &mut TheaterMindJournal,
+    seeded_actors: &[TheaterMindActorRef],
+    seeded_evidence: &[TheaterMindEvidenceRef],
+    player_names: &[&str],
+) {
+    for actor in seeded_actors {
+        if is_player_name_for_mind(&actor.canonical_name, player_names)
+            || is_player_name_for_mind(&actor.actor_id, player_names)
+        {
+            continue;
+        }
+        let target_key = normalize_ontology_npc_key(&actor.canonical_name);
+        let exists = journal.actors.iter().any(|existing| {
+            existing.actor_id == actor.actor_id
+                || (!target_key.is_empty()
+                    && (normalize_ontology_npc_key(&existing.canonical_name) == target_key
+                        || existing
+                            .aliases
+                            .iter()
+                            .any(|a| normalize_ontology_npc_key(a) == target_key)))
+        });
+        if !exists {
+            journal.actors.push(actor.clone());
+        }
+    }
+    for ev in seeded_evidence {
+        if !journal.evidence.iter().any(|existing| existing.id == ev.id) {
+            journal.evidence.push(ev.clone());
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn seed_living_mind_actors_and_evidence(
+    session: &TheaterSession,
+    card: &CharacterCard,
+    worldbooks: &[Worldbook],
+    branch_nodes: &[&TheaterStoryNode],
+    resolved_leaf_id: &str,
+    branch_state: &TheaterBranchPersonaState,
+    task: &TheaterPersonaAnalyzerTask,
+    fp: &TheaterPersonaFormatProtection,
+    incremental_turns: &[String],
+    player_names: &[&str],
+) -> (Vec<TheaterMindActorRef>, Vec<TheaterMindEvidenceRef>) {
+    let existing_journal = session.mind_journal.as_ref();
+    let existing_non_player_count = existing_journal
+        .map(|j| {
+            j.actors
+                .iter()
+                .filter(|a| {
+                    !is_player_name_for_mind(&a.canonical_name, player_names)
+                        && !is_player_name_for_mind(&a.actor_id, player_names)
+                })
+                .count()
+        })
+        .unwrap_or(0);
+
+    let mut seeded_actors: Vec<TheaterMindActorRef> = Vec::new();
+    let mut seen_actor_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some(j) = existing_journal {
+        for a in &j.actors {
+            let k1 = normalize_ontology_npc_key(&a.canonical_name);
+            if !k1.is_empty() {
+                seen_actor_keys.insert(k1);
+            }
+            let k2 = normalize_ontology_npc_key(&a.actor_id);
+            if !k2.is_empty() {
+                seen_actor_keys.insert(k2);
+            }
+            for al in &a.aliases {
+                let ka = normalize_ontology_npc_key(al);
+                if !ka.is_empty() {
+                    seen_actor_keys.insert(ka);
+                }
+            }
+        }
+    }
+
+    let max_new_actors = 3usize.saturating_sub(existing_non_player_count);
+    let mut try_push_actor = |raw_name: &str, source: &str, author_entity_id: Option<String>| {
+        if seeded_actors.len() >= max_new_actors {
+            return;
+        }
+        let cleaned = clean_dossier_actor_label(raw_name);
+        let canonical = cleaned.trim();
+        if canonical.is_empty()
+            || is_generic_dossier_title(canonical)
+            || is_player_name_for_mind(canonical, player_names)
+        {
+            return;
+        }
+        let key = normalize_ontology_npc_key(canonical);
+        if key.is_empty() || !seen_actor_keys.insert(key.clone()) {
+            return;
+        }
+        seeded_actors.push(TheaterMindActorRef {
+            actor_id: format!("actor_{key}"),
+            author_entity_id,
+            canonical_name: canonical.to_string(),
+            aliases: Vec::new(),
+            source: source.to_string(),
+            first_seen_node_id: Some(resolved_leaf_id.to_string()),
+        });
+    };
+
+    // 1. Present / known NPCs from branch universal state (if any).
+    let univ_state = session.resolve_branch_universal_state(Some(resolved_leaf_id));
+    for ch in univ_state.characters.iter().filter(|c| c.present) {
+        try_push_actor(&ch.name, "universal_state", Some(ch.id.clone()));
+    }
+    for ch in univ_state.characters.iter().filter(|c| !c.present) {
+        try_push_actor(&ch.name, "universal_state", Some(ch.id.clone()));
+    }
+
+    // 2. Existing ontology_mind entries on branch (if migrating into living_mind_four).
+    for entry in &branch_state.entries {
+        if let Some(ref mind) = entry.ontology_mind {
+            try_push_actor(&mind.character_name, "ontology_dossier", None);
+        }
+    }
+
+    // 3. Active matched actor-profile lorebook entries.
+    let recent_lc = incremental_turns.join("\n").to_ascii_lowercase();
+    let mut lore_actor_names: Vec<(String, String)> = Vec::new();
+    for entry in card
+        .lorebook
+        .iter()
+        .chain(worldbooks.iter().flat_map(|wb| wb.entries.iter()))
+    {
+        if !entry.enabled
+            || is_lore_entry_meta_or_ui_noise(&entry.name, &entry.content)
+            || is_player_profile_entry(entry, player_names)
+        {
+            continue;
+        }
+        let cleaned_body = clean_lore_entry_preserving_paragraphs(&entry.content);
+        if cleaned_body.is_empty() {
+            continue;
+        }
+        let bucket = classify_lore_section_bucket(&entry.name, &entry.keys, &cleaned_body, &[]);
+        if bucket != LoreSectionBucket::ActorProfile {
+            continue;
+        }
+        let matched = entry.constant || lore_entry_matches_context(entry, &recent_lc);
+        if !matched {
+            continue;
+        }
+        let candidate_label = entry
+            .keys
+            .iter()
+            .find(|k| {
+                let c = clean_dossier_actor_label(k);
+                c.chars().count() >= 2 && !is_player_name_for_mind(&c, player_names)
+            })
+            .cloned()
+            .unwrap_or_else(|| entry.name.clone());
+        lore_actor_names.push((candidate_label, entry.id.clone()));
+    }
+    let card_name_key = normalize_ontology_npc_key(&card.name);
+    let any_actor_matches_card = !card_name_key.is_empty()
+        && lore_actor_names
+            .iter()
+            .any(|(n, _)| normalize_ontology_npc_key(n) == card_name_key);
+    let ensemble_title = is_ensemble_card_title(
+        &card.name,
+        lore_actor_names.len() + existing_non_player_count,
+        any_actor_matches_card,
+    );
+
+    if !ensemble_title {
+        try_push_actor(&card.name, "card", Some(card.id.clone()));
+    }
+    for (name, eid) in lore_actor_names {
+        try_push_actor(&name, "lorebook", Some(eid));
+    }
+
+    // Seed grounded evidence refs (recent branch nodes + card bio + matched lorebook entries).
+    let mut seeded_evidence: Vec<TheaterMindEvidenceRef> = Vec::new();
+    let mut seen_ev_ids: std::collections::HashSet<String> = existing_journal
+        .map(|j| j.evidence.iter().map(|e| e.id.clone()).collect())
+        .unwrap_or_default();
+
+    let recent_nodes_start = branch_nodes.len().saturating_sub(8);
+    for node in &branch_nodes[recent_nodes_start..] {
+        let ev_id = format!("ev_node_{}", node.id);
+        if !seen_ev_ids.insert(ev_id.clone()) {
+            continue;
+        }
+        let raw_ai = node
+            .stage_turn
+            .raw_output
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| {
+                node.stage_turn
+                    .beats
+                    .iter()
+                    .map(|b| b.display_text.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+        let cleaned_ai = clean_turn_for_persona_analysis(&raw_ai, task, fp);
+        let excerpt_raw = match (
+            node.user_input.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            cleaned_ai.trim().is_empty(),
+        ) {
+            (Some(u), false) => format!("{u} / {}", cleaned_ai.trim()),
+            (Some(u), true) => u.to_string(),
+            (None, false) => cleaned_ai,
+            (None, true) => String::new(),
+        };
+        let source_rev = super::universal_state::story_node_content_fingerprint(session, &node.id)
+            .map(|f| f.to_string())
+            .unwrap_or_else(|| "1".into());
+        seeded_evidence.push(TheaterMindEvidenceRef {
+            id: ev_id,
+            kind: "scene".into(),
+            source_id: format!("node:{}", node.id),
+            source_revision: source_rev,
+            node_id: Some(node.id.clone()),
+            scope: "scene".into(),
+            owner: card.name.clone(),
+            excerpt: trim_chars_with_ellipsis(&excerpt_raw, 140),
+            invalidated: false,
+        });
+    }
+
+    if !card.description.trim().is_empty() && seen_ev_ids.insert("ev_card_bio".into()) {
+        let cleaned_desc = clean_lore_entry_preserving_paragraphs(&card.description);
+        seeded_evidence.push(TheaterMindEvidenceRef {
+            id: "ev_card_bio".into(),
+            kind: "card".into(),
+            source_id: format!("card:{}", card.id),
+            source_revision: if card.character_version.trim().is_empty() {
+                "1".into()
+            } else {
+                card.character_version.clone()
+            },
+            node_id: None,
+            scope: "card".into(),
+            owner: card.name.clone(),
+            excerpt: trim_chars_with_ellipsis(&cleaned_desc, 140),
+            invalidated: false,
+        });
+    }
+
+    let mut lore_ev_count = 0usize;
+    for (idx, entry) in card
+        .lorebook
+        .iter()
+        .chain(worldbooks.iter().flat_map(|wb| wb.entries.iter()))
+        .enumerate()
+    {
+        if lore_ev_count >= 6 {
+            break;
+        }
+        if !entry.enabled
+            || is_lore_entry_meta_or_ui_noise(&entry.name, &entry.content)
+            || is_player_profile_entry(entry, player_names)
+        {
+            continue;
+        }
+        if !entry.constant && !lore_entry_matches_context(entry, &recent_lc) {
+            continue;
+        }
+        let cleaned_body = clean_lore_entry_preserving_paragraphs(&entry.content);
+        if cleaned_body.is_empty() {
+            continue;
+        }
+        let ev_id = format!("ev_lore_{}", sanitize_evidence_id_suffix(&entry.id, idx));
+        if !seen_ev_ids.insert(ev_id.clone()) {
+            continue;
+        }
+        seeded_evidence.push(TheaterMindEvidenceRef {
+            id: ev_id,
+            kind: "lorebook".into(),
+            source_id: format!("lorebook:{}", entry.id),
+            source_revision: "1".into(),
+            node_id: None,
+            scope: "lorebook".into(),
+            owner: entry.name.clone(),
+            excerpt: trim_chars_with_ellipsis(&cleaned_body, 140),
+            invalidated: false,
+        });
+        lore_ev_count += 1;
+    }
+
+    (seeded_actors, seeded_evidence)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_living_mind_four_analyzer_messages(
+    task: &TheaterPersonaAnalyzerTask,
+    card: &CharacterCard,
+    persona: &UserPersona,
+    worldbooks: &[Worldbook],
+    working_journal: &TheaterMindJournal,
+    ancestor_node_ids: &[String],
+    latest_stat_data: Option<&Value>,
+    commitments_summary: &str,
+    lore_context: &str,
+    memory_context: &str,
+    incremental_turns: &[String],
+    player_names: &[&str],
+) -> Vec<Value> {
+    let mut prompt = resolve_task_prompt_template(task, card, worldbooks);
+    prompt = prompt
+        .replace("{{char}}", &card.name)
+        .replace("{{user}}", &persona.name);
+
+    let sys_parts = vec![
+        NEUTRAL_LITERARY_ANALYSIS_FRAMING.to_string(),
+        prompt,
+        build_npc_target_discipline_block(&card.name, &persona.name),
+        "【JSON 输出硬约束】仅输出一个合法 JSON 对象（不要任何前后解释、不要思考过程、不要多余注释）。每个 actor 的 actorId 与 baseRevision 必须严格与下方「已注册目标角色」一致，所有 evidenceIds 必须取自下方「可引用有效证据列表」。".to_string(),
+    ];
+
+    let mut user_sections = vec![build_role_identity_section(&card.name, &persona.name)];
+    let card_desc: String = card.description.chars().take(2400).collect();
+    if !card_desc.trim().is_empty() {
+        user_sections.push(format!("### 角色核心设定（{}）\n{}", card.name, card_desc.trim()));
+    }
+    if !card.personality.trim().is_empty() {
+        let pers: String = card.personality.chars().take(800).collect();
+        user_sections.push(format!("### 性格基线\n{}", pers.trim()));
+    }
+    if !lore_context.trim().is_empty() {
+        user_sections.push(format!(
+            "### 角色与世界书设定（分区锚定）\n{}",
+            lore_context.trim()
+        ));
+    }
+    if !memory_context.trim().is_empty() {
+        user_sections.push(format!(
+            "### 客观前情与记忆台账\n{}",
+            memory_context.trim()
+        ));
+    }
+    if task.read_chat_vars {
+        if let Some(stat) = latest_stat_data {
+            if let Ok(pretty) = serde_json::to_string(stat) {
+                let capped: String = pretty.chars().take(1600).collect();
+                if !capped.trim().is_empty() && capped != "{}" {
+                    user_sections.push(format!(
+                        "### 当前分支状态变量 (statData)\n```json\n{capped}\n```"
+                    ));
+                }
+            }
+        }
+    }
+    if !commitments_summary.trim().is_empty() {
+        let bounded: String = commitments_summary
+            .trim()
+            .chars()
+            .take(MAX_PERSONA_COMMITMENT_SUMMARY_CHARS)
+            .collect();
+        user_sections.push(format!(
+            "### 当前权威约定与角色认知台账（只读参考）\n{bounded}"
+        ));
+    }
+
+    // Current actor state replayed along active ancestor path.
+    let views = replay_mind_journal_for_path(working_journal, ancestor_node_ids, None, true);
+    let mut actor_lines = Vec::new();
+    for view in views {
+        if is_player_name_for_mind(&view.actor.canonical_name, player_names)
+            || is_player_name_for_mind(&view.actor.actor_id, player_names)
+        {
+            continue;
+        }
+        let mut block = format!(
+            "- actorId=\"{}\" | 角色名={} | baseRevision={}",
+            view.actor.actor_id, view.actor.canonical_name, view.revision
+        );
+        if !view.actor.aliases.is_empty() {
+            block.push_str(&format!(" | 别名={}", view.actor.aliases.join("/")));
+        }
+        let active_claims: Vec<String> = view
+            .claims
+            .iter()
+            .filter(|c| c.active)
+            .take(8)
+            .map(|c| {
+                let lock_tag = if c.manual_lock { "[LOCKED]" } else { "" };
+                let tension_tag = if c.unresolved_counterexamples.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (反例:{})", c.unresolved_counterexamples.len())
+                };
+                format!(
+                    "  * claim[{}]({:?}/{:?}{}): {}{}",
+                    c.id, c.axis, c.stability, lock_tag, c.text, tension_tag
+                )
+            })
+            .collect();
+        if !active_claims.is_empty() {
+            block.push('\n');
+            block.push_str(&active_claims.join("\n"));
+        }
+        let active_beliefs: Vec<String> = view
+            .beliefs
+            .iter()
+            .filter(|b| b.superseded_by.is_none())
+            .take(6)
+            .map(|b| {
+                format!(
+                    "  * belief[{}](fact={}, {:?}): {}",
+                    b.id, b.fact_ref, b.level, b.believed_detail
+                )
+            })
+            .collect();
+        if !active_beliefs.is_empty() {
+            block.push('\n');
+            block.push_str(&active_beliefs.join("\n"));
+        }
+        let pending_events: Vec<String> = view
+            .events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.status,
+                    TheaterMindEventStatus::Proposed | TheaterMindEventStatus::NeedsReview
+                )
+            })
+            .take(3)
+            .map(|e| format!("  * pendingEvent[{}]: {}", e.id, e.failing_assumption))
+            .collect();
+        if !pending_events.is_empty() {
+            block.push('\n');
+            block.push_str(&pending_events.join("\n"));
+        }
+        actor_lines.push(block);
+    }
+    if !actor_lines.is_empty() {
+        user_sections.push(format!(
+            "### 已注册目标角色与当前四元意识状态（严禁修改已标记 [LOCKED] 的主张）\n{}",
+            actor_lines.join("\n")
+        ));
+    }
+
+    // Valid on-branch & global evidence list.
+    let anc_set: std::collections::HashSet<&str> =
+        ancestor_node_ids.iter().map(String::as_str).collect();
+    let ev_lines: Vec<String> = working_journal
+        .evidence
+        .iter()
+        .filter(|e| {
+            !e.invalidated
+                && e.node_id
+                    .as_deref()
+                    .map(|nid| anc_set.contains(nid))
+                    .unwrap_or(true)
+        })
+        .take(24)
+        .map(|e| {
+            let nid = e.node_id.as_deref().unwrap_or("-");
+            format!("- {} ({}, node={}): {}", e.id, e.kind, nid, e.excerpt)
+        })
+        .collect();
+    if !ev_lines.is_empty() {
+        user_sections.push(format!(
+            "### 可引用有效证据列表（evidenceIds 必须严格引用下列 ID）\n{}",
+            ev_lines.join("\n")
+        ));
+    }
+
     user_sections.push(format!(
         "### 最新增量剧情（共 {} 幕）\n{}",
         incremental_turns.len(),
@@ -3942,6 +4665,282 @@ impl TheaterManager {
             true
         };
 
+        // Guarded Single-Call `living_mind_four` Joint Analyzer Pipeline:
+        // - Executes AT MOST ONE joint LLM call per due cycle (zero per-actor calls,
+        //   zero silent retry loops, zero fallback to another template on parse failure).
+        // - Parses strictly via `parse_living_mind_analyzer_json`.
+        // - On LLM or parse failure: records `journal.last_error`, preserves last good state,
+        //   and does NOT advance bookmarks or overwrite anything.
+        // - Under commit lock: validates ancestor path & source fingerprint, seeds eligible
+        //   NPC actors/evidence, and applies per-actor deltas independently via
+        //   `validate_and_apply_analyzer_delta`.
+        if is_living_mind_four_template(analyzer_cfg.template_id.as_deref()) {
+            let task = &tasks_to_run[0];
+            let ancestor_node_ids: Vec<String> =
+                branch_nodes.iter().map(|n| n.id.clone()).collect();
+            let raw_bm = branch_state
+                .task_bookmarks
+                .get(&task.id)
+                .map(String::as_str);
+            let eff_bm = if !due_only && raw_bm == Some(resolved_leaf_id.as_str()) {
+                None
+            } else {
+                raw_bm
+            };
+            let incremental_turns = collect_incremental_branch_turns(
+                &branch_nodes,
+                eff_bm,
+                task,
+                &analyzer_cfg.format_protection,
+                &card.name,
+                &persona.name,
+            );
+            if incremental_turns.is_empty() {
+                return Ok(json!({
+                    "ok": true,
+                    "session": serialize_session_for_ipc(&session)?,
+                    "ranCount": 0,
+                    "updatedEntries": [],
+                }));
+            }
+
+            let lore_context = build_character_lore_context_with_provenance(
+                &card,
+                &worldbooks,
+                &incremental_turns,
+                MAX_PERSONA_LORE_CONTEXT_CHARS,
+                Some(&grounding_opts),
+            );
+            let (seeded_actors, seeded_evidence) = seed_living_mind_actors_and_evidence(
+                &session,
+                &card,
+                &worldbooks,
+                &branch_nodes,
+                &resolved_leaf_id,
+                &branch_state,
+                task,
+                &analyzer_cfg.format_protection,
+                &incremental_turns,
+                &player_name_filters,
+            );
+
+            let mut working_journal = session.mind_journal.clone().unwrap_or_default();
+            merge_seeded_actors_and_evidence(
+                &mut working_journal,
+                &seeded_actors,
+                &seeded_evidence,
+                &player_name_filters,
+            );
+
+            let run_label = "四元意识 · 联合增量推演";
+            emit_persona_analyzer_event(
+                event_bus,
+                session_id,
+                "running",
+                Some(run_label),
+                None,
+            );
+
+            let mut four_messages = build_living_mind_four_analyzer_messages(
+                task,
+                &card,
+                &persona,
+                &worldbooks,
+                &working_journal,
+                &ancestor_node_ids,
+                latest_stat_data,
+                &commitments_summary,
+                &lore_context,
+                &memory_context,
+                &incremental_turns,
+                &player_name_filters,
+            );
+            apply_sidecar_preset_framing(&mut four_messages, &preset_framing);
+            let framed_messages = ensure_neutral_analysis_framing(&four_messages);
+
+            let mut sampling = crate::domain::stage::SamplingParams::default();
+            sampling.temperature = Some(0.25);
+            sampling.max_tokens = Some(4096);
+
+            let record_four_error = |err_msg: &str| {
+                let mut catalog = self.lock_catalog();
+                if let Some(target) = catalog.sessions.get_mut(session_id) {
+                    target.ensure_story_tree();
+                    let live_fp = super::universal_state::story_node_content_fingerprint(
+                        target,
+                        &resolved_leaf_id,
+                    );
+                    let stale = live_fp.is_none()
+                        || source_fingerprint.is_some_and(|exp| live_fp != Some(exp));
+                    if !stale {
+                        let journal = target
+                            .mind_journal
+                            .get_or_insert_with(TheaterMindJournal::default);
+                        journal.last_error = Some(err_msg.to_string());
+                        target.updated_at = Utc::now().to_rfc3339();
+                        let _ = self.save_single_session(&mut catalog, session_id);
+                    }
+                }
+            };
+
+            // Strictly ONE joint LLM call per cycle (no retry loop, no fallback template).
+            let raw_clean = match call_llm_streaming_with_timeout(
+                &client,
+                &model_name,
+                &framed_messages,
+                &sampling,
+            )
+            .await
+            .and_then(|raw| validate_sidecar_output(&raw))
+            {
+                Ok(text) => text,
+                Err(err) => {
+                    let msg = err.to_string();
+                    record_four_error(&msg);
+                    emit_persona_analyzer_event(
+                        event_bus,
+                        session_id,
+                        "error",
+                        Some(run_label),
+                        Some(&msg),
+                    );
+                    return Err(err);
+                }
+            };
+
+            let request_id = new_protocol_id("mind_req");
+            let source_fp_str = source_fingerprint.map(|fp| fp.to_string());
+            let parsed_deltas = match parse_living_mind_analyzer_json(
+                &raw_clean,
+                &resolved_leaf_id,
+                &request_id,
+                source_fp_str.clone(),
+            ) {
+                Ok(deltas) => deltas,
+                Err(parse_err) => {
+                    record_four_error(&parse_err);
+                    emit_persona_analyzer_event(
+                        event_bus,
+                        session_id,
+                        "error",
+                        Some(run_label),
+                        Some(&parse_err),
+                    );
+                    return Err(AppError::Parse(parse_err));
+                }
+            };
+
+            // Under commit lock: re-read session, validate ancestor path & source fingerprint,
+            // seed actors/evidence, and commit per-actor deltas independently.
+            let (updated_session, applied_count, rejected_reasons) = {
+                let mut catalog = self.lock_catalog();
+                let target = catalog.sessions.get_mut(session_id).ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+                target.ensure_story_tree();
+
+                let live_fp = super::universal_state::story_node_content_fingerprint(
+                    target,
+                    &resolved_leaf_id,
+                );
+                let live_ancestor_ids: Vec<String> = target
+                    .path_node_refs(Some(&resolved_leaf_id))
+                    .into_iter()
+                    .map(|n| n.id.clone())
+                    .collect();
+                let on_path = live_ancestor_ids.iter().any(|id| id == &resolved_leaf_id);
+                let stale = !on_path
+                    || live_fp.is_none()
+                    || source_fingerprint.is_some_and(|exp| live_fp != Some(exp));
+                if stale {
+                    return Ok(json!({
+                        "ok": true,
+                        "session": serialize_session_for_ipc(target)?,
+                        "ranCount": 0,
+                        "updatedEntries": [],
+                    }));
+                }
+
+                let journal = target
+                    .mind_journal
+                    .get_or_insert_with(TheaterMindJournal::default);
+                merge_seeded_actors_and_evidence(
+                    journal,
+                    &seeded_actors,
+                    &seeded_evidence,
+                    &player_name_filters,
+                );
+
+                let total_parsed = parsed_deltas.len();
+                let mut applied_count = 0usize;
+                let mut duplicate_count = 0usize;
+                let mut rejected_reasons: Vec<String> = Vec::new();
+                for actor_delta in parsed_deltas {
+                    let aid = actor_delta.actor_id.clone();
+                    match validate_and_apply_analyzer_delta(
+                        journal,
+                        &live_ancestor_ids,
+                        &resolved_leaf_id,
+                        source_fp_str.as_deref(),
+                        &player_name_filters,
+                        actor_delta,
+                    ) {
+                        Ok(true) => applied_count += 1,
+                        Ok(false) => duplicate_count += 1,
+                        Err(reason) => rejected_reasons.push(format!("{aid}: {reason}")),
+                    }
+                }
+
+                if rejected_reasons.is_empty() {
+                    journal.last_error = None;
+                } else {
+                    journal.last_error = Some(rejected_reasons.join("；"));
+                }
+                let journal_last_error = journal.last_error.clone();
+
+                let should_advance_bookmark =
+                    total_parsed == 0 || applied_count > 0 || duplicate_count > 0;
+                if should_advance_bookmark {
+                    let now_ts = unix_now_secs();
+                    let mut latest_bstate =
+                        target.resolve_branch_persona_state(Some(&resolved_leaf_id));
+                    for t in &tasks_to_run {
+                        latest_bstate
+                            .task_bookmarks
+                            .insert(t.id.clone(), resolved_leaf_id.clone());
+                    }
+                    latest_bstate.last_run_at = Some(now_ts);
+                    latest_bstate.last_error = journal_last_error;
+                    target.set_branch_persona_state(&resolved_leaf_id, latest_bstate);
+                }
+
+                target.updated_at = Utc::now().to_rfc3339();
+                let cloned = target.clone();
+                self.save_single_session(&mut catalog, session_id)?;
+                (cloned, applied_count, rejected_reasons)
+            };
+
+            emit_persona_analyzer_event(
+                event_bus,
+                session_id,
+                "done",
+                Some(run_label),
+                if rejected_reasons.is_empty() {
+                    None
+                } else {
+                    Some("partial_actor_rejection")
+                },
+            );
+
+            return Ok(json!({
+                "ok": true,
+                "session": serialize_session_for_ipc(&updated_session)?,
+                "ranCount": applied_count,
+                "rejectedActors": rejected_reasons,
+                "updatedEntries": [],
+            }));
+        }
+
         // Unified Per-NPC Ontology（「是论」）Consciousness Pipeline for `living_mind_lite`
         // and `living_mind_deep`: produces one independent 4-axis card per major NPC in a
         // single grounded LLM call (with Worldbook + Chronicle + Memory Tables + recent turns).
@@ -4505,6 +5504,166 @@ impl TheaterManager {
                 );
             }
         });
+    }
+
+    /// Read paginated branch-local Four-Part Living Mind history and inspection view.
+    ///
+    /// When `director_mode == false`, strictly omits `director_only` / `ImplicitHypothesis`
+    /// interpretations, pending unconfirmed event proposals, and internal sync conflicts.
+    pub fn get_mind_history(
+        &self,
+        session_id: &str,
+        leaf_id: Option<&str>,
+        actor_id: Option<&str>,
+        director_mode: bool,
+        cursor: usize,
+        limit: usize,
+    ) -> Result<TheaterMindHistoryPage> {
+        let mut catalog = self.lock_catalog();
+        let mut session = catalog
+            .sessions
+            .get_cloned(session_id)
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
+        drop(catalog);
+        session.ensure_story_tree();
+
+        let requested_leaf = leaf_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(req_leaf) = requested_leaf {
+            if !session.story_nodes.iter().any(|n| n.id == req_leaf) {
+                return Err(AppError::NotFound(format!(
+                    "Story node '{req_leaf}' not found in session '{session_id}'"
+                )));
+            }
+        }
+        let resolved_leaf_id = requested_leaf
+            .map(ToOwned::to_owned)
+            .or_else(|| session.active_leaf_id.clone())
+            .or_else(|| session.story_nodes.last().map(|n| n.id.clone()))
+            .unwrap_or_else(|| "__root__".to_string());
+
+        let ancestor_ids: Vec<String> = session
+            .path_node_refs(Some(&resolved_leaf_id))
+            .into_iter()
+            .map(|n| n.id.clone())
+            .collect();
+
+        Ok(build_mind_history_page(
+            session.mind_journal.as_ref(),
+            &session.id,
+            &resolved_leaf_id,
+            &ancestor_ids,
+            actor_id,
+            director_mode,
+            cursor,
+            limit,
+        ))
+    }
+
+    /// Apply a director review action (`confirm_event`, `reject_event`, `withdraw_event`,
+    /// `lock_claim`, `unlock_claim`, `edit_claim`, `resolve_conflict`) with optimistic
+    /// concurrency (`expected_revision`), persisting the session ONLY when `result.applied == true`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn review_mind_change(
+        &self,
+        session_id: &str,
+        leaf_id: Option<&str>,
+        actor_id: &str,
+        expected_revision: u64,
+        target_id: &str,
+        review_action: TheaterMindReviewAction,
+        edited_text: Option<String>,
+        reason: Option<String>,
+    ) -> Result<TheaterMindReviewResult> {
+        let actor_id = actor_id.trim();
+        let target_id = target_id.trim();
+        if actor_id.is_empty() {
+            return Err(AppError::Parse(
+                "theater_review_mind_change requires non-empty 'actorId'".into(),
+            ));
+        }
+        if target_id.is_empty() {
+            return Err(AppError::Parse(
+                "theater_review_mind_change requires non-empty 'targetId'".into(),
+            ));
+        }
+
+        let mut catalog = self.lock_catalog();
+        let target = catalog
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Theater session '{session_id}' not found"))
+            })?;
+        target.ensure_story_tree();
+
+        let requested_leaf = leaf_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(req_leaf) = requested_leaf {
+            if !target.story_nodes.iter().any(|n| n.id == req_leaf) {
+                return Err(AppError::NotFound(format!(
+                    "Story node '{req_leaf}' not found in session '{session_id}'"
+                )));
+            }
+        }
+        let resolved_leaf_id = requested_leaf
+            .map(ToOwned::to_owned)
+            .or_else(|| target.active_leaf_id.clone())
+            .or_else(|| target.story_nodes.last().map(|n| n.id.clone()))
+            .unwrap_or_else(|| "__root__".to_string());
+
+        let ancestor_ids: Vec<String> = target
+            .path_node_refs(Some(&resolved_leaf_id))
+            .into_iter()
+            .map(|n| n.id.clone())
+            .collect();
+
+        let template_id = target
+            .persona_analyzer_config
+            .as_ref()
+            .and_then(|c| c.template_id.as_deref())
+            .unwrap_or("living_mind_four")
+            .to_string();
+        let enabled = target.persona_analyzer_enabled
+            && is_living_mind_four_template(Some(&template_id));
+
+        let result = if let Some(ref mut journal) = target.mind_journal {
+            apply_director_review_action(
+                journal,
+                &ancestor_ids,
+                &resolved_leaf_id,
+                actor_id,
+                expected_revision,
+                target_id,
+                review_action,
+                edited_text,
+                reason,
+                enabled,
+                &template_id,
+            )
+        } else {
+            let mut empty = TheaterMindJournal::default();
+            apply_director_review_action(
+                &mut empty,
+                &ancestor_ids,
+                &resolved_leaf_id,
+                actor_id,
+                expected_revision,
+                target_id,
+                review_action,
+                edited_text,
+                reason,
+                enabled,
+                &template_id,
+            )
+        };
+
+        if result.applied {
+            target.updated_at = Utc::now().to_rfc3339();
+            self.save_single_session(&mut catalog, session_id)?;
+        }
+
+        Ok(result)
     }
 }
 
@@ -5421,6 +6580,151 @@ mod proxy_guard_tests {
             None,
         )
         .is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn living_mind_four_projection_bounds_depth_dedupes_legacy_and_omits_empty_discipline() {
+        use super::*;
+        use crate::domain::stage::{
+            living_mind_four_persona_analyzer_config, TheaterMindAwarenessKind, TheaterMindAxis,
+            TheaterMindDelta, TheaterMindDeltaOp, TheaterMindStabilityKind,
+            THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_bc_four_proj_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut session = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+            .expect("create session");
+        session.ensure_story_tree();
+        let leaf = session.active_leaf_id.clone().unwrap();
+
+        let mut cfg = living_mind_four_persona_analyzer_config();
+        cfg.kv_safe_depth = 3;
+        session.persona_analyzer_enabled = true;
+        session.persona_analyzer_config = Some(cfg);
+
+        // Empty journal with no legacy dossiers -> zero hits and NO discipline note!
+        session.mind_journal = Some(TheaterMindJournal::default());
+        assert!(build_persona_dossier_lorebook_hits_scoped(
+            &session,
+            Some(&leaf),
+            &[],
+            "继续",
+            None,
+        )
+        .is_empty());
+
+        // Populate `mind_journal` for 林晚 AND a conflicting legacy dossier for 林晚.
+        let mut journal = TheaterMindJournal {
+            schema_version: THEATER_MIND_JOURNAL_SCHEMA_VERSION,
+            actors: vec![TheaterMindActorRef {
+                actor_id: "actor_linwan".into(),
+                author_entity_id: None,
+                canonical_name: "林晚".into(),
+                aliases: vec![],
+                source: "card".into(),
+                first_seen_node_id: Some(leaf.clone()),
+            }],
+            evidence: vec![TheaterMindEvidenceRef {
+                id: "ev_1".into(),
+                kind: "scene".into(),
+                source_id: format!("node:{leaf}"),
+                source_revision: "1".into(),
+                node_id: Some(leaf.clone()),
+                scope: "scene".into(),
+                owner: "actor_linwan".into(),
+                excerpt: "雨夜整理旧账簿。".into(),
+                invalidated: false,
+            }],
+            ..Default::default()
+        };
+        let delta = TheaterMindDelta {
+            id: "d1".into(),
+            node_id: leaf.clone(),
+            actor_id: "actor_linwan".into(),
+            base_revision: 0,
+            revision: 0,
+            ops: vec![
+                TheaterMindDeltaOp::RecordObservation {
+                    claim_id: "c_field_1".into(),
+                    axis: TheaterMindAxis::Field,
+                    target_id: None,
+                    conditions: None,
+                    text: "新四元线索：核对账簿封蜡后再做决断".into(),
+                    basis: "scene".into(),
+                    evidence_ids: vec!["ev_1".into()],
+                    stability: TheaterMindStabilityKind::Habitual,
+                    resistance_factors: vec![],
+                },
+                TheaterMindDeltaOp::ProposeInterpretation {
+                    interpretation_id: "int_hidden".into(),
+                    hypothesis: "隐藏潜意识推测绝不应出现在正文提示词里".into(),
+                    alternatives: vec!["职业习惯".into()],
+                    support_evidence_ids: vec!["ev_1".into()],
+                    counter_evidence_ids: vec![],
+                    awareness: TheaterMindAwarenessKind::ImplicitHypothesis,
+                    director_only: true,
+                },
+            ],
+            request_id: "req_proj_1".into(),
+            origin: "analyzer".into(),
+            source_fingerprint: None,
+            created_at: 100,
+        };
+        assert_eq!(
+            validate_and_apply_analyzer_delta(&mut journal, &[leaf.clone()], &leaf, None, &[], delta),
+            Ok(true)
+        );
+        session.mind_journal = Some(journal);
+
+        // Seed duplicate legacy dossier for 林晚 -> MUST be suppressed!
+        let mut legacy_state = TheaterBranchPersonaState::default();
+        legacy_state.entries.push(TheaterPersonaDossierEntry {
+            id: "legacy_linwan".into(),
+            task_id: "ontology_npc::林晚".into(),
+            output_key: "林晚".into(),
+            title: "林晚".into(),
+            content: "旧一代重复档案内容不应与四元投影并存".into(),
+            extra_keys: vec![],
+            group: "active".into(),
+            enabled: true,
+            constant: true,
+            depth_override: None,
+            order: 78,
+            updated_at: 50,
+            source_node_id: Some(leaf.clone()),
+            sanitized_hits: 0,
+            ontology_mind: Some(TheaterOntologyMind {
+                character_name: "林晚".into(),
+                presence: "present".into(),
+                core_being: "旧一代重复档案内容不应与四元投影并存".into(),
+                situational_lens: String::new(),
+                being_for_others: String::new(),
+                becoming: String::new(),
+            }),
+        });
+        session.set_branch_persona_state(&leaf, legacy_state);
+
+        let hits = build_persona_dossier_lorebook_hits_scoped(
+            &session,
+            Some(&leaf),
+            &[],
+            "继续",
+            None,
+        );
+        assert_eq!(hits.len(), 1, "must emit exactly 1 cue hit without duplicating legacy dossier");
+        assert_eq!(hits[0].hit.depth, 3, "must honor configured kv_safe_depth");
+        assert!(hits[0].hit.content.contains("[意识演出纪律]"));
+        assert!(hits[0].hit.content.contains("新四元线索：核对账簿封蜡后再做决断"));
+        assert!(!hits[0].hit.content.contains("旧一代重复档案内容"));
+        assert!(!hits[0].hit.content.contains("隐藏潜意识推测绝不应出现在正文提示词里"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

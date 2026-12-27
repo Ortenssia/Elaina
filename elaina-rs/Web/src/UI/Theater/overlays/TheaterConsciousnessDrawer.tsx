@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import type {
   TheaterPersonaAnalyzerConfig,
   TheaterPersonaDossierGroup,
@@ -39,6 +39,10 @@ export interface TheaterConsciousnessDrawerProps {
  * Standalone slide-over drawer for the Theater Consciousness Engine (`意识`).
  * Mirrors `TheaterNotesDrawer` geometry and adaptive dark/parchment styling via
  * `.parchment-page.theater-subpanel`.
+ *
+ * Director Mode (spoiler-gated) is kept strictly local to the drawer and
+ * automatically reset whenever the active session changes so no previous card's
+ * spoilers flash across session switches.
  */
 export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProps> = ({
   activeSession,
@@ -51,6 +55,17 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
   onUpdateDossierEntry,
   onShowNotice,
 }) => {
+  const [directorMode, setDirectorMode] = useState(false);
+
+  useEffect(() => {
+    setDirectorMode(false);
+  }, [activeSession.id]);
+
+  const activeTemplateId = (activeSession.personaAnalyzerConfig?.templateId ?? "")
+    .trim()
+    .toLowerCase();
+  const isFourAxis = activeTemplateId === "living_mind_four";
+
   return (
     <div
       onClick={() => {
@@ -65,11 +80,13 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
         aria-label="意识引擎"
         data-testid="consciousness-drawer"
         onClick={(e) => e.stopPropagation()}
-        className="parchment-page grimoire-sheet theater-subpanel relative h-full w-[480px] max-w-full border-l border-[#C5A265]/65 flex flex-col text-[#2F2418] overflow-hidden shadow-[-14px_0_40px_rgba(68,50,30,0.22)]"
+        className={`parchment-page grimoire-sheet theater-subpanel relative h-full ${
+          directorMode ? "w-[780px]" : "w-[480px]"
+        } max-w-full border-l border-[#C5A265]/65 flex flex-col text-[#2F2418] overflow-hidden shadow-[-14px_0_40px_rgba(68,50,30,0.22)] transition-[width] duration-200`}
       >
         <div className="flex items-center justify-between gap-3 border-b border-[#D8C29B] bg-[#F4E9D6]/65 px-4 py-3">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <SparklesIcon className="h-4 w-4 shrink-0 text-[#7A2A34]" />
               <h2
                 style={{ fontFamily: "var(--font-display)" }}
@@ -77,6 +94,14 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
               >
                 意识
               </h2>
+              {directorMode && (
+                <span
+                  data-testid="director-mode-header-badge"
+                  className="rounded-full border border-[#9E3B49] bg-[#F8E7E2] px-2 py-0.5 text-[11.5px] font-medium text-[#7A2A34]"
+                >
+                  导演视角 · 含剧透
+                </span>
+              )}
               {running && (
                 <span className="rounded-full border border-[#9E3B49] bg-[#F8E7E2] px-2 py-0.5 text-[12px] font-medium text-[#7A2A34]">
                   推演中
@@ -84,7 +109,9 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
               )}
             </div>
             <div className="mt-0.5 text-[12px] leading-snug text-[#7D6A50]">
-              是论心智 · 存在底色 · 诠释与生成
+              {isFourAxis
+                ? "四元意识（试用） · 场域 / 本体 / 认识 / 目的 · 分支履历与导演审阅"
+                : "是论心智 · 存在底色 · 诠释与生成"}
             </div>
           </div>
 
@@ -107,6 +134,8 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
           availableModelGroups={availableModelGroups}
           running={running}
           saving={saving}
+          directorMode={directorMode}
+          onDirectorModeChange={setDirectorMode}
           onUpdateAnalyzer={onUpdateAnalyzer}
           onRunAnalyzer={onRunAnalyzer}
           onUpdateDossierEntry={onUpdateDossierEntry}
