@@ -3234,20 +3234,8 @@ impl TheaterManager {
                 }
             });
 
-        let card_pref = catalog.card_persona_prefs.get(&card.id).cloned();
-        let inherited_persona_id = card_pref
-            .as_ref()
-            .and_then(|p| p.persona_id.clone())
-            .filter(|pid| {
-                pid == PERSONA_CARD_NATIVE_ID
-                    || catalog.personas.iter().any(|existing| &existing.id == pid)
-            })
-            .or_else(|| catalog.default_persona_id.clone());
-        let inherited_name_override = card_pref
-            .as_ref()
-            .and_then(|p| p.user_name_override.clone())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let (inherited_persona_id, inherited_name_override) =
+            resolve_initial_session_persona(&catalog, &card, None);
 
         let active_persona = resolve_persona_for_ids(
             &catalog,

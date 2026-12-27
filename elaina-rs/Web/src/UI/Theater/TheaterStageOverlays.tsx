@@ -365,6 +365,7 @@ const NotesDrawerMounted: React.FC = () => {
   const sessionSlice = useTheaterSessionStore(
     (s) => ({
       activeSession: s.activeSession,
+      activeCard: s.activeCard,
       theaterSnapshot: s.theaterSnapshot,
       totalPages: s.totalPages,
       sending: s.sending,
@@ -405,6 +406,7 @@ const NotesDrawerMounted: React.FC = () => {
     <React.Suspense fallback={null}>
       <TheaterNotesDrawer
         activeSession={sessionSlice.activeSession}
+        activeCard={sessionSlice.activeCard}
         theaterSnapshot={sessionSlice.theaterSnapshot}
         notesTab={notesTab}
         setNotesTab={theaterOverlayStore.setNotesTab}

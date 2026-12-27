@@ -7494,3 +7494,129 @@ fn theater_default_model_prefers_narrative_primary_and_preserves_sidecar_isolati
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn card_native_user_detector_prevents_global_persona_override_without_false_positives() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_card_native_user_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+
+    // Configure a male global default persona.
+    let male_persona = mgr
+        .save_persona(UserPersona {
+            id: "persona_male_global".into(),
+            name: "龙傲天".into(),
+            description: "性别：男，身高185cm的现代青年。".into(),
+            avatar_path: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+    mgr.set_default_persona(&male_persona.id).unwrap();
+
+    let base_card = {
+        let mut cat = mgr.lock_catalog();
+        cat.cards.get_cloned(BUILTIN_ELAINA_CARD_ID).unwrap()
+    };
+    let mk_wb = |id: &str, name: &str, content: &str, constant: bool| -> LorebookEntry {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": name,
+            "keys": [],
+            "content": content,
+            "enabled": true,
+            "constant": constant,
+            "position": "after_char",
+            "order": 100
+        }))
+        .unwrap()
+    };
+    let insert_card = |card: CharacterCard| {
+        let mut cat = mgr.lock_catalog();
+        let id = card.id.clone();
+        cat.cards.insert_front(card);
+        mgr.save_single_card(&mut cat, &id).unwrap();
+    };
+
+    // Case 1: Female-protagonist card with fixed name in constant lorebook entry (`垂帘听政` style).
+    let mut empress_card = base_card.clone();
+    empress_card.id = "card_empress_user".into();
+    empress_card.name = "垂帘听政测试".into();
+    empress_card.lorebook = vec![mk_wb(
+        "wb_u1",
+        "user（太后）（默认）",
+        "姓名: 叶清漪\n性别: 女\n身份: 垂帘听政的年轻太后",
+        true,
+    )];
+    insert_card(empress_card.clone());
+    let empress_sess = mgr.create_session(&empress_card.id, None, None).unwrap();
+    assert_eq!(
+        empress_sess.persona_id.as_deref(),
+        Some(PERSONA_CARD_NATIVE_ID)
+    );
+    assert_eq!(empress_sess.user_name_override.as_deref(), Some("叶清漪"));
+    let resolved_empress = {
+        let cat = mgr.lock_catalog();
+        resolve_effective_persona(&cat, Some(&empress_sess))
+    };
+    assert_eq!(resolved_empress.name, "叶清漪");
+    assert!(
+        resolved_empress.description.is_empty(),
+        "external male personaDescription must NOT leak into female-protagonist card"
+    );
+
+    // Case 2: Card declaring female protagonist perspective in description without fixed name.
+    let mut rpg_card = base_card.clone();
+    rpg_card.id = "card_female_rpg".into();
+    rpg_card.name = "圣罗兰蒂测试".into();
+    rpg_card.description = "《测试》是一部女性主角视角的西幻王都 RPG。".into();
+    rpg_card.lorebook.clear();
+    insert_card(rpg_card.clone());
+    let rpg_sess = mgr.create_session(&rpg_card.id, None, None).unwrap();
+    assert_eq!(rpg_sess.persona_id.as_deref(), Some(PERSONA_CARD_NATIVE_ID));
+    assert_eq!(rpg_sess.user_name_override, None);
+
+    // Case 3: Card with NPC heroine entry, meta-rule, and optional example -> MUST NOT false-positive.
+    let mut normal_card = base_card;
+    normal_card.id = "card_normal_npcs".into();
+    normal_card.name = "常规NPC卡".into();
+    normal_card.description = "一名温柔的旅店老板娘。".into();
+    normal_card.lorebook = vec![
+        mk_wb("wb_npc", "[绿灯·女主] 夏青荷完整档案", "姓名: 夏青荷\n性别: 女", false),
+        mk_wb("wb_rule", "玩家行为审查与支配规则", "本规则约束用户身份与行为合法性。", true),
+        mk_wb(
+            "wb_example",
+            "主角档案（示例）",
+            "（这是示例主角{{user}}的档案；用自定义主角时以你填报的档案为准，忽略本条目。）姓名: 路人甲",
+            true,
+        ),
+    ];
+    insert_card(normal_card.clone());
+    let normal_sess = mgr.create_session(&normal_card.id, None, None).unwrap();
+    assert_eq!(
+        normal_sess.persona_id.as_deref(),
+        Some(male_persona.id.as_str()),
+        "normal cards must continue using global default persona"
+    );
+
+    // Case 4: Explicit per-card persona preference ALWAYS overrides auto-detection.
+    mgr.update_session_narrative_meta(
+        &empress_sess.id,
+        Some(Some(male_persona.id.clone())),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let empress_sess2 = mgr.create_session(&empress_card.id, None, None).unwrap();
+    assert_eq!(
+        empress_sess2.persona_id.as_deref(),
+        Some(male_persona.id.as_str()),
+        "explicit per-card persona preference must take precedence over auto-detection"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

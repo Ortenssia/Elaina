@@ -16,12 +16,14 @@ import {
   CURATED_KOKORO_ZH_MALE_VOICES,
 } from "../theaterVoiceCasting";
 import { TheaterMemoryLedgerPanel } from "../TheaterMemoryLedgerPanel";
+import { detectCardNativeUserProfile } from "../utils/cardNativeUserDetector";
 import { isTheaterMobileRuntime } from "../utils/mobileRuntime";
 
 export type TheaterNotesTabId = "persona" | "chronicles" | "tables";
 
 export interface TheaterNotesDrawerProps {
   activeSession: TheaterSession;
+  activeCard?: TheaterCharacterCard | null;
   theaterSnapshot: TheaterStateSnapshot | null;
   notesTab: TheaterNotesTabId;
   setNotesTab: (tab: TheaterNotesTabId) => void;
@@ -96,6 +98,7 @@ export interface TheaterNotesDrawerProps {
 
 export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   activeSession,
+  activeCard,
   theaterSnapshot,
   notesTab,
   setNotesTab,
@@ -157,6 +160,16 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
   const [editingSpeakerKey, setEditingSpeakerKey] = useState<string | null>(null);
   const [editingSpeakerNameDraft, setEditingSpeakerNameDraft] = useState("");
   const [editingSpeakerVoiceDraft, setEditingSpeakerVoiceDraft] = useState<string>("mute");
+
+  const detectedCardNativeUser = useMemo(
+    () => detectCardNativeUserProfile(activeCard),
+    [activeCard],
+  );
+  const activeExternalPersona = useMemo(() => {
+    if (notePersonaDraft === THEATER_PERSONA_CARD_NATIVE_ID) return null;
+    const pid = notePersonaDraft || theaterSnapshot?.defaultPersonaId || "";
+    return theaterSnapshot?.personas?.find((p) => p.id === pid) ?? null;
+  }, [notePersonaDraft, theaterSnapshot?.defaultPersonaId, theaterSnapshot?.personas]);
 
   useEffect(() => {
     if (!editingChronicleId && !editingSpeakerKey) return;
@@ -815,6 +828,39 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
                 管理人设档案 →
               </button>
             </div>
+            {detectedCardNativeUser && notePersonaDraft !== THEATER_PERSONA_CARD_NATIVE_ID && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#C98A42]/55 bg-[#FBF0DC] px-3 py-2 text-[12px] text-[#6E4419]">
+                <div className="min-w-0 flex-1 leading-relaxed">
+                  <div className="font-medium">
+                    检测到本卡自带主角设定（{detectedCardNativeUser.source}
+                    {detectedCardNativeUser.detectedName
+                      ? ` · 主角「${detectedCardNativeUser.detectedName}」`
+                      : ""}
+                    ）
+                  </div>
+                  <div className="text-[11.5px] text-[#7E562A]">
+                    当前外部人设「{activeExternalPersona?.name ?? "全局默认"}」
+                    {activeExternalPersona?.description.trim()
+                      ? "含人设描述，可能会与卡内性别或身份设定冲突。"
+                      : "会覆盖本篇主角身份。"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    setNotePersonaDraft(THEATER_PERSONA_CARD_NATIVE_ID);
+                    if (detectedCardNativeUser.detectedName && !noteUserNameOverrideDraft.trim()) {
+                      setNoteUserNameOverrideDraft(detectedCardNativeUser.detectedName);
+                    }
+                    onShowNotice("已切换为「卡内自带身份」，请点底部「保存本篇设定」生效");
+                  }}
+                  className="shrink-0 rounded-[6px] border border-[#9E3B49] bg-[#9E3B49] px-2.5 py-1 text-[11.5px] font-medium text-[#FDF8EE] hover:bg-[#842D39] transition-colors cursor-pointer"
+                >
+                  切为卡内自带身份
+                </button>
+              </div>
+            )}
             <Select
               tone="auto"
               size="sm"
@@ -844,7 +890,15 @@ export const TheaterNotesDrawer: React.FC<TheaterNotesDrawerProps> = ({
             />
             {notePersonaDraft === THEATER_PERSONA_CARD_NATIVE_ID && (
               <p className="text-[12px] leading-relaxed text-[#7A5B3A] bg-[#F4EAD8]/75 border border-[#C9B38C]/50 rounded-md px-3 py-2">
-                已关闭外部人设描述注入，本篇完全遵循角色卡与世界书自带的主角身份；保存后该卡下次新开篇章将自动沿用此设定。
+                已关闭外部人设描述注入，本篇完全遵循角色卡与世界书自带的主角身份
+                {detectedCardNativeUser
+                  ? `（已识别：${detectedCardNativeUser.source}${
+                      detectedCardNativeUser.detectedName
+                        ? ` · 主角「${detectedCardNativeUser.detectedName}」`
+                        : ""
+                    }）`
+                  : ""}
+                ；保存后该卡下次新开篇章将自动沿用此设定。
               </p>
             )}
             <div className="space-y-1.5 pt-0.5">

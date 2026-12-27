@@ -248,6 +248,209 @@ pub(super) fn resolve_model_profile(
         .cloned()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CardNativeUserProfile {
+    pub source: String,
+    pub detected_name: Option<String>,
+}
+
+fn is_generic_protagonist_placeholder(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed.contains("{{")
+        || trimmed.contains("}}")
+        || trimmed.contains('<')
+        || trimmed.contains('>')
+        || matches!(
+            trimmed,
+            "主角"
+                | "玩家"
+                | "女主"
+                | "男主"
+                | "女主角"
+                | "男主角"
+                | "主人公"
+                | "男性"
+                | "女性"
+                | "未知"
+                | "待定"
+                | "自定义"
+                | "无名"
+                | "少爷"
+                | "大小姐"
+        )
+}
+
+fn extract_concrete_protagonist_name(text: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    static NAME_PATTERNS: OnceLock<Vec<regex::Regex>> = OnceLock::new();
+    let patterns = NAME_PATTERNS.get_or_init(|| {
+        [
+            r"扮演主角([\p{Han}]{2,4})",
+            r"【主角[：:]\s*([\p{Han}]{2,4})\s*】",
+            r"(?m)^(?:S\d+\s*)?主角\s*([\p{Han}]{2,4})(?:\s*[（(｜|]|$)",
+            r"(?m)^([\p{Han}]{2,4})\s*[｜|]\s*主角\s*[｜|]\s*\{\{\s*user\s*\}\}",
+            r#"(?i)(?:姓名|角色名称|name)\s*[:：]\s*["“”']?([\p{Han}]{2,4})["“”']?(?:\s|$|[｜|，,（(])"#,
+            r"#\s*主角档案\s+([\p{Han}]{2,4})(?:\s|$)",
+        ]
+        .iter()
+        .filter_map(|p| regex::Regex::new(p).ok())
+        .collect()
+    });
+    for re in patterns {
+        if let Some(caps) = re.captures(text) {
+            if let Some(m) = caps.get(1) {
+                let candidate = m.as_str().trim();
+                if !is_generic_protagonist_placeholder(candidate) {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Conservatively detect whether a character card ships its own built-in `{{user}}` /
+/// protagonist profile (e.g. a female-protagonist card or fixed-identity worldbook entry),
+/// excluding NPC heroine sheets, meta-rule entries, ability entries, and optional examples.
+pub(crate) fn detect_card_native_user_profile(
+    card: &CharacterCard,
+) -> Option<CardNativeUserProfile> {
+    use std::sync::OnceLock;
+    static RULE_OR_NPC_TITLE_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static EXPLICIT_USER_TITLE_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static USER_BODY_TAG_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static PROFILE_FIELD_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static OPTIONAL_EXAMPLE_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static DESC_FIXED_PROTAG_RE: OnceLock<regex::Regex> = OnceLock::new();
+
+    let rule_or_npc_re = RULE_OR_NPC_TITLE_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(规则|审查|机制|协议|指南|好感|关系|住处|阶段|支线|防媚|与\s*user|对\s*user|彩蛋女主|女主动线|女主档案|女主简介|\[绿灯[·.]女主\]|主角团|主动出击|攻略|反攻|小名|称呼|体质|外挂|能力|plan\s*b|mvu_plot|ejs)",
+        )
+        .unwrap()
+    });
+    let explicit_title_re = EXPLICIT_USER_TITLE_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(?:^[\s【\[\(（]*(?:\{\{\s*user\s*\}\}|user|user[_·\-\s]?(?:档案|设定|信息|人设|基础|基础信息|身份|profile)|user(?:\s*[（(][^）)]{1,14}[）)])+|玩家(?:设定|档案|信息|角色)|主角(?:设定|档案|基础信息|_基础信息|-基础信息)?|主人公(?:设定|档案)?|(?:男|女)版\s*\{\{\s*user\s*\}\}|(?:男主|女主|女主角)(?:设定|档案)|s\d+\s*主角[^\s（(]{1,8})(?:\s*[（(][^）)]{1,14}[）)])*[\s】\]\)）]*$|\{\{\s*user\s*\}\}\s*(?:档案|设定|身份|[·|｜])|\[二选一[^\]]*\]\s*\{\{\s*user\s*\}\})",
+        )
+        .unwrap()
+    });
+    let body_tag_re = USER_BODY_TAG_RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)(?:<(?:role_user|sample_user|角色设定--\{\{\s*user\s*\}\})|<character_basic\s+character="(?:<user>|\{\{\s*user\s*\}\}|主角)")"#,
+        )
+        .unwrap()
+    });
+    let profile_field_re = PROFILE_FIELD_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(姓名|性别|年龄|身份|外貌|体型|背景|职业|身高|三围|罩杯|name\s*[:：]|age\s*[:：]|gender\s*[:：]|角色档案|基础信息|你是\{\{\s*user\s*\}\}|扮演主角|家族|血脉|少爷|大小姐|太后|女帝|弟子|公主|皇子|皇帝)",
+        )
+        .unwrap()
+    });
+    let optional_example_re = OPTIONAL_EXAMPLE_RE.get_or_init(|| {
+        regex::Regex::new(r"(这是示例主角|用自定义主角时以你填报的档案为准|忽略本条目)").unwrap()
+    });
+    let desc_fixed_re = DESC_FIXED_PROTAG_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(女性主角视角|女主视角|男性主角视角|男主视角|user\s*设定\s*[:：]|玩家设定\s*[:：]|主角设定\s*[:：]|【主角[：:][^\n】]{1,20}】|扮演主角[\p{Han}A-Za-z]{1,8}|你是\{\{\s*user\s*\}\}[，,]\s*\d+岁)",
+        )
+        .unwrap()
+    });
+
+    // 1. Inspect enabled embedded lorebook entries (constant entries first).
+    let mut enabled_entries: Vec<&LorebookEntry> =
+        card.lorebook.iter().filter(|e| e.enabled).collect();
+    enabled_entries.sort_by_key(|e| !e.constant);
+
+    for entry in enabled_entries {
+        let title = entry.name.trim();
+        let content = entry.content.trim();
+        if content.is_empty() || optional_example_re.is_match(content) {
+            continue;
+        }
+        if !title.is_empty() && rule_or_npc_re.is_match(title) {
+            continue;
+        }
+        let title_matches = !title.is_empty() && explicit_title_re.is_match(title);
+        let body_tag_matches = entry.constant && body_tag_re.is_match(content);
+        if (title_matches && profile_field_re.is_match(content)) || body_tag_matches {
+            let detected_name = extract_concrete_protagonist_name(title)
+                .or_else(|| extract_concrete_protagonist_name(content));
+            let source = if title.is_empty() {
+                "卡内世界书".to_string()
+            } else {
+                format!("世界书「{title}」")
+            };
+            return Some(CardNativeUserProfile {
+                source,
+                detected_name,
+            });
+        }
+    }
+
+    // 2. Fallback: inspect card description / scenario for explicit fixed-protagonist framing.
+    for (label, text) in [
+        ("角色设定", card.description.as_str()),
+        ("场景设定", card.scenario.as_str()),
+    ] {
+        if let Some(m) = desc_fixed_re.find(text) {
+            let snippet: String = m.as_str().trim().chars().take(18).collect();
+            return Some(CardNativeUserProfile {
+                source: format!("{label}「{snippet}」"),
+                detected_name: extract_concrete_protagonist_name(text),
+            });
+        }
+    }
+
+    None
+}
+
+/// Resolve initial `(persona_id, user_name_override)` for a newly created or imported session:
+/// 1. Explicit per-card user preference (`card_persona_prefs`) always wins.
+/// 2. If no per-card preference exists and the card defines its own `{{user}}` protagonist,
+///    automatically select `PERSONA_CARD_NATIVE_ID` (suppressing external `personaDescription`)
+///    and adopt any concrete protagonist name from the card unless overridden.
+/// 3. Otherwise fall back to `catalog.default_persona_id`.
+pub(crate) fn resolve_initial_session_persona(
+    catalog: &TheaterCatalog,
+    card: &CharacterCard,
+    header_user_name: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let card_pref = catalog.card_persona_prefs.get(&card.id);
+    let explicit_pref_persona = card_pref
+        .and_then(|p| p.persona_id.clone())
+        .filter(|pid| {
+            pid == PERSONA_CARD_NATIVE_ID
+                || catalog.personas.iter().any(|existing| &existing.id == pid)
+        });
+    let explicit_pref_name = card_pref
+        .and_then(|p| p.user_name_override.clone())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let clean_header_name = header_user_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let Some(pid) = explicit_pref_persona {
+        return (Some(pid), clean_header_name.or(explicit_pref_name));
+    }
+
+    if let Some(native_profile) = detect_card_native_user_profile(card) {
+        return (
+            Some(PERSONA_CARD_NATIVE_ID.to_string()),
+            clean_header_name
+                .or(explicit_pref_name)
+                .or(native_profile.detected_name),
+        );
+    }
+
+    (
+        catalog.default_persona_id.clone(),
+        clean_header_name.or(explicit_pref_name),
+    )
+}
+
 pub(super) fn resolve_persona_for_ids(
     catalog: &TheaterCatalog,
     persona_id: Option<&str>,
