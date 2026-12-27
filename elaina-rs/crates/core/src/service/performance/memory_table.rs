@@ -1325,6 +1325,28 @@ pub fn build_memory_table_backfill_messages_with_mvu(
     user_name: &str,
     mvu_stat_data: Option<&Value>,
 ) -> Vec<Value> {
+    build_memory_table_backfill_messages_with_context(
+        tables,
+        chapter_excerpts,
+        char_name,
+        user_name,
+        mvu_stat_data,
+        None,
+    )
+}
+
+/// Full-context variant of `build_memory_table_backfill_messages` that accepts both read-only
+/// MVU `stat_data` and active-branch Chronicles (`chronicles_context`) so long sessions or
+/// newly-enabled memory tables recover all unresolved historical debts, amounts, deadlines,
+/// secrets, and commitments from earlier archived chapters.
+pub fn build_memory_table_backfill_messages_with_context(
+    tables: &[TheaterMemoryTable],
+    chapter_excerpts: &[String],
+    char_name: &str,
+    user_name: &str,
+    mvu_stat_data: Option<&Value>,
+    chronicles_context: Option<&str>,
+) -> Vec<Value> {
     let current_md = format_memory_tables_for_prompt(tables, true);
     let schema_list: Vec<String> = tables
         .iter()
@@ -1333,9 +1355,10 @@ pub fn build_memory_table_backfill_messages_with_mvu(
     let mvu_summary = mvu_stat_data
         .map(format_mvu_readonly_context_for_ledger)
         .filter(|s| !s.is_empty());
+    let chronicles_trimmed = chronicles_context.map(str::trim).filter(|s| !s.is_empty());
 
     let mut system = format!(
-        "你是一位极其注重客观事实准确性的长篇互动小说世界账簿书记官。请通读近期剧情正文，对当前结构化记忆表册输出高精度增量更新。\n\
+        "你是一位极其注重客观事实准确性的长篇互动小说世界账簿书记官。请通读近期剧情正文（及编年史前情，若有），对当前结构化记忆表册输出高精度增量更新。\n\
          主角/搭档：{char_name}；玩家角色：{user_name}。\n\
          请只输出一个合法的 JSON 数组（不要输出多余解释或 Markdown 包裹），数组中每项支持：\n\
          - 局部修改已有行（最推荐，保留未改动列事实）：{{\"op\":\"patch\",\"table\":\"表名\",\"index\":行号,\"patch\":{{\"列名\":\"最新值\"}}}}\n\
@@ -1347,30 +1370,45 @@ pub fn build_memory_table_backfill_messages_with_mvu(
          0. **去修辞原则**：只记录中立、客观、可核验的实体状态事实（时间、地点、穿戴物品、伤势状态、位置拓扑、具体行动、数值与约定）。**严禁**照搬或改写正文中的感官形容词、比喻、通感、诗意意象或抒情修饰（例如气味/光影/触感修辞句），以防在 `@D1` 注入后诱发正文反复复读同一套感官描写；\n\
          1. 「时空与场景」始终保持 1 行最新状态（index=0）：客观写明时刻、具体房间/子空间、客观环境与天气条件（如“夜间降雨、室内开灯”）、在场人物与站位、当前紧迫目标；\n\
          2. 「地图与区域」按地点去重记录：写清所属区域与方位、连通路径/相邻出入口（如“北门→走廊；窗外→阳台”）、关键家具/设施/锁具，以及探索状态与隐藏线索；\n\
-         3. 「人物与实时状态」按角色去重：客观保真当前衣装/配饰/发式/伤势与体态状态（换装、脱衣、沾污或受伤必须立刻更新；未提及变化则保留原事实切勿删空），并记录情绪状态词、精确所在位置、对玩家态度/数值、信息差（已知/未知秘密）和未兑现承诺；\n\
+         3. 「人物与实时状态」按角色去重：客观保真当前衣装/配饰/发式/伤势与体态状态（换装、脱衣、沾污或受伤必须立刻更新；未提及变化则保留原事实切勿删空），并记录情绪状态词、精确所在位置、对玩家态度/数值、信息差（已知/未知秘密）和未兑现承诺；**更新「掌握情报与未兑现承诺」列时，凡既有未清债务、转账、未兑现承诺与未揭穿秘密必须合并保留，严禁用本轮新事件直接覆盖抹掉旧账**；\n\
          4. 「背包与物品」追踪每一件关键道具/衣物/信物/消耗品：写清当前持有者或具体存放处（如“玩家外套内袋”“主卧床头柜”）、数量与客观外观特征、状态（完好/装备中/破损/已消耗）、来源与用途；物品转移或消耗时用 patch 更新而非静默丢失；\n\
-         5. 「任务与约定」与「重要事件与伏笔」务必保留具体人名、数字、关键证词、限时条件与未解伏笔，拒绝空泛概括；严禁编造正文未出现的事实；\n\
+         5. 「任务与约定」与「重要事件与伏笔」务必保留具体人名、数字/金额（如借款、转账、保证金、积分）、关键证词、限时截止条件与未解伏笔，拒绝空泛概括；**凡尚未在正文中明确结清或了结的债务、转账、约定与暗线，严禁删除或因超过几幕而遗漏**；严禁编造正文未出现的事实；\n\
          6. 优先用 `patch` 仅改发生变化的列；若所有分表均已准确无需变动，输出 `[]`。",
         schema_list.join("\n")
     );
 
-    let user = if let Some(summary) = mvu_summary {
-        system.push_str("\n7. ");
-        system.push_str(build_mvu_ledger_non_duplication_instruction());
-        format!(
-            "# 当前记忆表册\n{current_md}\n\n# 当前 MVU 状态变量只读摘要（stat_data，仅供对齐与防重，切勿重复抄录原始数值/属性/背包计数）\n{summary}\n\n# 近期剧情记录\n{}\n\n请输出增量更新 JSON 数组：",
-            chapter_excerpts.join("\n\n---\n\n")
-        )
-    } else {
-        format!(
-            "# 当前记忆表册\n{current_md}\n\n# 近期剧情记录\n{}\n\n请输出增量更新 JSON 数组：",
-            chapter_excerpts.join("\n\n---\n\n")
-        )
-    };
+    if let Some(_) = chronicles_trimmed {
+        system.push_str(
+            "\n7. **编年史历史回填要求**：下方提供了本分支的「编年史前情」，请务必逐条核对其中**尚未完结**的借款/转账金额、截止期限、隐秘身份/信息差、关键承诺与暗线伏笔，若当前「任务与约定」「重要事件与伏笔」或「人物与实时状态（掌握情报与未兑现承诺）」尚未录入，必须通过 `add` / `patch` 完整补全。",
+        );
+    }
+    if mvu_summary.is_some() {
+        let next_idx = if chronicles_trimmed.is_some() { 8 } else { 7 };
+        system.push_str(&format!(
+            "\n{next_idx}. {}",
+            build_mvu_ledger_non_duplication_instruction()
+        ));
+    }
+
+    let mut user_sections = vec![format!("# 当前记忆表册\n{current_md}")];
+    if let Some(summary) = mvu_summary {
+        user_sections.push(format!(
+            "# 当前 MVU 状态变量只读摘要（stat_data，仅供对齐与防重，切勿重复抄录原始数值/属性/背包计数）\n{summary}"
+        ));
+    }
+    if let Some(chronicles) = chronicles_trimmed {
+        user_sections.push(format!(
+            "# 本分支编年史前情（跨幕历史硬事实与未决账本来源，请核对未完结债务/约定/秘密并补齐至记忆表册）\n{chronicles}"
+        ));
+    }
+    user_sections.push(format!(
+        "# 近期剧情记录\n{}\n\n请输出增量更新 JSON 数组：",
+        chapter_excerpts.join("\n\n---\n\n")
+    ));
 
     vec![
         json!({ "role": "system", "content": system }),
-        json!({ "role": "user", "content": user }),
+        json!({ "role": "user", "content": user_sections.join("\n\n") }),
     ]
 }
 
@@ -1575,6 +1613,26 @@ mod tests {
         assert_eq!(items.rows[0][0], "怀表");
         assert_eq!(items.rows[0][1], "玩家");
         assert_eq!(items.rows[0][4], "刻着旧历年份");
+    }
+
+    #[test]
+    fn memory_table_backfill_with_chronicles_includes_history_and_anti_overwrite_rules() {
+        let tables = default_theater_memory_tables();
+        let msgs = build_memory_table_backfill_messages_with_context(
+            &tables,
+            &["【龙傲天】去办公室赴会".into()],
+            "女神堕落系统",
+            "龙傲天",
+            None,
+            Some("## 【卷宗小结 · 第 60–69 幕】\n龙傲天以亲情卡转给顾清影三十万，顾清影次日需凑二十八万保证金。"),
+        );
+        let sys = msgs[0]["content"].as_str().unwrap_or("");
+        let user = msgs[1]["content"].as_str().unwrap_or("");
+        assert!(sys.contains("编年史历史回填要求"));
+        assert!(sys.contains("严禁用本轮新事件直接覆盖抹掉旧账"));
+        assert!(sys.contains("借款、转账、保证金"));
+        assert!(user.contains("# 本分支编年史前情"));
+        assert!(user.contains("三十万"));
     }
 
     #[test]

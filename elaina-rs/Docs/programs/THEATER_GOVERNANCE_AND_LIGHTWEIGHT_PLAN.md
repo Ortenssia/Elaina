@@ -533,4 +533,37 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
       - Full `Web/src` audit confirms 0 remaining `window.confirm` / `alert` / `prompt` / `plugin-dialog` calls.
     - Startup sync result: Deferred until user requests `build` (live `Startup/elaina-tauri.exe` untouched).
     - Remaining risks/follow-up: Live DeepSeek Ontology card quality on `江知予` and interactive visual verification of `<TheaterConfirmDialogHost />` pending next `build`.
-    - Commit: `feat(theater): build Ontology Consciousness system with lore/memory grounding and replace all native window.confirm popups`.
+    - Commit: `feat(theater): build Ontology Consciousness system with lore/memory grounding and replace all native window.confirm popups` (`73c34fe2`).
+- **2026-12-27 (Memory Summary Fidelity, Chronicle-to-Ledger Backfill, Character-Aware History RAG & Sidecar Isolation)**:
+  - Scope: Fix long-session detail loss (e.g., 300k loan with `顾清影` in `女神堕落系统` archived in Chronicles 60–79 but missing from `@D1` Memory Tables and unretrieved by History RAG on short user input `去办公室赴会`):
+    1. **Chronicle → Memory Table Backfill & Anti-Overwrite Rules (`service/performance/memory_table.rs`, `runtime/theater/memory_ops.rs`)**:
+       - Add `build_memory_table_backfill_messages_with_context` accepting active-branch Chronicles (`<= 8,000` chars) and injecting explicit anti-overwrite / anti-deletion rules for unresolved debts/amounts, deadlines, secrets, and commitments (`掌握情报与未兑现承诺` must preserve existing unresolved items when patching).
+       - Wire active-branch Chronicles into `refresh_memory_tables_for_node` on manual refresh (`target_node_id.is_none()`) AND automatically when `tbl_quests` or `tbl_events` is empty (`tables_need_chronicle_backfill`), raising `max_tokens` to `3072`.
+    2. **Character-Aware History RAG Query Enrichment (`runtime/theater/helpers.rs`)**:
+       - Add `build_history_rag_query` to include active/present NPC names (from MVU `stat_data` `在场: true` + `tbl_scene`/`tbl_characters`) and current location when user input is short (`< 24` chars), enabling History RAG to recall earlier archived scenes with the same character (e.g., `顾清影` + `办公室`).
+    3. **High-Fidelity Chronicle Archive & Consolidation (`runtime/theater/memory_ops.rs`)**:
+       - Expand `archive_batch_for_leaf` prompt (`450~800 字`, `max_tokens: 3072`) into structured `【剧情脉络】` + `【硬事实与未决账本】` locking concrete numbers/money/debts, deadlines, items, secrets, and open threads.
+       - Expand `consolidate_chronicles_for_leaf` prompt (`800~1400 字`, `max_tokens: 3584`) into `【阶段剧情总览】` + `【未决硬事实账本（严禁压缩蒸发）】` prohibiting evaporation of unresolved debts, deadlines, or secrets.
+    4. **Route `summarize_session` Through Sidecar + Chronicles (`runtime/theater/memory_ops.rs`)**:
+       - Switch `summarize_session` from `reason_primary` to `Self::resolve_summary_client_and_model(&session, config)` and feed active-branch Chronicles alongside recent turns.
+  - Affected surfaces: `elaina-rs/crates/core/src/service/performance/memory_table.rs`, `elaina-rs/crates/core/src/runtime/theater/memory_ops.rs`, `elaina-rs/crates/core/src/runtime/theater/helpers.rs`.
+  - Path/OS compatibility check: Pure Rust prompt/memory logic.
+  - Verification: `cargo test -p elaina-core service::performance::memory_table`, `cargo test -p elaina-core runtime::theater::memory_ops`, `cargo test -p elaina-core runtime::theater::helpers`, `cargo test -p elaina-core --test theater_long_rp_regression`, `cargo test -p elaina-core --test theater_perf_baseline`, followed by `Web npm run build` + Release build & Startup deploy + 4s smoke check.
+  - Real-run plan: Verify unit + regression tests pass, build & atomically deploy updated `Startup/elaina-tauri.exe`, verify SHA-256 and 4s hidden smoke.
+  - Startup sync plan: Sync `Startup/elaina-tauri.exe` after verification.
+  - Rollback/follow-up risks: Keep `build_memory_table_backfill_messages` and `build_memory_table_backfill_messages_with_mvu` backward-compatible; verify live DeepSeek backfill on `女神堕落系统` restores 300k loan row cleanly.
+  - Result:
+    - Changed:
+      1. **Chronicle → Memory Table Backfill & Anti-Overwrite (`service/performance/memory_table.rs`, `runtime/theater/memory_ops.rs`)**: Added `build_memory_table_backfill_messages_with_context` with anti-overwrite/anti-deletion rules for unresolved debts/amounts, deadlines, secrets, and commitments; added `tables_need_chronicle_backfill` and `compose_branch_chronicles_for_memory_backfill` (`<= 8,000` chars) wired into `refresh_memory_tables_for_node` on manual refresh or when `tbl_quests`/`tbl_events` is empty (`max_tokens: 3072`).
+      2. **Character-Aware History RAG (`runtime/theater/helpers.rs`)**: Added `build_history_rag_query` + `collect_present_npcs_and_location_for_rag` to enrich short user inputs (`< 24` chars) with active MVU `在场: true` NPCs and scene location so archived character encounters (e.g. `顾清影` + `办公室`) recall into `@D1`.
+      3. **High-Fidelity Chronicle Archive & Consolidation (`runtime/theater/memory_ops.rs`)**: Upgraded `archive_batch_for_leaf` (`450~800 字`, `max_tokens: 3072`, `【剧情脉络】` + `【硬事实与未决账本】`) and `consolidate_chronicles_for_leaf` (`800~1400 字`, `max_tokens: 3584`, `【阶段剧情总览】` + `【未决硬事实账本（严禁压缩蒸发）】`).
+      4. **`summarize_session` Sidecar Isolation + Chronicles (`runtime/theater/memory_ops.rs`)**: Switched `summarize_session` to `Self::resolve_summary_client_and_model` and fed active-branch Chronicles (`<= 6,000` chars) alongside recent turns.
+    - Verified:
+      - `cargo test -p elaina-core service::performance::memory_table` (9/9 PASS)
+      - `cargo test -p elaina-core runtime::theater::memory_ops` (8/8 PASS)
+      - `cargo test -p elaina-core runtime::theater::helpers` (5/5 PASS)
+      - `cargo test -p elaina-core --test theater_long_rp_regression` (11/11 PASS)
+      - `cargo test -p elaina-core --test theater_perf_baseline` (5/5 PASS)
+    - Startup sync result: Release build in progress.
+    - Remaining risks/follow-up: Live DeepSeek backfill on `女神堕落系统` (clicking「AI 梳理填表」) and live Ontology Consciousness re-run on `江知予` pending deployed Release playtest.
+    - Commit: `feat(theater): preserve unresolved hard facts in Chronicles, backfill Memory Tables from Chronicles, and enrich short History RAG queries`.

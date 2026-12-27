@@ -2297,6 +2297,13 @@ pub(super) async fn build_turn_assembly_with_extras(
         },
     );
 
+    let active_stat_data = resolve_branch_stat_data(context_turns, card);
+    let active_memory_tables = if session.memory_table_enabled {
+        session.resolve_branch_memory_tables(branch_leaf_id)
+    } else {
+        Vec::new()
+    };
+
     // Branch-isolated Historical Chat RAG over chronicle-archived & pre-anchor evicted turns.
     // Excludes ALL turns currently inside the active prompt history window (deduplication)
     // AND excludes user-hidden turns (`session.hidden_turn_ids`) so explicitly hidden turns
@@ -2312,15 +2319,13 @@ pub(super) async fn build_turn_assembly_with_extras(
         if rag_candidates.is_empty() {
             Vec::new()
         } else {
-            let rag_query = if user_text.chars().count() < 12 {
-                let prev_a = history_pairs
-                    .last()
-                    .map(|p| p.assistant_text.as_str())
-                    .unwrap_or("");
-                format!("{user_text}\n{}", prev_a.chars().take(240).collect::<String>())
-            } else {
-                user_text.to_string()
-            };
+            let rag_query = build_history_rag_query(
+                user_text,
+                &history_pairs,
+                active_stat_data.as_ref(),
+                &active_memory_tables,
+                &persona.name,
+            );
             let history_retriever = HybridHistoryRetriever::with_local_e5_cached(
                 local_e5,
                 history_embedding_cache.clone(),
@@ -2365,7 +2370,6 @@ pub(super) async fn build_turn_assembly_with_extras(
         .as_deref()
         .unwrap_or("gentle_ambient");
     let weather = infer_weather_from_context(Some(scene_tag), Some(lighting), Some(bgm_mood), "");
-    let active_stat_data = resolve_branch_stat_data(context_turns, card);
     let current_story_time_label = active_stat_data
         .as_ref()
         .and_then(crate::service::performance::prompt_assembler::extract_story_time_label_from_stat_data);
@@ -3656,6 +3660,141 @@ pub(super) fn should_retry_continue_without_prefill(err: &AppError) -> bool {
     }
 }
 
+fn collect_present_npcs_and_location_for_rag(
+    active_stat_data: Option<&Value>,
+    active_memory_tables: &[TheaterMemoryTable],
+    player_name: &str,
+) -> (Vec<String>, Option<String>) {
+    let mut actors: Vec<String> = Vec::new();
+    let mut location: Option<String> = None;
+    let player_lc = player_name.trim().to_ascii_lowercase();
+
+    let mut push_actor = |raw: &str| {
+        let name = raw.trim();
+        if name.is_empty() || name.chars().count() > 16 {
+            return;
+        }
+        let lc = name.to_ascii_lowercase();
+        if (!player_lc.is_empty() && lc == player_lc)
+            || matches!(lc.as_str(), "玩家" | "用户" | "主角" | "player" | "user")
+        {
+            return;
+        }
+        if !actors.iter().any(|a| a.eq_ignore_ascii_case(name)) {
+            actors.push(name.to_string());
+        }
+    };
+
+    if let Some(Value::Object(root)) = active_stat_data {
+        // Scan MVU character collections (`女神`, `角色`, `人物`, `npcs`, `characters`) for `在场: true`
+        for (top_k, top_v) in root {
+            if let Value::Object(map) = top_v {
+                if top_k.contains("世界") || top_k.eq_ignore_ascii_case("world") {
+                    for loc_key in ["地点", "位置", "当前地点", "location", "place"] {
+                        if let Some(s) = map.get(loc_key).and_then(Value::as_str) {
+                            let t = s.trim();
+                            if !t.is_empty() && location.is_none() {
+                                location = Some(t.to_string());
+                            }
+                        }
+                    }
+                }
+                for (name, sub) in map {
+                    if name.starts_with('$') || name.starts_with('_') {
+                        continue;
+                    }
+                    if let Value::Object(char_obj) = sub {
+                        let is_present = char_obj
+                            .get("在场")
+                            .or_else(|| char_obj.get("present"))
+                            .or_else(|| char_obj.get("in_scene"))
+                            .and_then(|v| match v {
+                                Value::Bool(b) => Some(*b),
+                                Value::String(s) => {
+                                    let t = s.trim();
+                                    Some(matches!(t, "true" | "是" | "在场" | "1"))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(false);
+                        if is_present {
+                            push_actor(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(scene_tbl) = active_memory_tables.iter().find(|t| t.id == "tbl_scene") {
+        if let Some(row) = scene_tbl.rows.first() {
+            if location.is_none() {
+                if let Some(loc) = row.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    location = Some(loc.chars().take(32).collect());
+                }
+            }
+            if let Some(present_col) = row.get(3).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                if let Some(char_tbl) =
+                    active_memory_tables.iter().find(|t| t.id == "tbl_characters")
+                {
+                    for crow in &char_tbl.rows {
+                        if let Some(cname) = crow.first().map(|s| s.trim()).filter(|s| !s.is_empty())
+                        {
+                            if present_col.contains(cname) {
+                                push_actor(cname);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    actors.truncate(4);
+    (actors, location)
+}
+
+/// Enrich History RAG query when user input is short (`< 24` chars, e.g. `去办公室赴会`) by
+/// attaching active/present NPC names and current location alongside the latest turn tail so
+/// archived encounters with the same character (e.g. an earlier 300k transfer in the office)
+/// are reliably recalled into `@D1`.
+pub(crate) fn build_history_rag_query(
+    user_text: &str,
+    history_pairs: &[HistoryTurnPair],
+    active_stat_data: Option<&Value>,
+    active_memory_tables: &[TheaterMemoryTable],
+    player_name: &str,
+) -> String {
+    let trimmed = user_text.trim();
+    if trimmed.chars().count() >= 24 {
+        return trimmed.to_string();
+    }
+    let (present_npcs, location) =
+        collect_present_npcs_and_location_for_rag(active_stat_data, active_memory_tables, player_name);
+    let mut parts: Vec<String> = Vec::new();
+    if !trimmed.is_empty() {
+        parts.push(trimmed.to_string());
+    }
+    if !present_npcs.is_empty() {
+        parts.push(present_npcs.join(" "));
+    }
+    if let Some(loc) = location {
+        if !trimmed.contains(&loc) {
+            parts.push(loc);
+        }
+    }
+    if let Some(prev_a) = history_pairs.last().map(|p| p.assistant_text.trim()) {
+        if !prev_a.is_empty() {
+            let cleaned = strip_status_blocks_for_prompt(prev_a);
+            let tail: String = cleaned.chars().rev().take(240).collect::<String>().chars().rev().collect();
+            if !tail.trim().is_empty() {
+                parts.push(tail.trim().to_string());
+            }
+        }
+    }
+    parts.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4308,6 +4447,22 @@ mod tests {
         assert!(!windows[1].contains("secret_token"));
         assert!(!windows[1].contains("苍蓝徽章"));
         assert!(!windows[1].contains("<div"));
+    }
+
+    #[test]
+    fn build_history_rag_query_enriches_short_input_with_present_mvu_npc_and_location() {
+        let stat_data = json!({
+            "世界": { "地点": "玉林中学二楼班主任办公室" },
+            "女神": {
+                "顾清影": { "在场": true, "羞耻度": 0 },
+                "柳若曦": { "在场": false, "羞耻度": 100 }
+            }
+        });
+        let q = build_history_rag_query("去办公室赴会", &[], Some(&stat_data), &[], "龙傲天");
+        assert!(q.contains("去办公室赴会"));
+        assert!(q.contains("顾清影"), "present NPC must be appended to short RAG query");
+        assert!(q.contains("班主任办公室"));
+        assert!(!q.contains("柳若曦"), "offscreen NPC must not pollute present RAG query");
     }
 }
 

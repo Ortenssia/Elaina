@@ -1057,27 +1057,99 @@ pub(super) fn collect_memory_table_turn_excerpts(
     excerpts
 }
 
+const MAX_CHRONICLES_FOR_MEMORY_BACKFILL_CHARS: usize = 8_000;
+
+/// Returns true when the memory ledger is freshly enabled or missing core long-term sheets
+/// (`tbl_quests` or `tbl_events` has 0 non-empty rows) so even automatic sidecar backfill
+/// pulls active-branch Chronicles to recover historical debts, deadlines, and open threads.
+pub(crate) fn tables_need_chronicle_backfill(tables: &[TheaterMemoryTable]) -> bool {
+    let sheet_has_rows = |id: &str| {
+        tables
+            .iter()
+            .find(|t| t.id == id)
+            .is_some_and(|t| {
+                t.rows
+                    .iter()
+                    .any(|r| r.iter().any(|c| !c.trim().is_empty()))
+            })
+    };
+    !sheet_has_rows("tbl_quests") || !sheet_has_rows("tbl_events")
+}
+
+/// Compose active-branch Chronicles (prioritizing newest entries when capped) plus active
+/// branch summary for Memory Ledger backfill and session summarization.
+pub(crate) fn compose_branch_chronicles_for_memory_backfill(
+    session: &TheaterSession,
+    leaf_id: Option<&str>,
+    max_chars: usize,
+) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let path_nodes = session.path_node_refs(leaf_id);
+    let path_set: std::collections::HashSet<&str> =
+        path_nodes.iter().map(|n| n.id.as_str()).collect();
+    let active_chronicles = session.active_chronicles_for_nodes(&path_set);
+
+    let mut rev_blocks = Vec::new();
+    let mut used = 0usize;
+
+    let branch_summary = session.resolve_branch_story_summary(leaf_id);
+    if !branch_summary.trim().is_empty() {
+        let block = format!("## 【自由手记 / 前情摘要】\n{}", branch_summary.trim());
+        let len = block.chars().count();
+        if len <= max_chars {
+            used += len;
+            rev_blocks.push(block);
+        }
+    }
+
+    for entry in active_chronicles.into_iter().rev() {
+        let badge = if entry.tier == "grand" {
+            "阶段大总结"
+        } else {
+            "卷宗小结"
+        };
+        let range = if entry.start_chapter > 0 && entry.end_chapter >= entry.start_chapter {
+            format!("第 {}–{} 幕", entry.start_chapter, entry.end_chapter)
+        } else {
+            entry.title.clone()
+        };
+        let block = format!(
+            "## 【{badge} · {range}】{}\n{}",
+            entry.title.trim(),
+            entry.content.trim()
+        );
+        let len = block.chars().count() + 2;
+        if !rev_blocks.is_empty() && used + len > max_chars {
+            break;
+        }
+        used += len;
+        rev_blocks.push(block);
+    }
+    rev_blocks.reverse();
+    rev_blocks.join("\n\n")
+}
+
 /// Build sidecar/backfill memory-ledger messages for a branch, automatically injecting a
-/// bounded read-only MVU `stat_data` summary and non-duplication instruction when the active
-/// branch or card lorebook (`[initvar]`) maintains MVU state. Non-MVU cards stay 100% unchanged.
+/// bounded read-only MVU `stat_data` summary and optional active-branch Chronicles context.
 pub(super) fn build_branch_memory_table_backfill_messages(
     tables: &[TheaterMemoryTable],
     excerpts: &[String],
     active_turns: &[TheaterTurn],
     card: &CharacterCard,
     persona_name: &str,
+    chronicles_context: Option<&str>,
 ) -> Vec<Value> {
-    if let Some(active_stat_data) = resolve_branch_stat_data(active_turns, card) {
-        crate::service::performance::memory_table::build_memory_table_backfill_messages_with_mvu(
-            tables,
-            excerpts,
-            &card.name,
-            persona_name,
-            Some(&active_stat_data),
-        )
-    } else {
-        build_memory_table_backfill_messages(tables, excerpts, &card.name, persona_name)
-    }
+    let active_stat_data = resolve_branch_stat_data(active_turns, card);
+    crate::service::performance::memory_table::build_memory_table_backfill_messages_with_context(
+        tables,
+        excerpts,
+        &card.name,
+        persona_name,
+        active_stat_data.as_ref(),
+        chronicles_context,
+    )
 }
 
 impl TheaterManager {
@@ -1260,6 +1332,19 @@ impl TheaterManager {
             return Err(AppError::Parse("当前篇章尚无可供梳理的剧情正文。".into()));
         }
 
+        let include_chronicles =
+            target_node_id.is_none() || tables_need_chronicle_backfill(&base_tables);
+        let chronicles_context = if include_chronicles {
+            let text = compose_branch_chronicles_for_memory_backfill(
+                &session,
+                resolved_leaf_id.as_deref(),
+                MAX_CHRONICLES_FOR_MEMORY_BACKFILL_CHARS,
+            );
+            (!text.trim().is_empty()).then_some(text)
+        } else {
+            None
+        };
+
         let (client, model_name) = Self::resolve_summary_client_and_model(&session, config)?;
         let mut messages = build_branch_memory_table_backfill_messages(
             &base_tables,
@@ -1267,12 +1352,13 @@ impl TheaterManager {
             &active_turns,
             &card,
             &persona.name,
+            chronicles_context.as_deref(),
         );
         apply_sidecar_preset_framing(&mut messages, &preset_framing);
         let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut ledger_sampling = crate::domain::stage::SamplingParams::default();
         ledger_sampling.temperature = Some(0.25);
-        ledger_sampling.max_tokens = Some(2048);
+        ledger_sampling.max_tokens = Some(if chronicles_context.is_some() { 3072 } else { 2048 });
         let raw_reply = client
             .chat_raw_messages_once(
                 &model_name,
@@ -1972,22 +2058,7 @@ impl TheaterManager {
             return Err(AppError::Parse("当前篇章尚无对话记录可供提炼摘要。".into()));
         }
 
-        let clients = build_clients(config);
-        let effective_provider = session
-            .provider_override
-            .as_deref()
-            .filter(|p| !p.trim().is_empty() && clients.contains_key(*p))
-            .unwrap_or(config.reason_primary.provider.as_str())
-            .to_string();
-        let effective_model = session
-            .model_override
-            .as_deref()
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or(config.reason_primary.model.as_str())
-            .to_string();
-        let client = clients
-            .get(&effective_provider)
-            .ok_or_else(|| AppError::Config("请先在设置中配置主推理模型后再提炼前情提要。".into()))?;
+        let (client, effective_model) = Self::resolve_summary_client_and_model(&session, config)?;
 
         // Collect recent active transcript up to ~18,000 chars with status blocks stripped
         // so repeated status panels never distort or bloat the summary.
@@ -2025,13 +2096,16 @@ impl TheaterManager {
         }
         transcript_parts.reverse();
 
-        let sys_prompt = "你是资深的互动小说剧情书记官。请根据既有前情提要与最新对话记录，提炼一份精炼、客观、高信息密度的「前情提要」（控制在 250~500 字以内），用于长期剧情记忆维持。\n请分条列出：\n1. 核心剧情进展（按时间线）\n2. 人物关系与态度变化\n3. 关键地点、物品、约定与数值/状态变化\n4. 当前悬念与未完待续的目标\n严格客观事实要求：只记录中立、可核验的事件与状态事实，严禁照搬或复述正文中的感官形容词、比喻、修辞意象或文学抒情描写（防止记忆回声循环）。\n只输出纯中文摘要正文，不要输出任何客套话、不要输出 <think> 或多余标记。";
+        let sys_prompt = "你是资深的互动小说剧情书记官。请根据既有编年史、前情提要与最新对话记录，提炼一份高保真、客观、结构化的「前情提要」（控制在 400~800 字），用于长期剧情记忆维持。\n请分成两部分输出：\n【剧情脉络】\n按时间线列出核心剧情进展、人物关系与态度转折；\n【硬事实与未决账本】\n逐条锁定尚未完结的金额/借款/交易/筹码、限时约定与地点、关键道具归属、角色信息差/隐秘身份与未解伏笔（严禁省略具体数字、人名与截止时间）。\n严格客观事实要求：只记录中立、可核验的事件与状态事实，严禁照搬或复述正文中的感官形容词、比喻、修辞意象或文学抒情描写（防止记忆回声循环）。\n只输出纯中文摘要正文，不要输出任何客套话、不要输出 <think> 或多余标记。";
         let mut user_payload = String::new();
-        let existing_branch_summary =
-            session.resolve_branch_story_summary(captured_leaf_id.as_deref());
-        if !existing_branch_summary.trim().is_empty() {
-            user_payload.push_str("## 既有前情提要\n");
-            user_payload.push_str(existing_branch_summary.trim());
+        let existing_chronicles = compose_branch_chronicles_for_memory_backfill(
+            &session,
+            captured_leaf_id.as_deref(),
+            6_000,
+        );
+        if !existing_chronicles.trim().is_empty() {
+            user_payload.push_str("## 本分支既有编年史与前情提要\n");
+            user_payload.push_str(existing_chronicles.trim());
             user_payload.push_str("\n\n");
         }
         user_payload.push_str("## 当前剧情对话记录\n");
@@ -2045,7 +2119,7 @@ impl TheaterManager {
         apply_sidecar_preset_framing(&mut summary_messages, &preset_framing);
         let summary_sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.25),
-            max_tokens: Some(2048),
+            max_tokens: Some(3072),
             ..Default::default()
         };
         let raw_reply = client
@@ -2383,7 +2457,7 @@ impl TheaterManager {
         }
         let transcript = transcript_parts.join("\n\n");
         let (client, model_name) = Self::resolve_summary_client_and_model(&session, config)?;
-        let default_sys_prompt = "你是互动小说长篇卷宗书记官。请将下面这一阶段连续剧情压制成一段高信息密度、客观准确的「卷宗小结」（控制在 200~380 字），供后续对话在隐藏该阶段原文后维持连贯记忆。\n请包含：\n1. 核心事件与场景推进（按时间先后）\n2. 人物态度、关系与情绪关键转折\n3. 新出现的重要人物、地点、道具、约定或关键数值变化\n4. 尚未解决的伏笔\n严格客观事实要求：仅记录简洁、中立、可核验的状态与事件事实，严禁照搬正文中的感官形容词、比喻、修辞意象或抒情描写（防止记忆回声循环）；严禁脑补未发生的情节，只输出纯中文精炼正文，不要输出客套话或 <think> 标签。";
+        let default_sys_prompt = "你是互动小说长篇卷宗书记官。请将下面这一阶段连续剧情压制成一份高保真、客观准确的「卷宗小结」（控制在 450~800 字），供后续对话在隐藏该阶段原文后维持无损长期记忆。\n请严格分成两部分输出：\n【剧情脉络】\n按时间先后交代核心事件、场景推进与人物态度/关系的关键转折；\n【硬事实与未决账本】\n逐条精确锁定：\n1. 具体金额/债务/转账/筹码/关键数值变动（严禁省略具体数字与对象，如“转给某人30万、次日需凑28万保证金”）；\n2. 重要承诺、约会/截止期限与具体地点；\n3. 关键道具归属与去向；\n4. 人物信息差、隐秘身份（谁知道/谁不知情）与所有尚未解决的伏笔。\n严格客观事实要求：仅记录简洁、中立、可核验的状态与事件事实，严禁照搬正文中的感官形容词、比喻、修辞意象或抒情描写（防止记忆回声循环）；严禁脑补未发生的情节，只输出纯中文正文，不要输出客套话或 <think> 标签。";
         let sys_prompt = session
             .compaction
             .custom_summary_prompt
@@ -2402,7 +2476,7 @@ impl TheaterManager {
         apply_sidecar_preset_framing(&mut archive_messages, &preset_framing);
         let archive_sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.25),
-            max_tokens: Some(2048),
+            max_tokens: Some(3072),
             ..Default::default()
         };
         let raw_reply = client
@@ -2603,7 +2677,7 @@ impl TheaterManager {
             .join("\n\n");
 
         let (client, model_name) = Self::resolve_summary_client_and_model(&session, config)?;
-        let sys_prompt = "你是互动小说总编纂官。请将下面多段「阶段小总结」通盘合并、去重并梳理成一份结构清晰的「阶段大总结」（控制在 350~600 字）。\n保留所有不可逆的关键剧情节点、人物关系定型、长期道具/契约与未解伏笔，剔除琐碎过渡细节。\n严格客观事实要求：仅保留简洁客观的事实记录，严禁照搬正文感官形容词、比喻或修辞意象；严禁编造，只输出纯中文大总结正文，不要输出客套话或 <think> 标签。";
+        let sys_prompt = "你是互动小说总编纂官。请将下面多段「阶段小总结」通盘合并、去重并梳理成一份高保真的「阶段大总结」（控制在 800~1400 字）。\n请严格分成两部分输出：\n【阶段剧情总览】\n保留所有不可逆的关键剧情节点、人物关系定型与因果链，只压缩已经完结的日常过渡细节；\n【未决硬事实账本（严禁压缩蒸发）】\n凡在前文小总结中尚未结清或了结的：具体债务/转账金额、限时截止期限与约定地点、关键道具归属、尚未揭穿的身份秘密与信息差、以及未收束的伏笔暗线，必须 100% 保留具体人名与数字，严禁在合并过程中抹平或省略。\n严格客观事实要求：仅保留简洁客观的事实记录，严禁照搬正文感官形容词、比喻或修辞意象；严禁编造，只输出纯中文大总结正文，不要输出客套话或 <think> 标签。";
         let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut consolidate_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
@@ -2612,7 +2686,7 @@ impl TheaterManager {
         apply_sidecar_preset_framing(&mut consolidate_messages, &preset_framing);
         let consolidate_sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.25),
-            max_tokens: Some(2560),
+            max_tokens: Some(3584),
             ..Default::default()
         };
         let raw_reply = client
@@ -2941,8 +3015,14 @@ mod tests {
         };
 
         // 1. Non-MVU card + no turn stat_data -> byte-identical to legacy backfill prompt
-        let non_mvu_msgs =
-            build_branch_memory_table_backfill_messages(&tables, &excerpts, &[], &card, "旅人");
+        let non_mvu_msgs = build_branch_memory_table_backfill_messages(
+            &tables,
+            &excerpts,
+            &[],
+            &card,
+            "旅人",
+            None,
+        );
         let legacy_msgs =
             build_memory_table_backfill_messages(&tables, &excerpts, &card.name, "旅人");
         assert_eq!(non_mvu_msgs, legacy_msgs);
@@ -2958,8 +3038,14 @@ mod tests {
         .unwrap();
         card.lorebook.push(initvar_entry);
 
-        let initvar_msgs =
-            build_branch_memory_table_backfill_messages(&tables, &excerpts, &[], &card, "旅人");
+        let initvar_msgs = build_branch_memory_table_backfill_messages(
+            &tables,
+            &excerpts,
+            &[],
+            &card,
+            "旅人",
+            None,
+        );
         let sys = initvar_msgs[0]["content"].as_str().unwrap_or("");
         let usr = initvar_msgs[1]["content"].as_str().unwrap_or("");
         assert!(sys.contains("MVU"));
@@ -2985,6 +3071,7 @@ mod tests {
             &[live_turn],
             &card,
             "旅人",
+            None,
         );
         let live_usr = live_msgs[1]["content"].as_str().unwrap_or("");
         assert!(live_usr.contains("好感度=88"));
@@ -3362,4 +3449,68 @@ fn clean_impersonate_draft(raw: &str) -> Result<String> {
         .into_owned();
     text = WRAPPER_TAG_RE.replace_all(&text, "").into_owned();
     Ok(text.trim().to_string())
+}
+
+#[cfg(test)]
+mod chronicle_backfill_tests {
+    use super::*;
+
+    #[test]
+    fn tables_need_chronicle_backfill_triggers_when_quests_or_events_empty() {
+        let mut tables = default_theater_memory_tables();
+        assert!(tables_need_chronicle_backfill(&tables));
+        if let Some(q) = tables.iter_mut().find(|t| t.id == "tbl_quests") {
+            q.rows.push(vec!["30万借款".into(), "顾清影".into(), "次日".into(), "待收".into(), "".into()]);
+        }
+        assert!(
+            tables_need_chronicle_backfill(&tables),
+            "still needs chronicle backfill while tbl_events is empty"
+        );
+        if let Some(e) = tables.iter_mut().find(|t| t.id == "tbl_events") {
+            e.rows.push(vec!["第3天".into(), "办公室".into(), "转三十万".into(), "未决".into()]);
+        }
+        assert!(!tables_need_chronicle_backfill(&tables));
+    }
+
+    #[test]
+    fn compose_branch_chronicles_for_memory_backfill_preserves_newest_and_isolates_branch() {
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_chron_backfill_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+        let root_id = sess.active_leaf_id.clone().unwrap();
+        sess.chronicles.push(TheaterChronicleEntry {
+            id: "c_other_branch".into(),
+            title: "平行分支卷宗".into(),
+            tier: "small".into(),
+            covered_node_ids: vec!["other_node_99".into()],
+            start_chapter: 1,
+            end_chapter: 10,
+            content: "OTHER_BRANCH_LEAK".into(),
+            hide_covered_turns: true,
+            enabled: true,
+            created_at: String::new(),
+        });
+        sess.chronicles.push(TheaterChronicleEntry {
+            id: "c_active".into(),
+            title: "第 60–69 幕小结".into(),
+            tier: "small".into(),
+            covered_node_ids: vec![root_id.clone()],
+            start_chapter: 60,
+            end_chapter: 69,
+            content: "龙傲天向顾清影转账三十万，次日需凑二十八万保证金。".into(),
+            hide_covered_turns: true,
+            enabled: true,
+            created_at: String::new(),
+        });
+
+        let composed =
+            compose_branch_chronicles_for_memory_backfill(&sess, Some(&root_id), 8000);
+        assert!(composed.contains("三十万"));
+        assert!(composed.contains("二十八万保证金"));
+        assert!(!composed.contains("OTHER_BRANCH_LEAK"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
