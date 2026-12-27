@@ -11,10 +11,348 @@ import {
 } from "../../../Service/theaterApi";
 import { theaterPresetRuntimeHost } from "../../../Service/theaterPresetRuntimeHost";
 import { extractTheaterThinkingBlocks } from "../theaterRichText";
+import { theaterSessionStore } from "../stores/theaterSessionStore";
 import { theaterStreamStore } from "./theaterStreamStore";
+
+export const THEATER_REFRESH_COALESCE_MS = 120;
+export const THEATER_REFRESH_RETRY_DELAY_MS = 1000;
+export const THEATER_REFRESH_MANUAL_RETRY_NOTICE =
+  "后台状态同步失败，请稍后手动刷新当前剧情";
+
+export interface TheaterRefreshContext {
+  sessionId: string | null;
+  branchKey?: string | null;
+  loadSeq?: number;
+}
+
+export interface TheaterRefreshTimerHost {
+  setTimeout: (fn: () => void, ms: number) => unknown;
+  clearTimeout: (handle: unknown) => void;
+}
+
+export interface TheaterBackgroundRefreshControllerOptions<TSession = TheaterSession> {
+  getContext: () => TheaterRefreshContext;
+  fetchSession: (sessionId: string) => Promise<TSession>;
+  applySession: (session: TSession) => void;
+  enqueueNotice: (msg: string, targetSid?: string | null) => void;
+  coalesceMs?: number;
+  retryDelayMs?: number;
+  manualRetryNotice?: string;
+  timers?: TheaterRefreshTimerHost;
+}
+
+export interface TheaterBackgroundRefreshController {
+  requestRefresh: (targetSid: string, noticeMsg?: string) => void;
+  syncContext: () => boolean;
+  notifyManualRefreshSucceeded: () => void;
+  dispose: () => void;
+}
+
+/**
+ * Pure coalescing & bounded-retry controller for Theater background session refreshes.
+ *
+ * Guarantees:
+ * - Adjacent background events coalesce into 1 `fetchSession` read while preserving FIFO notices.
+ * - On first failure with no newer event queued, retains coalesced notices and schedules at most
+ *   ONE delayed retry (`retryDelayMs`).
+ * - If the delayed retry also fails, stops retrying, clears unsynced batch notices, and surfaces
+ *   a clear manual-retry notice; retry budget resets once a subsequent manual or event-triggered
+ *   refresh succeeds.
+ * - Immediately cancels timers, drops retained notices, and rejects late out-of-order reads on
+ *   session switch, branch switch, `loadSeq` change, or unmount (`dispose`).
+ */
+export function createTheaterBackgroundRefreshController<TSession = TheaterSession>(
+  options: TheaterBackgroundRefreshControllerOptions<TSession>,
+): TheaterBackgroundRefreshController {
+  const {
+    getContext,
+    fetchSession,
+    applySession,
+    enqueueNotice,
+    coalesceMs = THEATER_REFRESH_COALESCE_MS,
+    retryDelayMs = THEATER_REFRESH_RETRY_DELAY_MS,
+    manualRetryNotice = THEATER_REFRESH_MANUAL_RETRY_NOTICE,
+  } = options;
+  const timerHost: TheaterRefreshTimerHost = options.timers ?? {
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (handle) =>
+      globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
+
+  const readNormalizedContext = () => {
+    const raw = getContext();
+    return {
+      sessionId: raw.sessionId ?? null,
+      branchKey: raw.branchKey ?? null,
+      loadSeq: raw.loadSeq,
+    };
+  };
+
+  let disposed = false;
+  let contextGeneration = 0;
+  const initialCtx = readNormalizedContext();
+  let trackedSessionId: string | null = initialCtx.sessionId;
+  let trackedBranchKey: string | null = initialCtx.branchKey;
+  let trackedLoadSeq: number | undefined = initialCtx.loadSeq;
+
+  let coalesceTimer: unknown | null = null;
+  let retryTimer: unknown | null = null;
+  let inFlight: {
+    seq: number;
+    generation: number;
+    sessionId: string;
+  } | null = null;
+  let dirty = false;
+  let pendingNotices: string[] = [];
+  let nextRequestSeq = 0;
+  let lastAppliedRequestSeq = 0;
+  let retryAttemptedInCycle = false;
+
+  const clearTimers = () => {
+    if (coalesceTimer !== null) {
+      timerHost.clearTimeout(coalesceTimer);
+      coalesceTimer = null;
+    }
+    if (retryTimer !== null) {
+      timerHost.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  const invalidateForContextChange = (next: {
+    sessionId: string | null;
+    branchKey: string | null;
+    loadSeq: number | undefined;
+  }) => {
+    contextGeneration += 1;
+    trackedSessionId = next.sessionId;
+    trackedBranchKey = next.branchKey;
+    trackedLoadSeq = next.loadSeq;
+    clearTimers();
+    inFlight = null;
+    dirty = false;
+    pendingNotices = [];
+    retryAttemptedInCycle = false;
+  };
+
+  const syncContext = (): boolean => {
+    if (disposed) return false;
+    const next = readNormalizedContext();
+    if (
+      next.sessionId !== trackedSessionId ||
+      next.branchKey !== trackedBranchKey ||
+      next.loadSeq !== trackedLoadSeq
+    ) {
+      invalidateForContextChange(next);
+      return true;
+    }
+    return false;
+  };
+
+  const prependRetainedNotices = (batchNotices: string[]) => {
+    if (batchNotices.length === 0) return;
+    for (let i = batchNotices.length - 1; i >= 0; i -= 1) {
+      const msg = batchNotices[i];
+      if (!pendingNotices.includes(msg)) {
+        pendingNotices.unshift(msg);
+      }
+    }
+  };
+
+  const runRefresh = (isRetry: boolean, scheduledGen: number) => {
+    if (disposed) return;
+    syncContext();
+    if (scheduledGen !== contextGeneration) return;
+
+    const targetSid = trackedSessionId;
+    const targetBranchKey = trackedBranchKey;
+    const targetLoadSeq = trackedLoadSeq;
+    if (!targetSid) {
+      pendingNotices = [];
+      dirty = false;
+      return;
+    }
+
+    if (!isRetry) {
+      if (!dirty) return;
+      dirty = false;
+    }
+
+    const batchNotices = pendingNotices.slice();
+    pendingNotices = [];
+
+    const reqSeq = ++nextRequestSeq;
+    const capturedGen = contextGeneration;
+    inFlight = {
+      seq: reqSeq,
+      generation: capturedGen,
+      sessionId: targetSid,
+    };
+
+    let reqPromise: Promise<TSession>;
+    try {
+      reqPromise = Promise.resolve(fetchSession(targetSid));
+    } catch (err) {
+      reqPromise = Promise.reject(err);
+    }
+
+    void reqPromise
+      .then((fresh) => {
+        if (disposed) return;
+        syncContext();
+        if (capturedGen !== contextGeneration) return;
+        if (
+          trackedSessionId !== targetSid ||
+          trackedBranchKey !== targetBranchKey ||
+          trackedLoadSeq !== targetLoadSeq
+        ) {
+          return;
+        }
+        if (reqSeq <= lastAppliedRequestSeq || reqSeq < nextRequestSeq) {
+          return;
+        }
+        if (
+          fresh &&
+          typeof fresh === "object" &&
+          "id" in fresh &&
+          typeof (fresh as { id?: unknown }).id === "string" &&
+          (fresh as { id: string }).id !== targetSid
+        ) {
+          return;
+        }
+        lastAppliedRequestSeq = reqSeq;
+        retryAttemptedInCycle = false;
+        applySession(fresh);
+        for (const msg of batchNotices) {
+          enqueueNotice(msg, targetSid);
+        }
+      })
+      .catch(() => {
+        if (disposed) return;
+        syncContext();
+        if (capturedGen !== contextGeneration) return;
+        if (
+          trackedSessionId !== targetSid ||
+          trackedBranchKey !== targetBranchKey ||
+          trackedLoadSeq !== targetLoadSeq
+        ) {
+          return;
+        }
+        if (reqSeq < nextRequestSeq) {
+          return;
+        }
+
+        if (dirty) {
+          // A newer event already queued another refresh for the same session & branch while
+          // this read was in flight: keep these notices ahead of newer ones for that refresh.
+          prependRetainedNotices(batchNotices);
+          return;
+        }
+
+        if (!isRetry && !retryAttemptedInCycle) {
+          // First failure with no newer event queued: retain coalesced notices and schedule
+          // at most ONE bounded delayed retry.
+          retryAttemptedInCycle = true;
+          prependRetainedNotices(batchNotices);
+          if (retryTimer !== null) {
+            timerHost.clearTimeout(retryTimer);
+          }
+          retryTimer = timerHost.setTimeout(() => {
+            retryTimer = null;
+            runRefresh(true, capturedGen);
+          }, retryDelayMs);
+          return;
+        }
+
+        // Delayed retry also failed (and no newer event reset the cycle): stop retrying,
+        // clear unsynced batch notices, and surface a clear manual-retry notice.
+        pendingNotices = [];
+        enqueueNotice(manualRetryNotice, targetSid);
+      })
+      .finally(() => {
+        if (inFlight?.seq === reqSeq) {
+          inFlight = null;
+        }
+        if (disposed) return;
+        syncContext();
+        if (
+          capturedGen === contextGeneration &&
+          dirty &&
+          coalesceTimer === null &&
+          retryTimer === null
+        ) {
+          const nextGen = contextGeneration;
+          coalesceTimer = timerHost.setTimeout(() => {
+            coalesceTimer = null;
+            runRefresh(false, nextGen);
+          }, coalesceMs);
+        }
+      });
+  };
+
+  const requestRefresh = (targetSid: string, noticeMsg?: string) => {
+    if (disposed || !targetSid) return;
+    syncContext();
+    if (trackedSessionId !== targetSid) return;
+
+    // A newly arriving event starts a fresh cycle (cancelling any pending delayed retry timer
+    // while retaining earlier unsynced notices from this same session & branch).
+    if (retryTimer !== null) {
+      timerHost.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    retryAttemptedInCycle = false;
+
+    const trimmed = noticeMsg?.trim() ?? "";
+    if (trimmed && !pendingNotices.includes(trimmed)) {
+      pendingNotices.push(trimmed);
+    }
+
+    dirty = true;
+    if (
+      inFlight &&
+      inFlight.generation === contextGeneration &&
+      inFlight.sessionId === targetSid
+    ) {
+      return;
+    }
+    if (coalesceTimer === null) {
+      const scheduledGen = contextGeneration;
+      coalesceTimer = timerHost.setTimeout(() => {
+        coalesceTimer = null;
+        runRefresh(false, scheduledGen);
+      }, coalesceMs);
+    }
+  };
+
+  const notifyManualRefreshSucceeded = () => {
+    if (disposed) return;
+    syncContext();
+    retryAttemptedInCycle = false;
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    contextGeneration += 1;
+    clearTimers();
+    inFlight = null;
+    dirty = false;
+    pendingNotices = [];
+    retryAttemptedInCycle = false;
+  };
+
+  return {
+    requestRefresh,
+    syncContext,
+    notifyManualRefreshSucceeded,
+    dispose,
+  };
+}
 
 export interface UseTheaterEventStreamParams {
   activeSessionIdRef: React.MutableRefObject<string | null>;
+  activeBranchKeyRef?: React.MutableRefObject<string | null>;
   sessionLoadSeqRef?: React.MutableRefObject<number>;
   activePresetRef: React.MutableRefObject<TheaterPreset | null>;
   sendingRef: React.MutableRefObject<boolean>;
@@ -51,6 +389,7 @@ export interface UseTheaterEventStreamParams {
  */
 export function useTheaterEventStream({
   activeSessionIdRef,
+  activeBranchKeyRef,
   sessionLoadSeqRef,
   activePresetRef,
   sendingRef,
@@ -174,83 +513,80 @@ export function useTheaterEventStream({
       noticeQueue.push(trimmed);
     };
 
-    // 120ms leading-window coalescing + single-flight dedup + trailing dirty pass so
-    // bursty post-turn background events trigger 1 `getSession` instead of 4x parallel RPCs
-    // while guaranteeing attached notices (`chronicle_archived`, `cg_ready`, etc.) are never dropped.
-    const COALESCE_MS = 120;
-    let refreshTimer: number | null = null;
-    let refreshInFlightSid: string | null = null;
-    let refreshDirtySid: string | null = null;
-    let pendingNotices: Array<{ sid: string; msg: string }> = [];
-
-    const runRefresh = () => {
-      refreshTimer = null;
-      const targetSid = refreshDirtySid;
-      refreshDirtySid = null;
-      if (disposed || !targetSid || activeSessionIdRef.current !== targetSid) {
-        pendingNotices = [];
-        return;
+    // 120ms leading-window coalescing + single-flight dedup + bounded single delayed retry on
+    // failure so bursty post-turn background events trigger 1 `getSession` instead of 4x parallel
+    // RPCs while preserving attached notices (`chronicle_archived`, `cg_ready`, etc.) across
+    // transient failures and strictly cancelling stale work on session/branch switch or unmount.
+    let lastAppliedByStreamSession: TheaterSession | null = null;
+    const resolveActiveBranchKey = (currentSid: string | null): string | null => {
+      if (activeBranchKeyRef) {
+        return activeBranchKeyRef.current ?? null;
       }
-      const batchNotices = pendingNotices.filter((item) => item.sid === targetSid);
-      pendingNotices = pendingNotices.filter((item) => item.sid !== targetSid);
-      const loadSeqAtStart = sessionLoadSeqRef?.current;
-      refreshInFlightSid = targetSid;
-      void theaterApi
-        .getSession(targetSid)
-        .then((fresh) => {
-          if (disposed) return;
-          if (activeSessionIdRef.current !== targetSid) return;
-          if (
-            sessionLoadSeqRef &&
-            loadSeqAtStart !== undefined &&
-            sessionLoadSeqRef.current !== loadSeqAtStart
-          ) {
-            return;
-          }
-          setActiveSession(fresh);
-          for (const item of batchNotices) {
-            enqueueNotice(item.msg, targetSid);
-          }
-        })
-        .catch(() => {
-          if (!disposed && refreshDirtySid === targetSid && batchNotices.length > 0) {
-            for (let i = batchNotices.length - 1; i >= 0; i--) {
-              const item = batchNotices[i];
-              if (!pendingNotices.some((p) => p.sid === item.sid && p.msg === item.msg)) {
-                pendingNotices.unshift(item);
-              }
-            }
-          }
-        })
-        .finally(() => {
-          if (refreshInFlightSid === targetSid) {
-            refreshInFlightSid = null;
-          }
-          if (!disposed && refreshDirtySid && refreshTimer === null) {
-            refreshTimer = window.setTimeout(runRefresh, COALESCE_MS);
-          }
-        });
+      if (!currentSid) return null;
+      const storeSession = theaterSessionStore.getState().activeSession;
+      if (storeSession && storeSession.id === currentSid) {
+        return storeSession.activeLeafId ?? null;
+      }
+      return null;
     };
 
+    const refreshController = createTheaterBackgroundRefreshController<TheaterSession>({
+      getContext: () => {
+        const currentSid = activeSessionIdRef.current;
+        return {
+          sessionId: currentSid,
+          branchKey: resolveActiveBranchKey(currentSid),
+          loadSeq: sessionLoadSeqRef?.current,
+        };
+      },
+      fetchSession: (targetSid) => theaterApi.getSession(targetSid),
+      applySession: (fresh) => {
+        lastAppliedByStreamSession = fresh;
+        setActiveSession(fresh);
+      },
+      enqueueNotice,
+      coalesceMs: THEATER_REFRESH_COALESCE_MS,
+      retryDelayMs: THEATER_REFRESH_RETRY_DELAY_MS,
+      manualRetryNotice: THEATER_REFRESH_MANUAL_RETRY_NOTICE,
+    });
+
+    let lastObservedStoreSid: string | null =
+      theaterSessionStore.getState().activeSession?.id ?? activeSessionIdRef.current;
+    let lastObservedStoreLeafId: string | null =
+      theaterSessionStore.getState().activeSession?.activeLeafId ?? null;
+    let lastObservedStoreUpdatedAt: string | null =
+      theaterSessionStore.getState().activeSession?.updatedAt ?? null;
+
+    const unlistenSessionStore = theaterSessionStore.subscribe(() => {
+      if (disposed) return;
+      const storeSession = theaterSessionStore.getState().activeSession;
+      const nextSid = storeSession?.id ?? activeSessionIdRef.current;
+      const nextLeafId = storeSession?.activeLeafId ?? null;
+      const nextUpdatedAt = storeSession?.updatedAt ?? null;
+      const sessionOrBranchChanged =
+        nextSid !== lastObservedStoreSid || nextLeafId !== lastObservedStoreLeafId;
+
+      lastObservedStoreSid = nextSid;
+      lastObservedStoreLeafId = nextLeafId;
+
+      const contextChanged = refreshController.syncContext();
+      if (sessionOrBranchChanged) {
+        clearNoticeQueue();
+        noticeQueueSessionId = activeSessionIdRef.current;
+      }
+      if (
+        !contextChanged &&
+        storeSession &&
+        storeSession !== lastAppliedByStreamSession &&
+        nextUpdatedAt !== lastObservedStoreUpdatedAt
+      ) {
+        refreshController.notifyManualRefreshSucceeded();
+      }
+      lastObservedStoreUpdatedAt = nextUpdatedAt;
+    });
+
     const refreshSessionGuarded = (targetSid: string, noticeMsg?: string) => {
-      if (disposed || !targetSid) return;
-      if (pendingNotices.length > 0) {
-        pendingNotices = pendingNotices.filter((item) => item.sid === targetSid);
-      }
-      if (noticeMsg && noticeMsg.trim()) {
-        const trimmed = noticeMsg.trim();
-        if (!pendingNotices.some((item) => item.sid === targetSid && item.msg === trimmed)) {
-          pendingNotices.push({ sid: targetSid, msg: trimmed });
-        }
-      }
-      if (refreshInFlightSid === targetSid) {
-        refreshDirtySid = targetSid;
-        return;
-      }
-      refreshDirtySid = targetSid;
-      if (refreshTimer === null) {
-        refreshTimer = window.setTimeout(runRefresh, COALESCE_MS);
-      }
+      refreshController.requestRefresh(targetSid, noticeMsg);
     };
 
     const cancelPendingProseRaf = () => {
@@ -722,13 +1058,8 @@ export function useTheaterEventStream({
 
     return () => {
       disposed = true;
-      if (refreshTimer !== null) {
-        window.clearTimeout(refreshTimer);
-        refreshTimer = null;
-      }
-      refreshInFlightSid = null;
-      refreshDirtySid = null;
-      pendingNotices = [];
+      unlistenSessionStore();
+      refreshController.dispose();
       clearNoticeQueue();
       cancelPendingProseRaf();
       unlistenFn?.();
