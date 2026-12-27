@@ -5,6 +5,8 @@
 //! falls back to bounded `fancy-regex` (`backtrack_limit = 100_000`) when a SillyTavern
 //! script uses PCRE lookaround (`(?=...)` / `(?<=...)`) or backreferences (`\1`).
 
+use std::collections::HashSet;
+
 use regex::RegexBuilder;
 
 use crate::domain::stage::{RegexPlacement, RegexScript};
@@ -416,6 +418,12 @@ pub fn apply_regex_scripts_with_context(
     let mut applied_names = Vec::new();
     let mut warnings = Vec::new();
 
+    let declared_display_tags = if !for_display && placement == RegexPlacement::AiOutput {
+        collect_declared_display_bracket_tags(scripts)
+    } else {
+        HashSet::new()
+    };
+
     for script in scripts {
         if !script.enabled || script.find_regex.trim().is_empty() {
             continue;
@@ -442,7 +450,7 @@ pub fn apply_regex_scripts_with_context(
         }
 
         let spec = parse_js_or_plain_regex(script.find_regex.trim());
-        let expanded_pattern_owned: Option<String> =
+        let mut pattern_owned: Option<String> =
             if matches!(script.substitute_regex, 1 | 2) && spec.pattern.contains("{{") {
                 if let Some((ctx, ref mut state, ref mut roll_seq)) = cbs.as_mut() {
                     Some(expand_find_regex_macros(
@@ -458,7 +466,47 @@ pub fn apply_regex_scripts_with_context(
             } else {
                 None
             };
-        let pattern = expanded_pattern_owned.as_deref().unwrap_or(spec.pattern);
+
+        if !for_display
+            && placement == RegexPlacement::AiOutput
+            && !declared_display_tags.is_empty()
+            && script.prompt_only
+            && !script.markdown_only
+            && script.replace_string.trim().is_empty()
+        {
+            let active_pattern = pattern_owned.as_deref().unwrap_or(spec.pattern);
+            if active_pattern.contains(r"\[") {
+                if let Some(neutralized) =
+                    neutralize_prompt_only_shell_strip(active_pattern, &declared_display_tags)
+                {
+                    let script_label = if script.name.is_empty() {
+                        script.id.as_str()
+                    } else {
+                        script.name.as_str()
+                    };
+                    match neutralized.pattern {
+                        Some(rebuilt) => {
+                            warnings.push(format!(
+                                "已自动保留历史标签外壳 [{}]（拦截仅剥壳 promptOnly 规则「{}」，保留正文清理分支）",
+                                neutralized.protected_tags.join("/"),
+                                script_label
+                            ));
+                            pattern_owned = Some(rebuilt);
+                        }
+                        None => {
+                            warnings.push(format!(
+                                "已自动保留历史标签外壳 [{}]（拦截仅剥壳 promptOnly 规则「{}」，已跳过整条剥壳规则）",
+                                neutralized.protected_tags.join("/"),
+                                script_label
+                            ));
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        let pattern = pattern_owned.as_deref().unwrap_or(spec.pattern);
 
         let re = match CompiledScriptRegex::compile_cached(
             pattern,
@@ -526,6 +574,632 @@ pub fn apply_regex_scripts_with_context(
         applied_names,
         warnings,
     }
+}
+
+struct NeutralizedPattern {
+    /// `None` when every branch was dropped so the caller skips running an empty regex.
+    pattern: Option<String>,
+    /// Deduplicated protected tag names in original casing / discovery order.
+    protected_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellSlashKind {
+    Optional,
+    OpenOnly,
+    CloseOnly,
+}
+
+struct ShellOnlyBranch<'a> {
+    prefix: &'a str,
+    slash_token: &'a str,
+    slash_kind: ShellSlashKind,
+    group_open: &'a str,
+    group_close: &'a str,
+    tags: Vec<&'a str>,
+    suffix: &'a str,
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{4E00}'..='\u{9FFF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+fn is_tag_name_start_char(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || is_cjk_char(ch)
+}
+
+fn is_tag_name_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || is_cjk_char(ch)
+}
+
+fn is_valid_bracket_tag_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !is_tag_name_start_char(first) {
+        return false;
+    }
+    let mut len = 1usize;
+    for ch in chars {
+        if !is_tag_name_char(ch) {
+            return false;
+        }
+        len += 1;
+        if len > 32 {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_whitespace_or_anchor_regex(s: &str) -> bool {
+    static WS_ANCHOR_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:[\^$\s]|\\[srn]|\[(?:[ \t]|\\[srn])+\]|[?*+])*$")
+            .expect("valid ws/anchor regex")
+    });
+    WS_ANCHOR_RE.is_match(s)
+}
+
+fn count_preceding_backslashes(s: &str, idx: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut count = 0usize;
+    let mut pos = idx;
+    while pos > 0 && bytes[pos - 1] == b'\\' {
+        count += 1;
+        pos -= 1;
+    }
+    count
+}
+
+fn peel_inline_flag_prefix(pattern: &str) -> (&str, &str) {
+    static INLINE_FLAGS_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^\(\?[imsuxU-]+\)").expect("valid inline flag prefix regex")
+    });
+    if let Some(m) = INLINE_FLAGS_RE.find(pattern) {
+        (&pattern[..m.end()], &pattern[m.end()..])
+    } else {
+        ("", pattern)
+    }
+}
+
+fn unwrap_outer_non_capturing_group(mut pattern: &str) -> (&str, usize) {
+    let mut unwrapped_count = 0usize;
+    while pattern.starts_with("(?:") && pattern.ends_with(')') {
+        let bytes = pattern.as_bytes();
+        let mut escaped = false;
+        let mut in_char_class = false;
+        let mut depth = 0usize;
+        let mut closes_at_end = false;
+        for (i, &b) in bytes.iter().enumerate() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if b == b'\\' {
+                escaped = true;
+                continue;
+            }
+            if in_char_class {
+                if b == b']' {
+                    in_char_class = false;
+                }
+                continue;
+            }
+            match b {
+                b'[' => in_char_class = true,
+                b'(' => depth += 1,
+                b')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        closes_at_end = i == bytes.len() - 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if closes_at_end {
+            pattern = &pattern[3..pattern.len() - 1];
+            unwrapped_count += 1;
+        } else {
+            break;
+        }
+    }
+    (pattern, unwrapped_count)
+}
+
+fn split_top_level_alternations(pattern: &str) -> Vec<&str> {
+    let bytes = pattern.as_bytes();
+    let mut branches = Vec::new();
+    let mut start = 0usize;
+    let mut escaped = false;
+    let mut in_char_class = false;
+    let mut paren_depth = 0usize;
+
+    for (i, &b) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if in_char_class {
+            if b == b']' {
+                in_char_class = false;
+            }
+            continue;
+        }
+        match b {
+            b'[' => in_char_class = true,
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b'|' if paren_depth == 0 => {
+                branches.push(&pattern[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    branches.push(&pattern[start..]);
+    branches
+}
+
+fn skip_optional_regex_ws(s: &str) -> &str {
+    let mut rest = s;
+    loop {
+        if let Some(next) = rest
+            .strip_prefix(r"\s*")
+            .or_else(|| rest.strip_prefix(r"\s?"))
+            .or_else(|| rest.strip_prefix(r"\s+"))
+        {
+            rest = next;
+            continue;
+        }
+        if let Some(ch) = rest.chars().next() {
+            if ch.is_whitespace() {
+                rest = &rest[ch.len_utf8()..];
+                continue;
+            }
+        }
+        return rest;
+    }
+}
+
+/// Scans forward from inside an opening `\[...` tag to locate its matching literal `\]`
+/// outside any regex character classes (`[...]`). Returns the byte offset immediately after `\]`.
+fn find_escaped_bracket_close_outside_char_class(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut escaped = false;
+    let mut in_char_class = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_char_class {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b']' {
+                in_char_class = false;
+            }
+            continue;
+        }
+        if escaped {
+            if b == b']' {
+                return Some(i + 1);
+            }
+            if b == b'[' {
+                // Another literal `\[` opened before this tag closed.
+                return None;
+            }
+            escaped = false;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+        } else if b == b'[' {
+            in_char_class = true;
+        }
+    }
+    None
+}
+
+fn prefix_has_paired_opening_tag_with_body(prefix: &str, tag: &str) -> bool {
+    for (open_idx, _) in prefix.match_indices(r"\[") {
+        if count_preceding_backslashes(prefix, open_idx) % 2 != 0 {
+            continue;
+        }
+        let after_open = skip_optional_regex_ws(&prefix[open_idx + 2..]);
+        if after_open.len() < tag.len() || !after_open.is_char_boundary(tag.len()) {
+            continue;
+        }
+        let candidate = &after_open[..tag.len()];
+        if !candidate.eq_ignore_ascii_case(tag) {
+            continue;
+        }
+        let after_tag = &after_open[tag.len()..];
+        if let Some(next_ch) = after_tag.chars().next() {
+            if is_tag_name_char(next_ch) {
+                continue;
+            }
+        }
+        let Some(rel_end) = find_escaped_bracket_close_outside_char_class(after_tag) else {
+            continue;
+        };
+        let between = &after_tag[rel_end..];
+        if !is_whitespace_or_anchor_regex(between) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Extracts lowercased bracket tag names that appear as paired `\[TAG\]...\[\/TAG\]`
+/// (with a non-trivial body matcher between open and close) inside a single alternation branch.
+fn extract_paired_bracket_tags_in_branch(branch: &str, out: &mut HashSet<String>) {
+    if !branch.contains(r"\[") || !branch.contains(r"\]") {
+        return;
+    }
+
+    static CLOSING_SINGLE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\\\[\\?/(?:\\s\*|\s)*([A-Za-z\p{Han}][A-Za-z0-9_\-\p{Han}]{0,31})(?:\\s\*|\s)*\\\]",
+        )
+        .expect("valid single closing bracket tag regex")
+    });
+    static CLOSING_GROUP_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\\\[\\?/(?:\\s\*|\s)*\((?:\?:)?([A-Za-z0-9_\-\p{Han}|]+)\)(?:\\s\*|\s)*\\\]",
+        )
+        .expect("valid grouped closing bracket tag regex")
+    });
+    static OPENING_GROUP_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\\\[(?:\\s\*|\s)*\((?:\?:)?([A-Za-z0-9_\-\p{Han}|]+)\)")
+            .expect("valid grouped opening bracket tag regex")
+    });
+    static BACKREF_PAIR_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\\\[\(([A-Za-z0-9_\-\p{Han}|]+)\)\\\]([\s\S]+?)\\\[\\?/\\[1-9]\\\]",
+        )
+        .expect("valid backref paired bracket tag regex")
+    });
+
+    for caps in CLOSING_SINGLE_RE.captures_iter(branch) {
+        let Some(full) = caps.get(0) else { continue };
+        let Some(tag_m) = caps.get(1) else { continue };
+        if count_preceding_backslashes(branch, full.start()) % 2 != 0 {
+            continue;
+        }
+        let tag = tag_m.as_str();
+        if is_valid_bracket_tag_name(tag)
+            && prefix_has_paired_opening_tag_with_body(&branch[..full.start()], tag)
+        {
+            out.insert(tag.to_ascii_lowercase());
+        }
+    }
+
+    for caps in CLOSING_GROUP_RE.captures_iter(branch) {
+        let Some(full) = caps.get(0) else { continue };
+        let Some(group_m) = caps.get(1) else { continue };
+        if count_preceding_backslashes(branch, full.start()) % 2 != 0 {
+            continue;
+        }
+        let closing_tags: HashSet<String> = group_m
+            .as_str()
+            .split('|')
+            .filter(|t| is_valid_bracket_tag_name(t))
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+        if closing_tags.is_empty() {
+            continue;
+        }
+        let prefix = &branch[..full.start()];
+        for open_caps in OPENING_GROUP_RE.captures_iter(prefix) {
+            let Some(open_full) = open_caps.get(0) else { continue };
+            let Some(open_group) = open_caps.get(1) else { continue };
+            if count_preceding_backslashes(prefix, open_full.start()) % 2 != 0 {
+                continue;
+            }
+            let after_open = &prefix[open_full.end()..];
+            let Some(rel_end) = find_escaped_bracket_close_outside_char_class(after_open) else {
+                continue;
+            };
+            let between = &after_open[rel_end..];
+            if is_whitespace_or_anchor_regex(between) {
+                continue;
+            }
+            for t in open_group.as_str().split('|') {
+                let lower = t.to_ascii_lowercase();
+                if closing_tags.contains(&lower) {
+                    out.insert(lower);
+                }
+            }
+        }
+    }
+
+    for caps in BACKREF_PAIR_RE.captures_iter(branch) {
+        let Some(full) = caps.get(0) else { continue };
+        let Some(group_m) = caps.get(1) else { continue };
+        let Some(between_m) = caps.get(2) else { continue };
+        if count_preceding_backslashes(branch, full.start()) % 2 != 0 {
+            continue;
+        }
+        if is_whitespace_or_anchor_regex(between_m.as_str()) {
+            continue;
+        }
+        for t in group_m.as_str().split('|') {
+            if is_valid_bracket_tag_name(t) {
+                out.insert(t.to_ascii_lowercase());
+            }
+        }
+    }
+}
+
+/// Collects lowercased bracket tag names declared as paired `\[TAG\]...\[\/TAG\]` blocks
+/// by enabled display regex scripts targeting AI output.
+fn collect_declared_display_bracket_tags(scripts: &[RegexScript]) -> HashSet<String> {
+    let mut declared = HashSet::new();
+    for script in scripts {
+        if !script.enabled || script.find_regex.trim().is_empty() {
+            continue;
+        }
+        if !(script.markdown_only || !script.prompt_only) {
+            continue;
+        }
+        if !script.placement.is_empty() && !script.placement.contains(&RegexPlacement::AiOutput) {
+            continue;
+        }
+        let spec = parse_js_or_plain_regex(script.find_regex.trim());
+        if !spec.pattern.contains(r"\[") {
+            continue;
+        }
+        let (_, body) = peel_inline_flag_prefix(spec.pattern);
+        let (unwrapped, _) = unwrap_outer_non_capturing_group(body);
+        for branch in split_top_level_alternations(unwrapped) {
+            extract_paired_bracket_tags_in_branch(branch, &mut declared);
+        }
+    }
+    declared
+}
+
+fn parse_shell_only_branch(branch: &str) -> Option<ShellOnlyBranch<'_>> {
+    let open_idx = branch.find(r"\[")?;
+    if count_preceding_backslashes(branch, open_idx) % 2 != 0 {
+        return None;
+    }
+    let close_idx = branch.rfind(r"\]")?;
+    if close_idx <= open_idx + 2 || count_preceding_backslashes(branch, close_idx) % 2 != 0 {
+        return None;
+    }
+
+    let prefix = &branch[..open_idx];
+    let inner = &branch[open_idx + 2..close_idx];
+    let suffix = &branch[close_idx + 2..];
+
+    if !is_whitespace_or_anchor_regex(prefix) || !is_whitespace_or_anchor_regex(suffix) {
+        return None;
+    }
+    if inner.contains(r"\[") || inner.contains(r"\]") {
+        return None;
+    }
+
+    const SLASH_PREFIXES: &[(&str, ShellSlashKind)] = &[
+        (r"(?:\/)?", ShellSlashKind::Optional),
+        (r"(?:\/?)", ShellSlashKind::Optional),
+        (r"(?:/)?", ShellSlashKind::Optional),
+        (r"(?:/?)", ShellSlashKind::Optional),
+        (r"(\/)?", ShellSlashKind::Optional),
+        (r"(\/?)", ShellSlashKind::Optional),
+        (r"(/)?", ShellSlashKind::Optional),
+        (r"(/?)", ShellSlashKind::Optional),
+        (r"[\/]?", ShellSlashKind::Optional),
+        (r"[/]?", ShellSlashKind::Optional),
+        (r"\\?\/?", ShellSlashKind::Optional),
+        (r"\/?", ShellSlashKind::Optional),
+        (r"/?", ShellSlashKind::Optional),
+        (r"[\/]", ShellSlashKind::CloseOnly),
+        (r"[/]", ShellSlashKind::CloseOnly),
+        (r"\\?\/", ShellSlashKind::CloseOnly),
+        (r"\/", ShellSlashKind::CloseOnly),
+        (r"/", ShellSlashKind::CloseOnly),
+    ];
+
+    let mut slash_len = 0usize;
+    let mut slash_kind = ShellSlashKind::OpenOnly;
+    for &(tok, kind) in SLASH_PREFIXES {
+        if inner.starts_with(tok) {
+            slash_len = tok.len();
+            slash_kind = kind;
+            break;
+        }
+    }
+
+    let after_slash = &inner[slash_len..];
+    let after_ws = skip_optional_regex_ws(after_slash);
+    let ws_consumed = after_slash.len() - after_ws.len();
+    let slash_token = &inner[..slash_len + ws_consumed];
+    let rest = after_ws;
+
+    let (group_open, group_close, tags_body) = if rest.starts_with("(?:") && rest.ends_with(')') {
+        ("(?:", ")", &rest[3..rest.len() - 1])
+    } else if rest.starts_with('(') && !rest.starts_with("(?") && rest.ends_with(')') {
+        ("(", ")", &rest[1..rest.len() - 1])
+    } else {
+        ("", "", rest)
+    };
+
+    if tags_body.is_empty() {
+        return None;
+    }
+
+    let tags: Vec<&str> = if group_open.is_empty() {
+        if !is_valid_bracket_tag_name(tags_body) {
+            return None;
+        }
+        vec![tags_body]
+    } else {
+        let mut parsed = Vec::new();
+        for tok in tags_body.split('|') {
+            if !is_valid_bracket_tag_name(tok) {
+                return None;
+            }
+            parsed.push(tok);
+        }
+        if parsed.is_empty() {
+            return None;
+        }
+        parsed
+    };
+
+    Some(ShellOnlyBranch {
+        prefix,
+        slash_token,
+        slash_kind,
+        group_open,
+        group_close,
+        tags,
+        suffix,
+    })
+}
+
+fn rebuild_shell_only_branch(shell: &ShellOnlyBranch<'_>, kept_tags: &[&str]) -> String {
+    if kept_tags.len() == 1 {
+        format!(
+            "{}\\[{}{}\\]",
+            shell.prefix, shell.slash_token, kept_tags[0]
+        ) + shell.suffix
+    } else {
+        let open = if shell.group_open.is_empty() {
+            "(?:"
+        } else {
+            shell.group_open
+        };
+        let close = if shell.group_close.is_empty() {
+            ")"
+        } else {
+            shell.group_close
+        };
+        format!(
+            "{}\\[{}{}{}{}\\]",
+            shell.prefix,
+            shell.slash_token,
+            open,
+            kept_tags.join("|"),
+            close
+        ) + shell.suffix
+    }
+}
+
+/// Neutralizes shell-only `[TAG]` / `[/TAG]` stripping branches in a `promptOnly` cleanup script
+/// for any tag that has a paired display script and does NOT already have a full-body strip branch
+/// in the same script. All non-shell branches (`<style>...`, `<div>...`, `\[CG\][\s\S]*?\[\/CG\]`,
+/// etc.) and full-body/non-display tags remain untouched.
+fn neutralize_prompt_only_shell_strip(
+    pattern: &str,
+    declared_display_tags: &HashSet<String>,
+) -> Option<NeutralizedPattern> {
+    if declared_display_tags.is_empty() || !pattern.contains(r"\[") {
+        return None;
+    }
+
+    let (inline_flags, body) = peel_inline_flag_prefix(pattern);
+    let (unwrapped, outer_group_depth) = unwrap_outer_non_capturing_group(body);
+    let branches = split_top_level_alternations(unwrapped);
+
+    let mut full_body_stripped = HashSet::new();
+    let mut parsed_shells = Vec::with_capacity(branches.len());
+    let mut open_shell_tags = HashSet::new();
+    let mut close_shell_tags = HashSet::new();
+
+    for &branch in &branches {
+        extract_paired_bracket_tags_in_branch(branch, &mut full_body_stripped);
+        let parsed = parse_shell_only_branch(branch);
+        if let Some(ref shell) = parsed {
+            for &tag in &shell.tags {
+                let lower = tag.to_ascii_lowercase();
+                match shell.slash_kind {
+                    ShellSlashKind::Optional => {
+                        open_shell_tags.insert(lower.clone());
+                        close_shell_tags.insert(lower);
+                    }
+                    ShellSlashKind::OpenOnly => {
+                        open_shell_tags.insert(lower);
+                    }
+                    ShellSlashKind::CloseOnly => {
+                        close_shell_tags.insert(lower);
+                    }
+                }
+            }
+        }
+        parsed_shells.push(parsed);
+    }
+
+    let mut new_branches = Vec::with_capacity(branches.len());
+    let mut protected_tags = Vec::new();
+    let mut protected_seen = HashSet::new();
+    let mut modified = false;
+
+    for (&raw_branch, parsed_shell) in branches.iter().zip(parsed_shells.into_iter()) {
+        let Some(shell) = parsed_shell else {
+            new_branches.push(raw_branch.to_string());
+            continue;
+        };
+
+        let mut kept_tags = Vec::with_capacity(shell.tags.len());
+        let mut branch_modified = false;
+        for &tag in &shell.tags {
+            let lower = tag.to_ascii_lowercase();
+            let should_protect = declared_display_tags.contains(&lower)
+                && !full_body_stripped.contains(&lower)
+                && open_shell_tags.contains(&lower)
+                && close_shell_tags.contains(&lower);
+            if should_protect {
+                branch_modified = true;
+                modified = true;
+                if protected_seen.insert(lower) {
+                    protected_tags.push(tag.to_string());
+                }
+            } else {
+                kept_tags.push(tag);
+            }
+        }
+
+        if !branch_modified {
+            new_branches.push(raw_branch.to_string());
+        } else if !kept_tags.is_empty() {
+            new_branches.push(rebuild_shell_only_branch(&shell, &kept_tags));
+        }
+    }
+
+    if !modified {
+        return None;
+    }
+
+    if new_branches.is_empty() {
+        return Some(NeutralizedPattern {
+            pattern: None,
+            protected_tags,
+        });
+    }
+
+    let mut rebuilt = new_branches.join("|");
+    for _ in 0..outer_group_depth {
+        rebuilt = format!("(?:{rebuilt})");
+    }
+    if !inline_flags.is_empty() {
+        rebuilt = format!("{inline_flags}{rebuilt}");
+    }
+
+    Some(NeutralizedPattern {
+        pattern: Some(rebuilt),
+        protected_tags,
+    })
 }
 
 fn expand_find_regex_macros(
@@ -1336,5 +2010,243 @@ mod tests {
             );
             assert_eq!(rep.output, expected, "1-capture failed on {engine_name}");
         }
+    }
+
+    #[test]
+    fn neutralizes_prompt_only_shell_strip_while_preserving_full_body_and_style_cleanup() {
+        let scripts = vec![
+            RegexScript {
+                id: "disp_sys".into(),
+                name: "渲染 SYS 面板".into(),
+                enabled: true,
+                find_regex: r"/\[SYS\]([\s\S]*?)\[\/SYS\]/g".into(),
+                replace_string: "<div class=\"sys\">$1</div>".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: true,
+                prompt_only: false,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "disp_chat".into(),
+                name: "渲染 CHAT 面板".into(),
+                enabled: true,
+                find_regex: r"/\[CHAT\]([\s\S]*?)\[\/CHAT\]/g".into(),
+                replace_string: "<div class=\"chat\">$1</div>".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: true,
+                prompt_only: false,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "disp_cg".into(),
+                name: "渲染 CG 卡片".into(),
+                enabled: true,
+                find_regex: r"/\[CG\]([\s\S]*?)\[\/CG\]/g".into(),
+                replace_string: "<div class=\"gds-cg-card\">$1</div>".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: true,
+                prompt_only: false,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "hide_ext_panel_tags".into(),
+                name: "对AI隐藏扩展面板标记".into(),
+                enabled: true,
+                find_regex: r#"/<style>\.gds-cg-card[\s\S]*?<\/style>|<div class="gds-cg-card"[\s\S]*?<\/div><\/div><\/div>|\[CG\][\s\S]*?\[\/CG\]|\[\/?(?:SYS|QUEST|SHOP|STAGE|CHAT|FORUM|CG)\]/g"#.into(),
+                replace_string: "".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+        ];
+
+        let history_turn = concat!(
+            "<style>.gds-cg-card{color:red;}</style>",
+            "<div class=\"gds-cg-card\"><div><div>card</div></div></div>",
+            "[CG]柳若曦|SFW|4trix0[/CG]",
+            "正文开始。\n",
+            "[SYS]播报|标题|正文[/SYS]\n",
+            "[CHAT]白玉兰|在线\n右|龙傲天|你好[/CHAT]\n",
+            "[QUEST]无展示脚本的标签[/QUEST]"
+        );
+
+        let report =
+            apply_regex_scripts(history_turn, &scripts, RegexPlacement::AiOutput, false);
+
+        assert!(
+            !report.output.contains(".gds-cg-card"),
+            "style and div card branches must still be stripped: {}",
+            report.output
+        );
+        assert!(
+            !report.output.contains("柳若曦") && !report.output.contains("[CG]"),
+            "full-body [CG]...[/CG] branch must still be stripped: {}",
+            report.output
+        );
+        assert!(
+            report.output.contains("[SYS]播报|标题|正文[/SYS]"),
+            "[SYS] shell must remain intact in prompt history: {}",
+            report.output
+        );
+        assert!(
+            report
+                .output
+                .contains("[CHAT]白玉兰|在线\n右|龙傲天|你好[/CHAT]"),
+            "[CHAT] shell must remain intact in prompt history: {}",
+            report.output
+        );
+        // QUEST had no display script, so its shell branch remains active.
+        assert!(
+            !report.output.contains("[QUEST]") && !report.output.contains("[/QUEST]"),
+            "non-display [QUEST] shell should remain untouched by neutralizer: {}",
+            report.output
+        );
+        assert_eq!(report.warnings.len(), 1, "warnings: {:?}", report.warnings);
+        assert!(
+            report.warnings[0].contains("SYS")
+                && report.warnings[0].contains("CHAT")
+                && report.warnings[0].contains("对AI隐藏扩展面板标记"),
+            "warning should list protected tags and script name: {}",
+            report.warnings[0]
+        );
+    }
+
+    #[test]
+    fn preserves_full_body_strips_and_scripts_without_matching_display_scripts() {
+        let scripts = vec![
+            RegexScript {
+                id: "disp_gds".into(),
+                name: "渲染 GDS".into(),
+                enabled: true,
+                find_regex: r"/\[GDS\]([\s\S]*?)\[\/GDS\]/g".into(),
+                replace_string: "<div>$1</div>".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: true,
+                prompt_only: false,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "strip_gds_full".into(),
+                name: "清理 GDS 正文".into(),
+                enabled: true,
+                find_regex: r"/\[GDS\][\s\S]*?\[\/GDS\]/g".into(),
+                replace_string: "".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "strip_update_var".into(),
+                name: "清理变量更新块".into(),
+                enabled: true,
+                find_regex: r"/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/g".into(),
+                replace_string: "".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "strip_unregistered_shell".into(),
+                name: "清理无展示脚本外壳".into(),
+                enabled: true,
+                find_regex: r"/\[\/?(?:NOTE|META)\]/g".into(),
+                replace_string: "".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+        ];
+
+        let input = "开头[GDS]隐藏状态[/GDS]<UpdateVariable>x=1</UpdateVariable>[NOTE]保留正文[/NOTE]";
+        let report = apply_regex_scripts(input, &scripts, RegexPlacement::AiOutput, false);
+        assert_eq!(report.output, "开头保留正文");
+        assert!(
+            report.warnings.is_empty(),
+            "full-body strips and scripts without matching display scripts must emit no warnings: {:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn neutralizes_paired_open_and_close_shell_branches_and_skips_when_empty() {
+        let scripts = vec![
+            RegexScript {
+                id: "disp_sys".into(),
+                name: "渲染 SYS".into(),
+                enabled: true,
+                find_regex: r"/\[SYS\]([\s\S]*?)\[\/SYS\]/g".into(),
+                replace_string: "<section>$1</section>".into(),
+                placement: Vec::new(), // empty placement applies to all placements including AiOutput
+                markdown_only: true,
+                prompt_only: false,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+            RegexScript {
+                id: "paired_shell_only".into(),
+                name: "分离式剥壳规则".into(),
+                enabled: true,
+                find_regex: r"/\[SYS\]|\[\/SYS\]/g".into(),
+                replace_string: "".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+                substitute_regex: 0,
+            },
+        ];
+
+        let input = "前文[SYS]内容[/SYS]后文";
+        let report = apply_regex_scripts(input, &scripts, RegexPlacement::AiOutput, false);
+        assert_eq!(report.output, input);
+        assert!(report.applied_names.is_empty());
+        assert_eq!(report.warnings.len(), 1);
+        assert!(
+            report.warnings[0].contains("[SYS]") && report.warnings[0].contains("分离式剥壳规则"),
+            "warning: {:?}",
+            report.warnings
+        );
     }
 }

@@ -438,6 +438,6 @@ export function detectPromptOnlyShellStripRisk(
 
   return {
     tags: riskyTags,
-    reason: `此规则仅删除起止标签外壳（如 ${riskyTags.slice(0, 6).join(" / ")}）而保留内部正文，历史对话超过 minDepth 后模型可能模仿无标签写法，导致私聊/任务等卡片无法渲染。`,
+    reason: `此规则仅删除起止标签外壳（如 ${riskyTags.slice(0, 6).join(" / ")}）而保留内部正文，历史对话超过 minDepth 后模型可能模仿无标签写法，导致私聊/任务等卡片无法渲染。剧场运行时在发送历史时也会自动保留活跃展示标签外壳，但禁用或修改此规则可确保该角色卡在所有宿主中均保持干净。`,
   };
 }

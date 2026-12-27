@@ -1475,6 +1475,315 @@ export function normalizeDeclaredFullwidthBracketTags(
   return restore(working);
 }
 
+const BARE_CHAT_HEADER_FORBIDDEN_LEAD_RE =
+  /^(?:(?:左|右|left|right)[|｜]|["'“”‘’「」『』《》〈〉#>])/i;
+const BARE_CHAT_HEADER_FORBIDDEN_PUNCT_RE = /[。！？!?]/;
+const BARE_CHAT_HEADER_RE = /^([^|｜\r\n]{1,42})[|｜]([^|｜\r\n]{1,64})$/;
+const BARE_CHAT_BUBBLE_RE =
+  /^(左|右|left|right)[|｜]([^|｜\r\n]{1,32})[|｜]([^\r\n]+)$/i;
+const BARE_SYS_LINE_RE =
+  /^(播报|警告|系统|提示|通知|结算|公告|警报|监测|任务提示)[|｜]([^|｜\r\n]{1,42})[|｜]([^\r\n]+)$/;
+const BARE_QUEST_STAR_RE = /^\d+[★☆星]?$/;
+const BARE_QUEST_REWARD_RE = /^\d+$/;
+const BARE_MARKDOWN_TABLE_SEP_RE =
+  /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/;
+const BARE_SKIP_PROTOCOL_XML_RE =
+  /<(UpdateVariable|GlobalUpdateVariable(?:_[A-Za-z0-9_-]+)?|MemoryTableUpdate|Analysis|JSONPatch|options|option_list|summary|comment)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+
+/**
+ * Pre-regex bare-body recovery for declared display bracket tags (`[CHAT]`, `[SYS]`, `[QUEST]`):
+ * - Strictly gated on tags actually declared in `specs` with matching structural arity
+ *   (`chat` w/ `expectedPipes === null`, `sys` w/ `expectedPipes === 2`, `quest` w/ `expectedPipes === 6`).
+ * - Masks fenced/inline code, HTML blocks, XML protocol blocks, and already-tagged `[TAG]...[/TAG]`
+ *   spans first so valid tags are NEVER double-wrapped and code/HTML/tables stay 100% untouched.
+ * - Normalizes fullwidth `｜` to `|` only inside recovered lines while leaving prose untouched.
+ */
+export function recoverBareDeclaredBracketTags(
+  text: string,
+  specs: DeclaredDisplayBracketTagSpec[],
+): string {
+  if (!text || specs.length === 0) return text;
+  if (!text.includes("|") && !text.includes("\uFF5C")) return text;
+
+  const chatSpec = specs.find(
+    (s) => s.lowerName === "chat" && s.expectedPipes === null,
+  );
+  const sysSpec = specs.find(
+    (s) => s.lowerName === "sys" && s.expectedPipes === 2,
+  );
+  const questSpec = specs.find(
+    (s) => s.lowerName === "quest" && s.expectedPipes === 6,
+  );
+  if (!chatSpec && !sysSpec && !questSpec) return text;
+
+  const { masked: codeHtmlMasked, restore: restoreCodeHtml } =
+    maskProtectedCodeAndHtmlSpans(text, { protectHtmlBlocks: true });
+
+  const skipSaved: string[] = [];
+  const skipTokenOf = (idx: number) => `\u0000ELAINA_BARE_SKIP_${idx}\u0000`;
+  const pushSkip = (chunk: string): string => {
+    const idx = skipSaved.length;
+    skipSaved.push(chunk);
+    return skipTokenOf(idx);
+  };
+
+  let working = codeHtmlMasked;
+
+  if (working.includes("<")) {
+    working = working.replace(BARE_SKIP_PROTOCOL_XML_RE, (full) =>
+      pushSkip(full),
+    );
+  }
+
+  if (working.includes("[")) {
+    const allTagAlt = specs
+      .map((s) => s.tagName)
+      .sort((a, b) => b.length - a.length)
+      .map(escapeRegExpLiteral)
+      .join("|");
+    const existingTagRe = new RegExp(
+      `\\[(${allTagAlt})\\]([\\s\\S]*?)\\[/\\1\\]`,
+      "gi",
+    );
+    let cursor = 0;
+    let rebuilt = "";
+    let changedMask = false;
+    let m: RegExpExecArray | null;
+    while ((m = existingTagRe.exec(working)) !== null) {
+      const matchStart = m.index;
+      const rawTag = m[1];
+      const body = m[2];
+      const nestedOpenRe = new RegExp(`\\[${escapeRegExpLiteral(rawTag)}\\]`, "i");
+      if (nestedOpenRe.test(body)) {
+        existingTagRe.lastIndex = matchStart + rawTag.length + 2;
+        continue;
+      }
+      rebuilt += working.slice(cursor, matchStart) + pushSkip(m[0]);
+      cursor = matchStart + m[0].length;
+      changedMask = true;
+    }
+    if (changedMask) {
+      working = rebuilt + working.slice(cursor);
+    }
+  }
+
+  const lines: Array<{ text: string; eol: string }> = [];
+  const lineScanRe = /([^\r\n]*)(\r\n|\n|\r|$)/g;
+  let lm: RegExpExecArray | null;
+  while ((lm = lineScanRe.exec(working)) !== null) {
+    if (lm[0].length === 0) break;
+    lines.push({ text: lm[1], eol: lm[2] });
+    if (lm.index + lm[0].length >= working.length) break;
+  }
+
+  const mdTableLines = new Set<number>();
+  for (let idx = 0; idx < lines.length; idx++) {
+    if (!BARE_MARKDOWN_TABLE_SEP_RE.test(lines[idx].text)) continue;
+    mdTableLines.add(idx);
+    if (idx > 0 && lines[idx - 1].text.includes("|")) {
+      mdTableLines.add(idx - 1);
+    }
+    for (let j = idx + 1; j < lines.length; j++) {
+      if (!lines[j].text.trim() || !lines[j].text.includes("|")) break;
+      mdTableLines.add(j);
+    }
+  }
+
+  const isUnclosedOpenTagLine = (idx: number, lowerTag: string): boolean => {
+    if (idx < 0 || idx >= lines.length) return false;
+    return lines[idx].text.trim().toLowerCase() === `[${lowerTag}]`;
+  };
+
+  const parseBareChatHeader = (rawLine: string): string | null => {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.includes("\u0000")) return null;
+    if (BARE_CHAT_HEADER_FORBIDDEN_LEAD_RE.test(trimmed)) return null;
+    const m = trimmed.match(BARE_CHAT_HEADER_RE);
+    if (!m) return null;
+    const part1 = m[1].trim();
+    const part2 = m[2].trim();
+    if (!part1 || !part2) return null;
+    if (
+      BARE_CHAT_HEADER_FORBIDDEN_PUNCT_RE.test(part1) ||
+      BARE_CHAT_HEADER_FORBIDDEN_PUNCT_RE.test(part2)
+    ) {
+      return null;
+    }
+    if (
+      /\[\/?chat\]/i.test(trimmed) ||
+      /<(?:div|style|script|html)\b/i.test(trimmed)
+    ) {
+      return null;
+    }
+    return `${part1}|${part2}`;
+  };
+
+  const parseBareChatBubble = (
+    rawLine: string,
+  ): {
+    speaker: string;
+    normalized: string;
+    isRight: boolean;
+  } | null => {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.length > 2000) return null;
+    if (trimmed.includes("\u0000ELAINA_BARE_SKIP_")) return null;
+    if (/\[\/?chat\]/i.test(trimmed)) return null;
+    const m = trimmed.match(BARE_CHAT_BUBBLE_RE);
+    if (!m) return null;
+    const dir = m[1];
+    const speaker = m[2].trim();
+    const message = m[3].trim();
+    if (!speaker || !message || speaker.includes("\u0000")) return null;
+    const lowerDir = dir.toLowerCase();
+    const isRight = dir === "右" || lowerDir === "right";
+    return {
+      speaker,
+      normalized: `${dir}|${speaker}|${message}`,
+      isRight,
+    };
+  };
+
+  const parseBareSysLine = (rawLine: string): string | null => {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.length > 1500) return null;
+    if (trimmed.includes("\u0000ELAINA_BARE_SKIP_")) return null;
+    if (/\[\/?sys\]/i.test(trimmed)) return null;
+    const m = trimmed.match(BARE_SYS_LINE_RE);
+    if (!m) return null;
+    const title = m[2].trim();
+    const body = m[3].trim();
+    if (!title || !body || title.includes("\u0000")) return null;
+    return `${m[1]}|${title}|${body}`;
+  };
+
+  const parseBareQuestLine = (rawLine: string): string | null => {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.length > 1500) return null;
+    if (trimmed.includes("\u0000ELAINA_BARE_SKIP_")) return null;
+    if (/\[\/?quest\]/i.test(trimmed)) return null;
+    const pipeNormalized = trimmed.includes("\uFF5C")
+      ? trimmed.replace(/\uFF5C/g, "|")
+      : trimmed;
+    const parts = pipeNormalized.split("|");
+    if (parts.length !== 7) return null;
+    if (parts.some((p) => p.trim().length === 0)) return null;
+    if (
+      parts[0].includes("\u0000") ||
+      parts[1].includes("\u0000") ||
+      parts[4].includes("\u0000")
+    ) {
+      return null;
+    }
+    if (!BARE_QUEST_STAR_RE.test(parts[1].trim())) return null;
+    if (!BARE_QUEST_REWARD_RE.test(parts[4].trim())) return null;
+    return parts.join("|");
+  };
+
+  let changed = false;
+  const outParts: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (mdTableLines.has(i)) {
+      outParts.push(lines[i].text, lines[i].eol);
+      i += 1;
+      continue;
+    }
+
+    // Rule A — Bare [CHAT] block recovery
+    if (chatSpec && !isUnclosedOpenTagLine(i - 1, chatSpec.lowerName)) {
+      // Case A1: valid header line immediately followed by >= 1 consecutive bubble lines
+      const headerNormalized = parseBareChatHeader(lines[i].text);
+      if (headerNormalized && i + 1 < lines.length && !mdTableLines.has(i + 1)) {
+        const firstBubble = parseBareChatBubble(lines[i + 1].text);
+        if (firstBubble) {
+          const bubbleLines: string[] = [firstBubble.normalized];
+          let lastIdx = i + 1;
+          while (lastIdx + 1 < lines.length && !mdTableLines.has(lastIdx + 1)) {
+            const nextBubble = parseBareChatBubble(lines[lastIdx + 1].text);
+            if (!nextBubble) break;
+            bubbleLines.push(nextBubble.normalized);
+            lastIdx += 1;
+          }
+          outParts.push(
+            `[${chatSpec.tagName}]\n${headerNormalized}\n${bubbleLines.join("\n")}\n[/${chatSpec.tagName}]`,
+            lines[lastIdx].eol,
+          );
+          changed = true;
+          i = lastIdx + 1;
+          continue;
+        }
+      }
+
+      // Case A2: headerless consecutive bubble run (>= 1 lines)
+      const firstBubble = parseBareChatBubble(lines[i].text);
+      if (firstBubble) {
+        const bubbles = [firstBubble];
+        let lastIdx = i;
+        while (lastIdx + 1 < lines.length && !mdTableLines.has(lastIdx + 1)) {
+          const nextBubble = parseBareChatBubble(lines[lastIdx + 1].text);
+          if (!nextBubble) break;
+          bubbles.push(nextBubble);
+          lastIdx += 1;
+        }
+        const headerSpeaker =
+          bubbles.find((b) => !b.isRight)?.speaker ?? bubbles[0].speaker;
+        outParts.push(
+          `[${chatSpec.tagName}]\n${headerSpeaker}|消息\n${bubbles.map((b) => b.normalized).join("\n")}\n[/${chatSpec.tagName}]`,
+          lines[lastIdx].eol,
+        );
+        changed = true;
+        i = lastIdx + 1;
+        continue;
+      }
+    }
+
+    // Rule B — Bare [SYS] line recovery
+    if (sysSpec) {
+      const sysNormalized = parseBareSysLine(lines[i].text);
+      if (sysNormalized) {
+        outParts.push(
+          `[${sysSpec.tagName}]${sysNormalized}[/${sysSpec.tagName}]`,
+          lines[i].eol,
+        );
+        changed = true;
+        i += 1;
+        continue;
+      }
+    }
+
+    // Rule C — Bare [QUEST] line recovery
+    if (questSpec) {
+      const questNormalized = parseBareQuestLine(lines[i].text);
+      if (questNormalized) {
+        outParts.push(
+          `[${questSpec.tagName}]${questNormalized}[/${questSpec.tagName}]`,
+          lines[i].eol,
+        );
+        changed = true;
+        i += 1;
+        continue;
+      }
+    }
+
+    outParts.push(lines[i].text, lines[i].eol);
+    i += 1;
+  }
+
+  if (!changed) return text;
+
+  let rebuilt = outParts.join("");
+  if (skipSaved.length > 0 && rebuilt.includes("\u0000ELAINA_BARE_SKIP_")) {
+    for (let k = skipSaved.length - 1; k >= 0; k--) {
+      const tok = skipTokenOf(k);
+      if (rebuilt.includes(tok)) {
+        rebuilt = rebuilt.split(tok).join(skipSaved[k]);
+      }
+    }
+  }
+  return restoreCodeHtml(rebuilt);
+}
+
 /**
  * Post-regex fallback for declared single-line pipe-delimited `[TAG]body[/TAG]` rules:
  * scans unconsumed occurrences (skipping fenced code blocks, inline code spans, and
@@ -2123,6 +2432,10 @@ export function buildCanonicalTheaterTurn(
         preRegexSource,
         declaredTagSpecs,
       );
+      preRegexSource = recoverBareDeclaredBracketTags(
+        preRegexSource,
+        declaredTagSpecs,
+      );
     }
 
     let regexResult = runTheaterDisplayRegexScripts(preRegexSource, input.scripts, {
@@ -2484,10 +2797,13 @@ export function buildCanonicalTheaterTurn(
       !isStreaming && statusExtractMode !== "preserve_raw"
         ? insertPostGameBoundarySentinel(rawBeatSource)
         : rawBeatSource;
-    const sourceText =
+    let sourceText =
       declaredTagSpecs.length > 0
         ? normalizeDeclaredFullwidthBracketTags(rawWithGameBoundary, declaredTagSpecs)
         : rawWithGameBoundary;
+    if (!isStreaming && declaredTagSpecs.length > 0) {
+      sourceText = recoverBareDeclaredBracketTags(sourceText, declaredTagSpecs);
+    }
     let extracted = extractTheaterStatusBlocks(
       sourceText,
       statusExtractMode,
