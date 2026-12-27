@@ -289,6 +289,7 @@ fn build_noodle_shop_session(
             ..Default::default()
         }),
         branch_universal_states,
+        world_inference_enabled: false,
         guest_card_ids: vec![],
         speaker_voice_map: BTreeMap::new(),
         prompt_injections: vec![],

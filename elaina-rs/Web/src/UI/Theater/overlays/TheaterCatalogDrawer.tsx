@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { elainaLineartFace } from "../../../assets/grimoireAssets";
 import {
+  THEATER_PERSONA_CARD_NATIVE_ID,
   theaterApi,
   type TheaterCharacterCard,
   type TheaterSession,
@@ -18,6 +19,7 @@ import {
   classifyTheaterWorldbook,
   worldbookMatchesCardLinks,
 } from "../theaterAssetBadges";
+import { detectCardNativeUserProfile } from "../utils/cardNativeUserDetector";
 import { isTheaterMobileRuntime } from "../utils/mobileRuntime";
 import {
   BookmarkIcon,
@@ -39,6 +41,7 @@ import {
   SparklesIcon,
   Trash2Icon,
   UploadIcon,
+  UsersIcon,
   XIcon,
 } from "../TheaterIcons";
 
@@ -146,6 +149,29 @@ function loadViewMode(): CatalogViewMode {
   }
 }
 
+interface NormalizedCardPersonaPref {
+  personaId: string | null;
+  userNameOverride: string | null;
+}
+
+function normalizeCardPersonaPref(
+  raw:
+    | string
+    | { personaId?: string | null; userNameOverride?: string | null }
+    | null
+    | undefined,
+): NormalizedCardPersonaPref | null {
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? { personaId: trimmed, userNameOverride: null } : null;
+  }
+  const personaId = raw.personaId?.trim() || null;
+  const userNameOverride = raw.userNameOverride?.trim() || null;
+  if (!personaId && !userNameOverride) return null;
+  return { personaId, userNameOverride };
+}
+
 export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
   cards,
   sessions,
@@ -220,6 +246,7 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
   const [booksPerShelf, setBooksPerShelf] = useState(4);
   const [wbPickerOpen, setWbPickerOpen] = useState(false);
   const [wbSearch, setWbSearch] = useState("");
+  const [savingCardPersona, setSavingCardPersona] = useState(false);
   const [cardMenuOpen, setCardMenuOpen] = useState(false);
   const [openSessionMenu, setOpenSessionMenu] = useState<{
     sessionId: string;
@@ -616,8 +643,140 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
     : 0;
   const cardWorldbookPrefs = theaterSnapshot?.cardWorldbookPrefs ?? {};
   const cardPresetPrefs = theaterSnapshot?.cardPresetPrefs ?? {};
+  const cardPersonaPrefs = theaterSnapshot?.cardPersonaPrefs ?? {};
   const allWorldbooks = theaterSnapshot?.worldbooks ?? [];
   const allPresets = theaterSnapshot?.presets ?? [];
+  const allPersonas = theaterSnapshot?.personas ?? [];
+  const defaultPersonaId = theaterSnapshot?.defaultPersonaId ?? null;
+  const defaultPersona = defaultPersonaId
+    ? (allPersonas.find((p) => p.id === defaultPersonaId) ?? null)
+    : (allPersonas[0] ?? null);
+  const defaultPersonaName = defaultPersona?.name?.trim() || "旅人";
+
+  const selectedOpeningText = useMemo(() => {
+    if (!selectedCard) return null;
+    if (selectedGreetingIdx > 0) {
+      const alt = selectedCard.alternateGreetings?.[selectedGreetingIdx - 1];
+      if (alt?.trim()) return alt;
+    }
+    return selectedCard.firstMes?.trim() ? selectedCard.firstMes : null;
+  }, [selectedCard, selectedGreetingIdx]);
+
+  const detectedCardNativeUser = useMemo(
+    () => detectCardNativeUserProfile(selectedCard, selectedOpeningText),
+    [selectedCard, selectedOpeningText],
+  );
+
+  const selectedCardPersonaPref = selectedCard
+    ? normalizeCardPersonaPref(cardPersonaPrefs[selectedCard.id])
+    : null;
+  const activeSessionBelongsToSelectedCard = Boolean(
+    selectedCard && activeSession && activeSession.cardId === selectedCard.id,
+  );
+  const hasCardPersonaBinding = Boolean(
+    selectedCardPersonaPref?.personaId || selectedCardPersonaPref?.userNameOverride,
+  );
+  const rawSelectedCardPersonaId =
+    selectedCardPersonaPref?.personaId ??
+    (activeSessionBelongsToSelectedCard ? (activeSession?.personaId ?? null) : null);
+  const selectedCardPersonaValue =
+    rawSelectedCardPersonaId === THEATER_PERSONA_CARD_NATIVE_ID ||
+    (rawSelectedCardPersonaId && allPersonas.some((p) => p.id === rawSelectedCardPersonaId))
+      ? rawSelectedCardPersonaId
+      : "";
+
+  const cardPersonaOptions = useMemo(() => {
+    const nativeHint = detectedCardNativeUser
+      ? detectedCardNativeUser.detectedName
+        ? `主角「${detectedCardNativeUser.detectedName}」· ${detectedCardNativeUser.source}`
+        : detectedCardNativeUser.source
+      : null;
+    return [
+      {
+        value: "",
+        label: `跟随全局默认（${defaultPersonaName}）`,
+      },
+      {
+        value: THEATER_PERSONA_CARD_NATIVE_ID,
+        label: nativeHint
+          ? `卡内自带身份（${nativeHint}）`
+          : "卡内自带身份（不注入全局人设）",
+        selectedLabel: detectedCardNativeUser?.detectedName
+          ? `卡内自带身份（${detectedCardNativeUser.detectedName}）`
+          : "卡内自带身份（不注入全局人设）",
+      },
+      ...allPersonas.map((p) => {
+        const collapsedDesc = p.description.replace(/\s+/g, " ").trim();
+        const shortDesc =
+          collapsedDesc.length > 20 ? `${collapsedDesc.slice(0, 20)}…` : collapsedDesc;
+        return {
+          value: p.id,
+          label: `${p.name}${shortDesc ? ` · ${shortDesc}` : ""}`,
+        };
+      }),
+    ];
+  }, [allPersonas, defaultPersonaName, detectedCardNativeUser]);
+
+  const handleChangeCardPersona = async (nextVal: string) => {
+    if (!selectedCard || savingCardPersona) return;
+    const targetCardId = selectedCard.id;
+    const targetCardName = selectedCard.name;
+    const applyToSessionId =
+      activeSession && activeSession.cardId === targetCardId ? activeSession.id : null;
+    const clear = !nextVal;
+    const personaId = clear ? null : nextVal;
+    theaterFoley.playClick("soft");
+    setSavingCardPersona(true);
+    try {
+      const userNameOverride =
+        !clear && nextVal === THEATER_PERSONA_CARD_NATIVE_ID
+          ? (detectedCardNativeUser?.detectedName ?? null)
+          : null;
+      const res = await theaterApi.setCardPersonaPref({
+        cardId: targetCardId,
+        personaId,
+        userNameOverride,
+        clear,
+        applyToSessionId,
+      });
+      if (res?.session) {
+        onSessionUpdated(res.session);
+      } else if (applyToSessionId) {
+        try {
+          const freshSession = await theaterApi.getSession(applyToSessionId);
+          onSessionUpdated(freshSession);
+        } catch {
+          // Catalog refresh below reconciles summary state
+        }
+      }
+      await onRefreshCatalog();
+      if (clear) {
+        onShowNotice(
+          applyToSessionId
+            ? `已清除「${targetCardName}」的专属身份绑定并同步当前篇章`
+            : `已清除「${targetCardName}」的专属身份绑定，恢复跟随全局默认`,
+        );
+      } else if (nextVal === THEATER_PERSONA_CARD_NATIVE_ID) {
+        onShowNotice(
+          applyToSessionId
+            ? `已将「${targetCardName}」绑定为卡内自带身份并同步当前篇章（不影响全局默认）`
+            : `已将「${targetCardName}」绑定为卡内自带身份（不影响全局默认）`,
+        );
+      } else {
+        const matched = allPersonas.find((p) => p.id === nextVal);
+        const label = matched?.name?.trim() || nextVal;
+        onShowNotice(
+          applyToSessionId
+            ? `已将「${targetCardName}」专属身份设为「${label}」并同步当前篇章（不影响全局默认）`
+            : `已将「${targetCardName}」专属身份设为「${label}」（不影响全局默认）`,
+        );
+      }
+    } catch (err) {
+      onShowNotice(`切换本卡玩家身份失败：${String(err)}`);
+    } finally {
+      setSavingCardPersona(false);
+    }
+  };
 
   const getCardBindingMeta = (card: TheaterCharacterCard) => {
     const linkedNames = new Set<string>();
@@ -1828,316 +1987,413 @@ export const TheaterCatalogDrawer: React.FC<TheaterCatalogDrawerProps> = ({
                   </div>
                 )}
 
-                {/* Active-Session Config (`本场配置`) with Collapsible Searchable Worldbook Checklist */}
-                {selectedEntry.isCurrentCard && activeSession && (
-                  <div className="grimoire-folio-pane space-y-2.5 rounded-xl p-3 text-[12.5px]">
-                    {/* Calm Summary Row: Memory Scope + Collapsible Worldbook Toggle */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[12px] font-semibold text-[#6E5C4B]">本场配置</span>
-                        <button
-                          type="button"
-                          onClick={onToggleMemoryScope}
-                          className={`grimoire-stamp shrink-0 !text-[11.5px] cursor-pointer ${
-                            activeSession.memoryScope === "companion_shared" ? "" : "indigo"
-                          }`}
-                          title="记忆防火墙：外部角色卡独立存档、不污染主桌宠长期记忆"
-                        >
-                          {activeSession.memoryScope === "companion_shared"
-                            ? "共享记忆"
-                            : "记忆隔离"}
-                        </button>
-                        {activeSession.memoryScope === "companion_shared" && (
+                {/* Active-Session Config (`本场配置`) & Per-Card Player Identity Quick Selector */}
+                {(() => {
+                  const showActiveSessionConfig = Boolean(
+                    selectedEntry.isCurrentCard && activeSession,
+                  );
+                  const cardPersonaQuickRow = (
+                    <div
+                      data-testid="card-persona-quick-picker"
+                      className={
+                        showActiveSessionConfig
+                          ? "space-y-1.5 border-t border-[#C5A265]/20 pt-2"
+                          : "space-y-1.5"
+                      }
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <UsersIcon size={13} className="shrink-0 text-[#7D6C5C]" />
+                          <span className="text-[12px] font-semibold text-[#6E5C4B]">
+                            玩家身份
+                          </span>
+                          <span className="font-mono text-[11px] text-[#8E7B68]">
+                            {"{{user}}"}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {detectedCardNativeUser && (
+                            <span
+                              title={`检测到卡内自带主角设定：${detectedCardNativeUser.source}${
+                                detectedCardNativeUser.detectedName
+                                  ? ` · 主角「${detectedCardNativeUser.detectedName}」`
+                                  : ""
+                              }`}
+                              className="grimoire-stamp brass shrink-0 !px-1.5 !py-0 !text-[11px]"
+                            >
+                              卡内自带
+                              {detectedCardNativeUser.detectedName
+                                ? ` · ${detectedCardNativeUser.detectedName}`
+                                : ""}
+                            </span>
+                          )}
+                          {hasCardPersonaBinding && (
+                            <span
+                              title={
+                                selectedCardPersonaPref?.userNameOverride
+                                  ? `已绑卡专属身份（称呼覆盖：${selectedCardPersonaPref.userNameOverride}），不修改全局默认人设`
+                                  : "已仅绑定给本角色卡（新开篇章自动沿用，不修改全局默认人设）"
+                              }
+                              className="grimoire-stamp shrink-0 !px-1.5 !py-0 !text-[11px]"
+                            >
+                              已绑卡
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <Select
+                          tone="auto"
+                          size="sm"
+                          aria-label="切换本卡玩家身份"
+                          data-testid="card-persona-select"
+                          disabled={savingCardPersona}
+                          value={selectedCardPersonaValue}
+                          onChange={(val) => void handleChangeCardPersona(val)}
+                          className="min-w-0 flex-1"
+                          title="一键为本角色卡绑定专属玩家身份（仅作用于本卡，不修改全局默认人设；新开篇章自动沿用）"
+                          options={cardPersonaOptions}
+                        />
+                        {(hasCardPersonaBinding || Boolean(selectedCardPersonaValue)) && (
                           <button
                             type="button"
-                            onClick={onToggleFlowback}
-                            className={`grimoire-stamp shrink-0 !text-[11.5px] cursor-pointer ${
-                              activeSession.flowbackOptIn ? "" : "brass"
-                            }`}
-                            title="是否允许本篇章剧情回流到主伴侣长期记忆"
+                            disabled={savingCardPersona}
+                            onClick={() => void handleChangeCardPersona("")}
+                            title={
+                              hasCardPersonaBinding
+                                ? "清除本卡专属身份绑定，恢复跟随全局默认"
+                                : "恢复跟随全局默认玩家身份"
+                            }
+                            className="theater-shelf-pill h-8 shrink-0 !rounded-lg !px-2.5 !py-0 text-[12px] font-medium cursor-pointer disabled:opacity-45"
                           >
-                            {activeSession.flowbackOptIn ? "回流开" : "回流关"}
+                            {hasCardPersonaBinding ? "重置" : "默认"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+
+                  if (!showActiveSessionConfig || !activeSession) {
+                    return (
+                      <div className="grimoire-folio-pane rounded-xl p-3 text-[12.5px]">
+                        {cardPersonaQuickRow}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="grimoire-folio-pane space-y-2.5 rounded-xl p-3 text-[12.5px]">
+                      {/* Calm Summary Row: Memory Scope + Collapsible Worldbook Toggle */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[12px] font-semibold text-[#6E5C4B]">本场配置</span>
+                          <button
+                            type="button"
+                            onClick={onToggleMemoryScope}
+                            className={`grimoire-stamp shrink-0 !text-[11.5px] cursor-pointer ${
+                              activeSession.memoryScope === "companion_shared" ? "" : "indigo"
+                            }`}
+                            title="记忆防火墙：外部角色卡独立存档、不污染主桌宠长期记忆"
+                          >
+                            {activeSession.memoryScope === "companion_shared"
+                              ? "共享记忆"
+                              : "记忆隔离"}
+                          </button>
+                          {activeSession.memoryScope === "companion_shared" && (
+                            <button
+                              type="button"
+                              onClick={onToggleFlowback}
+                              className={`grimoire-stamp shrink-0 !text-[11.5px] cursor-pointer ${
+                                activeSession.flowbackOptIn ? "" : "brass"
+                              }`}
+                              title="是否允许本篇章剧情回流到主伴侣长期记忆"
+                            >
+                              {activeSession.flowbackOptIn ? "回流开" : "回流关"}
+                            </button>
+                          )}
+                        </div>
+
+                        {allWorldbooks.length > 0 && (
+                          <button
+                            type="button"
+                            aria-expanded={wbPickerOpen}
+                            onClick={() => {
+                              theaterFoley.playClick("soft");
+                              setWbPickerOpen((prev) => !prev);
+                            }}
+                            title="展开管理本场挂载的世界书"
+                            className={`theater-shelf-pill inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] cursor-pointer ${
+                              wbPickerOpen ? "is-active" : ""
+                            }`}
+                          >
+                            <span className="tabular-nums">
+                              世界书：已生效 {activeWorldbookCount} / {allWorldbooks.length}
+                            </span>
+                            <ChevronDownIcon
+                              size={13}
+                              className={`shrink-0 transition-transform duration-150 ${
+                                wbPickerOpen ? "rotate-180" : ""
+                              }`}
+                            />
                           </button>
                         )}
                       </div>
 
-                      {allWorldbooks.length > 0 && (
-                        <button
-                          type="button"
-                          aria-expanded={wbPickerOpen}
-                          onClick={() => {
-                            theaterFoley.playClick("soft");
-                            setWbPickerOpen((prev) => !prev);
-                          }}
-                          title="展开管理本场挂载的世界书"
-                          className={`theater-shelf-pill inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] cursor-pointer ${
-                            wbPickerOpen ? "is-active" : ""
-                          }`}
-                        >
-                          <span className="tabular-nums">
-                            世界书：已生效 {activeWorldbookCount} / {allWorldbooks.length}
-                          </span>
-                          <ChevronDownIcon
-                            size={13}
-                            className={`shrink-0 transition-transform duration-150 ${
-                              wbPickerOpen ? "rotate-180" : ""
-                            }`}
-                          />
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Preset Row */}
-                    {allPresets.length > 0 &&
-                      (() => {
-                        const pinnedPid = activeSession.presetId ?? "";
-                        const globalPreset = allPresets.find(
-                          (p) => p.id === theaterSnapshot?.activePresetId,
-                        );
-                        const effectivePid =
-                          pinnedPid || theaterSnapshot?.activePresetId || "";
-                        const isGlobalDefault =
-                          Boolean(effectivePid) &&
-                          effectivePid === theaterSnapshot?.activePresetId;
-                        const boundCardPresetId = activeCard
-                          ? (cardPresetPrefs[activeCard.id] ?? "")
-                          : "";
-                        const isBoundToActiveCard =
-                          Boolean(effectivePid) && effectivePid === boundCardPresetId;
-                        return (
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <Select
-                              tone="auto"
-                              size="sm"
-                              aria-label="切换本场叙事预设"
-                              value={pinnedPid}
-                              onChange={async (pid) => {
-                                try {
-                                  const updated = await theaterApi.updateSettings(
-                                    activeSession.id,
-                                    { presetId: pid ? pid : null },
-                                  );
-                                  onSessionUpdated(updated);
-                                  await onRefreshCatalog();
-                                  onShowNotice(
-                                    pid
-                                      ? "已切换本场叙事预设"
-                                      : "本场已恢复跟随全局默认预设",
-                                  );
-                                } catch (err) {
-                                  onShowNotice(`切换预设失败：${String(err)}`);
-                                }
-                              }}
-                              className="min-w-0 flex-1"
-                              title="切换本场使用的叙事预设（选「跟随全局默认」可取消单场锁定）"
-                              options={[
-                                {
-                                  value: "",
-                                  label: globalPreset
-                                    ? `跟随全局默认（${globalPreset.name}）`
-                                    : "跟随全局默认",
-                                },
-                                ...allPresets.map((p) => {
-                                  const cls = classifyTheaterPreset(p, {
-                                    cards,
-                                    cardPresetPrefs,
-                                    sessions,
-                                    activePresetId: theaterSnapshot?.activePresetId,
-                                  });
-                                  const tagBits: string[] = [];
-                                  if (p.id === boundCardPresetId) {
-                                    tagBits.push("本卡专属");
-                                  } else if (cls.cardBinding.isCardBound) {
-                                    tagBits.push(cls.cardBinding.summaryLabel);
-                                  }
-                                  if (cls.effectiveScopeTag) tagBits.push(cls.effectiveScopeTag);
-                                  if (cls.hasSpreset) tagBits.push("SPreset");
-                                  if (cls.helperScriptCount > 0) tagBits.push("含脚本");
-                                  const suffix =
-                                    tagBits.length > 0 ? ` [${tagBits.slice(0, 2).join("·")}]` : "";
-                                  return {
-                                    value: p.id,
-                                    label: `预设：${p.name}${suffix}`,
-                                  };
-                                }),
-                              ]}
-                            />
-                            {activeCard && effectivePid && (
-                              <button
-                                type="button"
-                                onClick={async () => {
+                      {/* Preset Row */}
+                      {allPresets.length > 0 &&
+                        (() => {
+                          const pinnedPid = activeSession.presetId ?? "";
+                          const globalPreset = allPresets.find(
+                            (p) => p.id === theaterSnapshot?.activePresetId,
+                          );
+                          const effectivePid =
+                            pinnedPid || theaterSnapshot?.activePresetId || "";
+                          const isGlobalDefault =
+                            Boolean(effectivePid) &&
+                            effectivePid === theaterSnapshot?.activePresetId;
+                          const boundCardPresetId = activeCard
+                            ? (cardPresetPrefs[activeCard.id] ?? "")
+                            : "";
+                          const isBoundToActiveCard =
+                            Boolean(effectivePid) && effectivePid === boundCardPresetId;
+                          return (
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <Select
+                                tone="auto"
+                                size="sm"
+                                aria-label="切换本场叙事预设"
+                                value={pinnedPid}
+                                onChange={async (pid) => {
                                   try {
-                                    await theaterApi.setCardPresetPref(
-                                      activeCard.id,
-                                      isBoundToActiveCard ? null : effectivePid,
+                                    const updated = await theaterApi.updateSettings(
+                                      activeSession.id,
+                                      { presetId: pid ? pid : null },
                                     );
+                                    onSessionUpdated(updated);
                                     await onRefreshCatalog();
                                     onShowNotice(
-                                      isBoundToActiveCard
-                                        ? `已取消「${activeCard.name}」的专属预设绑定`
-                                        : `已将当前预设绑定为「${activeCard.name}」专属预设`,
+                                      pid
+                                        ? "已切换本场叙事预设"
+                                        : "本场已恢复跟随全局默认预设",
                                     );
                                   } catch (err) {
-                                    onShowNotice(`绑定角色预设失败：${String(err)}`);
+                                    onShowNotice(`切换预设失败：${String(err)}`);
                                   }
                                 }}
-                                title={
-                                  isBoundToActiveCard
-                                    ? "点击取消本卡专属预设绑定"
-                                    : "将当前预设绑定给本角色卡（以后新开篇章自动使用）"
-                                }
-                                className={`h-8 shrink-0 !rounded-lg border !px-2.5 !py-0 text-[12px] font-medium cursor-pointer transition-colors ${
-                                  isBoundToActiveCard
-                                    ? assetBadgeToneClass("crimson")
-                                    : "theater-shelf-pill"
-                                }`}
-                              >
-                                {isBoundToActiveCard ? "已绑卡" : "绑卡"}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={!effectivePid || isGlobalDefault}
-                              onClick={async () => {
-                                if (!effectivePid || isGlobalDefault) return;
-                                try {
-                                  await theaterApi.setActivePreset(effectivePid);
-                                  await onRefreshCatalog();
-                                  onShowNotice("已将该预设设为全局默认");
-                                } catch (err) {
-                                  onShowNotice(`设为默认预设失败：${String(err)}`);
-                                }
-                              }}
-                              className={`theater-shelf-pill h-8 shrink-0 !rounded-lg !px-2.5 !py-0 text-[12px] font-medium ${
-                                isGlobalDefault ? "opacity-55 cursor-default" : "cursor-pointer"
-                              }`}
-                            >
-                              {isGlobalDefault ? "默认" : "设默认"}
-                            </button>
-                          </div>
-                        );
-                      })()}
-
-                    {/* Expandable Searchable Worldbook Checklist */}
-                    {wbPickerOpen && allWorldbooks.length > 0 && (
-                      <div className="space-y-2 border-t border-[#C5A265]/25 pt-2.5">
-                        {allWorldbooks.length >= 5 && (
-                          <div className="relative">
-                            <SearchIcon
-                              size={14}
-                              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#8E7B68]"
-                            />
-                            <input
-                              type="text"
-                              value={wbSearch}
-                              onChange={(e) => setWbSearch(e.target.value)}
-                              placeholder="筛选世界书名称…"
-                              className="grimoire-ledger-input h-8 !w-full !rounded-lg !pl-8 !pr-7 !py-1 !text-[12.5px]"
-                            />
-                            {wbSearch && (
-                              <button
-                                type="button"
-                                onClick={() => setWbSearch("")}
-                                aria-label="清空世界书筛选"
-                                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8E7B68] hover:text-[#2F231D] cursor-pointer"
-                              >
-                                <XIcon size={13} />
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="theater-scroll max-h-[220px] space-y-1 overflow-y-auto pr-0.5">
-                          {filteredWorldbookRows.map((row) => {
-                            const {
-                              wb,
-                              isCardLinked,
-                              isManuallyMounted,
-                              lockedAuto,
-                              shortTag,
-                              tooltip,
-                            } = row;
-                            const badgeTone = wb.enabledGlobally
-                              ? assetBadgeToneClass("emerald")
-                              : isCardLinked
-                                ? assetBadgeToneClass("crimson")
-                                : isManuallyMounted
-                                  ? assetBadgeToneClass("indigo")
-                                  : "theater-shelf-pill";
-                            return (
-                              <div
-                                key={wb.id}
-                                title={tooltip}
-                                className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[12.5px] hover:bg-[#EFE7D6]/55 transition-colors"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="truncate font-medium text-[#2F231D]">
-                                      {wb.name}
-                                    </span>
-                                    {shortTag && (
-                                      <span className="grimoire-stamp shrink-0 !px-1.5 !text-[11px]">
-                                        {shortTag}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-[11.5px] text-[#7D6C5C] tabular-nums">
-                                    {wb.entryCount ?? wb.entries?.length ?? 0} 条词条
-                                  </div>
-                                </div>
-
+                                className="min-w-0 flex-1"
+                                title="切换本场使用的叙事预设（选「跟随全局默认」可取消单场锁定）"
+                                options={[
+                                  {
+                                    value: "",
+                                    label: globalPreset
+                                      ? `跟随全局默认（${globalPreset.name}）`
+                                      : "跟随全局默认",
+                                  },
+                                  ...allPresets.map((p) => {
+                                    const cls = classifyTheaterPreset(p, {
+                                      cards,
+                                      cardPresetPrefs,
+                                      sessions,
+                                      activePresetId: theaterSnapshot?.activePresetId,
+                                    });
+                                    const tagBits: string[] = [];
+                                    if (p.id === boundCardPresetId) {
+                                      tagBits.push("本卡专属");
+                                    } else if (cls.cardBinding.isCardBound) {
+                                      tagBits.push(cls.cardBinding.summaryLabel);
+                                    }
+                                    if (cls.effectiveScopeTag) tagBits.push(cls.effectiveScopeTag);
+                                    if (cls.hasSpreset) tagBits.push("SPreset");
+                                    if (cls.helperScriptCount > 0) tagBits.push("含脚本");
+                                    const suffix =
+                                      tagBits.length > 0 ? ` [${tagBits.slice(0, 2).join("·")}]` : "";
+                                    return {
+                                      value: p.id,
+                                      label: `预设：${p.name}${suffix}`,
+                                    };
+                                  }),
+                                ]}
+                              />
+                              {activeCard && effectivePid && (
                                 <button
                                   type="button"
-                                  disabled={lockedAuto}
-                                  title={tooltip}
                                   onClick={async () => {
-                                    const set = new Set(activeSession.worldbookIds ?? []);
-                                    if (set.has(wb.id)) set.delete(wb.id);
-                                    else set.add(wb.id);
                                     try {
-                                      const updated = await theaterApi.updateSettings(
-                                        activeSession.id,
-                                        { worldbookIds: Array.from(set) },
+                                      await theaterApi.setCardPresetPref(
+                                        activeCard.id,
+                                        isBoundToActiveCard ? null : effectivePid,
                                       );
-                                      onSessionUpdated(updated);
                                       await onRefreshCatalog();
+                                      onShowNotice(
+                                        isBoundToActiveCard
+                                          ? `已取消「${activeCard.name}」的专属预设绑定`
+                                          : `已将当前预设绑定为「${activeCard.name}」专属预设`,
+                                      );
                                     } catch (err) {
-                                      onShowNotice(`挂载世界书失败：${String(err)}`);
+                                      onShowNotice(`绑定角色预设失败：${String(err)}`);
                                     }
                                   }}
-                                  className={`inline-flex shrink-0 items-center gap-1 rounded-full border !px-2.5 !py-0.5 text-[12px] font-medium transition-colors ${badgeTone} ${
-                                    lockedAuto ? "cursor-default" : "cursor-pointer"
+                                  title={
+                                    isBoundToActiveCard
+                                      ? "点击取消本卡专属预设绑定"
+                                      : "将当前预设绑定给本角色卡（以后新开篇章自动使用）"
+                                  }
+                                  className={`h-8 shrink-0 !rounded-lg border !px-2.5 !py-0 text-[12px] font-medium cursor-pointer transition-colors ${
+                                    isBoundToActiveCard
+                                      ? assetBadgeToneClass("crimson")
+                                      : "theater-shelf-pill"
                                   }`}
                                 >
-                                  {wb.enabledGlobally ? (
-                                    <span>全局常驻</span>
-                                  ) : isCardLinked ? (
-                                    <span>随卡绑定</span>
-                                  ) : isManuallyMounted ? (
-                                    <>
-                                      <CheckIcon size={12} />
-                                      <span>本场挂载</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <PlusIcon size={12} />
-                                      <span>挂载</span>
-                                    </>
-                                  )}
+                                  {isBoundToActiveCard ? "已绑卡" : "绑卡"}
                                 </button>
-                              </div>
-                            );
-                          })}
-                          {filteredWorldbookRows.length === 0 && (
-                            <div className="py-4 text-center text-[12px] text-[#8E7B68]">
-                              没有匹配的世界书
+                              )}
+                              <button
+                                type="button"
+                                disabled={!effectivePid || isGlobalDefault}
+                                onClick={async () => {
+                                  if (!effectivePid || isGlobalDefault) return;
+                                  try {
+                                    await theaterApi.setActivePreset(effectivePid);
+                                    await onRefreshCatalog();
+                                    onShowNotice("已将该预设设为全局默认");
+                                  } catch (err) {
+                                    onShowNotice(`设为默认预设失败：${String(err)}`);
+                                  }
+                                }}
+                                className={`theater-shelf-pill h-8 shrink-0 !rounded-lg !px-2.5 !py-0 text-[12px] font-medium ${
+                                  isGlobalDefault ? "opacity-55 cursor-default" : "cursor-pointer"
+                                }`}
+                              >
+                                {isGlobalDefault ? "默认" : "设默认"}
+                              </button>
+                            </div>
+                          );
+                        })()}
+
+                      {/* Per-Card Player Identity (`{{user}}`) Quick Selector */}
+                      {cardPersonaQuickRow}
+
+                      {/* Expandable Searchable Worldbook Checklist */}
+                      {wbPickerOpen && allWorldbooks.length > 0 && (
+                        <div className="space-y-2 border-t border-[#C5A265]/25 pt-2.5">
+                          {allWorldbooks.length >= 5 && (
+                            <div className="relative">
+                              <SearchIcon
+                                size={14}
+                                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#8E7B68]"
+                              />
+                              <input
+                                type="text"
+                                value={wbSearch}
+                                onChange={(e) => setWbSearch(e.target.value)}
+                                placeholder="筛选世界书名称…"
+                                className="grimoire-ledger-input h-8 !w-full !rounded-lg !pl-8 !pr-7 !py-1 !text-[12.5px]"
+                              />
+                              {wbSearch && (
+                                <button
+                                  type="button"
+                                  onClick={() => setWbSearch("")}
+                                  aria-label="清空世界书筛选"
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8E7B68] hover:text-[#2F231D] cursor-pointer"
+                                >
+                                  <XIcon size={13} />
+                                </button>
+                              )}
                             </div>
                           )}
+
+                          <div className="theater-scroll max-h-[220px] space-y-1 overflow-y-auto pr-0.5">
+                            {filteredWorldbookRows.map((row) => {
+                              const {
+                                wb,
+                                isCardLinked,
+                                isManuallyMounted,
+                                lockedAuto,
+                                shortTag,
+                                tooltip,
+                              } = row;
+                              const badgeTone = wb.enabledGlobally
+                                ? assetBadgeToneClass("emerald")
+                                : isCardLinked
+                                  ? assetBadgeToneClass("crimson")
+                                  : isManuallyMounted
+                                    ? assetBadgeToneClass("indigo")
+                                    : "theater-shelf-pill";
+                              return (
+                                <div
+                                  key={wb.id}
+                                  title={tooltip}
+                                  className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[12.5px] hover:bg-[#EFE7D6]/55 transition-colors"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate font-medium text-[#2F231D]">
+                                        {wb.name}
+                                      </span>
+                                      {shortTag && (
+                                        <span className="grimoire-stamp shrink-0 !px-1.5 !text-[11px]">
+                                          {shortTag}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11.5px] text-[#7D6C5C] tabular-nums">
+                                      {wb.entryCount ?? wb.entries?.length ?? 0} 条词条
+                                    </div>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={lockedAuto}
+                                    title={tooltip}
+                                    onClick={async () => {
+                                      const set = new Set(activeSession.worldbookIds ?? []);
+                                      if (set.has(wb.id)) set.delete(wb.id);
+                                      else set.add(wb.id);
+                                      try {
+                                        const updated = await theaterApi.updateSettings(
+                                          activeSession.id,
+                                          { worldbookIds: Array.from(set) },
+                                        );
+                                        onSessionUpdated(updated);
+                                        await onRefreshCatalog();
+                                      } catch (err) {
+                                        onShowNotice(`挂载世界书失败：${String(err)}`);
+                                      }
+                                    }}
+                                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border !px-2.5 !py-0.5 text-[12px] font-medium transition-colors ${badgeTone} ${
+                                      lockedAuto ? "cursor-default" : "cursor-pointer"
+                                    }`}
+                                  >
+                                    {wb.enabledGlobally ? (
+                                      <span>全局常驻</span>
+                                    ) : isCardLinked ? (
+                                      <span>随卡绑定</span>
+                                    ) : isManuallyMounted ? (
+                                      <>
+                                        <CheckIcon size={12} />
+                                        <span>本场挂载</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <PlusIcon size={12} />
+                                        <span>挂载</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                            {filteredWorldbookRows.length === 0 && (
+                              <div className="py-4 text-center text-[12px] text-[#8E7B68]">
+                                没有匹配的世界书
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    )}
-                  </div>
-                )}
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Per-Card Conversations Header */}

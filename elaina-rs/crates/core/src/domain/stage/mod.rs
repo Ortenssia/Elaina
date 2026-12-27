@@ -11,6 +11,7 @@ pub mod offstage_agenda;
 pub mod persona_analyzer;
 pub mod scene_cache;
 pub mod universal_state;
+pub mod world_inference;
 
 pub use beat::{
     CameraCue, PresenceLevel, SceneDirective, StageBeat, StageSurface, STAGE_BEAT_SCHEMA_ID,
@@ -74,4 +75,16 @@ pub use universal_state::{
     TheaterUniversalRelationshipPatch, TheaterUniversalScenePatch, TheaterUniversalSceneState,
     TheaterUniversalStatePatch, TheaterUniversalStatusConfig, TheaterUniversalStatusUpdateMode,
     TheaterUniversalTheme, TheaterUniversalWorldState,
+};
+pub use world_inference::{
+    estimate_world_cue_tokens, evaluate_world_inference, extract_structured_story_clock,
+    gregorian_weekday, push_world_suppression_key, sanitize_world_curated_rules,
+    StructuredStoryClock, WorldAudienceScope, WorldCalendarKind, WorldCuratedPremise,
+    WorldCuratedRule, WorldCuratedRuleScope, WorldInferenceCandidate, WorldInferenceDiagnostic,
+    WorldInferenceInput, WorldInferenceKind, WorldInferenceOutput, WorldInferenceReasonCode,
+    WorldPremiseKind, WorldPremiseRecord, WORLD_INFERENCE_MAX_CUE_CHARS,
+    WORLD_INFERENCE_MAX_CUE_TOKENS, WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD,
+    WORLD_INFERENCE_MAX_EMITTED, WORLD_INFERENCE_MAX_PAIRS, WORLD_INFERENCE_MAX_PROVISIONAL,
+    WORLD_INFERENCE_MAX_RECORDS, WORLD_INFERENCE_MAX_SUPPRESSION_KEYS,
+    WORLD_INFERENCE_RULE_VERSION,
 };

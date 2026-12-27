@@ -2521,6 +2521,7 @@ mod tests {
             mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
+            world_inference_enabled: false,
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
             prompt_injections: Vec::new(),

@@ -120,6 +120,80 @@ pub(super) fn compute_prepared_turn_context_fingerprint_for_session(
     format!("{base}:{:016x}", hash_json_streaming(&vis_payload))
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_prepared_turn_context_fingerprint_for_session_with_world(
+    session: &TheaterSession,
+    leaf_id: Option<&str>,
+    persona_name: &str,
+    card: &CharacterCard,
+    preset: &TheaterPreset,
+    worldbooks: &[Worldbook],
+    provider: &str,
+    model: &str,
+    user_text: &str,
+    curated_rules: &[WorldCuratedRule],
+    suppression_keys: &[String],
+) -> String {
+    let base = compute_prepared_turn_context_fingerprint_for_session(
+        session,
+        leaf_id,
+        persona_name,
+        card,
+        preset,
+        worldbooks,
+        provider,
+        model,
+        user_text,
+    );
+    if !session.world_inference_enabled {
+        return base;
+    }
+    let branch_univ_state = session
+        .universal_status_config
+        .as_ref()
+        .filter(|cfg| cfg.enabled)
+        .map(|_| session.resolve_branch_universal_state(leaf_id));
+    let active_stat_data = {
+        let turns = session.turns_for_node_path(leaf_id);
+        resolve_branch_stat_data(&turns, card)
+    };
+    let clock = crate::domain::stage::extract_structured_story_clock(
+        active_stat_data.as_ref(),
+        branch_univ_state.as_ref().and_then(|s| {
+            let t = s.scene.time_label.trim();
+            (!t.is_empty()).then_some(t)
+        }),
+    );
+    let world_payload = (
+        session.world_inference_enabled,
+        leaf_id.unwrap_or(""),
+        hash_json_streaming(&curated_rules),
+        suppression_keys,
+        clock,
+        session.mind_journal.as_ref().map(|j| j.revision),
+        branch_univ_state.as_ref().map(hash_json_streaming),
+    );
+    format!("{base}:w{:016x}", hash_json_streaming(&world_payload))
+}
+
+fn adopted_world_dedup_key_from_assembled(
+    assembled: &crate::service::performance::AssembledPrompt,
+) -> Option<String> {
+    if assembled
+        .trace
+        .world_inference_trace
+        .as_ref()
+        .is_some_and(|d| d.adopted)
+    {
+        assembled
+            .world_inference_candidate
+            .as_ref()
+            .map(|c| c.dedup_key.clone())
+    } else {
+        None
+    }
+}
+
 /// Apply ONLY the delta between `baseline` and `mutated` onto `target` so concurrent mutations
 /// written to `target` between Prepare and Send (e.g. Bridge `global_vars` updates) are preserved.
 pub(super) fn merge_var_delta(
@@ -160,6 +234,7 @@ impl TheaterManager {
             inject_typography_guide,
             context_turns,
             guest_character_bios,
+            card_world_rules,
         ) = {
             let mut catalog = self.lock_catalog();
             let mut session_clone = catalog
@@ -194,6 +269,11 @@ impl TheaterManager {
             let active_wbs = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
             let guest_bios = collect_guest_character_bios(&mut catalog, &session_clone);
             let card_vars = catalog.card_vars.get(&card.id).cloned();
+            let card_world_rules = catalog
+                .card_world_inference_rules
+                .get(&card.id)
+                .cloned()
+                .unwrap_or_default();
             (
                 session_clone,
                 card,
@@ -206,6 +286,7 @@ impl TheaterManager {
                 catalog.inject_typography_guide,
                 context_turns,
                 guest_bios,
+                card_world_rules,
             )
         };
 
@@ -214,12 +295,17 @@ impl TheaterManager {
             session.resolve_branch_memory_tables(session.active_leaf_id.as_deref());
         let mut lorebook_state =
             session.resolve_branch_lorebook_state(session.active_leaf_id.as_deref());
+        let world_suppression_keys = if session.world_inference_enabled {
+            self.world_suppression_keys_for_session(&session.id)
+        } else {
+            Vec::new()
+        };
         let local_gallery_files = if card_has_native_image_rules(&card) {
             Vec::new()
         } else {
             self.scan_card_local_gallery_filenames(&card.id, 24)
         };
-        let assembled = build_turn_assembly_with_extras_and_leaf(
+        let assembled = build_turn_assembly_with_world_context(
             &session,
             &card,
             &preset,
@@ -242,6 +328,8 @@ impl TheaterManager {
                 attachment_manager: Some(self.as_ref()),
             },
             session.active_leaf_id.as_deref(),
+            &card_world_rules,
+            &world_suppression_keys,
             config,
             local_e5,
             &self.lorebook_embedding_cache,
@@ -324,6 +412,7 @@ impl TheaterManager {
             continue_target_node,
             regen_node_attachments,
             guest_character_bios,
+            card_world_rules,
         ) = {
             let mut catalog = self.lock_catalog();
             let mut session_clone = catalog
@@ -443,6 +532,11 @@ impl TheaterManager {
             let active_wbs = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
             let guest_bios = collect_guest_character_bios(&mut catalog, &session_clone);
             let card_vars = catalog.card_vars.get(&card.id).cloned();
+            let card_world_rules = catalog
+                .card_world_inference_rules
+                .get(&card.id)
+                .cloned()
+                .unwrap_or_default();
             (
                 session_clone,
                 card,
@@ -460,6 +554,7 @@ impl TheaterManager {
                 continue_target,
                 regen_attachments,
                 guest_bios,
+                card_world_rules,
             )
         };
 
@@ -548,8 +643,13 @@ impl TheaterManager {
             .filter(|s| !s.is_empty())
             .collect();
 
+        let world_suppression_keys = if session.world_inference_enabled {
+            self.world_suppression_keys_for_session(&session.id)
+        } else {
+            Vec::new()
+        };
         let assemble_started = std::time::Instant::now();
-        let assembled = build_turn_assembly_with_extras_and_leaf(
+        let assembled = build_turn_assembly_with_world_context(
             &session,
             &card,
             &preset,
@@ -572,6 +672,8 @@ impl TheaterManager {
                 attachment_manager: Some(self.as_ref()),
             },
             state_seed_node_id,
+            &card_world_rules,
+            &world_suppression_keys,
             config,
             local_e5,
             &self.lorebook_embedding_cache,
@@ -871,7 +973,7 @@ impl TheaterManager {
         }
 
         let (fp_provider, fp_model) = resolve_session_route_for_fingerprint(&session, config);
-        let context_fingerprint = compute_prepared_turn_context_fingerprint_for_session(
+        let context_fingerprint = compute_prepared_turn_context_fingerprint_for_session_with_world(
             &session,
             state_seed_node_id,
             &persona.name,
@@ -881,6 +983,8 @@ impl TheaterManager {
             fp_provider,
             fp_model,
             &effective_user_text,
+            &card_world_rules,
+            &world_suppression_keys,
         );
         let world_info_loaded = build_worldinfo_entries_loaded_payload(
             &card,
@@ -1057,6 +1161,8 @@ impl TheaterManager {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
         self.save_single_session(&mut catalog, session_id)?;
+        drop(catalog);
+        self.clear_world_suppression_keys(session_id);
         Ok(updated)
     }
 
@@ -1216,6 +1322,8 @@ impl TheaterManager {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
         self.save_single_session(&mut catalog, session_id)?;
+        drop(catalog);
+        self.clear_world_suppression_keys(session_id);
         Ok(updated)
     }
 
@@ -1311,6 +1419,8 @@ impl TheaterManager {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
         self.save_single_session(&mut catalog, session_id)?;
+        drop(catalog);
+        self.clear_world_suppression_keys(session_id);
         Ok(updated)
     }
 
@@ -1455,6 +1565,8 @@ impl TheaterManager {
                 AppError::NotFound(format!("Theater session '{session_id}' not found"))
             })?;
         self.save_single_session(&mut catalog, session_id)?;
+        drop(catalog);
+        self.clear_world_suppression_keys(session_id);
         Ok(updated)
     }
 
@@ -1716,6 +1828,14 @@ impl TheaterManager {
                 .filter_map(|k| map.remove(&k))
                 .collect()
         };
+        for entry in &expired {
+            match &entry.payload {
+                PendingTurnFinalization::Send(s) => self.discard_pending_world_dedup_key(&s.turn_id),
+                PendingTurnFinalization::Continue(c) => {
+                    self.discard_pending_world_dedup_key(&c.turn_id)
+                }
+            }
+        }
         // Drop evicted entries AFTER releasing `pending_finalizations` so `_flight_guard::drop`
         // can lock `in_flight_sessions` cleanly with zero lock-ordering risk.
         drop(expired);
@@ -1761,6 +1881,14 @@ impl TheaterManager {
             matching.into_iter().filter_map(|k| map.remove(&k)).collect()
         };
         let had_pending = !cancelled_pending.is_empty();
+        for entry in &cancelled_pending {
+            match &entry.payload {
+                PendingTurnFinalization::Send(s) => self.discard_pending_world_dedup_key(&s.turn_id),
+                PendingTurnFinalization::Continue(c) => {
+                    self.discard_pending_world_dedup_key(&c.turn_id)
+                }
+            }
+        }
         drop(cancelled_pending);
         if let Some(tok) = token {
             tok.cancel();
@@ -1926,6 +2054,7 @@ impl TheaterManager {
             effective_parent_id,
             context_turns,
             guest_character_bios,
+            card_world_rules,
         ) = {
             let mut catalog = self.lock_catalog();
             let mut session_clone = catalog
@@ -1965,6 +2094,11 @@ impl TheaterManager {
             let active_wbs = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
             let guest_bios = collect_guest_character_bios(&mut catalog, &session_clone);
             let card_vars = catalog.card_vars.get(&card.id).cloned();
+            let card_world_rules = catalog
+                .card_world_inference_rules
+                .get(&card.id)
+                .cloned()
+                .unwrap_or_default();
             (
                 session_clone,
                 card,
@@ -1979,6 +2113,7 @@ impl TheaterManager {
                 effective_parent_id,
                 context_turns,
                 guest_bios,
+                card_world_rules,
             )
         };
 
@@ -2014,18 +2149,26 @@ impl TheaterManager {
 
         // 1-3. Reuse cached `prepare_turn_request` assembly when valid `prepare_token` is supplied
         // (eliminating double E5 retrieval, Boa EJS VM execution, and duplicate `incvar` side effects).
+        let world_suppression_keys = if session.world_inference_enabled {
+            self.world_suppression_keys_for_session(&session.id)
+        } else {
+            Vec::new()
+        };
         let (fp_provider, fp_model) = resolve_session_route_for_fingerprint(&session, config);
-        let expected_context_fingerprint = compute_prepared_turn_context_fingerprint_for_session(
-            &session,
-            effective_parent_id.as_deref(),
-            &persona.name,
-            &card,
-            &preset,
-            &worldbooks,
-            fp_provider,
-            fp_model,
-            user_text,
-        );
+        let expected_context_fingerprint =
+            compute_prepared_turn_context_fingerprint_for_session_with_world(
+                &session,
+                effective_parent_id.as_deref(),
+                &persona.name,
+                &card,
+                &preset,
+                &worldbooks,
+                fp_provider,
+                fp_model,
+                user_text,
+                &card_world_rules,
+                &world_suppression_keys,
+            );
         let had_prepare_token = request_override
             .as_ref()
             .and_then(|ov| ov.prepare_token.as_deref())
@@ -2074,7 +2217,7 @@ impl TheaterManager {
                     .filter_map(|p| self.load_attachment_data_url(p))
                     .collect();
                 let assemble_started = std::time::Instant::now();
-                let asm = build_turn_assembly_with_extras_and_leaf(
+                let asm = build_turn_assembly_with_world_context(
                     &session,
                     &card,
                     &preset,
@@ -2097,6 +2240,8 @@ impl TheaterManager {
                         attachment_manager: Some(self.as_ref()),
                     },
                     effective_parent_id.as_deref(),
+                    &card_world_rules,
+                    &world_suppression_keys,
                     config,
                     local_e5,
                     &self.lorebook_embedding_cache,
@@ -2110,6 +2255,7 @@ impl TheaterManager {
                 let assemble_ms = assemble_started.elapsed().as_millis() as u64;
                 (asm, Some(assemble_ms), init_lv, lv, ls)
             };
+        let adopted_world_dedup_key = adopted_world_dedup_key_from_assembled(&assembled);
         let lore_matched_count = assembled.trace.lorebook_hits.len();
         let mut merged_regex = Vec::new();
         merged_regex.extend(global_regex.iter().cloned());
@@ -2731,6 +2877,12 @@ impl TheaterManager {
             raw_fallback_text: full_raw.clone(),
         };
 
+        if !user_cancelled {
+            if let Some(dk) = adopted_world_dedup_key {
+                self.set_pending_world_dedup_key(&turn_id, dk);
+            }
+        }
+
         if !user_cancelled && defer_output_preprocess && (spreset_output_active || !final_tool_calls.is_empty()) {
             let pending_token = new_protocol_id("pfin");
             let evicted = {
@@ -3204,6 +3356,12 @@ impl TheaterManager {
             let _ = self
                 .apply_preset_storage_mutations(&state.preset_id, &state.pending_storage_mutations);
         }
+        let staged_world_dedup_key = self.take_pending_world_dedup_key(&state.turn_id);
+        if !state.user_cancelled && updated_session.world_inference_enabled {
+            if let Some(dk) = staged_world_dedup_key {
+                self.record_world_suppression_key(&state.session_id, dk);
+            }
+        }
 
         if !state.user_cancelled {
             self.spawn_post_turn_memory_maintenance(&updated_session, &state.turn_id, config, event_bus);
@@ -3297,6 +3455,7 @@ impl TheaterManager {
             inject_typography_guide,
             context_turns,
             guest_character_bios,
+            card_world_rules,
         ) = {
             let mut catalog = self.lock_catalog();
             let mut session_clone = catalog
@@ -3347,6 +3506,11 @@ impl TheaterManager {
             let active_wbs = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
             let guest_bios = collect_guest_character_bios(&mut catalog, &session_clone);
             let card_vars = catalog.card_vars.get(&card.id).cloned();
+            let card_world_rules = catalog
+                .card_world_inference_rules
+                .get(&card.id)
+                .cloned()
+                .unwrap_or_default();
             (
                 session_clone,
                 target_node,
@@ -3361,6 +3525,7 @@ impl TheaterManager {
                 catalog.inject_typography_guide,
                 context_turns,
                 guest_bios,
+                card_world_rules,
             )
         };
 
@@ -3417,18 +3582,26 @@ impl TheaterManager {
         let full_continue_turns = session.turns_for_node_path(Some(target_node.id.as_str()));
         let continue_nudge = build_continue_fallback_user_instruction(&preset, &existing_prose);
 
+        let world_suppression_keys = if session.world_inference_enabled {
+            self.world_suppression_keys_for_session(&session.id)
+        } else {
+            Vec::new()
+        };
         let (fp_provider, fp_model) = resolve_session_route_for_fingerprint(&session, config);
-        let expected_context_fingerprint = compute_prepared_turn_context_fingerprint_for_session(
-            &session,
-            Some(target_node.id.as_str()),
-            &persona.name,
-            &card,
-            &preset,
-            &worldbooks,
-            fp_provider,
-            fp_model,
-            anchor_user_text,
-        );
+        let expected_context_fingerprint =
+            compute_prepared_turn_context_fingerprint_for_session_with_world(
+                &session,
+                Some(target_node.id.as_str()),
+                &persona.name,
+                &card,
+                &preset,
+                &worldbooks,
+                fp_provider,
+                fp_model,
+                anchor_user_text,
+                &card_world_rules,
+                &world_suppression_keys,
+            );
         let had_prepare_token = request_override
             .as_ref()
             .and_then(|ov| ov.prepare_token.as_deref())
@@ -3489,7 +3662,7 @@ impl TheaterManager {
                 self.scan_card_local_gallery_filenames(&card.id, 24)
             };
             let assemble_started = std::time::Instant::now();
-            let asm = build_turn_assembly_with_extras_and_leaf(
+            let asm = build_turn_assembly_with_world_context(
                 &session,
                 &card,
                 &preset,
@@ -3512,6 +3685,8 @@ impl TheaterManager {
                     attachment_manager: Some(self.as_ref()),
                 },
                 Some(target_node.id.as_str()),
+                &card_world_rules,
+                &world_suppression_keys,
                 config,
                 local_e5.clone(),
                 &self.lorebook_embedding_cache,
@@ -3525,6 +3700,7 @@ impl TheaterManager {
             let assemble_ms = assemble_started.elapsed().as_millis() as u64;
             (asm, Some(assemble_ms), init_lv, lv, ls)
         };
+        let mut adopted_world_dedup_key = adopted_world_dedup_key_from_assembled(&assembled);
 
         let primary_messages_owned: Vec<Value> = if use_assistant_prefill {
             build_assistant_prefill_continue_messages(
@@ -3677,7 +3853,7 @@ impl TheaterManager {
                         self.scan_card_local_gallery_filenames(&card.id, 24)
                     };
                     let fb_started = std::time::Instant::now();
-                    let fallback_assembled = build_turn_assembly_with_extras_and_leaf(
+                    let fallback_assembled = build_turn_assembly_with_world_context(
                         &session,
                         &card,
                         &preset,
@@ -3700,6 +3876,8 @@ impl TheaterManager {
                             attachment_manager: Some(self.as_ref()),
                         },
                         Some(target_node.id.as_str()),
+                        &card_world_rules,
+                        &world_suppression_keys,
                         config,
                         local_e5,
                         &self.lorebook_embedding_cache,
@@ -3710,6 +3888,8 @@ impl TheaterManager {
                         &mut fb_ls,
                     )
                     .await;
+                    adopted_world_dedup_key =
+                        adopted_world_dedup_key_from_assembled(&fallback_assembled);
                     prompt_assemble_ms = Some(
                         prompt_assemble_ms
                             .unwrap_or(0)
@@ -3771,7 +3951,7 @@ impl TheaterManager {
                         self.scan_card_local_gallery_filenames(&card.id, 24)
                     };
                     let fb_started = std::time::Instant::now();
-                    let fallback_assembled = build_turn_assembly_with_extras_and_leaf(
+                    let fallback_assembled = build_turn_assembly_with_world_context(
                         &session,
                         &card,
                         &preset,
@@ -3794,6 +3974,8 @@ impl TheaterManager {
                             attachment_manager: Some(self.as_ref()),
                         },
                         Some(target_node.id.as_str()),
+                        &card_world_rules,
+                        &world_suppression_keys,
                         config,
                         local_e5,
                         &self.lorebook_embedding_cache,
@@ -3804,6 +3986,8 @@ impl TheaterManager {
                         &mut fb_ls,
                     )
                     .await;
+                    adopted_world_dedup_key =
+                        adopted_world_dedup_key_from_assembled(&fallback_assembled);
                     prompt_assemble_ms = Some(
                         prompt_assemble_ms
                             .unwrap_or(0)
@@ -4178,6 +4362,12 @@ impl TheaterManager {
             raw_fallback_text: new_raw.clone(),
         };
 
+        if !user_cancelled {
+            if let Some(dk) = adopted_world_dedup_key {
+                self.set_pending_world_dedup_key(&turn_id, dk);
+            }
+        }
+
         if !user_cancelled && defer_output_preprocess && (spreset_output_active || !final_tool_calls.is_empty()) {
             let pending_token = new_protocol_id("pfin");
             let evicted = {
@@ -4547,6 +4737,12 @@ impl TheaterManager {
         if !state.user_cancelled && !state.pending_storage_mutations.is_empty() {
             let _ = self
                 .apply_preset_storage_mutations(&state.preset_id, &state.pending_storage_mutations);
+        }
+        let staged_world_dedup_key = self.take_pending_world_dedup_key(&state.turn_id);
+        if !state.user_cancelled && updated_session.world_inference_enabled {
+            if let Some(dk) = staged_world_dedup_key {
+                self.record_world_suppression_key(&state.session_id, dk);
+            }
         }
 
         if !state.user_cancelled {

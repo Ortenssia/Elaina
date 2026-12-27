@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::world_inference::WorldInferenceDiagnostic;
 use super::LorebookEntry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1200,6 +1201,8 @@ pub struct PromptAssemblyTrace {
     pub dispatched_meta: Option<PromptDispatchedMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix_diff: Option<PromptPrefixDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_inference_trace: Option<WorldInferenceDiagnostic>,
 }
 
 const PREFIX_DIFF_SNIPPET_MAX_CHARS: usize = 160;
@@ -2027,6 +2030,7 @@ mod tests {
             ),
             dispatched_meta: None,
             prefix_diff: None,
+            world_inference_trace: None,
         };
 
         let turn1 = mk_trace(vec![

@@ -19,13 +19,15 @@ use serde_json::{json, Value};
 use crate::domain::stage::{
     apply_model_profile_to_preset, build_theater_turn_metrics, can_read_companion_memory,
     compute_prompt_prefix_diff, default_direct_narrative_preset, default_director_ndjson_preset,
-    default_user_persona, resolve_memory_write_target, CharacterCard, CharacterVisualKind,
+    default_user_persona, push_world_suppression_key, resolve_memory_write_target,
+    sanitize_world_curated_rules, CharacterCard, CharacterVisualKind,
     LorebookBudget, LorebookEntry, LorebookHitTrace, LorebookMatchOptions, LorebookSelectiveLogic,
     LorebookTemporalState, MemoryScope, MemoryWriteTarget, OutputProtocolMode, PrefillMode,
     PresenceLevel, PromptAssemblyTrace, PromptDispatchedMeta, PromptRole,
     PromptTraceMessage, RegexScript, SceneCacheKey, SceneVisualKind, StageBeat, StageSurface,
-    TheaterModelProfile, TheaterPreset, TheaterTurnMetrics, UserPersona, VoiceBinding, Worldbook,
-    BUILTIN_PRESET_DIRECT_ID, BUILTIN_PRESET_DIRECTOR_ID, STAGE_BEAT_SCHEMA_ID,
+    TheaterModelProfile, TheaterPreset, TheaterTurnMetrics, UserPersona, VoiceBinding,
+    WorldCuratedRule, Worldbook, BUILTIN_PRESET_DIRECT_ID, BUILTIN_PRESET_DIRECTOR_ID,
+    STAGE_BEAT_SCHEMA_ID,
 };
 use crate::infra::database::MemoryRepo;
 use crate::infra::embedding::local_e5::LocalE5Embedder;
@@ -155,6 +157,10 @@ pub struct TheaterManager {
     in_flight_sessions: Mutex<std::collections::HashMap<String, TheaterCancelToken>>,
     pending_finalizations: Mutex<std::collections::HashMap<String, PendingFinalizationEntry>>,
     prepared_turns: Mutex<std::collections::HashMap<String, CachedPreparedTurn>>,
+    /// Transient per-session FIFO (`<= 64`) world-inference suppression keys (never persisted).
+    world_suppression_keys: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    /// Transient in-flight `turn_id -> dedup_key` staging map recorded ONLY after clean commit.
+    pending_world_dedup_keys: Mutex<std::collections::HashMap<String, String>>,
     gallery_dir_index: std::sync::RwLock<BTreeMap<String, PathBuf>>,
     session_summary_cache: Mutex<std::collections::HashMap<String, CachedSessionSummary>>,
     lorebook_embedding_cache: LorebookEmbeddingCache,
@@ -220,6 +226,8 @@ impl TheaterManager {
             in_flight_sessions: Mutex::new(std::collections::HashMap::new()),
             pending_finalizations: Mutex::new(std::collections::HashMap::new()),
             prepared_turns: Mutex::new(std::collections::HashMap::new()),
+            world_suppression_keys: Mutex::new(std::collections::HashMap::new()),
+            pending_world_dedup_keys: Mutex::new(std::collections::HashMap::new()),
             gallery_dir_index: std::sync::RwLock::new(BTreeMap::new()),
             session_summary_cache: Mutex::new(std::collections::HashMap::new()),
             lorebook_embedding_cache: LorebookEmbeddingCache::new(),
@@ -319,6 +327,7 @@ impl TheaterManager {
                         card_render_mode_prefs: meta.card_render_mode_prefs,
                         card_consciousness_prefs: meta.card_consciousness_prefs,
                         card_universal_status_prefs: meta.card_universal_status_prefs,
+                        card_world_inference_rules: meta.card_world_inference_rules,
                         card_gallery_dirs: meta.card_gallery_dirs,
                         inject_typography_guide: meta.inject_typography_guide,
                         card_vars: meta.card_vars,
@@ -376,6 +385,7 @@ impl TheaterManager {
             card_render_mode_prefs: legacy.card_render_mode_prefs,
             card_consciousness_prefs: legacy.card_consciousness_prefs,
             card_universal_status_prefs: legacy.card_universal_status_prefs,
+            card_world_inference_rules: legacy.card_world_inference_rules,
             card_gallery_dirs: legacy.card_gallery_dirs,
             inject_typography_guide: legacy.inject_typography_guide,
             card_vars: legacy.card_vars,
@@ -1979,6 +1989,60 @@ impl TheaterManager {
         }
     }
 
+    pub fn world_suppression_keys_for_session(&self, session_id: &str) -> Vec<String> {
+        self.world_suppression_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn record_world_suppression_key(&self, session_id: &str, key: String) {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut map = self
+            .world_suppression_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(session_id.to_string()).or_default();
+        push_world_suppression_key(entry, trimmed.to_string());
+    }
+
+    pub fn clear_world_suppression_keys(&self, session_id: &str) {
+        self.world_suppression_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+    }
+
+    pub(super) fn set_pending_world_dedup_key(&self, turn_id: &str, dedup_key: String) {
+        let trimmed = dedup_key.trim();
+        if turn_id.trim().is_empty() || trimmed.is_empty() {
+            return;
+        }
+        self.pending_world_dedup_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(turn_id.to_string(), trimmed.to_string());
+    }
+
+    pub(super) fn take_pending_world_dedup_key(&self, turn_id: &str) -> Option<String> {
+        self.pending_world_dedup_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(turn_id)
+    }
+
+    pub(super) fn discard_pending_world_dedup_key(&self, turn_id: &str) {
+        self.pending_world_dedup_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(turn_id);
+    }
+
     fn store_prepared_turn(&self, cached: CachedPreparedTurn) -> String {
         let token = new_protocol_id("prep");
         if let Ok(mut map) = self.prepared_turns.lock() {
@@ -2367,6 +2431,7 @@ impl TheaterManager {
             "cardRenderModePrefs": catalog.card_render_mode_prefs,
             "cardConsciousnessPrefs": &catalog.card_consciousness_prefs,
             "cardUniversalStatusPrefs": &catalog.card_universal_status_prefs,
+            "cardWorldInferenceRules": &catalog.card_world_inference_rules,
             "injectTypographyGuide": catalog.inject_typography_guide,
             "subscriptions": catalog.subscriptions,
             "activeAudioSurface": self.audio_lease.active_surface(),
@@ -3127,6 +3192,7 @@ impl TheaterManager {
             catalog.card_render_mode_prefs.remove(card_id);
             catalog.card_consciousness_prefs.remove(card_id);
             catalog.card_universal_status_prefs.remove(card_id);
+            catalog.card_world_inference_rules.remove(card_id);
             catalog.card_gallery_dirs.remove(card_id);
             catalog.card_vars.remove(card_id);
             catalog.subscriptions.retain(|s| s.target_id != card_id);
@@ -3134,6 +3200,172 @@ impl TheaterManager {
             self.save_meta_only(&mut catalog)?;
         }
         Ok(removed)
+    }
+
+    pub fn set_card_persona_pref(
+        &self,
+        card_id: &str,
+        persona_id: Option<String>,
+        user_name_override: Option<String>,
+        clear: bool,
+        apply_to_session_id: Option<&str>,
+    ) -> Result<Value> {
+        let card_id = card_id.trim();
+        if card_id.is_empty() {
+            return Err(AppError::Parse(
+                "set_card_persona_pref requires non-empty 'cardId'".into(),
+            ));
+        }
+        let mut catalog = self.lock_catalog();
+        if !catalog.cards.contains_id(card_id) {
+            return Err(AppError::NotFound(format!(
+                "Theater card '{card_id}' not found"
+            )));
+        }
+
+        let norm_persona_id = if clear {
+            None
+        } else {
+            persona_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let norm_name_override = if clear {
+            None
+        } else {
+            user_name_override
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+
+        if let Some(ref pid) = norm_persona_id {
+            if pid != PERSONA_CARD_NATIVE_ID
+                && !catalog.personas.iter().any(|existing| &existing.id == pid)
+            {
+                return Err(AppError::NotFound(format!("Persona '{pid}' not found")));
+            }
+        }
+
+        let should_clear = clear || (norm_persona_id.is_none() && norm_name_override.is_none());
+        let (eff_persona_id, eff_name_override) = if should_clear {
+            catalog.card_persona_prefs.remove(card_id);
+            (None, None)
+        } else {
+            catalog.card_persona_prefs.insert(
+                card_id.to_string(),
+                TheaterCardPersonaPref {
+                    persona_id: norm_persona_id.clone(),
+                    user_name_override: norm_name_override.clone(),
+                },
+            );
+            (norm_persona_id, norm_name_override)
+        };
+
+        let mut updated_session: Option<TheaterSession> = None;
+        let mut saved_session_id: Option<String> = None;
+        if let Some(sid) = apply_to_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let belongs_to_card = catalog
+                .sessions
+                .get_cloned(sid)
+                .is_some_and(|s| s.card_id == card_id);
+            if belongs_to_card {
+                if let Some(session) = catalog.sessions.get_mut(sid) {
+                    // When cleared, reset to `None` so `resolve_effective_persona` follows
+                    // `catalog.default_persona_id` without mutating global default!
+                    session.persona_id = eff_persona_id.clone();
+                    session.user_name_override = eff_name_override.clone();
+                    session.updated_at = Utc::now().to_rfc3339();
+                    updated_session = Some(session.clone());
+                    saved_session_id = Some(sid.to_string());
+                }
+            }
+        }
+
+        let prefs = catalog.card_persona_prefs.clone();
+        if let Some(ref sid) = saved_session_id {
+            self.save_session_and_meta(&mut catalog, sid)?;
+        } else {
+            self.save_meta_only(&mut catalog)?;
+        }
+
+        let session_ipc = match updated_session {
+            Some(ref s) => serialize_session_for_ipc(s)?,
+            None => Value::Null,
+        };
+        Ok(json!({
+            "ok": true,
+            "cardId": card_id,
+            "personaId": eff_persona_id,
+            "userNameOverride": eff_name_override,
+            "cardPersonaPrefs": prefs,
+            "session": session_ipc,
+        }))
+    }
+
+    pub fn update_world_inference(&self, session_id: &str, enabled: bool) -> Result<Value> {
+        let session_id = session_id.trim();
+        if session_id.is_empty() {
+            return Err(AppError::Parse(
+                "update_world_inference requires non-empty 'sessionId'".into(),
+            ));
+        }
+        let mut catalog = self.lock_catalog();
+        let updated = {
+            let session = catalog
+                .sessions
+                .get_mut(session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            session.world_inference_enabled = enabled;
+            session.updated_at = Utc::now().to_rfc3339();
+            session.clone()
+        };
+        self.save_single_session(&mut catalog, session_id)?;
+        drop(catalog);
+        if !enabled {
+            self.clear_world_suppression_keys(session_id);
+        }
+        Ok(json!({
+            "ok": true,
+            "session": serialize_session_for_ipc(&updated)?,
+            "worldInferenceEnabled": enabled,
+        }))
+    }
+
+    pub fn set_card_world_rules(
+        &self,
+        card_id: &str,
+        rules: Vec<WorldCuratedRule>,
+    ) -> Result<Value> {
+        let card_id = card_id.trim();
+        if card_id.is_empty() {
+            return Err(AppError::Parse(
+                "set_card_world_rules requires non-empty 'cardId'".into(),
+            ));
+        }
+        let mut catalog = self.lock_catalog();
+        if !catalog.cards.contains_id(card_id) {
+            return Err(AppError::NotFound(format!(
+                "Theater card '{card_id}' not found"
+            )));
+        }
+        let sanitized = sanitize_world_curated_rules(rules);
+        if sanitized.is_empty() {
+            catalog.card_world_inference_rules.remove(card_id);
+        } else {
+            catalog
+                .card_world_inference_rules
+                .insert(card_id.to_string(), sanitized.clone());
+        }
+        let all_rules = catalog.card_world_inference_rules.clone();
+        self.save_meta_only(&mut catalog)?;
+        Ok(json!({
+            "ok": true,
+            "cardId": card_id,
+            "rules": sanitized,
+            "cardWorldInferenceRules": all_rules,
+        }))
     }
 
     pub fn set_card_render_mode(
@@ -3393,6 +3625,7 @@ impl TheaterManager {
             mind_journal: None,
             universal_status_config: catalog.card_universal_status_prefs.get(&card.id).cloned(),
             branch_universal_states: BTreeMap::new(),
+            world_inference_enabled: false,
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
             prompt_injections: Vec::new(),
@@ -3420,6 +3653,7 @@ impl TheaterManager {
             if let Ok(mut cache) = self.session_summary_cache.lock() {
                 cache.remove(session_id);
             }
+            self.clear_world_suppression_keys(session_id);
             self.save_single_session(&mut catalog, session_id)?;
         }
         Ok(removed)

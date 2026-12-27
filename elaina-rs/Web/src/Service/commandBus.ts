@@ -1717,6 +1717,57 @@ export const commandBus = {
       preset_id: presetId,
     }),
 
+  theaterSetCardPersonaPref: <T = unknown>(params: {
+    cardId: string;
+    personaId?: string | null;
+    userNameOverride?: string | null;
+    clear?: boolean;
+    applyToSessionId?: string | null;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_set_card_persona_pref",
+      cardId: params.cardId,
+      card_id: params.cardId,
+      ...(params.personaId !== undefined
+        ? { personaId: params.personaId, persona_id: params.personaId }
+        : {}),
+      ...(params.userNameOverride !== undefined
+        ? {
+            userNameOverride: params.userNameOverride,
+            user_name_override: params.userNameOverride,
+          }
+        : {}),
+      ...(params.clear !== undefined ? { clear: params.clear } : {}),
+      ...(params.applyToSessionId !== undefined
+        ? {
+            applyToSessionId: params.applyToSessionId,
+            apply_to_session_id: params.applyToSessionId,
+          }
+        : {}),
+    }),
+
+  theaterUpdateWorldInference: <T = unknown>(params: {
+    sessionId: string;
+    enabled: boolean;
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_update_world_inference",
+      sessionId: params.sessionId,
+      session_id: params.sessionId,
+      enabled: params.enabled,
+    }),
+
+  theaterSetCardWorldRules: <T = unknown>(params: {
+    cardId: string;
+    rules: unknown[];
+  }) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_set_card_world_rules",
+      cardId: params.cardId,
+      card_id: params.cardId,
+      rules: params.rules,
+    }),
+
   listTheaterCardGalleryFiles: <T = unknown>(cardId: string) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
       scope: "theater_card_gallery_files",

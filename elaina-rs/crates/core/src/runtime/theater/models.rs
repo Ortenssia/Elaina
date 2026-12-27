@@ -2,9 +2,29 @@
 
 use super::*;
 use crate::domain::stage::{
-    build_mind_journal_summary as build_domain_mind_journal_summary, TheaterMindJournal,
-    TheaterMindJournalSummary,
+    build_mind_journal_summary as build_domain_mind_journal_summary, sanitize_world_curated_rules,
+    TheaterMindJournal, TheaterMindJournalSummary, WorldCuratedRule,
 };
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn deserialize_capped_card_world_rules<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, Vec<WorldCuratedRule>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = BTreeMap::<String, Vec<WorldCuratedRule>>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(card_id, rules)| {
+            let capped = sanitize_world_curated_rules(rules);
+            (!capped.is_empty()).then_some((card_id, capped))
+        })
+        .collect())
+}
 
 pub(crate) const BUILTIN_ELAINA_CARD_ID: &str = "companion.elaina";
 pub const PERSONA_CARD_NATIVE_ID: &str = "__card_native__";
@@ -365,6 +385,8 @@ pub struct TheaterSession {
     pub universal_status_config: Option<TheaterUniversalStatusConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_universal_states: BTreeMap<String, TheaterUniversalWorldState>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub world_inference_enabled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guest_card_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -548,6 +570,8 @@ pub(super) struct TheaterSessionDiskRef<'a> {
     pub universal_status_config: Option<&'a TheaterUniversalStatusConfig>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_universal_states: &'a BTreeMap<String, TheaterUniversalWorldState>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub world_inference_enabled: bool,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub guest_card_ids: &'a [String],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -613,6 +637,7 @@ impl<'a> TheaterSessionDiskRef<'a> {
             mind_journal: s.mind_journal.as_ref(),
             universal_status_config: s.universal_status_config.as_ref(),
             branch_universal_states: &s.branch_universal_states,
+            world_inference_enabled: s.world_inference_enabled,
             guest_card_ids: &s.guest_card_ids,
             speaker_voice_map: &s.speaker_voice_map,
             prompt_injections: &s.prompt_injections,
@@ -834,6 +859,8 @@ pub(super) struct TheaterSessionIpcRef<'a> {
     pub universal_status_config: Option<&'a TheaterUniversalStatusConfig>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_universal_states: &'a BTreeMap<String, TheaterUniversalWorldState>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub world_inference_enabled: bool,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub guest_card_ids: &'a [String],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -897,6 +924,7 @@ impl<'a> TheaterSessionIpcRef<'a> {
             mind_journal_summary: s.build_mind_journal_summary(),
             universal_status_config: s.universal_status_config.as_ref(),
             branch_universal_states: &s.branch_universal_states,
+            world_inference_enabled: s.world_inference_enabled,
             guest_card_ids: &s.guest_card_ids,
             speaker_voice_map: &s.speaker_voice_map,
             prompt_injections: &s.prompt_injections,
@@ -2058,6 +2086,7 @@ pub(crate) struct TheaterCatalog {
     pub card_render_mode_prefs: BTreeMap<String, TheaterRenderMode>,
     pub card_consciousness_prefs: BTreeMap<String, TheaterCardConsciousnessPref>,
     pub card_universal_status_prefs: BTreeMap<String, TheaterUniversalStatusConfig>,
+    pub card_world_inference_rules: BTreeMap<String, Vec<WorldCuratedRule>>,
     pub card_gallery_dirs: BTreeMap<String, String>,
     pub inject_typography_guide: bool,
     pub card_vars: BTreeMap<String, BTreeMap<String, String>>,
@@ -2102,6 +2131,12 @@ pub(super) struct LegacyTheaterCatalog {
     pub card_consciousness_prefs: BTreeMap<String, TheaterCardConsciousnessPref>,
     #[serde(default)]
     pub card_universal_status_prefs: BTreeMap<String, TheaterUniversalStatusConfig>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_capped_card_world_rules"
+    )]
+    pub card_world_inference_rules: BTreeMap<String, Vec<WorldCuratedRule>>,
     #[serde(default)]
     pub card_gallery_dirs: BTreeMap<String, String>,
     #[serde(default)]
@@ -2428,6 +2463,8 @@ pub(super) struct TheaterCatalogMetaRef<'a> {
     pub(super) card_consciousness_prefs: &'a BTreeMap<String, TheaterCardConsciousnessPref>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) card_universal_status_prefs: &'a BTreeMap<String, TheaterUniversalStatusConfig>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) card_world_inference_rules: &'a BTreeMap<String, Vec<WorldCuratedRule>>,
     pub(super) card_gallery_dirs: &'a BTreeMap<String, String>,
     pub(super) inject_typography_guide: bool,
     pub(super) card_vars: &'a BTreeMap<String, BTreeMap<String, String>>,
@@ -2454,6 +2491,7 @@ impl<'a> TheaterCatalogMetaRef<'a> {
             card_render_mode_prefs: &catalog.card_render_mode_prefs,
             card_consciousness_prefs: &catalog.card_consciousness_prefs,
             card_universal_status_prefs: &catalog.card_universal_status_prefs,
+            card_world_inference_rules: &catalog.card_world_inference_rules,
             card_gallery_dirs: &catalog.card_gallery_dirs,
             inject_typography_guide: catalog.inject_typography_guide,
             card_vars: &catalog.card_vars,
@@ -2501,6 +2539,12 @@ pub(super) struct TheaterCatalogMetaOwned {
     pub(super) card_consciousness_prefs: BTreeMap<String, TheaterCardConsciousnessPref>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) card_universal_status_prefs: BTreeMap<String, TheaterUniversalStatusConfig>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_capped_card_world_rules"
+    )]
+    pub(super) card_world_inference_rules: BTreeMap<String, Vec<WorldCuratedRule>>,
     #[serde(default)]
     pub(super) card_gallery_dirs: BTreeMap<String, String>,
     #[serde(default)]
@@ -2533,6 +2577,12 @@ impl TheaterCatalogMetaOwned {
             card_render_mode_prefs: catalog.card_render_mode_prefs.clone(),
             card_consciousness_prefs: catalog.card_consciousness_prefs.clone(),
             card_universal_status_prefs: catalog.card_universal_status_prefs.clone(),
+            card_world_inference_rules: catalog
+                .card_world_inference_rules
+                .iter()
+                .map(|(k, v)| (k.clone(), sanitize_world_curated_rules(v.clone())))
+                .filter(|(_, v)| !v.is_empty())
+                .collect(),
             card_gallery_dirs: catalog.card_gallery_dirs.clone(),
             inject_typography_guide: catalog.inject_typography_guide,
             card_vars: catalog.card_vars.clone(),
@@ -3400,6 +3450,7 @@ mod disk_persistence_tests {
             mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
+            world_inference_enabled: false,
             guest_card_ids: vec!["guest_1".into()],
             speaker_voice_map: BTreeMap::from([("酒保".into(), "zm_yunxi".into())]),
             prompt_injections: Vec::new(),
@@ -3423,6 +3474,7 @@ mod disk_persistence_tests {
                 }]),
                 dispatched_meta: None,
                 prefix_diff: None,
+                world_inference_trace: None,
             }),
             updated_at: now,
         };
@@ -3563,6 +3615,7 @@ mod disk_persistence_tests {
             mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
+            world_inference_enabled: false,
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
             prompt_injections: Vec::new(),
@@ -3770,6 +3823,7 @@ mod disk_persistence_tests {
             mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
+            world_inference_enabled: false,
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
             prompt_injections: Vec::new(),
@@ -3898,6 +3952,7 @@ mod disk_persistence_tests {
             mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
+            world_inference_enabled: false,
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
             prompt_injections: Vec::new(),
@@ -4018,6 +4073,7 @@ mod disk_persistence_tests {
             mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
+            world_inference_enabled: false,
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
             prompt_injections: Vec::new(),
@@ -4409,6 +4465,7 @@ mod disk_persistence_tests {
             mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
+            world_inference_enabled: false,
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
             prompt_injections: Vec::new(),
@@ -4586,6 +4643,7 @@ mod disk_persistence_tests {
             mind_journal: None,
             universal_status_config: None,
             branch_universal_states: BTreeMap::new(),
+            world_inference_enabled: false,
             guest_card_ids: Vec::new(),
             speaker_voice_map: BTreeMap::new(),
             prompt_injections: Vec::new(),
@@ -4884,6 +4942,83 @@ mod disk_persistence_tests {
         assert_eq!(summary["journalRevision"].as_u64(), Some(1));
         assert_eq!(summary["actors"][0]["actorId"].as_str(), Some("actor_elaina"));
         assert_eq!(summary["actors"][0]["claimCount"].as_u64(), Some(1));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn world_inference_session_flag_and_catalog_curated_rules_compat_and_cap() {
+        use crate::domain::stage::{
+            WorldAudienceScope, WorldCuratedPremise, WorldCuratedRule, WorldCuratedRuleScope,
+            WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD,
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_world_models_compat_{}",
+            new_protocol_id("dir")
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("World Compat"), None)
+            .unwrap();
+
+        // 1. Default disabled: omitted from disk & IPC JSON, and old JSON without field loads as false.
+        assert!(!sess.world_inference_enabled);
+        let disk_off = serde_json::to_value(TheaterSessionDiskRef::from_session(&sess)).unwrap();
+        assert!(disk_off.get("worldInferenceEnabled").is_none());
+        let ipc_off = serialize_session_for_ipc(&sess).unwrap();
+        assert!(ipc_off.get("worldInferenceEnabled").is_none());
+        let loaded_old: TheaterSession = serde_json::from_value(disk_off).unwrap();
+        assert!(!loaded_old.world_inference_enabled);
+
+        // 2. Enabled: persisted & transported cleanly.
+        sess.world_inference_enabled = true;
+        let disk_on = serde_json::to_value(TheaterSessionDiskRef::from_session(&sess)).unwrap();
+        assert_eq!(disk_on["worldInferenceEnabled"].as_bool(), Some(true));
+        let ipc_on = serialize_session_for_ipc(&sess).unwrap();
+        assert_eq!(ipc_on["worldInferenceEnabled"].as_bool(), Some(true));
+        let loaded_on: TheaterSession = serde_json::from_value(disk_on).unwrap();
+        assert!(loaded_on.world_inference_enabled);
+
+        // 3. Catalog metadata caps `cardWorldInferenceRules` to <= 8 rules per card on deserialize.
+        let rules: Vec<WorldCuratedRule> = (0..12)
+            .map(|i| WorldCuratedRule {
+                id: format!("r_{i}"),
+                card_revision: "v1".into(),
+                title: format!("Rule {i}"),
+                premise_a: WorldCuratedPremise {
+                    id: format!("pa_{i}"),
+                    source_id: format!("sa_{i}"),
+                    text: "A".into(),
+                },
+                premise_b: WorldCuratedPremise {
+                    id: format!("pb_{i}"),
+                    source_id: format!("sb_{i}"),
+                    text: "B".into(),
+                },
+                scope: WorldCuratedRuleScope {
+                    audience: WorldAudienceScope::Public,
+                    place: None,
+                    era: None,
+                },
+                triggers: vec!["t".into()],
+                weakest_consequence: "弱结论".into(),
+                invalidating_evidence: Vec::new(),
+                enabled: true,
+                approved_by_director: true,
+            })
+            .collect();
+        let meta_json = json!({
+            "version": 2,
+            "cardWorldInferenceRules": {
+                "card_1": rules
+            }
+        });
+        let meta: TheaterCatalogMetaOwned = serde_json::from_value(meta_json).unwrap();
+        assert_eq!(
+            meta.card_world_inference_rules["card_1"].len(),
+            WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

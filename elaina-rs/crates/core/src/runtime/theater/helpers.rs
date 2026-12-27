@@ -3261,6 +3261,443 @@ pub(super) async fn build_turn_assembly_with_extras(
     .await
 }
 
+fn compact_world_premise_snippet(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().take(max_chars).collect()
+    }
+}
+
+fn commitment_world_audience(
+    commitment: &crate::domain::stage::universal_state::TheaterUniversalCommitment,
+    audience_actor_keys: &[String],
+) -> (crate::domain::stage::WorldAudienceScope, Vec<String>) {
+    use crate::domain::stage::universal_state::TheaterAwarenessLevel;
+    use crate::domain::stage::WorldAudienceScope;
+
+    if commitment.epistemic.is_empty() {
+        return (WorldAudienceScope::Public, Vec::new());
+    }
+    let mut disclosed_to: Vec<String> = Vec::new();
+    let mut blocks_shared_audience = false;
+    for view in &commitment.epistemic {
+        let actor_key = normalize_ontology_npc_key(&view.actor);
+        let actor_raw = view.actor.trim().to_ascii_lowercase();
+        match view.level {
+            TheaterAwarenessLevel::Known | TheaterAwarenessLevel::PartiallyInformed => {
+                if !actor_key.is_empty() {
+                    disclosed_to.push(actor_key);
+                }
+                if !actor_raw.is_empty() && !disclosed_to.contains(&actor_raw) {
+                    disclosed_to.push(actor_raw);
+                }
+            }
+            TheaterAwarenessLevel::Unaware | TheaterAwarenessLevel::Misled => {
+                if audience_actor_keys.is_empty()
+                    || audience_actor_keys
+                        .iter()
+                        .any(|ak| ak == &actor_key || ak == &actor_raw)
+                {
+                    blocks_shared_audience = true;
+                }
+            }
+        }
+    }
+    if blocks_shared_audience {
+        (WorldAudienceScope::Restricted, disclosed_to)
+    } else {
+        (WorldAudienceScope::Public, disclosed_to)
+    }
+}
+
+fn classify_activated_lore_calendar_record(
+    hit: &AttributedLoreHit,
+    card_revision: &str,
+) -> Option<crate::domain::stage::WorldPremiseRecord> {
+    use crate::domain::stage::{
+        extract_structured_story_clock, WorldAudienceScope, WorldPremiseKind, WorldPremiseRecord,
+    };
+
+    let raw_content = hit.hit.content.trim();
+    if raw_content.is_empty() {
+        return None;
+    }
+    let first_line = raw_content
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or(raw_content);
+    let probe = if first_line.chars().count() <= 80 {
+        first_line
+    } else {
+        hit.hit.name.trim()
+    };
+    let has_schedule_marker = probe.contains('月')
+        || probe.contains('日')
+        || probe.contains("周")
+        || probe.contains("星期")
+        || probe.contains("每")
+        || probe.contains("逢")
+        || probe.to_ascii_lowercase().contains("every")
+        || probe.to_ascii_lowercase().contains("annual")
+        || probe.to_ascii_lowercase().contains("weekly");
+    if !has_schedule_marker {
+        return None;
+    }
+    let parsed = extract_structured_story_clock(None, Some(probe))?;
+    let kind = if parsed.month.is_some() && parsed.day.is_some() {
+        if parsed.year.is_some() {
+            WorldPremiseKind::SpecificDate
+        } else {
+            WorldPremiseKind::AnnualDate
+        }
+    } else if parsed.weekday.is_some() {
+        WorldPremiseKind::WeeklyWeekday
+    } else if parsed.day.is_some() {
+        WorldPremiseKind::MonthlyDay
+    } else {
+        return None;
+    };
+    let text = compact_world_premise_snippet(
+        if !hit.hit.name.trim().is_empty() && first_line.chars().count() > 36 {
+            hit.hit.name.trim()
+        } else {
+            first_line
+        },
+        36,
+    );
+    if text.is_empty() {
+        return None;
+    }
+    Some(WorldPremiseRecord {
+        id: format!("lore_cal:{}", hit.hit.id),
+        source_id: hit.hit.id.clone(),
+        source_revision: card_revision.to_string(),
+        kind,
+        audience: WorldAudienceScope::Public,
+        disclosed_to: Vec::new(),
+        place: None,
+        entity_ids: Vec::new(),
+        month: parsed.month,
+        day: parsed.day,
+        weekday: parsed.weekday,
+        resolved: false,
+        text,
+    })
+}
+
+/// Bounded read-only adapter for W2a/W2b world-inference evaluation.
+///
+/// - Returns `None` immediately when `session.world_inference_enabled == false` (zero overhead).
+/// - Inspects strictly `<= WORLD_INFERENCE_MAX_RECORDS` (24) read-only records without scanning
+///   full card lorebooks or reading `ImplicitHypothesis`/`director_only` mind interpretations.
+/// - Never mutates or settles `mind_journal` agendas.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_world_inference_for_turn(
+    session: &TheaterSession,
+    card: &CharacterCard,
+    persona: &UserPersona,
+    ordered_stage_ids: &[&str],
+    visible_context_turns: &[TheaterTurn],
+    user_text: &str,
+    branch_leaf_id: Option<&str>,
+    active_stat_data: Option<&Value>,
+    branch_universal_state: Option<&crate::domain::stage::universal_state::TheaterUniversalWorldState>,
+    visibility_scope: &TheaterSceneVisibilityScope,
+    restricted_concealed_tokens: &[String],
+    restricted_unaware_tokens: &[String],
+    activated_lore_hits: &[AttributedLoreHit],
+    card_curated_rules: &[crate::domain::stage::WorldCuratedRule],
+    recent_suppression_keys: &[String],
+) -> Option<crate::domain::stage::WorldInferenceOutput> {
+    use crate::domain::stage::{
+        evaluate_world_inference, extract_structured_story_clock, replay_mind_journal_for_path,
+        TheaterMindAgendaStatus, WorldAudienceScope, WorldInferenceInput, WorldPremiseKind,
+        WorldPremiseRecord, WORLD_INFERENCE_MAX_CUE_TOKENS,
+        WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD, WORLD_INFERENCE_MAX_RECORDS,
+    };
+
+    if !session.world_inference_enabled {
+        return None;
+    }
+
+    let universal_time_label = branch_universal_state.and_then(|s| {
+        let t = s.scene.time_label.trim();
+        (!t.is_empty()).then_some(t)
+    });
+    let clock = extract_structured_story_clock(active_stat_data, universal_time_label);
+
+    let scene_place = branch_universal_state.and_then(|s| {
+        let loc = s.scene.current_location_name.trim();
+        (!loc.is_empty()).then(|| loc.to_string())
+    });
+
+    // Bounded scene text window: current user input + latest 2 visible turns (no full history scan).
+    let mut scene_parts: Vec<String> = Vec::new();
+    for turn in visible_context_turns.iter().rev().take(2).rev() {
+        if let Some(u) = turn.user_input.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            scene_parts.push(compact_world_premise_snippet(u, 220));
+        }
+        let prose: String = turn
+            .beats
+            .iter()
+            .map(|b| b.display_text.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !prose.is_empty() {
+            scene_parts.push(compact_world_premise_snippet(&prose, 280));
+        }
+    }
+    if !user_text.trim().is_empty() {
+        scene_parts.push(compact_world_premise_snippet(user_text, 240));
+    }
+    let scene_text = scene_parts.join("\n");
+
+    let mut audience_actor_keys: Vec<String> = Vec::new();
+    let player_key = normalize_ontology_npc_key(&persona.name);
+    if !player_key.is_empty() {
+        audience_actor_keys.push(player_key);
+    }
+    if !audience_actor_keys.iter().any(|k| k == "player") {
+        audience_actor_keys.push("player".to_string());
+    }
+    for k in &visibility_scope.present_actor_keys {
+        if !k.is_empty() && !audience_actor_keys.contains(k) {
+            audience_actor_keys.push(k.clone());
+        }
+    }
+
+    let mut active_source_ids: Vec<String> = Vec::new();
+    let mut push_active_source = |src: String| {
+        let t = src.trim();
+        if !t.is_empty() && !active_source_ids.iter().any(|existing| existing == t) {
+            active_source_ids.push(t.to_string());
+        }
+    };
+    push_active_source(card.id.clone());
+    if !card.description.trim().is_empty() {
+        push_active_source(format!("card:{}", card.id));
+    }
+    if branch_universal_state.is_some() {
+        push_active_source("universal_state".to_string());
+    }
+    for hit in activated_lore_hits {
+        push_active_source(hit.hit.id.clone());
+        push_active_source(format!("lore:{}", hit.hit.id));
+        if !hit.hit.name.trim().is_empty() {
+            push_active_source(hit.hit.name.trim().to_string());
+        }
+    }
+
+    let mut records: Vec<WorldPremiseRecord> = Vec::new();
+    let source_revision = format!(
+        "{}:{}:{}",
+        card.character_version.trim(),
+        branch_leaf_id.unwrap_or("root"),
+        session.mind_journal.as_ref().map_or(0, |j| j.revision),
+    );
+
+    // 1. Public commitments from `branch_universal_state.commitments` (read-only, capped).
+    if let Some(univ) = branch_universal_state {
+        for commitment in univ.commitments.iter().take(10) {
+            if records.len() >= WORLD_INFERENCE_MAX_RECORDS {
+                break;
+            }
+            let title = commitment.title.trim();
+            let detail = commitment.detail.trim();
+            if title.is_empty() && detail.is_empty() {
+                continue;
+            }
+            let combined_text = if !title.is_empty() && !detail.is_empty() {
+                compact_world_premise_snippet(&format!("{title}（{detail}）"), 44)
+            } else if !title.is_empty() {
+                compact_world_premise_snippet(title, 44)
+            } else {
+                compact_world_premise_snippet(detail, 44)
+            };
+            if visibility_scope.restricted
+                && (text_matches_any_blocked_token_ci(&combined_text, restricted_concealed_tokens)
+                    || text_matches_any_blocked_token_ci(
+                        &combined_text,
+                        restricted_unaware_tokens,
+                    ))
+            {
+                continue;
+            }
+            let (audience, disclosed_to) =
+                commitment_world_audience(commitment, &audience_actor_keys);
+            let deadline_clock = (!commitment.deadline.trim().is_empty())
+                .then(|| extract_structured_story_clock(None, Some(&commitment.deadline)))
+                .flatten();
+            let src_id = format!("univ_state:commitment:{}", commitment.id.trim());
+            push_active_source(src_id.clone());
+            records.push(WorldPremiseRecord {
+                id: format!("univ_comm:{}", commitment.id.trim()),
+                source_id: src_id,
+                source_revision: source_revision.clone(),
+                kind: WorldPremiseKind::PublicCommitment,
+                audience,
+                disclosed_to,
+                place: None,
+                entity_ids: commitment.parties.clone(),
+                month: deadline_clock.as_ref().and_then(|c| c.month),
+                day: deadline_clock.as_ref().and_then(|c| c.day),
+                weekday: deadline_clock.as_ref().and_then(|c| c.weekday),
+                resolved: commitment.status.is_closed(),
+                text: combined_text,
+            });
+        }
+    }
+
+    // 2. Disclosed `Outcome` agendas from `session.mind_journal` along the active ancestor path.
+    // Strictly read-only (`include_director_only = false`); NEVER settles agendas and NEVER reads
+    // `ImplicitHypothesis` / `director_only` interpretations.
+    if let Some(ref journal) = session.mind_journal {
+        let ancestor_ids: Vec<String> = ordered_stage_ids
+            .iter()
+            .map(|id| (*id).to_string())
+            .collect();
+        let actor_views = replay_mind_journal_for_path(journal, &ancestor_ids, None, false);
+        'agenda_scan: for view in actor_views {
+            for agenda in view.agendas {
+                if records.len() >= WORLD_INFERENCE_MAX_RECORDS {
+                    break 'agenda_scan;
+                }
+                if agenda.status != TheaterMindAgendaStatus::Outcome
+                    || agenda.disclosed_to.is_empty()
+                {
+                    continue;
+                }
+                let raw_text = agenda
+                    .outcome_ref
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| agenda.intent.trim());
+                let text = compact_world_premise_snippet(raw_text, 44);
+                if text.is_empty() {
+                    continue;
+                }
+                let is_public_disclosure = agenda.disclosed_to.iter().any(|d| {
+                    let norm = d.trim().to_ascii_lowercase();
+                    matches!(norm.as_str(), "public" | "all" | "everyone" | "公开")
+                });
+                let audience = if is_public_disclosure {
+                    WorldAudienceScope::Public
+                } else {
+                    WorldAudienceScope::Restricted
+                };
+                let mut entities = vec![agenda.owner_id.clone()];
+                entities.extend(agenda.target_ids.clone());
+                let src_id = format!("mind_journal:outcome:{}", agenda.id.trim());
+                push_active_source(src_id.clone());
+                records.push(WorldPremiseRecord {
+                    id: format!("mind_outcome:{}", agenda.id.trim()),
+                    source_id: src_id,
+                    source_revision: source_revision.clone(),
+                    kind: WorldPremiseKind::DisclosedOutcome,
+                    audience,
+                    disclosed_to: agenda.disclosed_to.clone(),
+                    place: None,
+                    entity_ids: entities,
+                    month: None,
+                    day: None,
+                    weekday: None,
+                    resolved: false,
+                    text,
+                });
+            }
+        }
+    }
+
+    // 3. Recent public world events from `branch_universal_state.scene.recent_events` (capped).
+    if let Some(univ) = branch_universal_state {
+        for (idx, evt) in univ.scene.recent_events.iter().rev().take(8).enumerate() {
+            if records.len() >= WORLD_INFERENCE_MAX_RECORDS {
+                break;
+            }
+            let summary = compact_world_premise_snippet(&evt.summary, 44);
+            if summary.is_empty() {
+                continue;
+            }
+            if visibility_scope.restricted
+                && (text_matches_any_blocked_token_ci(&summary, restricted_concealed_tokens)
+                    || text_matches_any_blocked_token_ci(&summary, restricted_unaware_tokens))
+            {
+                continue;
+            }
+            let evt_id = if evt.id.trim().is_empty() {
+                format!("evt_{idx}")
+            } else {
+                evt.id.trim().to_string()
+            };
+            let src_id = format!("univ_state:event:{evt_id}");
+            push_active_source(src_id.clone());
+            records.push(WorldPremiseRecord {
+                id: format!("univ_evt:{evt_id}"),
+                source_id: src_id,
+                source_revision: source_revision.clone(),
+                kind: WorldPremiseKind::DeliveredNews,
+                audience: WorldAudienceScope::Public,
+                disclosed_to: Vec::new(),
+                place: (!evt.location_name.trim().is_empty())
+                    .then(|| evt.location_name.trim().to_string()),
+                entity_ids: evt.participants.clone(),
+                month: None,
+                day: None,
+                weekday: None,
+                resolved: false,
+                text: summary,
+            });
+        }
+    }
+
+    // 4. Structured calendar premises from already-activated lorebook hits only (zero full-book scan).
+    for hit in activated_lore_hits {
+        if records.len() >= WORLD_INFERENCE_MAX_RECORDS {
+            break;
+        }
+        if let Some(rec) =
+            classify_activated_lore_calendar_record(hit, card.character_version.trim())
+        {
+            records.push(rec);
+        }
+    }
+
+    let curated_rules: Vec<_> = card_curated_rules
+        .iter()
+        .take(WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD)
+        .cloned()
+        .collect();
+
+    let world_input = WorldInferenceInput {
+        enabled: true,
+        node_id: branch_leaf_id.unwrap_or("root").to_string(),
+        branch_origin: ordered_stage_ids.first().copied().unwrap_or("root").to_string(),
+        source_revision,
+        clock,
+        scene_place,
+        scene_text,
+        audience_actor_keys,
+        restricted_perspective: visibility_scope.restricted,
+        records,
+        curated_rules,
+        active_card_revision: card.character_version.trim().to_string(),
+        active_source_ids,
+        recent_suppression_keys: recent_suppression_keys.to_vec(),
+        strict_token_budget: Some(WORLD_INFERENCE_MAX_CUE_TOKENS),
+    };
+
+    Some(evaluate_world_inference(&world_input))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_turn_assembly_with_extras_and_leaf(
     session: &TheaterSession,
@@ -3279,6 +3716,66 @@ pub(super) async fn build_turn_assembly_with_extras_and_leaf(
     local_gallery_files: &[String],
     extras: TurnAssemblyExtras<'_>,
     state_leaf_id_override: Option<&str>,
+    config: &RuntimeConfig,
+    local_e5: LocalE5Embedder,
+    embedding_cache: &LorebookEmbeddingCache,
+    history_embedding_cache: &HistoryEmbeddingCache,
+    repo: &Arc<dyn MemoryRepo>,
+    local_vars: &mut BTreeMap<String, String>,
+    global_vars: &mut BTreeMap<String, String>,
+    lorebook_state: &mut LorebookTemporalState,
+) -> crate::service::performance::AssembledPrompt {
+    build_turn_assembly_with_world_context(
+        session,
+        card,
+        preset,
+        persona,
+        worldbooks,
+        global_regex,
+        context_turns,
+        branch_memory_tables,
+        user_text,
+        guided_instruction,
+        generation_type,
+        continue_seed_prose,
+        inject_typography_guide,
+        local_gallery_files,
+        extras,
+        state_leaf_id_override,
+        &[],
+        &[],
+        config,
+        local_e5,
+        embedding_cache,
+        history_embedding_cache,
+        repo,
+        local_vars,
+        global_vars,
+        lorebook_state,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn build_turn_assembly_with_world_context(
+    session: &TheaterSession,
+    card: &CharacterCard,
+    preset: &TheaterPreset,
+    persona: &UserPersona,
+    worldbooks: &[Worldbook],
+    global_regex: &[RegexScript],
+    context_turns: &[TheaterTurn],
+    branch_memory_tables: &[TheaterMemoryTable],
+    user_text: &str,
+    guided_instruction: Option<&str>,
+    generation_type: &str,
+    continue_seed_prose: Option<&str>,
+    inject_typography_guide: bool,
+    local_gallery_files: &[String],
+    extras: TurnAssemblyExtras<'_>,
+    state_leaf_id_override: Option<&str>,
+    world_curated_rules: &[crate::domain::stage::WorldCuratedRule],
+    world_suppression_keys: &[String],
     config: &RuntimeConfig,
     local_e5: LocalE5Embedder,
     embedding_cache: &LorebookEmbeddingCache,
@@ -3540,6 +4037,25 @@ pub(super) async fn build_turn_assembly_with_extras_and_leaf(
         )
     };
 
+    let activated_lore_hit_count = final_lore_hits.len();
+    let world_inference_output = build_world_inference_for_turn(
+        session,
+        card,
+        persona,
+        &ordered_stage_ids,
+        &visible_context_turns,
+        user_text,
+        branch_leaf_id,
+        active_stat_data.as_ref(),
+        branch_universal_state.as_ref(),
+        &visibility_scope,
+        &restricted_concealed_tokens,
+        &restricted_unaware_tokens,
+        &final_lore_hits[..activated_lore_hit_count],
+        world_curated_rules,
+        world_suppression_keys,
+    );
+
     let persona_dossier_hits = build_persona_dossier_lorebook_hits_scoped(
         session,
         branch_leaf_id,
@@ -3793,11 +4309,22 @@ pub(super) async fn build_turn_assembly_with_extras_and_leaf(
             generation_type: &generation_type_owned,
             model_name: &model_name_owned,
         };
+        let world_inference_cue = world_inference_output
+            .as_ref()
+            .and_then(|o| o.candidate.as_ref())
+            .map(|c| c.cue.as_str());
+        let world_inference_diagnostic = world_inference_output.as_ref().map(|o| &o.diagnostic);
+        let world_inference_candidate = world_inference_output
+            .as_ref()
+            .and_then(|o| o.candidate.as_ref());
         let prompt_extras = crate::service::performance::PromptAssemblyExtras {
             slash_injections: &session_prompt_injections_owned,
             user_avatar_path: &persona_avatar_owned,
             idle_duration: &idle_duration_owned,
             memory_table_perspective_scope: memory_table_perspective_scope_owned.as_ref(),
+            world_inference_cue,
+            world_inference_diagnostic,
+            world_inference_candidate,
         };
         let out = crate::service::performance::assemble_theater_prompt_with_extras(
             PromptAssemblyInput {

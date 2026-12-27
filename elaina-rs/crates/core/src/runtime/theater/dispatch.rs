@@ -393,6 +393,85 @@ impl crate::runtime::AppRuntime {
                         }),
                 )
             }
+            "theater_set_card_persona_pref" => {
+                let card_id = command
+                    .payload
+                    .get("cardId")
+                    .or_else(|| command.payload.get("card_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let persona_id = command
+                    .payload
+                    .get("personaId")
+                    .or_else(|| command.payload.get("persona_id"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let user_name_override = command
+                    .payload
+                    .get("userNameOverride")
+                    .or_else(|| command.payload.get("user_name_override"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let clear = command
+                    .payload
+                    .get("clear")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let apply_to_session_id = command
+                    .payload
+                    .get("applyToSessionId")
+                    .or_else(|| command.payload.get("apply_to_session_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                Some(self.theater.set_card_persona_pref(
+                    card_id,
+                    persona_id,
+                    user_name_override,
+                    clear,
+                    apply_to_session_id,
+                ))
+            }
+            "theater_update_world_inference" => {
+                let session_id = command
+                    .payload
+                    .get("sessionId")
+                    .or_else(|| command.payload.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let enabled = match command.payload.get("enabled").and_then(Value::as_bool) {
+                    Some(v) => v,
+                    None => {
+                        return Some(Err(AppError::Parse(
+                            "theater_update_world_inference requires boolean 'enabled'".into(),
+                        )));
+                    }
+                };
+                Some(self.theater.update_world_inference(session_id, enabled))
+            }
+            "theater_set_card_world_rules" => {
+                let card_id = command
+                    .payload
+                    .get("cardId")
+                    .or_else(|| command.payload.get("card_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let rules_res = match command.payload.get("rules") {
+                    Some(val) if !val.is_null() => {
+                        serde_json::from_value::<Vec<WorldCuratedRule>>(val.clone()).map_err(|e| {
+                            AppError::Parse(format!("Invalid world curated rules payload: {e}"))
+                        })
+                    }
+                    _ => Ok(Vec::new()),
+                };
+                match rules_res {
+                    Ok(rules) => Some(self.theater.set_card_world_rules(card_id, rules)),
+                    Err(e) => Some(Err(e)),
+                }
+            }
             "theater_set_card_render_mode" => {
                 let card_id = command
                     .payload

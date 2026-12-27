@@ -14,7 +14,9 @@ use crate::domain::stage::{
     CameraCue, CharacterCard, InjectionPosition, LorebookEntry, LorebookHitTrace, LorebookMatch,
     LorebookPosition, OutputProtocolMode, PrefillMode, PresenceLevel, PromptAssemblyTrace,
     PromptRole, PromptTraceMessage, RegexPlacement, RegexScript, RoleMergeStrategy,
-    SceneDirective, StageBeat, StageSurface, TheaterPreset, STAGE_BEAT_SCHEMA_ID,
+    SceneDirective, StageBeat, StageSurface, TheaterPreset, WorldInferenceCandidate,
+    WorldInferenceDiagnostic, WorldInferenceReasonCode, STAGE_BEAT_SCHEMA_ID,
+    WORLD_INFERENCE_MAX_CUE_CHARS, WORLD_INFERENCE_MAX_CUE_TOKENS,
 };
 use crate::service::performance::cbs_macros::{
     expand_cbs_macros_stateful_with_extras, CbsContext, CbsMacroExtras, CbsRuntimeState,
@@ -132,6 +134,8 @@ pub struct AssembledPrompt {
     /// `<StatusPlaceHolderImpl/>`) generated when active card directives require structured
     /// variable updates alongside a preset output-format envelope or `SPreset` tool wrapper.
     pub card_protocol_guard: Option<String>,
+    /// Surviving adopted world-inference candidate (if any) for post-commit suppression recording.
+    pub world_inference_candidate: Option<WorldInferenceCandidate>,
 }
 
 struct DraftMessage {
@@ -143,6 +147,8 @@ struct DraftMessage {
     /// True ONLY for chat-history turns and the current user message (which already ran
     /// `UserInput`/`AiOutput` regexes and participate in SillyTavern chat depth numbering).
     from_chat_history: bool,
+    /// When true, structurally exempt from `PromptOnly` regex scripts (e.g. fenced `@D2` world cues).
+    skip_prompt_only_regex: bool,
 }
 
 impl DraftMessage {
@@ -154,6 +160,7 @@ impl DraftMessage {
             attachments: Vec::new(),
             cached_tokens: None,
             from_chat_history: false,
+            skip_prompt_only_regex: false,
         }
     }
 
@@ -170,6 +177,7 @@ impl DraftMessage {
             attachments,
             cached_tokens: None,
             from_chat_history: false,
+            skip_prompt_only_regex: false,
         }
     }
 
@@ -181,6 +189,7 @@ impl DraftMessage {
             attachments: Vec::new(),
             cached_tokens: None,
             from_chat_history: true,
+            skip_prompt_only_regex: false,
         }
     }
 
@@ -197,6 +206,7 @@ impl DraftMessage {
             attachments,
             cached_tokens: None,
             from_chat_history: true,
+            skip_prompt_only_regex: false,
         }
     }
 
@@ -235,6 +245,7 @@ fn insert_into_pre_history_before_history_boundary(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShedPriority {
+    WorldInference,
     RecalledMemories,
     PersonaAnalyzer,
 }
@@ -247,6 +258,7 @@ struct DepthInjection {
     content: String,
     cached_tokens: Option<usize>,
     shed_tier: Option<ShedPriority>,
+    skip_prompt_only_regex: bool,
 }
 
 impl DepthInjection {
@@ -259,11 +271,17 @@ impl DepthInjection {
             content,
             cached_tokens: None,
             shed_tier: None,
+            skip_prompt_only_regex: false,
         }
     }
 
     fn with_shed_tier(mut self, tier: ShedPriority) -> Self {
         self.shed_tier = Some(tier);
+        self
+    }
+
+    fn with_skip_prompt_only_regex(mut self, skip: bool) -> Self {
+        self.skip_prompt_only_regex = skip;
         self
     }
 
@@ -541,13 +559,17 @@ pub fn strip_status_blocks_for_prompt(prose: &str) -> String {
 }
 
 /// Supplemental turn-level prompt context (persisted `/inject` entries, persona avatar,
-/// idle duration, and optional restricted-perspective Memory Ledger filter).
+/// idle duration, optional restricted-perspective Memory Ledger filter, and separate dynamic
+/// `@D2` world-inference projection channel).
 #[derive(Debug, Clone, Default)]
 pub struct PromptAssemblyExtras<'a> {
     pub slash_injections: &'a [SlashPromptInjection],
     pub user_avatar_path: &'a str,
     pub idle_duration: &'a str,
     pub memory_table_perspective_scope: Option<&'a MemoryTablePerspectiveScope>,
+    pub world_inference_cue: Option<&'a str>,
+    pub world_inference_diagnostic: Option<&'a WorldInferenceDiagnostic>,
+    pub world_inference_candidate: Option<&'a WorldInferenceCandidate>,
 }
 
 pub fn assemble_theater_prompt(
@@ -1917,6 +1939,91 @@ pub fn assemble_theater_prompt_with_extras(
             ));
         }
     }
+    let mut effective_world_diagnostic: Option<WorldInferenceDiagnostic> =
+        extras.world_inference_diagnostic.cloned();
+    let mut effective_world_candidate: Option<WorldInferenceCandidate> =
+        extras.world_inference_candidate.cloned();
+    let mut effective_framed_world_cue: Option<String> = None;
+    let mut world_inference_active = false;
+    let mark_world_omitted = |diag_opt: &mut Option<WorldInferenceDiagnostic>,
+                              cand_opt: &mut Option<WorldInferenceCandidate>,
+                              framed_opt: &mut Option<String>,
+                              reason: WorldInferenceReasonCode| {
+        *cand_opt = None;
+        *framed_opt = None;
+        match diag_opt {
+            Some(d) => {
+                d.adopted = false;
+                d.reason_code = reason;
+                d.depth = None;
+                d.cue_preview = None;
+            }
+            None => {
+                *diag_opt = Some(WorldInferenceDiagnostic {
+                    enabled: true,
+                    adopted: false,
+                    reason_code: reason,
+                    kind: None,
+                    premises: Vec::new(),
+                    depth: None,
+                    cue_chars: None,
+                    cue_estimated_tokens: None,
+                    cue_preview: None,
+                    inspected_records: 0,
+                    checked_pairs: 0,
+                    retained_candidates: 0,
+                    elapsed_micros: 0,
+                    extra_model_requests: 0,
+                });
+            }
+        }
+    };
+    if let Some(raw_cue) = extras
+        .world_inference_cue
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let framed = if raw_cue.starts_with("[场景公共见闻]") {
+            raw_cue.to_string()
+        } else {
+            format!("[场景公共见闻]\n{raw_cue}")
+        };
+        let framed_chars = framed.chars().count();
+        let framed_tokens = estimate_prompt_tokens(&framed);
+        if framed_chars > WORLD_INFERENCE_MAX_CUE_CHARS
+            || framed_tokens > WORLD_INFERENCE_MAX_CUE_TOKENS
+        {
+            mark_world_omitted(
+                &mut effective_world_diagnostic,
+                &mut effective_world_candidate,
+                &mut effective_framed_world_cue,
+                WorldInferenceReasonCode::OverBudget,
+            );
+        } else {
+            // Structurally excluded from `lorebook_entries`, `rendered_lorebook_hits`, CBS/EJS
+            // macro expansion, and `PromptOnly` regex scripts; shed FIRST under token pressure.
+            effective_framed_world_cue = Some(framed.clone());
+            depth_injections.push(
+                DepthInjection::new(
+                    2,
+                    79,
+                    PromptRole::System,
+                    "世界细节公共见闻 (@D2)".into(),
+                    framed,
+                )
+                .with_shed_tier(ShedPriority::WorldInference)
+                .with_skip_prompt_only_regex(true),
+            );
+            world_inference_active = true;
+            if let Some(ref mut diag) = effective_world_diagnostic {
+                diag.adopted = true;
+                diag.reason_code = WorldInferenceReasonCode::Adopted;
+                diag.depth = Some(2);
+                diag.cue_chars = Some(framed_chars);
+                diag.cue_estimated_tokens = Some(framed_tokens);
+            }
+        }
+    }
     if !input.guest_character_bios.is_empty() {
         let mut guest_sections = Vec::new();
         for (guest_name, guest_bio) in input.guest_character_bios {
@@ -2253,13 +2360,19 @@ pub fn assemble_theater_prompt_with_extras(
         compute_output_reserve_tokens(preset.sampling.max_tokens, context_budget_tokens);
 
     // Fixed-token overflow guard: when `fixed_tokens + output_reserve_tokens > context_budget_tokens`,
-    // gracefully shed lower-priority tail injections (`recalled_memories` first, then
-    // `persona_analyzer`) and emit a warning so requests don't silently blow past the budget into HTTP 400.
+    // gracefully shed lower-priority tail injections (`world_inference` FIRST, then
+    // `recalled_memories`, then `persona_analyzer`) and emit a warning so requests don't silently
+    // blow past the budget into HTTP 400.
     if fixed_tokens.saturating_add(output_reserve_tokens) > context_budget_tokens {
         let initial_fixed = fixed_tokens;
+        let mut shed_world_count = 0usize;
         let mut shed_rag_count = 0usize;
         let mut shed_persona_count = 0usize;
-        for tier in [ShedPriority::RecalledMemories, ShedPriority::PersonaAnalyzer] {
+        for tier in [
+            ShedPriority::WorldInference,
+            ShedPriority::RecalledMemories,
+            ShedPriority::PersonaAnalyzer,
+        ] {
             if fixed_tokens.saturating_add(output_reserve_tokens) <= context_budget_tokens {
                 break;
             }
@@ -2273,6 +2386,16 @@ pub fn assemble_theater_prompt_with_extras(
                     depth_injections.remove(idx);
                     fixed_tokens = fixed_tokens.saturating_sub(removed_toks);
                     match tier {
+                        ShedPriority::WorldInference => {
+                            shed_world_count += 1;
+                            world_inference_active = false;
+                            mark_world_omitted(
+                                &mut effective_world_diagnostic,
+                                &mut effective_world_candidate,
+                                &mut effective_framed_world_cue,
+                                WorldInferenceReasonCode::OverBudget,
+                            );
+                        }
                         ShedPriority::RecalledMemories => shed_rag_count += 1,
                         ShedPriority::PersonaAnalyzer => shed_persona_count += 1,
                     }
@@ -2280,6 +2403,9 @@ pub fn assemble_theater_prompt_with_extras(
             }
         }
         let mut shed_labels: Vec<String> = Vec::new();
+        if shed_world_count > 0 {
+            shed_labels.push(format!("世界细节提示 ({shed_world_count} 项)"));
+        }
         if shed_rag_count > 0 {
             shed_labels.push(format!("远古剧情召回 RAG ({shed_rag_count} 项)"));
         }
@@ -2292,6 +2418,7 @@ pub fn assemble_theater_prompt_with_extras(
                 after_shed_fixed_tokens = fixed_tokens,
                 output_reserve_tokens,
                 context_budget_tokens,
+                shed_world_count,
                 shed_rag_count,
                 shed_persona_count,
                 "Fixed prompt tokens exceeded context budget; shed lower-priority tail blocks"
@@ -2314,7 +2441,7 @@ pub fn assemble_theater_prompt_with_extras(
         }
     }
 
-    let history_token_budget = context_budget_tokens
+    let mut history_token_budget = context_budget_tokens
         .saturating_sub(fixed_tokens)
         .saturating_sub(output_reserve_tokens);
 
@@ -2526,24 +2653,62 @@ pub fn assemble_theater_prompt_with_extras(
         });
     }
 
-    let mut remaining_tokens: usize = rendered_turns.iter().map(|t| t.tokens).sum();
-    let mut drop_count = 0usize;
-    let total_candidates = rendered_turns.len();
-    let overflowed = total_candidates > 1 && remaining_tokens > history_token_budget;
-    if overflowed {
-        let target_tokens = (history_token_budget.saturating_mul(82)) / 100;
-        // 1. Satisfy hard token budget while keeping at least the newest 1 turn.
-        while total_candidates - drop_count > 1 && remaining_tokens > history_token_budget {
-            remaining_tokens = remaining_tokens.saturating_sub(rendered_turns[drop_count].tokens);
-            drop_count += 1;
+    let compute_history_drop_count = |turns: &[RenderedHistoryTurn], budget: usize| -> usize {
+        let total = turns.len();
+        let mut rem: usize = turns.iter().map(|t| t.tokens).sum();
+        let mut drops = 0usize;
+        if total > 1 && rem > budget {
+            let target = (budget.saturating_mul(82)) / 100;
+            while total - drops > 1 && rem > budget {
+                rem = rem.saturating_sub(turns[drops].tokens);
+                drops += 1;
+            }
+            while total - drops > 2 && rem > target {
+                rem = rem.saturating_sub(turns[drops].tokens);
+                drops += 1;
+            }
         }
-        // 2. Stride batch eviction: drop additional oldest turns until remaining sits at
-        //    <= 82% of `history_token_budget` (while keeping at least the newest 2 turns).
-        while total_candidates - drop_count > 2 && remaining_tokens > target_tokens {
-            remaining_tokens = remaining_tokens.saturating_sub(rendered_turns[drop_count].tokens);
-            drop_count += 1;
+        drops
+    };
+
+    let remaining_tokens: usize = rendered_turns.iter().map(|t| t.tokens).sum();
+    let total_candidates = rendered_turns.len();
+    // Zero-additional-history-eviction guarantee: if keeping `WorldInference` would evict even
+    // a single extra history turn (or push a tight single-turn history over budget when baseline
+    // fits), shed `WorldInference` FIRST and restore the baseline history budget.
+    if world_inference_active {
+        if let Some(world_idx) = depth_injections
+            .iter()
+            .position(|inj| inj.shed_tier == Some(ShedPriority::WorldInference))
+        {
+            let world_toks = depth_injections[world_idx].token_count_with_overhead();
+            let base_history_budget = context_budget_tokens
+                .saturating_sub(fixed_tokens.saturating_sub(world_toks))
+                .saturating_sub(output_reserve_tokens);
+            let drop_with_world =
+                compute_history_drop_count(&rendered_turns, history_token_budget);
+            let drop_without_world =
+                compute_history_drop_count(&rendered_turns, base_history_budget);
+            let would_pinch_budget = drop_with_world > drop_without_world
+                || (total_candidates > 0
+                    && remaining_tokens > history_token_budget
+                    && remaining_tokens <= base_history_budget);
+            if would_pinch_budget {
+                depth_injections.remove(world_idx);
+                history_token_budget = base_history_budget;
+                world_inference_active = false;
+                mark_world_omitted(
+                    &mut effective_world_diagnostic,
+                    &mut effective_world_candidate,
+                    &mut effective_framed_world_cue,
+                    WorldInferenceReasonCode::OverBudget,
+                );
+            }
         }
     }
+
+    let overflowed = total_candidates > 1 && remaining_tokens > history_token_budget;
+    let drop_count = compute_history_drop_count(&rendered_turns, history_token_budget);
 
     let mut selected_history: Vec<DraftMessage> = Vec::new();
     let mut history_turns_included = 0usize;
@@ -2574,6 +2739,8 @@ pub fn assemble_theater_prompt_with_extras(
         applied_regex_names.push(format!("旧状态块减脂 ({} 轮)", pruned_status_turns));
     }
 
+    let history_msg_count = selected_history.len();
+
     // Append current user turn
     if !effective_user_text.trim().is_empty() || !current_attachments.is_empty() {
         selected_history.push(DraftMessage {
@@ -2583,8 +2750,24 @@ pub fn assemble_theater_prompt_with_extras(
             attachments: current_attachments,
             cached_tokens: Some(effective_user_tokens),
             from_chat_history: true,
+            skip_prompt_only_regex: false,
         });
     }
+
+    // Safe `@D2` placement guard: omit whole world-inference cue if conversation history has
+    // `< 2` messages OR `@D2` (`slot = base_len - 2`) would land at slot 0 adjacent to the
+    // stable prefix before chat messages.
+    if world_inference_active && (history_msg_count < 2 || selected_history.len() <= 2) {
+        depth_injections.retain(|inj| inj.shed_tier != Some(ShedPriority::WorldInference));
+        world_inference_active = false;
+        mark_world_omitted(
+            &mut effective_world_diagnostic,
+            &mut effective_world_candidate,
+            &mut effective_framed_world_cue,
+            WorldInferenceReasonCode::UnsafePosition,
+        );
+    }
+    let _ = world_inference_active;
 
     // Generalized card variable/status protocol preservation guard:
     // Prevents preset trailing format envelopes or SPreset tool-reply wrappers (e.g. `soliumbra_reply`
@@ -2628,6 +2811,7 @@ pub fn assemble_theater_prompt_with_extras(
             attachments: Vec::new(),
             cached_tokens: inj.cached_tokens,
             from_chat_history: false,
+            skip_prompt_only_regex: inj.skip_prompt_only_regex,
         });
     }
     let mut chat_with_injections: Vec<DraftMessage> = Vec::with_capacity(base_len + 8);
@@ -2700,6 +2884,9 @@ pub fn assemble_theater_prompt_with_extras(
         }
 
         for (idx, msg) in merged.iter_mut().enumerate() {
+            if msg.skip_prompt_only_regex {
+                continue;
+            }
             let scripts_for_msg: &[RegexScript] = if msg.from_chat_history {
                 match msg.role {
                     PromptRole::User => &user_only_scripts,
@@ -2717,6 +2904,58 @@ pub fn assemble_theater_prompt_with_extras(
             } else {
                 None
             };
+            if let Some(ref world_block) = effective_framed_world_cue {
+                if let Some(pos) = msg.content.find(world_block.as_str()) {
+                    let prefix = &msg.content[..pos];
+                    let suffix = &msg.content[pos + world_block.len()..];
+                    let rx_prefix = if prefix.is_empty() {
+                        None
+                    } else {
+                        Some(apply_regex_scripts_with_context(
+                            prefix,
+                            scripts_for_msg,
+                            RegexPlacement::PromptOnly,
+                            false,
+                            msg_depth,
+                            Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
+                        ))
+                    };
+                    let rx_suffix = if suffix.is_empty() {
+                        None
+                    } else {
+                        Some(apply_regex_scripts_with_context(
+                            suffix,
+                            scripts_for_msg,
+                            RegexPlacement::PromptOnly,
+                            false,
+                            msg_depth,
+                            Some((cbs_ctx, cbs_state, &mut cbs_roll_seq)),
+                        ))
+                    };
+                    let next_prefix = rx_prefix
+                        .as_ref()
+                        .map(|r| r.output.as_str())
+                        .unwrap_or(prefix);
+                    let next_suffix = rx_suffix
+                        .as_ref()
+                        .map(|r| r.output.as_str())
+                        .unwrap_or(suffix);
+                    let rebuilt = format!("{next_prefix}{world_block}{next_suffix}");
+                    if rebuilt != msg.content {
+                        msg.content = rebuilt;
+                        msg.cached_tokens = None;
+                    }
+                    if let Some(r) = rx_prefix {
+                        applied_regex_names.extend(r.applied_names);
+                        warnings.extend(r.warnings);
+                    }
+                    if let Some(r) = rx_suffix {
+                        applied_regex_names.extend(r.applied_names);
+                        warnings.extend(r.warnings);
+                    }
+                    continue;
+                }
+            }
             let rx = apply_regex_scripts_with_context(
                 &msg.content,
                 scripts_for_msg,
@@ -2813,6 +3052,7 @@ pub fn assemble_theater_prompt_with_extras(
         dispatched_messages: None,
         dispatched_meta: None,
         prefix_diff: None,
+        world_inference_trace: effective_world_diagnostic,
     };
 
     AssembledPrompt {
@@ -2822,6 +3062,7 @@ pub fn assemble_theater_prompt_with_extras(
         prefill_prefix,
         next_history_window_anchor_node_id,
         card_protocol_guard,
+        world_inference_candidate: effective_world_candidate,
     }
 }
 
@@ -3168,6 +3409,7 @@ fn apply_role_merge(
                     last.attachments.extend(m.attachments);
                 }
                 last.from_chat_history |= m.from_chat_history;
+                last.skip_prompt_only_regex &= m.skip_prompt_only_regex;
                 last.source.push_str(" + ");
                 last.source.push_str(&m.source);
                 last.cached_tokens = None;
@@ -8677,6 +8919,7 @@ mod tests {
             user_avatar_path: "/u.png",
             idle_duration: "3 minutes",
             memory_table_perspective_scope: None,
+            ..Default::default()
         };
 
         let out = assemble_theater_prompt_with_extras(
@@ -9964,5 +10207,233 @@ mod tests {
             None,
         ));
         assert_eq!(mvu_only_msgs[0]["content"], "patch");
+    }
+
+    #[test]
+    fn world_inference_d2_channel_parity_safety_isolation_and_first_shed() {
+        let mut preset = crate::domain::stage::default_direct_narrative_preset();
+        preset.id = "preset_wi_test".into();
+        preset.name = "WI Test".into();
+        preset.sampling.context_budget_tokens = Some(2_048);
+        preset.sampling.max_tokens = Some(256);
+
+        let mut card = CharacterCard::default();
+        card.id = "card_wi_test".into();
+        card.name = "艾莲".into();
+        card.description = "港城酒馆的旅人。".into();
+
+        let history = vec![
+            HistoryTurnPair {
+                node_id: Some("n1".into()),
+                user_text: Some("我们抵达了港城广场。".into()),
+                assistant_text: "晨钟在港城上空回荡，街道渐渐热闹起来。".into(),
+                attachments: Vec::new(),
+            },
+            HistoryTurnPair {
+                node_id: Some("n2".into()),
+                user_text: Some("今天广场有什么安排吗？".into()),
+                assistant_text: "商贩正在沿街搭起彩棚，钟楼方向传来礼拜前的钟声。".into(),
+                attachments: Vec::new(),
+            },
+        ];
+
+        // PromptOnly regex that would mutate cue if it were NOT structurally isolated.
+        let prompt_only_rx = RegexScript {
+            id: "rx_wi".into(),
+            name: "MutateWorldCue".into(),
+            enabled: true,
+            find_regex: "公祭开市".into(),
+            replace_string: "REDACTED_BY_REGEX".into(),
+            placement: vec![RegexPlacement::PromptOnly],
+            markdown_only: false,
+            prompt_only: true,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+            substitute_regex: 0,
+        };
+
+        let run_case = |hist: &[HistoryTurnPair],
+                        budget: usize,
+                        extras: &PromptAssemblyExtras<'_>|
+         -> AssembledPrompt {
+            let mut p = preset.clone();
+            p.sampling.context_budget_tokens = Some(budget);
+            let mut local = BTreeMap::new();
+            let mut global = BTreeMap::new();
+            let cbs_ctx = CbsContext {
+                char_name: &card.name,
+                user_name: "旅人",
+                session_id: "sess_wi",
+                turn_index: hist.len(),
+            };
+            let mut cbs_state = CbsRuntimeState {
+                local_vars: &mut local,
+                card_vars: None,
+                global_vars: &mut global,
+                last_user_message: "继续观察",
+                last_char_message: "钟声回荡",
+                stat_data: None,
+                generation_type: "normal",
+                model_name: "test-model",
+            };
+            assemble_theater_prompt_with_extras(
+                PromptAssemblyInput {
+                    preset: &p,
+                    card: &card,
+                    history: hist,
+                    current_user_text: "继续观察周围动静",
+                    lore_hits: &[],
+                    companion_facts: &[],
+                    stage_state_note: "",
+                    voice_lang: "zh",
+                    regex_scripts: &[prompt_only_rx.clone()],
+                    user_persona_name: "旅人",
+                    user_persona_description: "",
+                    story_summary: "",
+                    author_note: "",
+                    author_note_depth: 2,
+                    author_note_role: PromptRole::System,
+                    prune_old_status_blocks: false,
+                    keep_recent_status_turns: 2,
+                    hidden_archived_turns: 0,
+                    stat_data: None,
+                    all_lorebook_entries: &[],
+                    all_lorebook_book_names: &[],
+                    guided_instruction: None,
+                    memory_tables: &[],
+                    memory_table_enabled: false,
+                    memory_table_auto_extract: false,
+                    recalled_memories: &[],
+                    inject_typography_guide: false,
+                    history_window_anchor_node_id: None,
+                    sink_green_light_to_tail: false,
+                    current_user_attachments: &[],
+                    extra_d0_injections: &[],
+                    guest_character_bios: &[],
+                },
+                extras,
+                &cbs_ctx,
+                &mut cbs_state,
+            )
+        };
+
+        // 1. Byte-identical OFF parity when cue is None
+        let off_a = run_case(&history, 2_048, &PromptAssemblyExtras::default());
+        let off_b = run_case(
+            &history,
+            2_048,
+            &PromptAssemblyExtras {
+                world_inference_cue: None,
+                world_inference_diagnostic: None,
+                world_inference_candidate: None,
+                ..Default::default()
+            },
+        );
+        assert_eq!(off_a.messages, off_b.messages);
+        assert!(off_a.trace.world_inference_trace.is_none());
+
+        // 2. Adopted @D2 fenced cue: present, outside prefix, excluded from lorebook hits, immune to regex/CBS
+        let cue = "同日交汇：{{user}}见公祭开市与主日礼拜同日（时段未确认重叠）。";
+        let base_diag = WorldInferenceDiagnostic {
+            enabled: true,
+            adopted: true,
+            reason_code: WorldInferenceReasonCode::Adopted,
+            kind: Some(crate::domain::stage::WorldInferenceKind::Coincidence),
+            premises: vec!["p_a".into(), "p_b".into()],
+            depth: Some(2),
+            cue_chars: Some(cue.chars().count()),
+            cue_estimated_tokens: Some(40),
+            cue_preview: Some(cue.into()),
+            inspected_records: 2,
+            checked_pairs: 1,
+            retained_candidates: 1,
+            elapsed_micros: 12,
+            extra_model_requests: 0,
+        };
+        let cand = WorldInferenceCandidate {
+            dedup_key: "v1|coincidence|p_a+p_b|1602-09-15|public|root".into(),
+            at_node: "n2".into(),
+            source_revision: "rev1".into(),
+            premises: vec!["p_a".into(), "p_b".into()],
+            kind: crate::domain::stage::WorldInferenceKind::Coincidence,
+            expires: None,
+            cue: cue.into(),
+            priority_rank: 3,
+        };
+        let on_extras = PromptAssemblyExtras {
+            world_inference_cue: Some(cue),
+            world_inference_diagnostic: Some(&base_diag),
+            world_inference_candidate: Some(&cand),
+            ..Default::default()
+        };
+        let on = run_case(&history, 2_048, &on_extras);
+        assert_eq!(on.messages[0], off_a.messages[0], "stable prefix must stay byte-identical");
+        assert!(on.rendered_lorebook_hits.is_empty());
+        assert!(on.trace.lorebook_hits.is_empty());
+        let wi_msg = on
+            .messages
+            .iter()
+            .find(|m| {
+                m["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("[场景公共见闻]\n"))
+            })
+            .expect("expected fenced @D2 world inference message");
+        let wi_text = wi_msg["content"].as_str().unwrap();
+        assert!(wi_text.contains("公祭开市"), "PromptOnly regex must not mutate world cue");
+        assert!(wi_text.contains("{{user}}"), "CBS macros must not expand inside world cue");
+        assert!(
+            on.messages[0]["content"]
+                .as_str()
+                .is_none_or(|s| !s.contains("[场景公共见闻]")),
+            "world cue must never land in leading prefix"
+        );
+        assert_eq!(
+            on.trace.world_inference_trace.as_ref().map(|d| d.reason_code),
+            Some(WorldInferenceReasonCode::Adopted)
+        );
+        assert!(on.world_inference_candidate.is_some());
+
+        // 3. Short history (< 2 messages) -> omitted with UnsafePosition
+        let short_hist = vec![HistoryTurnPair {
+            node_id: Some("n0".into()),
+            user_text: None,
+            assistant_text: "开场白。".into(),
+            attachments: Vec::new(),
+        }];
+        let short_out = run_case(&short_hist, 2_048, &on_extras);
+        assert!(!short_out.messages.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("[场景公共见闻]"))
+        }));
+        assert_eq!(
+            short_out
+                .trace
+                .world_inference_trace
+                .as_ref()
+                .map(|d| (d.adopted, d.reason_code)),
+            Some((false, WorldInferenceReasonCode::UnsafePosition))
+        );
+        assert!(short_out.world_inference_candidate.is_none());
+
+        // 4. Tight budget -> WorldInference shed FIRST with zero additional history eviction
+        let long_history: Vec<HistoryTurnPair> = (0..8)
+            .map(|i| HistoryTurnPair {
+                node_id: Some(format!("h_{i}")),
+                user_text: Some(format!("回合 {i} 玩家行动：{}", "观察街景细节。".repeat(22))),
+                assistant_text: format!("回合 {i} 剧情推进：{}", "港城钟声与海风交织。".repeat(22)),
+                attachments: Vec::new(),
+            })
+            .collect();
+        let tight_off = run_case(&long_history, 1_024, &PromptAssemblyExtras::default());
+        let tight_on = run_case(&long_history, 1_024, &on_extras);
+        assert_eq!(
+            tight_on.trace.history_turns_included,
+            tight_off.trace.history_turns_included,
+            "world inference must NEVER cause additional history eviction"
+        );
     }
 }

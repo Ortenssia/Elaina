@@ -1,0 +1,2813 @@
+//! Pure, deterministic, bounded world-inference engine (W1 + W2b curated rules).
+//!
+//! Design invariants:
+//! - Zero I/O, zero LLM requests, zero card script parsing, zero wall-clock time.
+//! - Dedicated structured story clock parser (`extract_structured_story_clock`) supporting
+//!   committed `stat_data` containers/leaf keys and `universal_state.scene.time_label`,
+//!   with verified proleptic Gregorian / UTC weekday math (`1602-08-01 = Thu`, `1602-09-15 = Sun`).
+//! - Pre-pairing visibility & resolution filtering (public-intersection required before pairing).
+//! - Hard source/search/output bounds: `<= 24` records, `<= 32` pairs, `<= 3` provisional, `<= 1` emitted.
+//! - Hard cue budget: `<= 120` Unicode scalar values (and optional `<= 160` token ceiling);
+//!   oversized cues are omitted whole and NEVER truncated.
+//! - Leaf-free deduplication key (excludes `node_id`) with FIFO `<= 64` suppression history.
+
+use std::collections::HashSet;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const WORLD_INFERENCE_MAX_RECORDS: usize = 24;
+pub const WORLD_INFERENCE_MAX_PAIRS: usize = 32;
+pub const WORLD_INFERENCE_MAX_PROVISIONAL: usize = 3;
+pub const WORLD_INFERENCE_MAX_EMITTED: usize = 1;
+pub const WORLD_INFERENCE_MAX_CUE_CHARS: usize = 120;
+pub const WORLD_INFERENCE_MAX_CUE_TOKENS: usize = 160;
+pub const WORLD_INFERENCE_MAX_SUPPRESSION_KEYS: usize = 64;
+pub const WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD: usize = 8;
+pub const WORLD_INFERENCE_RULE_VERSION: u32 = 1;
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldCalendarKind {
+    IsoGregorian,
+    FixtureUtc,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredStoryClock {
+    #[serde(default)]
+    pub calendar: WorldCalendarKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub month: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_index: Option<u32>,
+    /// 0 = Sunday, 1 = Monday, ..., 6 = Saturday.
+    /// Populated ONLY when explicitly stated or backed by a known calendar (`IsoGregorian`/`FixtureUtc`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekday: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hour: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minute: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vague_label: Option<String>,
+    #[serde(default)]
+    pub raw_source: String,
+}
+
+impl StructuredStoryClock {
+    /// Returns true if the clock contains any structured date, day index, or weekday field.
+    pub fn has_structured_date(&self) -> bool {
+        self.month.is_some()
+            || self.day.is_some()
+            || self.day_index.is_some()
+            || self.weekday.is_some()
+    }
+
+    /// Leaf-free occurrence key (same in-story day/batch yields identical key).
+    pub fn occurrence_key(&self) -> String {
+        if let (Some(y), Some(m), Some(d)) = (self.year, self.month, self.day) {
+            format!("{y:04}-{m:02}-{d:02}")
+        } else if let (Some(m), Some(d)) = (self.month, self.day) {
+            format!("{m:02}-{d:02}")
+        } else if let Some(day_idx) = self.day_index {
+            format!("day-{day_idx}")
+        } else if let Some(wd) = self.weekday {
+            format!("wd-{wd}")
+        } else if let Some(ref vague) = self.vague_label {
+            format!("vague-{}", vague.trim())
+        } else {
+            "unknown".to_string()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldAudienceScope {
+    #[default]
+    Public,
+    Restricted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldPremiseKind {
+    AnnualDate,
+    MonthlyDay,
+    WeeklyWeekday,
+    SpecificDate,
+    PublicCommitment,
+    DisclosedOutcome,
+    ResourceShortage,
+    DeliveredNews,
+    CuratedClaim,
+}
+
+impl WorldPremiseKind {
+    fn is_calendar(self) -> bool {
+        matches!(
+            self,
+            Self::AnnualDate | Self::MonthlyDay | Self::WeeklyWeekday | Self::SpecificDate
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldPremiseRecord {
+    pub id: String,
+    pub source_id: String,
+    #[serde(default)]
+    pub source_revision: String,
+    pub kind: WorldPremiseKind,
+    #[serde(default)]
+    pub audience: WorldAudienceScope,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disclosed_to: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entity_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub month: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<u8>,
+    /// 0 = Sunday .. 6 = Saturday.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekday: Option<u8>,
+    #[serde(default)]
+    pub resolved: bool,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldCuratedPremise {
+    pub id: String,
+    pub source_id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldCuratedRuleScope {
+    #[serde(default)]
+    pub audience: WorldAudienceScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub era: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldCuratedRule {
+    pub id: String,
+    #[serde(default)]
+    pub card_revision: String,
+    pub title: String,
+    pub premise_a: WorldCuratedPremise,
+    pub premise_b: WorldCuratedPremise,
+    #[serde(default)]
+    pub scope: WorldCuratedRuleScope,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    pub weakest_consequence: String,
+    #[serde(default)]
+    pub invalidating_evidence: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub approved_by_director: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldInferenceInput {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
+    pub branch_origin: String,
+    #[serde(default)]
+    pub source_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<StructuredStoryClock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_place: Option<String>,
+    #[serde(default)]
+    pub scene_text: String,
+    #[serde(default)]
+    pub audience_actor_keys: Vec<String>,
+    #[serde(default)]
+    pub restricted_perspective: bool,
+    #[serde(default)]
+    pub records: Vec<WorldPremiseRecord>,
+    #[serde(default)]
+    pub curated_rules: Vec<WorldCuratedRule>,
+    #[serde(default)]
+    pub active_card_revision: String,
+    #[serde(default)]
+    pub active_source_ids: Vec<String>,
+    #[serde(default)]
+    pub recent_suppression_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_token_budget: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldInferenceReasonCode {
+    Disabled,
+    NoData,
+    UnsupportedClock,
+    NotRelevant,
+    Resolved,
+    NotVisible,
+    Duplicate,
+    OverBudget,
+    UnsafePosition,
+    Conflict,
+    Adopted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldInferenceKind {
+    Coincidence,
+    Dependency,
+    Obligation,
+    CuratedRule,
+}
+
+impl WorldInferenceKind {
+    fn as_tag(self) -> &'static str {
+        match self {
+            Self::Coincidence => "coincidence",
+            Self::Dependency => "dependency",
+            Self::Obligation => "obligation",
+            Self::CuratedRule => "curated_rule",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldInferenceCandidate {
+    pub dedup_key: String,
+    pub at_node: String,
+    pub source_revision: String,
+    pub premises: Vec<String>,
+    pub kind: WorldInferenceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    pub cue: String,
+    pub priority_rank: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldInferenceDiagnostic {
+    pub enabled: bool,
+    pub adopted: bool,
+    pub reason_code: WorldInferenceReasonCode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<WorldInferenceKind>,
+    #[serde(default)]
+    pub premises: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue_estimated_tokens: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue_preview: Option<String>,
+    #[serde(default)]
+    pub inspected_records: usize,
+    #[serde(default)]
+    pub checked_pairs: usize,
+    #[serde(default)]
+    pub retained_candidates: usize,
+    #[serde(default)]
+    pub elapsed_micros: u64,
+    #[serde(default)]
+    pub extra_model_requests: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldInferenceOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<WorldInferenceCandidate>,
+    pub diagnostic: WorldInferenceDiagnostic,
+}
+
+// ---------------------------------------------------------------------------
+// Proleptic Gregorian / UTC Calendar Math
+// ---------------------------------------------------------------------------
+
+fn is_gregorian_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn gregorian_days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_gregorian_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Exact proleptic Gregorian / UTC Rata Die weekday calculation (Howard Hinnant's civil algorithm).
+/// Returns `Some(0..=6)` where `0 = Sunday, 1 = Monday, ..., 4 = Thursday, ..., 6 = Saturday`,
+/// or `None` if `(year, month, day)` is not a valid Gregorian calendar date.
+///
+/// Verified anchors:
+/// - `gregorian_weekday(1602, 8, 1) == Some(4)` (Thursday)
+/// - `gregorian_weekday(1602, 9, 15) == Some(0)` (Sunday)
+pub fn gregorian_weekday(year: i32, month: u8, day: u8) -> Option<u8> {
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let max_day = gregorian_days_in_month(year, month);
+    if day == 0 || day > max_day {
+        return None;
+    }
+    let y_orig = i64::from(year);
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let y = if m <= 2 { y_orig - 1 } else { y_orig };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m_adj = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * m_adj + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days_since_unix_epoch = era * 146_097 + doe - 719_468;
+    // 1970-01-01 was Thursday (4).
+    Some((days_since_unix_epoch + 4).rem_euclid(7) as u8)
+}
+
+// ---------------------------------------------------------------------------
+// Dedicated Structured Story Clock Parser
+// ---------------------------------------------------------------------------
+
+const CLOCK_CONTAINER_KEYS: &[&str] = &[
+    "世界",
+    "世界状态",
+    "世界栏",
+    "世界信息",
+    "全局信息",
+    "当前",
+    "日程",
+    "时间与轮回",
+    "世界时间",
+    "时间",
+    "日期",
+    "场景",
+    "系统",
+    "状态",
+    "world",
+    "World",
+    "worldState",
+    "world_state",
+    "time",
+    "Time",
+    "date",
+    "Date",
+    "scene",
+    "Scene",
+    "system",
+    "status",
+    "current",
+    "schedule",
+];
+
+const CLOCK_COMBINED_LEAF_KEYS: &[&str] = &[
+    "当前时间",
+    "日期时间",
+    "时间日期",
+    "当前日期",
+    "日期",
+    "时间",
+    "datetime",
+    "dateTime",
+    "current_time",
+    "currentTime",
+    "date",
+    "Date",
+    "time",
+    "Time",
+    "time_label",
+    "timeLabel",
+];
+
+const CLOCK_WEEKDAY_LEAF_KEYS: &[&str] = &["星期", "周几", "星期几", "weekday", "Weekday", "day_of_week"];
+const CLOCK_DAY_INDEX_LEAF_KEYS: &[&str] = &["天数", "当前天数", "第几天", "day_index", "dayIndex", "days"];
+const CLOCK_REMAINING_DAYS_KEYS: &[&str] = &["剩余天数", "remaining_days", "remainingDays"];
+const CLOCK_PERIOD_LEAF_KEYS: &[&str] = &["时段", "时间段", "时刻", "period", "time_of_day", "timeOfDay"];
+const CLOCK_CALENDAR_LEAF_KEYS: &[&str] = &["历法", "日历", "calendar", "Calendar"];
+
+const VAGUE_TIME_TOKENS: &[&str] = &[
+    "凌晨",
+    "黎明",
+    "拂晓",
+    "清晨",
+    "早晨",
+    "早上",
+    "上午",
+    "正午",
+    "中午",
+    "午后",
+    "下午",
+    "傍晚",
+    "黄昏",
+    "日落",
+    "入夜",
+    "晚上",
+    "夜晚",
+    "深夜",
+    "午夜",
+    "半夜",
+    "次日",
+    "翌日",
+    "明日",
+    "昨日",
+    "今日",
+    "dawn",
+    "morning",
+    "noon",
+    "afternoon",
+    "dusk",
+    "evening",
+    "night",
+    "midnight",
+    "next day",
+];
+
+const FANTASY_CALENDAR_MARKERS: &[&str] = &[
+    "星历",
+    "纪元",
+    "王国历",
+    "帝国历",
+    "魔法历",
+    "神历",
+    "圣历",
+    "天元",
+    "历元",
+    "灵历",
+    "妖历",
+    "仙历",
+    "fantasy",
+    "custom",
+];
+
+fn value_to_scalar_string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        Value::Array(arr) => arr.first().and_then(value_to_scalar_string),
+        _ => None,
+    }
+}
+
+fn value_to_i32(v: &Value) -> Option<i32> {
+    match v {
+        Value::Number(n) => n.as_i64().and_then(|x| i32::try_from(x).ok()),
+        Value::String(s) => {
+            let digits: String = s
+                .trim()
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '-')
+                .collect();
+            digits.parse::<i32>().ok()
+        }
+        Value::Array(arr) => arr.first().and_then(value_to_i32),
+        _ => None,
+    }
+}
+
+fn parse_calendar_hint(text: &str) -> Option<WorldCalendarKind> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("fixture-utc") || lower.contains("fixture_utc") || lower.contains("utc") {
+        return Some(WorldCalendarKind::FixtureUtc);
+    }
+    if FANTASY_CALENDAR_MARKERS
+        .iter()
+        .any(|m| text.contains(m) || lower.contains(m))
+    {
+        return Some(WorldCalendarKind::Unknown);
+    }
+    if lower.contains("iso")
+        || lower.contains("gregorian")
+        || text.contains("公历")
+        || text.contains("西历")
+    {
+        return Some(WorldCalendarKind::IsoGregorian);
+    }
+    None
+}
+
+fn parse_explicit_weekday(text: &str) -> Option<u8> {
+    let zh_patterns: &[(&[&str], u8)] = &[
+        (&["星期日", "星期天", "周日", "周天", "礼拜日", "礼拜天"], 0),
+        (&["星期一", "周一", "礼拜一"], 1),
+        (&["星期二", "周二", "礼拜二"], 2),
+        (&["星期三", "周三", "礼拜三"], 3),
+        (&["星期四", "周四", "礼拜四"], 4),
+        (&["星期五", "周五", "礼拜五"], 5),
+        (&["星期六", "周六", "礼拜六"], 6),
+    ];
+    for (patterns, wd) in zh_patterns {
+        if patterns.iter().any(|p| text.contains(p)) {
+            return Some(*wd);
+        }
+    }
+
+    let trimmed = text.trim();
+    match trimmed {
+        "日" | "天" | "0" | "7" => return Some(0),
+        "一" | "1" => return Some(1),
+        "二" | "2" => return Some(2),
+        "三" | "3" => return Some(3),
+        "四" | "4" => return Some(4),
+        "五" | "5" => return Some(5),
+        "六" | "6" => return Some(6),
+        _ => {}
+    }
+
+    // Word-boundary ASCII English weekday match so "sunny" doesn't match "sun".
+    for token in text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|t| !t.is_empty())
+    {
+        match token.to_ascii_lowercase().as_str() {
+            "sunday" | "sun" => return Some(0),
+            "monday" | "mon" => return Some(1),
+            "tuesday" | "tue" | "tues" => return Some(2),
+            "wednesday" | "wed" => return Some(3),
+            "thursday" | "thu" | "thur" | "thurs" => return Some(4),
+            "friday" | "fri" => return Some(5),
+            "saturday" | "sat" => return Some(6),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_simple_cn_u32(s: &str) -> Option<u32> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.chars().all(|c| c.is_ascii_digit()) {
+        return s.parse::<u32>().ok();
+    }
+    let digit = |c: char| -> Option<u32> {
+        match c {
+            '零' | '〇' => Some(0),
+            '一' => Some(1),
+            '二' | '两' => Some(2),
+            '三' => Some(3),
+            '四' => Some(4),
+            '五' => Some(5),
+            '六' => Some(6),
+            '七' => Some(7),
+            '八' => Some(8),
+            '九' => Some(9),
+            _ => None,
+        }
+    };
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() == 1 {
+        if chars[0] == '十' {
+            return Some(10);
+        }
+        return digit(chars[0]);
+    }
+    if let Some(pos) = chars.iter().position(|&c| c == '十') {
+        let tens = if pos == 0 {
+            1
+        } else if pos == 1 {
+            digit(chars[0])?
+        } else {
+            return None;
+        };
+        let ones = if pos + 1 == chars.len() {
+            0
+        } else if pos + 2 == chars.len() {
+            digit(chars[pos + 1])?
+        } else {
+            return None;
+        };
+        return Some(tens * 10 + ones);
+    }
+    None
+}
+
+fn parse_day_index_from_str(text: &str) -> Option<u32> {
+    // Match `第N天` / `第N日`
+    if let Some(start) = text.find('第') {
+        let rest = &text[start + '第'.len_utf8()..];
+        for end_marker in ['天', '日'] {
+            if let Some(end_idx) = rest.find(end_marker) {
+                let inner = &rest[..end_idx];
+                if let Some(n) = parse_simple_cn_u32(inner) {
+                    if n > 0 {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+    }
+    // Match `Day N` / `day N`
+    let lower = text.to_ascii_lowercase();
+    if let Some(pos) = lower.find("day") {
+        let after = &lower[pos + 3..];
+        let after_trim = after.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '#' || c == ':' || c == '-');
+        let digits: String = after_trim.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = digits.parse::<u32>() {
+            if n > 0 {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+fn parse_ymd_from_str(text: &str) -> Option<(i32, u8, u8)> {
+    // 1. ASCII `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`
+    let bytes = text.as_bytes();
+    for i in 0..bytes.len() {
+        if i + 8 > bytes.len() {
+            break;
+        }
+        if !bytes[i].is_ascii_digit() {
+            continue;
+        }
+        // Avoid matching in the middle of a longer number.
+        if i > 0 && bytes[i - 1].is_ascii_digit() {
+            continue;
+        }
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j - i != 4 || j >= bytes.len() {
+            continue;
+        }
+        let sep = bytes[j];
+        if !matches!(sep, b'-' | b'/' | b'.') {
+            continue;
+        }
+        let m_start = j + 1;
+        let mut m_end = m_start;
+        while m_end < bytes.len() && bytes[m_end].is_ascii_digit() {
+            m_end += 1;
+        }
+        if !(1..=2).contains(&(m_end - m_start)) || m_end >= bytes.len() || bytes[m_end] != sep {
+            continue;
+        }
+        let d_start = m_end + 1;
+        let mut d_end = d_start;
+        while d_end < bytes.len() && bytes[d_end].is_ascii_digit() {
+            d_end += 1;
+        }
+        if !(1..=2).contains(&(d_end - d_start)) {
+            continue;
+        }
+        if let (Ok(y), Ok(m), Ok(d)) = (
+            text[i..j].parse::<i32>(),
+            text[m_start..m_end].parse::<u8>(),
+            text[d_start..d_end].parse::<u8>(),
+        ) {
+            if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return Some((y, m, d));
+            }
+        }
+    }
+
+    // 2. Chinese `YYYY年M月D日`
+    if let Some(y_pos) = text.find('年') {
+        let before_y = &text[..y_pos];
+        let y_digits: String = before_y
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if !y_digits.is_empty() && y_digits.len() <= 4 {
+            let after_y = &text[y_pos + '年'.len_utf8()..];
+            if let Some(m_pos) = after_y.find('月') {
+                let m_str = after_y[..m_pos].trim();
+                let after_m = &after_y[m_pos + '月'.len_utf8()..];
+                let d_str: String = after_m
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                if let (Ok(y), Ok(m), Ok(d)) = (
+                    y_digits.parse::<i32>(),
+                    m_str.parse::<u8>(),
+                    d_str.parse::<u8>(),
+                ) {
+                    if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                        return Some((y, m, d));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_md_from_str(text: &str) -> Option<(u8, u8)> {
+    // 1. Chinese `M月D日` / `M月D号`
+    if let Some(m_pos) = text.find('月') {
+        let before_m = &text[..m_pos];
+        let m_digits: String = before_m
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let after_m = &text[m_pos + '月'.len_utf8()..];
+        let d_digits: String = after_m
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let (Ok(m), Ok(d)) = (m_digits.parse::<u8>(), d_digits.parse::<u8>()) {
+            if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return Some((m, d));
+            }
+        }
+    }
+
+    // 2. ASCII `MM-DD` or `MM/DD` (ensuring not preceded by a digit or `YYYY-`)
+    let bytes = text.as_bytes();
+    for i in 0..bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            continue;
+        }
+        if i > 0 && (bytes[i - 1].is_ascii_digit() || matches!(bytes[i - 1], b'-' | b'/' | b':')) {
+            continue;
+        }
+        let mut m_end = i;
+        while m_end < bytes.len() && bytes[m_end].is_ascii_digit() {
+            m_end += 1;
+        }
+        if !(1..=2).contains(&(m_end - i)) || m_end >= bytes.len() {
+            continue;
+        }
+        let sep = bytes[m_end];
+        if !matches!(sep, b'-' | b'/') {
+            continue;
+        }
+        let d_start = m_end + 1;
+        let mut d_end = d_start;
+        while d_end < bytes.len() && bytes[d_end].is_ascii_digit() {
+            d_end += 1;
+        }
+        if !(1..=2).contains(&(d_end - d_start)) {
+            continue;
+        }
+        if d_end < bytes.len() && matches!(bytes[d_end], b'-' | b'/' | b':') {
+            continue;
+        }
+        if let (Ok(m), Ok(d)) = (
+            text[i..m_end].parse::<u8>(),
+            text[d_start..d_end].parse::<u8>(),
+        ) {
+            if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return Some((m, d));
+            }
+        }
+    }
+    None
+}
+
+fn parse_hm_from_str(text: &str) -> Option<(u8, u8)> {
+    // 1. ASCII `HH:MM`
+    let bytes = text.as_bytes();
+    for i in 0..bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            continue;
+        }
+        if i > 0 && bytes[i - 1].is_ascii_digit() {
+            continue;
+        }
+        let mut h_end = i;
+        while h_end < bytes.len() && bytes[h_end].is_ascii_digit() {
+            h_end += 1;
+        }
+        if !(1..=2).contains(&(h_end - i)) || h_end >= bytes.len() || bytes[h_end] != b':' {
+            continue;
+        }
+        let min_start = h_end + 1;
+        let mut min_end = min_start;
+        while min_end < bytes.len() && bytes[min_end].is_ascii_digit() {
+            min_end += 1;
+        }
+        if min_end - min_start != 2 {
+            continue;
+        }
+        if let (Ok(h), Ok(min)) = (
+            text[i..h_end].parse::<u8>(),
+            text[min_start..min_end].parse::<u8>(),
+        ) {
+            if h <= 23 && min <= 59 {
+                return Some((h, min));
+            }
+        }
+    }
+    // 2. Chinese `H时M分` / `H点M分`
+    for h_sep in ['时', '点'] {
+        if let Some(h_pos) = text.find(h_sep) {
+            let before_h = &text[..h_pos];
+            let h_digits: String = before_h
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            let after_h = &text[h_pos + h_sep.len_utf8()..];
+            if let Some(f_pos) = after_h.find('分') {
+                let min_digits = after_h[..f_pos].trim();
+                if let (Ok(h), Ok(min)) = (h_digits.parse::<u8>(), min_digits.parse::<u8>()) {
+                    if h <= 23 && min <= 59 {
+                        return Some((h, min));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_vague_label_from_str(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    for token in VAGUE_TIME_TOKENS {
+        if token.is_ascii() {
+            if lower
+                .split(|c: char| !c.is_ascii_alphabetic() && c != ' ')
+                .any(|seg| seg.trim() == *token || lower.contains(token))
+            {
+                // Avoid partial ASCII matches like "knight" for "night".
+                if let Some(idx) = lower.find(token) {
+                    let before_ok = idx == 0 || !lower.as_bytes()[idx - 1].is_ascii_alphabetic();
+                    let end = idx + token.len();
+                    let after_ok =
+                        end == lower.len() || !lower.as_bytes()[end].is_ascii_alphabetic();
+                    if before_ok && after_ok {
+                        return Some((*token).to_string());
+                    }
+                }
+            }
+        } else if text.contains(token) {
+            return Some((*token).to_string());
+        }
+    }
+    None
+}
+
+fn parse_clock_from_text(text: &str, explicit_calendar: Option<WorldCalendarKind>) -> Option<StructuredStoryClock> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let hint = explicit_calendar.or_else(|| parse_calendar_hint(trimmed));
+    let mut clock = StructuredStoryClock {
+        calendar: hint.unwrap_or(WorldCalendarKind::Unknown),
+        raw_source: trimmed.to_string(),
+        ..Default::default()
+    };
+
+    if let Some((y, m, d)) = parse_ymd_from_str(trimmed) {
+        clock.year = Some(y);
+        clock.month = Some(m);
+        clock.day = Some(d);
+        if hint.is_none() && y >= 1000 {
+            clock.calendar = WorldCalendarKind::IsoGregorian;
+        }
+    } else if let Some((m, d)) = parse_md_from_str(trimmed) {
+        clock.month = Some(m);
+        clock.day = Some(d);
+    }
+
+    if let Some(di) = parse_day_index_from_str(trimmed) {
+        clock.day_index = Some(di);
+    }
+    if let Some((h, min)) = parse_hm_from_str(trimmed) {
+        clock.hour = Some(h);
+        clock.minute = Some(min);
+    }
+    if let Some(wd) = parse_explicit_weekday(trimmed) {
+        clock.weekday = Some(wd);
+    }
+    if let Some(vague) = parse_vague_label_from_str(trimmed) {
+        clock.vague_label = Some(vague);
+    }
+
+    finalize_clock_weekday(&mut clock);
+
+    let has_any = clock.has_structured_date()
+        || clock.hour.is_some()
+        || clock.vague_label.is_some();
+    has_any.then_some(clock)
+}
+
+fn finalize_clock_weekday(clock: &mut StructuredStoryClock) {
+    if clock.weekday.is_some() {
+        return;
+    }
+    if matches!(
+        clock.calendar,
+        WorldCalendarKind::IsoGregorian | WorldCalendarKind::FixtureUtc
+    ) {
+        if let (Some(y), Some(m), Some(d)) = (clock.year, clock.month, clock.day) {
+            clock.weekday = gregorian_weekday(y, m, d);
+        }
+    }
+}
+
+fn extract_clock_from_map(map: &serde_json::Map<String, Value>) -> Option<StructuredStoryClock> {
+    let explicit_calendar = CLOCK_CALENDAR_LEAF_KEYS
+        .iter()
+        .find_map(|k| map.get(*k).and_then(value_to_scalar_string))
+        .and_then(|s| parse_calendar_hint(&s));
+
+    let mut clock = StructuredStoryClock {
+        calendar: explicit_calendar.unwrap_or(WorldCalendarKind::Unknown),
+        ..Default::default()
+    };
+    let mut raw_parts: Vec<String> = Vec::new();
+
+    // 1. Combined date/time strings (`当前时间`, `日期`, `时间`, etc.)
+    for key in CLOCK_COMBINED_LEAF_KEYS {
+        if let Some(val) = map.get(*key) {
+            if let Some(sub_obj) = val.as_object() {
+                if let Some(sub_clock) = extract_clock_from_map(sub_obj) {
+                    merge_clock_fields(&mut clock, &sub_clock);
+                    if !sub_clock.raw_source.is_empty() {
+                        raw_parts.push(sub_clock.raw_source);
+                    }
+                }
+            } else if let Some(s) = value_to_scalar_string(val) {
+                if let Some(parsed) = parse_clock_from_text(&s, explicit_calendar) {
+                    merge_clock_fields(&mut clock, &parsed);
+                }
+                raw_parts.push(format!("{key}:{s}"));
+            }
+        }
+    }
+
+    // 2. Split Year / Month / Day / Hour / Minute fields
+    let split_year = ["年", "年份", "year", "Year"]
+        .iter()
+        .find_map(|k| map.get(*k).and_then(value_to_i32));
+    let split_month = ["月", "月份", "month", "Month"]
+        .iter()
+        .find_map(|k| map.get(*k).and_then(value_to_i32))
+        .and_then(|v| u8::try_from(v).ok())
+        .filter(|m| (1..=12).contains(m));
+    let split_day = ["日", "号", "day_of_month", "dayOfMonth"]
+        .iter()
+        .find_map(|k| map.get(*k).and_then(value_to_i32))
+        .and_then(|v| u8::try_from(v).ok())
+        .filter(|d| (1..=31).contains(d));
+    let split_hour = ["时", "小时", "hour", "Hour"]
+        .iter()
+        .find_map(|k| map.get(*k).and_then(value_to_i32))
+        .and_then(|v| u8::try_from(v).ok())
+        .filter(|h| *h <= 23);
+    let split_minute = ["分", "分钟", "minute", "Minute"]
+        .iter()
+        .find_map(|k| map.get(*k).and_then(value_to_i32))
+        .and_then(|v| u8::try_from(v).ok())
+        .filter(|m| *m <= 59);
+
+    if clock.year.is_none() {
+        if let Some(y) = split_year {
+            clock.year = Some(y);
+            if explicit_calendar.is_none() && clock.calendar == WorldCalendarKind::Unknown && y >= 1000 {
+                clock.calendar = WorldCalendarKind::IsoGregorian;
+            }
+            raw_parts.push(format!("年:{y}"));
+        }
+    }
+    if clock.month.is_none() {
+        if let Some(m) = split_month {
+            clock.month = Some(m);
+            raw_parts.push(format!("月:{m}"));
+        }
+    }
+    if clock.day.is_none() {
+        if let Some(d) = split_day {
+            clock.day = Some(d);
+            raw_parts.push(format!("日:{d}"));
+        }
+    }
+    if clock.hour.is_none() {
+        if let Some(h) = split_hour {
+            clock.hour = Some(h);
+            raw_parts.push(format!("时:{h}"));
+        }
+    }
+    if clock.minute.is_none() {
+        if let Some(min) = split_minute {
+            clock.minute = Some(min);
+            raw_parts.push(format!("分:{min}"));
+        }
+    }
+
+    // 3. Explicit weekday (`星期`, `周几`, `weekday`, ...)
+    if clock.weekday.is_none() {
+        for key in CLOCK_WEEKDAY_LEAF_KEYS {
+            if let Some(s) = map.get(*key).and_then(value_to_scalar_string) {
+                if let Some(wd) = parse_explicit_weekday(&s) {
+                    clock.weekday = Some(wd);
+                    raw_parts.push(format!("{key}:{s}"));
+                    break;
+                }
+            }
+        }
+    }
+
+    // 4. Explicit day counter (`天数`, `第几天`, `day`, ...)
+    if clock.day_index.is_none() {
+        for key in CLOCK_DAY_INDEX_LEAF_KEYS
+            .iter()
+            .chain(["day", "Day"].iter())
+        {
+            if let Some(val) = map.get(*key) {
+                if let Some(s) = value_to_scalar_string(val) {
+                    // If `day` is paired with `month` (split date), treat numeric `day` as day-of-month, not day_index.
+                    if (*key == "day" || *key == "Day") && split_month.is_some() {
+                        if clock.day.is_none() {
+                            if let Ok(d) = s.parse::<u8>() {
+                                if (1..=31).contains(&d) {
+                                    clock.day = Some(d);
+                                    raw_parts.push(format!("{key}:{d}"));
+                                    break;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let parsed_di = parse_day_index_from_str(&s).or_else(|| {
+                        s.parse::<u32>().ok().filter(|&n| n > 0)
+                    });
+                    if let Some(di) = parsed_di {
+                        clock.day_index = Some(di);
+                        raw_parts.push(format!("{key}:{s}"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Remaining days (`剩余天数`) — preserved as vague/countdown label without fabricating elapsed day_index.
+    for key in CLOCK_REMAINING_DAYS_KEYS {
+        if let Some(s) = map.get(*key).and_then(value_to_scalar_string) {
+            if clock.vague_label.is_none() {
+                if s.chars().all(|c| c.is_ascii_digit()) {
+                    clock.vague_label = Some(format!("剩余{s}天"));
+                } else {
+                    clock.vague_label = Some(s.clone());
+                }
+            }
+            raw_parts.push(format!("{key}:{s}"));
+            break;
+        }
+    }
+
+    // 6. Period / vague label (`时段`, `时刻`, ...)
+    if clock.vague_label.is_none() {
+        for key in CLOCK_PERIOD_LEAF_KEYS {
+            if let Some(s) = map.get(*key).and_then(value_to_scalar_string) {
+                let label = parse_vague_label_from_str(&s).unwrap_or_else(|| s.clone());
+                clock.vague_label = Some(label);
+                raw_parts.push(format!("{key}:{s}"));
+                break;
+            }
+        }
+    }
+
+    finalize_clock_weekday(&mut clock);
+
+    let has_any = clock.has_structured_date()
+        || clock.hour.is_some()
+        || clock.vague_label.is_some();
+    if !has_any {
+        return None;
+    }
+    clock.raw_source = raw_parts.join(" | ");
+    Some(clock)
+}
+
+fn merge_clock_fields(dst: &mut StructuredStoryClock, src: &StructuredStoryClock) {
+    if dst.calendar == WorldCalendarKind::Unknown && src.calendar != WorldCalendarKind::Unknown {
+        dst.calendar = src.calendar;
+    }
+    if dst.year.is_none() {
+        dst.year = src.year;
+    }
+    if dst.month.is_none() {
+        dst.month = src.month;
+    }
+    if dst.day.is_none() {
+        dst.day = src.day;
+    }
+    if dst.day_index.is_none() {
+        dst.day_index = src.day_index;
+    }
+    if dst.weekday.is_none() {
+        dst.weekday = src.weekday;
+    }
+    if dst.hour.is_none() {
+        dst.hour = src.hour;
+    }
+    if dst.minute.is_none() {
+        dst.minute = src.minute;
+    }
+    if dst.vague_label.is_none() {
+        dst.vague_label = src.vague_label.clone();
+    }
+}
+
+/// Extract a structured story clock from committed `stat_data` and/or `universal_state.scene.time_label`.
+///
+/// - Supports Chinese & English container keys (`世界`, `世界状态`, `世界栏`, `世界信息`, `全局信息`,
+///   `当前`, `日程`, `时间与轮回`, etc.) and leaf keys (`当前时间`, `日期`, `时间`, `星期`,
+///   `剩余天数`, split `年`/`月`/`日`).
+/// - NEVER uses wall-clock time.
+/// - NEVER fabricates minutes or weekdays for vague labels (`傍晚`, `次日`) or unknown calendars.
+pub fn extract_structured_story_clock(
+    stat_data: Option<&Value>,
+    universal_time_label: Option<&str>,
+) -> Option<StructuredStoryClock> {
+    let mut best: Option<StructuredStoryClock> = None;
+
+    if let Some(obj) = stat_data.and_then(Value::as_object) {
+        for container_key in CLOCK_CONTAINER_KEYS {
+            if let Some(sub) = obj.get(*container_key).and_then(Value::as_object) {
+                if let Some(candidate) = extract_clock_from_map(sub) {
+                    if candidate.has_structured_date() {
+                        best = Some(candidate);
+                        break;
+                    } else if best.is_none() {
+                        best = Some(candidate);
+                    }
+                }
+            }
+        }
+        if best.as_ref().is_none_or(|c| !c.has_structured_date()) {
+            if let Some(root_candidate) = extract_clock_from_map(obj) {
+                if root_candidate.has_structured_date() || best.is_none() {
+                    best = Some(root_candidate);
+                }
+            }
+        }
+    }
+
+    if let Some(label) = universal_time_label {
+        if let Some(u_clock) = parse_clock_from_text(label, None) {
+            match best {
+                None => best = Some(u_clock),
+                Some(ref mut existing) => {
+                    if !existing.has_structured_date() && u_clock.has_structured_date() {
+                        let mut merged = u_clock;
+                        merge_clock_fields(&mut merged, existing);
+                        *existing = merged;
+                    } else {
+                        merge_clock_fields(existing, &u_clock);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ref mut c) = best {
+        finalize_clock_weekday(c);
+    }
+    best
+}
+
+// ---------------------------------------------------------------------------
+// Token Estimation, Sanitization, and Suppression Keys
+// ---------------------------------------------------------------------------
+
+/// Fast, pure, CJK-aware conservative token estimator for short world cues (`<= 120` chars).
+pub fn estimate_world_cue_tokens(cue: &str) -> usize {
+    if cue.is_empty() {
+        return 0;
+    }
+    let mut non_ascii = 0usize;
+    let mut ascii = 0usize;
+    for ch in cue.chars() {
+        if ch.is_ascii() {
+            ascii += 1;
+        } else {
+            non_ascii += 1;
+        }
+    }
+    // ~1.2 tokens per non-ASCII char, ~0.35 tokens per ASCII char, rounded up.
+    (non_ascii * 12 + ascii * 4 + 9) / 10
+}
+
+/// Sanitize and cap curated rules for a single card to `WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD` (8).
+pub fn sanitize_world_curated_rules(rules: Vec<WorldCuratedRule>) -> Vec<WorldCuratedRule> {
+    let mut out = Vec::with_capacity(rules.len().min(WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD));
+    let mut seen_ids = HashSet::new();
+    for mut rule in rules {
+        if out.len() >= WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD {
+            break;
+        }
+        rule.id = rule.id.trim().to_string();
+        if rule.id.is_empty() || !seen_ids.insert(rule.id.clone()) {
+            continue;
+        }
+        rule.card_revision = rule.card_revision.trim().to_string();
+        rule.title = rule.title.trim().to_string();
+        rule.premise_a.id = rule.premise_a.id.trim().to_string();
+        rule.premise_a.source_id = rule.premise_a.source_id.trim().to_string();
+        rule.premise_a.text = rule.premise_a.text.trim().to_string();
+        rule.premise_b.id = rule.premise_b.id.trim().to_string();
+        rule.premise_b.source_id = rule.premise_b.source_id.trim().to_string();
+        rule.premise_b.text = rule.premise_b.text.trim().to_string();
+        rule.weakest_consequence = rule.weakest_consequence.trim().to_string();
+        rule.triggers = rule
+            .triggers
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        rule.invalidating_evidence = rule
+            .invalidating_evidence
+            .into_iter()
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+            .collect();
+        out.push(rule);
+    }
+    out
+}
+
+/// Append a leaf-free dedup key to the session suppression history while enforcing FIFO cap `<= 64`.
+pub fn push_world_suppression_key(keys: &mut Vec<String>, key: String) {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(pos) = keys.iter().position(|existing| existing == trimmed) {
+        keys.remove(pos);
+    }
+    keys.push(trimmed.to_string());
+    if keys.len() > WORLD_INFERENCE_MAX_SUPPRESSION_KEYS {
+        let excess = keys.len() - WORLD_INFERENCE_MAX_SUPPRESSION_KEYS;
+        keys.drain(0..excess);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Core Pure Evaluation Algorithm
+// ---------------------------------------------------------------------------
+
+fn norm_key(s: &str) -> String {
+    s.trim().to_ascii_lowercase()
+}
+
+fn places_compatible(record_place: Option<&str>, scene_place: Option<&str>) -> bool {
+    let Some(rp) = record_place.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let Some(sp) = scene_place.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let rp_l = rp.to_ascii_lowercase();
+    let sp_l = sp.to_ascii_lowercase();
+    rp_l == sp_l || rp_l.contains(&sp_l) || sp_l.contains(&rp_l)
+}
+
+fn record_visible_to_audience(
+    record: &WorldPremiseRecord,
+    audience_actor_keys: &[String],
+) -> bool {
+    match record.audience {
+        WorldAudienceScope::Public => true,
+        WorldAudienceScope::Restricted => {
+            // Even when `restricted_perspective == false`, private/restricted records NEVER
+            // enter public shared projection unless EVERY actor in the non-empty shared
+            // audience is explicitly disclosed.
+            if audience_actor_keys.is_empty() || record.disclosed_to.is_empty() {
+                return false;
+            }
+            let disclosed: HashSet<String> = record
+                .disclosed_to
+                .iter()
+                .map(|a| norm_key(a))
+                .filter(|a| !a.is_empty())
+                .collect();
+            audience_actor_keys
+                .iter()
+                .map(|a| norm_key(a))
+                .filter(|a| !a.is_empty())
+                .all(|actor| disclosed.contains(&actor))
+        }
+    }
+}
+
+fn calendar_record_matches_clock(
+    record: &WorldPremiseRecord,
+    clock: &StructuredStoryClock,
+) -> (bool, bool) {
+    // Returns `(matched, unsupported_clock_weekday)`.
+    match record.kind {
+        WorldPremiseKind::AnnualDate => {
+            let matched = record.month.is_some()
+                && record.day.is_some()
+                && record.month == clock.month
+                && record.day == clock.day;
+            (matched, false)
+        }
+        WorldPremiseKind::MonthlyDay => {
+            let matched = record.day.is_some() && record.day == clock.day;
+            (matched, false)
+        }
+        WorldPremiseKind::WeeklyWeekday => {
+            if record.weekday.is_some() && clock.weekday.is_none() {
+                return (false, true);
+            }
+            let matched = record.weekday.is_some() && record.weekday == clock.weekday;
+            (matched, false)
+        }
+        WorldPremiseKind::SpecificDate => {
+            if record.weekday.is_some() && clock.weekday.is_none() {
+                return (false, true);
+            }
+            let has_any = record.month.is_some() || record.day.is_some() || record.weekday.is_some();
+            let matched = has_any
+                && (record.month.is_none() || record.month == clock.month)
+                && (record.day.is_none() || record.day == clock.day)
+                && (record.weekday.is_none() || record.weekday == clock.weekday);
+            (matched, false)
+        }
+        _ => (false, false),
+    }
+}
+
+fn commitment_matches_clock(record: &WorldPremiseRecord, clock: &StructuredStoryClock) -> bool {
+    let has_date = record.month.is_some() || record.day.is_some() || record.weekday.is_some();
+    if !has_date {
+        return false;
+    }
+    (record.month.is_none() || record.month == clock.month)
+        && (record.day.is_none() || record.day == clock.day)
+        && (record.weekday.is_none() || record.weekday == clock.weekday)
+}
+
+fn records_share_context(a: &WorldPremiseRecord, b: &WorldPremiseRecord) -> bool {
+    let a_entities: HashSet<String> = a
+        .entity_ids
+        .iter()
+        .map(|e| norm_key(e))
+        .filter(|e| !e.is_empty())
+        .collect();
+    let b_entities: HashSet<String> = b
+        .entity_ids
+        .iter()
+        .map(|e| norm_key(e))
+        .filter(|e| !e.is_empty())
+        .collect();
+
+    if !a_entities.is_empty() && !b_entities.is_empty() {
+        return a_entities.iter().any(|e| b_entities.contains(e));
+    }
+    if let (Some(ap), Some(bp)) = (
+        a.place.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        b.place.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        if places_compatible(Some(ap), Some(bp)) {
+            return true;
+        }
+    }
+    if !a_entities.is_empty() {
+        let b_text_l = b.text.to_ascii_lowercase();
+        if a_entities.iter().any(|e| b_text_l.contains(e)) {
+            return true;
+        }
+    }
+    if !b_entities.is_empty() {
+        let a_text_l = a.text.to_ascii_lowercase();
+        if b_entities.iter().any(|e| a_text_l.contains(e)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn build_dedup_key(
+    kind: WorldInferenceKind,
+    sorted_premises: &[String],
+    occurrence: &str,
+    scope_tag: &str,
+    branch_origin: &str,
+    rule_id: &str,
+) -> String {
+    let premises_joined = sorted_premises.join("+");
+    let branch_norm = branch_origin.trim();
+    if rule_id.is_empty() {
+        format!(
+            "v{WORLD_INFERENCE_RULE_VERSION}|{}|{premises_joined}|{occurrence}|{scope_tag}|{branch_norm}",
+            kind.as_tag()
+        )
+    } else {
+        format!(
+            "v{WORLD_INFERENCE_RULE_VERSION}|{}|{rule_id}|{premises_joined}|{occurrence}|{scope_tag}|{branch_norm}",
+            kind.as_tag()
+        )
+    }
+}
+
+struct ProvisionalEntry {
+    priority_rank: u8,
+    premises: Vec<String>,
+    rule_id: String,
+    candidate: WorldInferenceCandidate,
+}
+
+fn scope_tag_for(audience: WorldAudienceScope, place: Option<&str>) -> String {
+    let aud = match audience {
+        WorldAudienceScope::Public => "public",
+        WorldAudienceScope::Restricted => "restricted",
+    };
+    match place.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => format!("{aud}:{}", p.to_ascii_lowercase()),
+        None => aud.to_string(),
+    }
+}
+
+/// Pure, bounded world-inference evaluation.
+///
+/// Guarantees:
+/// - `extra_model_requests == 0` always.
+/// - `inspected_records <= 24`, `checked_pairs <= 32`, `retained_candidates <= 3`, emitted `<= 1`.
+/// - Deterministic tie-breaking independent of input slice ordering (within the 24-record / 8-rule caps).
+/// - Oversized cues (`> 120` Unicode scalar chars or `> strict_token_budget.min(160)`) are omitted whole.
+pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOutput {
+    let started = Instant::now();
+
+    if !input.enabled {
+        return WorldInferenceOutput {
+            candidate: None,
+            diagnostic: WorldInferenceDiagnostic {
+                enabled: false,
+                adopted: false,
+                reason_code: WorldInferenceReasonCode::Disabled,
+                kind: None,
+                premises: Vec::new(),
+                depth: None,
+                cue_chars: None,
+                cue_estimated_tokens: None,
+                cue_preview: None,
+                inspected_records: 0,
+                checked_pairs: 0,
+                retained_candidates: 0,
+                elapsed_micros: started.elapsed().as_micros() as u64,
+                extra_model_requests: 0,
+            },
+        };
+    }
+
+    if input.records.is_empty() && input.curated_rules.is_empty() {
+        return WorldInferenceOutput {
+            candidate: None,
+            diagnostic: WorldInferenceDiagnostic {
+                enabled: true,
+                adopted: false,
+                reason_code: WorldInferenceReasonCode::NoData,
+                kind: None,
+                premises: Vec::new(),
+                depth: None,
+                cue_chars: None,
+                cue_estimated_tokens: None,
+                cue_preview: None,
+                inspected_records: 0,
+                checked_pairs: 0,
+                retained_candidates: 0,
+                elapsed_micros: started.elapsed().as_micros() as u64,
+                extra_model_requests: 0,
+            },
+        };
+    }
+
+    // 1. Bounded source inspection (`<= 24` records) + deterministic ordering within bounded slice.
+    let mut bounded_records: Vec<&WorldPremiseRecord> = input
+        .records
+        .iter()
+        .take(WORLD_INFERENCE_MAX_RECORDS)
+        .collect();
+    let inspected_records = bounded_records.len();
+    bounded_records.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.source_id.cmp(&b.source_id)));
+
+    let active_sources: Option<HashSet<String>> = if input.active_source_ids.is_empty() {
+        None
+    } else {
+        Some(
+            input
+                .active_source_ids
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        )
+    };
+
+    // Track resolved commitments so closed debt branches suppress dependent shortage-delivery cues.
+    let mut resolved_commitments: Vec<&WorldPremiseRecord> = Vec::new();
+    let mut saw_resolved = false;
+    let mut saw_not_visible = false;
+    let mut saw_unsupported_clock = false;
+    let mut saw_conflict = false;
+    let mut saw_not_relevant = false;
+
+    // 2. Pre-pairing visibility, activation, and resolution filter.
+    let mut eligible: Vec<&WorldPremiseRecord> = Vec::with_capacity(bounded_records.len());
+    for rec in &bounded_records {
+        if rec.id.trim().is_empty() || rec.source_id.trim().is_empty() || rec.text.trim().is_empty() {
+            continue;
+        }
+        if let Some(ref active) = active_sources {
+            if !active.contains(rec.source_id.trim()) {
+                continue;
+            }
+        }
+        if rec.resolved {
+            saw_resolved = true;
+            if rec.kind == WorldPremiseKind::PublicCommitment {
+                resolved_commitments.push(rec);
+            }
+            continue;
+        }
+        if !record_visible_to_audience(rec, &input.audience_actor_keys) {
+            saw_not_visible = true;
+            continue;
+        }
+        if !places_compatible(rec.place.as_deref(), input.scene_place.as_deref()) {
+            saw_not_relevant = true;
+            continue;
+        }
+        eligible.push(rec);
+    }
+
+    let occurrence = input
+        .clock
+        .as_ref()
+        .map(StructuredStoryClock::occurrence_key)
+        .unwrap_or_else(|| "none".to_string());
+    let expires = input
+        .clock
+        .as_ref()
+        .filter(|c| c.has_structured_date())
+        .map(|c| format!("after:{}", c.occurrence_key()));
+
+    let mut checked_pairs = 0usize;
+    let mut provisional: Vec<ProvisionalEntry> = Vec::new();
+
+    // Pre-collect active commitments for closed-obligation suppression checks.
+    let active_commitments: Vec<&WorldPremiseRecord> = eligible
+        .iter()
+        .copied()
+        .filter(|r| r.kind == WorldPremiseKind::PublicCommitment)
+        .collect();
+
+    // 3. Pair eligible records (capped at `<= 32` checked pairs; strict anti-self-pairing).
+    'pair_loop: for i in 0..eligible.len() {
+        for j in (i + 1)..eligible.len() {
+            if checked_pairs >= WORLD_INFERENCE_MAX_PAIRS {
+                break 'pair_loop;
+            }
+            let a = eligible[i];
+            let b = eligible[j];
+
+            // Strict anti-self-pairing: two distinct, independently supported premises.
+            if a.id == b.id || a.source_id == b.source_id {
+                continue;
+            }
+            checked_pairs += 1;
+
+            // A. Calendar coincidence (`AnnualDate`, `MonthlyDay`, `WeeklyWeekday`, `SpecificDate`).
+            if a.kind.is_calendar() && b.kind.is_calendar() {
+                if let Some(ref clk) = input.clock {
+                    let (a_match, a_unsup) = calendar_record_matches_clock(a, clk);
+                    let (b_match, b_unsup) = calendar_record_matches_clock(b, clk);
+                    if a_unsup || b_unsup {
+                        saw_unsupported_clock = true;
+                    }
+                    if a_match && b_match {
+                        let mut premises = vec![a.id.clone(), b.id.clone()];
+                        premises.sort();
+                        // Deterministic ordering in cue (a is already sorted before b by id).
+                        let cue = format!(
+                            "同日交汇：{}与{}落在同一天（时段未确认重叠）。",
+                            a.text.trim(),
+                            b.text.trim()
+                        );
+                        let scope_tag = scope_tag_for(
+                            WorldAudienceScope::Public,
+                            input.scene_place.as_deref(),
+                        );
+                        let dedup_key = build_dedup_key(
+                            WorldInferenceKind::Coincidence,
+                            &premises,
+                            &occurrence,
+                            &scope_tag,
+                            &input.branch_origin,
+                            "",
+                        );
+                        provisional.push(ProvisionalEntry {
+                            priority_rank: 3,
+                            premises: premises.clone(),
+                            rule_id: String::new(),
+                            candidate: WorldInferenceCandidate {
+                                dedup_key,
+                                at_node: input.node_id.clone(),
+                                source_revision: input.source_revision.clone(),
+                                premises,
+                                kind: WorldInferenceKind::Coincidence,
+                                expires: expires.clone(),
+                                cue,
+                                priority_rank: 3,
+                            },
+                        });
+                    } else {
+                        saw_not_relevant = true;
+                    }
+                } else {
+                    saw_unsupported_clock = true;
+                }
+                continue;
+            }
+
+            // B. Delivery-gated Dependency (`DeliveredNews` / `DisclosedOutcome` + `PublicCommitment` / `ResourceShortage`).
+            let is_delivery = |k: WorldPremiseKind| {
+                matches!(k, WorldPremiseKind::DeliveredNews | WorldPremiseKind::DisclosedOutcome)
+            };
+            let is_dep_base = |k: WorldPremiseKind| {
+                matches!(k, WorldPremiseKind::PublicCommitment | WorldPremiseKind::ResourceShortage)
+            };
+
+            let dep_ordered = if is_dep_base(a.kind) && is_delivery(b.kind) {
+                Some((a, b))
+            } else if is_delivery(a.kind) && is_dep_base(b.kind) {
+                Some((b, a))
+            } else {
+                None
+            };
+
+            if let Some((base_rec, deliv_rec)) = dep_ordered {
+                if !records_share_context(base_rec, deliv_rec) {
+                    saw_not_relevant = true;
+                    continue;
+                }
+
+                // Closed-obligation guard: if pairing a `ResourceShortage` with `DeliveredNews`,
+                // suppress when `deliv_rec` targets an entity whose `PublicCommitment` is resolved
+                // and no active `PublicCommitment` shares context with `deliv_rec`.
+                if base_rec.kind == WorldPremiseKind::ResourceShortage
+                    && !resolved_commitments.is_empty()
+                {
+                    let touches_resolved_commitment = resolved_commitments
+                        .iter()
+                        .any(|rc| records_share_context(rc, deliv_rec));
+                    let touches_active_commitment = active_commitments
+                        .iter()
+                        .any(|ac| records_share_context(ac, deliv_rec));
+                    if touches_resolved_commitment && !touches_active_commitment {
+                        saw_resolved = true;
+                        continue;
+                    }
+                }
+
+                let mut premises = vec![base_rec.id.clone(), deliv_rec.id.clone()];
+                premises.sort();
+                let dep_priority = if base_rec.kind == WorldPremiseKind::PublicCommitment {
+                    1
+                } else {
+                    2
+                };
+                let cue = format!(
+                    "局势联动：{}，且{}（尚未形成履约或处置定论）。",
+                    deliv_rec.text.trim(),
+                    base_rec.text.trim()
+                );
+                let scope_tag = scope_tag_for(
+                    WorldAudienceScope::Public,
+                    input.scene_place.as_deref(),
+                );
+                let dedup_key = build_dedup_key(
+                    WorldInferenceKind::Dependency,
+                    &premises,
+                    &occurrence,
+                    &scope_tag,
+                    &input.branch_origin,
+                    "",
+                );
+                provisional.push(ProvisionalEntry {
+                    priority_rank: dep_priority,
+                    premises: premises.clone(),
+                    rule_id: String::new(),
+                    candidate: WorldInferenceCandidate {
+                        dedup_key,
+                        at_node: input.node_id.clone(),
+                        source_revision: input.source_revision.clone(),
+                        premises,
+                        kind: WorldInferenceKind::Dependency,
+                        expires: expires.clone(),
+                        cue,
+                        priority_rank: dep_priority,
+                    },
+                });
+                continue;
+            }
+
+            // C. Imminent Obligation (`PublicCommitment` + matching calendar record on current clock).
+            let oblig_ordered = if a.kind == WorldPremiseKind::PublicCommitment && b.kind.is_calendar() {
+                Some((a, b))
+            } else if b.kind == WorldPremiseKind::PublicCommitment && a.kind.is_calendar() {
+                Some((b, a))
+            } else {
+                None
+            };
+
+            if let Some((comm_rec, cal_rec)) = oblig_ordered {
+                if let Some(ref clk) = input.clock {
+                    let (cal_match, cal_unsup) = calendar_record_matches_clock(cal_rec, clk);
+                    if cal_unsup {
+                        saw_unsupported_clock = true;
+                    }
+                    let comm_due = commitment_matches_clock(comm_rec, clk);
+                    if cal_match && comm_due {
+                        let mut premises = vec![comm_rec.id.clone(), cal_rec.id.clone()];
+                        premises.sort();
+                        let cue = format!(
+                            "临期交汇：{}恰逢{}（具体处置仍待推进）。",
+                            comm_rec.text.trim(),
+                            cal_rec.text.trim()
+                        );
+                        let scope_tag = scope_tag_for(
+                            WorldAudienceScope::Public,
+                            input.scene_place.as_deref(),
+                        );
+                        let dedup_key = build_dedup_key(
+                            WorldInferenceKind::Obligation,
+                            &premises,
+                            &occurrence,
+                            &scope_tag,
+                            &input.branch_origin,
+                            "",
+                        );
+                        provisional.push(ProvisionalEntry {
+                            priority_rank: 2,
+                            premises: premises.clone(),
+                            rule_id: String::new(),
+                            candidate: WorldInferenceCandidate {
+                                dedup_key,
+                                at_node: input.node_id.clone(),
+                                source_revision: input.source_revision.clone(),
+                                premises,
+                                kind: WorldInferenceKind::Obligation,
+                                expires: expires.clone(),
+                                cue,
+                                priority_rank: 2,
+                            },
+                        });
+                    } else {
+                        saw_not_relevant = true;
+                    }
+                } else {
+                    saw_unsupported_clock = true;
+                }
+            }
+        }
+    }
+
+    // 4. W2b Approved Curated Rules (`<= 8` per card, counting toward `<= 32` checked pairs).
+    let mut bounded_rules: Vec<&WorldCuratedRule> = input
+        .curated_rules
+        .iter()
+        .take(WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD)
+        .collect();
+    bounded_rules.sort_by(|a, b| {
+        a.id.cmp(&b.id)
+            .then_with(|| a.premise_a.id.cmp(&b.premise_a.id))
+            .then_with(|| a.premise_b.id.cmp(&b.premise_b.id))
+    });
+
+    let scene_text_lower = input.scene_text.to_ascii_lowercase();
+    let scene_place_lower = input
+        .scene_place
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let committed_record_texts_lower: Vec<String> = bounded_records
+        .iter()
+        .map(|r| r.text.to_ascii_lowercase())
+        .collect();
+    let eligible_texts_lower: Vec<String> = eligible
+        .iter()
+        .map(|r| r.text.to_ascii_lowercase())
+        .collect();
+
+    for rule in bounded_rules {
+        if checked_pairs >= WORLD_INFERENCE_MAX_PAIRS {
+            break;
+        }
+        if !rule.enabled || !rule.approved_by_director {
+            continue;
+        }
+        if rule.scope.audience != WorldAudienceScope::Public {
+            saw_not_visible = true;
+            continue;
+        }
+        if !input.active_card_revision.trim().is_empty()
+            && !rule.card_revision.trim().is_empty()
+            && rule.card_revision.trim() != input.active_card_revision.trim()
+        {
+            continue;
+        }
+        let pa_id = rule.premise_a.id.trim();
+        let pb_id = rule.premise_b.id.trim();
+        let pa_src = rule.premise_a.source_id.trim();
+        let pb_src = rule.premise_b.source_id.trim();
+        let consequence = rule.weakest_consequence.trim();
+        if pa_id.is_empty()
+            || pb_id.is_empty()
+            || pa_src.is_empty()
+            || pb_src.is_empty()
+            || pa_id == pb_id
+            || pa_src == pb_src
+            || consequence.is_empty()
+        {
+            continue;
+        }
+
+        checked_pairs += 1;
+
+        // Counterfactual premise-source activation check: BOTH sources must be active!
+        if let Some(ref active) = active_sources {
+            if !active.contains(pa_src) || !active.contains(pb_src) {
+                saw_not_relevant = true;
+                continue;
+            }
+        }
+
+        // Invalidating evidence check against scene text & committed facts.
+        let invalidated = rule.invalidating_evidence.iter().any(|ev| {
+            let pat = ev.trim().to_ascii_lowercase();
+            if pat.is_empty() {
+                return false;
+            }
+            scene_text_lower.contains(&pat)
+                || committed_record_texts_lower.iter().any(|t| t.contains(&pat))
+        });
+        if invalidated {
+            saw_conflict = true;
+            continue;
+        }
+
+        // Scope place compatibility check.
+        if !places_compatible(rule.scope.place.as_deref(), input.scene_place.as_deref()) {
+            saw_not_relevant = true;
+            continue;
+        }
+
+        // Trigger relevance check (quiet scenes stay quiet when no trigger matches).
+        let trigger_matched = !rule.triggers.is_empty()
+            && rule.triggers.iter().any(|trig| {
+                let t = trig.trim().to_ascii_lowercase();
+                if t.is_empty() {
+                    return false;
+                }
+                scene_text_lower.contains(&t)
+                    || (!scene_place_lower.is_empty() && scene_place_lower.contains(&t))
+                    || eligible_texts_lower.iter().any(|txt| txt.contains(&t))
+            });
+        if !trigger_matched {
+            saw_not_relevant = true;
+            continue;
+        }
+
+        let mut premises = vec![pa_id.to_string(), pb_id.to_string()];
+        premises.sort();
+        let scope_tag = scope_tag_for(rule.scope.audience, rule.scope.place.as_deref());
+        let dedup_key = build_dedup_key(
+            WorldInferenceKind::CuratedRule,
+            &premises,
+            &occurrence,
+            &scope_tag,
+            &input.branch_origin,
+            rule.id.trim(),
+        );
+        provisional.push(ProvisionalEntry {
+            priority_rank: 3,
+            premises: premises.clone(),
+            rule_id: rule.id.trim().to_string(),
+            candidate: WorldInferenceCandidate {
+                dedup_key,
+                at_node: input.node_id.clone(),
+                source_revision: input.source_revision.clone(),
+                premises,
+                kind: WorldInferenceKind::CuratedRule,
+                expires: expires.clone(),
+                cue: consequence.to_string(),
+                priority_rank: 3,
+            },
+        });
+    }
+
+    // 5. Priority sort & deterministic tie-breaking, then retain at most 3 provisional candidates.
+    provisional.sort_by(|a, b| {
+        a.priority_rank
+            .cmp(&b.priority_rank)
+            .then_with(|| a.premises.cmp(&b.premises))
+            .then_with(|| a.rule_id.cmp(&b.rule_id))
+            .then_with(|| a.candidate.dedup_key.cmp(&b.candidate.dedup_key))
+    });
+    let mut seen_dedup = HashSet::new();
+    provisional.retain(|entry| seen_dedup.insert(entry.candidate.dedup_key.clone()));
+    provisional.truncate(WORLD_INFERENCE_MAX_PROVISIONAL);
+    let retained_candidates = provisional.len();
+
+    // 6. Dedup suppression, already-stated check, and hard char/token budget check (emit <= 1).
+    let mut saw_duplicate = false;
+    let mut saw_over_budget = false;
+
+    for entry in provisional {
+        let cand = entry.candidate;
+
+        if input
+            .recent_suppression_keys
+            .iter()
+            .any(|k| k.trim() == cand.dedup_key)
+        {
+            saw_duplicate = true;
+            continue;
+        }
+        if !input.scene_text.trim().is_empty() && input.scene_text.contains(cand.cue.trim()) {
+            saw_duplicate = true;
+            continue;
+        }
+
+        // Hard Unicode scalar value budget — NEVER truncate conditions/negations; omit whole item!
+        let cue_chars = cand.cue.chars().count();
+        if cue_chars == 0 || cue_chars > WORLD_INFERENCE_MAX_CUE_CHARS {
+            saw_over_budget = true;
+            continue;
+        }
+
+        let cue_estimated_tokens = estimate_world_cue_tokens(&cand.cue);
+        if let Some(strict_cap) = input.strict_token_budget {
+            let cap = strict_cap.min(WORLD_INFERENCE_MAX_CUE_TOKENS);
+            if cue_estimated_tokens > cap {
+                saw_over_budget = true;
+                continue;
+            }
+        }
+
+        let diagnostic = WorldInferenceDiagnostic {
+            enabled: true,
+            adopted: true,
+            reason_code: WorldInferenceReasonCode::Adopted,
+            kind: Some(cand.kind),
+            premises: cand.premises.clone(),
+            depth: Some(2),
+            cue_chars: Some(cue_chars),
+            cue_estimated_tokens: Some(cue_estimated_tokens),
+            cue_preview: Some(cand.cue.clone()),
+            inspected_records,
+            checked_pairs,
+            retained_candidates,
+            elapsed_micros: started.elapsed().as_micros() as u64,
+            extra_model_requests: 0,
+        };
+        return WorldInferenceOutput {
+            candidate: Some(cand),
+            diagnostic,
+        };
+    }
+
+    let resolved_blocked_delivery = !resolved_commitments.is_empty()
+        && resolved_commitments.iter().any(|rc| {
+            eligible.iter().any(|e| {
+                matches!(
+                    e.kind,
+                    WorldPremiseKind::DeliveredNews | WorldPremiseKind::DisclosedOutcome
+                ) && records_share_context(rc, e)
+            })
+        });
+
+    let reason_code = if saw_over_budget {
+        WorldInferenceReasonCode::OverBudget
+    } else if saw_duplicate {
+        WorldInferenceReasonCode::Duplicate
+    } else if saw_conflict {
+        WorldInferenceReasonCode::Conflict
+    } else if saw_resolved && (eligible.is_empty() || !saw_not_relevant || resolved_blocked_delivery) {
+        WorldInferenceReasonCode::Resolved
+    } else if saw_not_visible && eligible.is_empty() {
+        WorldInferenceReasonCode::NotVisible
+    } else if saw_unsupported_clock {
+        WorldInferenceReasonCode::UnsupportedClock
+    } else if saw_not_relevant || checked_pairs > 0 {
+        WorldInferenceReasonCode::NotRelevant
+    } else if saw_not_visible {
+        WorldInferenceReasonCode::NotVisible
+    } else {
+        WorldInferenceReasonCode::NoData
+    };
+
+    WorldInferenceOutput {
+        candidate: None,
+        diagnostic: WorldInferenceDiagnostic {
+            enabled: true,
+            adopted: false,
+            reason_code,
+            kind: None,
+            premises: Vec::new(),
+            depth: None,
+            cue_chars: None,
+            cue_estimated_tokens: None,
+            cue_preview: None,
+            inspected_records,
+            checked_pairs,
+            retained_candidates,
+            elapsed_micros: started.elapsed().as_micros() as u64,
+            extra_model_requests: 0,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // -----------------------------------------------------------------------
+    // 1. Calendar Math & Structured Story Clock Tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn gregorian_weekday_proves_fixture_utc_anchors_and_rejects_invalid_dates() {
+        // Verified anchors from THEATER_WORLD_SYSTEM_PLAN.md:
+        // 1602-08-01 = Thursday (4), 1602-09-15 = Sunday (0).
+        assert_eq!(gregorian_weekday(1602, 8, 1), Some(4));
+        assert_eq!(gregorian_weekday(1602, 9, 15), Some(0));
+        // Modern anchor: 1970-01-01 = Thursday (4), 2024-02-29 = Thursday (4), 2026-12-27 = Sunday (0).
+        assert_eq!(gregorian_weekday(1970, 1, 1), Some(4));
+        assert_eq!(gregorian_weekday(2024, 2, 29), Some(4));
+        assert_eq!(gregorian_weekday(2026, 12, 27), Some(0));
+        // Invalid calendar dates return None.
+        assert_eq!(gregorian_weekday(1602, 2, 29), None);
+        assert_eq!(gregorian_weekday(2025, 13, 1), None);
+        assert_eq!(gregorian_weekday(2025, 4, 31), None);
+    }
+
+    #[test]
+    fn extract_structured_story_clock_supports_chinese_containers_leaf_keys_and_vague_safety() {
+        // 1. `世界状态` + `当前时间` ISO date + HH:MM -> verified weekday computed.
+        let stat1 = json!({
+            "世界状态": {
+                "当前时间": "1602-09-15 08:30",
+                "历法": "fixture-utc"
+            }
+        });
+        let c1 = extract_structured_story_clock(Some(&stat1), None).expect("clock1");
+        assert_eq!(c1.calendar, WorldCalendarKind::FixtureUtc);
+        assert_eq!(c1.year, Some(1602));
+        assert_eq!(c1.month, Some(9));
+        assert_eq!(c1.day, Some(15));
+        assert_eq!(c1.weekday, Some(0)); // Sunday!
+        assert_eq!(c1.hour, Some(8));
+        assert_eq!(c1.minute, Some(30));
+
+        // 2. `世界栏` split `年`/`月`/`日` -> 1602-08-01 Thursday!
+        let stat2 = json!({
+            "世界栏": {
+                "年": 1602,
+                "月": 8,
+                "日": 1
+            }
+        });
+        let c2 = extract_structured_story_clock(Some(&stat2), None).expect("clock2");
+        assert_eq!(c2.calendar, WorldCalendarKind::IsoGregorian);
+        assert_eq!(c2.weekday, Some(4)); // Thursday!
+
+        // 3. `时间与轮回` with `第N天` + `傍晚` + `剩余天数` -> NO fabricated hour/minute/weekday!
+        let stat3 = json!({
+            "时间与轮回": {
+                "当前时间": "第3天 傍晚",
+                "剩余天数": 4
+            }
+        });
+        let c3 = extract_structured_story_clock(Some(&stat3), None).expect("clock3");
+        assert_eq!(c3.day_index, Some(3));
+        assert_eq!(c3.vague_label.as_deref(), Some("傍晚"));
+        assert_eq!(c3.hour, None);
+        assert_eq!(c3.minute, None);
+        assert_eq!(c3.weekday, None);
+
+        // 4. `全局信息` with `MM-DD` + `次日` -> retains vague_label without fabricating weekday/minutes.
+        let stat4 = json!({
+            "全局信息": {
+                "日期": "09-15",
+                "时段": "次日"
+            }
+        });
+        let c4 = extract_structured_story_clock(Some(&stat4), None).expect("clock4");
+        assert_eq!(c4.month, Some(9));
+        assert_eq!(c4.day, Some(15));
+        assert_eq!(c4.weekday, None);
+        assert_eq!(c4.hour, None);
+        assert_eq!(c4.minute, None);
+        assert_eq!(c4.vague_label.as_deref(), Some("次日"));
+
+        // 5. `世界信息` with explicit `星期` + MVU `[value, desc]` array wrapper.
+        let stat5 = json!({
+            "世界信息": {
+                "日期": ["星历1602年9月15日", "当前历法日期"],
+                "星期": ["星期四", "周几"]
+            }
+        });
+        let c5 = extract_structured_story_clock(Some(&stat5), None).expect("clock5");
+        assert_eq!(c5.calendar, WorldCalendarKind::Unknown);
+        assert_eq!(c5.month, Some(9));
+        assert_eq!(c5.day, Some(15));
+        assert_eq!(c5.weekday, Some(4)); // explicit weekday preserved!
+
+        // 6. Fantasy calendar without explicit weekday -> weekday stays None (never fabricated).
+        let stat6 = json!({
+            "当前": {
+                "当前时间": "星历1602年9月15日"
+            }
+        });
+        let c6 = extract_structured_story_clock(Some(&stat6), None).expect("clock6");
+        assert_eq!(c6.calendar, WorldCalendarKind::Unknown);
+        assert_eq!(c6.weekday, None);
+
+        // 7. `日程` with `剩余天数` only + `universal_state.scene.time_label` fallback.
+        let stat7 = json!({ "日程": { "剩余天数": 5 } });
+        let c7 = extract_structured_story_clock(Some(&stat7), Some("第12天 18:05")).expect("clock7");
+        assert_eq!(c7.day_index, Some(12));
+        assert_eq!(c7.hour, Some(18));
+        assert_eq!(c7.minute, Some(5));
+
+        // 8. Empty / unrelated stat_data returns None (never wall-clock).
+        let stat8 = json!({ "世界": { "天气": "微风" } });
+        assert_eq!(extract_structured_story_clock(Some(&stat8), None), None);
+        assert_eq!(extract_structured_story_clock(None, None), None);
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Fixture 1: Sep 15 Festival + Sunday Service + Private Monthly Review
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn fixture1_festival_sunday_coincidence_excludes_private_review_and_passes_ablation() {
+        let clock = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1602-09-15", "历法": "fixture-utc" } })),
+            None,
+        )
+        .expect("1602-09-15 clock");
+        assert_eq!(clock.weekday, Some(0)); // Sunday
+
+        let festival = WorldPremiseRecord {
+            id: "p_festival_sep15".into(),
+            source_id: "lore_festival".into(),
+            source_revision: "rev1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            month: Some(9),
+            day: Some(15),
+            weekday: None,
+            resolved: false,
+            text: "9月15日公祭开市".into(),
+        };
+        let service = WorldPremiseRecord {
+            id: "p_sunday_service".into(),
+            source_id: "lore_church".into(),
+            source_revision: "rev1".into(),
+            kind: WorldPremiseKind::WeeklyWeekday,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            month: None,
+            day: None,
+            weekday: Some(0),
+            resolved: false,
+            text: "周日主日礼拜".into(),
+        };
+        let private_review = WorldPremiseRecord {
+            id: "p_private_review_15".into(),
+            source_id: "secret_steward_ledger".into(),
+            source_revision: "rev1".into(),
+            kind: WorldPremiseKind::MonthlyDay,
+            audience: WorldAudienceScope::Restricted,
+            disclosed_to: vec!["steward".into()],
+            place: None,
+            entity_ids: Vec::new(),
+            month: None,
+            day: Some(15),
+            weekday: None,
+            resolved: false,
+            text: "每月15日密室审账".into(),
+        };
+
+        // (a) Full fixture with `restricted_perspective = false`: private review MUST still be excluded pre-pairing!
+        let input_all = WorldInferenceInput {
+            enabled: true,
+            node_id: "node_1".into(),
+            branch_origin: "root".into(),
+            source_revision: "rev1".into(),
+            clock: Some(clock.clone()),
+            scene_place: Some("港城广场".into()),
+            scene_text: "晨钟敲响，街道渐渐热闹起来。".into(),
+            audience_actor_keys: vec!["player".into(), "npc_guard".into()],
+            restricted_perspective: false,
+            records: vec![private_review.clone(), service.clone(), festival.clone()],
+            ..Default::default()
+        };
+        let out_all = evaluate_world_inference(&input_all);
+        assert!(out_all.diagnostic.adopted);
+        assert_eq!(out_all.diagnostic.reason_code, WorldInferenceReasonCode::Adopted);
+        assert_eq!(out_all.diagnostic.extra_model_requests, 0);
+        let cand_all = out_all.candidate.expect("coincidence candidate");
+        assert_eq!(cand_all.kind, WorldInferenceKind::Coincidence);
+        assert_eq!(
+            cand_all.premises,
+            vec!["p_festival_sep15".to_string(), "p_sunday_service".to_string()]
+        );
+        assert!(!cand_all.cue.contains("密室审账"));
+        assert!(cand_all.cue.contains("未确认重叠"));
+
+        // (b) Remove private review -> exact same public coincidence survives!
+        let mut input_no_review = input_all.clone();
+        input_no_review.records = vec![festival.clone(), service.clone()];
+        let out_no_review = evaluate_world_inference(&input_no_review);
+        assert_eq!(out_no_review.candidate, Some(cand_all.clone()));
+
+        // (c) Deterministic ordering: reversing records yields exact same output!
+        let mut input_reversed = input_no_review.clone();
+        input_reversed.records.reverse();
+        assert_eq!(evaluate_world_inference(&input_reversed).candidate, Some(cand_all));
+
+        // (d) Counterfactual ablation: remove festival -> service alone + private review cannot pair!
+        let mut input_no_festival = input_all.clone();
+        input_no_festival.records = vec![service.clone(), private_review.clone()];
+        let out_no_festival = evaluate_world_inference(&input_no_festival);
+        assert!(!out_no_festival.diagnostic.adopted);
+        assert!(out_no_festival.candidate.is_none());
+
+        // (e) Anti-self-pairing: two copies from the same source_id do NOT qualify!
+        let mut service_dup = service.clone();
+        service_dup.id = "p_sunday_service_copy".into();
+        let mut input_self_pair = input_all;
+        input_self_pair.records = vec![service, service_dup];
+        let out_self = evaluate_world_inference(&input_self_pair);
+        assert!(!out_self.diagnostic.adopted);
+        assert!(out_self.candidate.is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. Fixture 2: Shortage + Lender Delivery Gating + Closed Debt Branch
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn fixture2_shortage_lender_delivery_gating_and_closed_debt_branch() {
+        let shortage = WorldPremiseRecord {
+            id: "p_grain_shortage".into(),
+            source_id: "mvu_supplier_stock".into(),
+            source_revision: "rev2".into(),
+            kind: WorldPremiseKind::ResourceShortage,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: vec!["supplier_a".into(), "grain".into()],
+            month: None,
+            day: None,
+            weekday: None,
+            resolved: false,
+            text: "供应商库房出现谷物短缺".into(),
+        };
+        let active_supply_contract = WorldPremiseRecord {
+            id: "p_supply_contract".into(),
+            source_id: "univ_supply_contract".into(),
+            source_revision: "rev2".into(),
+            kind: WorldPremiseKind::PublicCommitment,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: vec!["supplier_a".into(), "grain".into()],
+            month: None,
+            day: None,
+            weekday: None,
+            resolved: false,
+            text: "供货合约仍处于履行期".into(),
+        };
+        let lender_debt = WorldPremiseRecord {
+            id: "p_lender_debt".into(),
+            source_id: "univ_lender_debt".into(),
+            source_revision: "rev2".into(),
+            kind: WorldPremiseKind::PublicCommitment,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: vec!["lender_b".into(), "supplier_a".into()],
+            month: None,
+            day: None,
+            weekday: None,
+            resolved: false,
+            text: "放贷人持有未结清借款".into(),
+        };
+        let delivered_report = WorldPremiseRecord {
+            id: "p_report_delivered".into(),
+            source_id: "news_courier_log".into(),
+            source_revision: "rev2".into(),
+            kind: WorldPremiseKind::DeliveredNews,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: vec!["lender_b".into()],
+            month: None,
+            day: None,
+            weekday: None,
+            resolved: false,
+            text: "短缺消息已送达放贷人".into(),
+        };
+
+        // (a) Without delivery -> NO lender cue!
+        let input_no_delivery = WorldInferenceInput {
+            enabled: true,
+            node_id: "n_no_deliv".into(),
+            branch_origin: "b_main".into(),
+            source_revision: "rev2".into(),
+            records: vec![
+                shortage.clone(),
+                active_supply_contract.clone(),
+                lender_debt.clone(),
+            ],
+            ..Default::default()
+        };
+        let out_no_deliv = evaluate_world_inference(&input_no_delivery);
+        assert!(!out_no_deliv.diagnostic.adopted);
+        assert!(out_no_deliv.candidate.is_none());
+
+        // (b) With delivery + open debt -> eligible Dependency cue!
+        let input_with_delivery = WorldInferenceInput {
+            records: vec![
+                shortage.clone(),
+                active_supply_contract.clone(),
+                lender_debt.clone(),
+                delivered_report.clone(),
+            ],
+            ..input_no_delivery.clone()
+        };
+        let out_with_deliv = evaluate_world_inference(&input_with_delivery);
+        assert!(out_with_deliv.diagnostic.adopted);
+        let cand = out_with_deliv.candidate.expect("dependency candidate");
+        assert_eq!(cand.kind, WorldInferenceKind::Dependency);
+        assert!(cand.premises.contains(&"p_report_delivered".to_string()));
+        assert!(cand.premises.contains(&"p_lender_debt".to_string()));
+
+        // (c) Closed debt branch (debt resolved = true, supply contract still active) -> lender cue disappears!
+        let mut closed_debt = lender_debt;
+        closed_debt.resolved = true;
+        let input_closed_debt = WorldInferenceInput {
+            node_id: "n_closed_debt".into(),
+            branch_origin: "b_closed".into(),
+            records: vec![shortage, active_supply_contract, closed_debt, delivered_report],
+            ..input_no_delivery
+        };
+        let out_closed = evaluate_world_inference(&input_closed_debt);
+        assert!(!out_closed.diagnostic.adopted);
+        assert!(out_closed.candidate.is_none());
+        assert_eq!(out_closed.diagnostic.reason_code, WorldInferenceReasonCode::Resolved);
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. Fixture 3: 500-Year War + Longevity Historian Curated Rule
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn fixture3_curated_war_longevity_rule_ablation_and_invalidation() {
+        let rule = WorldCuratedRule {
+            id: "rule_war_witness".into(),
+            card_revision: "card_v1".into(),
+            title: "五百年战史与长寿证人".into(),
+            premise_a: WorldCuratedPremise {
+                id: "p_war_500y".into(),
+                source_id: "lore_war_500y".into(),
+                text: "大战距今五百年，已超出凡人记忆范围".into(),
+            },
+            premise_b: WorldCuratedPremise {
+                id: "p_longevity_folk".into(),
+                source_id: "lore_longevity".into(),
+                text: "长寿族群中仍有五百岁以上的在世者".into(),
+            },
+            scope: WorldCuratedRuleScope {
+                audience: WorldAudienceScope::Public,
+                place: Some("档案馆".into()),
+                era: None,
+            },
+            triggers: vec!["大战".into(), "史官".into(), "档案".into()],
+            weakest_consequence: "史官核对五百年前战史时，理论上可能寻找长寿族群亲历者（具体证人是否存在仍未知）。".into(),
+            invalidating_evidence: vec!["长寿族群已绝迹".into(), "亲历者均已离世".into()],
+            enabled: true,
+            approved_by_director: true,
+        };
+
+        let base_input = WorldInferenceInput {
+            enabled: true,
+            node_id: "n_archive_1".into(),
+            branch_origin: "root".into(),
+            source_revision: "card_v1".into(),
+            scene_place: Some("王都档案馆".into()),
+            scene_text: "史官翻阅着五百年前大战的残缺档案。".into(),
+            curated_rules: vec![rule.clone()],
+            active_card_revision: "card_v1".into(),
+            active_source_ids: vec!["lore_war_500y".into(), "lore_longevity".into()],
+            ..Default::default()
+        };
+
+        // (a) Both sources active + director approved + trigger matched -> Adopted!
+        let out_ok = evaluate_world_inference(&base_input);
+        assert!(out_ok.diagnostic.adopted);
+        let cand = out_ok.candidate.expect("curated candidate");
+        assert_eq!(cand.kind, WorldInferenceKind::CuratedRule);
+        assert_eq!(
+            cand.premises,
+            vec!["p_longevity_folk".to_string(), "p_war_500y".to_string()]
+        );
+
+        // (b) Counterfactual ablation: remove longevity premise source -> cue disappears!
+        let mut input_no_longevity = base_input.clone();
+        input_no_longevity.active_source_ids = vec!["lore_war_500y".into()];
+        let out_ablation = evaluate_world_inference(&input_no_longevity);
+        assert!(!out_ablation.diagnostic.adopted);
+        assert!(out_ablation.candidate.is_none());
+
+        // (c) Invalidating evidence present in scene -> Conflict, cue disappears!
+        let mut input_invalidated = base_input.clone();
+        input_invalidated.scene_text = "史官合上档案叹息：长寿族群已绝迹，再无口述可查。".into();
+        let out_inv = evaluate_world_inference(&input_invalidated);
+        assert!(!out_inv.diagnostic.adopted);
+        assert!(out_inv.candidate.is_none());
+        assert_eq!(out_inv.diagnostic.reason_code, WorldInferenceReasonCode::Conflict);
+
+        // (d) Unapproved rule never fires!
+        let mut unapproved_rule = rule;
+        unapproved_rule.approved_by_director = false;
+        let mut input_unapproved = base_input;
+        input_unapproved.curated_rules = vec![unapproved_rule];
+        let out_unapproved = evaluate_world_inference(&input_unapproved);
+        assert!(!out_unapproved.diagnostic.adopted);
+        assert!(out_unapproved.candidate.is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. Fixture 4: Quiet Control, Leaf-Free Dedup, Bounds (24/32/3/1/64), Budget (120)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn fixture4_quiet_control_leaf_free_dedup_bounds_and_hard_budget() {
+        // (a) Disabled short-circuits cleanly.
+        let out_disabled = evaluate_world_inference(&WorldInferenceInput::default());
+        assert!(!out_disabled.diagnostic.enabled);
+        assert!(!out_disabled.diagnostic.adopted);
+        assert_eq!(out_disabled.diagnostic.reason_code, WorldInferenceReasonCode::Disabled);
+        assert_eq!(out_disabled.diagnostic.extra_model_requests, 0);
+
+        // (b) Quiet control with non-matching triggers -> no projection.
+        let quiet_input = WorldInferenceInput {
+            enabled: true,
+            node_id: "n_quiet".into(),
+            branch_origin: "root".into(),
+            scene_place: Some("旅店房间".into()),
+            scene_text: "夜雨轻轻敲打窗棂，桌上的红茶还冒着微温的热气。".into(),
+            curated_rules: vec![WorldCuratedRule {
+                id: "rule_quiet".into(),
+                card_revision: "v1".into(),
+                title: "港务管制".into(),
+                premise_a: WorldCuratedPremise {
+                    id: "pa".into(),
+                    source_id: "sa".into(),
+                    text: "A".into(),
+                },
+                premise_b: WorldCuratedPremise {
+                    id: "pb".into(),
+                    source_id: "sb".into(),
+                    text: "B".into(),
+                },
+                scope: WorldCuratedRuleScope {
+                    audience: WorldAudienceScope::Public,
+                    place: Some("码头".into()),
+                    era: None,
+                },
+                triggers: vec!["港口".into(), "货船".into()],
+                weakest_consequence: "码头入夜后暂停卸货。".into(),
+                invalidating_evidence: Vec::new(),
+                enabled: true,
+                approved_by_director: true,
+            }],
+            active_card_revision: "v1".into(),
+            ..Default::default()
+        };
+        let out_quiet = evaluate_world_inference(&quiet_input);
+        assert!(!out_quiet.diagnostic.adopted);
+        assert!(out_quiet.candidate.is_none());
+
+        // (c) Leaf-free dedup across adjacent leaf nodes + FIFO 64 suppression cap.
+        let mut dedup_input = WorldInferenceInput {
+            enabled: true,
+            node_id: "leaf_1".into(),
+            branch_origin: "branch_alpha".into(),
+            source_revision: "r1".into(),
+            clock: extract_structured_story_clock(
+                Some(&json!({ "世界": { "当前时间": "1602-09-15" } })),
+                None,
+            ),
+            records: vec![
+                WorldPremiseRecord {
+                    id: "p_a".into(),
+                    source_id: "src_a".into(),
+                    source_revision: "r1".into(),
+                    kind: WorldPremiseKind::AnnualDate,
+                    audience: WorldAudienceScope::Public,
+                    disclosed_to: Vec::new(),
+                    place: None,
+                    entity_ids: Vec::new(),
+                    month: Some(9),
+                    day: Some(15),
+                    weekday: None,
+                    resolved: false,
+                    text: "公祭开市".into(),
+                },
+                WorldPremiseRecord {
+                    id: "p_b".into(),
+                    source_id: "src_b".into(),
+                    source_revision: "r1".into(),
+                    kind: WorldPremiseKind::WeeklyWeekday,
+                    audience: WorldAudienceScope::Public,
+                    disclosed_to: Vec::new(),
+                    place: None,
+                    entity_ids: Vec::new(),
+                    month: None,
+                    day: None,
+                    weekday: Some(0),
+                    resolved: false,
+                    text: "周日礼拜".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let first = evaluate_world_inference(&dedup_input);
+        let first_cand = first.candidate.expect("first leaf adopted");
+        assert!(
+            !first_cand.dedup_key.contains("leaf_1"),
+            "dedup_key must be leaf-free: {}",
+            first_cand.dedup_key
+        );
+
+        let mut suppression = Vec::new();
+        push_world_suppression_key(&mut suppression, first_cand.dedup_key.clone());
+        dedup_input.node_id = "leaf_2".into();
+        dedup_input.recent_suppression_keys = suppression.clone();
+        let second = evaluate_world_inference(&dedup_input);
+        assert!(!second.diagnostic.adopted);
+        assert_eq!(second.diagnostic.reason_code, WorldInferenceReasonCode::Duplicate);
+
+        // FIFO suppression key cap <= 64.
+        for i in 0..80 {
+            push_world_suppression_key(&mut suppression, format!("k_{i}"));
+        }
+        assert_eq!(suppression.len(), WORLD_INFERENCE_MAX_SUPPRESSION_KEYS);
+        assert_eq!(suppression.first().map(String::as_str), Some("k_16"));
+        assert_eq!(suppression.last().map(String::as_str), Some("k_79"));
+
+        // (d) Hard bounds: 40 records + 12 curated rules -> inspected <= 24, pairs <= 32, retained <= 3, emitted <= 1.
+        let many_records: Vec<WorldPremiseRecord> = (0..40)
+            .map(|i| WorldPremiseRecord {
+                id: format!("r_{i:02}"),
+                source_id: format!("s_{i:02}"),
+                source_revision: "r1".into(),
+                kind: WorldPremiseKind::AnnualDate,
+                audience: WorldAudienceScope::Public,
+                disclosed_to: Vec::new(),
+                place: None,
+                entity_ids: Vec::new(),
+                month: Some(9),
+                day: Some(15),
+                weekday: None,
+                resolved: false,
+                text: format!("节令规则{i}"),
+            })
+            .collect();
+        let many_rules: Vec<WorldCuratedRule> = (0..12)
+            .map(|i| WorldCuratedRule {
+                id: format!("cr_{i:02}"),
+                card_revision: "r1".into(),
+                title: format!("规则{i}"),
+                premise_a: WorldCuratedPremise {
+                    id: format!("cpa_{i}"),
+                    source_id: format!("csa_{i}"),
+                    text: "A".into(),
+                },
+                premise_b: WorldCuratedPremise {
+                    id: format!("cpb_{i}"),
+                    source_id: format!("csb_{i}"),
+                    text: "B".into(),
+                },
+                scope: WorldCuratedRuleScope::default(),
+                triggers: vec!["集市".into()],
+                weakest_consequence: format!("集市观察{i}。"),
+                invalidating_evidence: Vec::new(),
+                enabled: true,
+                approved_by_director: true,
+            })
+            .collect();
+        assert_eq!(
+            sanitize_world_curated_rules(many_rules.clone()).len(),
+            WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD
+        );
+
+        let bounded_out = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_bound".into(),
+            branch_origin: "root".into(),
+            source_revision: "r1".into(),
+            clock: dedup_input.clock.clone(),
+            scene_text: "集市人流如织。".into(),
+            records: many_records,
+            curated_rules: many_rules,
+            active_card_revision: "r1".into(),
+            ..Default::default()
+        });
+        assert!(bounded_out.diagnostic.inspected_records <= WORLD_INFERENCE_MAX_RECORDS);
+        assert!(bounded_out.diagnostic.checked_pairs <= WORLD_INFERENCE_MAX_PAIRS);
+        assert!(bounded_out.diagnostic.retained_candidates <= WORLD_INFERENCE_MAX_PROVISIONAL);
+        assert!(bounded_out.candidate.is_some());
+
+        // (e) Hard 120 Unicode scalar budget & strict_token_budget: omit whole item, NEVER truncate!
+        let oversized_cue: String = "这是一条超过一百二十个字符上限的推演条件且包含不可截断的否定限制".repeat(5);
+        assert!(oversized_cue.chars().count() > WORLD_INFERENCE_MAX_CUE_CHARS);
+        let oversized_out = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_over".into(),
+            branch_origin: "root".into(),
+            scene_text: "测试预算触发".into(),
+            curated_rules: vec![WorldCuratedRule {
+                id: "rule_over".into(),
+                card_revision: "v1".into(),
+                title: "超长规则".into(),
+                premise_a: WorldCuratedPremise {
+                    id: "pa".into(),
+                    source_id: "sa".into(),
+                    text: "A".into(),
+                },
+                premise_b: WorldCuratedPremise {
+                    id: "pb".into(),
+                    source_id: "sb".into(),
+                    text: "B".into(),
+                },
+                scope: WorldCuratedRuleScope::default(),
+                triggers: vec!["预算".into()],
+                weakest_consequence: oversized_cue,
+                invalidating_evidence: Vec::new(),
+                enabled: true,
+                approved_by_director: true,
+            }],
+            active_card_revision: "v1".into(),
+            ..Default::default()
+        });
+        assert!(!oversized_out.diagnostic.adopted);
+        assert!(oversized_out.candidate.is_none());
+        assert_eq!(
+            oversized_out.diagnostic.reason_code,
+            WorldInferenceReasonCode::OverBudget
+        );
+
+        // Strict token budget also omits whole item cleanly.
+        let mut token_capped = dedup_input;
+        token_capped.recent_suppression_keys.clear();
+        token_capped.strict_token_budget = Some(8);
+        let token_out = evaluate_world_inference(&token_capped);
+        assert!(!token_out.diagnostic.adopted);
+        assert!(token_out.candidate.is_none());
+        assert_eq!(
+            token_out.diagnostic.reason_code,
+            WorldInferenceReasonCode::OverBudget
+        );
+    }
+
+    #[test]
+    fn world_inference_dto_wire_serde_matches_camel_case_and_snake_case_contract() {
+        let diag = WorldInferenceDiagnostic {
+            enabled: true,
+            adopted: true,
+            reason_code: WorldInferenceReasonCode::Adopted,
+            kind: Some(WorldInferenceKind::CuratedRule),
+            premises: vec!["p_a".into(), "p_b".into()],
+            depth: Some(2),
+            cue_chars: Some(24),
+            cue_estimated_tokens: Some(30),
+            cue_preview: Some("观察提示".into()),
+            inspected_records: 4,
+            checked_pairs: 2,
+            retained_candidates: 1,
+            elapsed_micros: 120,
+            extra_model_requests: 0,
+        };
+        let v = serde_json::to_value(&diag).unwrap();
+        assert_eq!(v["reasonCode"], "adopted");
+        assert_eq!(v["kind"], "curated_rule");
+        assert_eq!(v["cueChars"], 24);
+        assert_eq!(v["cueEstimatedTokens"], 30);
+        assert_eq!(v["cuePreview"], "观察提示");
+        assert_eq!(v["inspectedRecords"], 4);
+        assert_eq!(v["checkedPairs"], 2);
+        assert_eq!(v["retainedCandidates"], 1);
+        assert_eq!(v["elapsedMicros"], 120);
+        assert_eq!(v["extraModelRequests"], 0);
+
+        let rule = WorldCuratedRule {
+            id: "r1".into(),
+            card_revision: "rev1".into(),
+            title: "T".into(),
+            premise_a: WorldCuratedPremise {
+                id: "pa".into(),
+                source_id: "sa".into(),
+                text: "A".into(),
+            },
+            premise_b: WorldCuratedPremise {
+                id: "pb".into(),
+                source_id: "sb".into(),
+                text: "B".into(),
+            },
+            scope: WorldCuratedRuleScope {
+                audience: WorldAudienceScope::Public,
+                place: Some("港城".into()),
+                era: None,
+            },
+            triggers: vec!["港口".into()],
+            weakest_consequence: "弱结论".into(),
+            invalidating_evidence: vec!["失效条件".into()],
+            enabled: true,
+            approved_by_director: true,
+        };
+        let rv = serde_json::to_value(&rule).unwrap();
+        assert_eq!(rv["cardRevision"], "rev1");
+        assert_eq!(rv["premiseA"]["sourceId"], "sa");
+        assert_eq!(rv["premiseB"]["sourceId"], "sb");
+        assert_eq!(rv["scope"]["audience"], "public");
+        assert_eq!(rv["weakestConsequence"], "弱结论");
+        assert_eq!(rv["invalidatingEvidence"][0], "失效条件");
+        assert_eq!(rv["approvedByDirector"], true);
+    }
+}

@@ -382,6 +382,66 @@ export interface PromptPrefixDiff {
   currSnippet?: string;
 }
 
+export const WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD = 8;
+
+export type WorldAudienceScope = "public" | "restricted";
+
+export interface WorldCuratedPremise {
+  id: string;
+  sourceId: string;
+  text: string;
+}
+
+export interface WorldCuratedRuleScope {
+  audience: WorldAudienceScope;
+  place?: string;
+  era?: string;
+}
+
+export interface WorldCuratedRule {
+  id: string;
+  cardRevision: string;
+  title: string;
+  premiseA: WorldCuratedPremise;
+  premiseB: WorldCuratedPremise;
+  scope: WorldCuratedRuleScope;
+  triggers: string[];
+  weakestConsequence: string;
+  invalidatingEvidence: string[];
+  enabled: boolean;
+  approvedByDirector: boolean;
+}
+
+export type WorldInferenceReasonCode =
+  | "disabled"
+  | "no_data"
+  | "unsupported_clock"
+  | "not_relevant"
+  | "resolved"
+  | "not_visible"
+  | "duplicate"
+  | "over_budget"
+  | "unsafe_position"
+  | "conflict"
+  | "adopted";
+
+export interface WorldInferenceDiagnostic {
+  enabled: boolean;
+  adopted: boolean;
+  reasonCode: WorldInferenceReasonCode;
+  kind?: string;
+  premises: string[];
+  depth?: number;
+  cueChars?: number;
+  cueEstimatedTokens?: number;
+  cuePreview?: string;
+  inspectedRecords: number;
+  checkedPairs: number;
+  retainedCandidates: number;
+  elapsedMicros: number;
+  extraModelRequests: number;
+}
+
 export interface TheaterPromptAssemblyTrace {
   presetId: string;
   presetName: string;
@@ -398,6 +458,7 @@ export interface TheaterPromptAssemblyTrace {
   dispatchedMessages?: PromptTraceMessage[];
   dispatchedMeta?: PromptDispatchedMeta;
   prefixDiff?: PromptPrefixDiff;
+  worldInferenceTrace?: WorldInferenceDiagnostic;
 }
 
 export type PromptAssemblyTrace = TheaterPromptAssemblyTrace;
@@ -1380,6 +1441,7 @@ export interface TheaterSession {
   personaAnalyzerConfig?: TheaterPersonaAnalyzerConfig | null;
   branchPersonaDossiers?: Record<string, TheaterBranchPersonaState>;
   mindJournalSummary?: TheaterMindJournalSummary;
+  worldInferenceEnabled?: boolean;
   universalStatusConfig?: TheaterUniversalStatusConfig | null;
   branchUniversalStates?: Record<string, TheaterUniversalWorldState>;
   compaction?: TheaterCompactionSettings;
@@ -1643,6 +1705,7 @@ export interface TheaterStateSnapshot {
     string,
     string | { personaId?: string | null; userNameOverride?: string | null } | null | undefined
   >;
+  cardWorldInferenceRules?: Record<string, WorldCuratedRule[]>;
   injectTypographyGuide?: boolean;
   subscriptions?: TheaterAssetSubscription[];
   activeAudioSurface?: string | null;
@@ -2639,6 +2702,85 @@ export const theaterApi = {
       presetId?: string | null;
       cardPresetPrefs?: Record<string, string>;
     }>(cardId, presetId),
+  setCardPersonaPref: async (params: {
+    cardId: string;
+    personaId?: string | null;
+    userNameOverride?: string | null;
+    clear?: boolean;
+    applyToSessionId?: string | null;
+  }): Promise<{
+    ok?: boolean;
+    cardId: string;
+    personaId?: string | null;
+    userNameOverride?: string | null;
+    cardPersonaPrefs?: Record<
+      string,
+      string | { personaId?: string | null; userNameOverride?: string | null } | null | undefined
+    >;
+    session?: TheaterSession | null;
+  }> => {
+    const res = await commandBus.theaterSetCardPersonaPref<{
+      ok?: boolean;
+      cardId: string;
+      personaId?: string | null;
+      userNameOverride?: string | null;
+      cardPersonaPrefs?: Record<
+        string,
+        string | { personaId?: string | null; userNameOverride?: string | null } | null | undefined
+      >;
+      session?: TheaterSession | null;
+    }>(params);
+    if (res && typeof res === "object" && res.session) {
+      return { ...res, session: hydrateDerivedSessionTurns(res.session) };
+    }
+    return res;
+  },
+  updateWorldInference: async (params: {
+    sessionId: string;
+    enabled: boolean;
+  }): Promise<{ ok: boolean; session?: TheaterSession; worldInferenceEnabled: boolean }> => {
+    const raw = await commandBus.theaterUpdateWorldInference<
+      | { ok?: boolean; session?: TheaterSession; worldInferenceEnabled?: boolean }
+      | TheaterSession
+    >(params);
+    if (raw && typeof raw === "object" && "session" in raw && raw.session) {
+      const hydrated = hydrateDerivedSessionTurns(raw.session);
+      return {
+        ok: raw.ok ?? true,
+        session: hydrated,
+        worldInferenceEnabled:
+          typeof raw.worldInferenceEnabled === "boolean"
+            ? raw.worldInferenceEnabled
+            : Boolean(hydrated.worldInferenceEnabled),
+      };
+    }
+    if (raw && typeof raw === "object" && "id" in raw && "cardId" in raw) {
+      const hydrated = hydrateDerivedSessionTurns(raw as TheaterSession);
+      return {
+        ok: true,
+        session: hydrated,
+        worldInferenceEnabled: Boolean(hydrated.worldInferenceEnabled),
+      };
+    }
+    const obj = raw as { ok?: boolean; worldInferenceEnabled?: boolean } | null | undefined;
+    return {
+      ok: obj?.ok ?? true,
+      worldInferenceEnabled:
+        typeof obj?.worldInferenceEnabled === "boolean"
+          ? obj.worldInferenceEnabled
+          : params.enabled,
+    };
+  },
+  setCardWorldRules: (params: { cardId: string; rules: WorldCuratedRule[] }) =>
+    commandBus.theaterSetCardWorldRules<{
+      ok?: boolean;
+      cardId: string;
+      rules: WorldCuratedRule[];
+      cardWorldInferenceRules?: Record<string, WorldCuratedRule[]>;
+    }>({
+      cardId: params.cardId,
+      rules: params.rules.slice(0, WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD),
+    }),
   setTypographyGuide: (enabled: boolean) =>
     commandBus.setTheaterTypographyGuide<{ injectTypographyGuide: boolean }>(enabled),
   acquireAudioLease: () => commandBus.manageTheaterAudioLease("acquire"),
