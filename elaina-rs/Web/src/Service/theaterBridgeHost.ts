@@ -653,9 +653,19 @@ export function purgeSandboxProxyCache(): Promise<number> {
   return commandBus.purgeSandboxProxyCache();
 }
 
+export interface WorldInfoEntriesLoadedHookPayload {
+  globalLore?: Array<Record<string, unknown>>;
+  characterLore?: Array<Record<string, unknown>>;
+  chatLore?: Array<Record<string, unknown>>;
+  personaLore?: Array<Record<string, unknown>>;
+}
+
 type PromptReadyInterceptor = (payload: {
   chat: Array<Record<string, unknown>>;
   dryRun?: boolean;
+  phase?: "all" | "worldinfo_only" | "prompt_ready";
+  worldInfoEntries?: WorldInfoEntriesLoadedHookPayload;
+  timeoutMs?: number;
 }) => Promise<Array<Record<string, unknown>>>;
 
 interface ScopedPromptReadyInterceptor {
@@ -839,16 +849,89 @@ export function registerSessionPromptReadyInterceptor(
   };
 }
 
+export function hasSessionPromptReadyInterceptors(sessionId?: string | null): boolean {
+  const targetSessionId = normalizeSessionKey(sessionId);
+  for (const entry of promptReadyInterceptors) {
+    if (targetSessionId) {
+      if (entry.sessionId !== null && entry.sessionId === targetSessionId) return true;
+    } else if (entry.sessionId === null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Dispatches only the `WORLDINFO_ENTRIES_LOADED` hook (`phase: "worldinfo_only"`) to active
+ * session script hosts BEFORE SPreset request processing, leaving widget prompt injections
+ * and `CHAT_COMPLETION_PROMPT_READY` for the post-SPreset `dispatchSessionPromptReady` pass.
+ */
+export async function dispatchSessionWorldInfoLoaded(
+  messages: Array<Record<string, unknown>>,
+  worldInfoEntries: WorldInfoEntriesLoadedHookPayload | undefined,
+  timeoutMs = 2500,
+  sessionId?: string | null,
+): Promise<Array<Record<string, unknown>>> {
+  if (!worldInfoEntries) return messages;
+  const targetSessionId = normalizeSessionKey(sessionId);
+  const matched = Array.from(promptReadyInterceptors).filter((entry) => {
+    if (targetSessionId) {
+      return entry.sessionId !== null && entry.sessionId === targetSessionId;
+    }
+    return entry.sessionId === null;
+  });
+  if (matched.length === 0) return messages;
+
+  let current = messages;
+  for (const { interceptor: fn } of matched) {
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const timeoutPromise = new Promise<Array<Record<string, unknown>>>((resolve) => {
+        timerId = setTimeout(() => {
+          timerId = null;
+          resolve(current);
+        }, timeoutMs);
+      });
+      const next = await Promise.race([
+        fn({
+          chat: current,
+          dryRun: false,
+          phase: "worldinfo_only",
+          worldInfoEntries,
+          timeoutMs: Math.max(50, timeoutMs - 200),
+        }),
+        timeoutPromise,
+      ]);
+      if (Array.isArray(next) && next.length > 0) {
+        current = next;
+      }
+    } catch {
+      // keep previous messages on timeout/error
+    } finally {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+    }
+  }
+  return current;
+}
+
 /**
  * Sequentially applies host-relayed widget `injectPrompts`/`setExtensionPrompt` entries and
- * dispatches `CHAT_COMPLETION_PROMPT_READY` / `CHAT_COMPLETION_SETTINGS_READY` to active
- * isolated session script hosts before `sendTurn`, allowing both inline card widgets and
- * `tavern_helper.scripts` to inspect or mutate outgoing `messages[]` within a bounded timeout.
+ * dispatches `WORLDINFO_ENTRIES_LOADED` (unless `phase === "prompt_ready"`),
+ * `CHAT_COMPLETION_PROMPT_READY`, `GENERATE_AFTER_DATA`, and `CHAT_COMPLETION_SETTINGS_READY`
+ * to active isolated session script hosts before `sendTurn`, allowing both inline card widgets
+ * and `tavern_helper.scripts` to inspect or mutate outgoing `messages[]` within a bounded timeout.
  */
 export async function dispatchSessionPromptReady(
   messages: Array<Record<string, unknown>>,
   timeoutMs = 2500,
   sessionId?: string | null,
+  options?: {
+    worldInfoEntries?: WorldInfoEntriesLoadedHookPayload;
+    phase?: "all" | "prompt_ready";
+  },
 ): Promise<Array<Record<string, unknown>>> {
   const targetSessionId = normalizeSessionKey(sessionId);
   const matched = Array.from(promptReadyInterceptors).filter((entry) => {
@@ -871,17 +954,25 @@ export async function dispatchSessionPromptReady(
   });
 
   if (matched.length === 0) return current;
+  const phase = options?.phase ?? "all";
+  const worldInfoEntries = phase === "prompt_ready" ? undefined : options?.worldInfoEntries;
   for (const { interceptor: fn } of matched) {
-    let timerId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     try {
       const timeoutPromise = new Promise<Array<Record<string, unknown>>>((resolve) => {
-        timerId = window.setTimeout(() => {
+        timerId = setTimeout(() => {
           timerId = null;
           resolve(current);
         }, timeoutMs);
       });
       const next = await Promise.race([
-        fn({ chat: current, dryRun: false }),
+        fn({
+          chat: current,
+          dryRun: false,
+          phase,
+          ...(worldInfoEntries ? { worldInfoEntries } : {}),
+          timeoutMs: Math.max(50, timeoutMs - 200),
+        }),
         timeoutPromise,
       ]);
       if (Array.isArray(next) && next.length > 0) {
@@ -891,7 +982,7 @@ export async function dispatchSessionPromptReady(
       // keep previous messages on timeout/error
     } finally {
       if (timerId !== null) {
-        window.clearTimeout(timerId);
+        clearTimeout(timerId);
         timerId = null;
       }
     }

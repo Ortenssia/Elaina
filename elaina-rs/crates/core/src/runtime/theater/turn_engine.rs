@@ -808,6 +808,13 @@ impl TheaterManager {
             fp_model,
             &effective_user_text,
         );
+        let world_info_loaded = build_worldinfo_entries_loaded_payload(
+            &card,
+            &worldbooks,
+            &session,
+            &assembled.rendered_lorebook_hits,
+        );
+
         let prepare_token = self.store_prepared_turn(CachedPreparedTurn {
             session_id: session.id.clone(),
             mode: gen_type.to_string(),
@@ -833,6 +840,7 @@ impl TheaterManager {
             "storage": storage,
             "request": request,
             "trace": assembled.trace,
+            "worldInfoLoaded": world_info_loaded,
             "context": {
                 "chatId": session.id,
                 "charName": card.name,
@@ -4564,6 +4572,127 @@ impl TheaterManager {
 
 }
 
+fn build_worldinfo_entries_loaded_payload(
+    card: &CharacterCard,
+    worldbooks: &[Worldbook],
+    session: &TheaterSession,
+    rendered_hits: &[crate::service::performance::prompt_assembler::RenderedLorebookHit],
+) -> Value {
+    let mut global_lore: Vec<Value> = Vec::new();
+    let mut character_lore: Vec<Value> = Vec::new();
+    let mut chat_lore: Vec<Value> = Vec::new();
+    let persona_lore: Vec<Value> = Vec::new();
+
+    let embedded_book_label = format!("{} · 内嵌世界书", card.name);
+
+    let parse_uid = |id: &str, fallback_idx: usize| -> Value {
+        if let Ok(num) = id.parse::<u64>() {
+            return json!(num);
+        }
+        if let Some(rest) = id.strip_prefix("lore_") {
+            if let Ok(num) = rest.parse::<u64>() {
+                return json!(num);
+            }
+        }
+        json!(fallback_idx)
+    };
+
+    let serialize_entry = |idx: usize,
+                           book_name: &str,
+                           entry: Option<&LorebookEntry>,
+                           hit: &crate::service::performance::prompt_assembler::RenderedLorebookHit|
+     -> Value {
+        let uid = parse_uid(&hit.entry_id, idx);
+        let keys = entry.map(|e| e.keys.clone()).unwrap_or_default();
+        let secondary_keys = entry
+            .map(|e| e.secondary_keys.clone())
+            .unwrap_or_default();
+        let constant = entry.is_some_and(|e| e.constant);
+        let selective = entry.is_none_or(|e| e.selective);
+        let order = entry.map(|e| e.order).unwrap_or(100);
+        let role = entry.map(|e| e.role).unwrap_or(PromptRole::System);
+        let position = match hit.position {
+            crate::domain::stage::LorebookPosition::BeforeChar => 0,
+            crate::domain::stage::LorebookPosition::AfterChar => 1,
+            crate::domain::stage::LorebookPosition::ANTop => 2,
+            crate::domain::stage::LorebookPosition::ANBottom => 3,
+            crate::domain::stage::LorebookPosition::AtDepth => 4,
+            crate::domain::stage::LorebookPosition::EMTop => 5,
+            crate::domain::stage::LorebookPosition::EMBottom => 6,
+            crate::domain::stage::LorebookPosition::Outlet => 7,
+        };
+        let role_num = match role {
+            PromptRole::System => 0,
+            PromptRole::User => 1,
+            PromptRole::Assistant => 2,
+        };
+        json!({
+            "uid": uid,
+            "id": hit.entry_id,
+            "world": book_name,
+            "book": book_name,
+            "comment": hit.entry_name,
+            "name": hit.entry_name,
+            "key": keys,
+            "keys": keys,
+            "keysecondary": secondary_keys,
+            "content": hit.rendered_content,
+            "constant": constant,
+            "selective": selective,
+            "order": order,
+            "position": position,
+            "depth": hit.depth,
+            "role": role_num,
+            "disable": false,
+            "enabled": true,
+        })
+    };
+
+    for (idx, hit) in rendered_hits.iter().enumerate() {
+        // Skip internal Elaina synthetic injections (local gallery, persona dossier, universal state)
+        // so card scripts only see real worldbook entries matching SillyTavern semantics.
+        if hit.entry_id.starts_with("__elaina_") {
+            continue;
+        }
+        if hit.worldbook_name == embedded_book_label || hit.worldbook_name == card.name {
+            let entry = card
+                .lorebook
+                .iter()
+                .find(|e| e.id == hit.entry_id)
+                .or_else(|| card.lorebook.iter().find(|e| e.name == hit.entry_name));
+            character_lore.push(serialize_entry(idx, &card.name, entry, hit));
+            continue;
+        }
+        if let Some(wb) = worldbooks
+            .iter()
+            .find(|wb| wb.name == hit.worldbook_name || wb.id == hit.worldbook_name)
+        {
+            let entry = wb
+                .entries
+                .iter()
+                .find(|e| e.id == hit.entry_id)
+                .or_else(|| wb.entries.iter().find(|e| e.name == hit.entry_name));
+            let serialized = serialize_entry(idx, &wb.name, entry, hit);
+            if session.worldbook_ids.iter().any(|id| id == &wb.id) {
+                chat_lore.push(serialized);
+            } else if worldbook_matches_card_links(wb, card) {
+                character_lore.push(serialized);
+            } else if wb.enabled_globally {
+                global_lore.push(serialized);
+            } else {
+                character_lore.push(serialized);
+            }
+        }
+    }
+
+    json!({
+        "globalLore": global_lore,
+        "characterLore": character_lore,
+        "chatLore": chat_lore,
+        "personaLore": persona_lore,
+    })
+}
+
 fn collect_active_lorebook_entries_for_session(
     card: &CharacterCard,
     worldbooks: &[Worldbook],
@@ -5893,5 +6022,127 @@ mod turn_engine_wave_tests {
             resolve_effective_gen_ms(14_800, 15_400, 0, 0, 120, true, Some(&usage3), 2400),
             14_800
         );
+    }
+
+    #[tokio::test]
+    async fn prepare_turn_emits_worldinfo_loaded_copies_without_mutating_raw_card_lorebook() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_worldinfo_loaded_prep_{}",
+            new_protocol_id("t")
+        ));
+        let mgr = Arc::new(TheaterManager::new(&root));
+        let plot_entry_raw = "<plot_meta>\n{\"id\":\"玲奈_档案室隔门的审批\",\"priority\":10}\n</plot_meta>\n<Plot_Event>\n# 玲奈 Stage1\n- 简介：{{user}}在学生会外间核对预算。\n</Plot_Event>";
+        let sess = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, Some("WorldInfoLoaded"), None)
+            .unwrap();
+        {
+            let mut cat = mgr.lock_catalog();
+            if let Some(card) = cat.cards.get_mut(BUILTIN_ELAINA_CARD_ID) {
+                card.lorebook.push(LorebookEntry {
+                    id: "lore_27".into(),
+                    name: "【剧情事件】玲奈_档案室隔门的审批".into(),
+                    keys: vec!["玲奈_档案室隔门的审批".into()],
+                    secondary_keys: Vec::new(),
+                    content: plot_entry_raw.into(),
+                    priority: 100,
+                    order: 100,
+                    position: crate::domain::stage::LorebookPosition::AfterChar,
+                    depth: 4,
+                    role: PromptRole::System,
+                    enabled: true,
+                    constant: false,
+                    selective: true,
+                    use_regex: false,
+                    recursive: false,
+                    prevent_recursion: false,
+                    case_sensitive: false,
+                    match_whole_words: false,
+                    scan_depth: None,
+                    selective_logic: crate::domain::stage::LorebookSelectiveLogic::AndAny,
+                    exclude_recursion: false,
+                    sticky: None,
+                    cooldown: None,
+                    delay: None,
+                    use_probability: false,
+                    probability: 100,
+                    group: String::new(),
+                    group_weight: 100,
+                    outlet_name: None,
+                    delay_until_recursion: None,
+                    extensions: None,
+                });
+            }
+            mgr.save_catalog(&mut cat).unwrap();
+        }
+
+        let config = RuntimeConfig::default();
+        let embedder = LocalE5Embedder::new();
+        let repo: Arc<dyn MemoryRepo> = Arc::new(
+            crate::infra::database::sqlite_memory::SqliteMemoryRepository::open_in_memory()
+                .unwrap(),
+        );
+
+        let prepared = mgr
+            .prepare_turn_request_with_extras(
+                &sess.id,
+                "normal",
+                "触发 玲奈_档案室隔门的审批",
+                None,
+                None,
+                None,
+                None,
+                None,
+                &config,
+                embedder,
+                &repo,
+            )
+            .await
+            .unwrap();
+
+        let char_lore = prepared["worldInfoLoaded"]["characterLore"]
+            .as_array()
+            .expect("worldInfoLoaded.characterLore must be an array");
+        let matched = char_lore
+            .iter()
+            .find(|e| e["id"].as_str() == Some("lore_27"))
+            .expect("activated <plot_meta> entry must appear in worldInfoLoaded.characterLore");
+        let rendered_content = matched["content"].as_str().unwrap_or("");
+        assert!(
+            rendered_content.contains("<plot_meta>"),
+            "Rust prepare_turn must NOT globally strip <plot_meta>; listener must own stripping"
+        );
+        assert!(
+            !rendered_content.contains("{{user}}"),
+            "rendered_content must reflect CBS-expanded text present in assembled messages"
+        );
+
+        // Verify the exact rendered_content string is present verbatim in request.messages
+        let all_msg_text: String = prepared["request"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            all_msg_text.contains(rendered_content),
+            "assembled request.messages must contain rendered_content verbatim for exact per-turn splicing"
+        );
+
+        // Persisted raw card lorebook entry must remain completely untouched
+        let persisted_content = {
+            let mut cat = mgr.lock_catalog();
+            cat.cards
+                .get_cloned(BUILTIN_ELAINA_CARD_ID)
+                .unwrap()
+                .lorebook
+                .into_iter()
+                .find(|e| e.id == "lore_27")
+                .unwrap()
+                .content
+        };
+        assert_eq!(persisted_content, plot_entry_raw);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

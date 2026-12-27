@@ -102,6 +102,16 @@ pub struct AttributedLoreHit {
     pub hit: LorebookMatch,
 }
 
+#[derive(Debug, Clone)]
+pub struct RenderedLorebookHit {
+    pub worldbook_name: String,
+    pub entry_id: String,
+    pub entry_name: String,
+    pub position: LorebookPosition,
+    pub depth: usize,
+    pub rendered_content: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HistoryTurnPair {
     pub node_id: Option<String>,
@@ -115,6 +125,7 @@ pub struct HistoryTurnPair {
 pub struct AssembledPrompt {
     pub messages: Vec<Value>,
     pub trace: PromptAssemblyTrace,
+    pub rendered_lorebook_hits: Vec<RenderedLorebookHit>,
     pub prefill_prefix: String,
     pub next_history_window_anchor_node_id: Option<String>,
     /// Optional concise card-protocol preservation reminder (e.g. `<UpdateVariable>` +
@@ -669,6 +680,7 @@ pub fn assemble_theater_prompt_with_extras(
     };
 
     let mut lore_traces: Vec<LorebookHitTrace> = Vec::new();
+    let mut rendered_lorebook_hits: Vec<RenderedLorebookHit> = Vec::new();
 
     // Expand `Outlet` worldbook entries first into `outlets_map` so any preset block, worldbook,
     // card field, or Author's Note can embed them via `{{outlet::name}}`.
@@ -761,6 +773,14 @@ pub fn assemble_theater_prompt_with_extras(
             reason: lore_reason(&item.hit),
             score: item.hit.score,
             chars: wi_rx.output.chars().count(),
+        });
+        rendered_lorebook_hits.push(RenderedLorebookHit {
+            worldbook_name: item.worldbook_name.clone(),
+            entry_id: item.hit.id.clone(),
+            entry_name: item.hit.name.clone(),
+            position: LorebookPosition::Outlet,
+            depth: item.hit.depth,
+            rendered_content: wi_rx.output,
         });
     }
 
@@ -965,6 +985,14 @@ pub fn assemble_theater_prompt_with_extras(
                             score: item.hit.score,
                             chars: wi_rx.output.chars().count(),
                         });
+                        rendered_lorebook_hits.push(RenderedLorebookHit {
+                            worldbook_name: item.worldbook_name.clone(),
+                            entry_id: item.hit.id.clone(),
+                            entry_name: item.hit.name.clone(),
+                            position: LorebookPosition::BeforeChar,
+                            depth: item.hit.depth,
+                            rendered_content: wi_rx.output.clone(),
+                        });
                         parts.push(wi_rx.output);
                     }
                     parts.join("\n\n")
@@ -1010,6 +1038,14 @@ pub fn assemble_theater_prompt_with_extras(
                             reason: lore_reason(&item.hit),
                             score: item.hit.score,
                             chars: wi_rx.output.chars().count(),
+                        });
+                        rendered_lorebook_hits.push(RenderedLorebookHit {
+                            worldbook_name: item.worldbook_name.clone(),
+                            entry_id: item.hit.id.clone(),
+                            entry_name: item.hit.name.clone(),
+                            position: LorebookPosition::AfterChar,
+                            depth: item.hit.depth,
+                            rendered_content: wi_rx.output.clone(),
                         });
                         parts.push(wi_rx.output);
                     }
@@ -1140,6 +1176,14 @@ pub fn assemble_theater_prompt_with_extras(
                             score: item.hit.score,
                             chars: wi_rx.output.chars().count(),
                         });
+                        rendered_lorebook_hits.push(RenderedLorebookHit {
+                            worldbook_name: item.worldbook_name.clone(),
+                            entry_id: item.hit.id.clone(),
+                            entry_name: item.hit.name.clone(),
+                            position: LorebookPosition::EMTop,
+                            depth: item.hit.depth,
+                            rendered_content: wi_rx.output.clone(),
+                        });
                         sections.push(wi_rx.output);
                     }
                 }
@@ -1185,6 +1229,14 @@ pub fn assemble_theater_prompt_with_extras(
                             reason: lore_reason(&item.hit),
                             score: item.hit.score,
                             chars: wi_rx.output.chars().count(),
+                        });
+                        rendered_lorebook_hits.push(RenderedLorebookHit {
+                            worldbook_name: item.worldbook_name.clone(),
+                            entry_id: item.hit.id.clone(),
+                            entry_name: item.hit.name.clone(),
+                            position: LorebookPosition::EMBottom,
+                            depth: item.hit.depth,
+                            rendered_content: wi_rx.output.clone(),
                         });
                         sections.push(wi_rx.output);
                     }
@@ -1343,6 +1395,14 @@ pub fn assemble_theater_prompt_with_extras(
                     score: item.hit.score,
                     chars: wi_rx.output.chars().count(),
                 });
+                rendered_lorebook_hits.push(RenderedLorebookHit {
+                    worldbook_name: item.worldbook_name.clone(),
+                    entry_id: item.hit.id.clone(),
+                    entry_name: item.hit.name.clone(),
+                    position: LorebookPosition::BeforeChar,
+                    depth: item.hit.depth,
+                    rendered_content: wi_rx.output.clone(),
+                });
                 parts.push(wi_rx.output);
             }
             parts.join("\n\n")
@@ -1396,6 +1456,14 @@ pub fn assemble_theater_prompt_with_extras(
                     score: item.hit.score,
                     chars: wi_rx.output.chars().count(),
                 });
+                rendered_lorebook_hits.push(RenderedLorebookHit {
+                    worldbook_name: item.worldbook_name.clone(),
+                    entry_id: item.hit.id.clone(),
+                    entry_name: item.hit.name.clone(),
+                    position: LorebookPosition::AfterChar,
+                    depth: item.hit.depth,
+                    rendered_content: wi_rx.output.clone(),
+                });
                 parts.push(wi_rx.output);
             }
             parts.join("\n\n")
@@ -1447,6 +1515,14 @@ pub fn assemble_theater_prompt_with_extras(
             reason: lore_reason(&item.hit),
             score: item.hit.score,
             chars: wi_rx.output.chars().count(),
+        });
+        rendered_lorebook_hits.push(RenderedLorebookHit {
+            worldbook_name: item.worldbook_name.clone(),
+            entry_id: item.hit.id.clone(),
+            entry_name: item.hit.name.clone(),
+            position: LorebookPosition::AtDepth,
+            depth: *effective_depth,
+            rendered_content: wi_rx.output.clone(),
         });
         let mut depth_inj = DepthInjection::new(
             *effective_depth,
@@ -1638,6 +1714,14 @@ pub fn assemble_theater_prompt_with_extras(
                         score: item.hit.score,
                         chars: wi_rx.output.chars().count(),
                     });
+                    rendered_lorebook_hits.push(RenderedLorebookHit {
+                        worldbook_name: item.worldbook_name.clone(),
+                        entry_id: item.hit.id.clone(),
+                        entry_name: item.hit.name.clone(),
+                        position: pos,
+                        depth: item.hit.depth,
+                        rendered_content: wi_rx.output.clone(),
+                    });
                     em_parts.push(wi_rx.output);
                 }
             }
@@ -1690,6 +1774,14 @@ pub fn assemble_theater_prompt_with_extras(
                 score: item.hit.score,
                 chars: wi_rx.output.chars().count(),
             });
+            rendered_lorebook_hits.push(RenderedLorebookHit {
+                worldbook_name: item.worldbook_name.clone(),
+                entry_id: item.hit.id.clone(),
+                entry_name: item.hit.name.clone(),
+                position: LorebookPosition::ANTop,
+                depth: input.author_note_depth,
+                rendered_content: wi_rx.output.clone(),
+            });
             an_sections.push(wi_rx.output);
         }
     }
@@ -1724,6 +1816,14 @@ pub fn assemble_theater_prompt_with_extras(
                 reason: lore_reason(&item.hit),
                 score: item.hit.score,
                 chars: wi_rx.output.chars().count(),
+            });
+            rendered_lorebook_hits.push(RenderedLorebookHit {
+                worldbook_name: item.worldbook_name.clone(),
+                entry_id: item.hit.id.clone(),
+                entry_name: item.hit.name.clone(),
+                position: LorebookPosition::ANBottom,
+                depth: input.author_note_depth,
+                rendered_content: wi_rx.output.clone(),
             });
             an_sections.push(wi_rx.output);
         }
@@ -2011,7 +2111,7 @@ pub fn assemble_theater_prompt_with_extras(
                     entry.depth
                 };
                 lore_traces.push(LorebookHitTrace {
-                    worldbook_name: book_name,
+                    worldbook_name: book_name.clone(),
                     entry_id: entry.id.clone(),
                     entry_name: entry.name.clone(),
                     position: eff_pos,
@@ -2019,6 +2119,14 @@ pub fn assemble_theater_prompt_with_extras(
                     reason: "EJS 动态激活 (activewi)".to_string(),
                     score: 1.0,
                     chars: wi_rx.output.chars().count(),
+                });
+                rendered_lorebook_hits.push(RenderedLorebookHit {
+                    worldbook_name: book_name,
+                    entry_id: entry.id.clone(),
+                    entry_name: entry.name.clone(),
+                    position: eff_pos,
+                    depth: eff_depth,
+                    rendered_content: wi_rx.output.clone(),
                 });
                 match eff_pos {
                     LorebookPosition::BeforeChar
@@ -2710,6 +2818,7 @@ pub fn assemble_theater_prompt_with_extras(
     AssembledPrompt {
         messages,
         trace,
+        rendered_lorebook_hits,
         prefill_prefix,
         next_history_window_anchor_node_id,
         card_protocol_guard,

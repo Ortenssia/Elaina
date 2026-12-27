@@ -1452,6 +1452,35 @@ export interface TheaterPreparedRequestOverride {
   spresetMessages?: Array<{ role: string; content: string; source?: string }>;
 }
 
+export interface TheaterWorldInfoLoadedEntry {
+  uid: number | string;
+  id: string;
+  world: string;
+  book: string;
+  comment: string;
+  name: string;
+  key: string[];
+  keys: string[];
+  keysecondary: string[];
+  content: string;
+  constant: boolean;
+  selective: boolean;
+  order: number;
+  position: number | string;
+  depth: number;
+  role: number | string;
+  disable: boolean;
+  enabled: boolean;
+  [key: string]: unknown;
+}
+
+export interface TheaterWorldInfoEntriesLoadedPayload {
+  globalLore: TheaterWorldInfoLoadedEntry[];
+  characterLore: TheaterWorldInfoLoadedEntry[];
+  chatLore: TheaterWorldInfoLoadedEntry[];
+  personaLore: TheaterWorldInfoLoadedEntry[];
+}
+
 export interface TheaterPreparedTurnResponse {
   prepareToken?: string;
   promptAssembleMs?: number;
@@ -1462,6 +1491,7 @@ export interface TheaterPreparedTurnResponse {
   storage: Record<string, string>;
   request: Record<string, unknown>;
   trace: TheaterPromptAssemblyTrace;
+  worldInfoLoaded?: TheaterWorldInfoEntriesLoadedPayload;
   context: {
     chatId: string;
     charName: string;

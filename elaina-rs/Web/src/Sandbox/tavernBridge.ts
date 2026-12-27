@@ -717,12 +717,140 @@ export function parseMvuMessageContent(
   return { stat_data: working, appliedOps };
 }
 
+export interface WorldInfoEntriesLoadedHookPayload {
+  globalLore?: Array<Record<string, unknown>>;
+  characterLore?: Array<Record<string, unknown>>;
+  chatLore?: Array<Record<string, unknown>>;
+  personaLore?: Array<Record<string, unknown>>;
+}
+
+export interface WorldInfoContentReplacement {
+  from: string;
+  to: string;
+}
+
+const WORLDINFO_WRAPPER_ONLY_HEADERS = new Set([
+  "# 世界观设定",
+  "# 世界观设定（角色前）",
+  "# 世界观设定（命中典籍）",
+  "# 本轮命中世界书",
+]);
+
+function replaceExactAll(source: string, needle: string, replacement: string): string {
+  if (!needle) return source;
+  let idx = source.indexOf(needle);
+  if (idx === -1) return source;
+  let out = "";
+  let cursor = 0;
+  while (idx !== -1) {
+    out += source.slice(cursor, idx) + replacement;
+    cursor = idx + needle.length;
+    idx = source.indexOf(needle, cursor);
+  }
+  out += source.slice(cursor);
+  return out;
+}
+
+function normalizeSplicedTextAfterDeletion(text: string): string {
+  return text.replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
+}
+
+/**
+ * Splices per-turn `WORLDINFO_ENTRIES_LOADED` listener content mutations back into
+ * assembled prompt `messages[]` via exact substring replacement (longest-first, regex-free).
+ */
+export function applyWorldInfoMutationsToMessages(
+  messages: Array<Record<string, unknown>>,
+  replacements: WorldInfoContentReplacement[],
+): Array<Record<string, unknown>> {
+  const valid = replacements
+    .filter((r) => typeof r.from === "string" && r.from.length > 0 && r.from !== r.to)
+    .sort((a, b) => b.from.length - a.from.length);
+  if (valid.length === 0) return messages;
+
+  const out: Array<Record<string, unknown>> = [];
+  for (const rawMsg of messages) {
+    if (!rawMsg || typeof rawMsg !== "object") {
+      out.push(rawMsg);
+      continue;
+    }
+    const content = rawMsg.content;
+    if (typeof content === "string") {
+      let next = content;
+      let hadDeletion = false;
+      for (const rep of valid) {
+        if (next.includes(rep.from)) {
+          next = replaceExactAll(next, rep.from, rep.to);
+          if (rep.to.length === 0) hadDeletion = true;
+        }
+      }
+      if (next !== content) {
+        if (hadDeletion) {
+          next = normalizeSplicedTextAfterDeletion(next);
+          if (!next.trim() || WORLDINFO_WRAPPER_ONLY_HEADERS.has(next.trim())) {
+            continue;
+          }
+        }
+        out.push({ ...rawMsg, content: next });
+      } else {
+        out.push(rawMsg);
+      }
+    } else if (Array.isArray(content)) {
+      let changed = false;
+      const nextParts: unknown[] = [];
+      for (const part of content) {
+        if (
+          part &&
+          typeof part === "object" &&
+          typeof (part as Record<string, unknown>).text === "string"
+        ) {
+          const origText = (part as Record<string, unknown>).text as string;
+          let nextText = origText;
+          let hadDeletion = false;
+          for (const rep of valid) {
+            if (nextText.includes(rep.from)) {
+              nextText = replaceExactAll(nextText, rep.from, rep.to);
+              if (rep.to.length === 0) hadDeletion = true;
+            }
+          }
+          if (nextText !== origText) {
+            changed = true;
+            if (hadDeletion) {
+              nextText = normalizeSplicedTextAfterDeletion(nextText);
+              if (!nextText.trim() || WORLDINFO_WRAPPER_ONLY_HEADERS.has(nextText.trim())) {
+                continue;
+              }
+            }
+            nextParts.push({ ...(part as Record<string, unknown>), text: nextText });
+          } else {
+            nextParts.push(part);
+          }
+        } else {
+          nextParts.push(part);
+        }
+      }
+      if (changed) {
+        if (nextParts.length === 0) continue;
+        out.push({ ...rawMsg, content: nextParts });
+      } else {
+        out.push(rawMsg);
+      }
+    } else {
+      out.push(rawMsg);
+    }
+  }
+  return out;
+}
+
 export interface InstalledTavernBridge {
   patchSeed: (nextSeed: Partial<SandboxSeedContext>, partial?: boolean) => void;
   emitEvent: (name: string, payload?: unknown, args?: unknown[]) => void;
   runPromptReadyHook: (payload: {
     chat: Array<Record<string, unknown>>;
     dryRun?: boolean;
+    phase?: "all" | "worldinfo_only" | "prompt_ready";
+    worldInfoEntries?: WorldInfoEntriesLoadedHookPayload;
+    timeoutMs?: number;
   }) => Promise<Array<Record<string, unknown>>>;
   hasRenderEventListeners: () => boolean;
   dispose?: () => void;
@@ -4067,6 +4195,7 @@ export function installTavernBridge(
     LOREBOOK_UPDATED: "lorebook_updated",
     WORLDINFO_UPDATED: "worldinfo_updated",
     WORLD_INFO_ACTIVATED: "world_info_activated",
+    WORLDINFO_ENTRIES_LOADED: "worldinfo_entries_loaded",
     WORLDINFO_FORCE_ACTIVATE: "worldinfo_force_activate",
   };
 
@@ -5152,11 +5281,140 @@ export function installTavernBridge(
     async runPromptReadyHook(payload: {
       chat: Array<Record<string, unknown>>;
       dryRun?: boolean;
+      phase?: "all" | "worldinfo_only" | "prompt_ready";
+      worldInfoEntries?: WorldInfoEntriesLoadedHookPayload;
+      timeoutMs?: number;
     }): Promise<Array<Record<string, unknown>>> {
       let currentMessages: Array<Record<string, unknown>> = Array.isArray(payload?.chat)
         ? deepClone(payload.chat)
         : [];
       const dryRun = Boolean(payload?.dryRun);
+      const phase = payload?.phase ?? "all";
+      const listenerTimeoutMs =
+        typeof payload?.timeoutMs === "number" && Number.isFinite(payload.timeoutMs)
+          ? Math.max(50, Math.floor(payload.timeoutMs))
+          : 2000;
+
+      const awaitWithBoundedTimeout = async (maybePromise: unknown): Promise<void> => {
+        if (!maybePromise || typeof (maybePromise as Promise<unknown>).then !== "function") {
+          return;
+        }
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        try {
+          await Promise.race([
+            maybePromise as Promise<unknown>,
+            new Promise<void>((resolve) => {
+              timerId = setTimeout(() => {
+                timerId = null;
+                resolve();
+              }, listenerTimeoutMs);
+            }),
+          ]);
+        } finally {
+          if (timerId !== null) {
+            clearTimeout(timerId);
+            timerId = null;
+          }
+        }
+      };
+
+      // Phase 0: WORLDINFO_ENTRIES_LOADED (`{ globalLore, characterLore, chatLore, personaLore }`)
+      // Emits deep-cloned per-turn copies of activated worldinfo entries so card scripts (e.g.
+      // `<plot_meta>` strippers) can mutate per-turn entry content without touching persisted lorebooks.
+      if (phase !== "prompt_ready") {
+        const wiEventNames = ["worldinfo_entries_loaded", "WORLDINFO_ENTRIES_LOADED"];
+        const hasWiListeners = wiEventNames.some((evName) => (listeners.get(evName)?.length ?? 0) > 0);
+        if (hasWiListeners) {
+          const buckets = ["globalLore", "characterLore", "chatLore", "personaLore"] as const;
+          type BucketKey = (typeof buckets)[number];
+          const src = payload?.worldInfoEntries;
+          const eventPayload: Record<BucketKey, Array<Record<string, unknown>>> = {
+            globalLore: Array.isArray(src?.globalLore) ? deepClone(src.globalLore) : [],
+            characterLore: Array.isArray(src?.characterLore) ? deepClone(src.characterLore) : [],
+            chatLore: Array.isArray(src?.chatLore) ? deepClone(src.chatLore) : [],
+            personaLore: Array.isArray(src?.personaLore) ? deepClone(src.personaLore) : [],
+          };
+          const tracked: Array<{
+            bucket: BucketKey;
+            ref: Record<string, unknown>;
+            id: unknown;
+            uid: unknown;
+            world: unknown;
+            originalContent: string;
+          }> = [];
+          for (const bucket of buckets) {
+            for (const entry of eventPayload[bucket]) {
+              if (!entry || typeof entry !== "object") continue;
+              const originalContent = typeof entry.content === "string" ? entry.content : "";
+              tracked.push({
+                bucket,
+                ref: entry,
+                id: entry.id,
+                uid: entry.uid,
+                world: entry.world ?? entry.book,
+                originalContent,
+              });
+            }
+          }
+
+          for (const evName of wiEventNames) {
+            const list = listeners.get(evName);
+            if (!list || list.length === 0) continue;
+            for (const fn of [...list]) {
+              try {
+                await awaitWithBoundedTimeout(fn(eventPayload));
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                diagnostics.recordScriptError(`worldinfo_entries_loaded(${evName}): ${msg}`);
+              }
+            }
+          }
+
+          const replacements: WorldInfoContentReplacement[] = [];
+          for (const item of tracked) {
+            if (!item.originalContent) continue;
+            const currentBucket = Array.isArray(eventPayload[item.bucket])
+              ? eventPayload[item.bucket]
+              : [];
+            let matched: Record<string, unknown> | undefined = currentBucket.includes(item.ref)
+              ? item.ref
+              : undefined;
+            if (!matched) {
+              matched = currentBucket.find((candidate) => {
+                if (!candidate || typeof candidate !== "object") return false;
+                const candWorld = candidate.world ?? candidate.book;
+                if (item.id !== undefined && candidate.id === item.id && candWorld === item.world) {
+                  return true;
+                }
+                if (
+                  item.uid !== undefined &&
+                  candidate.uid === item.uid &&
+                  candWorld === item.world
+                ) {
+                  return true;
+                }
+                return false;
+              });
+            }
+            let nextContent: string;
+            if (!matched || matched.disable === true || matched.enabled === false) {
+              nextContent = "";
+            } else {
+              nextContent =
+                typeof matched.content === "string" ? matched.content : item.originalContent;
+            }
+            if (nextContent !== item.originalContent) {
+              replacements.push({ from: item.originalContent, to: nextContent });
+            }
+          }
+          if (replacements.length > 0) {
+            currentMessages = applyWorldInfoMutationsToMessages(currentMessages, replacements);
+          }
+        }
+        if (phase === "worldinfo_only") {
+          return Array.isArray(currentMessages) ? currentMessages : [];
+        }
+      }
 
       // Apply session-scoped ephemeral `injectPrompts` records before prompt-ready listeners.
       if (injectedPromptsMap.size > 0) {

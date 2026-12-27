@@ -3,7 +3,9 @@ import { commandBus } from "../../../Service/commandBus";
 import {
   broadcastTheaterHostEvent,
   dispatchSessionPromptReady,
+  dispatchSessionWorldInfoLoaded,
   hasHostPromptInjections,
+  hasSessionPromptReadyInterceptors,
 } from "../../../Service/theaterBridgeHost";
 import { theaterAmbientAudio } from "../theaterAmbientAudio";
 import {
@@ -606,8 +608,40 @@ export function useTheaterTurnRunner({
         }
         preparedRequest = prepared.request;
         prepareToken = prepared.prepareToken;
+        const worldInfoEntries = prepared.worldInfoLoaded;
+        let worldInfoDispatched = false;
 
         if (reqActive && preset?.spreset) {
+          if (
+            hasSessionScripts &&
+            worldInfoEntries &&
+            hasSessionPromptReadyInterceptors(prepParams.sessionId) &&
+            preparedRequest &&
+            Array.isArray((preparedRequest as { messages?: unknown }).messages)
+          ) {
+            const wiStart = performance.now();
+            const wiMessages = await raceWithAbort(
+              dispatchSessionWorldInfoLoaded(
+                (preparedRequest as { messages: Array<Record<string, unknown>> }).messages,
+                worldInfoEntries,
+                2500,
+                prepParams.sessionId,
+              ),
+            );
+            scriptMsAcc += Math.max(0, performance.now() - wiStart);
+            measuredScriptRun = true;
+            if (!wiMessages || (isTurnCancelled() && fallbackSession)) {
+              setSpresetPhase("idle");
+              turnPhaseRef.current = "idle";
+              return makeCancelledRes();
+            }
+            preparedRequest = {
+              ...preparedRequest,
+              messages: wiMessages,
+            };
+            worldInfoDispatched = true;
+          }
+
           const spStart = performance.now();
           const sandboxRes = await raceWithAbort(
             theaterPresetRuntimeHost.prepareRequest({
@@ -652,7 +686,14 @@ export function useTheaterTurnRunner({
           ).messages;
           const hookStart = performance.now();
           const intercepted = await raceWithAbort(
-            dispatchSessionPromptReady(currentMessages, 2500, prepParams.sessionId),
+            dispatchSessionPromptReady(
+              currentMessages,
+              2500,
+              prepParams.sessionId,
+              worldInfoDispatched
+                ? { phase: "prompt_ready" }
+                : { worldInfoEntries, phase: "all" },
+            ),
           );
           scriptMsAcc += Math.max(0, performance.now() - hookStart);
           measuredScriptRun = true;
