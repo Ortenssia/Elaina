@@ -1269,15 +1269,7 @@ impl TheaterManager {
             &persona.name,
         );
         apply_sidecar_preset_framing(&mut messages, &preset_framing);
-        let summary_thinking = if matches!(
-            client.api_type(),
-            crate::infra::loader::config::ProviderApiType::Gemini
-                | crate::infra::loader::config::ProviderApiType::VertexAi
-        ) {
-            None
-        } else {
-            Some("disabled")
-        };
+        let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut ledger_sampling = crate::domain::stage::SamplingParams::default();
         ledger_sampling.temperature = Some(0.25);
         ledger_sampling.max_tokens = Some(2048);
@@ -1589,26 +1581,20 @@ impl TheaterManager {
             }
         }
     }
-    /// Draft an in-character `{{user}}` reply / action into the composer (Impersonate).
+    /// Draft or expand an in-character `{{user}}` reply / action into the composer (Impersonate).
+    ///
+    /// Uses a compact, HTML-stripped recent-turn context with the active preset's sidecar framing,
+    /// model-aware thinking policy, 45s timeout, and automatic fallback model — avoiding dumping
+    /// 50k+ tokens of full card lorebook / HTML widget `<style>` rules into a short drafting call.
     pub async fn impersonate_reply(
         &self,
         session_id: &str,
         hint: Option<&str>,
         config: &RuntimeConfig,
-        local_e5: LocalE5Embedder,
-        repo: &Arc<dyn MemoryRepo>,
+        _local_e5: LocalE5Embedder,
+        _repo: &Arc<dyn MemoryRepo>,
     ) -> Result<Value> {
-        let (
-            session,
-            card,
-            preset,
-            persona,
-            worldbooks,
-            global_regex,
-            mut global_vars,
-            _inject_typography_guide,
-            context_turns,
-        ) = {
+        let (session, card, persona, preset_framing, context_turns, branch_summary) = {
             let mut catalog = self.lock_catalog();
             let mut session_clone = catalog
                 .sessions
@@ -1617,98 +1603,35 @@ impl TheaterManager {
                     AppError::NotFound(format!("Theater session '{session_id}' not found"))
                 })?;
             session_clone.ensure_story_tree();
-            let context_turns =
-                session_clone.turns_for_node_path(session_clone.active_leaf_id.as_deref());
+            let leaf_id = session_clone.active_leaf_id.clone();
+            let context_turns = session_clone.turns_for_node_path(leaf_id.as_deref());
+            let branch_summary = session_clone.resolve_branch_story_summary(leaf_id.as_deref());
             let card = catalog
                 .cards
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
-            let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
-            let eff_prov = session_clone
-                .provider_override
-                .as_deref()
-                .filter(|p| !p.trim().is_empty())
-                .unwrap_or(config.reason_primary.provider.as_str());
-            let eff_mod = session_clone
-                .model_override
-                .as_deref()
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or(config.reason_primary.model.as_str());
-            let preset = resolve_model_profile(&catalog, eff_prov, eff_mod)
-                .map(|prof| apply_model_profile_to_preset(&base_preset, &prof))
-                .unwrap_or(base_preset);
             let persona = resolve_effective_persona(&catalog, Some(&session_clone));
-            let active_wbs = collect_active_worldbooks(&catalog, &session_clone, Some(&card));
+            let preset_framing =
+                resolve_sidecar_preset_framing(&catalog, &session_clone, &card, &persona);
             (
                 session_clone,
                 card,
-                preset,
                 persona,
-                active_wbs,
-                catalog.regex_scripts.clone(),
-                catalog.global_vars.clone(),
-                catalog.inject_typography_guide,
+                preset_framing,
                 context_turns,
+                branch_summary,
             )
         };
 
-        let hint_clean = hint.map(str::trim).filter(|s| !s.is_empty());
-        let impersonate_override = match hint_clean {
-            Some(h) => format!(
-                "【最高优先级覆写：替玩家代写下一句发言/行动】\n1. 本轮为「玩家代写」模式，暂停角色卡与预设中所有面向「{}」的扮演视角、状态栏（[STATUS]/<status>）、舞台标签（<stage>）、选项块（<options>/<sparks>）、变量更新（<UpdateVariable>/<MemoryTableUpdate>）与思维链输出要求。\n2. 请完全站在玩家角色「{}」的第一人称或动作视角，紧接上一幕剧情并结合下列意图提示，写出一段自然贴合玩家人设的发言与动作描写（80~220字）。\n3. 意图提示：{h}\n4. 只输出玩家正文，严禁替「{}」说话或行动，严禁输出任何状态栏、选项列表、思维链、舞台标签或元解释。",
-                card.name, persona.name, card.name
-            ),
-            None => format!(
-                "【最高优先级覆写：替玩家代写下一句发言/行动】\n1. 本轮为「玩家代写」模式，暂停角色卡与预设中所有面向「{}」的扮演视角、状态栏（[STATUS]/<status>）、舞台标签（<stage>）、选项块（<options>/<sparks>）、变量更新（<UpdateVariable>/<MemoryTableUpdate>）与思维链输出要求。\n2. 请完全站在玩家角色「{}」的第一人称或动作视角，紧接上一幕剧情，写出一段自然、生动、推动剧情发展的发言与动作描写（80~220字）。\n3. 只输出玩家正文，严禁替「{}」说话或行动，严禁输出任何状态栏、选项列表、思维链、舞台标签或元解释。",
-                card.name, persona.name, card.name
-            ),
-        };
-        let user_trigger = match hint_clean {
-            Some(h) => format!("请以玩家「{}」的视角代写下一句发言或行动（参考意图：{h}）。", persona.name),
-            None => format!("请以玩家「{}」的视角代写下一句发言或行动。", persona.name),
-        };
-
-        let mut local_vars = session.resolve_branch_variables(session.active_leaf_id.as_deref());
-        let branch_memory_tables =
-            session.resolve_branch_memory_tables(session.active_leaf_id.as_deref());
-        let mut lorebook_state =
-            session.resolve_branch_lorebook_state(session.active_leaf_id.as_deref());
-        let mut assembled = build_turn_assembly(
-            &session,
+        let messages = build_impersonate_messages(
+            session.current_scene_tag.as_deref(),
             &card,
-            &preset,
             &persona,
-            &worldbooks,
-            &global_regex,
             &context_turns,
-            &branch_memory_tables,
-            &user_trigger,
-            Some(&impersonate_override),
-            "impersonate",
-            false,
-            &[],
-            config,
-            local_e5,
-            &self.lorebook_embedding_cache,
-            &self.history_embedding_cache,
-            repo,
-            &mut local_vars,
-            &mut global_vars,
-            &mut lorebook_state,
-        )
-        .await;
-
-        // Strip trailing assistant prefill if present so the model writes cleanly as {{user}}
-        if !assembled.prefill_prefix.is_empty()
-            && assembled
-                .messages
-                .last()
-                .and_then(|m| m.get("role"))
-                .and_then(Value::as_str)
-                == Some("assistant")
-        {
-            assembled.messages.pop();
-        }
+            &branch_summary,
+            hint,
+            &preset_framing,
+        );
 
         let clients = build_clients(config);
         let eff_provider = session
@@ -1726,19 +1649,79 @@ impl TheaterManager {
         let client = clients
             .get(&eff_provider)
             .ok_or_else(|| AppError::Config("请先在设置中配置可用推理模型后再使用替我发言。".into()))?;
-        let thinking = sidecar_thinking_mode_for_api_type(client.api_type());
         let sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.8),
-            max_tokens: Some(600),
+            max_tokens: Some(2048),
             ..Default::default()
         };
-        let raw_reply = client
-            .chat_raw_messages_once(&eff_model, &assembled.messages, Some(&sampling), thinking)
-            .await?;
-        let draft = clean_impersonate_draft(&raw_reply.content)?;
-        if draft.is_empty() {
-            return Err(AppError::Parse("模型未能生成有效的代写草稿，请重试。".into()));
-        }
+
+        const IMPERSONATE_TIMEOUT_SECS: u64 = 45;
+        let call_impersonate_once = |target_client: crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+                                     target_model: String,
+                                     msgs: Vec<Value>,
+                                     samp: crate::domain::stage::SamplingParams| async move {
+            let thinking = sidecar_thinking_mode_for(target_client.api_type(), &target_model);
+            let raw_reply = tokio::time::timeout(
+                std::time::Duration::from_secs(IMPERSONATE_TIMEOUT_SECS),
+                target_client.chat_raw_messages_once(&target_model, &msgs, Some(&samp), thinking),
+            )
+            .await
+            .map_err(|_| {
+                AppError::Other(format!("玩家代写请求超时（{IMPERSONATE_TIMEOUT_SECS}s）。"))
+            })??;
+            let draft = clean_impersonate_draft(&raw_reply.content)?;
+            if draft.is_empty() {
+                return Err(AppError::Parse("模型未能生成有效的代写草稿，请重试。".into()));
+            }
+            Ok(draft)
+        };
+
+        let draft = match call_impersonate_once(
+            client.clone(),
+            eff_model.clone(),
+            messages.clone(),
+            sampling.clone(),
+        )
+        .await
+        {
+            Ok(draft) => draft,
+            Err(primary_err) => {
+                tracing::warn!(
+                    provider = %eff_provider,
+                    model = %eff_model,
+                    "impersonate_reply primary attempt failed: {primary_err}"
+                );
+                if let Some((fb_client, fb_provider, fb_model)) =
+                    Self::resolve_fallback_analyzer_client_and_model(
+                        &session,
+                        config,
+                        &eff_provider,
+                        &eff_model,
+                    )
+                {
+                    tracing::warn!(
+                        primary_provider = %eff_provider,
+                        primary_model = %eff_model,
+                        fallback_provider = %fb_provider,
+                        fallback_model = %fb_model,
+                        "impersonate_reply switching to fallback provider/model"
+                    );
+                    match call_impersonate_once(fb_client, fb_model, messages, sampling).await {
+                        Ok(draft) => draft,
+                        Err(fb_err) => {
+                            tracing::warn!(
+                                fallback_provider = %fb_provider,
+                                "impersonate_reply fallback attempt failed: {fb_err}"
+                            );
+                            return Err(primary_err);
+                        }
+                    }
+                } else {
+                    return Err(primary_err);
+                }
+            }
+        };
+
         Ok(json!({ "draft": draft }))
     }
 
@@ -1899,7 +1882,7 @@ impl TheaterManager {
                                 target_model: String,
                                 msgs: Vec<Value>,
                                 samp: crate::domain::stage::SamplingParams| async move {
-            let thinking = sidecar_thinking_mode_for_api_type(target_client.api_type());
+            let thinking = sidecar_thinking_mode_for(target_client.api_type(), &target_model);
             let raw_reply = tokio::time::timeout(
                 std::time::Duration::from_secs(SPARKS_TIMEOUT_SECS),
                 target_client.chat_raw_messages_once(&target_model, &msgs, Some(&samp), thinking),
@@ -2102,15 +2085,7 @@ impl TheaterManager {
         user_payload.push_str("## 当前剧情对话记录\n");
         user_payload.push_str(&transcript_parts.join("\n\n"));
 
-        let summary_thinking = if matches!(
-            client.api_type(),
-            crate::infra::loader::config::ProviderApiType::Gemini
-                | crate::infra::loader::config::ProviderApiType::VertexAi
-        ) {
-            None
-        } else {
-            Some("disabled")
-        };
+        let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &effective_model);
         let mut summary_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
             json!({ "role": "user", "content": user_payload }),
@@ -2376,15 +2351,7 @@ impl TheaterManager {
         let user_payload = format!(
             "待归档区间：第 {start_chapter}–{end_chapter} 幕（共 {take_count} 幕）\n\n{transcript}"
         );
-        let summary_thinking = if matches!(
-            client.api_type(),
-            crate::infra::loader::config::ProviderApiType::Gemini
-                | crate::infra::loader::config::ProviderApiType::VertexAi
-        ) {
-            None
-        } else {
-            Some("disabled")
-        };
+        let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut archive_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
             json!({ "role": "user", "content": user_payload }),
@@ -2594,15 +2561,7 @@ impl TheaterManager {
 
         let (client, model_name) = Self::resolve_summary_client_and_model(&session, config)?;
         let sys_prompt = "你是互动小说总编纂官。请将下面多段「阶段小总结」通盘合并、去重并梳理成一份结构清晰的「阶段大总结」（控制在 350~600 字）。\n保留所有不可逆的关键剧情节点、人物关系定型、长期道具/契约与未解伏笔，剔除琐碎过渡细节。\n严格客观事实要求：仅保留简洁客观的事实记录，严禁照搬正文感官形容词、比喻或修辞意象；严禁编造，只输出纯中文大总结正文，不要输出客套话或 <think> 标签。";
-        let summary_thinking = if matches!(
-            client.api_type(),
-            crate::infra::loader::config::ProviderApiType::Gemini
-                | crate::infra::loader::config::ProviderApiType::VertexAi
-        ) {
-            None
-        } else {
-            Some("disabled")
-        };
+        let summary_thinking = sidecar_thinking_mode_for(client.api_type(), &model_name);
         let mut consolidate_messages = vec![
             json!({ "role": "system", "content": sys_prompt }),
             json!({ "role": "user", "content": source_text }),
@@ -2991,16 +2950,20 @@ mod tests {
     }
 
     #[test]
-    fn clean_impersonate_draft_strips_status_blocks_options_and_stage_tags() {
+    fn clean_impersonate_draft_strips_status_blocks_options_stage_and_game_tags() {
         let raw = concat!(
             "<think>先想想玩家怎么回应</think>\n",
+            "<game>\n",
             "我收起桌上那枚发烫的怀表，抬眼望向她：「先别急着走，把刚才没说完的话讲完。」\n",
+            "</game>\n",
             "<stage mood=\"tense\" camera=\"close_up\"/>\n",
             "[STATUS]\n好感度: 72\n体力: 90\n[/STATUS]\n",
             "<options>\n<option>追问怀表来历</option>\n<option>转身离开</option>\n</options>"
         );
         let cleaned = clean_impersonate_draft(raw).expect("clean draft");
         assert!(cleaned.contains("我收起桌上那枚发烫的怀表"));
+        assert!(!cleaned.contains("<game>"));
+        assert!(!cleaned.contains("</game>"));
         assert!(!cleaned.contains("[STATUS]"));
         assert!(!cleaned.contains("好感度"));
         assert!(!cleaned.contains("<options>"));
@@ -3010,33 +2973,254 @@ mod tests {
     }
 
     #[test]
-    fn sidecar_thinking_mode_disables_reasoning_for_non_gemini_vertex() {
+    fn sidecar_thinking_mode_preserves_default_for_gemini_and_reasoning_on_openai_relays() {
         use crate::infra::loader::config::ProviderApiType;
-        assert_eq!(sidecar_thinking_mode_for_api_type(ProviderApiType::Gemini), None);
-        assert_eq!(sidecar_thinking_mode_for_api_type(ProviderApiType::VertexAi), None);
+        assert_eq!(sidecar_thinking_mode_for(ProviderApiType::Gemini, "gemini-2.5-flash"), None);
+        assert_eq!(sidecar_thinking_mode_for(ProviderApiType::VertexAi, "gemini-3-pro"), None);
+        // Gemini / codename models routed via OpenaiChat third-party relays must NOT send thinking=disabled.
         assert_eq!(
-            sidecar_thinking_mode_for_api_type(ProviderApiType::OpenaiChat),
+            sidecar_thinking_mode_for(ProviderApiType::OpenaiChat, "gemini-4-hydrogen-preview"),
+            None
+        );
+        assert_eq!(
+            sidecar_thinking_mode_for(ProviderApiType::OpenaiChat, "gemini-3-pro"),
+            None
+        );
+        assert_eq!(
+            sidecar_thinking_mode_for(ProviderApiType::OpenaiChat, "gemini-2.5-pro"),
+            None
+        );
+        assert_eq!(
+            sidecar_thinking_mode_for(ProviderApiType::OpenaiChat, "openai/o3-mini"),
+            None
+        );
+        assert_eq!(
+            sidecar_thinking_mode_for(ProviderApiType::OpenaiChat, "gpt-5"),
+            None
+        );
+        assert_eq!(
+            sidecar_thinking_mode_for(ProviderApiType::OpenaiChat, "deepseek-reasoner"),
+            None
+        );
+        // Non-Gemini non-mandatory-thinking models still disable thinking on lightweight sidecars.
+        assert_eq!(
+            sidecar_thinking_mode_for(ProviderApiType::OpenaiChat, "deepseek-chat"),
             Some("disabled")
         );
         assert_eq!(
-            sidecar_thinking_mode_for_api_type(ProviderApiType::Anthropic),
+            sidecar_thinking_mode_for(ProviderApiType::OpenaiChat, "qwen3-235b-a22b"),
             Some("disabled")
         );
+        assert_eq!(
+            sidecar_thinking_mode_for(ProviderApiType::Anthropic, "claude-sonnet-4-5"),
+            Some("disabled")
+        );
+    }
+
+    #[test]
+    fn build_impersonate_messages_strips_html_styles_and_applies_preset_framing() {
+        let mut card = CharacterCard::default();
+        card.name = "测试卡".into();
+        card.description = "<style>.card{color:red}</style>一段正常角色简介".into();
+        let persona = UserPersona {
+            id: "p1".into(),
+            name: "玩家甲".into(),
+            description: "冷静果断。".into(),
+            avatar_path: None,
+            updated_at: String::new(),
+        };
+        let turn: TheaterTurn = serde_json::from_value(json!({
+            "id": "t1",
+            "role": "stage",
+            "beats": [{
+                "schemaId": "elaina.stage-beat.v1",
+                "sequence": 1,
+                "surface": "theater",
+                "speakerId": "char",
+                "displayText": "她停下脚步看向你。\n<style>.widget{display:block;}</style><div class=\"widget\">状态面板</div>\n[CG]角色|SFW|abc[/CG]",
+                "speechText": "",
+                "speechLanguage": "zh",
+                "emotion": "neutral",
+                "motion": "none",
+                "pauseAfterMs": 0,
+                "finalBeat": true
+            }],
+            "createdAt": ""
+        }))
+        .unwrap();
+        let framing = SidecarPresetFraming {
+            preset_name: Some("测试预设".into()),
+            system_framing: "虚构创作授权文本".into(),
+            framing_block_count: 1,
+        };
+        let msgs = build_impersonate_messages(
+            Some("客厅"),
+            &card,
+            &persona,
+            &[turn],
+            "此前两人在大厅碰面。",
+            Some("故意把钥匙收进衣袋，反问她刚才去了哪里"),
+            &framing,
+        );
+        assert_eq!(msgs.len(), 2);
+        let sys = msgs[0]["content"].as_str().unwrap_or("");
+        let usr = msgs[1]["content"].as_str().unwrap_or("");
+        assert!(sys.contains("虚构创作授权文本"));
+        assert!(sys.contains("测试预设"));
+        assert!(usr.contains("她停下脚步看向你"));
+        assert!(usr.contains("故意把钥匙收进衣袋"));
+        assert!(!usr.contains("<style>"));
+        assert!(!usr.contains(".widget"));
+        assert!(!usr.contains("[CG]"));
+        assert!(!usr.contains(".card{color:red}"));
     }
 }
 
-fn sidecar_thinking_mode_for_api_type(
-    api_type: crate::infra::loader::config::ProviderApiType,
-) -> Option<&'static str> {
-    if matches!(
-        api_type,
-        crate::infra::loader::config::ProviderApiType::Gemini
-            | crate::infra::loader::config::ProviderApiType::VertexAi
-    ) {
-        None
-    } else {
-        Some("disabled")
+fn strip_html_widgets_for_sidecar_excerpt(raw: &str) -> String {
+    static STYLE_SCRIPT_BLOCK_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?is)<(?:style|script|details)\b[^>]*>[\s\S]*?</(?:style|script|details)\s*>")
+                .expect("valid style/script/details strip regex")
+        });
+    static CG_TAG_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)\[CG\][\s\S]*?\[/CG[\]>]").expect("valid CG tag strip regex")
+    });
+    static HTML_TAG_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)</?[a-z][a-z0-9_-]*(?:\s+[^>]*)?>").expect("valid html tag strip regex")
+    });
+    static MULTI_BLANK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\n{3,}").expect("valid blank line collapse regex")
+    });
+
+    let mut text = strip_direct_narrative_tags_for_stream(raw);
+    text = strip_mvu_tags_for_display_and_history(&text);
+    text = strip_memory_table_tags(&text);
+    text = strip_status_blocks_for_prompt(&text);
+    text = STYLE_SCRIPT_BLOCK_RE.replace_all(&text, "").into_owned();
+    text = CG_TAG_RE.replace_all(&text, "").into_owned();
+    text = HTML_TAG_RE.replace_all(&text, "").into_owned();
+    text = MULTI_BLANK_RE.replace_all(&text, "\n\n").into_owned();
+    text.trim().to_string()
+}
+
+fn build_impersonate_messages(
+    current_scene_tag: Option<&str>,
+    card: &CharacterCard,
+    persona: &UserPersona,
+    context_turns: &[TheaterTurn],
+    branch_summary: &str,
+    hint: Option<&str>,
+    preset_framing: &SidecarPresetFraming,
+) -> Vec<Value> {
+    let mut recent_parts: Vec<String> = Vec::new();
+    let mut used_chars = 0usize;
+    let mut seen_stage_turn = false;
+    for turn in context_turns.iter().rev() {
+        if recent_parts.len() >= 6 {
+            break;
+        }
+        let entry = if turn.role == "user" {
+            turn.user_input
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|u| {
+                    let snippet: String = u.chars().take(600).collect();
+                    format!("【玩家 {}】{snippet}", persona.name)
+                })
+                .unwrap_or_default()
+        } else {
+            let joined = turn
+                .beats
+                .iter()
+                .map(|b| strip_html_widgets_for_sidecar_excerpt(&b.display_text))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let trimmed = joined.trim();
+            if trimmed.is_empty() {
+                String::new()
+            } else {
+                let per_turn_cap = if !seen_stage_turn { 2_200 } else { 900 };
+                seen_stage_turn = true;
+                let char_count = trimmed.chars().count();
+                let snippet: String = if char_count > per_turn_cap {
+                    // Preserve the tail of the latest turn so immediate cues/dialogue are never cut off.
+                    trimmed
+                        .chars()
+                        .skip(char_count - per_turn_cap)
+                        .collect()
+                } else {
+                    trimmed.to_string()
+                };
+                format!("【剧情】{snippet}")
+            }
+        };
+        if entry.is_empty() {
+            continue;
+        }
+        let len = entry.chars().count();
+        if !recent_parts.is_empty() && used_chars + len > 4_800 {
+            break;
+        }
+        used_chars += len;
+        recent_parts.push(entry);
     }
+    recent_parts.reverse();
+
+    let hint_clean = hint.map(str::trim).filter(|s| !s.is_empty());
+    let sys_prompt = match hint_clean {
+        Some(_) => format!(
+            "你是互动剧场的「玩家代写 / 灵感扩写」助手。请完全站在玩家角色「{}」的视角，紧接最近一幕剧情，将玩家提供的意图提示扩写为一段自然、具体、有画面感的动作与台词（100~260字）。\n要求：\n1. 忠实保留意图提示里的所有动作细节、语气、节奏与目的，不要擅自软化、说教或改写立场。\n2. 只写玩家「{}」的发言、神态与动作，严禁替「{}」或其他 NPC 决定反应或接话。\n3. 严格只输出纯文本正文，严禁输出任何 HTML/CSS（<style>/<div>）、状态栏（[STATUS]/<status>）、舞台标签（<stage>）、选项块（<options>）、变量更新（<UpdateVariable>）、<game> 外壳、思维链或元解释。",
+            persona.name, persona.name, card.name
+        ),
+        None => format!(
+            "你是互动剧场的「玩家代写」助手。请完全站在玩家角色「{}」的视角，紧接最近一幕剧情，写出一段自然、生动、推动剧情发展的发言与动作描写（80~220字）。\n要求：\n1. 只写玩家「{}」的发言、神态与动作，严禁替「{}」或其他 NPC 决定反应或接话。\n2. 严格只输出纯文本正文，严禁输出任何 HTML/CSS（<style>/<div>）、状态栏（[STATUS]/<status>）、舞台标签（<stage>）、选项块（<options>）、变量更新（<UpdateVariable>）、<game> 外壳、思维链或元解释。",
+            persona.name, persona.name, card.name
+        ),
+    };
+
+    let card_brief_clean = strip_html_widgets_for_sidecar_excerpt(&card.description);
+    let card_brief: String = card_brief_clean.chars().take(300).collect();
+    let persona_desc: String = persona.description.trim().chars().take(600).collect();
+    let summary_excerpt: String = branch_summary.trim().chars().take(600).collect();
+
+    let mut sections: Vec<String> = Vec::new();
+    sections.push(format!(
+        "角色卡：{}\n玩家角色：{}\n当前场景：{}",
+        card.name,
+        persona.name,
+        current_scene_tag.unwrap_or("当前场景"),
+    ));
+    if !persona_desc.is_empty() {
+        sections.push(format!("## 玩家设定\n{persona_desc}"));
+    }
+    if !card_brief.is_empty() {
+        sections.push(format!("## 背景简述\n{card_brief}"));
+    }
+    if !summary_excerpt.is_empty() {
+        sections.push(format!("## 前情摘要\n{summary_excerpt}"));
+    }
+    if !recent_parts.is_empty() {
+        sections.push(format!("## 最近剧情\n{}", recent_parts.join("\n\n")));
+    }
+    match hint_clean {
+        Some(h) => sections.push(format!(
+            "## 玩家意图提示（请据此扩写为玩家「{}」的完整行动与台词）\n{h}",
+            persona.name
+        )),
+        None => sections.push(format!(
+            "请以玩家「{}」的视角直接输出下一句发言与动作：",
+            persona.name
+        )),
+    }
+
+    let mut messages = vec![
+        json!({ "role": "system", "content": sys_prompt }),
+        json!({ "role": "user", "content": sections.join("\n\n") }),
+    ];
+    apply_sidecar_preset_framing(&mut messages, preset_framing);
+    messages
 }
 
 fn clean_impersonate_draft(raw: &str) -> Result<String> {
@@ -3047,6 +3231,10 @@ fn clean_impersonate_draft(raw: &str) -> Result<String> {
             )
             .expect("valid impersonate options strip regex")
         });
+    static WRAPPER_TAG_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)</?(?:game|story|content|reply|response)\b[^>]*>")
+            .expect("valid impersonate wrapper strip regex")
+    });
 
     let sanitized = sanitize_output(raw, SanitizeProfile::SidecarPlainText);
     if let Some(err_kind) = sanitized.proxy_error {
@@ -3059,5 +3247,6 @@ fn clean_impersonate_draft(raw: &str) -> Result<String> {
     text = IMPERSONATE_OPTIONS_BLOCK_RE
         .replace_all(&text, "")
         .into_owned();
+    text = WRAPPER_TAG_RE.replace_all(&text, "").into_owned();
     Ok(text.trim().to_string())
 }

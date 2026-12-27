@@ -1005,6 +1005,46 @@ pub(crate) fn apply_sidecar_preset_framing(
     }
 }
 
+/// Choose the safe `thinking` override for lightweight Theater sidecar calls.
+///
+/// Returns `None` (follow upstream API default) for native Gemini/Vertex endpoints
+/// AND for Gemini-relay / OpenAI-reasoning / explicit thinking models routed through
+/// `OpenaiChat` third-party proxies (e.g. `gemini-4-hydrogen`, `gemini-3-pro`,
+/// `gemini-2.5-pro`, `o1`/`o3`/`o4`/`gpt-5`, `deepseek-reasoner`, `*-thinking`),
+/// where forcing `{"thinking":{"type":"disabled"}}` triggers relay rejections,
+/// token starvation, or HTML error cards.
+pub(crate) fn sidecar_thinking_mode_for(
+    api_type: crate::infra::loader::config::ProviderApiType,
+    model_name: &str,
+) -> Option<&'static str> {
+    if matches!(
+        api_type,
+        crate::infra::loader::config::ProviderApiType::Gemini
+            | crate::infra::loader::config::ProviderApiType::VertexAi
+    ) {
+        return None;
+    }
+    let lower = model_name.trim().to_ascii_lowercase();
+    let tail = lower.rsplit('/').next().unwrap_or(&lower);
+    let is_gemini_relay = lower.contains("gemini")
+        || lower.contains("hydrogen")
+        || lower.contains("argon")
+        || lower.contains("carbon")
+        || lower.contains("neon")
+        || lower.contains("helium");
+    let is_openai_reasoning = tail.starts_with("o1")
+        || tail.starts_with("o3")
+        || tail.starts_with("o4")
+        || tail.starts_with("gpt-5");
+    let is_explicit_thinking =
+        lower.contains("thinking") || lower.contains("reasoner") || tail.contains("-r1");
+    if is_gemini_relay || is_openai_reasoning || is_explicit_thinking {
+        None
+    } else {
+        Some("disabled")
+    }
+}
+
 pub(super) fn normalize_worldbook_link_name(raw: &str) -> String {
     let trimmed = raw.trim();
     let without_ext = trimmed
@@ -1107,6 +1147,7 @@ pub(super) fn collect_guest_character_bios(
     out
 }
 
+#[allow(dead_code)]
 pub(super) fn turns_to_history_pairs(turns: &[TheaterTurn]) -> Vec<HistoryTurnPair> {
     turns_to_history_pairs_with_mode(turns, false)
 }
@@ -1115,6 +1156,7 @@ pub(super) fn turns_to_history_pairs(turns: &[TheaterTurn]) -> Vec<HistoryTurnPa
 /// When `prefer_raw_output` is true (external SillyTavern presets), uses `turn.raw_output`
 /// (with `<think>` blocks stripped) so depth-scoped `promptOnly` regexes can match original
 /// protocol tags (`<game>`, `<options>`, `<ta_record>`, etc.) instead of already-cleaned display text.
+#[allow(dead_code)]
 pub(super) fn turns_to_history_pairs_with_mode(
     turns: &[TheaterTurn],
     prefer_raw_output: bool,
@@ -1853,7 +1895,7 @@ pub(super) struct TurnAssemblyExtras<'a> {
     pub(super) attachment_manager: Option<&'a TheaterManager>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(super) async fn build_turn_assembly(
     session: &TheaterSession,
     card: &CharacterCard,

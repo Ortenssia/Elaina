@@ -748,15 +748,7 @@ async fn call_llm_streaming_with_timeout(
     messages: &[Value],
     sampling: &crate::domain::stage::SamplingParams,
 ) -> Result<String> {
-    let thinking = if matches!(
-        client.api_type(),
-        crate::infra::loader::config::ProviderApiType::Gemini
-            | crate::infra::loader::config::ProviderApiType::VertexAi
-    ) {
-        None
-    } else {
-        Some("disabled")
-    };
+    let thinking = sidecar_thinking_mode_for(client.api_type(), model_name);
     let fut = async {
         match client
             .chat_raw_messages_stream(model_name, messages, Some(sampling), thinking)
