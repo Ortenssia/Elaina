@@ -154,7 +154,7 @@ pub struct TheaterOntologyMind {
     /// 3. 为他之「是」: social mask vs inner self, and how {{user}}/others' gaze reshapes selfhood.
     #[serde(default)]
     pub being_for_others: String,
-    /// 4. 向未来之「生成」: off-stage/ongoing projection, patience limit, and shift threshold.
+    /// 4. 向未来之「生成」: ongoing/off-stage intent, author-grounded conditions, and possible trajectory.
     #[serde(default)]
     pub becoming: String,
 }
@@ -632,11 +632,12 @@ pub fn default_universal_persona_analyzer_config() -> TheaterPersonaAnalyzerConf
             prompt_template: concat!(
                 "你是剧情侧写档案官。请结合角色原始设定、既有档案与最新增量剧情，仅为当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为主；若「{{char}}」为世界/系统/群像卡则追踪核心具体 NPC）更新一份精炼客观的《动态人设档案》。\n",
                 "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」建档或分析其心理，只记录 NPC 对「{{user}}」的态度与反应。\n",
+                "【忠于原作设定】充分尊重角色卡原本的动机、深层执念、内在矛盾、个人例外与作者定义的条件变化；切勿由爱慕直接推出忠诚，也切勿由冷淡或拒绝默认推出疏离或降温，该角色是退让、坚持、执念加深还是抽离，必须完全依据角色卡规则与既有证据判断。\n",
                 "输出要求（300~550字，按「【角色名】」分段，每位分条直陈）：\n",
-                "1. 当前心境与情绪基调：概括该 NPC 此刻真实情绪、防备/松动程度及核心顾虑；\n",
-                "2. 对「{{user}}」的态度变化：记录称呼、距离感、信任度或试探行为的具体转向；\n",
-                "3. 潜台词与未明说动机：指出该 NPC 口是心非、刻意回避或正在权衡的隐性意图；\n",
-                "4. 关系演化与后续伏笔：记录最新形成的约定、误解、情绪转折点与待爆发张力。\n",
+                "1. 当前心境与知情边界：概括该 NPC 此刻真实情绪、核心在意与明确未知的盲区（严禁读心或写入其不可能知晓的场外信息）；\n",
+                "2. 对「{{user}}」的态度与反应：据实记录称呼、亲疏、信任或试探的真实状态与变化（无变化则保持原状，不强行制造转折）；\n",
+                "3. 潜台词与未明说动机：仅在存在证据时指出其口是心非、回避、权衡或针对特定对象的个人例外，不凭空捏造猜忌；\n",
+                "4. 关系状态与后续动向：记录已形成的约定、误解、条件触发节点及该角色按自身性格可能采取的下一步。\n",
                 "严格约束：只记录客观心理与关系状态事实，严禁复述大段台词，严禁堆砌感官修辞、抒情比喻或“情感账户/心弦/涟漪”等套话。"
             )
             .into(),
@@ -657,7 +658,7 @@ pub fn default_universal_persona_analyzer_config() -> TheaterPersonaAnalyzerConf
 
 /// Built-in Living Mind Lite template (**「日常松弛 · 轻是论」**): concise per-NPC ontology
 /// consciousness cards (core being anchor + situated epistemic lens + ongoing trajectory)
-/// designed to keep everyday RP grounded and natural without melodrama.
+/// grounded in author-defined character motives and knowledge boundaries without melodrama.
 pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfig {
     TheaterPersonaAnalyzerConfig {
         enabled_by_default: false,
@@ -670,7 +671,7 @@ pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         source_label: "living-mind-lite".into(),
         template_id: Some("living_mind_lite".into()),
         discipline_note: Some(
-            "严守角色知情盲区，不泄露场外信息；日常互动保持松弛自然、不硬造阴谋；尊重各角色底色与耐心底线，拒绝客服式迎合。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁在正文里出现哲学或心理分析术语。"
+            "严守角色知情盲区，不读心、不泄露场外信息；忠于角色卡原作动机、执念、矛盾与条件规则，顺从、坚持、加深或抽离全凭该角色证据决定，不强行拉平性格或硬造阴谋。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁在正文里出现哲学或心理分析术语。"
                 .into(),
         ),
         format_protection: TheaterPersonaFormatProtection::default(),
@@ -683,13 +684,14 @@ pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
             prompt_template: concat!(
                 "你是基于「是论（存在论）」的非玩家角色（NPC）意识建档器。请结合世界书/核心设定、编年史、记忆表与近期剧情，仅为当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为核心；即使主角色刚暂离现场也须保留追踪；若「{{char}}」为世界/系统/群像卡则追踪最核心的 1~3 位具体 NPC）各自建立独立意识卡。\n",
                 "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」建卡！\n",
+                "【忠于角色卡原作】完整保留角色设定中的真实动机、深层偏爱或执念、内在矛盾、个人例外与作者定义的条件变化；切勿默认所有角色都疏离克制、切勿由爱慕直接推出忠诚或由拒绝直接推出降温，顺从、坚持、加剧还是抽离全凭该角色卡规则与具体证据判断。\n",
                 "【严禁流水账复述】不要复述刚刚发生了什么事，而要推演「以她/他的存在底色，如何诠释这些事、眼下正往哪里演化」。\n",
                 "请严格按以下格式逐位输出（每位 NPC 约 140~200 字，按「【角色名】」思路独立分段，用 ===NPC:角色名=== 分隔）：\n",
                 "===NPC:角色名===\n",
                 "[在场状态] 在场 / 离场演化 / 潜在牵连\n",
-                "[本质之是] 从设定提炼的稳定核心底色、尊严/欲望锚点与内在裂隙（若既有档案已确立且无重大命运转折，保持稳定继承勿漂移）\n",
-                "[在世诠释] 已知：……｜盲区（严禁提及或猜中）：……｜意义投射：她以自身底色如何解读近期事件与「{{user}}」的态度\n",
-                "[向未来生成] 此刻或离场后的独立事务/真实兴致、耐心底线与日常松弛下的后续动向（严禁无故编造阴谋或过度戏剧化）"
+                "[本质之是] 从设定提炼的稳定核心底色、不可替代的执着/原则锚点、个人例外与内在矛盾（若既有档案已确立且未触发作者条件或重大转折，保持稳定继承勿漂移）\n",
+                "[在世诠释] 已知：……｜盲区（严禁提及、读心或猜中）：……｜意义投射：她以自身底色如何解读近期事件与「{{user}}」的态度\n",
+                "[向未来生成] 依角色设定与当前证据推演其眼下或离场后的真实意图、条件触发门槛与后续动向（可围绕自身事务、亦可围绕特定羁绊，无故不编造阴谋、也不强行要求转变）"
             )
             .into(),
             output_key: "意识·日常松弛".into(),
@@ -721,7 +723,7 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         source_label: "living-mind-deep".into(),
         template_id: Some("living_mind_deep".into()),
         discipline_note: Some(
-            "严守角色知情盲区；潜台词与表里落差绝不直白说破，仅借表面策略与至多一处克制微动作流露；日常克制不硬造冲突；尊重各角色独立诉求与底线。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学分析腔。"
+            "严守角色知情盲区，不读心、不泄露场外信息；若有潜台词与表里落差则不直白说破，依角色本色自然流露；忠于原作动机、执念、矛盾与作者条件，顺从、坚持、加深或抽离全凭证据决定，不强行拉平性格。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学或心理分析术语。"
                 .into(),
         ),
         format_protection: TheaterPersonaFormatProtection::default(),
@@ -736,9 +738,9 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
                     "请仅追踪当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为主；即使主角色刚暂离现场也须继续追踪；严禁侧写玩家「{{user}}」），按「【角色名】」分段滚动覆盖更新《意识·认知账本》（每位 NPC ≤130字，单卡总计约 150~300 字）。\n",
                     "逐位只列三项：\n",
                     "- 已知事实：该 NPC 亲眼所见或已确凿得知的信息；\n",
-                    "- 认知盲区（严禁提及或猜中）：场外发生或被隐瞒、该 NPC 绝不可能知晓的事实；\n",
-                    "- 主观误判与意义投射：该 NPC 基于自身底色对「{{user}}」或局势产生的偏差推论。\n",
-                    "硬约束：直陈信息差与认知滤镜，严禁复述流水账或堆砌修辞；严禁为玩家「{{user}}」建档。"
+                    "- 认知盲区（严禁提及、读心或猜中）：场外发生或被隐瞒、该 NPC 绝不可能知晓的事实；\n",
+                    "- 主观诠释与可能误判：该 NPC 基于自身设定底色、经验与认知前提对「{{user}}」或局势作出的实际解读（允许保留未决疑问，不强行编造偏差）。\n",
+                    "硬约束：严守信息差与角色自带认知前提，严禁读心或引入场外信息，严禁复述流水账或堆砌修辞；严禁为玩家「{{user}}」建档。"
                 )
                 .into(),
                 output_key: "意识·认知账本".into(),
@@ -761,11 +763,11 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
                 prompt_key: String::new(),
                 prompt_template: concat!(
                     "请仅追踪当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为主；即使主角色刚暂离现场也须继续追踪；严禁侧写玩家「{{user}}」），按「【角色名】」分段滚动覆盖更新《意识·潜台词》（每位 NPC ≤130字，单卡总计约 150~300 字）。\n",
-                    "逐位聚焦「为他面具与表里落差」：\n",
-                    "- 本质与面具张力：角色对外维系的体面外壳与真实自处/隐秘诉求的裂隙；\n",
-                    "- 他者凝视反作用：「{{user}}」或他人态度如何动摇/加固其自我认同与防御借口；\n",
-                    "- 表面策略与唯一细微破绽：外显做法 + 至多一处极克制的非语言破绽。\n",
-                    "硬约束：严禁写台词草稿，严禁空泛抒情或网文套话；严禁为玩家「{{user}}」建档。"
+                    "逐位聚焦「对特定对象的呈现与表里关系」：\n",
+                    "- 本质与对人呈现：忠于角色卡原本的矛盾、个人例外与直白/掩饰程度；若表里一致则如实记录，确有面具落差时再指出裂隙；\n",
+                    "- 他者态度回响：「{{user}}」或特定他人的反应如何影响其自我认知、执着或防线（允许加固、动摇或维持原样，不预设必然防御）；\n",
+                    "- 外显做法与细微流露：符合该角色性格尺度的实际应对与可观察迹象（有潜台词时不直白说破，直率角色则不强行改写为含蓄）。\n",
+                    "硬约束：忠于原作设定，严禁写台词草稿，严禁空泛抒情或网文套话；严禁为玩家「{{user}}」建档。"
                 )
                 .into(),
                 output_key: "意识·潜台词".into(),
@@ -789,10 +791,10 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
                 prompt_template: concat!(
                     "请仅追踪当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为主；即使主角色刚暂离现场也须继续追踪；严禁侧写玩家「{{user}}」），按「【角色名】」分段滚动覆盖更新《意识·主体动机》（每位 NPC ≤130字，单卡总计约 150~300 字）。\n",
                     "逐位聚焦「向未来之生成」：\n",
-                    "- 离场/独立筹划：角色独立于「{{user}}」之外此刻正在推进的事务与内心发酵方向；\n",
-                    "- 耐心电量与转向临界点：当前耐心余量，及何种具体触发会击穿其自我叙事引发不可逆转向；\n",
-                    "- 动机衰减与控制感变化：当某方抽离、冷处理或不配合时，对方的控制感与兴致如何真实衰减或转向。\n",
-                    "硬约束：保持克制客观，反对无条件顺从，也不强行激化矛盾；严禁为玩家「{{user}}」建档。"
+                    "- 真实动因与未完事务：忠于角色卡设定与既有证据，记录其此刻在场或离场后正在推进的事项与核心念头（既可是自身目标，也可是围绕特定羁绊或执念的行动）；\n",
+                    "- 底线、例外与条件变化：仅依据角色卡明确规则、红线、个人例外与剧情证据，记录当前坚持的界限及可能触发状态改变的具体条件（无触发则不强行要求转变）；\n",
+                    "- 面对阻力或疏远的实际走向：切勿由爱慕直接推出忠诚，也切勿由拒绝或冷淡默认推出兴致降温；结合该角色本色与具体证据，判断她是退让、坚持、执念加深还是抽离。\n",
+                    "硬约束：忠于原作动机、极端偏爱、内在矛盾与作者条件，不以统一模板改写性格，也不强行制造冲突或改变；严禁为玩家「{{user}}」建档。"
                 )
                 .into(),
                 output_key: "意识·主体动机".into(),
@@ -825,7 +827,14 @@ pub fn persona_analyzer_config_by_template(template_id: &str) -> Option<TheaterP
     }
 }
 
+const LEGACY_LIVING_MIND_LITE_DISCIPLINE_NOTE: &str = "严守角色知情盲区，不泄露场外信息；日常互动保持松弛自然、不硬造阴谋；尊重各角色底色与耐心底线，拒绝客服式迎合。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁在正文里出现哲学或心理分析术语。";
+const LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE: &str = "严守角色知情盲区；潜台词与表里落差绝不直白说破，仅借表面策略与至多一处克制微动作流露；日常克制不硬造冲突；尊重各角色独立诉求与底线。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学分析腔。";
+
 /// Resolve the effective `@D2` bundled performance discipline note for an analyzer config.
+///
+/// Preserves explicit user/author overrides while seamlessly upgrading untouched legacy
+/// built-in `living_mind_lite` / `living_mind_deep` snapshot notes to the fidelity-grounded
+/// defaults.
 pub fn resolve_effective_discipline_note(cfg: &TheaterPersonaAnalyzerConfig) -> Option<String> {
     if let Some(note) = cfg
         .discipline_note
@@ -833,7 +842,21 @@ pub fn resolve_effective_discipline_note(cfg: &TheaterPersonaAnalyzerConfig) -> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return Some(note.to_string());
+        let normalized_tpl = cfg
+            .template_id
+            .as_deref()
+            .map(|t| t.trim().to_ascii_lowercase());
+        let is_legacy_lite_default = matches!(
+            normalized_tpl.as_deref(),
+            Some("living_mind_lite" | "living-mind-lite" | "lite")
+        ) && note == LEGACY_LIVING_MIND_LITE_DISCIPLINE_NOTE;
+        let is_legacy_deep_default = matches!(
+            normalized_tpl.as_deref(),
+            Some("living_mind_deep" | "living-mind-deep" | "deep")
+        ) && note == LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE;
+        if !is_legacy_lite_default && !is_legacy_deep_default {
+            return Some(note.to_string());
+        }
     }
     cfg.template_id
         .as_deref()
@@ -1522,5 +1545,153 @@ mod tests {
             .expect("must reparse structured body");
         assert_eq!(reparsed.core_being, cards[0].core_being);
         assert_eq!(reparsed.becoming, cards[0].becoming);
+    }
+
+    #[test]
+    fn builtin_templates_and_discipline_notes_enforce_fidelity_without_forced_normalization() {
+        const FORBIDDEN_NORMALIZATION_PHRASES: &[&str] = &[
+            "拒绝客服式迎合",
+            "反对无条件顺从",
+            "日常互动保持松弛自然",
+            "日常松弛下",
+            "日常克制",
+            "独立于「{{user}}」之外",
+            "耐心电量",
+            "耐心底线",
+            "动机衰减",
+            "真实衰减",
+            "必然衰减",
+        ];
+
+        let universal = default_universal_persona_analyzer_config();
+        let lite = living_mind_lite_persona_analyzer_config();
+        let deep = living_mind_deep_persona_analyzer_config();
+
+        // 1. No built-in task prompt or discipline note may inject universal detachment,
+        // forced calmness, or mandatory affection decay on rejection.
+        for cfg in [&universal, &lite, &deep] {
+            if let Some(note) = resolve_effective_discipline_note(cfg) {
+                for phrase in FORBIDDEN_NORMALIZATION_PHRASES {
+                    assert!(
+                        !note.contains(phrase),
+                        "template {:?} discipline note must not contain forced-normalization phrase {:?}",
+                        cfg.template_id,
+                        phrase
+                    );
+                }
+                assert!(note.contains("盲区") && note.contains("不读心") && note.contains("场外信息"));
+                assert!(note.contains("绝不替{{user}}决定台词、动作或心理"));
+                assert!(note.contains("避免连续多轮重复相同的起手式、感官套话或微动作"));
+                assert!(note.contains("哲学") && note.contains("术语"));
+                assert!(
+                    note.contains("忠于") && note.contains("执念") && note.contains("矛盾") && note.contains("证据"),
+                    "template {:?} discipline note must ground fidelity in card motives/evidence",
+                    cfg.template_id
+                );
+            }
+
+            for task in &cfg.tasks {
+                for phrase in FORBIDDEN_NORMALIZATION_PHRASES {
+                    assert!(
+                        !task.prompt_template.contains(phrase),
+                        "task {} must not contain forced-normalization phrase {:?}",
+                        task.id,
+                        phrase
+                    );
+                }
+            }
+        }
+
+        // 2. Author-grounded anti-normalization clauses exist in universal, lite, and deep agency prompts.
+        for prompt in [
+            &universal.tasks[0].prompt_template,
+            &lite.tasks[0].prompt_template,
+            &deep
+                .tasks
+                .iter()
+                .find(|t| t.id == "mind_agency")
+                .expect("mind_agency task")
+                .prompt_template,
+        ] {
+            assert!(
+                prompt.contains("由爱慕直接推出忠诚"),
+                "prompt should explicitly warn against inferring loyalty from love: {prompt}"
+            );
+            assert!(
+                prompt.contains("降温"),
+                "prompt should explicitly guard against assuming automatic cooling on rejection: {prompt}"
+            );
+            assert!(
+                prompt.contains("个人例外") && prompt.contains("矛盾"),
+                "prompt should preserve contradictions and personal exceptions: {prompt}"
+            );
+            assert!(
+                prompt.contains("证据"),
+                "prompt should defer reactions to character evidence: {prompt}"
+            );
+        }
+
+        // 3. Knowledge boundaries are explicitly protected in universal, lite, and deep epistemic prompts.
+        assert!(
+            universal.tasks[0].prompt_template.contains("盲区")
+                && universal.tasks[0].prompt_template.contains("严禁读心")
+        );
+        assert!(lite.tasks[0].prompt_template.contains("盲区") && lite.tasks[0].prompt_template.contains("读心"));
+        let epistemic = deep
+            .tasks
+            .iter()
+            .find(|t| t.id == "mind_epistemic")
+            .expect("mind_epistemic task");
+        assert!(epistemic.prompt_template.contains("盲区") && epistemic.prompt_template.contains("读心"));
+
+        // 4. Backward compatibility: template IDs, universal None discipline note, custom override,
+        // legacy untouched snapshot upgrade, and RUBY import remain intact.
+        assert_eq!(universal.template_id.as_deref(), Some("universal"));
+        assert!(resolve_effective_discipline_note(&universal).is_none());
+        assert_eq!(lite.template_id.as_deref(), Some("living_mind_lite"));
+        assert_eq!(deep.template_id.as_deref(), Some("living_mind_deep"));
+
+        let mut custom_override = lite.clone();
+        custom_override.discipline_note = Some("作者自定义约束：严格遵循剧本阶段条件。".into());
+        assert_eq!(
+            resolve_effective_discipline_note(&custom_override).as_deref(),
+            Some("作者自定义约束：严格遵循剧本阶段条件。")
+        );
+
+        let mut legacy_lite = lite.clone();
+        legacy_lite.discipline_note = Some(LEGACY_LIVING_MIND_LITE_DISCIPLINE_NOTE.into());
+        assert_eq!(
+            resolve_effective_discipline_note(&legacy_lite),
+            resolve_effective_discipline_note(&lite)
+        );
+
+        let mut legacy_deep = deep.clone();
+        legacy_deep.discipline_note = Some(LEGACY_LIVING_MIND_DEEP_DISCIPLINE_NOTE.into());
+        assert_eq!(
+            resolve_effective_discipline_note(&legacy_deep),
+            resolve_effective_discipline_note(&deep)
+        );
+
+        let ruby = parse_ruby_analyzer_json_str(
+            r#"{
+                "cycleLength": 3,
+                "disciplineNote": "自定义 RUBY 纪律",
+                "tasks": [
+                    {
+                        "id": "ruby_custom_1",
+                        "displayName": "自定义任务",
+                        "promptTemplate": "忠于原卡输出笔记",
+                        "outputKey": "自定义档案",
+                        "cyclePositions": [2]
+                    }
+                ]
+            }"#,
+        )
+        .expect("ruby import must stay compatible");
+        assert_eq!(ruby.template_id.as_deref(), Some("ruby"));
+        assert_eq!(
+            resolve_effective_discipline_note(&ruby).as_deref(),
+            Some("自定义 RUBY 纪律")
+        );
     }
 }

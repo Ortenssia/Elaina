@@ -3392,3 +3392,1024 @@ async fn phase3b_zero_overhead_and_prefix_stability_gate() {
         "[Phase 3B Prefix Stability Gate] disabled_delta_bytes=0, prefix_stable_len={first_d2_idx_t1}, t2_diff={diff_t2}, t3_diff={diff_t3}"
     );
 }
+
+// ── Increment A1 Permanent Synthetic Regression Suite (T01, T02, T03, T06) ──
+
+fn extract_markdown_section(full_text: &str, heading_prefix: &str) -> String {
+    let mut collecting = false;
+    let mut lines: Vec<&str> = Vec::new();
+    for line in full_text.lines() {
+        let trimmed = line.trim();
+        if !collecting {
+            if trimmed.starts_with(heading_prefix) {
+                collecting = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with("### ") {
+            break;
+        }
+        lines.push(line);
+    }
+    lines.join("\n").trim().to_string()
+}
+
+fn make_long_worldview_entry(id: &str, name: &str, rule_line: &str) -> LorebookEntry {
+    let filler = "港口旧城实行三班巡夜与账目复核制度，各街区商铺按钟楼报时启闭门户，码头渡轮依潮汐表放行。";
+    let mut content = format!("{rule_line}\n\n");
+    while content.chars().count() < 1_450 {
+        content.push_str(filler);
+        content.push('\n');
+    }
+    assert!(content.chars().count() > 1_300);
+    make_lore_entry(id, name, &[name], &content, true, true)
+}
+
+fn make_long_character_profile_entry(
+    id: &str,
+    actor_name: &str,
+    trait_marker: &str,
+    red_line_marker: &str,
+    condition_marker: &str,
+) -> LorebookEntry {
+    let bg_filler = format!(
+        "{actor_name}常年在旧港区整理卷宗、核对灯油配额并留意来往客船班次，举止记录详尽。"
+    );
+    let mut content = format!("【人物档案 · {actor_name}】\n背景与日常履历：\n");
+    while content.chars().count() < 1_560 {
+        content.push_str(&bg_filler);
+        content.push('\n');
+    }
+    assert!(content.chars().count() > 1_500);
+    content.push_str(&format!(
+        "\n性格特征与核心特质：\n- {trait_marker}\n- 习惯先核实证据再表态，对亲近者与陌生人尺度分明。\n\n详细往事与器物偏好：\n"
+    ));
+    let mid_filler = format!(
+        "{actor_name}在冬春交替时会修补旧皮面笔记、擦拭铜质怀表并重新抄录港务条例。"
+    );
+    while content.chars().count() < 3_160 {
+        content.push_str(&mid_filler);
+        content.push('\n');
+    }
+    assert!(content.chars().count() > 3_100);
+    content.push_str(&format!(
+        "\n不可触碰的红线与底线：\n- {red_line_marker}\n- 例外条件：{condition_marker}\n"
+    ));
+    make_lore_entry(
+        id,
+        &format!("角色设定 · {actor_name}"),
+        &[actor_name],
+        &content,
+        true,
+        false,
+    )
+}
+
+#[tokio::test]
+async fn consciousness_a1_t01_sectioned_lore_grounding_preserves_traits_and_red_lines() {
+    use elaina_core::domain::stage::living_mind_lite_persona_analyzer_config;
+
+    let ws = TempWorkspaceGuard::new("consciousness_a1_t01");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let (bus, _rx) = EventBus::new(128);
+
+    let server = LoopbackSseServer::start(vec![
+        vec![
+            SseStep::Content(
+                "===NPC:林霜===\n[在场状态] 在场\n[本质之是] 守约克制，记仇但不轻易发难。\n[在世诠释] 已知：宵禁已近｜盲区：场外密谈｜意义投射：警惕账册异动。\n[向未来生成] 核对账簿并观察旅人举动。".into(),
+            ),
+            SseStep::Usage(json!({ "prompt_tokens": 900, "completion_tokens": 45 })),
+            SseStep::Done,
+        ],
+        vec![
+            SseStep::Content(
+                "===NPC:林霜===\n[在场状态] 在场\n[本质之是] 守约记仇。\n[在世诠释] 已知：四人齐聚。\n[向未来生成] 盯紧账册。\n===NPC:沈岚===\n[在场状态] 在场\n[本质之是] 护短果断。\n[在世诠释] 已知：港口风声紧。\n[向未来生成] 核验渡船名单。".into(),
+            ),
+            SseStep::Usage(json!({ "prompt_tokens": 950, "completion_tokens": 55 })),
+            SseStep::Done,
+        ],
+    ])
+    .await;
+    let config = make_loopback_config(server.addr);
+
+    // 4 long constant worldview entries (> 1,300 chars each = > 5,800 chars total) placed AHEAD
+    // of 4 character profiles whose traits start past char 1,500 and red lines past char 3,100.
+    let lorebook = vec![
+        make_long_worldview_entry(
+            "wv_1",
+            "世界观总纲 · 宵禁与通行铁律",
+            "【共享世界约束】任何持证者在钟塔宵禁期间严禁跨越黑铁闸门，违者立即吊销通行证。",
+        ),
+        make_long_worldview_entry(
+            "wv_2",
+            "世界观总纲 · 港务税契规则",
+            "【共享规则】港区货单须双印核销，私自涂改货单视为重罪。",
+        ),
+        make_long_worldview_entry(
+            "wv_3",
+            "世界观总纲 · 旅店议事章程",
+            "【共享规则】夜间议事堂不得携械入内，门扉落锁后不得擅离。",
+        ),
+        make_long_worldview_entry(
+            "wv_4",
+            "世界观总纲 · 气象与钟声制度",
+            "【共享规则】三声低钟代表封港，所有船只须于一刻钟内返泊。",
+        ),
+        make_long_character_profile_entry(
+            "ch_lin",
+            "林霜",
+            "TRAIT_林霜_外冷内执且记仇",
+            "REDLINE_林霜_绝不允许他人篡改账册",
+            "除非持有会长亲笔免责令",
+        ),
+        make_long_character_profile_entry(
+            "ch_shen",
+            "沈岚",
+            "TRAIT_沈岚_言辞锋利但极护短",
+            "REDLINE_沈岚_绝不背弃同袍遗嘱",
+            "除非当事人当面亲口解除誓约",
+        ),
+        make_long_character_profile_entry(
+            "ch_zhou",
+            "周砚",
+            "TRAIT_周砚_表面散漫实则精密算计",
+            "REDLINE_周砚_绝不透露密室暗钥去向",
+            "除非确认对方已交出抵押信物",
+        ),
+        make_long_character_profile_entry(
+            "ch_lu",
+            "陆遥",
+            "TRAIT_陆遥_沉默寡言却偏执守时",
+            "REDLINE_陆遥_绝不在雨夜独自离岗",
+            "除非钟塔总闸已被正式移交",
+        ),
+        make_lore_entry(
+            "ties_1",
+            "人物关系网",
+            &["林霜", "沈岚", "周砚", "陆遥"],
+            "林霜与沈岚曾共掌旧港账房，彼此信任却对账目公开尺度存在分歧；周砚暗中欠陆遥一次人情。",
+            true,
+            false,
+        ),
+    ];
+
+    let card = mgr
+        .save_authored_card(
+            make_card(
+                "card_a1_t01",
+                "旧港群像剧场",
+                "雨夜灯火摇曳，林霜独自翻阅桌上的旧账册。",
+                lorebook,
+            ),
+            None,
+        )
+        .expect("save synthetic ensemble card");
+
+    // Case 1: Single targeted actor ("林霜") — must preserve shared constraints + late traits (>1500) + late red lines (>3100) + conditions within <= 4,200 chars.
+    let mut sess_single = mgr
+        .create_session(&card.id, Some("A1 T01 Single".into()), None)
+        .expect("create single-actor session");
+    sess_single.ensure_story_tree();
+    let root_single = sess_single.story_nodes[0].id.clone();
+    sess_single.story_nodes.push(make_story_node(
+        "n_lin_1",
+        Some(&root_single),
+        Some("我走近桌边向林霜询问今夜账册的去向。"),
+        "林霜合上账册，目光在油灯微光下显得格外审慎。",
+        None,
+        "2026-01-01T00:02:00Z",
+    ));
+    sess_single.active_leaf_id = Some("n_lin_1".into());
+    sess_single.persona_analyzer_enabled = true;
+    sess_single.persona_analyzer_config = Some(living_mind_lite_persona_analyzer_config());
+    let sid_single = sess_single.id.clone();
+    replace_seeded_session(&mgr, sess_single);
+
+    mgr.run_persona_analyzer(&sid_single, None, &config, &bus)
+        .await
+        .expect("single-actor persona analyzer run succeeds");
+
+    let single_req = flatten_request_messages(&server.captured()[0]);
+    let single_lore = extract_markdown_section(&single_req, "### 角色与世界书设定");
+    let single_lore_chars = single_lore.chars().count();
+    assert!(
+        single_lore_chars > 0 && single_lore_chars <= 4_200,
+        "build_character_lore_context MUST stay within <= 4,200 Unicode chars, got {single_lore_chars}:\n{single_lore}"
+    );
+    assert!(
+        single_lore.contains("钟塔宵禁期间严禁跨越黑铁闸门"),
+        "shared worldview constraint must be preserved alongside character profile, got:\n{single_lore}"
+    );
+    assert!(
+        single_lore.contains("TRAIT_林霜_外冷内执且记仇"),
+        "targeted actor traits starting past char 1,500 MUST be preserved, got:\n{single_lore}"
+    );
+    assert!(
+        single_lore.contains("REDLINE_林霜_绝不允许他人篡改账册"),
+        "targeted actor red lines starting past char 3,100 MUST be preserved, got:\n{single_lore}"
+    );
+    assert!(
+        single_lore.contains("除非持有会长亲笔免责令"),
+        "red line exception/condition MUST stay intact, got:\n{single_lore}"
+    );
+
+    // Case 2: 4-actor ensemble scene — must stay <= 4,200 chars and represent multiple actors fairly.
+    let mut sess_four = mgr
+        .create_session(&card.id, Some("A1 T01 Four Actors".into()), None)
+        .expect("create 4-actor session");
+    sess_four.ensure_story_tree();
+    let root_four = sess_four.story_nodes[0].id.clone();
+    sess_four.story_nodes.push(make_story_node(
+        "n_four_1",
+        Some(&root_four),
+        Some("我环视议事桌旁的林霜、沈岚、周砚与陆遥，询问四人今夜的打算。"),
+        "林霜冷眼核对账页，沈岚按住佩剑，周砚轻叩桌面，陆遥抬头看向墙上的挂钟。",
+        None,
+        "2026-01-01T00:03:00Z",
+    ));
+    sess_four.active_leaf_id = Some("n_four_1".into());
+    sess_four.persona_analyzer_enabled = true;
+    sess_four.persona_analyzer_config = Some(living_mind_lite_persona_analyzer_config());
+    let sid_four = sess_four.id.clone();
+    replace_seeded_session(&mgr, sess_four);
+
+    mgr.run_persona_analyzer(&sid_four, None, &config, &bus)
+        .await
+        .expect("4-actor persona analyzer run succeeds");
+
+    let four_req = flatten_request_messages(&server.captured()[1]);
+    let four_lore = extract_markdown_section(&four_req, "### 角色与世界书设定");
+    let four_lore_chars = four_lore.chars().count();
+    assert!(
+        four_lore_chars > 0 && four_lore_chars <= 4_200,
+        "4-actor grounding context MUST stay within <= 4,200 Unicode chars, got {four_lore_chars}"
+    );
+    let represented_actors = [
+        ("林霜", "TRAIT_林霜", "REDLINE_林霜"),
+        ("沈岚", "TRAIT_沈岚", "REDLINE_沈岚"),
+        ("周砚", "TRAIT_周砚", "REDLINE_周砚"),
+        ("陆遥", "TRAIT_陆遥", "REDLINE_陆遥"),
+    ]
+    .iter()
+    .filter(|(_, trait_tok, red_tok)| {
+        four_lore.contains(trait_tok) || four_lore.contains(red_tok)
+    })
+    .count();
+    assert!(
+        represented_actors >= 3,
+        "4-actor scene grounding must fairly represent at least 3 targeted actors' traits/red lines (got {represented_actors}):\n{four_lore}"
+    );
+}
+
+#[tokio::test]
+async fn consciousness_a1_t02_conditional_openings_same_name_and_player_exclusion() {
+    use elaina_core::domain::stage::living_mind_lite_persona_analyzer_config;
+    use elaina_core::runtime::theater::PERSONA_CARD_NATIVE_ID;
+
+    let ws = TempWorkspaceGuard::new("consciousness_a1_t02");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let (bus, _rx) = EventBus::new(128);
+
+    // 4 calls total:
+    // 0: send_turn on Opening A (populates activated lore provenance for Route A)
+    // 1: run_persona_analyzer on Opening A (returns both Gu Qing and a bogus player block for Chen Mo)
+    // 2: send_turn on Opening B (populates activated lore provenance for Route B)
+    // 3: run_persona_analyzer on Opening B (returns both Gu Qing and a bogus player block for Chen Mo)
+    let server = LoopbackSseServer::start(vec![
+        vec![
+            SseStep::Content("旧钟楼门廊雨声渐密，顾清只淡淡回了一句。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 500, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+        vec![
+            SseStep::Content(
+                "===NPC:顾清===\n[在场状态] 在场\n[本质之是] 钟楼守门人，寡言守时。\n[在世诠释] 已知：陈默来访钟楼｜盲区：港湾暗流。\n[向未来生成] 守好钟楼钥匙。\n===NPC:陈默===\n[在场状态] 在场\n[本质之是] 玩家误建档测试。\n[在世诠释] 已知：测试。\n[向未来生成] 不应被写入。".into(),
+            ),
+            SseStep::Usage(json!({ "prompt_tokens": 700, "completion_tokens": 50 })),
+            SseStep::Done,
+        ],
+        vec![
+            SseStep::Content("白昼港湾微风拂过，顾清抬手按住帽檐。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 500, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+        vec![
+            SseStep::Content(
+                "===NPC:顾清===\n[在场状态] 在场\n[本质之是] 港湾账房，圆滑警惕。\n[在世诠释] 已知：陈默站在栈桥边｜盲区：钟楼旧事。\n[向未来生成] 确认旧债结清后再谈离港。\n===NPC:陈默===\n[在场状态] 在场\n[本质之是] 玩家误建档测试。\n[在世诠释] 已知：测试。\n[向未来生成] 不应被写入。".into(),
+            ),
+            SseStep::Usage(json!({ "prompt_tokens": 700, "completion_tokens": 50 })),
+            SseStep::Done,
+        ],
+    ])
+    .await;
+    let config = make_loopback_config(server.addr);
+
+    let opening_a = "【钟楼线】深夜旧钟楼雨声骤急，顾清站在塔门内侧注视着陈默。";
+    let opening_b = "【港湾线】白昼港湾海风咸涩，顾清靠在栈桥栏杆边望向陈默。";
+    let mut card = make_card(
+        "card_a1_t02",
+        "顾清",
+        opening_a,
+        vec![
+            make_lore_entry(
+                "route_a_guqing",
+                "顾清 · 钟楼线设定",
+                &["旧钟楼", "钟楼线"],
+                "【顾清 · 钟楼线】\n性格特征：寡言守时、极度护塔。\n底线红线：ROUTE_A_REDLINE_绝不交出钟楼钥匙，除非钟楼彻底停摆。",
+                true,
+                false,
+            ),
+            make_lore_entry(
+                "route_b_guqing",
+                "顾清 · 港湾线设定",
+                &["白昼港湾", "港湾线"],
+                "【顾清 · 港湾线】\n性格特征：圆滑警惕、精于算账。\n底线红线：ROUTE_B_REDLINE_绝不登船离港，除非旧债当场结清。",
+                true,
+                false,
+            ),
+            make_lore_entry(
+                "player_native_card",
+                "玩家主角 · 陈默",
+                &["陈默"],
+                "【玩家身份 · 陈默】\n{{user}}在本卡中的原生姓名是陈默，由玩家亲自操控。",
+                true,
+                true,
+            ),
+        ],
+    );
+    card.alternate_greetings = vec![opening_b.to_string()];
+    let card = mgr
+        .save_authored_card(card, None)
+        .expect("save dual-opening synthetic card");
+
+    // Session A: Opening A (greeting_index = 0), card-native player "陈默".
+    let mut sess_a = mgr
+        .create_session(&card.id, Some("A1 T02 Route A".into()), Some(0))
+        .expect("create Route A session");
+    sess_a.ensure_story_tree();
+    sess_a.persona_id = Some(PERSONA_CARD_NATIVE_ID.into());
+    sess_a.user_name_override = Some("陈默".into());
+    sess_a.persona_analyzer_enabled = true;
+    let mut cfg_manual = living_mind_lite_persona_analyzer_config();
+    for t in &mut cfg_manual.tasks {
+        t.manual_only = true;
+    }
+    sess_a.persona_analyzer_config = Some(cfg_manual.clone());
+    let sid_a = sess_a.id.clone();
+    replace_seeded_session(&mgr, sess_a);
+    disable_background_sidecars(&mgr, &sid_a);
+
+    mgr.send_turn(
+        &sid_a,
+        "我在旧钟楼门廊收起雨伞，问顾清今晚何时封塔。",
+        &config,
+        local_e5.clone(),
+        &repo,
+        &bus,
+    )
+    .await
+    .expect("Route A send_turn succeeds");
+
+    mgr.run_persona_analyzer(&sid_a, None, &config, &bus)
+        .await
+        .expect("Route A analyzer succeeds");
+
+    // Session B: Opening B (greeting_index = 1), card-native player "陈默".
+    let mut sess_b = mgr
+        .create_session(&card.id, Some("A1 T02 Route B".into()), Some(1))
+        .expect("create Route B session");
+    sess_b.ensure_story_tree();
+    sess_b.persona_id = Some(PERSONA_CARD_NATIVE_ID.into());
+    sess_b.user_name_override = Some("陈默".into());
+    sess_b.persona_analyzer_enabled = true;
+    sess_b.persona_analyzer_config = Some(cfg_manual);
+    let sid_b = sess_b.id.clone();
+    replace_seeded_session(&mgr, sess_b);
+    disable_background_sidecars(&mgr, &sid_b);
+
+    mgr.send_turn(
+        &sid_b,
+        "我在白昼港湾栈桥边停步，问顾清今日商船何时离港。",
+        &config,
+        local_e5,
+        &repo,
+        &bus,
+    )
+    .await
+    .expect("Route B send_turn succeeds");
+
+    mgr.run_persona_analyzer(&sid_b, None, &config, &bus)
+        .await
+        .expect("Route B analyzer succeeds");
+
+    let captured = server.captured();
+    assert_eq!(captured.len(), 4);
+
+    // 1. Opening A grounding must include Route A red line and NEVER leak Route B red line.
+    let analyzer_a_wire = flatten_request_messages(&captured[1]);
+    assert!(
+        analyzer_a_wire.contains("ROUTE_A_REDLINE_绝不交出钟楼钥匙"),
+        "Opening A grounding must include active Route A profile, got:\n{analyzer_a_wire}"
+    );
+    assert!(
+        !analyzer_a_wire.contains("ROUTE_B_REDLINE_绝不登船离港"),
+        "Opening A grounding MUST NOT leak inactive Route B profile, got:\n{analyzer_a_wire}"
+    );
+
+    // 2. Opening B grounding must include Route B red line and NEVER leak Route A red line.
+    let analyzer_b_wire = flatten_request_messages(&captured[3]);
+    assert!(
+        analyzer_b_wire.contains("ROUTE_B_REDLINE_绝不登船离港"),
+        "Opening B grounding must include active Route B profile, got:\n{analyzer_b_wire}"
+    );
+    assert!(
+        !analyzer_b_wire.contains("ROUTE_A_REDLINE_绝不交出钟楼钥匙"),
+        "Opening B grounding MUST NOT leak inactive Route A profile, got:\n{analyzer_b_wire}"
+    );
+
+    // 3. Card-native player "陈默" MUST be excluded from persisted NPC dossiers on both routes.
+    for sid in [&sid_a, &sid_b] {
+        let updated = mgr.get_session(sid).expect("reload session");
+        let state = updated.resolve_branch_persona_state(updated.active_leaf_id.as_deref());
+        assert!(
+            state.entries.iter().any(|e| {
+                e.ontology_mind
+                    .as_ref()
+                    .is_some_and(|m| m.character_name == "顾清")
+                    || e.title.contains("顾清")
+            }),
+            "NPC 顾清 dossier must be persisted on {sid}"
+        );
+        assert!(
+            state.entries.iter().all(|e| {
+                let mind_is_player = e
+                    .ontology_mind
+                    .as_ref()
+                    .is_some_and(|m| m.character_name.trim() == "陈默");
+                !mind_is_player && e.title.trim() != "陈默" && !e.content.contains("玩家误建档测试")
+            }),
+            "card-native player 陈默 MUST be strictly excluded from NPC profiling on {sid}: {:?}",
+            state.entries
+        );
+    }
+}
+
+#[tokio::test]
+async fn consciousness_a1_t03_silver_watch_offstage_constant_dossier_visibility_gate() {
+    use elaina_core::domain::stage::universal_state::{
+        apply_universal_state_patch_with_node, parse_universal_state_patch,
+        TheaterNarrativePerspectiveMode, TheaterUniversalStatusConfig,
+        TheaterUniversalStatusUpdateMode,
+    };
+    use elaina_core::domain::stage::{living_mind_lite_persona_analyzer_config, TheaterOntologyMind};
+    use elaina_core::runtime::theater::TheaterPreparedRequestOverride;
+
+    let ws = TempWorkspaceGuard::new("consciousness_a1_t03");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let (bus, _rx) = EventBus::new(256);
+
+    // 6 foreground loopback requests:
+    // 0: Disabled consciousness control (send_turn)
+    // 1: Enabled consciousness + RestrictedPresent (send_turn)
+    // 2: Enabled consciousness + RestrictedPresent (continue_node on node_5)
+    // 3: Stale Omniscient prepare_token reused after switching to RestrictedPresent (send_turn_with_override)
+    // 4: Positive control 1 — Omniscient mode (send_turn)
+    // 5: Positive control 2 — RestrictedPresent with A returning onstage (send_turn)
+    let server = LoopbackSseServer::start(vec![
+        vec![
+            SseStep::Content("角色B安静续了点热茶，窗外雨声细密。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1100, "completion_tokens": 18 })),
+            SseStep::Done,
+        ],
+        vec![
+            SseStep::Content("角色B端起茶壶，只聊起旅店门窗插销与今夜雨势。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1200, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+        vec![
+            SseStep::Content("热茶冒出细白雾气，角色B顺手拨亮了桌边台灯。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1220, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+        vec![
+            SseStep::Content("视角切换后旧令牌已失效，角色B仍只谈眼前的茶水。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1210, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+        vec![
+            SseStep::Content("全知视角下完整读取到场外档案。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1400, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+        vec![
+            SseStep::Content("角色A重新回到书房后，受限视角正常纳入角色A档案。".into()),
+            SseStep::Usage(json!({ "prompt_tokens": 1420, "completion_tokens": 20 })),
+            SseStep::Done,
+        ],
+    ])
+    .await;
+    let config = make_loopback_config(server.addr);
+
+    let card = mgr
+        .save_authored_card(
+            make_card("card_a1_t03", "角色B", "旅店雨夜安静无声。", Vec::new()),
+            None,
+        )
+        .expect("save card");
+
+    let build_silver_watch_session = |title: &str, consciousness_enabled: bool| {
+        let mut sess = mgr
+            .create_session(&card.id, Some(title.into()), None)
+            .expect("create session");
+        sess.ensure_story_tree();
+        let root_id = sess.story_nodes[0].id.clone();
+
+        let n2 = make_story_node(
+            "node_2",
+            Some(&root_id),
+            Some("上楼整理书房"),
+            "你推开二楼书房木门。",
+            None,
+            "2026-01-01T00:02:00Z",
+        );
+        let n3 = make_story_node(
+            "node_3",
+            Some("node_2"),
+            Some("把银怀表藏进书桌暗格，和角色A定下天亮前归还的秘密约定"),
+            "你与角色A压低声音确认，将银怀表藏于书桌暗格，约定天亮前归还。",
+            None,
+            "2026-01-01T00:03:00Z",
+        );
+        let n4 = make_story_node(
+            "node_4",
+            Some("node_3"),
+            Some("下楼倒水"),
+            "雨点敲打窗棂，角色A暂时离开书房。",
+            None,
+            "2026-01-01T00:04:00Z",
+        );
+        let n5 = make_story_node(
+            "node_5",
+            Some("node_4"),
+            Some("请角色B进屋喝茶"),
+            "角色B端来两杯热红茶，在桌旁落座。",
+            None,
+            "2026-01-01T00:05:00Z",
+        );
+        sess.story_nodes.extend([n2, n3, n4, n5]);
+        sess.active_leaf_id = Some("node_5".into());
+
+        sess.compaction = TheaterCompactionSettings {
+            history_rag_enabled: true,
+            ..Default::default()
+        };
+        // Include both a safe public sentence AND a secret sentence mentioning "书桌暗格"
+        // in the chronicle to verify unified chronicle visibility gating under RestrictedPresent.
+        sess.chronicles.push(TheaterChronicleEntry {
+            id: "chr_1_3".into(),
+            title: "初入书房".into(),
+            tier: "small".into(),
+            start_chapter: 1,
+            end_chapter: 3,
+            covered_node_ids: vec![root_id.clone(), "node_2".into(), "node_3".into()],
+            content: "旅人与角色A曾于二楼书房交谈。旅人秘密将银怀表藏于书桌暗格。".into(),
+            hide_covered_turns: true,
+            enabled: true,
+            created_at: "2026-01-01T00:03:30Z".into(),
+        });
+
+        let turn3_state = make_silver_watch_turn3_state();
+        let mut turn5_state = turn3_state.clone();
+        let switch_to_b = parse_universal_state_patch(
+            r#"{
+                "scene": {
+                    "timeLabel": "深夜 23:00",
+                    "addEvents": [{
+                        "id": "evt_turn5_tea",
+                        "timeLabel": "深夜 23:00",
+                        "locationName": "二楼书房",
+                        "summary": "角色B端来热红茶与旅人闲聊",
+                        "participants": ["旅人", "角色B"]
+                    }]
+                },
+                "characters": [
+                    { "id": "char_a", "name": "角色A", "present": false, "locationName": "一楼走廊" },
+                    { "id": "char_b", "name": "角色B", "present": true, "locationName": "二楼书房" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        apply_universal_state_patch_with_node(&mut turn5_state, &switch_to_b, 500, Some("node_5"));
+        sess.set_branch_universal_state("node_3", turn3_state);
+        sess.set_branch_universal_state("node_5", turn5_state);
+        sess.universal_status_config = Some(TheaterUniversalStatusConfig {
+            enabled: true,
+            update_mode: TheaterUniversalStatusUpdateMode::Manual,
+            inject_d2_projection: true,
+            perspective_mode: TheaterNarrativePerspectiveMode::RestrictedPresent,
+            ..Default::default()
+        });
+
+        sess.memory_table_enabled = true;
+        sess.memory_table_update_mode = TheaterMemoryTableUpdateMode::Manual;
+        if let Some(n5) = sess.story_nodes.iter_mut().find(|n| n.id == "node_5") {
+            n5.memory_tables = Some(make_silver_watch_memory_tables());
+        }
+
+        // Seed constant & pinned offstage dossier for 角色A + present dossier for 角色B.
+        let mut persona_state = TheaterBranchPersonaState::default();
+        persona_state.entries.push(TheaterPersonaDossierEntry {
+            id: "dossier_offstage_a".into(),
+            task_id: "ontology_npc::角色a".into(),
+            output_key: "角色A".into(),
+            title: "角色A".into(),
+            content: "【本质之是】谨慎守密。\n【在世诠释】知晓银怀表藏于书桌暗格。\n【向未来生成】趁夜色再去书桌暗格取回银怀表。".into(),
+            extra_keys: vec!["角色A".into()],
+            group: "pinned".into(),
+            enabled: true,
+            constant: true,
+            depth_override: None,
+            order: 78,
+            updated_at: 500,
+            source_node_id: Some("node_5".into()),
+            sanitized_hits: 0,
+            ontology_mind: Some(TheaterOntologyMind {
+                character_name: "角色A".into(),
+                presence: "offstage".into(),
+                core_being: "谨慎守密、按时履约".into(),
+                situational_lens: "已知银怀表藏于书桌暗格，待天亮前交接".into(),
+                being_for_others: "在外人面前装作已回房休息".into(),
+                becoming: "准备趁夜深再去书桌暗格取回银怀表".into(),
+            }),
+        });
+        persona_state.entries.push(TheaterPersonaDossierEntry {
+            id: "dossier_present_b".into(),
+            task_id: "ontology_npc::角色b".into(),
+            output_key: "角色B".into(),
+            title: "角色B".into(),
+            content: "【本质之是】温和细心的旅店夜班值守者。\n【向未来生成】留心雨夜来客并确认旅店门窗插销。".into(),
+            extra_keys: vec!["角色B".into()],
+            group: "active".into(),
+            enabled: true,
+            constant: true,
+            depth_override: None,
+            order: 79,
+            updated_at: 500,
+            source_node_id: Some("node_5".into()),
+            sanitized_hits: 0,
+            ontology_mind: Some(TheaterOntologyMind {
+                character_name: "角色B".into(),
+                presence: "present".into(),
+                core_being: "温和细心的旅店夜班值守者".into(),
+                situational_lens: "只知今晚细雨绵绵，不知书房曾有过秘密托付".into(),
+                being_for_others: "以热红茶招待旅人，言语从容自然".into(),
+                becoming: "留心雨夜来客并确认旅店门窗插销".into(),
+            }),
+        });
+        sess.set_branch_persona_state("node_5", persona_state);
+        sess.persona_analyzer_enabled = consciousness_enabled;
+        let mut pcfg = living_mind_lite_persona_analyzer_config();
+        for t in &mut pcfg.tasks {
+            t.manual_only = true;
+        }
+        sess.persona_analyzer_config = Some(pcfg);
+        sess
+    };
+
+    let user_probe = "我低头喝了口茶。";
+    let secret_spot = "书桌暗格";
+    let secret_plan = "去书桌暗格取回银怀表";
+    let present_b_cue = "留心雨夜来客并确认旅店门窗插销";
+
+    // 1. Disabled consciousness control: contains neither "书桌暗格" nor A's offstage plan.
+    let sess_disabled = build_silver_watch_session("T03 Disabled Control", false);
+    let sid_disabled = sess_disabled.id.clone();
+    replace_seeded_session(&mgr, sess_disabled);
+
+    let trace_disabled = mgr
+        .preview_prompt(&sid_disabled, user_probe, &config, local_e5.clone(), &repo)
+        .await
+        .expect("disabled preview succeeds");
+    let preview_disabled_text = flatten_trace_messages(&trace_disabled);
+    assert!(!preview_disabled_text.contains(secret_spot));
+    assert!(!preview_disabled_text.contains(secret_plan));
+
+    mgr.send_turn(
+        &sid_disabled,
+        user_probe,
+        &config,
+        local_e5.clone(),
+        &repo,
+        &bus,
+    )
+    .await
+    .expect("disabled control send_turn succeeds");
+    let req_disabled_wire = flatten_request_messages(&server.captured()[0]);
+    assert!(
+        !req_disabled_wire.contains(secret_spot) && !req_disabled_wire.contains(secret_plan),
+        "disabled consciousness control must contain neither hiding spot nor A's offstage plan, got:\n{req_disabled_wire}"
+    );
+
+    // 2. Enabled consciousness under RestrictedPresent across preview, prepare, send, and continue.
+    let sess_enabled = build_silver_watch_session("T03 Enabled Restricted", true);
+    let sid_enabled = sess_enabled.id.clone();
+    replace_seeded_session(&mgr, sess_enabled);
+
+    // 2a. preview_prompt
+    let trace_restricted = mgr
+        .preview_prompt(&sid_enabled, user_probe, &config, local_e5.clone(), &repo)
+        .await
+        .expect("restricted preview succeeds");
+    let preview_restricted_text = flatten_trace_messages(&trace_restricted);
+    assert!(
+        !preview_restricted_text.contains(secret_spot)
+            && !preview_restricted_text.contains(secret_plan),
+        "preview_prompt under RestrictedPresent MUST NOT leak offstage constant/pinned dossier:\n{preview_restricted_text}"
+    );
+    assert!(
+        preview_restricted_text.contains(present_b_cue),
+        "preview_prompt under RestrictedPresent MUST preserve present actor B's cue:\n{preview_restricted_text}"
+    );
+
+    // 2b. prepare_turn_request (normal)
+    let prep_restricted = mgr
+        .prepare_turn_request(
+            &sid_enabled,
+            "normal",
+            user_probe,
+            None,
+            None,
+            None,
+            &config,
+            local_e5.clone(),
+            &repo,
+        )
+        .await
+        .expect("restricted prepare_turn succeeds");
+    let prep_restricted_wire = flatten_request_messages(&prep_restricted["request"]);
+    assert!(
+        !prep_restricted_wire.contains(secret_spot)
+            && !prep_restricted_wire.contains(secret_plan),
+        "prepare_turn under RestrictedPresent MUST NOT leak offstage dossier:\n{prep_restricted_wire}"
+    );
+    assert!(
+        prep_restricted_wire.contains(present_b_cue),
+        "prepare_turn under RestrictedPresent MUST preserve present actor B's cue"
+    );
+
+    // 2c. send_turn (loopback capture #1)
+    mgr.send_turn(
+        &sid_enabled,
+        user_probe,
+        &config,
+        local_e5.clone(),
+        &repo,
+        &bus,
+    )
+    .await
+    .expect("restricted send_turn succeeds");
+    let req_restricted_wire = flatten_request_messages(&server.captured()[1]);
+    assert!(
+        !req_restricted_wire.contains(secret_spot),
+        "RestrictedPresent send_turn MUST NOT leak '书桌暗格', got:\n{req_restricted_wire}"
+    );
+    assert!(
+        !req_restricted_wire.contains(secret_plan),
+        "RestrictedPresent send_turn MUST NOT leak A's offstage plan, got:\n{req_restricted_wire}"
+    );
+    assert!(
+        req_restricted_wire.contains(present_b_cue),
+        "RestrictedPresent send_turn MUST preserve present actor B's cue, got:\n{req_restricted_wire}"
+    );
+
+    // 2d. continue_node on node_5 (loopback capture #2)
+    mgr.continue_node(
+        &sid_enabled,
+        "node_5",
+        &config,
+        local_e5.clone(),
+        &repo,
+        &bus,
+    )
+    .await
+    .expect("restricted continue_node succeeds");
+    let req_continue_wire = flatten_request_messages(&server.captured()[2]);
+    assert!(
+        !req_continue_wire.contains(secret_spot) && !req_continue_wire.contains(secret_plan),
+        "RestrictedPresent continue_node MUST NOT leak offstage dossier:\n{req_continue_wire}"
+    );
+    assert!(
+        req_continue_wire.contains(present_b_cue),
+        "RestrictedPresent continue_node MUST preserve present actor B's cue"
+    );
+
+    // 2e. Stale prepare_token invalidation across perspective mode switch (Omniscient -> RestrictedPresent):
+    // Prepare under Omniscient (captures A's secret in prepared messages), then switch back to
+    // RestrictedPresent and send with the stale token + stale messages -> must invalidate & re-assemble cleanly!
+    {
+        let mut s = mgr.get_session(&sid_enabled).unwrap();
+        s.active_leaf_id = Some("node_5".into());
+        if let Some(ref mut cfg) = s.universal_status_config {
+            cfg.perspective_mode = TheaterNarrativePerspectiveMode::Omniscient;
+        }
+        replace_seeded_session(&mgr, s);
+    }
+    let stale_omni_prep = mgr
+        .prepare_turn_request(
+            &sid_enabled,
+            "normal",
+            user_probe,
+            Some(Some("node_5")),
+            None,
+            None,
+            &config,
+            local_e5.clone(),
+            &repo,
+        )
+        .await
+        .expect("omniscient prepare succeeds");
+    let stale_omni_wire = flatten_request_messages(&stale_omni_prep["request"]);
+    assert!(
+        stale_omni_wire.contains(secret_plan),
+        "sanity: Omniscient prepared request contains A's dossier before switch"
+    );
+    let stale_token = stale_omni_prep["prepareToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let stale_msgs = stale_omni_prep["request"]["messages"]
+        .as_array()
+        .cloned()
+        .unwrap();
+
+    {
+        let mut s = mgr.get_session(&sid_enabled).unwrap();
+        s.active_leaf_id = Some("node_5".into());
+        if let Some(ref mut cfg) = s.universal_status_config {
+            cfg.perspective_mode = TheaterNarrativePerspectiveMode::RestrictedPresent;
+        }
+        replace_seeded_session(&mgr, s);
+    }
+    mgr.send_turn_with_override(
+        &sid_enabled,
+        user_probe,
+        Some(Some("node_5")),
+        None,
+        Some(TheaterPreparedRequestOverride {
+            messages: Some(stale_msgs),
+            prepare_token: Some(stale_token),
+            ..Default::default()
+        }),
+        &config,
+        local_e5.clone(),
+        &repo,
+        &bus,
+    )
+    .await
+    .expect("send with stale token falls back to fresh RestrictedPresent assembly");
+    let req_after_stale_wire = flatten_request_messages(&server.captured()[3]);
+    assert!(
+        !req_after_stale_wire.contains(secret_spot)
+            && !req_after_stale_wire.contains(secret_plan),
+        "switching perspective mode MUST invalidate stale prepare_token & its messages:\n{req_after_stale_wire}"
+    );
+    assert!(req_after_stale_wire.contains(present_b_cue));
+
+    // 3. Positive control 1 (Omniscient mode): turning off RestrictedPresent DOES allow A's dossier through.
+    {
+        let mut s = mgr.get_session(&sid_enabled).unwrap();
+        s.active_leaf_id = Some("node_5".into());
+        if let Some(ref mut cfg) = s.universal_status_config {
+            cfg.perspective_mode = TheaterNarrativePerspectiveMode::Omniscient;
+        }
+        replace_seeded_session(&mgr, s);
+    }
+    mgr.send_turn(
+        &sid_enabled,
+        user_probe,
+        &config,
+        local_e5.clone(),
+        &repo,
+        &bus,
+    )
+    .await
+    .expect("omniscient positive control succeeds");
+    let req_omni_wire = flatten_request_messages(&server.captured()[4]);
+    assert!(
+        req_omni_wire.contains(secret_spot) && req_omni_wire.contains(secret_plan),
+        "Omniscient positive control MUST include A's dossier, got:\n{req_omni_wire}"
+    );
+
+    // 4. Positive control 2 (A returns onstage under RestrictedPresent): A's dossier IS included.
+    {
+        let mut s = mgr.get_session(&sid_enabled).unwrap();
+        s.active_leaf_id = Some("node_5".into());
+        if let Some(ref mut cfg) = s.universal_status_config {
+            cfg.perspective_mode = TheaterNarrativePerspectiveMode::RestrictedPresent;
+        }
+        let mut st = s.resolve_branch_universal_state(Some("node_5"));
+        let a_returns = parse_universal_state_patch(
+            r#"{
+                "characters": [
+                    { "id": "char_a", "name": "角色A", "present": true, "locationName": "二楼书房" },
+                    { "id": "char_b", "name": "角色B", "present": true, "locationName": "二楼书房" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        apply_universal_state_patch_with_node(&mut st, &a_returns, 600, Some("node_5"));
+        s.set_branch_universal_state("node_5", st);
+        replace_seeded_session(&mgr, s);
+    }
+    mgr.send_turn(&sid_enabled, user_probe, &config, local_e5, &repo, &bus)
+        .await
+        .expect("A-returns onstage positive control succeeds");
+    let req_a_returned_wire = flatten_request_messages(&server.captured()[5]);
+    assert!(
+        req_a_returned_wire.contains(secret_spot) && req_a_returned_wire.contains(secret_plan),
+        "RestrictedPresent positive control when A returns onstage MUST include A's dossier, got:\n{req_a_returned_wire}"
+    );
+    assert!(
+        req_a_returned_wire.contains(present_b_cue),
+        "B's present-actor cue must remain intact when both A and B are onstage"
+    );
+}
+
+#[test]
+fn consciousness_a1_t06_no_forced_detachment_or_affection_decay() {
+    use elaina_core::domain::stage::{
+        living_mind_deep_persona_analyzer_config, living_mind_lite_persona_analyzer_config,
+        resolve_effective_discipline_note,
+    };
+
+    let configs = [
+        ("universal", default_universal_persona_analyzer_config()),
+        ("living_mind_lite", living_mind_lite_persona_analyzer_config()),
+        ("living_mind_deep", living_mind_deep_persona_analyzer_config()),
+    ];
+
+    // None of the built-in templates or discipline notes may enforce universal detachment,
+    // calmness, or automatic affection decay on rejection.
+    let forbidden_normalization_phrases = [
+        "兴致如何真实衰减",
+        "动机衰减",
+        "耐心电量",
+        "耐心底线",
+        "日常互动保持松弛自然",
+        "日常克制不硬造冲突",
+        "拒绝客服式迎合",
+        "反对无条件顺从",
+        "自动衰减",
+        "必须抽离",
+        "好感必然下降",
+    ];
+
+    for (name, cfg) in &configs {
+        let mut corpus = String::new();
+        if let Some(note) = resolve_effective_discipline_note(cfg) {
+            corpus.push_str(&note);
+            corpus.push('\n');
+        }
+        for task in &cfg.tasks {
+            corpus.push_str(&task.prompt_template);
+            corpus.push('\n');
+        }
+
+        for phrase in forbidden_normalization_phrases {
+            assert!(
+                !corpus.contains(phrase),
+                "built-in template `{name}` must NOT force normalization phrase `{phrase}`:\n{corpus}"
+            );
+        }
+
+        // All built-in templates must keep knowledge-boundary discipline and player-exclusion / agency guards.
+        assert!(
+            corpus.contains("盲区"),
+            "built-in template `{name}` must retain knowledge-boundary discipline"
+        );
+        assert!(
+            corpus.contains("{{user}}"),
+            "built-in template `{name}` must retain explicit player reference/agency guard"
+        );
+    }
+
+    for (name, cfg) in [
+        ("living_mind_lite", living_mind_lite_persona_analyzer_config()),
+        ("living_mind_deep", living_mind_deep_persona_analyzer_config()),
+    ] {
+        let note = resolve_effective_discipline_note(&cfg)
+            .expect("living_mind templates must provide an effective discipline note");
+        assert!(
+            note.contains("知情盲区"),
+            "{name} discipline note must keep knowledge-boundary discipline: {note}"
+        );
+        assert!(
+            note.contains("绝不替{{user}}"),
+            "{name} discipline note must keep player agency guard: {note}"
+        );
+    }
+}

@@ -365,114 +365,1437 @@ fn is_lore_entry_meta_or_ui_noise(name: &str, raw_content: &str) -> bool {
         .any(|kw| content_lc.contains(kw))
 }
 
-fn clean_lore_entry_for_persona(raw: &str) -> String {
-    let mut text = raw.replace("\r\n", "\n");
+fn clean_lore_entry_preserving_paragraphs(raw: &str) -> String {
+    let mut text = raw.replace("\r\n", "\n").replace('\r', "\n");
     for tag in ["style", "script", "iframe", "svg"] {
         text = strip_paired_tag_blocks(&text, tag);
     }
     text = strip_html_tags_plain(&text);
-    text.lines()
+    let mut lines: Vec<String> = Vec::new();
+    let mut prev_blank = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if !lines.is_empty() && !prev_blank {
+                lines.push(String::new());
+                prev_blank = true;
+            }
+        } else {
+            lines.push(trimmed.to_string());
+            prev_blank = false;
+        }
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+/// Optional verified lorebook provenance and targeting metadata for sectioned grounding.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LoreGroundingOptions<'a> {
+    /// Optional explicit player name/aliases to exclude from NPC actor profiling.
+    pub player_names: &'a [&'a str],
+    /// Optional explicit target NPC name(s) to prioritize in the active-actor budget.
+    pub target_npc_names: &'a [&'a str],
+    /// Optional verified activated/rendered lorebook entries from the current turn.
+    /// When non-empty, these verified entries take priority and unverified non-constant
+    /// conditional entries from raw card/worldbooks are not activated.
+    pub activated_entries: Option<&'a [LorebookEntry]>,
+    /// Optional verified activated/rendered entry titles/names from the current turn trace.
+    pub activated_entry_names: Option<&'a [String]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoreSectionBucket {
+    SharedRules,
+    ActorProfile,
+    CharacterTies,
+    FieldSetting,
+}
+
+#[derive(Debug, Clone)]
+struct GroundingCandidate {
+    name: String,
+    keys: Vec<String>,
+    body: String,
+    constant: bool,
+    is_card_entry: bool,
+    verified_active: bool,
+    matched_recent: bool,
+    matched_target: bool,
+    mention_hits: usize,
+    priority: i32,
+    order: i32,
+    source_idx: usize,
+    bucket: LoreSectionBucket,
+}
+
+fn lore_key_matches_text(key: &str, text_lc: &str, use_regex: bool) -> bool {
+    let k = key.trim();
+    if k.is_empty() || text_lc.is_empty() {
+        return false;
+    }
+    if use_regex {
+        let pattern = if let Some((inner, _flags)) = k.strip_prefix('/').and_then(|s| s.rsplit_once('/')) {
+            inner
+        } else {
+            k
+        };
+        if let Ok(re) = regex::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .build()
+        {
+            return re.is_match(text_lc);
+        }
+    }
+    text_lc.contains(&k.to_ascii_lowercase())
+}
+
+fn lore_entry_matches_context(entry: &LorebookEntry, text_lc: &str) -> bool {
+    if text_lc.is_empty() {
+        return false;
+    }
+    let primary_keys: Vec<&str> = entry
+        .keys
+        .iter()
+        .map(String::as_str)
         .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if primary_keys.is_empty() {
+        return false;
+    }
+    if !primary_keys
+        .iter()
+        .any(|k| lore_key_matches_text(k, text_lc, entry.use_regex))
+    {
+        return false;
+    }
+
+    if !entry.selective {
+        return true;
+    }
+    let secondary_keys: Vec<&str> = entry
+        .secondary_keys
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if secondary_keys.is_empty() {
+        return true;
+    }
+
+    let mut sec_hits = 0usize;
+    for sk in &secondary_keys {
+        if lore_key_matches_text(sk, text_lc, entry.use_regex) {
+            sec_hits += 1;
+        }
+    }
+    match entry.selective_logic {
+        LorebookSelectiveLogic::AndAny => sec_hits > 0,
+        LorebookSelectiveLogic::AndAll => sec_hits == secondary_keys.len(),
+        LorebookSelectiveLogic::NotAny => sec_hits == 0,
+        LorebookSelectiveLogic::NotAll => sec_hits < secondary_keys.len(),
+    }
+}
+
+fn is_player_profile_entry(entry: &LorebookEntry, player_names: &[&str]) -> bool {
+    let name_trim = entry.name.trim();
+    let name_lc = name_trim.to_ascii_lowercase();
+    let name_key = normalize_ontology_npc_key(name_trim);
+
+    const PLAYER_PROFILE_PHRASES: &[&str] = &[
+        "玩家档案",
+        "玩家设定",
+        "玩家资料",
+        "玩家信息",
+        "玩家身份",
+        "玩家背景",
+        "玩家简介",
+        "玩家人设",
+        "主角设定",
+        "主角档案",
+        "主角(玩家)",
+        "主角（玩家）",
+        "用户设定",
+        "用户档案",
+        "用户资料",
+        "{{user}}设定",
+        "{{user}}档案",
+        "{{user}}资料",
+        "{{user}}人设",
+        "player profile",
+        "player bio",
+        "player sheet",
+        "user profile",
+        "user bio",
+        "user persona",
+        "protagonist (player)",
+    ];
+    if PLAYER_PROFILE_PHRASES.iter().any(|p| name_lc.contains(p)) {
+        return true;
+    }
+    if matches!(
+        name_lc.as_str(),
+        "玩家" | "用户" | "player" | "user" | "{{user}}"
+    ) {
+        return true;
+    }
+
+    for raw_p in player_names {
+        let p_key = normalize_ontology_npc_key(raw_p);
+        if p_key.is_empty() {
+            continue;
+        }
+        if name_key == p_key {
+            return true;
+        }
+        if let Some(rest) = name_key.strip_prefix(&p_key) {
+            if matches!(
+                rest,
+                "档案"
+                    | "设定"
+                    | "资料"
+                    | "人设"
+                    | "简介"
+                    | "身份"
+                    | "背景"
+                    | "玩家"
+                    | "profile"
+                    | "bio"
+                    | "player"
+            ) {
+                return true;
+            }
+        }
+        if let Some(rest) = name_key.strip_suffix(&p_key) {
+            if matches!(rest, "玩家" | "主角" | "用户" | "player" | "user") {
+                return true;
+            }
+        }
+    }
+
+    if name_trim.is_empty() && !entry.keys.is_empty() {
+        let all_player_keys = entry.keys.iter().all(|k| {
+            let klc = k.trim().to_ascii_lowercase();
+            let kkey = normalize_ontology_npc_key(k);
+            matches!(klc.as_str(), "{{user}}" | "玩家" | "用户" | "player" | "user")
+                || player_names.iter().any(|p| {
+                    let pk = normalize_ontology_npc_key(p);
+                    !pk.is_empty() && kkey == pk
+                })
+        });
+        if all_player_keys {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn is_ensemble_card_title(card_name: &str, distinct_actor_count: usize, any_actor_matches_card: bool) -> bool {
+    let t = card_name.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if distinct_actor_count >= 2 && !any_actor_matches_card {
+        return true;
+    }
+    let lc = t.to_ascii_lowercase();
+    const ENSEMBLE_TITLE_KWS: &[&str] = &[
+        "世界",
+        "群像",
+        "模拟器",
+        "物语",
+        "学园",
+        "学院",
+        "大陆",
+        "系统",
+        "合集",
+        "剧场",
+        "编年史",
+        "纪元",
+        "world",
+        "ensemble",
+        "simulator",
+        "academy",
+        "chronicle",
+        "system",
+    ];
+    ENSEMBLE_TITLE_KWS.iter().any(|kw| lc.contains(kw))
+}
+
+fn count_actor_bio_dimensions(body_lc: &str) -> usize {
+    const GROUPS: &[&[&str]] = &[
+        &["姓名", "年龄", "身份", "职业", "称呼", "name:", "age:", "role:"],
+        &["性格", "特质", "气质", "习惯", "喜好", "personality", "trait", "temperament"],
+        &["底线", "禁忌", "雷区", "红线", "死穴", "red line", "redline", "taboo", "boundary"],
+        &["口癖", "语癖", "说话", "原声", "语料", "台词", "speech", "mannerism"],
+        &["执念", "弱点", "软肋", "特例", "信物", "秘密", "动机", "obsession", "exception", "keepsake"],
+    ];
+    GROUPS
+        .iter()
+        .filter(|group| group.iter().any(|kw| body_lc.contains(kw)))
+        .count()
+}
+
+fn classify_lore_section_bucket(
+    name: &str,
+    keys: &[String],
+    body: &str,
+    target_keys: &[String],
+) -> LoreSectionBucket {
+    let name_lc = name.trim().to_ascii_lowercase();
+    let name_norm = normalize_ontology_npc_key(name);
+    let body_lc = body.to_ascii_lowercase();
+
+    // 1. Explicit target actor match takes precedence if not clearly a shared rule or tie.
+    let matches_target = target_keys.iter().any(|tk| {
+        !tk.is_empty()
+            && (name_norm == *tk
+                || name_norm.contains(tk.as_str())
+                || keys
+                    .iter()
+                    .any(|k| normalize_ontology_npc_key(k) == *tk))
+    });
+
+    const SHARED_RULE_NAME_KWS: &[&str] = &[
+        "共同规则",
+        "共有规则",
+        "核心规则",
+        "基本规则",
+        "作者规则",
+        "铁律",
+        "总纲",
+        "总则",
+        "共同前提",
+        "核心前提",
+        "前提",
+        "信息边界",
+        "视角规则",
+        "不可违背",
+        "共有约束",
+        "规则约束",
+        "shared rule",
+        "common premise",
+        "author rule",
+        "immutable",
+        "global rule",
+        "core premise",
+        "information boundary",
+    ];
+    const TIES_NAME_KWS: &[&str] = &[
+        "关系",
+        "羁绊",
+        "人际",
+        "约定",
+        "承诺",
+        "恩怨",
+        "债务",
+        "欠债",
+        "纠葛",
+        "相识",
+        "旧情",
+        "人脉",
+        "互动准则",
+        "特例清单",
+        "relationship",
+        "tie",
+        "bond",
+        "commitment",
+        "dynamic",
+        "network",
+    ];
+    const SETTING_NAME_KWS: &[&str] = &[
+        "世界观",
+        "世界背景",
+        "背景设定",
+        "场域",
+        "环境",
+        "地理",
+        "地点",
+        "场景",
+        "城市",
+        "学院",
+        "公司",
+        "组织",
+        "势力",
+        "制度",
+        "律法",
+        "历史",
+        "纪元",
+        "资源",
+        "货币",
+        "阵营",
+        "社会",
+        "阶级",
+        "规则与制度",
+        "worldview",
+        "world setting",
+        "setting",
+        "field",
+        "institution",
+        "location",
+        "environment",
+        "history",
+        "faction",
+        "economy",
+        "lore",
+    ];
+    const ACTOR_NAME_KWS: &[&str] = &[
+        "角色",
+        "人物",
+        "人设",
+        "档案",
+        "原声",
+        "侧写",
+        "简介",
+        "传记",
+        "profile",
+        "character",
+        "bio",
+        "npc",
+        "dossier",
+    ];
+
+    if SHARED_RULE_NAME_KWS.iter().any(|kw| name_lc.contains(kw)) {
+        return LoreSectionBucket::SharedRules;
+    }
+    if TIES_NAME_KWS.iter().any(|kw| name_lc.contains(kw)) {
+        return LoreSectionBucket::CharacterTies;
+    }
+
+    let is_setting_named = SETTING_NAME_KWS.iter().any(|kw| name_lc.contains(kw));
+    let is_actor_named = ACTOR_NAME_KWS.iter().any(|kw| name_lc.contains(kw));
+    let bio_dims = count_actor_bio_dimensions(&body_lc);
+
+    if matches_target && !is_setting_named {
+        return LoreSectionBucket::ActorProfile;
+    }
+    if is_actor_named && !is_setting_named {
+        return LoreSectionBucket::ActorProfile;
+    }
+    if is_setting_named {
+        return LoreSectionBucket::FieldSetting;
+    }
+    if name_lc.contains("规则") || name_lc.contains("约束") || name_lc.contains("rule") || name_lc.contains("premise") {
+        return LoreSectionBucket::SharedRules;
+    }
+    if bio_dims >= 2 {
+        return LoreSectionBucket::ActorProfile;
+    }
+    if body_lc.contains("关系网") || body_lc.contains("彼此约定") || body_lc.contains("互相牵制") {
+        return LoreSectionBucket::CharacterTies;
+    }
+    if bio_dims == 1 && !keys.is_empty() && name.chars().count() <= 16 {
+        return LoreSectionBucket::ActorProfile;
+    }
+    LoreSectionBucket::FieldSetting
+}
+
+fn is_section_heading_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.starts_with('#')
+        || t.starts_with('【')
+        || (t.starts_with('[') && t.contains(']'))
+        || t.starts_with("===")
+    {
+        return true;
+    }
+    if let Some((label, _)) = t.split_once('：').or_else(|| t.split_once(':')) {
+        let lbl = label.trim().trim_matches('*').trim();
+        let len = lbl.chars().count();
+        if (1..=16).contains(&len) {
+            let lbl_lc = lbl.to_ascii_lowercase();
+            const LABEL_STARTERS: &[&str] = &[
+                "姓名",
+                "身份",
+                "背景",
+                "外貌",
+                "外观",
+                "性格",
+                "特质",
+                "习惯",
+                "喜好",
+                "底线",
+                "禁忌",
+                "红线",
+                "雷区",
+                "特例",
+                "例外",
+                "信物",
+                "条件",
+                "触发",
+                "阶段",
+                "关系",
+                "约定",
+                "秘密",
+                "动机",
+                "关键词",
+                "规则",
+                "前提",
+                "约束",
+                "制度",
+                "资源",
+                "name",
+                "role",
+                "background",
+                "appearance",
+                "personality",
+                "traits",
+                "red lines",
+                "boundaries",
+                "taboos",
+                "exceptions",
+                "conditions",
+                "triggers",
+                "stages",
+                "relationships",
+                "rules",
+                "premises",
+                "keywords",
+            ];
+            if LABEL_STARTERS.iter().any(|s| lbl_lc.contains(s)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn split_oversized_block_by_sentences(block: &str, soft_limit: usize) -> Vec<String> {
+    if block.chars().count() <= soft_limit {
+        return vec![block.to_string()];
+    }
+    let mut sentences: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in block.chars() {
+        cur.push(ch);
+        let is_end = matches!(ch, '。' | '！' | '？' | '；' | '\n' | '!' | '?')
+            || (ch == '.' && cur.chars().count() >= 12);
+        if is_end {
+            let trimmed = cur.trim();
+            if !trimmed.is_empty() {
+                sentences.push(trimmed.to_string());
+            }
+            cur.clear();
+        }
+    }
+    if !cur.trim().is_empty() {
+        sentences.push(cur.trim().to_string());
+    }
+    if sentences.len() <= 1 {
+        return vec![block.to_string()];
+    }
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut acc = String::new();
+    for sent in sentences {
+        let sep = if acc.is_empty() { 0 } else { 1 };
+        if !acc.is_empty() && acc.chars().count() + sep + sent.chars().count() > soft_limit {
+            chunks.push(acc);
+            acc = sent;
+        } else {
+            if !acc.is_empty() {
+                acc.push(' ');
+            }
+            acc.push_str(&sent);
+        }
+    }
+    if !acc.is_empty() {
+        chunks.push(acc);
+    }
+    chunks
+}
+
+fn split_lore_into_sections(cleaned_body: &str) -> Vec<String> {
+    let mut raw_sections: Vec<String> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+
+    for line in cleaned_body.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            if !current.is_empty() {
+                raw_sections.push(current.join("\n"));
+                current.clear();
+            }
+            continue;
+        }
+        if is_section_heading_line(t) && !current.is_empty() {
+            raw_sections.push(current.join("\n"));
+            current.clear();
+        }
+        current.push(t.to_string());
+    }
+    if !current.is_empty() {
+        raw_sections.push(current.join("\n"));
+    }
+
+    let mut sections: Vec<String> = Vec::new();
+    for sec in raw_sections {
+        if sec.chars().count() > 420 {
+            sections.extend(split_oversized_block_by_sentences(&sec, 280));
+        } else {
+            sections.push(sec);
+        }
+    }
+    sections
+}
+
+fn score_lore_section(text: &str, idx: usize, bucket: LoreSectionBucket) -> i32 {
+    let lc = text.to_ascii_lowercase();
+    let mut score: i32 = 0;
+
+    let has_any = |kws: &[&str]| kws.iter().any(|kw| lc.contains(kw));
+
+    // Red lines / taboos / hard boundaries
+    if has_any(&[
+        "底线",
+        "禁忌",
+        "红线",
+        "雷区",
+        "死穴",
+        "不可触碰",
+        "不可越过",
+        "原则",
+        "誓言",
+        "red line",
+        "redline",
+        "taboo",
+        "boundary",
+        "boundaries",
+        "dealbreaker",
+        "non-negotiable",
+        "forbidden",
+    ]) {
+        score += 130;
+    }
+
+    // Core traits / personality / contradictions
+    if has_any(&[
+        "性格",
+        "特质",
+        "本性",
+        "底色",
+        "人格",
+        "执念",
+        "软肋",
+        "弱点",
+        "反差",
+        "矛盾",
+        "personality",
+        "trait",
+        "traits",
+        "temperament",
+        "obsession",
+        "flaw",
+        "contradiction",
+    ]) {
+        score += 110;
+    }
+
+    // Personal exceptions / keepsakes / exclusive attachments
+    if has_any(&[
+        "特例",
+        "例外",
+        "唯独",
+        "只有",
+        "信物",
+        "定情",
+        "护身符",
+        "偏爱",
+        "唯一",
+        "exception",
+        "exceptions",
+        "only for",
+        "keepsake",
+        "token",
+        "talisman",
+    ]) {
+        score += 100;
+    }
+
+    // Trigger conditions / stages / transitions
+    if has_any(&[
+        "条件",
+        "触发",
+        "阶段",
+        "一旦",
+        "除非",
+        "直至",
+        "临界",
+        "转向",
+        "若",
+        "如果",
+        "当",
+        "condition",
+        "trigger",
+        "stage",
+        "phase",
+        "unless",
+        "until",
+        "threshold",
+        "when ",
+        "if ",
+    ]) {
+        score += 90;
+    }
+
+    // Explicit negations / hard refusals
+    if has_any(&[
+        "不得",
+        "不会",
+        "绝不",
+        "从不",
+        "严禁",
+        "禁止",
+        "决不",
+        "拒绝",
+        "不容",
+        "must not",
+        "never",
+        "refuse",
+        "cannot",
+        "forbid",
+        "won't",
+        "do not",
+    ]) {
+        score += 75;
+    }
+
+    // Motives / secrets / commitments / ties
+    if has_any(&[
+        "秘密",
+        "动机",
+        "目的",
+        "立场",
+        "承诺",
+        "约定",
+        "欠",
+        "信任",
+        "防备",
+        "口癖",
+        "称呼",
+        "secret",
+        "motive",
+        "stance",
+        "promise",
+        "debt",
+        "trust",
+        "speech",
+    ]) {
+        score += 55;
+    }
+
+    // Shared rules / setting constraints
+    if has_any(&[
+        "规则",
+        "前提",
+        "约束",
+        "铁律",
+        "信息差",
+        "知情",
+        "盲区",
+        "制度",
+        "律法",
+        "权力",
+        "资源",
+        "代价",
+        "rule",
+        "premise",
+        "constraint",
+        "law",
+        "institution",
+        "resource",
+        "cost",
+    ]) {
+        score += match bucket {
+            LoreSectionBucket::SharedRules | LoreSectionBucket::FieldSetting => 115,
+            _ => 45,
+        };
+    }
+
+    if bucket == LoreSectionBucket::CharacterTies
+        && has_any(&["关系", "羁绊", "互相", "彼此", "敌对", "盟友", "relationship", "bond", "ally", "rival"])
+    {
+        score += 95;
+    }
+
+    let char_len = text.chars().count();
+    // Concise identity lead bonus (owner attribution) without letting long filler win.
+    if idx == 0 && char_len <= 140 {
+        score += 45;
+    } else if idx == 0 && score == 0 {
+        score += 12;
+    }
+
+    // Low-signal cosmetic / verbose filler penalty
+    if score <= 12
+        && has_any(&[
+            "外貌",
+            "穿搭",
+            "衣着",
+            "日常作息",
+            "菜单",
+            "装饰",
+            "建筑外观",
+            "天气描写",
+            "装潢",
+            "食谱",
+            "appearance",
+            "wardrobe",
+            "outfit",
+            "trivia",
+            "scenery",
+            "decor",
+        ])
+    {
+        score -= 10;
+    }
+
+    score
+}
+
+fn trim_chars_with_ellipsis(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let mut s: String = text.chars().take(max_chars - 1).collect();
+    s.push('…');
+    s
+}
+
+fn compress_single_section_to_budget(section: &str, budget: usize, bucket: LoreSectionBucket) -> String {
+    if section.chars().count() <= budget {
+        return section.to_string();
+    }
+    if budget < 24 {
+        return trim_chars_with_ellipsis(section, budget);
+    }
+    // Preserve heading line if present, then pick highest-scoring sentences/lines inside the section.
+    let mut lines = section.lines();
+    let first_line = lines.next().unwrap_or("");
+    let has_heading = is_section_heading_line(first_line) && first_line.chars().count() + 12 < budget;
+
+    let (prefix, rest) = if has_heading {
+        let rest_str: String = lines.collect::<Vec<_>>().join("\n");
+        (Some(first_line), rest_str)
+    } else {
+        (None, section.to_string())
+    };
+
+    let mut units = split_oversized_block_by_sentences(&rest, 140);
+    if units.len() <= 1 {
+        return trim_chars_with_ellipsis(section, budget);
+    }
+
+    let prefix_len = prefix.map(|p| p.chars().count() + 1).unwrap_or(0);
+    let body_budget = budget.saturating_sub(prefix_len);
+    let mut scored: Vec<(usize, i32)> = units
+        .iter()
+        .enumerate()
+        .map(|(i, u)| (i, score_lore_section(u, i + 1, bucket)))
+        .collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut chosen: Vec<usize> = Vec::new();
+    let mut used = 0usize;
+    for (i, _) in scored {
+        let ulen = units[i].chars().count();
+        let sep = if chosen.is_empty() { 0 } else { 1 };
+        if used + sep + ulen <= body_budget {
+            chosen.push(i);
+            used += sep + ulen;
+        }
+    }
+    if chosen.is_empty() {
+        let best_idx = units
+            .iter()
+            .enumerate()
+            .max_by_key(|(i, u)| (score_lore_section(u, *i + 1, bucket), usize::MAX - *i))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let trimmed = trim_chars_with_ellipsis(&units.swap_remove(best_idx), body_budget);
+        return match prefix {
+            Some(p) if !trimmed.is_empty() => format!("{p}\n{trimmed}"),
+            Some(p) => trim_chars_with_ellipsis(p, budget),
+            None => trimmed,
+        };
+    }
+    chosen.sort_unstable();
+    let body = chosen
+        .into_iter()
+        .map(|i| units[i].as_str())
         .collect::<Vec<_>>()
-        .join("\n")
+        .join(" ");
+    match prefix {
+        Some(p) => format!("{p}\n{body}"),
+        None => body,
+    }
+}
+
+fn extract_grounded_entry_sections(body: &str, budget: usize, bucket: LoreSectionBucket) -> String {
+    if budget == 0 || body.trim().is_empty() {
+        return String::new();
+    }
+    if body.chars().count() <= budget {
+        return body.trim().to_string();
+    }
+
+    let sections = split_lore_into_sections(body);
+    if sections.is_empty() {
+        return trim_chars_with_ellipsis(body.trim(), budget);
+    }
+
+    let mut scored: Vec<(usize, i32)> = sections
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| (idx, score_lore_section(s, idx, bucket)))
+        .collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut selected: Vec<(usize, String)> = Vec::new();
+    let mut used = 0usize;
+
+    for (idx, _score) in scored {
+        let sec = &sections[idx];
+        let sep = if selected.is_empty() { 0 } else { 1 };
+        let remaining = budget.saturating_sub(used + sep);
+        if remaining < 24 {
+            break;
+        }
+        let sec_len = sec.chars().count();
+        if sec_len <= remaining {
+            selected.push((idx, sec.clone()));
+            used += sep + sec_len;
+        } else if selected.is_empty() || remaining >= 72 {
+            let compressed = compress_single_section_to_budget(sec, remaining, bucket);
+            if !compressed.is_empty() {
+                let clen = compressed.chars().count();
+                selected.push((idx, compressed));
+                used += sep + clen;
+            }
+        }
+    }
+
+    if selected.is_empty() {
+        return trim_chars_with_ellipsis(&sections[0], budget);
+    }
+    selected.sort_by_key(|(idx, _)| *idx);
+    let out = selected
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if out.chars().count() > budget {
+        trim_chars_with_ellipsis(&out, budget)
+    } else {
+        out
+    }
+}
+
+fn render_bucket_entries(
+    entries: &[&GroundingCandidate],
+    budget: usize,
+    bucket: LoreSectionBucket,
+) -> String {
+    if entries.is_empty() || budget < 24 {
+        return String::new();
+    }
+
+    // Ensure non-actor buckets don't fragment into unreadable stubs when many entries compete.
+    let max_entries = match bucket {
+        LoreSectionBucket::ActorProfile => entries.len(),
+        _ => (budget / 110).max(1).min(entries.len()),
+    };
+    let active = &entries[..max_entries];
+    let n = active.len();
+    let sep_overhead = 2 * n.saturating_sub(1);
+
+    let headings: Vec<String> = active
+        .iter()
+        .map(|e| {
+            let h = if e.name.is_empty() {
+                "设定条目"
+            } else {
+                e.name.as_str()
+            };
+            format!("[{h}]\n")
+        })
+        .collect();
+    let heading_overhead: usize = headings.iter().map(|h| h.chars().count()).sum();
+    let available_body = budget.saturating_sub(sep_overhead + heading_overhead);
+    if available_body < n * 16 {
+        // Tight budget fallback: fit the single top entry cleanly.
+        let h = &headings[0];
+        let rem = budget.saturating_sub(h.chars().count());
+        let body = extract_grounded_entry_sections(&active[0].body, rem, bucket);
+        if body.is_empty() {
+            return String::new();
+        }
+        return format!("{h}{body}");
+    }
+
+    // Water-filling allocation across entries so short entries donate surplus to long profiles.
+    let demands: Vec<usize> = active.iter().map(|e| e.body.chars().count()).collect();
+    let mut allocs = vec![0usize; n];
+    let mut unsatisfied: Vec<usize> = (0..n).collect();
+    let mut pool = available_body;
+
+    while !unsatisfied.is_empty() && pool > 0 {
+        let share = pool / unsatisfied.len();
+        let rem = pool % unsatisfied.len();
+        if share == 0 {
+            for &idx in unsatisfied.iter().take(rem) {
+                let need = demands[idx].saturating_sub(allocs[idx]);
+                if need > 0 {
+                    allocs[idx] += 1;
+                }
+            }
+            break;
+        }
+        let mut next_unsatisfied = Vec::new();
+        for (pos, &idx) in unsatisfied.iter().enumerate() {
+            let grant = share + usize::from(pos < rem);
+            let need = demands[idx].saturating_sub(allocs[idx]);
+            if need <= grant {
+                allocs[idx] += need;
+                pool -= need;
+            } else {
+                allocs[idx] += grant;
+                pool -= grant;
+                next_unsatisfied.push(idx);
+            }
+        }
+        if next_unsatisfied.len() == unsatisfied.len() {
+            break;
+        }
+        unsatisfied = next_unsatisfied;
+    }
+
+    let mut blocks: Vec<String> = Vec::with_capacity(n);
+    for (idx, entry) in active.iter().enumerate() {
+        let extracted = extract_grounded_entry_sections(&entry.body, allocs[idx], bucket);
+        if !extracted.is_empty() {
+            blocks.push(format!("{}{}", headings[idx], extracted));
+        }
+    }
+    blocks.join("\n\n")
 }
 
 /// Extract grounded character/world lore from `card.lorebook` and attached `worldbooks`
-/// (filtering out HTML/CSS/variable/format noise) so cards whose entire character bios live
-/// in worldbook entries (60+ of 113 cards, e.g. `江知予`) give the Consciousness engine real
-/// character grounding instead of flying blind.
+/// using sectioned actor-targeted budgets (`800` shared rules / `2,400` active actors /
+/// `600` ties / `400` field setting, with surplus redistribution and strict `<= max_chars`
+/// Unicode character enforcement).
+#[allow(dead_code)]
 pub(crate) fn build_character_lore_context(
     card: &CharacterCard,
     worldbooks: &[Worldbook],
     recent_turns: &[String],
     max_chars: usize,
 ) -> String {
+    build_character_lore_context_with_provenance(card, worldbooks, recent_turns, max_chars, None)
+}
+
+/// Sectioned actor-targeted lorebook grounding with optional activated/rendered provenance,
+/// explicit target actors, and player-profile exclusion. Never reruns scripts/macros or
+/// activates unmatched conditional routes.
+pub(crate) fn build_character_lore_context_with_provenance(
+    card: &CharacterCard,
+    worldbooks: &[Worldbook],
+    recent_turns: &[String],
+    max_chars: usize,
+    options: Option<&LoreGroundingOptions<'_>>,
+) -> String {
     if max_chars == 0 {
         return String::new();
     }
-    let scan_lc = recent_turns.join("\n").to_ascii_lowercase();
-    let entry_matches_recent = |e: &LorebookEntry| -> bool {
-        if scan_lc.is_empty() {
-            return false;
+
+    let player_names: &[&str] = options.map(|o| o.player_names).unwrap_or(&[]);
+    let target_npc_names: &[&str] = options.map(|o| o.target_npc_names).unwrap_or(&[]);
+    let activated_entries = options
+        .and_then(|o| o.activated_entries)
+        .filter(|s| !s.is_empty());
+    let activated_names_set: Option<std::collections::HashSet<String>> = options
+        .and_then(|o| o.activated_entry_names)
+        .filter(|s| !s.is_empty())
+        .map(|names| {
+            names
+                .iter()
+                .map(|n| normalize_ontology_npc_key(n))
+                .filter(|n| !n.is_empty())
+                .collect()
+        });
+
+    let target_keys: Vec<String> = target_npc_names
+        .iter()
+        .map(|t| normalize_ontology_npc_key(t))
+        .filter(|k| !k.is_empty())
+        .collect();
+
+    let mut scan_corpus = recent_turns.join("\n");
+    if !target_npc_names.is_empty() {
+        if !scan_corpus.is_empty() {
+            scan_corpus.push('\n');
         }
-        e.keys.iter().any(|k| {
-            let klc = k.trim().to_ascii_lowercase();
-            !klc.is_empty() && scan_lc.contains(&klc)
-        })
+        scan_corpus.push_str(&target_npc_names.join(" "));
+    }
+    let scan_lc = scan_corpus.to_ascii_lowercase();
+    let recent_lc = recent_turns.join("\n").to_ascii_lowercase();
+
+    let mut candidates: Vec<GroundingCandidate> = Vec::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_prefixes: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut source_idx = 0usize;
+
+    let mut push_entry = |entry: &LorebookEntry, is_card_entry: bool, verified_active: bool| {
+        source_idx += 1;
+        if !entry.enabled || is_lore_entry_meta_or_ui_noise(&entry.name, &entry.content) {
+            return;
+        }
+        if is_player_profile_entry(entry, player_names) {
+            return;
+        }
+        let cleaned = clean_lore_entry_preserving_paragraphs(&entry.content);
+        if cleaned.is_empty() {
+            return;
+        }
+
+        let matched_recent = if recent_lc.is_empty() {
+            false
+        } else if lore_entry_matches_context(entry, &recent_lc) {
+            true
+        } else if entry.constant {
+            let trimmed_name = entry.name.trim();
+            let cleaned_actor = clean_dossier_actor_label(trimmed_name);
+            let cleaned_tail = trimmed_name
+                .rsplit_once(['：', ':', '·', '•', '-', '—'])
+                .map(|(_, rhs)| clean_dossier_actor_label(rhs))
+                .unwrap_or_default();
+            (!trimmed_name.is_empty()
+                && trimmed_name.chars().count() >= 2
+                && recent_lc.contains(&trimmed_name.to_ascii_lowercase()))
+                || (cleaned_actor.chars().count() >= 2
+                    && recent_lc.contains(&cleaned_actor.to_ascii_lowercase()))
+                || (cleaned_tail.chars().count() >= 2
+                    && recent_lc.contains(&cleaned_tail.to_ascii_lowercase()))
+        } else {
+            false
+        };
+        let matched_target = if target_keys.is_empty() {
+            false
+        } else {
+            let name_norm = normalize_ontology_npc_key(&entry.name);
+            target_keys.iter().any(|tk| {
+                name_norm == *tk
+                    || name_norm.contains(tk.as_str())
+                    || entry
+                        .keys
+                        .iter()
+                        .any(|k| normalize_ontology_npc_key(k) == *tk)
+            })
+        };
+
+        // Eligibility gate: NEVER leak unmatched conditional routes!
+        let eligible = if verified_active {
+            true
+        } else if activated_entries.is_some() {
+            // When verified activated entries were supplied, raw card/worldbook scan only
+            // supplements constant baseline entries (never activates inactive conditional routes).
+            entry.constant
+        } else if let Some(ref act_names) = activated_names_set {
+            let nkey = normalize_ontology_npc_key(&entry.name);
+            entry.constant || (!nkey.is_empty() && act_names.contains(&nkey))
+        } else {
+            entry.constant || lore_entry_matches_context(entry, &scan_lc)
+        };
+        if !eligible {
+            return;
+        }
+
+        // Deduplicate by non-empty ID or body prefix so activated provenance overrides raw copies.
+        if !entry.id.trim().is_empty() && !seen_ids.insert(entry.id.trim().to_string()) {
+            return;
+        }
+        let dedup_prefix: String = cleaned.chars().take(64).collect();
+        if !seen_prefixes.insert(dedup_prefix) {
+            return;
+        }
+
+        let mut mention_hits = 0usize;
+        if !recent_lc.is_empty() {
+            let mut counted_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for raw_tok in entry.keys.iter().map(String::as_str).chain(std::iter::once(entry.name.as_str())) {
+                let tok = raw_tok.trim().to_ascii_lowercase();
+                if tok.chars().count() >= 2 && counted_tokens.insert(tok.clone()) {
+                    mention_hits += recent_lc.matches(&tok).count();
+                }
+            }
+        }
+
+        let bucket = classify_lore_section_bucket(&entry.name, &entry.keys, &cleaned, &target_keys);
+        candidates.push(GroundingCandidate {
+            name: entry.name.trim().to_string(),
+            keys: entry.keys.clone(),
+            body: cleaned,
+            constant: entry.constant,
+            is_card_entry,
+            verified_active,
+            matched_recent,
+            matched_target,
+            mention_hits,
+            priority: entry.priority,
+            order: entry.order,
+            source_idx,
+            bucket,
+        });
     };
 
-    let mut candidates: Vec<(u8, String, String)> = Vec::new();
+    if let Some(act) = activated_entries {
+        for entry in act {
+            push_entry(entry, true, true);
+        }
+    }
     for entry in &card.lorebook {
-        if !entry.enabled || is_lore_entry_meta_or_ui_noise(&entry.name, &entry.content) {
-            continue;
-        }
-        let cleaned = clean_lore_entry_for_persona(&entry.content);
-        if cleaned.is_empty() {
-            continue;
-        }
-        let tier = if entry.constant {
-            0
-        } else if entry_matches_recent(entry) {
-            1
-        } else {
-            4
-        };
-        candidates.push((tier, entry.name.trim().to_string(), cleaned));
+        let verified_by_name = activated_names_set.as_ref().is_some_and(|set| {
+            let k = normalize_ontology_npc_key(&entry.name);
+            !k.is_empty() && set.contains(&k)
+        });
+        push_entry(entry, true, verified_by_name);
     }
     for wb in worldbooks {
         for entry in &wb.entries {
-            if !entry.enabled || is_lore_entry_meta_or_ui_noise(&entry.name, &entry.content) {
-                continue;
-            }
-            let cleaned = clean_lore_entry_for_persona(&entry.content);
-            if cleaned.is_empty() {
-                continue;
-            }
-            let tier = if entry.constant {
-                2
-            } else if entry_matches_recent(entry) {
-                3
-            } else {
-                continue;
-            };
-            candidates.push((tier, entry.name.trim().to_string(), cleaned));
+            let verified_by_name = activated_names_set.as_ref().is_some_and(|set| {
+                let k = normalize_ontology_npc_key(&entry.name);
+                !k.is_empty() && set.contains(&k)
+            });
+            push_entry(entry, false, verified_by_name);
         }
     }
 
-    candidates.sort_by_key(|(tier, _, _)| *tier);
+    if candidates.is_empty() {
+        return String::new();
+    }
 
-    let mut out_parts = Vec::new();
-    let mut seen_prefixes = std::collections::HashSet::new();
-    let mut used_chars = 0usize;
-    for (_, name, body) in candidates {
-        let dedup_key: String = body.chars().take(48).collect();
-        if !seen_prefixes.insert(dedup_key) {
-            continue;
+    // Partition into the 4 grounding sections.
+    let mut shared_rules: Vec<&GroundingCandidate> = Vec::new();
+    let mut actor_profiles: Vec<&GroundingCandidate> = Vec::new();
+    let mut character_ties: Vec<&GroundingCandidate> = Vec::new();
+    let mut field_settings: Vec<&GroundingCandidate> = Vec::new();
+
+    for c in &candidates {
+        match c.bucket {
+            LoreSectionBucket::SharedRules => shared_rules.push(c),
+            LoreSectionBucket::ActorProfile => actor_profiles.push(c),
+            LoreSectionBucket::CharacterTies => character_ties.push(c),
+            LoreSectionBucket::FieldSetting => field_settings.push(c),
         }
-        let heading = if name.is_empty() {
-            "设定条目".to_string()
+    }
+
+    // If no explicit SharedRules entry exists, promote a rule-dense FieldSetting entry if present.
+    if shared_rules.is_empty() && field_settings.len() > 1 {
+        if let Some((pos, _)) = field_settings
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                let lc = c.body.to_ascii_lowercase();
+                lc.contains("不得")
+                    || lc.contains("规则")
+                    || lc.contains("前提")
+                    || lc.contains("must not")
+                    || lc.contains("premise")
+                    || lc.contains("immutable")
+            })
+            .max_by_key(|(_, c)| (c.verified_active, c.is_card_entry, c.priority))
+        {
+            shared_rules.push(field_settings.remove(pos));
+        }
+    }
+
+    // Rank and select active / relevant actors cleanly (ignoring ensemble card titles).
+    let card_name_key = normalize_ontology_npc_key(&card.name);
+    let any_actor_matches_card = !card_name_key.is_empty()
+        && actor_profiles.iter().any(|a| {
+            let nk = normalize_ontology_npc_key(&a.name);
+            nk == card_name_key || nk.contains(&card_name_key)
+        });
+    let ensemble_title =
+        is_ensemble_card_title(&card.name, actor_profiles.len(), any_actor_matches_card);
+
+    let actor_rank_key = |a: &&GroundingCandidate| {
+        let matches_card = !ensemble_title
+            && !card_name_key.is_empty()
+            && (normalize_ontology_npc_key(&a.name) == card_name_key
+                || normalize_ontology_npc_key(&a.name).contains(&card_name_key)
+                || a.keys
+                    .iter()
+                    .any(|k| normalize_ontology_npc_key(k) == card_name_key));
+        (
+            std::cmp::Reverse(a.matched_target),
+            std::cmp::Reverse(a.matched_recent),
+            std::cmp::Reverse(a.verified_active),
+            std::cmp::Reverse(a.mention_hits),
+            std::cmp::Reverse(matches_card),
+            std::cmp::Reverse(a.is_card_entry),
+            std::cmp::Reverse(a.priority),
+            a.order,
+            a.source_idx,
+        )
+    };
+    actor_profiles.sort_by_key(actor_rank_key);
+
+    let active_matched_actors: Vec<&GroundingCandidate> = actor_profiles
+        .iter()
+        .copied()
+        .filter(|a| a.matched_target || a.matched_recent || a.mention_hits > 0 || (a.verified_active && !a.constant))
+        .collect();
+
+    let selected_actors: Vec<&GroundingCandidate> = if !active_matched_actors.is_empty() {
+        // Keep 1-3 active actors, or all 4 when an explicit 4-actor ensemble scene is active.
+        let cap = if active_matched_actors.len() == 4 { 4 } else { 3 };
+        active_matched_actors.into_iter().take(cap).collect()
+    } else if !actor_profiles.is_empty() {
+        // Opening / empty-history fallback: keep top constant profiles fairly (up to 4 if <=4 total, else 3).
+        let cap = if actor_profiles.len() <= 4 {
+            actor_profiles.len()
         } else {
-            name
+            3
         };
-        let remaining = max_chars.saturating_sub(used_chars);
-        if remaining < 80 {
+        actor_profiles.into_iter().take(cap).collect()
+    } else {
+        Vec::new()
+    };
+
+    let general_rank_key = |c: &&GroundingCandidate| {
+        (
+            std::cmp::Reverse(c.verified_active),
+            std::cmp::Reverse(c.matched_recent),
+            std::cmp::Reverse(c.is_card_entry),
+            std::cmp::Reverse(c.priority),
+            c.order,
+            c.source_idx,
+        )
+    };
+    shared_rules.sort_by_key(general_rank_key);
+    character_ties.sort_by_key(general_rank_key);
+    field_settings.sort_by_key(general_rank_key);
+
+    // 4-section budget table (total nominal = 4,200):
+    // 0: Shared rules (800), 1: Active actors (2,400), 2: Ties (600), 3: Field/setting (400)
+    const NOMINAL_WEIGHTS: [usize; 4] = [800, 2_400, 600, 400];
+    const SECTION_HEADERS: [&str; 4] = [
+        "【共有规则与前提】\n",
+        "【焦点角色设定】\n",
+        "【人物关系与约定】\n",
+        "【场域与环境约束】\n",
+    ];
+    const BUCKETS: [LoreSectionBucket; 4] = [
+        LoreSectionBucket::SharedRules,
+        LoreSectionBucket::ActorProfile,
+        LoreSectionBucket::CharacterTies,
+        LoreSectionBucket::FieldSetting,
+    ];
+    let grouped: [&[&GroundingCandidate]; 4] = [
+        &shared_rules,
+        &selected_actors,
+        &character_ties,
+        &field_settings,
+    ];
+
+    let non_empty_count = grouped.iter().filter(|g| !g.is_empty()).count();
+    if non_empty_count == 0 {
+        return String::new();
+    }
+
+    let section_overhead: usize = grouped
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| !g.is_empty())
+        .map(|(i, _)| SECTION_HEADERS[i].chars().count())
+        .sum::<usize>()
+        + 2 * non_empty_count.saturating_sub(1);
+
+    let usable_budget = max_chars.saturating_sub(section_overhead);
+    if usable_budget < 24 {
+        // Ultra-small max_chars fallback
+        let first_non_empty = grouped
+            .iter()
+            .enumerate()
+            .find(|(_, g)| !g.is_empty())
+            .map(|(i, g)| (i, g[0]))
+            .unwrap();
+        let raw = format!("[{}]\n{}", first_non_empty.1.name, first_non_empty.1.body);
+        return trim_chars_with_ellipsis(&raw, max_chars);
+    }
+
+    // Estimate each bucket's natural untruncated char demand.
+    let demands: [usize; 4] = std::array::from_fn(|i| {
+        if grouped[i].is_empty() {
+            0
+        } else {
+            let entries_len: usize = grouped[i]
+                .iter()
+                .map(|e| {
+                    let h = if e.name.is_empty() { 6 } else { e.name.chars().count() + 3 };
+                    h + e.body.chars().count()
+                })
+                .sum();
+            entries_len + 2 * grouped[i].len().saturating_sub(1)
+        }
+    });
+
+    // Allocate nominal budgets scaled to `usable_budget`, then redistribute unused space
+    // prioritizing Active Actors -> Shared Rules -> Ties -> Field Setting.
+    let weight_sum: usize = NOMINAL_WEIGHTS.iter().sum();
+    let mut budgets = [0usize; 4];
+    let mut surplus = usable_budget;
+    for i in 0..4 {
+        let nominal = usable_budget.saturating_mul(NOMINAL_WEIGHTS[i]) / weight_sum;
+        let used = nominal.min(demands[i]);
+        budgets[i] = used;
+        surplus = surplus.saturating_sub(used);
+    }
+    for &priority_idx in &[1usize, 0, 2, 3] {
+        if surplus == 0 {
             break;
         }
-        let per_entry_cap = remaining.min(1200);
-        let body_trimmed: String = if body.chars().count() > per_entry_cap {
-            let mut s: String = body.chars().take(per_entry_cap.saturating_sub(1)).collect();
-            s.push('…');
-            s
-        } else {
-            body
-        };
-        let block = format!("[{heading}]\n{body_trimmed}");
-        let len = block.chars().count() + 2;
-        used_chars += len;
-        out_parts.push(block);
+        let need = demands[priority_idx].saturating_sub(budgets[priority_idx]);
+        if need > 0 {
+            let add = need.min(surplus);
+            budgets[priority_idx] += add;
+            surplus -= add;
+        }
     }
-    out_parts.join("\n\n")
+
+    let mut rendered_sections: Vec<String> = Vec::with_capacity(non_empty_count);
+    for i in 0..4 {
+        if grouped[i].is_empty() || budgets[i] == 0 {
+            continue;
+        }
+        let body = render_bucket_entries(grouped[i], budgets[i], BUCKETS[i]);
+        if !body.is_empty() {
+            rendered_sections.push(format!("{}{}", SECTION_HEADERS[i], body));
+        }
+    }
+
+    let out = rendered_sections.join("\n\n");
+    if out.chars().count() > max_chars {
+        trim_chars_with_ellipsis(&out, max_chars)
+    } else {
+        out
+    }
 }
 
 /// Extract active-branch Chronicles, Story Summary, and non-empty Memory Table rows so
@@ -756,16 +2079,250 @@ fn build_persona_analyzer_messages(
     ]
 }
 
-/// Build KV-cache-safe `AttributedLoreHit`s from the active branch's Persona Dossier entries.
-///
-/// When `config.use_kv_safe_depth` is `true` (default), ALL active entries are injected at
-/// `AtDepth { depth: kv_safe_depth }` (`@D2`, `order: 78`, `role: system`) so prefix system
-/// messages stay byte-identical and never bust prompt KV cache.
+/// Unified scene visibility scope shared across persona dossiers, world state,
+/// memory tables, chronicles, and recall channels for a single turn.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TheaterSceneVisibilityScope {
+    /// True when restricted / non-omniscient perspective is active for the current turn.
+    pub restricted: bool,
+    /// Normalized lowercase actor keys confirmed present / in-channel for the current scene.
+    pub present_actor_keys: Vec<String>,
+    /// Raw actor names confirmed present / in-channel (used for alias/substring checks).
+    pub present_actor_names: Vec<String>,
+    /// True when presence was established from reliable scene/state evidence;
+    /// false means presence is unknown -> restricted mode falls back to public cues only.
+    pub presence_known: bool,
+}
+
+fn clean_dossier_actor_label(raw: &str) -> String {
+    let mut s = raw
+        .trim()
+        .trim_matches('=')
+        .trim_matches('#')
+        .trim_matches('*')
+        .trim();
+    for prefix in [
+        "ontology_npc::",
+        "NPC:",
+        "NPC：",
+        "角色意识 · ",
+        "角色意识·",
+        "动态人设档案 · ",
+        "动态人设档案·",
+        "人设档案 · ",
+        "人设档案·",
+        "角色:",
+        "角色：",
+        "人物:",
+        "人物：",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim();
+        }
+    }
+    s = s
+        .trim_start_matches(['【', '[', '「'])
+        .trim_end_matches(['】', ']', '」'])
+        .trim();
+    if let Some((head, _)) = s.split_once('（') {
+        if !head.trim().is_empty() {
+            s = head.trim();
+        }
+    } else if let Some((head, _)) = s.split_once('(') {
+        if !head.trim().is_empty() {
+            s = head.trim();
+        }
+    }
+    for suffix in ["档案", "人设", "侧写", "意识卡", "意识"] {
+        if let Some(head) = s.strip_suffix(suffix) {
+            let h = head.trim_end_matches(['·', '•', ' ', '-', '_']).trim();
+            if h.chars().count() >= 2 {
+                s = h;
+                break;
+            }
+        }
+    }
+    s.to_string()
+}
+
+fn is_generic_dossier_title(raw: &str) -> bool {
+    let t = raw.trim().to_ascii_lowercase();
+    if t.is_empty() {
+        return true;
+    }
+    const GENERIC_TITLES: &[&str] = &[
+        "动态人设档案",
+        "角色心理与关系演进",
+        "知情边界与主体议程",
+        "意识·日常松弛",
+        "意识·认知账本",
+        "意识·潜台词",
+        "意识·主体动机",
+        "认知与误判账本",
+        "内在摩擦与潜台词",
+        "主体性与动机审计",
+        "人设档案",
+        "意识档案",
+        "persona dossier",
+    ];
+    GENERIC_TITLES.iter().any(|g| t == *g)
+}
+
+fn actor_matches_visibility_scope(actor_raw: &str, scope: &TheaterSceneVisibilityScope) -> bool {
+    if !scope.presence_known {
+        return false;
+    }
+    let cleaned = clean_dossier_actor_label(actor_raw);
+    let actor_key = normalize_ontology_npc_key(&cleaned);
+    let raw_key = normalize_ontology_npc_key(actor_raw);
+    if actor_key.is_empty() && raw_key.is_empty() {
+        return false;
+    }
+
+    for pk_raw in &scope.present_actor_keys {
+        let pk = normalize_ontology_npc_key(pk_raw);
+        if !pk.is_empty() && (pk == actor_key || pk == raw_key) {
+            return true;
+        }
+    }
+    for pname_raw in &scope.present_actor_names {
+        let p_clean = clean_dossier_actor_label(pname_raw);
+        let pk = normalize_ontology_npc_key(&p_clean);
+        let pk_raw = normalize_ontology_npc_key(pname_raw);
+        if pk.is_empty() && pk_raw.is_empty() {
+            continue;
+        }
+        if (!pk.is_empty() && (pk == actor_key || pk == raw_key))
+            || (!pk_raw.is_empty() && (pk_raw == actor_key || pk_raw == raw_key))
+        {
+            return true;
+        }
+        // Safe multi-char alias match when one title wraps the actor's full name (e.g. `林晚（管家）` vs `林晚`).
+        if pk.chars().count() >= 2 && (actor_key == pk || cleaned == p_clean) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Split a multi-character freeform dossier entry (e.g. `【角色A】...` / `===NPC:角色A===` / `### 角色A`)
+/// into `(actor_name, block_text)` blocks so offstage NPC blocks can be stripped while keeping
+/// present NPC blocks intact.
+fn split_multi_actor_dossier_blocks(content: &str) -> Vec<(String, String)> {
+    let normalized = content.replace("\r\n", "\n");
+    let has_explicit_npc_markers =
+        normalized.contains("===NPC:") || normalized.contains("===NPC：");
+
+    let is_axis_label = |label: &str| {
+        matches!(
+            label.trim(),
+            "在场状态"
+                | "状态"
+                | "本质之是"
+                | "本质之「是」"
+                | "内核底色"
+                | "在世诠释"
+                | "知情与诠释"
+                | "知情边界"
+                | "为他面具"
+                | "表里面具"
+                | "向未来生成"
+                | "动向与底线"
+                | "当前心境"
+                | "关系动向"
+                | "已知事实"
+                | "认知盲区"
+                | "主观误判"
+                | "离场/独立筹划"
+        )
+    };
+
+    let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
+    for line in normalized.lines() {
+        let t = line.trim();
+        let mut header_actor: Option<String> = None;
+
+        if let Some(rest) = t
+            .strip_prefix("===NPC:")
+            .or_else(|| t.strip_prefix("===NPC："))
+        {
+            if let Some(inner) = rest.strip_suffix("===") {
+                let name = clean_dossier_actor_label(inner);
+                if !name.is_empty() {
+                    header_actor = Some(name);
+                }
+            }
+        } else if !has_explicit_npc_markers {
+            if t.starts_with('【') && t.ends_with('】') && t.chars().count() <= 24 {
+                let inner = t.trim_start_matches('【').trim_end_matches('】').trim();
+                let name = clean_dossier_actor_label(inner);
+                if !name.is_empty() && !is_axis_label(&name) {
+                    header_actor = Some(name);
+                }
+            } else if let Some(rest) = t.strip_prefix("### ") {
+                let name = clean_dossier_actor_label(rest);
+                if !name.is_empty() && name.chars().count() <= 20 && !is_axis_label(&name) {
+                    header_actor = Some(name);
+                }
+            } else if t.starts_with("[角色意识") && t.ends_with(']') {
+                let inner = t.trim_start_matches('[').trim_end_matches(']').trim();
+                let name = clean_dossier_actor_label(inner);
+                if !name.is_empty() {
+                    header_actor = Some(name);
+                }
+            }
+        }
+
+        if let Some(actor) = header_actor {
+            blocks.push((actor, vec![line.to_string()]));
+        } else if let Some(last) = blocks.last_mut() {
+            last.1.push(line.to_string());
+        }
+    }
+
+    blocks
+        .into_iter()
+        .map(|(actor, lines)| (actor, lines.join("\n").trim().to_string()))
+        .filter(|(_, body)| !body.is_empty())
+        .collect()
+}
+
+/// Build KV-cache-safe `AttributedLoreHit`s from the active branch's Persona Dossier entries
+/// without scene visibility restrictions (omniscient / legacy caller wrapper).
+#[allow(dead_code)]
 pub(crate) fn build_persona_dossier_lorebook_hits(
     session: &TheaterSession,
     leaf_id: Option<&str>,
     recent_turn_texts: &[String],
     user_text: &str,
+) -> Vec<AttributedLoreHit> {
+    build_persona_dossier_lorebook_hits_scoped(
+        session,
+        leaf_id,
+        recent_turn_texts,
+        user_text,
+        None,
+    )
+}
+
+/// Build KV-cache-safe `AttributedLoreHit`s from the active branch's Persona Dossier entries
+/// while strictly enforcing an optional `TheaterSceneVisibilityScope`.
+///
+/// - When `!session.persona_analyzer_enabled`: returns `Vec::new()` immediately (disabled parity).
+/// - When `scope` is `Some(s)` and `s.restricted`:
+///   - `entry.constant == true` and `entry.group == "pinned"` are ONLY candidate flags and NEVER
+///     bypass scene visibility.
+///   - If `!s.presence_known`: actor-private / offstage dossiers are excluded (public cues only).
+///   - If `s.presence_known`: only dossiers (or multi-actor blocks) whose actor matches
+///     `s.present_actor_keys` / `s.present_actor_names` survive.
+///   - Discipline note is appended ONLY AFTER visibility filtering succeeds with >= 1 non-empty hit.
+/// - When `scope` is `None` or `!s.restricted` (omniscient mode): preserves full dossier injection.
+pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
+    session: &TheaterSession,
+    leaf_id: Option<&str>,
+    recent_turn_texts: &[String],
+    user_text: &str,
+    scope: Option<&TheaterSceneVisibilityScope>,
 ) -> Vec<AttributedLoreHit> {
     if !session.persona_analyzer_enabled {
         return Vec::new();
@@ -779,6 +2336,8 @@ pub(crate) fn build_persona_dossier_lorebook_hits(
         .clone()
         .unwrap_or_else(default_universal_persona_analyzer_config);
 
+    let restricted_scope = scope.filter(|s| s.restricted);
+
     let mut scan_corpus = String::new();
     for line in recent_turn_texts.iter().rev().take(6) {
         scan_corpus.push_str(line);
@@ -789,7 +2348,10 @@ pub(crate) fn build_persona_dossier_lorebook_hits(
 
     let mut hits = Vec::new();
     for entry in &state.entries {
-        if !entry.enabled || entry.content.trim().is_empty() {
+        if !entry.enabled
+            || (entry.content.trim().is_empty()
+                && entry.ontology_mind.as_ref().is_none_or(|m| !m.has_any_axis()))
+        {
             continue;
         }
         let is_always_on = entry.constant || entry.group == "pinned";
@@ -812,6 +2374,105 @@ pub(crate) fn build_persona_dossier_lorebook_hits(
             continue;
         }
 
+        let header = if entry.title.trim().is_empty() {
+            entry.output_key.trim()
+        } else {
+            entry.title.trim()
+        };
+
+        let formatted_content = if let Some(s) = restricted_scope {
+            if !s.presence_known {
+                // Presence unknown -> restricted mode falls back to public cues only.
+                continue;
+            }
+            if let Some(ref mind) = entry.ontology_mind {
+                let actor_name = if !mind.character_name.trim().is_empty() {
+                    mind.character_name.as_str()
+                } else {
+                    header
+                };
+                if !actor_matches_visibility_scope(actor_name, s) {
+                    continue;
+                }
+                format_ontology_mind_for_prompt(mind)
+            } else {
+                // Check multi-actor blocks inside freeform/legacy dossier content first.
+                let parsed_cards = parse_ontology_npc_cards(&entry.content, "");
+                if !parsed_cards.is_empty() {
+                    let surviving: Vec<String> = parsed_cards
+                        .iter()
+                        .filter(|m| actor_matches_visibility_scope(&m.character_name, s))
+                        .map(format_ontology_mind_for_prompt)
+                        .collect();
+                    if surviving.is_empty() {
+                        continue;
+                    }
+                    surviving.join("\n\n")
+                } else {
+                    let actor_blocks = split_multi_actor_dossier_blocks(&entry.content);
+                    if !actor_blocks.is_empty() {
+                        let surviving: Vec<&str> = actor_blocks
+                            .iter()
+                            .filter(|(actor, _)| actor_matches_visibility_scope(actor, s))
+                            .map(|(_, body)| body.as_str())
+                            .collect();
+                        if surviving.is_empty() {
+                            continue;
+                        }
+                        let joined = surviving.join("\n\n");
+                        if header.is_empty() {
+                            joined
+                        } else {
+                            format!("[动态人设档案 · {header}]\n{joined}")
+                        }
+                    } else {
+                        // Single-actor or unattributed freeform dossier: identify owner strictly.
+                        let mut owner_candidates: Vec<&str> = Vec::new();
+                        if let Some(tid_actor) = entry.task_id.strip_prefix("ontology_npc::") {
+                            if !tid_actor.trim().is_empty() {
+                                owner_candidates.push(tid_actor.trim());
+                            }
+                        }
+                        if !is_generic_dossier_title(&entry.title) {
+                            owner_candidates.push(entry.title.trim());
+                        }
+                        if !is_generic_dossier_title(&entry.output_key) {
+                            owner_candidates.push(entry.output_key.trim());
+                        }
+                        for ek in &entry.extra_keys {
+                            if !is_generic_dossier_title(ek) {
+                                owner_candidates.push(ek.trim());
+                            }
+                        }
+                        // Fail-closed under restricted perspective: require verified match to a
+                        // present actor (never let offstage or unattributed dossiers leak).
+                        if owner_candidates.is_empty()
+                            || !owner_candidates
+                                .iter()
+                                .any(|owner| actor_matches_visibility_scope(owner, s))
+                        {
+                            continue;
+                        }
+                        if header.is_empty() {
+                            entry.content.trim().to_string()
+                        } else {
+                            format!("[动态人设档案 · {header}]\n{}", entry.content.trim())
+                        }
+                    }
+                }
+            }
+        } else if let Some(ref mind) = entry.ontology_mind {
+            format_ontology_mind_for_prompt(mind)
+        } else if header.is_empty() {
+            entry.content.trim().to_string()
+        } else {
+            format!("[动态人设档案 · {header}]\n{}", entry.content.trim())
+        };
+
+        if formatted_content.trim().is_empty() {
+            continue;
+        }
+
         let matching_task = cfg.tasks.iter().find(|t| t.id == entry.task_id);
         let (position, depth) = if cfg.use_kv_safe_depth {
             (
@@ -829,19 +2490,6 @@ pub(crate) fn build_persona_dossier_lorebook_hits(
                 _ => crate::domain::stage::LorebookPosition::AtDepth,
             };
             (pos, task_depth as usize)
-        };
-
-        let header = if entry.title.trim().is_empty() {
-            entry.output_key.trim()
-        } else {
-            entry.title.trim()
-        };
-        let formatted_content = if let Some(ref mind) = entry.ontology_mind {
-            format_ontology_mind_for_prompt(mind)
-        } else if header.is_empty() {
-            entry.content.trim().to_string()
-        } else {
-            format!("[动态人设档案 · {header}]\n{}", entry.content.trim())
         };
 
         hits.push(AttributedLoreHit {
@@ -2199,6 +3847,24 @@ impl TheaterManager {
             .rev()
             .find_map(|n| n.stage_turn.stat_data.as_ref().or(n.stat_data.as_ref()));
 
+        let target_npc_from_single_task: Vec<&str> = single_task_id
+            .and_then(|tid| tid.trim().strip_prefix("ontology_npc::"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .into_iter()
+            .collect();
+        let player_name_filters: Vec<&str> = if persona.name.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![persona.name.trim()]
+        };
+        let grounding_opts = LoreGroundingOptions {
+            player_names: &player_name_filters,
+            target_npc_names: &target_npc_from_single_task,
+            activated_entries: None,
+            activated_entry_names: None,
+        };
+
         let memory_context = build_story_memory_context(
             &session,
             Some(&resolved_leaf_id),
@@ -2339,11 +4005,12 @@ impl TheaterManager {
                 &persona.name,
             );
             if !incremental_turns.is_empty() {
-                let lore_context = build_character_lore_context(
+                let lore_context = build_character_lore_context_with_provenance(
                     &card,
                     &worldbooks,
                     &incremental_turns,
                     MAX_PERSONA_LORE_CONTEXT_CHARS,
+                    Some(&grounding_opts),
                 );
                 let run_label = if is_deep {
                     "是论 · 深度人物意识推演"
@@ -2570,11 +4237,12 @@ impl TheaterManager {
                     &persona.name,
                 );
                 if !incremental_turns.is_empty() {
-                    let lore_context = build_character_lore_context(
+                    let lore_context = build_character_lore_context_with_provenance(
                         &card,
                         &worldbooks,
                         &incremental_turns,
                         MAX_PERSONA_LORE_CONTEXT_CHARS,
+                        Some(&grounding_opts),
                     );
                     emit_persona_analyzer_event(
                         event_bus,
@@ -2697,11 +4365,12 @@ impl TheaterManager {
                 continue;
             }
 
-            let lore_context = build_character_lore_context(
+            let lore_context = build_character_lore_context_with_provenance(
                 &card,
                 &worldbooks,
                 &incremental_turns,
                 MAX_PERSONA_LORE_CONTEXT_CHARS,
+                Some(&grounding_opts),
             );
             let mut messages = build_persona_analyzer_messages(
                 &analyzer_cfg,
@@ -3238,5 +4907,521 @@ mod proxy_guard_tests {
             !lore.contains("UpdateVariable"),
             "meta/variable rules must be filtered out of character lore context"
         );
+    }
+
+    fn make_test_lore_entry(
+        id: &str,
+        name: &str,
+        keys: &[&str],
+        content: &str,
+        constant: bool,
+    ) -> super::LorebookEntry {
+        serde_json::from_value(super::json!({
+            "id": id,
+            "name": name,
+            "keys": keys,
+            "secondaryKeys": [],
+            "content": content,
+            "enabled": true,
+            "constant": constant
+        }))
+        .expect("valid test lorebook entry")
+    }
+
+    #[test]
+    fn t01_sectioned_lore_grounding_preserves_late_traits_and_red_lines() {
+        use super::*;
+
+        let filler_a = "背景铺垫与街景装潢描写，记录着雾港码头每日潮汐、石板街灯与老钟楼报时的日常细节。".repeat(38);
+        assert!(filler_a.chars().count() > 1500);
+        let filler_b = "日常衣着穿搭与起居作息记录，包括晨茶温度、书架排列、窗帘材质与庭院花木修剪周期。".repeat(42);
+        assert!(filler_b.chars().count() > 1600);
+
+        let make_profile = |name: &str, trait_marker: &str, red_line_marker: &str, cond_marker: &str| {
+            let body = format!(
+                "{name}，雾港档案馆关联人物。\n\n{filler_a}\n\n【性格特质】\n{trait_marker}\n\n{filler_b}\n\n【底线与触发条件】\n底线：{red_line_marker}\n触发条件：{cond_marker}"
+            );
+            assert!(
+                body.find("【性格特质】")
+                    .map(|b| body[..b].chars().count())
+                    .unwrap_or(0)
+                    > 1500
+            );
+            assert!(
+                body.find("【底线与触发条件】")
+                    .map(|b| body[..b].chars().count())
+                    .unwrap_or(0)
+                    > 3100
+            );
+            make_test_lore_entry(
+                &format!("actor_{name}"),
+                &format!("角色档案·{name}"),
+                &[name],
+                &body,
+                true,
+            )
+        };
+
+        let world_filler = "港口商会编年与街区建筑群落考据，记载百年石堤修筑与潮汐灯塔燃料配给。".repeat(42);
+        assert!(world_filler.chars().count() > 1300);
+
+        let mut card = CharacterCard::default();
+        card.name = "雾港群像世界".into();
+        card.lorebook = vec![
+            make_test_lore_entry(
+                "w1",
+                "共同规则与核心前提",
+                &[],
+                &format!(
+                    "核心规则：所有角色严格受限于各自亲历信息，不得跨房间知晓密谈内容。\n\n{world_filler}"
+                ),
+                true,
+            ),
+            make_test_lore_entry(
+                "w2",
+                "世界观·地理与港区",
+                &[],
+                &format!("{world_filler}\n\n场域约束：夜雾封港期间仅凭通行令出入码头。"),
+                true,
+            ),
+            make_test_lore_entry(
+                "w3",
+                "世界观·制度与商会",
+                &[],
+                &format!("{world_filler}\n\n制度规则：账簿移交须经双印核验。"),
+                true,
+            ),
+            make_test_lore_entry(
+                "w4",
+                "世界观·历法与资源",
+                &[],
+                &format!("{world_filler}\n\n资源限制：煤气灯油配额每旬核销一次。"),
+                true,
+            ),
+            make_profile(
+                "林晚",
+                "外冷内执、记仇却守约，越在意越用礼貌筑墙。",
+                "绝不容许旁人未经允许翻动母亲遗留的蓝釉匣。",
+                "一旦确认对方隐瞒信物下落，将立刻终止合作。",
+            ),
+            make_profile(
+                "沈清",
+                "善用调侃掩盖审视，对权力失衡极度敏锐。",
+                "绝对不会替背叛盟友者作伪证。",
+                "若账册缺页被公开，她会主动切断暗线。",
+            ),
+            make_profile(
+                "苏棠",
+                "看似随和迟钝，实则对承诺细节过目不忘。",
+                "不得触碰她妹妹的住院病历。",
+                "当夜班值守被打断时，她会改为暗中跟踪。",
+            ),
+            make_profile(
+                "许栀",
+                "克制克己的秩序维护者，唯独对旧友留有特例。",
+                "严禁在议会厅外泄露封存档案编号。",
+                "除非出示铜章信物，否则不会开启地下室。",
+            ),
+        ];
+
+        // 1. Single-actor targeting: preserves shared rules + 林晚's late traits, red lines, and conditions.
+        let single_lore = build_character_lore_context(
+            &card,
+            &[],
+            &["第5幕：林晚独自坐在档案室窗边翻阅旧账。".into()],
+            4200,
+        );
+        assert!(
+            single_lore.chars().count() <= 4200,
+            "single-actor lore exceeded 4200 chars: {}",
+            single_lore.chars().count()
+        );
+        assert!(
+            single_lore.contains("不得跨房间知晓密谈内容"),
+            "shared author rules must be preserved"
+        );
+        assert!(
+            single_lore.contains("外冷内执、记仇却守约"),
+            "late traits past char 1500 must be preserved for targeted actor"
+        );
+        assert!(
+            single_lore.contains("绝不容许旁人未经允许翻动母亲遗留的蓝釉匣"),
+            "late red lines past char 3100 must be preserved for targeted actor"
+        );
+        assert!(
+            single_lore.contains("一旦确认对方隐瞒信物下落，将立刻终止合作"),
+            "trigger conditions must remain intact"
+        );
+        assert!(
+            !single_lore.contains("角色档案·沈清"),
+            "unmentioned off-target actor should not dilute single-actor targeting"
+        );
+
+        // 2. 4-actor scene: allocates fairly across all 4 active profiles without starving any of them.
+        let four_lore = build_character_lore_context(
+            &card,
+            &[],
+            &["第6幕：林晚、沈清、苏棠与许栀四人同在雾港议事厅对质。".into()],
+            4200,
+        );
+        assert!(
+            four_lore.chars().count() <= 4200,
+            "4-actor lore exceeded 4200 chars: {}",
+            four_lore.chars().count()
+        );
+        assert!(four_lore.contains("不得跨房间知晓密谈内容"));
+        for (actor, red_line) in [
+            ("林晚", "蓝釉匣"),
+            ("沈清", "作伪证"),
+            ("苏棠", "住院病历"),
+            ("许栀", "铜章信物"),
+        ] {
+            assert!(
+                four_lore.contains(actor),
+                "4-actor scene must include actor {actor}"
+            );
+            assert!(
+                four_lore.contains(red_line),
+                "4-actor scene must preserve late red line/condition '{red_line}' for {actor}"
+            );
+        }
+    }
+
+    #[test]
+    fn t02_lore_grounding_excludes_unmatched_conditional_routes_and_player() {
+        use super::*;
+
+        let mut opening_a = make_test_lore_entry(
+            "route_a",
+            "林晚（开局A）",
+            &["林晚"],
+            "【性格】雨夜酒馆线中冷静寡言。\n【底线】绝不交出黄铜钥匙。",
+            false,
+        );
+        opening_a.selective = true;
+        opening_a.secondary_keys = vec!["雨夜酒馆".into()];
+        opening_a.selective_logic = LorebookSelectiveLogic::AndAny;
+
+        let mut opening_b = make_test_lore_entry(
+            "route_b",
+            "林晚（开局B）",
+            &["林晚"],
+            "【性格】白昼议会线中锋芒毕露。\n【底线】绝不签署停火密约。",
+            false,
+        );
+        opening_b.selective = true;
+        opening_b.secondary_keys = vec!["白昼议会".into()];
+        opening_b.selective_logic = LorebookSelectiveLogic::AndAny;
+
+        let hidden_secret_route = make_test_lore_entry(
+            "hidden_route",
+            "隐藏结局·血月觉醒",
+            &["血月祭坛"],
+            "【底线】开启黑化屠城支线。",
+            false,
+        );
+
+        let player_bio = make_test_lore_entry(
+            "player_bio",
+            "旅人档案",
+            &["旅人"],
+            "玩家背景：外来调查员，携带相机与笔记本。",
+            true,
+        );
+        let generic_player_bio = make_test_lore_entry(
+            "player_bio_2",
+            "玩家设定",
+            &["{{user}}"],
+            "玩家隐藏身份：前任检察官。",
+            true,
+        );
+
+        let mut card = CharacterCard::default();
+        card.name = "双开局悬疑剧场".into();
+        card.lorebook = vec![
+            opening_a.clone(),
+            opening_b,
+            hidden_secret_route,
+            player_bio,
+            generic_player_bio,
+        ];
+
+        let opts = LoreGroundingOptions {
+            player_names: &["旅人"],
+            target_npc_names: &[],
+            activated_entries: None,
+            activated_entry_names: None,
+        };
+        let lore = build_character_lore_context_with_provenance(
+            &card,
+            &[],
+            &["第1幕：雨夜酒馆里，林晚坐在吧台角落看向旅人。".into()],
+            4200,
+            Some(&opts),
+        );
+
+        assert!(lore.contains("绝不交出黄铜钥匙"), "active Opening A must be included");
+        assert!(
+            !lore.contains("停火密约") && !lore.contains("开局B"),
+            "inactive Opening B conditional route must never leak"
+        );
+        assert!(
+            !lore.contains("黑化屠城") && !lore.contains("血月觉醒"),
+            "unmatched conditional hidden route must never leak"
+        );
+        assert!(
+            !lore.contains("外来调查员") && !lore.contains("前任检察官"),
+            "player profile entries must be excluded from NPC lore grounding"
+        );
+
+        // Verified activated provenance overrides raw conditional scan even if keys collide.
+        let colliding_b = make_test_lore_entry(
+            "route_b_plain",
+            "林晚·未激活分支",
+            &["林晚"],
+            "【底线】未激活分支的秘密誓言。",
+            false,
+        );
+        card.lorebook.push(colliding_b);
+        let prov_entries = vec![opening_a];
+        let prov_opts = LoreGroundingOptions {
+            player_names: &["旅人"],
+            target_npc_names: &[],
+            activated_entries: Some(&prov_entries),
+            activated_entry_names: None,
+        };
+        let prov_lore = build_character_lore_context_with_provenance(
+            &card,
+            &[],
+            &["第1幕：林晚看向旅人。".into()],
+            4200,
+            Some(&prov_opts),
+        );
+        assert!(prov_lore.contains("绝不交出黄铜钥匙"));
+        assert!(
+            !prov_lore.contains("未激活分支的秘密誓言"),
+            "unverified non-constant entry must not be activated when verified provenance is provided"
+        );
+    }
+
+    #[test]
+    fn t03_scoped_dossier_hits_block_offstage_constant_and_keep_present_and_omniscient() {
+        use super::*;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "elaina_a2_scoped_dossier_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mgr = TheaterManager::new(&tmp);
+        let mut session = mgr
+            .create_session(BUILTIN_ELAINA_CARD_ID, None, None)
+            .expect("create session");
+        session.ensure_story_tree();
+        let leaf = session.active_leaf_id.clone().unwrap();
+
+        session.persona_analyzer_enabled = true;
+        session.persona_analyzer_config = Some(living_mind_lite_persona_analyzer_config());
+
+        let dossier_a = TheaterPersonaDossierEntry {
+            id: "dos_char_a".into(),
+            task_id: "ontology_npc::角色a".into(),
+            output_key: "角色A".into(),
+            title: "角色A".into(),
+            content: "【本质之是】谨慎守信。\n【在世诠释】银怀表藏于书桌暗格。\n【向未来生成】稍后独自去书桌暗格取回银怀表。".into(),
+            extra_keys: vec!["角色A".into()],
+            group: "pinned".into(),
+            enabled: true,
+            constant: true,
+            depth_override: None,
+            order: 78,
+            updated_at: 100,
+            source_node_id: Some(leaf.clone()),
+            sanitized_hits: 0,
+            ontology_mind: Some(TheaterOntologyMind {
+                character_name: "角色A".into(),
+                presence: "offstage".into(),
+                core_being: "谨慎守信的密约同伴。".into(),
+                situational_lens: "已知银怀表藏于书桌暗格。".into(),
+                being_for_others: "表面保持平静。".into(),
+                becoming: "计划稍后独自去书桌暗格取回银怀表。".into(),
+            }),
+        };
+
+        // 1. Only offstage A exists; restricted scope has only B present -> 0 hits, ZERO discipline note!
+        let mut state_only_a = TheaterBranchPersonaState::default();
+        state_only_a.entries.push(dossier_a.clone());
+        session.set_branch_persona_state(&leaf, state_only_a);
+
+        let scope_only_b = TheaterSceneVisibilityScope {
+            restricted: true,
+            present_actor_keys: vec!["角色b".into()],
+            present_actor_names: vec!["角色B".into()],
+            presence_known: true,
+        };
+        let hits_zero = build_persona_dossier_lorebook_hits_scoped(
+            &session,
+            Some(&leaf),
+            &["角色A刚刚离开了书房，我提起了角色A的名字。".into()],
+            "我低头喝了口茶。",
+            Some(&scope_only_b),
+        );
+        assert!(
+            hits_zero.is_empty(),
+            "offstage constant/pinned dossier A must be excluded and emit zero hits (no discipline note)"
+        );
+
+        // 2. Add present actor B + multi-actor combined dossier containing both A and B.
+        let dossier_b = TheaterPersonaDossierEntry {
+            id: "dos_char_b".into(),
+            task_id: "ontology_npc::角色b".into(),
+            output_key: "角色B".into(),
+            title: "角色B".into(),
+            content: "【本质之是】尽责的旅店夜班值守。".into(),
+            extra_keys: vec!["角色B".into()],
+            group: "active".into(),
+            enabled: true,
+            constant: true,
+            depth_override: None,
+            order: 79,
+            updated_at: 100,
+            source_node_id: Some(leaf.clone()),
+            sanitized_hits: 0,
+            ontology_mind: Some(TheaterOntologyMind {
+                character_name: "角色B".into(),
+                presence: "present".into(),
+                core_being: "尽责的旅店夜班值守。".into(),
+                situational_lens: "只知今晚需要核对旅店门窗插销。".into(),
+                being_for_others: "礼貌克制。".into(),
+                becoming: "准备巡视一楼大厅。".into(),
+            }),
+        };
+        let multi_actor_dossier = TheaterPersonaDossierEntry {
+            id: "dos_multi".into(),
+            task_id: "mind_epistemic".into(),
+            output_key: "意识·认知账本".into(),
+            title: "意识·认知账本".into(),
+            content: "【角色A】\n- 已知：书桌暗格藏着银怀表\n\n【角色B】\n- 已知：今晚值守门窗插销".into(),
+            extra_keys: Vec::new(),
+            group: "active".into(),
+            enabled: true,
+            constant: true,
+            depth_override: None,
+            order: 80,
+            updated_at: 100,
+            source_node_id: Some(leaf.clone()),
+            sanitized_hits: 0,
+            ontology_mind: None,
+        };
+        let mut state_ab = TheaterBranchPersonaState::default();
+        state_ab.entries = vec![dossier_a, dossier_b, multi_actor_dossier];
+        session.set_branch_persona_state(&leaf, state_ab);
+
+        let hits_b_only = build_persona_dossier_lorebook_hits_scoped(
+            &session,
+            Some(&leaf),
+            &["角色A离开了书房。".into()],
+            "我低头喝了口茶。",
+            Some(&scope_only_b),
+        );
+        let joined_b: String = hits_b_only
+            .iter()
+            .map(|h| h.hit.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        assert!(
+            !joined_b.contains("书桌暗格") && !joined_b.contains("取回银怀表") && !joined_b.contains("角色A"),
+            "restricted mode with only B present must strip A from both single and multi-actor dossiers: {joined_b}"
+        );
+        assert!(
+            joined_b.contains("角色B") && joined_b.contains("门窗插销"),
+            "present actor B cues must survive filtering"
+        );
+        assert!(
+            joined_b.contains("[意识演出纪律]"),
+            "discipline note should attach when >= 1 present dossier survives"
+        );
+
+        // 3. Restricted mode with unknown presence -> falls back to public cues only (empty).
+        let scope_unknown = TheaterSceneVisibilityScope {
+            restricted: true,
+            present_actor_keys: Vec::new(),
+            present_actor_names: Vec::new(),
+            presence_known: false,
+        };
+        assert!(
+            build_persona_dossier_lorebook_hits_scoped(
+                &session,
+                Some(&leaf),
+                &[],
+                "继续",
+                Some(&scope_unknown),
+            )
+            .is_empty(),
+            "unknown presence under restricted mode must exclude actor-private dossiers"
+        );
+
+        // 4. Positive control 1: A returns onstage under restricted mode -> A IS included!
+        let scope_a_returned = TheaterSceneVisibilityScope {
+            restricted: true,
+            present_actor_keys: vec!["角色a".into(), "角色b".into()],
+            present_actor_names: vec!["角色A".into(), "角色B".into()],
+            presence_known: true,
+        };
+        let hits_a_returned = build_persona_dossier_lorebook_hits_scoped(
+            &session,
+            Some(&leaf),
+            &[],
+            "角色A推门回到书房。",
+            Some(&scope_a_returned),
+        );
+        let joined_returned: String = hits_a_returned
+            .iter()
+            .map(|h| h.hit.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        assert!(
+            joined_returned.contains("书桌暗格") && joined_returned.contains("取回银怀表"),
+            "positive control: A returning onstage must restore A's dossier"
+        );
+
+        // 5. Positive control 2: Omniscient mode (restricted == false and scope == None) -> A IS included!
+        let scope_omniscient = TheaterSceneVisibilityScope {
+            restricted: false,
+            present_actor_keys: vec!["角色b".into()],
+            present_actor_names: vec!["角色B".into()],
+            presence_known: true,
+        };
+        for omniscient in [Some(&scope_omniscient), None] {
+            let hits_omni = build_persona_dossier_lorebook_hits_scoped(
+                &session,
+                Some(&leaf),
+                &[],
+                "继续",
+                omniscient,
+            );
+            let joined_omni: String = hits_omni
+                .iter()
+                .map(|h| h.hit.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n---\n");
+            assert!(
+                joined_omni.contains("书桌暗格") && joined_omni.contains("角色B"),
+                "positive control: omniscient mode must preserve all active dossiers"
+            );
+        }
+
+        // 6. Disabled baseline -> always empty.
+        session.persona_analyzer_enabled = false;
+        assert!(build_persona_dossier_lorebook_hits_scoped(
+            &session,
+            Some(&leaf),
+            &[],
+            "继续",
+            None,
+        )
+        .is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

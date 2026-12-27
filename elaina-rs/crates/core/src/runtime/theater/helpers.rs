@@ -2758,6 +2758,349 @@ pub(super) struct TurnAssemblyExtras<'a> {
     pub(super) attachment_manager: Option<&'a TheaterManager>,
 }
 
+fn is_placeholder_actor_label(s: &str) -> bool {
+    let t = s.trim();
+    t.is_empty()
+        || matches!(
+            t.to_ascii_lowercase().as_str(),
+            "无" | "暂无" | "未知" | "空" | "none" | "null" | "n/a" | "-" | "—" | "–"
+        )
+}
+
+fn push_authoritative_actor_name(
+    out: &mut Vec<String>,
+    raw: &str,
+    player_name: Option<&str>,
+) {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '「' | '」' | '【' | '】' | '[' | ']' | '"' | '\''));
+    if is_placeholder_actor_label(trimmed)
+        || crate::domain::stage::universal_state::is_player_actor(trimmed, player_name)
+    {
+        return;
+    }
+    if !out
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+    {
+        out.push(trimmed.to_string());
+    }
+}
+
+fn extract_authoritative_present_actors_from_stat_data(
+    stat_data: &Value,
+    player_name: Option<&str>,
+) -> Option<Vec<String>> {
+    fn collect_value_names(val: &Value, out: &mut Vec<String>, player_name: Option<&str>) {
+        match val {
+            Value::Array(arr) => {
+                for item in arr {
+                    match item {
+                        Value::String(s) => push_authoritative_actor_name(out, s, player_name),
+                        Value::Object(map) => {
+                            let is_present = map
+                                .get("present")
+                                .or_else(|| map.get("在场"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true);
+                            if is_present {
+                                if let Some(name) = map
+                                    .get("name")
+                                    .or_else(|| map.get("名称"))
+                                    .or_else(|| map.get("姓名"))
+                                    .and_then(Value::as_str)
+                                {
+                                    push_authoritative_actor_name(out, name, player_name);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Value::String(s) => {
+                for part in s.split(|c: char| {
+                    matches!(c, '、' | ',' | '，' | ';' | '；' | '/' | '|')
+                }) {
+                    push_authoritative_actor_name(out, part, player_name);
+                }
+            }
+            Value::Object(map) => {
+                for (k, v) in map {
+                    if k.starts_with('$') || k.starts_with('_') {
+                        continue;
+                    }
+                    match v {
+                        Value::Bool(true) => push_authoritative_actor_name(out, k, player_name),
+                        Value::Object(inner) => {
+                            if inner
+                                .get("present")
+                                .or_else(|| inner.get("在场"))
+                                .and_then(Value::as_bool)
+                                == Some(true)
+                            {
+                                let label = inner
+                                    .get("name")
+                                    .or_else(|| inner.get("名称"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(k.as_str());
+                                push_authoritative_actor_name(out, label, player_name);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_stat_obj(
+        val: &Value,
+        depth: usize,
+        found_presence_field: &mut bool,
+        actors: &mut Vec<String>,
+        player_name: Option<&str>,
+    ) {
+        if depth > 4 {
+            return;
+        }
+        let Some(map) = val.as_object() else {
+            return;
+        };
+        for (k, v) in map {
+            if k.starts_with('$') || k.starts_with('_') {
+                continue;
+            }
+            let klc = k.trim().to_ascii_lowercase();
+            let is_presence_key = matches!(
+                klc.as_str(),
+                "presentcharacters"
+                    | "present_characters"
+                    | "presentactors"
+                    | "present_actors"
+                    | "在场人物"
+                    | "在场角色"
+                    | "当前在场"
+                    | "当前在场人物"
+                    | "当前在场角色"
+            );
+            if is_presence_key {
+                *found_presence_field = true;
+                collect_value_names(v, actors, player_name);
+            } else if let Value::Object(inner) = v {
+                if let Some(pres) = inner
+                    .get("present")
+                    .or_else(|| inner.get("在场"))
+                    .and_then(Value::as_bool)
+                {
+                    *found_presence_field = true;
+                    if pres {
+                        let label = inner
+                            .get("name")
+                            .or_else(|| inner.get("名称"))
+                            .and_then(Value::as_str)
+                            .unwrap_or(k.as_str());
+                        push_authoritative_actor_name(actors, label, player_name);
+                    }
+                } else {
+                    walk_stat_obj(v, depth + 1, found_presence_field, actors, player_name);
+                }
+            }
+        }
+    }
+
+    let mut found_presence_field = false;
+    let mut actors: Vec<String> = Vec::new();
+    walk_stat_obj(
+        stat_data,
+        0,
+        &mut found_presence_field,
+        &mut actors,
+        player_name,
+    );
+    found_presence_field.then_some(actors)
+}
+
+/// Resolve ONE authoritative scene visibility scope for the active ancestor path BEFORE
+/// composing persona dossiers, universal world state, memory tables, chronicles, and
+/// History RAG channels.
+///
+/// Never treats merely mentioned/remembered prose names or constant/pinned dossiers as
+/// present; falls back to `presence_known = false` when no authoritative scene state exists.
+pub(super) fn resolve_effective_scene_visibility_scope(
+    session: &TheaterSession,
+    universal_state: Option<&crate::domain::stage::universal_state::TheaterUniversalWorldState>,
+    active_stat_data: Option<&Value>,
+    player_name: Option<&str>,
+) -> TheaterSceneVisibilityScope {
+    let restricted = session
+        .universal_status_config
+        .as_ref()
+        .is_some_and(|cfg| {
+            cfg.enabled
+                && cfg.perspective_mode
+                    == crate::domain::stage::universal_state::TheaterNarrativePerspectiveMode::RestrictedPresent
+        });
+
+    let mut presence_known = false;
+    let mut present_actor_names: Vec<String> = Vec::new();
+
+    if let Some(univ) = universal_state {
+        let has_tracked_npcs = univ.characters.iter().any(|c| {
+            !c.name.trim().is_empty()
+                && !c.id.eq_ignore_ascii_case("player")
+                && !crate::domain::stage::universal_state::is_player_actor(&c.name, player_name)
+        });
+        if has_tracked_npcs {
+            presence_known = true;
+            for name in crate::domain::stage::universal_state::present_non_player_actors(
+                univ,
+                player_name,
+            ) {
+                push_authoritative_actor_name(&mut present_actor_names, &name, player_name);
+            }
+        }
+    }
+
+    if !presence_known {
+        if let Some(stat) = active_stat_data {
+            if let Some(stat_present) =
+                extract_authoritative_present_actors_from_stat_data(stat, player_name)
+            {
+                presence_known = true;
+                present_actor_names = stat_present;
+            }
+        }
+    }
+
+    let mut present_actor_keys: Vec<String> = Vec::new();
+    for name in &present_actor_names {
+        let key = normalize_ontology_npc_key(name);
+        if !key.is_empty() && !present_actor_keys.contains(&key) {
+            present_actor_keys.push(key);
+        }
+    }
+
+    TheaterSceneVisibilityScope {
+        restricted,
+        present_actor_keys,
+        present_actor_names,
+        presence_known,
+    }
+}
+
+fn text_matches_any_blocked_token_ci(text: &str, tokens: &[String]) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || tokens.is_empty() {
+        return false;
+    }
+    let lc = trimmed.to_ascii_lowercase();
+    tokens.iter().any(|tok| {
+        let t = tok.trim();
+        t.chars().count() >= 2 && lc.contains(&t.to_ascii_lowercase())
+    })
+}
+
+fn filter_restricted_summary_text(raw: &str, blocked_tokens: &[String]) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || blocked_tokens.is_empty() {
+        return trimmed.to_string();
+    }
+    let mut kept_lines: Vec<String> = Vec::new();
+    for line in trimmed.lines() {
+        let lt = line.trim();
+        if lt.is_empty() {
+            continue;
+        }
+        if !text_matches_any_blocked_token_ci(lt, blocked_tokens) {
+            kept_lines.push(lt.to_string());
+            continue;
+        }
+        // Sentence-level gating so public context on the same line survives while
+        // concealed/unaware clauses are omitted.
+        let mut kept_sentences = String::new();
+        let mut cur = String::new();
+        for ch in lt.chars() {
+            cur.push(ch);
+            if matches!(ch, '。' | '！' | '？' | '；' | '!' | '?' | ';') {
+                if !text_matches_any_blocked_token_ci(&cur, blocked_tokens) {
+                    kept_sentences.push_str(&cur);
+                }
+                cur.clear();
+            }
+        }
+        if !cur.trim().is_empty() && !text_matches_any_blocked_token_ci(&cur, blocked_tokens) {
+            kept_sentences.push_str(&cur);
+        }
+        let cleaned = kept_sentences.trim();
+        if !cleaned.is_empty() {
+            kept_lines.push(cleaned.to_string());
+        }
+    }
+    kept_lines.join("\n")
+}
+
+fn compose_scoped_branch_summary(
+    session: &TheaterSession,
+    active_node_set: &std::collections::HashSet<&str>,
+    branch_leaf_id: Option<&str>,
+    visibility_scope: &TheaterSceneVisibilityScope,
+    unaware_origin_ids: &std::collections::HashSet<String>,
+    concealed_tokens: &[String],
+    unaware_tokens: &[String],
+) -> String {
+    if !visibility_scope.restricted {
+        return session.compose_branch_summary_for_leaf(active_node_set, branch_leaf_id);
+    }
+
+    let mut blocked_tokens: Vec<String> = Vec::with_capacity(concealed_tokens.len() + unaware_tokens.len());
+    for tok in concealed_tokens.iter().chain(unaware_tokens.iter()) {
+        let t = tok.trim();
+        if t.chars().count() >= 2 && !blocked_tokens.iter().any(|b| b.eq_ignore_ascii_case(t)) {
+            blocked_tokens.push(t.to_string());
+        }
+    }
+
+    let mut sections: Vec<String> = Vec::new();
+    for entry in session.active_chronicles_for_nodes(active_node_set) {
+        if !entry.covered_node_ids.is_empty()
+            && !unaware_origin_ids.is_empty()
+            && entry
+                .covered_node_ids
+                .iter()
+                .all(|nid| unaware_origin_ids.contains(nid))
+        {
+            continue;
+        }
+        let filtered_body = filter_restricted_summary_text(entry.content.trim(), &blocked_tokens);
+        if filtered_body.is_empty() {
+            continue;
+        }
+        let badge = if entry.tier == "grand" {
+            "阶段大总结"
+        } else {
+            "卷宗小结"
+        };
+        let range = if entry.start_chapter > 0 && entry.end_chapter >= entry.start_chapter {
+            format!("第 {}–{} 幕", entry.start_chapter, entry.end_chapter)
+        } else {
+            entry.title.clone()
+        };
+        sections.push(format!(
+            "## 【{badge} · {range}】{}\n{filtered_body}",
+            entry.title.trim()
+        ));
+    }
+    let branch_summary = session.resolve_branch_story_summary(branch_leaf_id);
+    let filtered_summary = filter_restricted_summary_text(branch_summary.trim(), &blocked_tokens);
+    if !filtered_summary.is_empty() {
+        sections.push(format!("## 【自由手记】\n{filtered_summary}"));
+    }
+    sections.join("\n\n")
+}
+
 #[allow(dead_code, clippy::too_many_arguments)]
 pub(super) async fn build_turn_assembly(
     session: &TheaterSession,
@@ -2880,6 +3223,62 @@ pub(super) async fn build_turn_assembly_with_extras(
     inject_typography_guide: bool,
     local_gallery_files: &[String],
     extras: TurnAssemblyExtras<'_>,
+    config: &RuntimeConfig,
+    local_e5: LocalE5Embedder,
+    embedding_cache: &LorebookEmbeddingCache,
+    history_embedding_cache: &HistoryEmbeddingCache,
+    repo: &Arc<dyn MemoryRepo>,
+    local_vars: &mut BTreeMap<String, String>,
+    global_vars: &mut BTreeMap<String, String>,
+    lorebook_state: &mut LorebookTemporalState,
+) -> crate::service::performance::AssembledPrompt {
+    build_turn_assembly_with_extras_and_leaf(
+        session,
+        card,
+        preset,
+        persona,
+        worldbooks,
+        global_regex,
+        context_turns,
+        branch_memory_tables,
+        user_text,
+        guided_instruction,
+        generation_type,
+        continue_seed_prose,
+        inject_typography_guide,
+        local_gallery_files,
+        extras,
+        None,
+        config,
+        local_e5,
+        embedding_cache,
+        history_embedding_cache,
+        repo,
+        local_vars,
+        global_vars,
+        lorebook_state,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn build_turn_assembly_with_extras_and_leaf(
+    session: &TheaterSession,
+    card: &CharacterCard,
+    preset: &TheaterPreset,
+    persona: &UserPersona,
+    worldbooks: &[Worldbook],
+    global_regex: &[RegexScript],
+    context_turns: &[TheaterTurn],
+    branch_memory_tables: &[TheaterMemoryTable],
+    user_text: &str,
+    guided_instruction: Option<&str>,
+    generation_type: &str,
+    continue_seed_prose: Option<&str>,
+    inject_typography_guide: bool,
+    local_gallery_files: &[String],
+    extras: TurnAssemblyExtras<'_>,
+    state_leaf_id_override: Option<&str>,
     config: &RuntimeConfig,
     local_e5: LocalE5Embedder,
     embedding_cache: &LorebookEmbeddingCache,
@@ -3081,56 +3480,91 @@ pub(super) async fn build_turn_assembly_with_extras(
     if let Some(local_gallery_hit) = build_local_gallery_worldbook_hit(card, local_gallery_files) {
         final_lore_hits.push(local_gallery_hit);
     }
-    let persona_dossier_hits = build_persona_dossier_lorebook_hits(
+
+    // Build ONE authoritative effective scene visibility scope BEFORE composing persona
+    // dossiers, universal world state, memory table, chronicle/summary, and History RAG.
+    let branch_leaf_id = state_leaf_id_override.or_else(|| ordered_stage_ids.last().copied());
+    let active_stat_data = resolve_branch_stat_data(context_turns, card);
+    let branch_universal_state = session
+        .universal_status_config
+        .as_ref()
+        .filter(|cfg| cfg.enabled)
+        .map(|_| session.resolve_branch_universal_state(branch_leaf_id));
+    let visibility_scope = resolve_effective_scene_visibility_scope(
         session,
-        ordered_stage_ids.last().copied(),
+        branch_universal_state.as_ref(),
+        active_stat_data.as_ref(),
+        Some(&persona.name),
+    );
+    let (
+        restricted_offscreen_actors,
+        restricted_concealed_tokens,
+        restricted_unaware_tokens,
+        restricted_unaware_origin_ids,
+    ) = if visibility_scope.restricted {
+        if let Some(ref univ_state) = branch_universal_state {
+            (
+                crate::domain::stage::universal_state::offscreen_character_names(
+                    univ_state,
+                    Some(&persona.name),
+                ),
+                crate::domain::stage::universal_state::collect_concealed_detail_tokens(
+                    univ_state,
+                    Some(&persona.name),
+                ),
+                crate::domain::stage::universal_state::collect_unaware_commitment_tokens(
+                    univ_state,
+                    Some(&persona.name),
+                ),
+                crate::domain::stage::universal_state::unaware_commitment_origin_node_ids(
+                    univ_state,
+                    Some(&persona.name),
+                )
+                .into_iter()
+                .collect::<std::collections::HashSet<String>>(),
+            )
+        } else {
+            (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                std::collections::HashSet::new(),
+            )
+        }
+    } else {
+        (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            std::collections::HashSet::new(),
+        )
+    };
+
+    let persona_dossier_hits = build_persona_dossier_lorebook_hits_scoped(
+        session,
+        branch_leaf_id,
         &turn_texts,
         user_text,
+        Some(&visibility_scope),
     );
     final_lore_hits.extend(persona_dossier_hits);
     let universal_state_hits = build_universal_state_lorebook_hits_with_player(
         session,
         card,
         worldbooks,
-        ordered_stage_ids.last().copied(),
+        branch_leaf_id,
         Some(&persona.name),
     );
     final_lore_hits.extend(universal_state_hits);
 
-    let memory_table_perspective_scope_owned = session
-        .universal_status_config
-        .as_ref()
-        .filter(|cfg| {
-            cfg.enabled
-                && cfg.perspective_mode
-                    == crate::domain::stage::universal_state::TheaterNarrativePerspectiveMode::RestrictedPresent
-        })
-        .map(|_| {
-            let univ_state =
-                session.resolve_branch_universal_state(ordered_stage_ids.last().copied());
-            crate::service::performance::memory_table::MemoryTablePerspectiveScope {
-                present_non_player_actors:
-                    crate::domain::stage::universal_state::present_non_player_actors(
-                        &univ_state,
-                        Some(&persona.name),
-                    ),
-                offscreen_actors:
-                    crate::domain::stage::universal_state::offscreen_character_names(
-                        &univ_state,
-                        Some(&persona.name),
-                    ),
-                concealed_tokens:
-                    crate::domain::stage::universal_state::collect_concealed_detail_tokens(
-                        &univ_state,
-                        Some(&persona.name),
-                    ),
-                unaware_commitment_tokens:
-                    crate::domain::stage::universal_state::collect_unaware_commitment_tokens(
-                        &univ_state,
-                        Some(&persona.name),
-                    ),
-            }
-        });
+    let memory_table_perspective_scope_owned = visibility_scope.restricted.then(|| {
+        crate::service::performance::memory_table::MemoryTablePerspectiveScope {
+            present_non_player_actors: visibility_scope.present_actor_names.clone(),
+            offscreen_actors: restricted_offscreen_actors.clone(),
+            concealed_tokens: restricted_concealed_tokens.clone(),
+            unaware_commitment_tokens: restricted_unaware_tokens.clone(),
+        }
+    });
 
     let voice_lang = card
         .voice_binding
@@ -3142,9 +3576,15 @@ pub(super) async fn build_turn_assembly_with_extras(
     // Compose branch summary directly from active chronicles + branch summary (returns `""`
     // cleanly when neither is present). Anchored before history-start so KV cache stays static.
     let caps = preset.effective_capabilities();
-    let branch_leaf_id = ordered_stage_ids.last().copied();
-    let effective_story_summary =
-        session.compose_branch_summary_for_leaf(&active_node_set, branch_leaf_id);
+    let effective_story_summary = compose_scoped_branch_summary(
+        session,
+        &active_node_set,
+        branch_leaf_id,
+        &visibility_scope,
+        &restricted_unaware_origin_ids,
+        &restricted_concealed_tokens,
+        &restricted_unaware_tokens,
+    );
     let history_window_anchor = session.resolve_history_window_anchor(&ordered_stage_ids);
     // Feed `raw_output` when `caps.prefer_raw_history` is enabled so depth-scoped `promptOnly`
     // regexes match original tags (`<game>`, `<options>`, `<ta_record>`, etc.).
@@ -3160,7 +3600,6 @@ pub(super) async fn build_turn_assembly_with_extras(
         },
     );
 
-    let active_stat_data = resolve_branch_stat_data(context_turns, card);
     let active_memory_tables = if session.memory_table_enabled {
         session.resolve_branch_memory_tables(branch_leaf_id)
     } else {
@@ -3172,12 +3611,15 @@ pub(super) async fn build_turn_assembly_with_extras(
     // AND excludes user-hidden turns (`session.hidden_turn_ids`) so explicitly hidden turns
     // never resurrect via RAG, while chronicle-archived `hidden_node_ids` stay RAG-searchable.
     let recalled_memories = if session.compaction.history_rag_enabled {
-        let rag_candidates = collect_history_rag_candidates_with_player(
+        let rag_candidates = collect_history_rag_candidates_with_scope(
             session,
             context_turns,
             &visible_context_turns,
             history_window_anchor,
-            Some(&persona.name),
+            &visibility_scope,
+            &restricted_unaware_origin_ids,
+            &restricted_concealed_tokens,
+            &restricted_unaware_tokens,
         );
         if rag_candidates.is_empty() {
             Vec::new()
@@ -3428,6 +3870,70 @@ pub(super) fn collect_history_rag_candidates_with_player(
     history_window_anchor: Option<&str>,
     player_name: Option<&str>,
 ) -> Vec<HistoryRagCandidate> {
+    let leaf_id = context_turns
+        .iter()
+        .rev()
+        .find(|t| t.role == "stage")
+        .map(|t| t.id.as_str())
+        .or(session.active_leaf_id.as_deref());
+    let univ_state = session
+        .universal_status_config
+        .as_ref()
+        .filter(|cfg| cfg.enabled)
+        .map(|_| session.resolve_branch_universal_state(leaf_id));
+    let scope = resolve_effective_scene_visibility_scope(
+        session,
+        univ_state.as_ref(),
+        None,
+        player_name,
+    );
+    let (unaware_origin_ids, concealed_tokens, unaware_tokens) = if scope.restricted {
+        if let Some(ref st) = univ_state {
+            (
+                crate::domain::stage::universal_state::unaware_commitment_origin_node_ids(
+                    st,
+                    player_name,
+                )
+                .into_iter()
+                .collect::<std::collections::HashSet<String>>(),
+                crate::domain::stage::universal_state::collect_concealed_detail_tokens(
+                    st,
+                    player_name,
+                ),
+                crate::domain::stage::universal_state::collect_unaware_commitment_tokens(
+                    st,
+                    player_name,
+                ),
+            )
+        } else {
+            (std::collections::HashSet::new(), Vec::new(), Vec::new())
+        }
+    } else {
+        (std::collections::HashSet::new(), Vec::new(), Vec::new())
+    };
+    collect_history_rag_candidates_with_scope(
+        session,
+        context_turns,
+        visible_context_turns,
+        history_window_anchor,
+        &scope,
+        &unaware_origin_ids,
+        &concealed_tokens,
+        &unaware_tokens,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn collect_history_rag_candidates_with_scope(
+    session: &TheaterSession,
+    context_turns: &[TheaterTurn],
+    visible_context_turns: &[TheaterTurn],
+    history_window_anchor: Option<&str>,
+    visibility_scope: &TheaterSceneVisibilityScope,
+    unaware_origin_ids: &std::collections::HashSet<String>,
+    concealed_tokens: &[String],
+    unaware_tokens: &[String],
+) -> Vec<HistoryRagCandidate> {
     let visible_stage_ids: Vec<&str> = visible_context_turns
         .iter()
         .filter(|t| t.role == "stage")
@@ -3446,30 +3952,18 @@ pub(super) fn collect_history_rag_candidates_with_player(
         .iter()
         .map(String::as_str)
         .collect();
-    let unaware_origin_ids: std::collections::HashSet<String> = session
-        .universal_status_config
-        .as_ref()
-        .filter(|cfg| {
-            cfg.enabled
-                && cfg.perspective_mode
-                    == crate::domain::stage::universal_state::TheaterNarrativePerspectiveMode::RestrictedPresent
-        })
-        .map(|_| {
-            let leaf_id = context_turns
-                .iter()
-                .rev()
-                .find(|t| t.role == "stage")
-                .map(|t| t.id.as_str())
-                .or(session.active_leaf_id.as_deref());
-            let univ_state = session.resolve_branch_universal_state(leaf_id);
-            crate::domain::stage::universal_state::unaware_commitment_origin_node_ids(
-                &univ_state,
-                player_name,
-            )
-            .into_iter()
-            .collect()
-        })
-        .unwrap_or_default();
+    let blocked_tokens: Vec<String> = if visibility_scope.restricted {
+        let mut out = Vec::with_capacity(concealed_tokens.len() + unaware_tokens.len());
+        for tok in concealed_tokens.iter().chain(unaware_tokens.iter()) {
+            let t = tok.trim();
+            if t.chars().count() >= 2 && !out.iter().any(|b: &String| b.eq_ignore_ascii_case(t)) {
+                out.push(t.to_string());
+            }
+        }
+        out
+    } else {
+        Vec::new()
+    };
 
     let mut rag_candidates: Vec<HistoryRagCandidate> = Vec::new();
     let mut pending_user_text: Option<String> = None;
@@ -3495,7 +3989,7 @@ pub(super) fn collect_history_rag_candidates_with_player(
         let u_text = pending_user_text.take().unwrap_or_default();
         if active_window_stage_ids.contains(turn.id.as_str())
             || user_hidden_ids.contains(turn.id.as_str())
-            || unaware_origin_ids.contains(turn.id.as_str())
+            || (visibility_scope.restricted && unaware_origin_ids.contains(turn.id.as_str()))
         {
             continue;
         }
@@ -3507,6 +4001,12 @@ pub(super) fn collect_history_rag_candidates_with_player(
             .collect::<Vec<_>>()
             .join("\n");
         if u_text.trim().is_empty() && a_text.trim().is_empty() {
+            continue;
+        }
+        if visibility_scope.restricted
+            && (text_matches_any_blocked_token_ci(&u_text, &blocked_tokens)
+                || text_matches_any_blocked_token_ci(&a_text, &blocked_tokens))
+        {
             continue;
         }
         rag_candidates.push(HistoryRagCandidate {

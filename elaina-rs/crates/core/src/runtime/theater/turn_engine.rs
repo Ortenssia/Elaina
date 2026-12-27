@@ -51,6 +51,75 @@ pub(super) fn compute_prepared_turn_context_fingerprint(
     format!("{:016x}", hash_json_streaming(&payload))
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_prepared_turn_context_fingerprint_for_session(
+    session: &TheaterSession,
+    leaf_id: Option<&str>,
+    persona_name: &str,
+    card: &CharacterCard,
+    preset: &TheaterPreset,
+    worldbooks: &[Worldbook],
+    provider: &str,
+    model: &str,
+    user_text: &str,
+) -> String {
+    let base = compute_prepared_turn_context_fingerprint(
+        card, preset, worldbooks, provider, model, user_text,
+    );
+    let has_visibility_or_consciousness_state = session.persona_analyzer_enabled
+        || session
+            .universal_status_config
+            .as_ref()
+            .is_some_and(|cfg| cfg.enabled)
+        || !session.branch_persona_dossiers.is_empty()
+        || !session.branch_universal_states.is_empty();
+    if !has_visibility_or_consciousness_state {
+        return base;
+    }
+    let branch_univ_state = session
+        .universal_status_config
+        .as_ref()
+        .filter(|cfg| cfg.enabled)
+        .map(|_| session.resolve_branch_universal_state(leaf_id));
+    let active_stat_data = {
+        let turns = session.turns_for_node_path(leaf_id);
+        resolve_branch_stat_data(&turns, card)
+    };
+    let scope = resolve_effective_scene_visibility_scope(
+        session,
+        branch_univ_state.as_ref(),
+        active_stat_data.as_ref(),
+        Some(persona_name),
+    );
+    let persona_state = if session.persona_analyzer_enabled {
+        Some(session.resolve_branch_persona_state(leaf_id))
+    } else {
+        None
+    };
+    let vis_payload = (
+        leaf_id.unwrap_or(""),
+        persona_name.trim(),
+        scope.restricted,
+        scope.presence_known,
+        &scope.present_actor_keys,
+        &scope.present_actor_names,
+        session.persona_analyzer_enabled,
+        session
+            .persona_analyzer_config
+            .as_ref()
+            .map(hash_json_streaming),
+        persona_state.as_ref().map(hash_json_streaming),
+        session
+            .universal_status_config
+            .as_ref()
+            .map(hash_json_streaming),
+        branch_univ_state.as_ref().map(hash_json_streaming),
+        session.memory_table_enabled,
+        session.compaction.history_rag_enabled,
+    );
+    format!("{base}:{:016x}", hash_json_streaming(&vis_payload))
+}
+
 /// Apply ONLY the delta between `baseline` and `mutated` onto `target` so concurrent mutations
 /// written to `target` between Prepare and Send (e.g. Bridge `global_vars` updates) are preserved.
 pub(super) fn merge_var_delta(
@@ -150,7 +219,7 @@ impl TheaterManager {
         } else {
             self.scan_card_local_gallery_filenames(&card.id, 24)
         };
-        let assembled = build_turn_assembly_with_extras(
+        let assembled = build_turn_assembly_with_extras_and_leaf(
             &session,
             &card,
             &preset,
@@ -172,6 +241,7 @@ impl TheaterManager {
                 card_vars: card_vars.as_ref(),
                 attachment_manager: Some(self.as_ref()),
             },
+            session.active_leaf_id.as_deref(),
             config,
             local_e5,
             &self.lorebook_embedding_cache,
@@ -479,7 +549,7 @@ impl TheaterManager {
             .collect();
 
         let assemble_started = std::time::Instant::now();
-        let assembled = build_turn_assembly_with_extras(
+        let assembled = build_turn_assembly_with_extras_and_leaf(
             &session,
             &card,
             &preset,
@@ -501,6 +571,7 @@ impl TheaterManager {
                 card_vars: card_vars.as_ref(),
                 attachment_manager: Some(self.as_ref()),
             },
+            state_seed_node_id,
             config,
             local_e5,
             &self.lorebook_embedding_cache,
@@ -800,7 +871,10 @@ impl TheaterManager {
         }
 
         let (fp_provider, fp_model) = resolve_session_route_for_fingerprint(&session, config);
-        let context_fingerprint = compute_prepared_turn_context_fingerprint(
+        let context_fingerprint = compute_prepared_turn_context_fingerprint_for_session(
+            &session,
+            state_seed_node_id,
+            &persona.name,
             &card,
             &preset,
             &worldbooks,
@@ -1941,7 +2015,10 @@ impl TheaterManager {
         // 1-3. Reuse cached `prepare_turn_request` assembly when valid `prepare_token` is supplied
         // (eliminating double E5 retrieval, Boa EJS VM execution, and duplicate `incvar` side effects).
         let (fp_provider, fp_model) = resolve_session_route_for_fingerprint(&session, config);
-        let expected_context_fingerprint = compute_prepared_turn_context_fingerprint(
+        let expected_context_fingerprint = compute_prepared_turn_context_fingerprint_for_session(
+            &session,
+            effective_parent_id.as_deref(),
+            &persona.name,
             &card,
             &preset,
             &worldbooks,
@@ -1949,6 +2026,11 @@ impl TheaterManager {
             fp_model,
             user_text,
         );
+        let had_prepare_token = request_override
+            .as_ref()
+            .and_then(|ov| ov.prepare_token.as_deref())
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
         let cached_prepared = request_override
             .as_ref()
             .and_then(|ov| ov.prepare_token.as_deref())
@@ -1961,6 +2043,7 @@ impl TheaterManager {
                     &expected_context_fingerprint,
                 )
             });
+        let prepared_token_invalidated = had_prepare_token && cached_prepared.is_none();
         let branch_memory_tables =
             session.resolve_branch_memory_tables(effective_parent_id.as_deref());
         let (assembled, prompt_assemble_ms, initial_local_vars, local_vars, lorebook_state) =
@@ -1991,7 +2074,7 @@ impl TheaterManager {
                     .filter_map(|p| self.load_attachment_data_url(p))
                     .collect();
                 let assemble_started = std::time::Instant::now();
-                let asm = build_turn_assembly_with_extras(
+                let asm = build_turn_assembly_with_extras_and_leaf(
                     &session,
                     &card,
                     &preset,
@@ -2013,6 +2096,7 @@ impl TheaterManager {
                         card_vars: card_vars.as_ref(),
                         attachment_manager: Some(self.as_ref()),
                     },
+                    effective_parent_id.as_deref(),
                     config,
                     local_e5,
                     &self.lorebook_embedding_cache,
@@ -2083,8 +2167,12 @@ impl TheaterManager {
             spreset_messages,
         ) = match request_override {
             Some(ov) => {
-                let had_override_messages = ov.messages.is_some();
-                let mut msgs = ov.messages.unwrap_or_else(|| assembled.messages.clone());
+                let had_override_messages = !prepared_token_invalidated && ov.messages.is_some();
+                let mut msgs = if had_override_messages {
+                    ov.messages.unwrap_or_else(|| assembled.messages.clone())
+                } else {
+                    assembled.messages.clone()
+                };
                 // Re-attach multimodal `image_url` blocks that were stripped before SPreset JS
                 // or session-script preprocessing so the LLM receives both text edits and images.
                 if had_override_messages {
@@ -2107,7 +2195,11 @@ impl TheaterManager {
                     ov.defer_output_preprocess,
                     ov.storage_mutations,
                     ov.script_ms,
-                    ov.spreset_messages,
+                    if prepared_token_invalidated {
+                        None
+                    } else {
+                        ov.spreset_messages
+                    },
                 )
             }
             None => {
@@ -3326,7 +3418,10 @@ impl TheaterManager {
         let continue_nudge = build_continue_fallback_user_instruction(&preset, &existing_prose);
 
         let (fp_provider, fp_model) = resolve_session_route_for_fingerprint(&session, config);
-        let expected_context_fingerprint = compute_prepared_turn_context_fingerprint(
+        let expected_context_fingerprint = compute_prepared_turn_context_fingerprint_for_session(
+            &session,
+            Some(target_node.id.as_str()),
+            &persona.name,
             &card,
             &preset,
             &worldbooks,
@@ -3334,6 +3429,11 @@ impl TheaterManager {
             fp_model,
             anchor_user_text,
         );
+        let had_prepare_token = request_override
+            .as_ref()
+            .and_then(|ov| ov.prepare_token.as_deref())
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
         let cached_prepared = request_override
             .as_ref()
             .and_then(|ov| ov.prepare_token.as_deref())
@@ -3346,6 +3446,7 @@ impl TheaterManager {
                     &expected_context_fingerprint,
                 )
             });
+        let prepared_token_invalidated = had_prepare_token && cached_prepared.is_none();
         let branch_memory_tables =
             session.resolve_branch_memory_tables(Some(target_node.id.as_str()));
         let (
@@ -3388,7 +3489,7 @@ impl TheaterManager {
                 self.scan_card_local_gallery_filenames(&card.id, 24)
             };
             let assemble_started = std::time::Instant::now();
-            let asm = build_turn_assembly_with_extras(
+            let asm = build_turn_assembly_with_extras_and_leaf(
                 &session,
                 &card,
                 &preset,
@@ -3410,6 +3511,7 @@ impl TheaterManager {
                     card_vars: card_vars.as_ref(),
                     attachment_manager: Some(self.as_ref()),
                 },
+                Some(target_node.id.as_str()),
                 config,
                 local_e5.clone(),
                 &self.lorebook_embedding_cache,
@@ -3485,12 +3587,20 @@ impl TheaterManager {
             spreset_messages,
         ) = match request_override {
             Some(ov) => (
-                ov.messages,
+                if prepared_token_invalidated {
+                    None
+                } else {
+                    ov.messages
+                },
                 ov.extras,
                 ov.defer_output_preprocess,
                 ov.storage_mutations,
                 ov.script_ms,
-                ov.spreset_messages,
+                if prepared_token_invalidated {
+                    None
+                } else {
+                    ov.spreset_messages
+                },
             ),
             None => (None, None, false, BTreeMap::new(), None, None),
         };
@@ -3567,7 +3677,7 @@ impl TheaterManager {
                         self.scan_card_local_gallery_filenames(&card.id, 24)
                     };
                     let fb_started = std::time::Instant::now();
-                    let fallback_assembled = build_turn_assembly_with_extras(
+                    let fallback_assembled = build_turn_assembly_with_extras_and_leaf(
                         &session,
                         &card,
                         &preset,
@@ -3589,6 +3699,7 @@ impl TheaterManager {
                             card_vars: card_vars.as_ref(),
                             attachment_manager: Some(self.as_ref()),
                         },
+                        Some(target_node.id.as_str()),
                         config,
                         local_e5,
                         &self.lorebook_embedding_cache,
@@ -3660,7 +3771,7 @@ impl TheaterManager {
                         self.scan_card_local_gallery_filenames(&card.id, 24)
                     };
                     let fb_started = std::time::Instant::now();
-                    let fallback_assembled = build_turn_assembly_with_extras(
+                    let fallback_assembled = build_turn_assembly_with_extras_and_leaf(
                         &session,
                         &card,
                         &preset,
@@ -3682,6 +3793,7 @@ impl TheaterManager {
                             card_vars: card_vars.as_ref(),
                             attachment_manager: Some(self.as_ref()),
                         },
+                        Some(target_node.id.as_str()),
                         config,
                         local_e5,
                         &self.lorebook_embedding_cache,
