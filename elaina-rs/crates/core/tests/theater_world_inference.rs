@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use elaina_core::domain::stage::universal_state::{
-    TheaterCommitmentStatus, TheaterUniversalCommitment,
+    TheaterAwarenessLevel, TheaterCommitmentStatus, TheaterEpistemicView,
+    TheaterUniversalCharacterState, TheaterUniversalCommitment, TheaterUniversalEventRecord,
+    TheaterUniversalStatusConfig, TheaterUniversalStatusUpdateMode,
 };
 use elaina_core::domain::stage::{
     default_direct_narrative_preset, evaluate_offstage_agendas, evaluate_world_inference,
@@ -2263,4 +2265,1145 @@ fn runtime_per_card_persona_pref_isolation_and_apply_to_session() {
         sess_b_after_clear.persona_id.as_deref(),
         Some(p_male.id.as_str())
     );
+}
+
+// ============================================================================
+// PART 4: W2c Synthetic End-to-End Regressions (P0 / P1 / P2 Review Findings)
+// ============================================================================
+
+fn contains_cjk(text: &str) -> bool {
+    text.chars()
+        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+}
+
+fn flatten_assembled_messages(messages: &[elaina_core::domain::stage::PromptTraceMessage]) -> String {
+    messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n---\n")
+}
+
+fn make_synth_w2c_card(id: &str, name: &str, lorebook: Vec<LorebookEntry>) -> CharacterCard {
+    CharacterCard {
+        id: id.into(),
+        name: name.into(),
+        character_version: "w2c_synth_v1".into(),
+        source_update_url: None,
+        description: format!("{name}是圣穗镇商坊的日常记录员，举止沉稳。"),
+        personality: "条理清晰、注重事实。".into(),
+        scenario: "圣穗镇广场与商坊街区。".into(),
+        first_mes: "晨雾散去，圣穗镇石板街上传来木车与钟声。".into(),
+        mes_example: String::new(),
+        system_prompt: String::new(),
+        creator_notes: String::new(),
+        post_history_instructions: String::new(),
+        alternate_greetings: Vec::new(),
+        tags: vec!["synthetic".into(), "w2c".into()],
+        visual_kind: CharacterVisualKind::CardAvatar,
+        avatar_path: None,
+        expression_sprites: BTreeMap::new(),
+        voice_binding: None,
+        memory_scope: MemoryScope::Isolated,
+        lorebook,
+        linked_worldbooks: Vec::new(),
+        regex_scripts: Vec::new(),
+        tavern_helper_scripts: Vec::new(),
+        ruby_analyzer_config: None,
+        ..Default::default()
+    }
+}
+
+fn seed_w2c_session_state(
+    mgr: &TheaterManager,
+    session_id: &str,
+    preset_id: &str,
+    turn_count: usize,
+    leaf_stat_data: Option<Value>,
+    leaf_universal_state: Option<TheaterUniversalWorldState>,
+) {
+    let mut sess = mgr.get_session(session_id).expect("load w2c session");
+    let mut nodes = Vec::new();
+    let mut prev_id: Option<String> = None;
+    for i in 0..turn_count {
+        let id = format!("n_w2c_{i}");
+        let user_in = if i == 0 {
+            None
+        } else {
+            Some(format!("第{i}轮：我们在圣穗广场附近散步并留意镇上日程。"))
+        };
+        let assistant_out = format!(
+            "第{i}轮记录：圣穗镇街巷安静有序，商贩与镇民各自忙碌着日常事务。"
+        );
+        let mut node = make_synth_story_node(
+            &id,
+            prev_id.as_deref(),
+            user_in.as_deref(),
+            &assistant_out,
+        );
+        if i + 1 == turn_count {
+            node.stat_data = leaf_stat_data.clone();
+            node.stage_turn.stat_data = leaf_stat_data.clone();
+        }
+        nodes.push(node);
+        prev_id = Some(id);
+    }
+    let leaf = prev_id.expect("at least one seeded node");
+    sess.story_nodes = nodes;
+    sess.active_leaf_id = Some(leaf.clone());
+    sess.turns = sess.turns_for_node_path(Some(&leaf));
+    sess.preset_id = Some(preset_id.to_string());
+    sess.branch_universal_states.clear();
+    if let Some(state) = leaf_universal_state {
+        sess.universal_status_config = Some(TheaterUniversalStatusConfig {
+            enabled: true,
+            update_mode: TheaterUniversalStatusUpdateMode::Manual,
+            inject_d2_projection: false,
+            ..Default::default()
+        });
+        sess.branch_universal_states.insert(leaf, state);
+    } else {
+        sess.universal_status_config = None;
+    }
+    let _ = mgr.delete_session(&sess.id);
+    mgr.merge_and_save_sync_session(sess)
+        .expect("persist seeded w2c session");
+}
+
+fn make_present_actor(id: &str, name: &str, location_name: &str) -> TheaterUniversalCharacterState {
+    TheaterUniversalCharacterState {
+        id: id.into(),
+        name: name.into(),
+        present: true,
+        location_id: "loc_square".into(),
+        location_name: location_name.into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn w2c_p0_fail_closed_commitment_partial_knowledge_and_event_permissions() {
+    let ws = TempWorkspaceGuard::new("w2c_p0_epistemic");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let mut preset = default_direct_narrative_preset();
+    preset.id = "preset_w2c_p0".into();
+    preset.name = "W2c P0 Preset".into();
+    preset.sampling.context_budget_tokens = Some(4_096);
+    preset.sampling.max_tokens = Some(256);
+    let preset = mgr.save_preset(preset).expect("save w2c p0 preset");
+
+    let card = mgr
+        .save_authored_card(
+            make_synth_w2c_card(
+                "card_w2c_p0",
+                "商坊执事",
+                vec![make_synth_lore(
+                    "lore_p0_public_market",
+                    "圣穗广场市集通告",
+                    &["圣穗", "市集"],
+                    "- 每年9月15日：圣穗广场公开市集照常开放",
+                )],
+            ),
+            None,
+        )
+        .expect("save w2c p0 card");
+
+    let sess = mgr
+        .create_session(&card.id, Some("W2c P0 Epistemic"), None)
+        .expect("create w2c p0 session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let clock_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    let query = "我们今天在圣穗广场看看有哪些公开日程。";
+
+    // (a) Commitment with EMPTY epistemic (`actor_knowledge`) -> MUST NOT leak into public inference!
+    let state_a = TheaterUniversalWorldState {
+        scene: TheaterUniversalSceneState {
+            time_label: "1602-09-15 09:00".into(),
+            weather_label: "晴".into(),
+            atmosphere: "平和".into(),
+            current_location_id: "loc_square".into(),
+            current_location_name: "圣穗广场".into(),
+            recent_events: Vec::new(),
+        },
+        characters: vec![make_present_actor("actor_b", "学徒小安", "圣穗广场")],
+        commitments: vec![TheaterUniversalCommitment {
+            id: "comm_empty_epistemic".into(),
+            title: "密约清点".into(),
+            detail: "怀表藏在书桌暗格中".into(),
+            deadline: "1602-09-15".into(),
+            status: TheaterCommitmentStatus::Active,
+            parties: vec!["player".into(), "actor_b".into()],
+            epistemic: Vec::new(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, clock_stat.clone(), Some(state_a));
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for case (a)");
+
+    let trace_a = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview case (a)");
+    let diag_a = trace_a
+        .world_inference_trace
+        .as_ref()
+        .expect("case (a) diagnostic");
+    assert!(
+        diag_a.filtered_private_count > 0,
+        "empty epistemic commitment must be filtered as private, diag={diag_a:?}"
+    );
+    assert!(
+        !diag_a.adopted,
+        "empty epistemic commitment must NOT be adopted into public inference"
+    );
+    let prompt_a = flatten_assembled_messages(&trace_a.messages);
+    assert!(
+        !prompt_a.contains("书桌暗格") && !prompt_a.contains("密约清点"),
+        "secret from empty-epistemic commitment leaked into prompt"
+    );
+    assert!(
+        !diag_a.cue_preview.as_deref().unwrap_or("").contains("书桌暗格")
+            && !diag_a.reason_detail.as_deref().unwrap_or("").contains("书桌暗格"),
+        "secret leaked into diagnostic fields"
+    );
+
+    // (b) Present actor B is `PartiallyInformed` (`known_detail = "听说约定了归还期限"`,
+    //     full `detail = "怀表藏在书桌暗格中"`) -> `"书桌暗格"` MUST NEVER appear anywhere!
+    let state_b = TheaterUniversalWorldState {
+        scene: TheaterUniversalSceneState {
+            time_label: "1602-09-15 09:00".into(),
+            weather_label: "晴".into(),
+            atmosphere: "平和".into(),
+            current_location_id: "loc_square".into(),
+            current_location_name: "圣穗广场".into(),
+            recent_events: Vec::new(),
+        },
+        characters: vec![make_present_actor("actor_b", "学徒小安", "圣穗广场")],
+        commitments: vec![TheaterUniversalCommitment {
+            id: "comm_partial_watch".into(),
+            title: "怀表归还约定".into(),
+            detail: "怀表藏在书桌暗格中".into(),
+            deadline: "1602-09-15".into(),
+            status: TheaterCommitmentStatus::Active,
+            parties: vec!["actor_a".into(), "actor_b".into()],
+            epistemic: vec![
+                TheaterEpistemicView {
+                    actor: "actor_a".into(),
+                    level: TheaterAwarenessLevel::Known,
+                    known_detail: "怀表藏在书桌暗格中".into(),
+                    ..Default::default()
+                },
+                TheaterEpistemicView {
+                    actor: "学徒小安".into(),
+                    level: TheaterAwarenessLevel::PartiallyInformed,
+                    known_detail: "听说约定了归还期限".into(),
+                    blind_spot: "书桌暗格".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, clock_stat.clone(), Some(state_b));
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for case (b)");
+
+    let trace_b = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview case (b)");
+    let diag_b = trace_b
+        .world_inference_trace
+        .as_ref()
+        .expect("case (b) diagnostic");
+    assert!(
+        diag_b.filtered_private_count > 0,
+        "partially-informed commitment must filter full secret record, diag={diag_b:?}"
+    );
+    assert!(
+        !diag_b.adopted,
+        "partial knowledge must not trigger public full-commitment cue"
+    );
+    let prompt_b = flatten_assembled_messages(&trace_b.messages);
+    assert!(
+        !prompt_b.contains("书桌暗格"),
+        "full secret `书桌暗格` MUST NEVER leak into prompt"
+    );
+    assert!(
+        !diag_b.cue_preview.as_deref().unwrap_or("").contains("书桌暗格")
+            && !diag_b.reason_detail.as_deref().unwrap_or("").contains("书桌暗格"),
+        "full secret `书桌暗格` MUST NEVER leak into diagnostic cue/reason"
+    );
+
+    // (c) Present actor B is `Unaware` or `Misled` -> MUST NEVER expose the true commitment!
+    let state_c = TheaterUniversalWorldState {
+        scene: TheaterUniversalSceneState {
+            time_label: "1602-09-15 09:00".into(),
+            weather_label: "晴".into(),
+            atmosphere: "平和".into(),
+            current_location_id: "loc_square".into(),
+            current_location_name: "圣穗广场".into(),
+            recent_events: Vec::new(),
+        },
+        characters: vec![make_present_actor("actor_b", "学徒小安", "圣穗广场")],
+        commitments: vec![
+            TheaterUniversalCommitment {
+                id: "comm_unaware_vault".into(),
+                title: "阁楼备钥约定".into(),
+                detail: "密库钥匙藏在阁楼梁柱下".into(),
+                deadline: "1602-09-15".into(),
+                status: TheaterCommitmentStatus::Active,
+                parties: vec!["actor_a".into()],
+                epistemic: vec![
+                    TheaterEpistemicView {
+                        actor: "actor_a".into(),
+                        level: TheaterAwarenessLevel::Known,
+                        ..Default::default()
+                    },
+                    TheaterEpistemicView {
+                        actor: "学徒小安".into(),
+                        level: TheaterAwarenessLevel::Unaware,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            TheaterUniversalCommitment {
+                id: "comm_misled_deed".into(),
+                title: "酒窖地契交接".into(),
+                detail: "真实地契锁在酒窖铁箱内".into(),
+                deadline: "1602-09-15".into(),
+                status: TheaterCommitmentStatus::Active,
+                parties: vec!["actor_a".into()],
+                epistemic: vec![
+                    TheaterEpistemicView {
+                        actor: "actor_a".into(),
+                        level: TheaterAwarenessLevel::Known,
+                        ..Default::default()
+                    },
+                    TheaterEpistemicView {
+                        actor: "学徒小安".into(),
+                        level: TheaterAwarenessLevel::Misled,
+                        known_detail: "以为地契已移交镇公所".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, clock_stat.clone(), Some(state_c));
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for case (c)");
+
+    let trace_c = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview case (c)");
+    let diag_c = trace_c
+        .world_inference_trace
+        .as_ref()
+        .expect("case (c) diagnostic");
+    assert!(
+        diag_c.filtered_private_count >= 2,
+        "both Unaware and Misled commitments must be filtered, diag={diag_c:?}"
+    );
+    assert!(!diag_c.adopted);
+    let prompt_c = flatten_assembled_messages(&trace_c.messages);
+    assert!(
+        !prompt_c.contains("阁楼梁柱") && !prompt_c.contains("酒窖铁箱"),
+        "Unaware/Misled commitments MUST NEVER leak into prompt"
+    );
+
+    // (d) Private / unwitnessed `recent_events` (sharing an entity with a public commitment so any
+    //     misclassification as `Public` would immediately fire a `Dependency` cue!) -> MUST NOT leak!
+    let state_d = TheaterUniversalWorldState {
+        scene: TheaterUniversalSceneState {
+            time_label: "1602-09-15 09:00".into(),
+            weather_label: "晴".into(),
+            atmosphere: "平和".into(),
+            current_location_id: "loc_square".into(),
+            current_location_name: "圣穗广场".into(),
+            recent_events: vec![
+                TheaterUniversalEventRecord {
+                    id: "evt_secret_bank_letter".into(),
+                    time_label: "1602-09-15 08:15".into(),
+                    location_name: "账房".into(),
+                    summary: "总管家暗中拆看了银行密信".into(),
+                    participants: vec!["总管家".into()],
+                },
+                TheaterUniversalEventRecord {
+                    id: "evt_unwitnessed_ledger".into(),
+                    time_label: "1602-09-15 08:30".into(),
+                    location_name: "后院书房".into(),
+                    summary: "总管家核对了私人往来账册".into(),
+                    participants: vec!["总管家".into()],
+                },
+            ],
+        },
+        characters: vec![make_present_actor("actor_b", "学徒小安", "圣穗广场")],
+        commitments: vec![TheaterUniversalCommitment {
+            id: "comm_public_steward_supply".into(),
+            title: "总管家秋酿采买公示".into(),
+            detail: "商坊原料按季度公开结算".into(),
+            deadline: String::new(),
+            status: TheaterCommitmentStatus::Active,
+            parties: vec!["总管家".into()],
+            epistemic: vec![TheaterEpistemicView {
+                actor: "public".into(),
+                level: TheaterAwarenessLevel::Known,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, clock_stat.clone(), Some(state_d));
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for case (d)");
+
+    let trace_d = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview case (d)");
+    let diag_d = trace_d
+        .world_inference_trace
+        .as_ref()
+        .expect("case (d) diagnostic");
+    assert!(
+        diag_d.filtered_private_count >= 2,
+        "private & unwitnessed recent_events must be filtered, diag={diag_d:?}"
+    );
+    assert!(
+        !diag_d.adopted,
+        "private/unwitnessed recent_events MUST NOT pair with public commitment into a cue"
+    );
+    let prompt_d = flatten_assembled_messages(&trace_d.messages);
+    assert!(
+        !prompt_d.contains("银行密信")
+            && !prompt_d.contains("暗中拆看")
+            && !prompt_d.contains("私人往来账册"),
+        "private/unwitnessed recent_events leaked into prompt"
+    );
+
+    // (e) Positive control: explicitly public commitment + public calendar/event -> STILL works!
+    let state_e = TheaterUniversalWorldState {
+        scene: TheaterUniversalSceneState {
+            time_label: "1602-09-15 09:00".into(),
+            weather_label: "晴".into(),
+            atmosphere: "热络".into(),
+            current_location_id: "loc_square".into(),
+            current_location_name: "圣穗广场".into(),
+            recent_events: vec![TheaterUniversalEventRecord {
+                id: "evt_public_market_notice".into(),
+                time_label: "1602-09-15 08:00".into(),
+                location_name: "圣穗广场".into(),
+                summary: "全镇布告宣布圣穗广场市集今日照常开市".into(),
+                participants: vec!["public".into()],
+            }],
+        },
+        characters: vec![make_present_actor("actor_b", "学徒小安", "圣穗广场")],
+        commitments: vec![TheaterUniversalCommitment {
+            id: "comm_public_delivery_sep15".into(),
+            title: "圣穗广场秋酿公开交货".into(),
+            detail: "午后在广场东侧公开清点酒桶".into(),
+            deadline: "1602-09-15".into(),
+            status: TheaterCommitmentStatus::Active,
+            parties: vec!["player".into(), "actor_b".into()],
+            epistemic: vec![TheaterEpistemicView {
+                actor: "public".into(),
+                level: TheaterAwarenessLevel::Known,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, clock_stat, Some(state_e));
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for case (e)");
+
+    let trace_e = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5, &repo)
+        .await
+        .expect("preview case (e)");
+    let diag_e = trace_e
+        .world_inference_trace
+        .as_ref()
+        .expect("case (e) diagnostic");
+    assert!(
+        diag_e.adopted,
+        "positive control with explicitly public commitment + calendar must still adopt, diag={diag_e:?}"
+    );
+    assert_eq!(diag_e.reason_code, WorldInferenceReasonCode::Adopted);
+    assert_eq!(diag_e.filtered_private_count, 0);
+    assert_eq!(diag_e.extra_model_requests, 0);
+    let prompt_e = flatten_assembled_messages(&trace_e.messages);
+    assert!(
+        prompt_e.contains("[场景公共见闻]"),
+        "positive control must inject @D2 framed public cue"
+    );
+}
+
+#[tokio::test]
+async fn w2c_p1_single_multiline_lore_entry_auto_extracts_festival_service_and_filters_private_bank()
+{
+    assert_eq!(
+        gregorian_weekday(1602, 9, 15),
+        Some(0),
+        "1602-09-15 must be Sunday"
+    );
+
+    let build_single_multiline_lore = |include_festival_line_18: bool| -> String {
+        let mut lines: Vec<&str> = vec![
+            "# 圣穗河谷风土与镇务常例",
+            "圣穗镇坐落在河谷缓坡上，石板街道自西向东穿过中央广场。",
+            "镇东分布着几座世代经营的麦芽烘房与橡木桶作坊。",
+            "河岸码头停泊着运送谷物、原木与陶罐的平底货船。",
+            "镇中建筑多采用浅灰石基与赭红瓦顶，巷口挂有铁艺风灯。",
+            "居民习惯在清晨开窗通风，面包房的炉烟常最先升起。",
+            "广场中央立着旧石喷泉，周围是杂货摊、布铺与修鞋铺。",
+            "农忙过后，河谷周边村落的农户会赶着驴车进镇换购盐铁。",
+            "镇西山坡种有大麦与啤酒花，秋季微风里总带着麦壳清香。",
+            "旧钟楼位于礼拜堂北侧，整点报时声可传遍半个河谷。",
+            "木匠与铁匠铺集中在南街，修补车轮与箍紧酒桶的敲击声不断。",
+            "商坊行会负责维护公共磅秤与度量衡，确保交易公平透明。",
+            "雨季来临时，镇务官会提前疏通石渠以防低洼处积水。",
+            "旅店门廊下常备草料与清水，供往来行商歇脚整顿行装。",
+            "河畔磨坊借助水车转动，将新收的谷粒碾成细腻面粉。",
+            "夜幕降临后，巡街更夫提着铜灯沿主街巡查火烛安全。",
+            "以下为镇上沿袭多年的节庆与日常常例记录：",
+        ];
+        assert_eq!(lines.len(), 17, "lines 1..=17 must be regional filler");
+        if include_festival_line_18 {
+            lines.push("- 每年9月15日-18日：圣穗酿造节开幕，全镇开放试饮与市集");
+        } else {
+            lines.push("秋季广场平日仅作货车装卸与普通摊贩歇脚之用。");
+        }
+        lines.extend([
+            "酿酒匠人惯常提前清点橡木桶箍与封蜡，确保酒液清澈醇厚。",
+            "镇中孩童喜欢在石泉旁追逐纸鸢，老人则坐在长椅上闲谈。",
+            "集市外围设有临时拴马桩与饮水槽，避免牲畜挤占主道。",
+            "旅人若想打听河谷路况，多半会去码头茶棚询问船夫。",
+            "谷仓管理员会定期检查通风百叶，防止潮气渗入麦堆。",
+            "染坊沿下游溪畔而建，晴朗午后晾晒的粗麻布随风飘动。",
+            "书信驿站设在北门旁，快马信使负责往返邻镇递送公私信函。",
+            "镇上药草铺兼售薄荷茶与风寒散，门前常晒着成捆干草。",
+            "石桥两侧刻有早期修桥捐资者的徽记，字迹已被风雨磨浅。",
+            "入秋后清晨露水渐重，商贩会在摊位上方支起帆布遮棚。",
+            "礼拜堂庭院栽有两排银杏，深秋时满地落叶如金毯铺地。",
+            "唱诗班成员多由镇民兼任，平日傍晚在侧厅练习和声。",
+            "镇公所告示栏张贴着道路修缮、物价参考与失物招领。",
+            "每逢收获季，烘焙坊会推出掺入蜂蜜与麦芽糖的圆面包。",
+            "旧港仓库的石阶长满青苔，搬运工会在雨后撒上细沙防滑。",
+            "巡河小艇定期清理桥墩缠绕的枯枝，以保航道畅通。",
+            "以下是教区与金融机构的固定周期安排：",
+            "- 每周日：礼拜堂上午举行公开礼拜",
+            "- 每月15日：银行内部进行利息与展期核查（不公开）",
+            "其余日常商铺营业时间依季节日照长短灵活调整。",
+            "冬季大雪封路前，镇公所会统一清点公共柴堆与储备粮。",
+            "外来车队进镇须在北门登记货品品类并遵守慢行规矩。",
+            "河谷气候温和，四季景致分明，民风整体质朴平和。",
+        ]);
+        assert!(lines.len() >= 40, "synthetic lore entry must be 40+ lines");
+        assert_eq!(lines[35], "- 每周日：礼拜堂上午举行公开礼拜");
+        assert_eq!(lines[36], "- 每月15日：银行内部进行利息与展期核查（不公开）");
+        lines.join("\n")
+    };
+
+    let ws = TempWorkspaceGuard::new("w2c_p1_multiline_lore");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let mut preset = default_direct_narrative_preset();
+    preset.id = "preset_w2c_p1_lore".into();
+    preset.name = "W2c P1 Lore Preset".into();
+    preset.sampling.context_budget_tokens = Some(4_096);
+    preset.sampling.max_tokens = Some(256);
+    let preset = mgr.save_preset(preset).expect("save preset");
+
+    let full_entry = make_synth_lore(
+        "lore_valley_almanac",
+        "圣穗河谷常例总录",
+        &["圣穗", "礼拜堂", "广场"],
+        &build_single_multiline_lore(true),
+    );
+    let card = mgr
+        .save_authored_card(
+            make_synth_w2c_card("card_w2c_p1_lore", "镇务书记", vec![full_entry]),
+            None,
+        )
+        .expect("save synthetic single-lore card");
+
+    let sess = mgr
+        .create_session(&card.id, Some("W2c P1 Single Multiline Lore"), None)
+        .expect("create session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    // Committed `stat_data` date = 1602-09-15 (Sunday), ZERO pre-split records & ZERO universal state!
+    let clock_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, clock_stat, None);
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference");
+
+    let query = "今天早上我们去圣穗广场和礼拜堂那边转转。";
+    let trace = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview with single multiline lore entry");
+    let diag = trace
+        .world_inference_trace
+        .as_ref()
+        .expect("world_inference_trace present");
+
+    assert_eq!(diag.clock_status.as_deref(), Some("structured"));
+    assert!(
+        diag.extracted_lore_facts >= 2,
+        "must auto-extract >= 2 facts from the single 40+ line lorebook entry, got {:?}",
+        diag
+    );
+    assert!(
+        diag.filtered_private_count >= 1,
+        "line-37 private bank review must be filtered, diag={diag:?}"
+    );
+    assert!(
+        diag.adopted,
+        "festival (L18) + Sunday service (L36) must adopt public coincidence, diag={diag:?}"
+    );
+    assert_eq!(diag.kind, Some(WorldInferenceKind::Coincidence));
+    assert!(
+        diag.cue_chars.unwrap_or(usize::MAX) <= WORLD_INFERENCE_MAX_CUE_CHARS,
+        "cue must be <= 120 chars, got {:?}",
+        diag.cue_chars
+    );
+
+    let cue = diag.cue_preview.as_deref().unwrap_or("");
+    assert!(
+        (cue.contains("圣穗酿造节") || cue.contains("酿造节"))
+            && (cue.contains("礼拜堂") || cue.contains("礼拜")),
+        "coincidence cue must mention both festival and Sunday service; got: {cue}"
+    );
+    assert!(
+        !cue.contains("银行") && !cue.contains("利息") && !cue.contains("展期核查"),
+        "line-37 bank internal review MUST NOT leak into cue: {cue}"
+    );
+    let cue_msg = trace
+        .messages
+        .iter()
+        .find(|m| m.content.contains("[场景公共见闻]"))
+        .expect("framed @D2 world inference cue present in prompt");
+    assert!(
+        !cue_msg.content.contains("银行") && !cue_msg.content.contains("展期核查"),
+        "line-37 private bank review MUST NOT leak into @D2 world inference cue message"
+    );
+
+    // Counterfactual ablation: remove line 18 (festival) from the single lorebook entry ->
+    // Sunday service alone (+ private bank review) MUST yield `adopted == false`!
+    let ablated_entry = make_synth_lore(
+        "lore_valley_almanac",
+        "圣穗河谷常例总录",
+        &["圣穗", "礼拜堂", "广场"],
+        &build_single_multiline_lore(false),
+    );
+    mgr.save_authored_card(
+        make_synth_w2c_card("card_w2c_p1_lore", "镇务书记", vec![ablated_entry]),
+        None,
+    )
+    .expect("save ablated single-lore card");
+
+    let trace_ablated = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5, &repo)
+        .await
+        .expect("preview after removing line 18 festival");
+    let diag_ablated = trace_ablated
+        .world_inference_trace
+        .as_ref()
+        .expect("ablated diagnostic");
+    assert!(
+        !diag_ablated.adopted,
+        "removing line 18 festival must stop coincidence adoption (Sunday alone + private bank review), diag={diag_ablated:?}"
+    );
+    assert!(
+        trace_ablated
+            .messages
+            .iter()
+            .all(|m| !m.content.contains("[场景公共见闻]")),
+        "no coincidence cue may be injected after festival ablation"
+    );
+}
+
+#[tokio::test]
+async fn w2c_p1_curated_rules_not_starved_when_auto_pairs_exceed_32() {
+    let clock = fixture_utc_clock("1602-09-15");
+
+    // 1. Pure engine check: 12 eligible public records (`C(12, 2) = 66 > 32`) + 1 director curated rule.
+    let mut records = Vec::with_capacity(12);
+    let mut active_source_ids = Vec::with_capacity(14);
+    for i in 0..12 {
+        let src = format!("w2c_auto_src_{i:02}");
+        active_source_ids.push(src.clone());
+        let mut rec = make_record(
+            &format!("w2c_auto_rec_{i:02}"),
+            &src,
+            WorldPremiseKind::AnnualDate,
+            WorldAudienceScope::Public,
+            &format!("公共市集例行告示{i:02}"),
+        );
+        rec.month = Some(9);
+        rec.day = Some(15);
+        records.push(rec);
+    }
+    active_source_ids.push("lore_guild_charter".into());
+    active_source_ids.push("lore_chapel_bell".into());
+
+    let curated_rule = WorldCuratedRule {
+        id: "w2c_rule_director_priority".into(),
+        card_revision: "w2c_synth_v1".into(),
+        title: "导演核准广场错峰规则".into(),
+        premise_a: WorldCuratedPremise {
+            id: "w2c_cp_charter".into(),
+            source_id: "lore_guild_charter".into(),
+            text: "秋酿节庆开市人流集中于广场东侧".into(),
+        },
+        premise_b: WorldCuratedPremise {
+            id: "w2c_cp_bell".into(),
+            source_id: "lore_chapel_bell".into(),
+            text: "礼拜堂晨祷散场车流经过主街".into(),
+        },
+        scope: WorldCuratedRuleScope {
+            audience: WorldAudienceScope::Public,
+            place: Some("圣穗广场".into()),
+            era: None,
+        },
+        triggers: vec!["圣穗广场".into(), "酿造节".into()],
+        weakest_consequence: "秋酿开市与礼拜散场同日，圣穗广场东侧马车停靠与人流通行可能错峰拥挤。".into(),
+        invalidating_evidence: vec!["广场封路演习取消".into()],
+        enabled: true,
+        approved_by_director: true,
+    };
+
+    let pure_out = evaluate_world_inference(&WorldInferenceInput {
+        enabled: true,
+        node_id: "w2c_starve_node".into(),
+        branch_origin: "w2c_root".into(),
+        source_revision: "w2c_synth_v1".into(),
+        clock: Some(clock),
+        scene_place: Some("圣穗广场".into()),
+        scene_text: "圣穗广场清晨筹备酿造节开市，主街渐渐热闹起来。".into(),
+        audience_actor_keys: vec!["player".into()],
+        records,
+        curated_rules: vec![curated_rule.clone()],
+        active_card_revision: "w2c_synth_v1".into(),
+        active_source_ids,
+        ..Default::default()
+    });
+
+    assert!(
+        pure_out.diagnostic.checked_pairs <= WORLD_INFERENCE_MAX_PAIRS,
+        "auto-pairing must remain capped at <= 32, got {}",
+        pure_out.diagnostic.checked_pairs
+    );
+    assert_eq!(
+        pure_out.diagnostic.checked_pairs, WORLD_INFERENCE_MAX_PAIRS,
+        "12 eligible records must saturate the 32 auto-pair budget to prove non-starvation"
+    );
+    assert!(
+        pure_out.diagnostic.curated_rules_checked >= 1,
+        "curated rule must be checked via dedicated quota, diag={:?}",
+        pure_out.diagnostic
+    );
+    assert!(pure_out.diagnostic.adopted);
+    let pure_cand = pure_out
+        .candidate
+        .expect("director curated rule must be adopted, not starved");
+    assert_eq!(pure_cand.kind, WorldInferenceKind::CuratedRule);
+    assert!(
+        pure_cand.cue.contains("错峰拥挤"),
+        "adopted cue must come from director curated rule: {}",
+        pure_cand.cue
+    );
+
+    // 2. End-to-end `TheaterManager::preview_prompt`: 12 distinct public lorebook calendar entries
+    //    (`C(12, 2) = 66 > 32` auto-pairs) + 1 director-approved W2b curated rule!
+    let ws = TempWorkspaceGuard::new("w2c_p1_curated_e2e");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let mut preset = default_direct_narrative_preset();
+    preset.id = "preset_w2c_p1_curated".into();
+    preset.name = "W2c P1 Curated Preset".into();
+    preset.sampling.context_budget_tokens = Some(4_096);
+    preset.sampling.max_tokens = Some(256);
+    let preset = mgr.save_preset(preset).expect("save preset");
+
+    let mut e2e_lorebook = vec![
+        make_synth_lore(
+            "lore_guild_charter",
+            "商坊秋酿常例",
+            &["圣穗广场", "酿造节"],
+            "- 每年9月15日：圣穗广场东侧开放谷物市集",
+        ),
+        make_synth_lore(
+            "lore_chapel_bell",
+            "礼拜堂周日钟例",
+            &["圣穗广场", "礼拜"],
+            "- 每周日：礼拜堂上午举行公开礼拜",
+        ),
+    ];
+    let extra_public_schedules = [
+        ("lore_pub_01", "橡木桶作坊公告", "- 每年9月15日：橡木桶作坊开放公开试检"),
+        ("lore_pub_02", "河岸码头旗例", "- 每年9月15日：河岸码头挂出秋汛安全旗"),
+        ("lore_pub_03", "商坊磅秤校验", "- 每年9月15日：商坊行会统一校验公共磅秤"),
+        ("lore_pub_04", "面包房秋日例", "- 每年9月15日：面包房推出秋季蜂蜜圆包"),
+        ("lore_pub_05", "南街铁匠公告", "- 每年9月15日：南街铁匠铺免费检修农具"),
+        ("lore_pub_06", "喷泉花卉早摊", "- 每周日：广场喷泉旁开设花卉早摊"),
+        ("lore_pub_07", "旧钟楼晨钟例", "- 每周日：旧钟楼敲响双倍晨钟"),
+        ("lore_pub_08", "书信驿站邮袋", "- 每周日：书信驿站统一收发乡间邮袋"),
+        ("lore_pub_09", "码头茶棚布施", "- 每周日：码头茶棚供应免费姜茶"),
+        ("lore_pub_10", "镇公所物价榜", "- 每周日：镇公所布告栏更新周度物价"),
+    ];
+    for (id, name, line) in extra_public_schedules {
+        e2e_lorebook.push(make_synth_lore(id, name, &["圣穗广场"], line));
+    }
+
+    let card = mgr
+        .save_authored_card(
+            make_synth_w2c_card("card_w2c_p1_curated", "商坊督察", e2e_lorebook),
+            None,
+        )
+        .expect("save card");
+
+    mgr.set_card_world_rules(&card.id, vec![curated_rule])
+        .expect("set director curated rule");
+
+    let sess = mgr
+        .create_session(&card.id, Some("W2c P1 Curated Non-Starvation"), None)
+        .expect("create session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let clock_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    let univ = TheaterUniversalWorldState {
+        scene: TheaterUniversalSceneState {
+            time_label: "1602-09-15 09:00".into(),
+            weather_label: "晴".into(),
+            atmosphere: "热络".into(),
+            current_location_id: "loc_square".into(),
+            current_location_name: "圣穗广场".into(),
+            recent_events: Vec::new(),
+        },
+        ..Default::default()
+    };
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, clock_stat, Some(univ));
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference");
+
+    let trace = mgr
+        .preview_prompt(
+            &sess.id,
+            "今天圣穗广场正好赶上酿造节开市，我们去看看秩序。",
+            &config,
+            local_e5,
+            &repo,
+        )
+        .await
+        .expect("preview e2e curated rule non-starvation");
+    let diag = trace
+        .world_inference_trace
+        .as_ref()
+        .expect("e2e diagnostic present");
+
+    assert!(
+        diag.extracted_lore_facts >= 12,
+        "expected >= 12 extracted lore facts to exceed 32 auto-pairs, diag={diag:?}"
+    );
+    assert!(
+        diag.checked_pairs <= WORLD_INFERENCE_MAX_PAIRS,
+        "e2e checked_pairs must stay <= 32, got {}",
+        diag.checked_pairs
+    );
+    assert_eq!(
+        diag.checked_pairs, WORLD_INFERENCE_MAX_PAIRS,
+        "e2e 12 public lore facts must saturate 32 auto-pairs"
+    );
+    assert!(
+        diag.curated_rules_checked >= 1,
+        "e2e curated rule must be evaluated via dedicated quota, diag={diag:?}"
+    );
+    assert!(diag.adopted);
+    assert_eq!(
+        diag.kind,
+        Some(WorldInferenceKind::CuratedRule),
+        "director curated rule must win priority and never be starved by auto-pairs"
+    );
+    let prompt_text = flatten_assembled_messages(&trace.messages);
+    assert!(
+        prompt_text.contains("[场景公共见闻]") && prompt_text.contains("错峰拥挤"),
+        "e2e prompt must contain adopted director curated rule cue"
+    );
+}
+
+#[tokio::test]
+async fn w2c_p2_diagnostic_reports_clear_reason_detail_and_clock_status() {
+    let ws = TempWorkspaceGuard::new("w2c_p2_diag");
+    let mgr = Arc::new(TheaterManager::new(&ws.root));
+    let repo = make_in_memory_repo();
+    let local_e5 = LocalE5Embedder::new();
+    let config = RuntimeConfig::default();
+
+    let mut preset = default_direct_narrative_preset();
+    preset.id = "preset_w2c_p2".into();
+    preset.name = "W2c P2 Preset".into();
+    preset.sampling.context_budget_tokens = Some(4_096);
+    preset.sampling.max_tokens = Some(256);
+    let preset = mgr.save_preset(preset).expect("save preset");
+
+    let card_public_cal = mgr
+        .save_authored_card(
+            make_synth_w2c_card(
+                "card_w2c_p2_cal",
+                "钟楼看守",
+                vec![make_synth_lore(
+                    "lore_p2_weekly",
+                    "镇务周常通告",
+                    &["圣穗", "礼拜"],
+                    "- 每年9月15日：圣穗广场公开市集照常开放\n- 每周日：礼拜堂上午举行公开礼拜",
+                )],
+            ),
+            None,
+        )
+        .expect("save public calendar card");
+
+    let sess = mgr
+        .create_session(&card_public_cal.id, Some("W2c P2 Diagnostics"), None)
+        .expect("create session");
+    disable_background_sidecars(&mgr, &sess.id);
+
+    let query = "我们在圣穗广场散步，听听钟楼方向的声音。";
+
+    // 1. Missing clock -> `clock_status == Some("missing")`, non-empty Chinese `reason_detail`.
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, None, None);
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for missing clock");
+
+    let trace_missing = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview missing clock");
+    let diag_missing = trace_missing
+        .world_inference_trace
+        .as_ref()
+        .expect("missing clock diagnostic");
+    assert!(!diag_missing.adopted);
+    assert_eq!(
+        diag_missing.clock_status.as_deref(),
+        Some("missing"),
+        "expected missing clock_status, diag={diag_missing:?}"
+    );
+    let reason_missing = diag_missing
+        .reason_detail
+        .as_deref()
+        .expect("missing clock reason_detail present");
+    assert!(
+        !reason_missing.trim().is_empty() && contains_cjk(reason_missing),
+        "missing clock reason_detail must be non-empty Chinese: {reason_missing:?}"
+    );
+
+    // 2. Vague `"傍晚"` clock -> `clock_status == Some("vague_only")`, non-empty Chinese `reason_detail`.
+    let vague_stat = Some(json!({
+        "场景": {
+            "时段": "傍晚"
+        }
+    }));
+    let vague_state = TheaterUniversalWorldState {
+        scene: TheaterUniversalSceneState {
+            time_label: "傍晚".into(),
+            weather_label: "微风".into(),
+            atmosphere: "安静".into(),
+            current_location_id: "loc_square".into(),
+            current_location_name: "圣穗广场".into(),
+            recent_events: Vec::new(),
+        },
+        ..Default::default()
+    };
+    seed_w2c_session_state(&mgr, &sess.id, &preset.id, 3, vague_stat, Some(vague_state));
+    mgr.update_world_inference(&sess.id, true)
+        .expect("enable world inference for vague clock");
+
+    let trace_vague = mgr
+        .preview_prompt(&sess.id, query, &config, local_e5.clone(), &repo)
+        .await
+        .expect("preview vague clock");
+    let diag_vague = trace_vague
+        .world_inference_trace
+        .as_ref()
+        .expect("vague clock diagnostic");
+    assert!(!diag_vague.adopted);
+    assert_eq!(
+        diag_vague.clock_status.as_deref(),
+        Some("vague_only"),
+        "expected vague_only clock_status, diag={diag_vague:?}"
+    );
+    assert_eq!(
+        diag_vague.reason_code,
+        WorldInferenceReasonCode::UnsupportedClock
+    );
+    let reason_vague = diag_vague
+        .reason_detail
+        .as_deref()
+        .expect("vague clock reason_detail present");
+    assert!(
+        !reason_vague.trim().is_empty() && contains_cjk(reason_vague),
+        "vague clock reason_detail must be non-empty Chinese: {reason_vague:?}"
+    );
+
+    // 3. Structured `1602-09-15` with ONLY private records ->
+    //    `clock_status == Some("structured")`, `filtered_private_count > 0`,
+    //    non-empty Chinese `reason_detail` WITHOUT leaking any secret text!
+    let card_private_only = mgr
+        .save_authored_card(
+            make_synth_w2c_card(
+                "card_w2c_p2_private",
+                "账房记事",
+                vec![make_synth_lore(
+                    "lore_p2_bank_private",
+                    "银行内部常例",
+                    &["圣穗", "账房"],
+                    "- 每月15日：银行内部进行利息与展期核查（不公开）",
+                )],
+            ),
+            None,
+        )
+        .expect("save private-only card");
+
+    let sess_priv = mgr
+        .create_session(&card_private_only.id, Some("W2c P2 Private Only"), None)
+        .expect("create private-only session");
+    disable_background_sidecars(&mgr, &sess_priv.id);
+
+    let structured_stat = Some(json!({
+        "世界状态": {
+            "当前时间": "1602-09-15",
+            "历法": "fixture-utc"
+        }
+    }));
+    let private_state = TheaterUniversalWorldState {
+        scene: TheaterUniversalSceneState {
+            time_label: "1602-09-15 10:00".into(),
+            weather_label: "晴".into(),
+            atmosphere: "安静".into(),
+            current_location_id: "loc_square".into(),
+            current_location_name: "圣穗广场".into(),
+            recent_events: vec![TheaterUniversalEventRecord {
+                id: "evt_p2_secret".into(),
+                time_label: "1602-09-15 09:30".into(),
+                location_name: "账房".into(),
+                summary: "总管家暗中拆看了银行密信".into(),
+                participants: vec!["总管家".into()],
+            }],
+        },
+        commitments: vec![TheaterUniversalCommitment {
+            id: "comm_p2_secret".into(),
+            title: "密约怀表".into(),
+            detail: "怀表藏在书桌暗格中".into(),
+            deadline: "1602-09-15".into(),
+            status: TheaterCommitmentStatus::Active,
+            epistemic: Vec::new(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    seed_w2c_session_state(
+        &mgr,
+        &sess_priv.id,
+        &preset.id,
+        3,
+        structured_stat,
+        Some(private_state),
+    );
+    mgr.update_world_inference(&sess_priv.id, true)
+        .expect("enable world inference for private-only case");
+
+    let trace_priv = mgr
+        .preview_prompt(&sess_priv.id, query, &config, local_e5, &repo)
+        .await
+        .expect("preview structured clock with only private records");
+    let diag_priv = trace_priv
+        .world_inference_trace
+        .as_ref()
+        .expect("private-only diagnostic");
+    assert!(!diag_priv.adopted);
+    assert_eq!(
+        diag_priv.clock_status.as_deref(),
+        Some("structured"),
+        "expected structured clock_status, diag={diag_priv:?}"
+    );
+    assert!(
+        diag_priv.filtered_private_count > 0,
+        "expected filtered_private_count > 0, diag={diag_priv:?}"
+    );
+    assert_eq!(diag_priv.reason_code, WorldInferenceReasonCode::NotVisible);
+    let reason_priv = diag_priv
+        .reason_detail
+        .as_deref()
+        .expect("private-only reason_detail present");
+    assert!(
+        !reason_priv.trim().is_empty() && contains_cjk(reason_priv),
+        "private-only reason_detail must be non-empty Chinese: {reason_priv:?}"
+    );
+    for forbidden in ["书桌暗格", "怀表", "银行密信", "利息", "展期核查", "总管家"] {
+        assert!(
+            !reason_priv.contains(forbidden),
+            "reason_detail MUST NOT leak secret `{forbidden}`: {reason_priv}"
+        );
+        assert!(
+            !diag_priv
+                .cue_preview
+                .as_deref()
+                .unwrap_or("")
+                .contains(forbidden),
+            "cue_preview MUST NOT leak secret `{forbidden}`"
+        );
+    }
+    assert!(
+        trace_priv
+            .messages
+            .iter()
+            .all(|m| !m.content.contains("[场景公共见闻]")),
+        "private-only records MUST NOT emit any world inference cue"
+    );
+    let prompt_priv = flatten_assembled_messages(&trace_priv.messages);
+    for forbidden in ["书桌暗格", "银行密信"] {
+        assert!(
+            !prompt_priv.contains(forbidden),
+            "prompt MUST NOT leak private commitment/event `{forbidden}`"
+        );
+    }
 }

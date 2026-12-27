@@ -3274,122 +3274,991 @@ fn compact_world_premise_snippet(raw: &str, max_chars: usize) -> String {
     }
 }
 
+const LORE_CALENDAR_MAX_LINES_PER_ENTRY: usize = 200;
+const LORE_CALENDAR_MAX_FACTS_PER_ENTRY: usize = 8;
+
+fn is_explicit_public_actor(actor: &str) -> bool {
+    let norm = actor.trim().to_ascii_lowercase();
+    matches!(
+        norm.as_str(),
+        "public" | "all" | "everyone" | "公开" | "所有人" | "全员" | "众人" | "全镇" | "全城" | "公众"
+    )
+}
+
+fn contains_ascii_word(lower_text: &str, word: &str) -> bool {
+    lower_text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == word)
+}
+
+fn has_private_epistemic_marker(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const ZH_MARKERS: &[&str] = &[
+        "私密", "秘密", "暗中", "内部", "独自", "未公开", "不公开", "机密", "潜入", "暗格",
+        "背着", "密谈", "密信", "密室", "私下", "仅限", "保密", "隐瞒", "藏在", "偷偷",
+        "暗地", "幕后", "无人知晓", "避开众人", "私信", "窃听", "偷看",
+    ];
+    if ZH_MARKERS.iter().any(|m| trimmed.contains(m)) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const EN_MARKERS: &[&str] = &[
+        "private",
+        "secret",
+        "confidential",
+        "internal",
+        "hidden",
+        "covert",
+        "offstage",
+        "classified",
+        "unwitnessed",
+    ];
+    EN_MARKERS.iter().any(|m| contains_ascii_word(&lower, m))
+}
+
+fn is_private_lore_schedule_text(text: &str) -> bool {
+    if has_private_epistemic_marker(text) {
+        return true;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const LORE_EXTRA_ZH_PRIVATE_MARKERS: &[&str] = &[
+        "银行",
+        "债务核查",
+        "展期核查",
+        "利息核查",
+        "禁止外泄",
+    ];
+    if LORE_EXTRA_ZH_PRIVATE_MARKERS
+        .iter()
+        .any(|m| trimmed.contains(m))
+    {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const LORE_EXTRA_EN_PRIVATE_MARKERS: &[&str] = &["restricted", "vault", "audit"];
+    LORE_EXTRA_EN_PRIVATE_MARKERS
+        .iter()
+        .any(|m| contains_ascii_word(&lower, m))
+}
+
+fn has_explicit_public_event_marker(
+    evt: &crate::domain::stage::universal_state::TheaterUniversalEventRecord,
+) -> bool {
+    if evt.participants.iter().any(|p| is_explicit_public_actor(p)) {
+        return true;
+    }
+    let summary = evt.summary.trim();
+    if summary.is_empty() {
+        return false;
+    }
+    const ZH_PUBLIC_MARKERS: &[&str] = &[
+        "公开", "公告", "布告", "通告", "宣读", "宣布", "正式送达", "已送达", "张贴", "公示",
+        "广播", "大庭广众", "当众", "全镇", "全城", "公开发布", "公函", "告示",
+    ];
+    if ZH_PUBLIC_MARKERS.iter().any(|m| summary.contains(m)) {
+        return true;
+    }
+    let lower = summary.to_ascii_lowercase();
+    const EN_PUBLIC_MARKERS: &[&str] = &[
+        "public",
+        "announced",
+        "announcement",
+        "proclaimed",
+        "notice",
+        "broadcast",
+        "delivered",
+    ];
+    EN_PUBLIC_MARKERS
+        .iter()
+        .any(|m| contains_ascii_word(&lower, m))
+}
+
+fn push_normalized_actor_keys(out: &mut Vec<String>, actor: &str, player_name: Option<&str>) {
+    let actor_key = normalize_ontology_npc_key(actor);
+    let actor_raw = actor.trim().to_ascii_lowercase();
+    if !actor_key.is_empty() && !out.contains(&actor_key) {
+        out.push(actor_key);
+    }
+    if !actor_raw.is_empty() && !out.contains(&actor_raw) {
+        out.push(actor_raw);
+    }
+    if crate::domain::stage::universal_state::is_player_actor(actor, player_name) {
+        if !out.iter().any(|k| k == "player") {
+            out.push("player".to_string());
+        }
+        if let Some(pn) = player_name {
+            let pk = normalize_ontology_npc_key(pn);
+            if !pk.is_empty() && !out.contains(&pk) {
+                out.push(pk);
+            }
+        }
+    }
+}
+
+fn actor_matches_audience_keys(
+    actor: &str,
+    player_name: Option<&str>,
+    audience_actor_keys: &[String],
+) -> bool {
+    let mut keys = Vec::new();
+    push_normalized_actor_keys(&mut keys, actor, player_name);
+    keys.iter()
+        .any(|k| audience_actor_keys.iter().any(|ak| ak == k))
+}
+
 fn commitment_world_audience(
     commitment: &crate::domain::stage::universal_state::TheaterUniversalCommitment,
     audience_actor_keys: &[String],
+    visibility_scope: &TheaterSceneVisibilityScope,
+    player_name: Option<&str>,
+    combined_text: &str,
+    restricted_blocked: bool,
 ) -> (crate::domain::stage::WorldAudienceScope, Vec<String>) {
     use crate::domain::stage::universal_state::TheaterAwarenessLevel;
     use crate::domain::stage::WorldAudienceScope;
 
-    if commitment.epistemic.is_empty() {
-        return (WorldAudienceScope::Public, Vec::new());
+    // Strict fail-closed: missing epistemic provenance NEVER defaults to Public!
+    if commitment.epistemic.is_empty() || restricted_blocked {
+        return (WorldAudienceScope::Restricted, Vec::new());
     }
-    let mut disclosed_to: Vec<String> = Vec::new();
-    let mut blocks_shared_audience = false;
+
+    let mut known_disclosed_to: Vec<String> = Vec::new();
+    let mut has_explicit_public_known = false;
+    let mut has_any_non_known = false;
+    let mut has_blocking_non_known = false;
+
     for view in &commitment.epistemic {
-        let actor_key = normalize_ontology_npc_key(&view.actor);
-        let actor_raw = view.actor.trim().to_ascii_lowercase();
         match view.level {
-            TheaterAwarenessLevel::Known | TheaterAwarenessLevel::PartiallyInformed => {
-                if !actor_key.is_empty() {
-                    disclosed_to.push(actor_key);
-                }
-                if !actor_raw.is_empty() && !disclosed_to.contains(&actor_raw) {
-                    disclosed_to.push(actor_raw);
+            TheaterAwarenessLevel::Known => {
+                if is_explicit_public_actor(&view.actor) {
+                    has_explicit_public_known = true;
+                } else {
+                    push_normalized_actor_keys(&mut known_disclosed_to, &view.actor, player_name);
                 }
             }
-            TheaterAwarenessLevel::Unaware | TheaterAwarenessLevel::Misled => {
-                if audience_actor_keys.is_empty()
-                    || audience_actor_keys
-                        .iter()
-                        .any(|ak| ak == &actor_key || ak == &actor_raw)
+            TheaterAwarenessLevel::PartiallyInformed
+            | TheaterAwarenessLevel::Unaware
+            | TheaterAwarenessLevel::Misled => {
+                has_any_non_known = true;
+                if !visibility_scope.presence_known
+                    || audience_actor_keys.is_empty()
+                    || actor_matches_audience_keys(&view.actor, player_name, audience_actor_keys)
                 {
-                    blocks_shared_audience = true;
+                    has_blocking_non_known = true;
                 }
             }
         }
     }
-    if blocks_shared_audience {
-        (WorldAudienceScope::Restricted, disclosed_to)
+
+    let has_private_text = has_private_epistemic_marker(combined_text)
+        || has_private_epistemic_marker(&commitment.status_note);
+
+    // If any present actor (or unknown presence) is Unaware/Misled/PartiallyInformed, fail-closed.
+    if has_blocking_non_known {
+        return (WorldAudienceScope::Restricted, Vec::new());
+    }
+
+    // Explicit public audience entry with `Known`, no private/secret markers, and no blocking actors.
+    if has_explicit_public_known
+        && !has_private_text
+        && (!has_any_non_known || visibility_scope.presence_known)
+    {
+        return (WorldAudienceScope::Public, Vec::new());
+    }
+
+    // When `presence_known == false`, NEVER treat a non-public commitment as public or disclosed.
+    if !visibility_scope.presence_known {
+        return (WorldAudienceScope::Restricted, Vec::new());
+    }
+
+    let all_present_known = !audience_actor_keys.is_empty()
+        && audience_actor_keys
+            .iter()
+            .all(|ak| known_disclosed_to.iter().any(|dk| dk == ak));
+
+    if all_present_known && !has_private_text && !visibility_scope.restricted {
+        (WorldAudienceScope::Public, known_disclosed_to)
+    } else if all_present_known && !has_private_text {
+        (WorldAudienceScope::Restricted, known_disclosed_to)
     } else {
-        (WorldAudienceScope::Public, disclosed_to)
+        (WorldAudienceScope::Restricted, Vec::new())
     }
 }
 
-fn classify_activated_lore_calendar_record(
+fn recent_event_world_audience(
+    evt: &crate::domain::stage::universal_state::TheaterUniversalEventRecord,
+    audience_actor_keys: &[String],
+    visibility_scope: &TheaterSceneVisibilityScope,
+    player_name: Option<&str>,
+    restricted_blocked: bool,
+) -> (crate::domain::stage::WorldAudienceScope, Vec<String>) {
+    use crate::domain::stage::WorldAudienceScope;
+
+    if restricted_blocked
+        || has_private_epistemic_marker(&evt.summary)
+        || has_private_epistemic_marker(&evt.location_name)
+    {
+        return (WorldAudienceScope::Restricted, Vec::new());
+    }
+
+    if has_explicit_public_event_marker(evt) {
+        return (WorldAudienceScope::Public, Vec::new());
+    }
+
+    // Without explicit public visibility/announcement, require known scene presence
+    // and explicit witness provenance covering the present audience.
+    if !visibility_scope.presence_known || evt.participants.is_empty() {
+        return (WorldAudienceScope::Restricted, Vec::new());
+    }
+
+    let mut witness_keys: Vec<String> = Vec::new();
+    for participant in &evt.participants {
+        push_normalized_actor_keys(&mut witness_keys, participant, player_name);
+    }
+
+    if !audience_actor_keys.is_empty()
+        && audience_actor_keys
+            .iter()
+            .all(|ak| witness_keys.iter().any(|wk| wk == ak))
+    {
+        (WorldAudienceScope::Public, witness_keys)
+    } else {
+        (WorldAudienceScope::Restricted, witness_keys)
+    }
+}
+
+fn is_markdown_table_separator(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || !trimmed.contains('-') {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
+fn strip_markdown_line_prefix(raw_trimmed: &str) -> String {
+    let mut s = raw_trimmed.trim();
+
+    // Strip blockquote prefixes (`> `).
+    while let Some(rest) = s.strip_prefix('>') {
+        s = rest.trim_start();
+    }
+
+    // Handle Markdown table rows (`| col1 | col2 |`).
+    if s.starts_with('|') && s.ends_with('|') && s.len() >= 2 {
+        let cells: Vec<String> = s
+            .trim_matches('|')
+            .split('|')
+            .map(|c| {
+                c.trim()
+                    .replace("**", "")
+                    .replace("__", "")
+                    .replace('`', "")
+            })
+            .filter(|c| !c.is_empty())
+            .collect();
+        return cells.join("：");
+    }
+
+    // Strip unordered bullet prefixes (`- `, `* `, `+ `, `• `, `· `, `— `).
+    for prefix in ["- ", "* ", "+ ", "• ", "· ", "— ", "– "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_start();
+            break;
+        }
+    }
+    if s.starts_with('-') || s.starts_with('*') || s.starts_with('•') {
+        let mut chars = s.chars();
+        let first = chars.next();
+        let rest = chars.as_str();
+        if matches!(first, Some('-') | Some('*') | Some('•'))
+            && !rest.starts_with('*')
+            && !rest.starts_with('-')
+        {
+            s = rest.trim_start();
+        }
+    }
+
+    // Strip numbered list prefixes (`1. `, `1) `, `1、`, `(1) `, `（1）`).
+    if let Some(rest) = s
+        .strip_prefix('(')
+        .or_else(|| s.strip_prefix('（'))
+    {
+        let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if (1..=3).contains(&digits_len) {
+            let after_digits = &rest[digits_len..];
+            if let Some(after_close) = after_digits
+                .strip_prefix(')')
+                .or_else(|| after_digits.strip_prefix('）'))
+            {
+                s = after_close.trim_start();
+            }
+        }
+    } else {
+        let digits_len = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if (1..=3).contains(&digits_len) {
+            let after_digits = &s[digits_len..];
+            if let Some(after_sep) = after_digits
+                .strip_prefix(". ")
+                .or_else(|| after_digits.strip_prefix(") "))
+                .or_else(|| after_digits.strip_prefix('、'))
+                .or_else(|| after_digits.strip_prefix("）"))
+            {
+                s = after_sep.trim_start();
+            }
+        }
+    }
+
+    s.replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .trim()
+        .to_string()
+}
+
+fn detect_lore_section_heading(raw_trimmed: &str) -> Option<String> {
+    let trimmed = raw_trimmed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('#') {
+        let heading = trimmed.trim_start_matches('#').trim();
+        return (!heading.is_empty()).then(|| heading.to_string());
+    }
+    if trimmed.chars().count() <= 40 {
+        if (trimmed.starts_with('【') && trimmed.ends_with('】'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+            || (trimmed.starts_with('「') && trimmed.ends_with('」'))
+        {
+            let inner = trimmed
+                .trim_start_matches(['【', '[', '「'])
+                .trim_end_matches(['】', ']', '」'])
+                .trim();
+            return (!inner.is_empty()).then(|| inner.to_string());
+        }
+        if (trimmed.starts_with("**") && trimmed.ends_with("**") && trimmed.len() > 4)
+            || (trimmed.starts_with("__") && trimmed.ends_with("__") && trimmed.len() > 4)
+        {
+            let inner = trimmed[2..trimmed.len() - 2].trim();
+            if !inner.is_empty() && !inner.contains('：') && !inner.contains(':') {
+                return Some(inner.to_string());
+            }
+        }
+        if (trimmed.ends_with('：') || trimmed.ends_with(':'))
+            && !trimmed.starts_with(['-', '*', '+', '•', '|'])
+        {
+            let inner = trimmed.trim_end_matches(['：', ':']).trim();
+            if !inner.is_empty() && inner.chars().count() <= 24 {
+                return Some(inner.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_simple_cn_u8(s: &str) -> Option<u8> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.chars().all(|c| c.is_ascii_digit()) {
+        return s.parse::<u8>().ok();
+    }
+    let digit = |c: char| -> Option<u8> {
+        match c {
+            '一' | '正' => Some(1),
+            '二' => Some(2),
+            '三' => Some(3),
+            '四' => Some(4),
+            '五' => Some(5),
+            '六' => Some(6),
+            '七' => Some(7),
+            '八' => Some(8),
+            '九' => Some(9),
+            _ => None,
+        }
+    };
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() == 1 {
+        return if chars[0] == '十' {
+            Some(10)
+        } else {
+            digit(chars[0])
+        };
+    }
+    if let Some(pos) = chars.iter().position(|&c| c == '十') {
+        let tens = if pos == 0 {
+            1
+        } else if pos == 1 {
+            digit(chars[0])?
+        } else {
+            return None;
+        };
+        let ones = if pos + 1 == chars.len() {
+            0
+        } else if pos + 2 == chars.len() {
+            digit(chars[pos + 1])?
+        } else {
+            return None;
+        };
+        return Some(tens * 10 + ones);
+    }
+    None
+}
+
+fn parse_english_month_name(tok: &str) -> Option<u8> {
+    match tok.trim().to_ascii_lowercase().as_str() {
+        "january" | "jan" => Some(1),
+        "february" | "feb" => Some(2),
+        "march" | "mar" => Some(3),
+        "april" | "apr" => Some(4),
+        "may" => Some(5),
+        "june" | "jun" => Some(6),
+        "july" | "jul" => Some(7),
+        "august" | "aug" => Some(8),
+        "september" | "sep" | "sept" => Some(9),
+        "october" | "oct" => Some(10),
+        "november" | "nov" => Some(11),
+        "december" | "dec" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_ordinal_day_token(tok: &str) -> Option<u8> {
+    let lower = tok.trim().to_ascii_lowercase();
+    let trimmed = lower
+        .strip_suffix("st")
+        .or_else(|| lower.strip_suffix("nd"))
+        .or_else(|| lower.strip_suffix("rd"))
+        .or_else(|| lower.strip_suffix("th"))
+        .unwrap_or(&lower);
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    trimmed
+        .parse::<u8>()
+        .ok()
+        .filter(|d| (1..=31).contains(d))
+}
+
+fn parse_lore_specific_date(text: &str) -> Option<(i32, u8, u8)> {
+    // 1. ASCII `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`
+    let bytes = text.as_bytes();
+    for i in 0..bytes.len() {
+        if i + 8 > bytes.len() {
+            break;
+        }
+        if !bytes[i].is_ascii_digit() || (i > 0 && bytes[i - 1].is_ascii_digit()) {
+            continue;
+        }
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j - i != 4 || j >= bytes.len() {
+            continue;
+        }
+        let sep = bytes[j];
+        if !matches!(sep, b'-' | b'/' | b'.') {
+            continue;
+        }
+        let m_start = j + 1;
+        let mut m_end = m_start;
+        while m_end < bytes.len() && bytes[m_end].is_ascii_digit() {
+            m_end += 1;
+        }
+        if !(1..=2).contains(&(m_end - m_start)) || m_end >= bytes.len() || bytes[m_end] != sep {
+            continue;
+        }
+        let d_start = m_end + 1;
+        let mut d_end = d_start;
+        while d_end < bytes.len() && bytes[d_end].is_ascii_digit() {
+            d_end += 1;
+        }
+        if !(1..=2).contains(&(d_end - d_start)) {
+            continue;
+        }
+        if let (Ok(y), Ok(m), Ok(d)) = (
+            text[i..j].parse::<i32>(),
+            text[m_start..m_end].parse::<u8>(),
+            text[d_start..d_end].parse::<u8>(),
+        ) {
+            if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return Some((y, m, d));
+            }
+        }
+    }
+
+    // 2. Chinese `YYYY年M月D日` / `YYYY年M月D号`
+    for (y_pos, _) in text.match_indices('年') {
+        let before_y = &text[..y_pos];
+        let y_digits: String = before_y
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if y_digits.is_empty() || y_digits.len() > 4 {
+            continue;
+        }
+        let after_y = &text[y_pos + '年'.len_utf8()..];
+        let Some(m_pos) = after_y.find('月') else {
+            continue;
+        };
+        let m_str = after_y[..m_pos].trim();
+        let after_m = &after_y[m_pos + '月'.len_utf8()..];
+        let after_m_trim = after_m.trim_start();
+        let d_digits: String = after_m_trim
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        let rest_after_d = &after_m_trim[d_digits.len()..];
+        let has_day_unit = rest_after_d.starts_with('日')
+            || rest_after_d.starts_with('号')
+            || rest_after_d.starts_with(['-', '–', '—', '~', '～', '至']);
+        if !has_day_unit {
+            continue;
+        }
+        if let (Ok(y), Ok(m), Ok(d)) = (
+            y_digits.parse::<i32>(),
+            m_str.parse::<u8>(),
+            d_digits.parse::<u8>(),
+        ) {
+            if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return Some((y, m, d));
+            }
+        }
+    }
+
+    // 3. English `September 15, 1602` / `15 September 1602`
+    let tokens: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for w in tokens.windows(3) {
+        if let (Some(m), Some(d)) = (parse_english_month_name(w[0]), parse_ordinal_day_token(w[1])) {
+            if w[2].len() == 4 && w[2].bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(y) = w[2].parse::<i32>() {
+                    return Some((y, m, d));
+                }
+            }
+        }
+        if let (Some(d), Some(m)) = (parse_ordinal_day_token(w[0]), parse_english_month_name(w[1])) {
+            if w[2].len() == 4 && w[2].bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(y) = w[2].parse::<i32>() {
+                    return Some((y, m, d));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_lore_annual_date(text: &str) -> Option<(u8, u8)> {
+    // 1. Scan EVERY occurrence of Chinese `M月D日` / `M月D号` / `M月D-D2日` / `九月十五日`
+    for (m_pos, _) in text.match_indices('月') {
+        let before_m = &text[..m_pos];
+        let m_ascii: String = before_m
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let month_opt = if !m_ascii.is_empty() {
+            m_ascii.parse::<u8>().ok().filter(|m| (1..=12).contains(m))
+        } else {
+            let m_cn: String = before_m
+                .chars()
+                .rev()
+                .take_while(|c| matches!(c, '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '正'))
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            parse_simple_cn_u8(&m_cn).filter(|m| (1..=12).contains(m))
+        };
+        let Some(m) = month_opt else {
+            continue;
+        };
+
+        let after_m = text[m_pos + '月'.len_utf8()..].trim_start();
+        let d_ascii: String = after_m
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        let (day_opt, rest_after_d) = if !d_ascii.is_empty() {
+            (
+                d_ascii.parse::<u8>().ok().filter(|d| (1..=31).contains(d)),
+                &after_m[d_ascii.len()..],
+            )
+        } else {
+            let d_cn: String = after_m
+                .chars()
+                .take_while(|c| matches!(c, '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十'))
+                .collect();
+            let rest = &after_m[d_cn.len()..];
+            (
+                parse_simple_cn_u8(&d_cn).filter(|d| (1..=31).contains(d)),
+                rest,
+            )
+        };
+        let Some(d) = day_opt else {
+            continue;
+        };
+        // Require explicit day marker (`日`/`号`) directly or after a day range (`-18日`, `～18日`, `至18日`).
+        let direct_day_unit = rest_after_d.starts_with('日') || rest_after_d.starts_with('号');
+        let range_day_unit = rest_after_d
+            .strip_prefix(['-', '–', '—', '~', '～', '至', '到'])
+            .is_some_and(|after_dash| {
+                let end_d = after_dash.trim_start();
+                let end_digits_len = end_d.bytes().take_while(|b| b.is_ascii_digit()).count();
+                end_digits_len > 0
+                    && (end_d[end_digits_len..].starts_with('日')
+                        || end_d[end_digits_len..].starts_with('号'))
+            });
+        if direct_day_unit || range_day_unit {
+            return Some((m, d));
+        }
+    }
+
+    // 2. English `September 15`, `Sep 15-18`, `15th of September`, `15 September`
+    let tokens: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for i in 0..tokens.len() {
+        if let Some(m) = parse_english_month_name(tokens[i]) {
+            if let Some(next_tok) = tokens.get(i + 1) {
+                if let Some(d) = parse_ordinal_day_token(next_tok) {
+                    return Some((m, d));
+                }
+            }
+        }
+        if let Some(d) = parse_ordinal_day_token(tokens[i]) {
+            if let Some(next_tok) = tokens.get(i + 1) {
+                if next_tok.eq_ignore_ascii_case("of") {
+                    if let Some(month_tok) = tokens.get(i + 2) {
+                        if let Some(m) = parse_english_month_name(month_tok) {
+                            return Some((m, d));
+                        }
+                    }
+                } else if let Some(m) = parse_english_month_name(next_tok) {
+                    return Some((m, d));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_lore_monthly_day(text: &str) -> Option<u8> {
+    // 1. Chinese `每月15日` / `每月15号` / `每月十五日` / `每逢15日` / `逢15日`
+    for prefix in ["每月", "每逢", "逢"] {
+        for (pos, _) in text.match_indices(prefix) {
+            let after = text[pos + prefix.len()..].trim_start();
+            let after = after.strip_prefix('初').unwrap_or(after);
+            let d_ascii: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            let (day_opt, rest) = if !d_ascii.is_empty() {
+                (
+                    d_ascii.parse::<u8>().ok().filter(|d| (1..=31).contains(d)),
+                    &after[d_ascii.len()..],
+                )
+            } else {
+                let d_cn: String = after
+                    .chars()
+                    .take_while(|c| matches!(c, '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十'))
+                    .collect();
+                let r = &after[d_cn.len()..];
+                (parse_simple_cn_u8(&d_cn).filter(|d| (1..=31).contains(d)), r)
+            };
+            let Some(d) = day_opt else {
+                continue;
+            };
+            let has_day_unit = rest.starts_with('日')
+                || rest.starts_with('号')
+                || rest
+                    .strip_prefix(['-', '–', '—', '~', '～', '至', '、'])
+                    .is_some_and(|after_sep| {
+                        let tail = after_sep.trim_start();
+                        let n = tail.bytes().take_while(|b| b.is_ascii_digit()).count();
+                        n > 0 && (tail[n..].starts_with('日') || tail[n..].starts_with('号'))
+                    });
+            if has_day_unit {
+                return Some(d);
+            }
+        }
+    }
+
+    // 2. English `15th of every month` / `15th of each month` / `every month on the 15th` / `monthly on the 15th` / `day 15 of every month`
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("every month")
+        || lower.contains("each month")
+        || contains_ascii_word(&lower, "monthly")
+    {
+        let tokens: Vec<&str> = lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .collect();
+        for (idx, tok) in tokens.iter().enumerate() {
+            if let Some(d) = parse_ordinal_day_token(tok) {
+                let has_ordinal_suffix = tok.ends_with("st")
+                    || tok.ends_with("nd")
+                    || tok.ends_with("rd")
+                    || tok.ends_with("th");
+                let prev_is_day_or_the = idx > 0
+                    && matches!(tokens[idx - 1], "day" | "the" | "on");
+                let next_is_of = tokens.get(idx + 1).copied() == Some("of");
+                if has_ordinal_suffix || prev_is_day_or_the || next_is_of {
+                    return Some(d);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_lore_weekly_weekday(text: &str) -> Option<u8> {
+    // 1. Chinese weekday patterns (explicitly excluding `"礼拜堂"` since only `"礼拜日"/"礼拜天"/"礼拜一".."礼拜六"` match).
+    const ZH_WEEKDAYS: &[(&[&str], u8)] = &[
+        (&["星期日", "星期天", "周日", "周天", "礼拜日", "礼拜天"], 0),
+        (&["星期一", "周一", "礼拜一"], 1),
+        (&["星期二", "周二", "礼拜二"], 2),
+        (&["星期三", "周三", "礼拜三"], 3),
+        (&["星期四", "周四", "礼拜四"], 4),
+        (&["星期五", "周五", "礼拜五"], 5),
+        (&["星期六", "周六", "礼拜六"], 6),
+    ];
+    for (patterns, wd) in ZH_WEEKDAYS {
+        if patterns.iter().any(|p| text.contains(p)) {
+            return Some(*wd);
+        }
+    }
+
+    // 2. English weekday patterns (word-boundary matched to avoid `"sunny"` matching `"sun"`).
+    let tokens: Vec<String> = text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let full_wd = match tok.as_str() {
+            "sunday" | "sundays" => Some(0),
+            "monday" | "mondays" => Some(1),
+            "tuesday" | "tuesdays" => Some(2),
+            "wednesday" | "wednesdays" => Some(3),
+            "thursday" | "thursdays" => Some(4),
+            "friday" | "fridays" => Some(5),
+            "saturday" | "saturdays" => Some(6),
+            _ => None,
+        };
+        if let Some(wd) = full_wd {
+            return Some(wd);
+        }
+        // Short English abbreviations (`sun`/`mon`/...) only with explicit schedule cue word.
+        let short_wd = match tok.as_str() {
+            "sun" => Some(0),
+            "mon" => Some(1),
+            "tue" | "tues" => Some(2),
+            "wed" => Some(3),
+            "thu" | "thur" | "thurs" => Some(4),
+            "fri" => Some(5),
+            "sat" => Some(6),
+            _ => None,
+        };
+        if let Some(wd) = short_wd {
+            let preceded_by_cue = idx > 0
+                && matches!(
+                    tokens[idx - 1].as_str(),
+                    "every" | "each" | "on" | "weekly"
+                );
+            if preceded_by_cue {
+                return Some(wd);
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_lore_line_calendar_fact(
+    cleaned_line: &str,
+) -> Option<(
+    crate::domain::stage::WorldPremiseKind,
+    Option<u8>,
+    Option<u8>,
+    Option<u8>,
+)> {
+    use crate::domain::stage::WorldPremiseKind;
+
+    if let Some((_y, m, d)) = parse_lore_specific_date(cleaned_line) {
+        return Some((WorldPremiseKind::SpecificDate, Some(m), Some(d), None));
+    }
+    if let Some((m, d)) = parse_lore_annual_date(cleaned_line) {
+        return Some((WorldPremiseKind::AnnualDate, Some(m), Some(d), None));
+    }
+    if let Some(d) = parse_lore_monthly_day(cleaned_line) {
+        return Some((WorldPremiseKind::MonthlyDay, None, Some(d), None));
+    }
+    if let Some(wd) = parse_lore_weekly_weekday(cleaned_line) {
+        return Some((WorldPremiseKind::WeeklyWeekday, None, None, Some(wd)));
+    }
+    None
+}
+
+fn extract_activated_lore_calendar_records(
     hit: &AttributedLoreHit,
     card_revision: &str,
-) -> Option<crate::domain::stage::WorldPremiseRecord> {
-    use crate::domain::stage::{
-        extract_structured_story_clock, WorldAudienceScope, WorldPremiseKind, WorldPremiseRecord,
+    max_remaining: usize,
+) -> Vec<crate::domain::stage::WorldPremiseRecord> {
+    use crate::domain::stage::{WorldAudienceScope, WorldPremiseRecord};
+    use std::collections::HashSet;
+
+    if max_remaining == 0 {
+        return Vec::new();
+    }
+    let entry_cap = max_remaining.min(LORE_CALENDAR_MAX_FACTS_PER_ENTRY);
+    let entry_key = if !hit.hit.id.trim().is_empty() {
+        hit.hit.id.trim()
+    } else if !hit.hit.name.trim().is_empty() {
+        hit.hit.name.trim()
+    } else {
+        "entry"
     };
 
-    let raw_content = hit.hit.content.trim();
-    if raw_content.is_empty() {
-        return None;
-    }
-    let first_line = raw_content
+    let entry_title_private = is_private_lore_schedule_text(hit.hit.name.trim());
+    let mut current_section_private = entry_title_private;
+    let mut out: Vec<WorldPremiseRecord> = Vec::new();
+    let mut seen_keys: HashSet<(u8, Option<u8>, Option<u8>, Option<u8>, bool)> = HashSet::new();
+
+    for (line_idx, raw_line) in hit
+        .hit
+        .content
         .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or(raw_content);
-    let probe = if first_line.chars().count() <= 80 {
-        first_line
-    } else {
-        hit.hit.name.trim()
-    };
-    let has_schedule_marker = probe.contains('月')
-        || probe.contains('日')
-        || probe.contains("周")
-        || probe.contains("星期")
-        || probe.contains("每")
-        || probe.contains("逢")
-        || probe.to_ascii_lowercase().contains("every")
-        || probe.to_ascii_lowercase().contains("annual")
-        || probe.to_ascii_lowercase().contains("weekly");
-    if !has_schedule_marker {
-        return None;
-    }
-    let parsed = extract_structured_story_clock(None, Some(probe))?;
-    let kind = if parsed.month.is_some() && parsed.day.is_some() {
-        if parsed.year.is_some() {
-            WorldPremiseKind::SpecificDate
-        } else {
-            WorldPremiseKind::AnnualDate
+        .take(LORE_CALENDAR_MAX_LINES_PER_ENTRY)
+        .enumerate()
+    {
+        if out.len() >= entry_cap {
+            break;
         }
-    } else if parsed.weekday.is_some() {
-        WorldPremiseKind::WeeklyWeekday
-    } else if parsed.day.is_some() {
-        WorldPremiseKind::MonthlyDay
-    } else {
-        return None;
-    };
-    let text = compact_world_premise_snippet(
-        if !hit.hit.name.trim().is_empty() && first_line.chars().count() > 36 {
-            hit.hit.name.trim()
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || is_markdown_table_separator(trimmed) {
+            continue;
+        }
+
+        // Update enclosing section privacy context whenever a section heading is encountered.
+        if let Some(heading) = detect_lore_section_heading(trimmed) {
+            current_section_private =
+                entry_title_private || is_private_lore_schedule_text(&heading);
+            // If the heading itself doesn't carry a schedule fact, move on cleanly.
+            if parse_lore_line_calendar_fact(&heading).is_none() {
+                continue;
+            }
+        }
+
+        let cleaned = strip_markdown_line_prefix(trimmed);
+        if cleaned.is_empty() {
+            continue;
+        }
+        let Some((kind, month, day, weekday)) = parse_lore_line_calendar_fact(&cleaned) else {
+            continue;
+        };
+
+        let is_private = current_section_private || is_private_lore_schedule_text(&cleaned);
+        let kind_tag = match kind {
+            crate::domain::stage::WorldPremiseKind::SpecificDate => 1,
+            crate::domain::stage::WorldPremiseKind::AnnualDate => 2,
+            crate::domain::stage::WorldPremiseKind::MonthlyDay => 3,
+            crate::domain::stage::WorldPremiseKind::WeeklyWeekday => 4,
+            _ => 0,
+        };
+        if !seen_keys.insert((kind_tag, month, day, weekday, is_private)) {
+            continue;
+        }
+
+        let line_no = line_idx + 1;
+        let (audience, text) = if is_private {
+            (
+                WorldAudienceScope::Restricted,
+                "[restricted_lore_schedule]".to_string(),
+            )
         } else {
-            first_line
-        },
-        36,
-    );
-    if text.is_empty() {
-        return None;
+            let snippet = compact_world_premise_snippet(&cleaned, 36);
+            if snippet.is_empty() {
+                continue;
+            }
+            (WorldAudienceScope::Public, snippet)
+        };
+
+        out.push(WorldPremiseRecord {
+            id: format!("lore:{entry_key}:L{line_no}"),
+            source_id: format!("lore:{entry_key}#L{line_no}"),
+            source_revision: card_revision.to_string(),
+            kind,
+            audience,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            month,
+            day,
+            weekday,
+            resolved: false,
+            text,
+        });
     }
-    Some(WorldPremiseRecord {
-        id: format!("lore_cal:{}", hit.hit.id),
-        source_id: hit.hit.id.clone(),
-        source_revision: card_revision.to_string(),
-        kind,
-        audience: WorldAudienceScope::Public,
-        disclosed_to: Vec::new(),
-        place: None,
-        entity_ids: Vec::new(),
-        month: parsed.month,
-        day: parsed.day,
-        weekday: parsed.weekday,
-        resolved: false,
-        text,
-    })
+
+    // Fallback: if body lines contained no schedule facts, check the entry title once (`L0`).
+    if out.is_empty() && !hit.hit.name.trim().is_empty() {
+        let cleaned_title = strip_markdown_line_prefix(hit.hit.name.trim());
+        if let Some((kind, month, day, weekday)) = parse_lore_line_calendar_fact(&cleaned_title) {
+            let (audience, text) = if entry_title_private {
+                (
+                    WorldAudienceScope::Restricted,
+                    "[restricted_lore_schedule]".to_string(),
+                )
+            } else {
+                (
+                    WorldAudienceScope::Public,
+                    compact_world_premise_snippet(&cleaned_title, 36),
+                )
+            };
+            if !text.is_empty() {
+                out.push(WorldPremiseRecord {
+                    id: format!("lore:{entry_key}:L0"),
+                    source_id: format!("lore:{entry_key}#L0"),
+                    source_revision: card_revision.to_string(),
+                    kind,
+                    audience,
+                    disclosed_to: Vec::new(),
+                    place: None,
+                    entity_ids: Vec::new(),
+                    month,
+                    day,
+                    weekday,
+                    resolved: false,
+                    text,
+                });
+            }
+        }
+    }
+
+    out
 }
 
 /// Bounded read-only adapter for W2a/W2b world-inference evaluation.
@@ -3504,7 +4373,7 @@ pub(super) fn build_world_inference_for_turn(
         session.mind_journal.as_ref().map_or(0, |j| j.revision),
     );
 
-    // 1. Public commitments from `branch_universal_state.commitments` (read-only, capped).
+    // 1. Public commitments from `branch_universal_state.commitments` (read-only, fail-closed, capped).
     if let Some(univ) = branch_universal_state {
         for commitment in univ.commitments.iter().take(10) {
             if records.len() >= WORLD_INFERENCE_MAX_RECORDS {
@@ -3522,37 +4391,114 @@ pub(super) fn build_world_inference_for_turn(
             } else {
                 compact_world_premise_snippet(detail, 44)
             };
-            if visibility_scope.restricted
+            let restricted_blocked = visibility_scope.restricted
                 && (text_matches_any_blocked_token_ci(&combined_text, restricted_concealed_tokens)
                     || text_matches_any_blocked_token_ci(
                         &combined_text,
                         restricted_unaware_tokens,
-                    ))
-            {
-                continue;
-            }
-            let (audience, disclosed_to) =
-                commitment_world_audience(commitment, &audience_actor_keys);
-            let deadline_clock = (!commitment.deadline.trim().is_empty())
+                    ));
+            let (audience, disclosed_to) = commitment_world_audience(
+                commitment,
+                &audience_actor_keys,
+                visibility_scope,
+                Some(&persona.name),
+                &combined_text,
+                restricted_blocked,
+            );
+            let comm_id = commitment.id.trim();
+            let src_id = format!("univ_state:commitment:{comm_id}");
+            push_active_source(src_id.clone());
+
+            let redacted_private =
+                audience == WorldAudienceScope::Restricted && disclosed_to.is_empty();
+            let deadline_clock = (!redacted_private && !commitment.deadline.trim().is_empty())
                 .then(|| extract_structured_story_clock(None, Some(&commitment.deadline)))
                 .flatten();
-            let src_id = format!("univ_state:commitment:{}", commitment.id.trim());
-            push_active_source(src_id.clone());
+
             records.push(WorldPremiseRecord {
-                id: format!("univ_comm:{}", commitment.id.trim()),
+                id: format!("univ_comm:{comm_id}"),
                 source_id: src_id,
                 source_revision: source_revision.clone(),
                 kind: WorldPremiseKind::PublicCommitment,
                 audience,
                 disclosed_to,
                 place: None,
-                entity_ids: commitment.parties.clone(),
+                entity_ids: if redacted_private {
+                    Vec::new()
+                } else {
+                    commitment.parties.clone()
+                },
                 month: deadline_clock.as_ref().and_then(|c| c.month),
                 day: deadline_clock.as_ref().and_then(|c| c.day),
                 weekday: deadline_clock.as_ref().and_then(|c| c.weekday),
                 resolved: commitment.status.is_closed(),
-                text: combined_text,
+                text: if redacted_private {
+                    "[restricted_commitment]".to_string()
+                } else {
+                    combined_text
+                },
             });
+
+            // `PartiallyInformed` actors NEVER receive full `commitment.detail`.
+            // Only emit a strictly scoped partial record using `known_detail` when non-empty,
+            // non-private, and distinct from the full secret `detail`.
+            for view in &commitment.epistemic {
+                if records.len() >= WORLD_INFERENCE_MAX_RECORDS {
+                    break;
+                }
+                if view.level
+                    != crate::domain::stage::universal_state::TheaterAwarenessLevel::PartiallyInformed
+                {
+                    continue;
+                }
+                let believed = view.known_detail.trim();
+                if believed.is_empty()
+                    || (!detail.is_empty() && (believed == detail || believed.contains(detail)))
+                    || (!view.blind_spot.trim().is_empty()
+                        && believed.contains(view.blind_spot.trim()))
+                    || has_private_epistemic_marker(believed)
+                {
+                    continue;
+                }
+                if visibility_scope.restricted
+                    && (text_matches_any_blocked_token_ci(believed, restricted_concealed_tokens)
+                        || text_matches_any_blocked_token_ci(believed, restricted_unaware_tokens))
+                {
+                    continue;
+                }
+                let mut partial_disclosed = Vec::new();
+                push_normalized_actor_keys(
+                    &mut partial_disclosed,
+                    &view.actor,
+                    Some(&persona.name),
+                );
+                let actor_slug = normalize_ontology_npc_key(&view.actor);
+                if partial_disclosed.is_empty() || actor_slug.is_empty() {
+                    continue;
+                }
+                let partial_text = compact_world_premise_snippet(believed, 44);
+                if partial_text.is_empty() {
+                    continue;
+                }
+                let partial_clock = extract_structured_story_clock(None, Some(believed));
+                let partial_src_id = format!("univ_state:commitment:{comm_id}:partial:{actor_slug}");
+                push_active_source(partial_src_id.clone());
+                records.push(WorldPremiseRecord {
+                    id: format!("univ_comm:{comm_id}:partial:{actor_slug}"),
+                    source_id: partial_src_id,
+                    source_revision: source_revision.clone(),
+                    kind: WorldPremiseKind::PublicCommitment,
+                    audience: WorldAudienceScope::Restricted,
+                    disclosed_to: partial_disclosed,
+                    place: None,
+                    entity_ids: vec![actor_slug],
+                    month: partial_clock.as_ref().and_then(|c| c.month),
+                    day: partial_clock.as_ref().and_then(|c| c.day),
+                    weekday: partial_clock.as_ref().and_then(|c| c.weekday),
+                    resolved: commitment.status.is_closed(),
+                    text: partial_text,
+                });
+            }
         }
     }
 
@@ -3617,7 +4563,7 @@ pub(super) fn build_world_inference_for_turn(
         }
     }
 
-    // 3. Recent public world events from `branch_universal_state.scene.recent_events` (capped).
+    // 3. Recent world events from `branch_universal_state.scene.recent_events` (fail-closed, capped).
     if let Some(univ) = branch_universal_state {
         for (idx, evt) in univ.scene.recent_events.iter().rev().take(8).enumerate() {
             if records.len() >= WORLD_INFERENCE_MAX_RECORDS {
@@ -3627,12 +4573,16 @@ pub(super) fn build_world_inference_for_turn(
             if summary.is_empty() {
                 continue;
             }
-            if visibility_scope.restricted
+            let restricted_blocked = visibility_scope.restricted
                 && (text_matches_any_blocked_token_ci(&summary, restricted_concealed_tokens)
-                    || text_matches_any_blocked_token_ci(&summary, restricted_unaware_tokens))
-            {
-                continue;
-            }
+                    || text_matches_any_blocked_token_ci(&summary, restricted_unaware_tokens));
+            let (audience, disclosed_to) = recent_event_world_audience(
+                evt,
+                &audience_actor_keys,
+                visibility_scope,
+                Some(&persona.name),
+                restricted_blocked,
+            );
             let evt_id = if evt.id.trim().is_empty() {
                 format!("evt_{idx}")
             } else {
@@ -3640,33 +4590,53 @@ pub(super) fn build_world_inference_for_turn(
             };
             let src_id = format!("univ_state:event:{evt_id}");
             push_active_source(src_id.clone());
+            let redacted_private =
+                audience == WorldAudienceScope::Restricted && disclosed_to.is_empty();
             records.push(WorldPremiseRecord {
                 id: format!("univ_evt:{evt_id}"),
                 source_id: src_id,
                 source_revision: source_revision.clone(),
                 kind: WorldPremiseKind::DeliveredNews,
-                audience: WorldAudienceScope::Public,
-                disclosed_to: Vec::new(),
-                place: (!evt.location_name.trim().is_empty())
-                    .then(|| evt.location_name.trim().to_string()),
-                entity_ids: evt.participants.clone(),
+                audience,
+                disclosed_to,
+                place: if redacted_private {
+                    None
+                } else {
+                    (!evt.location_name.trim().is_empty())
+                        .then(|| evt.location_name.trim().to_string())
+                },
+                entity_ids: if redacted_private {
+                    Vec::new()
+                } else {
+                    evt.participants.clone()
+                },
                 month: None,
                 day: None,
                 weekday: None,
                 resolved: false,
-                text: summary,
+                text: if redacted_private {
+                    "[restricted_event]".to_string()
+                } else {
+                    summary
+                },
             });
         }
     }
 
-    // 4. Structured calendar premises from already-activated lorebook hits only (zero full-book scan).
+    // 4. Multi-line / multi-fact calendar premises from already-activated lorebook hits only
+    //    (strictly bounded by `WORLD_INFERENCE_MAX_RECORDS`, zero full-book scan).
     for hit in activated_lore_hits {
-        if records.len() >= WORLD_INFERENCE_MAX_RECORDS {
+        let remaining = WORLD_INFERENCE_MAX_RECORDS.saturating_sub(records.len());
+        if remaining == 0 {
             break;
         }
-        if let Some(rec) =
-            classify_activated_lore_calendar_record(hit, card.character_version.trim())
-        {
+        let extracted = extract_activated_lore_calendar_records(
+            hit,
+            card.character_version.trim(),
+            remaining,
+        );
+        for rec in extracted {
+            push_active_source(rec.source_id.clone());
             records.push(rec);
         }
     }
@@ -6383,6 +7353,392 @@ mod tests {
         assert!(q.contains("顾清影"), "present NPC must be appended to short RAG query");
         assert!(q.contains("班主任办公室"));
         assert!(!q.contains("柳若曦"), "offscreen NPC must not pollute present RAG query");
+    }
+
+    #[test]
+    fn w2c_p0_commitment_epistemic_scoping_is_fail_closed_and_protects_partial_knowledge() {
+        use crate::domain::stage::universal_state::{
+            TheaterAwarenessLevel, TheaterCommitmentStatus, TheaterEpistemicView,
+            TheaterUniversalCommitment,
+        };
+        use crate::domain::stage::WorldAudienceScope;
+
+        let scope_known = TheaterSceneVisibilityScope {
+            restricted: false,
+            present_actor_keys: vec!["elena".into()],
+            present_actor_names: vec!["Elena".into()],
+            presence_known: true,
+        };
+        let scope_unknown = TheaterSceneVisibilityScope {
+            restricted: false,
+            present_actor_keys: Vec::new(),
+            present_actor_names: Vec::new(),
+            presence_known: false,
+        };
+        let audience = vec!["旅人".into(), "player".into(), "elena".into()];
+
+        // 1. Empty epistemic -> fail-closed Restricted with empty disclosed_to.
+        let empty_comm = TheaterUniversalCommitment {
+            id: "c_empty".into(),
+            title: "未标注知情范围的约定".into(),
+            detail: "密约内容".into(),
+            status: TheaterCommitmentStatus::Active,
+            ..Default::default()
+        };
+        let (aud, disc) = commitment_world_audience(
+            &empty_comm,
+            &audience,
+            &scope_known,
+            Some("旅人"),
+            "未标注知情范围的约定",
+            false,
+        );
+        assert_eq!(aud, WorldAudienceScope::Restricted);
+        assert!(disc.is_empty());
+
+        // 2. PartiallyInformed present actor -> NEVER Public, NEVER leaks full detail.
+        let partial_comm = TheaterUniversalCommitment {
+            id: "c_partial".into(),
+            title: "怀表归还约定".into(),
+            detail: "怀表藏在书桌暗格中".into(),
+            status: TheaterCommitmentStatus::Active,
+            epistemic: vec![
+                TheaterEpistemicView {
+                    actor: "player".into(),
+                    level: TheaterAwarenessLevel::Known,
+                    ..Default::default()
+                },
+                TheaterEpistemicView {
+                    actor: "Elena".into(),
+                    level: TheaterAwarenessLevel::PartiallyInformed,
+                    known_detail: "听说约定了归还期限".into(),
+                    blind_spot: "书桌暗格".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (aud, disc) = commitment_world_audience(
+            &partial_comm,
+            &audience,
+            &scope_known,
+            Some("旅人"),
+            "怀表归还约定（怀表藏在书桌暗格中）",
+            false,
+        );
+        assert_eq!(aud, WorldAudienceScope::Restricted);
+        assert!(disc.is_empty());
+
+        // 3. Unaware / Misled present actor -> fail-closed.
+        let misled_comm = TheaterUniversalCommitment {
+            id: "c_misled".into(),
+            title: "仓库交接".into(),
+            detail: "今晚在码头交接".into(),
+            epistemic: vec![
+                TheaterEpistemicView {
+                    actor: "player".into(),
+                    level: TheaterAwarenessLevel::Known,
+                    ..Default::default()
+                },
+                TheaterEpistemicView {
+                    actor: "Elena".into(),
+                    level: TheaterAwarenessLevel::Misled,
+                    known_detail: "以为交接取消了".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (aud, disc) = commitment_world_audience(
+            &misled_comm,
+            &audience,
+            &scope_known,
+            Some("旅人"),
+            "仓库交接（今晚在码头交接）",
+            false,
+        );
+        assert_eq!(aud, WorldAudienceScope::Restricted);
+        assert!(disc.is_empty());
+
+        // 4. Non-public Known commitment with presence_known == false -> NEVER Public or disclosed!
+        let player_only_comm = TheaterUniversalCommitment {
+            id: "c_player_only".into(),
+            title: "秋酿供货合约".into(),
+            detail: "9月15日交付首批橡木桶".into(),
+            epistemic: vec![TheaterEpistemicView {
+                actor: "player".into(),
+                level: TheaterAwarenessLevel::Known,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (aud, disc) = commitment_world_audience(
+            &player_only_comm,
+            &["旅人".into(), "player".into()],
+            &scope_unknown,
+            Some("旅人"),
+            "秋酿供货合约（9月15日交付首批橡木桶）",
+            false,
+        );
+        assert_eq!(aud, WorldAudienceScope::Restricted);
+        assert!(disc.is_empty());
+
+        // 5. Explicit public audience with Known -> Public even when presence_known == false.
+        let public_comm = TheaterUniversalCommitment {
+            id: "c_public".into(),
+            title: "秋酿供货合约".into(),
+            detail: "9月15日公开交付首批橡木桶".into(),
+            epistemic: vec![TheaterEpistemicView {
+                actor: "public".into(),
+                level: TheaterAwarenessLevel::Known,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (aud, _) = commitment_world_audience(
+            &public_comm,
+            &audience,
+            &scope_unknown,
+            Some("旅人"),
+            "秋酿供货合约（9月15日公开交付首批橡木桶）",
+            false,
+        );
+        assert_eq!(aud, WorldAudienceScope::Public);
+
+        // 6. All present audience actors Known with presence_known == true -> Public.
+        let shared_comm = TheaterUniversalCommitment {
+            id: "c_shared".into(),
+            title: "秋酿供货合约".into(),
+            detail: "9月15日交付首批橡木桶".into(),
+            epistemic: vec![
+                TheaterEpistemicView {
+                    actor: "player".into(),
+                    level: TheaterAwarenessLevel::Known,
+                    ..Default::default()
+                },
+                TheaterEpistemicView {
+                    actor: "Elena".into(),
+                    level: TheaterAwarenessLevel::Known,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (aud, _) = commitment_world_audience(
+            &shared_comm,
+            &audience,
+            &scope_known,
+            Some("旅人"),
+            "秋酿供货合约（9月15日交付首批橡木桶）",
+            false,
+        );
+        assert_eq!(aud, WorldAudienceScope::Public);
+    }
+
+    #[test]
+    fn w2c_p0_recent_events_require_public_or_witness_provenance() {
+        use crate::domain::stage::universal_state::TheaterUniversalEventRecord;
+        use crate::domain::stage::WorldAudienceScope;
+
+        let scope_known = TheaterSceneVisibilityScope {
+            restricted: false,
+            present_actor_keys: vec!["elena".into()],
+            present_actor_names: vec!["Elena".into()],
+            presence_known: true,
+        };
+        let scope_unknown = TheaterSceneVisibilityScope {
+            restricted: true,
+            present_actor_keys: Vec::new(),
+            present_actor_names: Vec::new(),
+            presence_known: false,
+        };
+        let audience = vec!["旅人".into(), "player".into(), "elena".into()];
+
+        // 1. Secret / offstage event -> Restricted with empty disclosed_to.
+        let secret_evt = TheaterUniversalEventRecord {
+            id: "e1".into(),
+            summary: "总管家暗中拆看了银行密信".into(),
+            participants: vec!["总管家".into()],
+            ..Default::default()
+        };
+        let (aud, disc) =
+            recent_event_world_audience(&secret_evt, &audience, &scope_known, Some("旅人"), false);
+        assert_eq!(aud, WorldAudienceScope::Restricted);
+        assert!(disc.is_empty());
+
+        // 2. Unwitnessed neutral event with presence_known == false -> Restricted.
+        let unwitnessed_evt = TheaterUniversalEventRecord {
+            id: "e2".into(),
+            summary: "后院有人搬动了木箱".into(),
+            participants: Vec::new(),
+            ..Default::default()
+        };
+        let (aud, disc) = recent_event_world_audience(
+            &unwitnessed_evt,
+            &audience,
+            &scope_unknown,
+            Some("旅人"),
+            false,
+        );
+        assert_eq!(aud, WorldAudienceScope::Restricted);
+        assert!(disc.is_empty());
+
+        // 3. Explicit public announcement -> Public.
+        let public_evt = TheaterUniversalEventRecord {
+            id: "e3".into(),
+            summary: "镇公所张贴公开公告：秋酿节庆照常开幕".into(),
+            participants: Vec::new(),
+            ..Default::default()
+        };
+        let (aud, _) = recent_event_world_audience(
+            &public_evt,
+            &audience,
+            &scope_unknown,
+            Some("旅人"),
+            false,
+        );
+        assert_eq!(aud, WorldAudienceScope::Public);
+
+        // 4. Shared-scene witnessed event covering present audience -> Public.
+        let witnessed_evt = TheaterUniversalEventRecord {
+            id: "e4".into(),
+            summary: "广场酒桶车队抵达橡木坊门前".into(),
+            participants: vec!["player".into(), "Elena".into()],
+            ..Default::default()
+        };
+        let (aud, _) = recent_event_world_audience(
+            &witnessed_evt,
+            &audience,
+            &scope_known,
+            Some("旅人"),
+            false,
+        );
+        assert_eq!(aud, WorldAudienceScope::Public);
+    }
+
+    #[test]
+    fn w2c_p1_multiline_lore_extractor_extracts_distinct_public_facts_and_isolates_private_lines() {
+        use crate::domain::stage::{LorebookMatch, WorldAudienceScope, WorldPremiseKind};
+
+        let mut lines: Vec<String> = Vec::new();
+        for i in 1..=17 {
+            lines.push(format!("第{i}行背景风物介绍：河谷小镇四季气候温和，礼拜堂坐落于钟楼东侧。"));
+        }
+        lines.push("- 每年9月15日-18日：圣穗酿造节开幕，全镇开放试饮与市集".into()); // L18
+        for i in 19..=35 {
+            lines.push(format!("第{i}行镇民习俗：傍晚灯火通明，手艺人沿街陈列橡木桶。"));
+        }
+        lines.push("- 每周日：礼拜堂上午举行公开礼拜".into()); // L36
+        lines.push("- 每月15日：银行内部进行利息与展期核查（不公开）".into()); // L37
+        lines.push("## 内部秘档日程".into()); // L38
+        lines.push("- 1602-09-15：核对抵押地契原件".into()); // L39 (under private heading!)
+
+        let hit = AttributedLoreHit {
+            worldbook_name: "区域设定".into(),
+            hit: LorebookMatch {
+                id: "lore_4".into(),
+                name: "圣穗镇风物与日程".into(),
+                content: lines.join("\n"),
+                priority: 100,
+                position: LorebookPosition::BeforeChar,
+                depth: 4,
+                order: 100,
+                role: PromptRole::System,
+                outlet_name: None,
+                score: 1.0,
+                matched_by_keyword: true,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: false,
+            },
+        };
+
+        let recs = extract_activated_lore_calendar_records(&hit, "rev_1", 24);
+        assert_eq!(recs.len(), 4, "must extract L18, L36, L37, L39: {recs:#?}");
+
+        let l18 = recs.iter().find(|r| r.id == "lore:lore_4:L18").expect("L18 festival");
+        assert_eq!(l18.source_id, "lore:lore_4#L18");
+        assert_eq!(l18.kind, WorldPremiseKind::AnnualDate);
+        assert_eq!((l18.month, l18.day), (Some(9), Some(15)));
+        assert_eq!(l18.audience, WorldAudienceScope::Public);
+        assert!(l18.text.contains("圣穗酿造节"));
+
+        let l36 = recs.iter().find(|r| r.id == "lore:lore_4:L36").expect("L36 Sunday service");
+        assert_eq!(l36.source_id, "lore:lore_4#L36");
+        assert_eq!(l36.kind, WorldPremiseKind::WeeklyWeekday);
+        assert_eq!(l36.weekday, Some(0));
+        assert_eq!(l36.audience, WorldAudienceScope::Public);
+        assert!(l36.text.contains("礼拜堂"));
+
+        let l37 = recs.iter().find(|r| r.id == "lore:lore_4:L37").expect("L37 bank review");
+        assert_eq!(l37.source_id, "lore:lore_4#L37");
+        assert_eq!(l37.kind, WorldPremiseKind::MonthlyDay);
+        assert_eq!(l37.day, Some(15));
+        assert_eq!(l37.audience, WorldAudienceScope::Restricted);
+        assert!(l37.disclosed_to.is_empty());
+        assert!(!l37.text.contains("银行") && !l37.text.contains("利息"));
+
+        let l39 = recs.iter().find(|r| r.id == "lore:lore_4:L39").expect("L39 private heading");
+        assert_eq!(l39.kind, WorldPremiseKind::SpecificDate);
+        assert_eq!((l39.month, l39.day), (Some(9), Some(15)));
+        assert_eq!(l39.audience, WorldAudienceScope::Restricted);
+        assert!(l39.disclosed_to.is_empty());
+    }
+
+    #[test]
+    fn w2c_p1_multiline_lore_extractor_supports_tables_english_dates_and_rejects_false_positives() {
+        use crate::domain::stage::{LorebookMatch, WorldAudienceScope, WorldPremiseKind};
+
+        let content = [
+            "| 日期 | 事项 |",
+            "| --- | --- |",
+            "| September 15 | Autumn Harvest Fair opens in town square |",
+            "1. 15th of every month: Internal confidential vault review",
+            "2. every Sunday: Public bell tower service",
+            "3. 1602年9月15日：酒坊秋酿开桶仪典",
+            "- 礼拜堂钟声悠长，3月2次检修，sunny afternoon in the valley",
+        ]
+        .join("\n");
+
+        let hit = AttributedLoreHit {
+            worldbook_name: "Tables".into(),
+            hit: LorebookMatch {
+                id: "lore_tbl".into(),
+                name: "Calendar Table".into(),
+                content,
+                priority: 100,
+                position: LorebookPosition::BeforeChar,
+                depth: 4,
+                order: 100,
+                role: PromptRole::System,
+                outlet_name: None,
+                score: 1.0,
+                matched_by_keyword: true,
+                matched_by_semantic: false,
+                matched_by_recursion: false,
+                matched_by_sticky: false,
+                constant: false,
+            },
+        };
+
+        let recs = extract_activated_lore_calendar_records(&hit, "rev_1", 24);
+        assert_eq!(recs.len(), 4, "false-positive line 7 must be skipped: {recs:#?}");
+        assert_eq!(recs[0].kind, WorldPremiseKind::AnnualDate);
+        assert_eq!((recs[0].month, recs[0].day), (Some(9), Some(15)));
+        assert_eq!(recs[0].audience, WorldAudienceScope::Public);
+
+        assert_eq!(recs[1].kind, WorldPremiseKind::MonthlyDay);
+        assert_eq!(recs[1].day, Some(15));
+        assert_eq!(recs[1].audience, WorldAudienceScope::Restricted);
+
+        assert_eq!(recs[2].kind, WorldPremiseKind::WeeklyWeekday);
+        assert_eq!(recs[2].weekday, Some(0));
+        assert_eq!(recs[2].audience, WorldAudienceScope::Public);
+
+        assert_eq!(recs[3].kind, WorldPremiseKind::SpecificDate);
+        assert_eq!((recs[3].month, recs[3].day), (Some(9), Some(15)));
+        assert_eq!(recs[3].audience, WorldAudienceScope::Public);
     }
 }
 

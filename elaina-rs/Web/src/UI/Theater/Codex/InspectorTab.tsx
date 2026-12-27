@@ -40,6 +40,39 @@ const WORLD_INFERENCE_REASON_LABELS: Record<WorldInferenceReasonCode, string> = 
   adopted: "已采用",
 };
 
+const WORLD_INFERENCE_REASON_DETAIL_FALLBACKS: Record<WorldInferenceReasonCode, string> = {
+  disabled: "当前会话未开启世界细节推演，本轮未执行推演。",
+  no_data: "未从当前上下文或词条中提取到可用于推演的公开事实。",
+  unsupported_clock: "未检测到可解析的结构化故事时钟，或仅有模糊时间标签。",
+  not_relevant: "已检查当前公开事实，但当日无两条独立且满足条件的公共前提相交。",
+  resolved: "相关公共前提已在剧情中解决或过期，本轮无需再次提示。",
+  not_visible: "相关候选事实属于当前视角不可见范围，已按知情边界过滤。",
+  duplicate: "相同公共提示近期已投递，本轮已自动去重跳过。",
+  over_budget: "候选提示超出单条字数或 Token 预算上限，已整条跳过。",
+  unsafe_position: "当前上下文位置不安全或历史过短，已跳过以保护上下文。",
+  conflict: "候选前提存在冲突，已自动挂起避免强行推断。",
+  adopted: "已命中满足条件的公开前提或导演规则，并生成轻量只读世界提示。",
+};
+
+function formatWorldClockStatus(
+  clockStatus: string | undefined,
+): { label: string; tone: "structured" | "vague_only" | "missing" | "neutral" } {
+  const normalized = (clockStatus ?? "").trim().toLowerCase();
+  if (normalized === "structured") {
+    return { label: "结构化时钟", tone: "structured" };
+  }
+  if (normalized === "vague_only") {
+    return { label: "仅模糊时间", tone: "vague_only" };
+  }
+  if (normalized === "missing") {
+    return { label: "未检测到时钟", tone: "missing" };
+  }
+  if (normalized) {
+    return { label: clockStatus!.trim(), tone: "neutral" };
+  }
+  return { label: "未报告", tone: "neutral" };
+}
+
 interface TraceListRenderOptions {
   viewKey: "raw" | "spreset" | "dispatched";
   isDarkCodex: boolean;
@@ -164,6 +197,7 @@ export default function InspectorTab({
   const [expandedSpresetMsgIdx, setExpandedSpresetMsgIdx] = useState<number | null>(null);
   const [expandedDispatchedMsgIdx, setExpandedDispatchedMsgIdx] = useState<number | null>(null);
   const [expandedSpresetTools, setExpandedSpresetTools] = useState(false);
+  const [worldDiagDetailsOpen, setWorldDiagDetailsOpen] = useState(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pendingScrollTarget, setPendingScrollTarget] = useState<{
     key: string;
@@ -494,6 +528,16 @@ export default function InspectorTab({
   const worldReasonLabel = worldTrace
     ? WORLD_INFERENCE_REASON_LABELS[worldTrace.reasonCode] ?? worldTrace.reasonCode
     : null;
+  const worldReasonDetail = worldTrace
+    ? worldTrace.reasonDetail?.trim() ||
+      WORLD_INFERENCE_REASON_DETAIL_FALLBACKS[worldTrace.reasonCode] ||
+      worldReasonLabel ||
+      worldTrace.reasonCode
+    : null;
+  const worldClockInfo = worldTrace ? formatWorldClockStatus(worldTrace.clockStatus) : null;
+  const worldExtractedLoreFacts = worldTrace?.extractedLoreFacts ?? 0;
+  const worldCuratedRulesChecked = worldTrace?.curatedRulesChecked ?? 0;
+  const worldFilteredPrivateCount = worldTrace?.filteredPrivateCount ?? 0;
   const worldPremises = worldTrace?.premises ?? [];
 
   return (
@@ -665,7 +709,7 @@ export default function InspectorTab({
             {/* Read-only Lazy World Inference Diagnostic Block (spoiler-safe: public metadata only) */}
             <div
               data-testid="inspector-world-inference-diagnostics"
-              className={`rounded-[8px] border p-2.5 text-[12px] space-y-1.5 ${
+              className={`rounded-[8px] border p-2.5 text-[12px] space-y-2 ${
                 isDarkCodex
                   ? "border-slate-700/80 bg-[#1B1E26] text-slate-200"
                   : "border-[#DECBA8] bg-[#FAF4E7] text-[#3E2F20]"
@@ -681,31 +725,46 @@ export default function InspectorTab({
                 >
                   世界细节诊断
                 </span>
-                <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                    worldTrace?.adopted
-                      ? isDarkCodex
-                        ? "border border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
-                        : "border border-[#8FB89D] bg-[#E9F3EC] text-[#26593C]"
-                      : worldTrace && worldTrace.enabled && worldTrace.reasonCode !== "disabled"
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                      worldTrace?.adopted
                         ? isDarkCodex
-                          ? "border border-amber-400/40 bg-amber-500/20 text-amber-200"
-                          : "border border-[#D9A79B] bg-[#FBF0EC] text-[#8A3030]"
-                        : isDarkCodex
-                          ? "border border-slate-600/80 bg-slate-800/80 text-slate-300"
-                          : "border border-[#D6C3A0] bg-[#FFFDF8] text-[#5A452E]"
-                  }`}
-                >
-                  {!worldTrace
-                    ? worldInferenceSessionEnabled
-                      ? "无世界提示"
-                      : "已关闭 / 无世界提示"
-                    : !worldTrace.enabled || worldTrace.reasonCode === "disabled"
-                      ? "已关闭"
-                      : worldTrace.adopted
-                        ? "已采用"
-                        : `跳过（${worldReasonLabel}）`}
-                </span>
+                          ? "border border-emerald-400/40 bg-emerald-500/20 text-emerald-200"
+                          : "border border-[#8FB89D] bg-[#E9F3EC] text-[#26593C]"
+                        : worldTrace && worldTrace.enabled && worldTrace.reasonCode !== "disabled"
+                          ? isDarkCodex
+                            ? "border border-amber-400/40 bg-amber-500/20 text-amber-200"
+                            : "border border-[#D9A79B] bg-[#FBF0EC] text-[#8A3030]"
+                          : isDarkCodex
+                            ? "border border-slate-600/80 bg-slate-800/80 text-slate-300"
+                            : "border border-[#D6C3A0] bg-[#FFFDF8] text-[#5A452E]"
+                    }`}
+                  >
+                    {!worldTrace
+                      ? worldInferenceSessionEnabled
+                        ? "无世界提示"
+                        : "已关闭 / 无世界提示"
+                      : !worldTrace.enabled || worldTrace.reasonCode === "disabled"
+                        ? "已关闭"
+                        : worldTrace.adopted
+                          ? "已采用"
+                          : `跳过（${worldReasonLabel}）`}
+                  </span>
+                  {worldTrace && (
+                    <button
+                      type="button"
+                      onClick={() => setWorldDiagDetailsOpen((v) => !v)}
+                      className={`rounded border px-1.5 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                        isDarkCodex
+                          ? "border-slate-600/80 bg-slate-800/70 text-slate-300 hover:bg-slate-700/70"
+                          : "border-[#D6C3A0] bg-[#FFFDF8] text-[#6B5439] hover:bg-[#F3E7D2]"
+                      }`}
+                    >
+                      {worldDiagDetailsOpen ? "收起 ▲" : "明细 ▼"}
+                    </button>
+                  )}
+                </div>
               </div>
 
               {!worldTrace ? (
@@ -719,62 +778,192 @@ export default function InspectorTab({
                     : "已关闭 / 无世界提示 · 额外模型请求: 0"}
                 </div>
               ) : (
-                <div className="space-y-1 text-[11.5px] leading-relaxed">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
-                      采纳状态
+                <div className="space-y-2 text-[11.5px] leading-relaxed">
+                  {/* Concise reason / adoption explanation */}
+                  <div
+                    data-testid="inspector-world-inference-reason"
+                    className={`rounded-[6px] border px-2 py-1.5 text-[11.5px] leading-snug ${
+                      worldTrace.adopted
+                        ? isDarkCodex
+                          ? "border-emerald-500/35 bg-emerald-950/25 text-emerald-100"
+                          : "border-[#BDD8C6] bg-[#EFF8F2] text-[#215137]"
+                        : isDarkCodex
+                          ? "border-slate-700/80 bg-slate-900/50 text-slate-200"
+                          : "border-[#E3D3B5] bg-[#FFFDF8] text-[#4B3926]"
+                    }`}
+                  >
+                    <span
+                      className={`mr-1.5 font-semibold ${
+                        worldTrace.adopted
+                          ? isDarkCodex
+                            ? "text-emerald-300"
+                            : "text-[#26593C]"
+                          : isDarkCodex
+                            ? "text-amber-300"
+                            : "text-[#8A3030]"
+                      }`}
+                    >
+                      {worldTrace.adopted ? "命中说明" : "未推演原因"}
                     </span>
-                    <span className="truncate font-medium">
-                      {worldTrace.adopted
-                        ? `已采用${worldTrace.kind ? ` · ${worldTrace.kind}` : ""}`
-                        : `跳过（${worldReasonLabel} · ${worldTrace.reasonCode}）`}
-                    </span>
+                    <span className="break-words">{worldReasonDetail}</span>
                   </div>
-                  <div className="flex items-start justify-between gap-2">
-                    <span className={`shrink-0 ${isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}`}>
-                      公开前提 ID
+
+                  {/* Compact diagnostic chips */}
+                  <div
+                    data-testid="inspector-world-inference-chips"
+                    className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                  >
+                    {worldClockInfo && (
+                      <span
+                        title="故事时钟状态"
+                        className={`rounded border px-1.5 py-0.5 font-medium ${
+                          worldClockInfo.tone === "structured"
+                            ? isDarkCodex
+                              ? "border-emerald-400/35 bg-emerald-500/15 text-emerald-200"
+                              : "border-[#9EC4AB] bg-[#EAF5EE] text-[#235439]"
+                            : worldClockInfo.tone === "vague_only"
+                              ? isDarkCodex
+                                ? "border-amber-400/35 bg-amber-500/15 text-amber-200"
+                                : "border-[#DFC28C] bg-[#FBF3E0] text-[#7A531B]"
+                              : worldClockInfo.tone === "missing"
+                                ? isDarkCodex
+                                  ? "border-rose-400/35 bg-rose-500/15 text-rose-200"
+                                  : "border-[#D9A79B] bg-[#FBF0EC] text-[#8A3030]"
+                                : isDarkCodex
+                                  ? "border-slate-600/80 bg-slate-800/80 text-slate-300"
+                                  : "border-[#D6C3A0] bg-[#FFFDF8] text-[#5A452E]"
+                        }`}
+                      >
+                        时钟: {worldClockInfo.label}
+                      </span>
+                    )}
+                    <span
+                      title="提取词条事实数量"
+                      className={`rounded border px-1.5 py-0.5 font-mono ${
+                        isDarkCodex
+                          ? "border-slate-600/80 bg-slate-800/80 text-slate-200"
+                          : "border-[#D9C7A7] bg-[#FFFDF8] text-[#4E3C29]"
+                      }`}
+                    >
+                      词条事实: {worldExtractedLoreFacts}
                     </span>
-                    <span className="min-w-0 break-all text-right font-mono">
-                      {worldPremises.length} 项
-                      {worldPremises.length > 0 ? ` · ${worldPremises.join(", ")}` : ""}
+                    <span
+                      title="自动配对检查 / 导演规则检查"
+                      className={`rounded border px-1.5 py-0.5 font-mono ${
+                        isDarkCodex
+                          ? "border-slate-600/80 bg-slate-800/80 text-slate-200"
+                          : "border-[#D9C7A7] bg-[#FFFDF8] text-[#4E3C29]"
+                      }`}
+                    >
+                      配对/规则: {worldTrace.checkedPairs}/{worldCuratedRulesChecked}
                     </span>
+                    {worldFilteredPrivateCount > 0 && (
+                      <span
+                        data-testid="inspector-world-inference-private-filtered"
+                        title="仅展示聚合计数，不披露任何私密或未公开内容"
+                        className={`rounded border px-1.5 py-0.5 font-mono ${
+                          isDarkCodex
+                            ? "border-amber-400/35 bg-amber-500/15 text-amber-200"
+                            : "border-[#DFC28C] bg-[#FBF3E0] text-[#7A531B]"
+                        }`}
+                      >
+                        隐私拦截: {worldFilteredPrivateCount}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
-                      注入深度
-                    </span>
-                    <span className="font-mono">
-                      {worldTrace.adopted ? `@D${worldTrace.depth ?? 2}` : "未注入"}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
-                      长度 / Token
-                    </span>
-                    <span className="font-mono">
-                      {worldTrace.cueChars ?? 0} 字
-                      {typeof worldTrace.cueEstimatedTokens === "number"
-                        ? ` · ~${worldTrace.cueEstimatedTokens} tok`
-                        : ""}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
-                      本地开销
-                    </span>
-                    <span className="font-mono">
-                      记录 {worldTrace.inspectedRecords} · 配对 {worldTrace.checkedPairs} · 候选{" "}
-                      {worldTrace.retainedCandidates} · {worldTrace.elapsedMicros} μs
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
-                      额外模型请求
-                    </span>
-                    <span className="font-mono">
-                      额外模型请求: {worldTrace.extraModelRequests}
-                    </span>
-                  </div>
+
+                  {worldDiagDetailsOpen && (
+                    <div
+                      className={`space-y-1 border-t pt-1.5 ${
+                        isDarkCodex ? "border-slate-700/75" : "border-[#E5D5B8]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                          采纳状态
+                        </span>
+                        <span className="truncate font-medium">
+                          {worldTrace.adopted
+                            ? `已采用${worldTrace.kind ? ` · ${worldTrace.kind}` : ""}`
+                            : `跳过（${worldReasonLabel} · ${worldTrace.reasonCode}）`}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                          故事时钟状态
+                        </span>
+                        <span className="font-medium">{worldClockInfo?.label ?? "未报告"}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                          提取词条事实
+                        </span>
+                        <span className="font-mono">{worldExtractedLoreFacts} 条</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                          自动配对 / 导演规则
+                        </span>
+                        <span className="font-mono">
+                          {worldTrace.checkedPairs} / {worldCuratedRulesChecked}
+                        </span>
+                      </div>
+                      {worldFilteredPrivateCount > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                            隐私过滤拦截
+                          </span>
+                          <span className="font-mono">{worldFilteredPrivateCount} 项（已隐藏详情）</span>
+                        </div>
+                      )}
+                      <div className="flex items-start justify-between gap-2">
+                        <span className={`shrink-0 ${isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}`}>
+                          公开前提 ID
+                        </span>
+                        <span className="min-w-0 break-all text-right font-mono">
+                          {worldPremises.length} 项
+                          {worldPremises.length > 0 ? ` · ${worldPremises.join(", ")}` : ""}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                          注入深度
+                        </span>
+                        <span className="font-mono">
+                          {worldTrace.adopted ? `@D${worldTrace.depth ?? 2}` : "未注入"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                          长度 / Token
+                        </span>
+                        <span className="font-mono">
+                          {worldTrace.cueChars ?? 0} 字
+                          {typeof worldTrace.cueEstimatedTokens === "number"
+                            ? ` · ~${worldTrace.cueEstimatedTokens} tok`
+                            : ""}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                          本地开销
+                        </span>
+                        <span className="font-mono">
+                          记录 {worldTrace.inspectedRecords} · 候选{" "}
+                          {worldTrace.retainedCandidates} · {worldTrace.elapsedMicros} μs
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={isDarkCodex ? "text-slate-400" : "text-[#7A6548]"}>
+                          额外模型请求
+                        </span>
+                        <span className="font-mono">
+                          额外模型请求: {worldTrace.extraModelRequests}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   {worldTrace.adopted && worldTrace.cuePreview?.trim() && (
                     <div
                       data-testid="inspector-world-inference-preview"

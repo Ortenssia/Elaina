@@ -1955,6 +1955,11 @@ pub fn assemble_theater_prompt_with_extras(
             Some(d) => {
                 d.adopted = false;
                 d.reason_code = reason;
+                d.reason_detail = Some(
+                    crate::domain::stage::world_inference::world_inference_default_reason_detail(
+                        reason,
+                    ),
+                );
                 d.depth = None;
                 d.cue_preview = None;
             }
@@ -1963,6 +1968,12 @@ pub fn assemble_theater_prompt_with_extras(
                     enabled: true,
                     adopted: false,
                     reason_code: reason,
+                    reason_detail: Some(
+                        crate::domain::stage::world_inference::world_inference_default_reason_detail(
+                            reason,
+                        ),
+                    ),
+                    clock_status: None,
                     kind: None,
                     premises: Vec::new(),
                     depth: None,
@@ -1971,6 +1982,9 @@ pub fn assemble_theater_prompt_with_extras(
                     cue_preview: None,
                     inspected_records: 0,
                     checked_pairs: 0,
+                    curated_rules_checked: 0,
+                    extracted_lore_facts: 0,
+                    filtered_private_count: 0,
                     retained_candidates: 0,
                     elapsed_micros: 0,
                     extra_model_requests: 0,
@@ -10340,6 +10354,8 @@ mod tests {
             enabled: true,
             adopted: true,
             reason_code: WorldInferenceReasonCode::Adopted,
+            reason_detail: Some("已采用公共日程重合提示。".into()),
+            clock_status: Some("structured".into()),
             kind: Some(crate::domain::stage::WorldInferenceKind::Coincidence),
             premises: vec!["p_a".into(), "p_b".into()],
             depth: Some(2),
@@ -10348,6 +10364,9 @@ mod tests {
             cue_preview: Some(cue.into()),
             inspected_records: 2,
             checked_pairs: 1,
+            curated_rules_checked: 0,
+            extracted_lore_facts: 0,
+            filtered_private_count: 0,
             retained_candidates: 1,
             elapsed_micros: 12,
             extra_model_requests: 0,

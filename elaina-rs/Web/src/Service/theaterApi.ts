@@ -429,6 +429,8 @@ export interface WorldInferenceDiagnostic {
   enabled: boolean;
   adopted: boolean;
   reasonCode: WorldInferenceReasonCode;
+  reasonDetail?: string;
+  clockStatus?: "missing" | "vague_only" | "structured" | string;
   kind?: string;
   premises: string[];
   depth?: number;
@@ -437,6 +439,9 @@ export interface WorldInferenceDiagnostic {
   cuePreview?: string;
   inspectedRecords: number;
   checkedPairs: number;
+  curatedRulesChecked?: number;
+  extractedLoreFacts?: number;
+  filteredPrivateCount?: number;
   retainedCandidates: number;
   elapsedMicros: number;
   extraModelRequests: number;

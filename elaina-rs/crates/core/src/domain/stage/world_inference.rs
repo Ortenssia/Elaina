@@ -286,6 +286,10 @@ pub struct WorldInferenceDiagnostic {
     pub adopted: bool,
     pub reason_code: WorldInferenceReasonCode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<WorldInferenceKind>,
     #[serde(default)]
     pub premises: Vec<String>,
@@ -302,11 +306,52 @@ pub struct WorldInferenceDiagnostic {
     #[serde(default)]
     pub checked_pairs: usize,
     #[serde(default)]
+    pub curated_rules_checked: usize,
+    #[serde(default)]
+    pub extracted_lore_facts: usize,
+    #[serde(default)]
+    pub filtered_private_count: usize,
+    #[serde(default)]
     pub retained_candidates: usize,
     #[serde(default)]
     pub elapsed_micros: u64,
     #[serde(default)]
     pub extra_model_requests: u32,
+}
+
+/// Default concise, spoiler-safe plain-Chinese reason detail for a `WorldInferenceReasonCode`.
+pub fn world_inference_default_reason_detail(reason_code: WorldInferenceReasonCode) -> String {
+    match reason_code {
+        WorldInferenceReasonCode::Disabled => "世界细节推演未启用。".to_string(),
+        WorldInferenceReasonCode::NoData => {
+            "当前分支未提取到可参与推演的公共事实或已批准导演规则。".to_string()
+        }
+        WorldInferenceReasonCode::UnsupportedClock => {
+            "当前故事时钟缺少结构化日期或有效星期信息，无法可靠推导日程重合。".to_string()
+        }
+        WorldInferenceReasonCode::NotRelevant => {
+            "当日无两条独立且满足条件的公共前提相交。".to_string()
+        }
+        WorldInferenceReasonCode::Resolved => {
+            "相关公开约定或事项已完结，本轮无需再生成提醒。".to_string()
+        }
+        WorldInferenceReasonCode::NotVisible => {
+            "全部候选事实均属于私密/未公开范围，已按知情边界过滤。".to_string()
+        }
+        WorldInferenceReasonCode::Duplicate => {
+            "该公共提示近期已投递，本轮去重跳过。".to_string()
+        }
+        WorldInferenceReasonCode::OverBudget => {
+            "候选提示超出字符或上下文预算上限，已整条跳过。".to_string()
+        }
+        WorldInferenceReasonCode::UnsafePosition => {
+            "历史过短或缺少安全插入位置，已整条跳过。".to_string()
+        }
+        WorldInferenceReasonCode::Conflict => {
+            "检测到与当前事实冲突的失效条件，已跳过该规则。".to_string()
+        }
+        WorldInferenceReasonCode::Adopted => "已采用公共世界细节提示。".to_string(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1310,6 +1355,204 @@ fn norm_key(s: &str) -> String {
     s.trim().to_ascii_lowercase()
 }
 
+fn classify_clock_status(clock: Option<&StructuredStoryClock>) -> String {
+    match clock {
+        None => "missing".to_string(),
+        Some(c) if c.has_structured_date() => "structured".to_string(),
+        Some(_) => "vague_only".to_string(),
+    }
+}
+
+fn is_lore_fact_record(rec: &WorldPremiseRecord) -> bool {
+    let id = rec.id.trim();
+    let src = rec.source_id.trim();
+    id.starts_with("lore:") || id.starts_with("lore_cal:") || src.starts_with("lore:")
+}
+
+fn canonical_source_id(source_id: &str) -> String {
+    let trimmed = source_id.trim();
+    trimmed
+        .strip_prefix("lore:")
+        .unwrap_or(trimmed)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn enclosing_source_entry(source_id: &str) -> String {
+    let canon = canonical_source_id(source_id);
+    canon
+        .split('#')
+        .next()
+        .unwrap_or(&canon)
+        .trim()
+        .to_string()
+}
+
+fn normalize_premise_text(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+/// Checks whether a premise or curated-rule source ID is active given `active_sources`.
+/// Seamlessly matches exact IDs as well as lore entry / line-claim forms (`"lore_4"`,
+/// `"lore:lore_4"`, `"lore_4#L18"`, `"lore:lore_4#L18"`).
+fn source_is_active(active_sources: &HashSet<String>, source_id: &str) -> bool {
+    let trimmed = source_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if active_sources.contains(trimmed) {
+        return true;
+    }
+    let without_frag = trimmed.split('#').next().unwrap_or(trimmed).trim();
+    if without_frag != trimmed && active_sources.contains(without_frag) {
+        return true;
+    }
+    if let Some(rest) = without_frag.strip_prefix("lore:") {
+        let key = rest.trim();
+        if !key.is_empty() && active_sources.contains(key) {
+            return true;
+        }
+        if !trimmed.contains('#') && !key.is_empty() {
+            let prefix_with_lore = format!("lore:{key}#");
+            let prefix_plain = format!("{key}#");
+            if active_sources
+                .iter()
+                .any(|s| s.starts_with(&prefix_with_lore) || s.starts_with(&prefix_plain))
+            {
+                return true;
+            }
+        }
+    } else {
+        let with_lore = format!("lore:{without_frag}");
+        if active_sources.contains(&with_lore) {
+            return true;
+        }
+        if !trimmed.contains('#') {
+            let prefix_with_lore = format!("lore:{without_frag}#");
+            let prefix_plain = format!("{without_frag}#");
+            if active_sources
+                .iter()
+                .any(|s| s.starts_with(&prefix_with_lore) || s.starts_with(&prefix_plain))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Strict anti-self-pairing check that allows genuinely distinct sub-claims extracted from
+/// different lines of one multi-line lorebook entry (e.g. `lore:lore_4#L18` annual Sep 15 +
+/// `lore:lore_4#L36` weekly Sunday), while rejecting duplicates/paraphrases of the same claim.
+fn are_distinct_premises(a: &WorldPremiseRecord, b: &WorldPremiseRecord) -> bool {
+    let a_id = a.id.trim();
+    let b_id = b.id.trim();
+    if a_id.is_empty() || b_id.is_empty() || a_id == b_id {
+        return false;
+    }
+    let a_src = canonical_source_id(&a.source_id);
+    let b_src = canonical_source_id(&b.source_id);
+    if a_src.is_empty() || b_src.is_empty() || a_src == b_src {
+        return false;
+    }
+    if normalize_premise_text(&a.text) == normalize_premise_text(&b.text) {
+        return false;
+    }
+    if enclosing_source_entry(&a.source_id) == enclosing_source_entry(&b.source_id)
+        && (a.kind, a.month, a.day, a.weekday) == (b.kind, b.month, b.day, b.weekday)
+    {
+        return false;
+    }
+    true
+}
+
+fn build_reason_detail(
+    reason_code: WorldInferenceReasonCode,
+    kind: Option<WorldInferenceKind>,
+    clock_status: &str,
+    inspected_records: usize,
+    eligible_count: usize,
+    curated_rules_checked: usize,
+    filtered_private_count: usize,
+) -> String {
+    match reason_code {
+        WorldInferenceReasonCode::Disabled => "世界细节推演未启用。".to_string(),
+        WorldInferenceReasonCode::Adopted => match kind {
+            Some(WorldInferenceKind::CuratedRule) => "已采用导演确认规则提示。".to_string(),
+            Some(WorldInferenceKind::Coincidence) => "已采用公共日程重合提示。".to_string(),
+            Some(WorldInferenceKind::Dependency) => "已采用公开局势联动提示。".to_string(),
+            Some(WorldInferenceKind::Obligation) => "已采用公共临期义务提示。".to_string(),
+            None => "已采用公共世界细节提示。".to_string(),
+        },
+        WorldInferenceReasonCode::UnsupportedClock => match clock_status {
+            "missing" => "未从当前分支变量或状态中提取到结构化故事日期。".to_string(),
+            "vague_only" => {
+                "当前仅检测到模糊时间标签，无法可靠推导星期或日程重合。".to_string()
+            }
+            _ => "当前故事日期缺少可靠星期信息或历法不支持，无法匹配按星期重复的日程。"
+                .to_string(),
+        },
+        WorldInferenceReasonCode::NotVisible => {
+            if eligible_count == 0 {
+                if filtered_private_count > 0 {
+                    format!(
+                        "全部候选事实均属于私密/未公开范围，已按知情边界过滤（共 {filtered_private_count} 条）。"
+                    )
+                } else {
+                    "全部候选事实均属于私密/未公开范围，已按知情边界过滤。".to_string()
+                }
+            } else {
+                format!(
+                    "已按知情边界过滤 {filtered_private_count} 条私密事实，剩余公开事实不足两条独立前提。"
+                )
+            }
+        }
+        WorldInferenceReasonCode::NoData => match clock_status {
+            "missing" if inspected_records == 0 && curated_rules_checked == 0 => {
+                "未从当前分支变量或状态中提取到结构化故事日期，且当前无可参与推演的公共事实。"
+                    .to_string()
+            }
+            "missing" => "未从当前分支变量或状态中提取到结构化故事日期。".to_string(),
+            "vague_only" => {
+                "当前仅检测到模糊时间标签，无法可靠推导星期或日程重合。".to_string()
+            }
+            _ if inspected_records > 0 => format!(
+                "已提取 {inspected_records} 条事实，但当日无两条独立且满足条件的公共前提相交。"
+            ),
+            _ => "当前分支未提取到可参与推演的公共事实或已批准导演规则。".to_string(),
+        },
+        WorldInferenceReasonCode::NotRelevant => {
+            if curated_rules_checked > 0 {
+                format!(
+                    "已提取 {inspected_records} 条事实并检查 {curated_rules_checked} 条导演规则，但当日无满足条件的公共前提相交或场景触发命中。"
+                )
+            } else {
+                format!(
+                    "已提取 {inspected_records} 条事实，但当日无两条独立且满足条件的公共前提相交。"
+                )
+            }
+        }
+        WorldInferenceReasonCode::Duplicate => {
+            "该公共提示近期已投递，本轮去重跳过。".to_string()
+        }
+        WorldInferenceReasonCode::OverBudget => {
+            "预算不足或候选提示超出上限，已整条跳过。".to_string()
+        }
+        WorldInferenceReasonCode::UnsafePosition => {
+            "历史过短或缺少安全插入位置，已整条跳过。".to_string()
+        }
+        WorldInferenceReasonCode::Resolved => {
+            "相关公开约定或事项已完结，本轮无需再生成提醒。".to_string()
+        }
+        WorldInferenceReasonCode::Conflict => {
+            "检测到与当前场景或已确认事实冲突的失效条件，已跳过该规则。".to_string()
+        }
+    }
+}
+
 fn places_compatible(record_place: Option<&str>, scene_place: Option<&str>) -> bool {
     let Some(rp) = record_place.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
@@ -1354,7 +1597,10 @@ fn calendar_record_matches_clock(
     record: &WorldPremiseRecord,
     clock: &StructuredStoryClock,
 ) -> (bool, bool) {
-    // Returns `(matched, unsupported_clock_weekday)`.
+    // Returns `(matched, unsupported_clock)`.
+    if !clock.has_structured_date() {
+        return (false, true);
+    }
     match record.kind {
         WorldPremiseKind::AnnualDate => {
             let matched = record.month.is_some()
@@ -1497,6 +1743,10 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
                 enabled: false,
                 adopted: false,
                 reason_code: WorldInferenceReasonCode::Disabled,
+                reason_detail: Some(world_inference_default_reason_detail(
+                    WorldInferenceReasonCode::Disabled,
+                )),
+                clock_status: None,
                 kind: None,
                 premises: Vec::new(),
                 depth: None,
@@ -1505,6 +1755,9 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
                 cue_preview: None,
                 inspected_records: 0,
                 checked_pairs: 0,
+                curated_rules_checked: 0,
+                extracted_lore_facts: 0,
+                filtered_private_count: 0,
                 retained_candidates: 0,
                 elapsed_micros: started.elapsed().as_micros() as u64,
                 extra_model_requests: 0,
@@ -1512,13 +1765,26 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         };
     }
 
+    let clock_status = classify_clock_status(input.clock.as_ref());
+
     if input.records.is_empty() && input.curated_rules.is_empty() {
+        let reason_detail = build_reason_detail(
+            WorldInferenceReasonCode::NoData,
+            None,
+            &clock_status,
+            0,
+            0,
+            0,
+            0,
+        );
         return WorldInferenceOutput {
             candidate: None,
             diagnostic: WorldInferenceDiagnostic {
                 enabled: true,
                 adopted: false,
                 reason_code: WorldInferenceReasonCode::NoData,
+                reason_detail: Some(reason_detail),
+                clock_status: Some(clock_status),
                 kind: None,
                 premises: Vec::new(),
                 depth: None,
@@ -1527,6 +1793,9 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
                 cue_preview: None,
                 inspected_records: 0,
                 checked_pairs: 0,
+                curated_rules_checked: 0,
+                extracted_lore_facts: 0,
+                filtered_private_count: 0,
                 retained_candidates: 0,
                 elapsed_micros: started.elapsed().as_micros() as u64,
                 extra_model_requests: 0,
@@ -1541,6 +1810,10 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         .take(WORLD_INFERENCE_MAX_RECORDS)
         .collect();
     let inspected_records = bounded_records.len();
+    let extracted_lore_facts = bounded_records
+        .iter()
+        .filter(|rec| is_lore_fact_record(rec))
+        .count();
     bounded_records.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.source_id.cmp(&b.source_id)));
 
     let active_sources: Option<HashSet<String>> = if input.active_source_ids.is_empty() {
@@ -1560,6 +1833,7 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
     let mut resolved_commitments: Vec<&WorldPremiseRecord> = Vec::new();
     let mut saw_resolved = false;
     let mut saw_not_visible = false;
+    let mut filtered_private_count = 0usize;
     let mut saw_unsupported_clock = false;
     let mut saw_conflict = false;
     let mut saw_not_relevant = false;
@@ -1571,7 +1845,7 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
             continue;
         }
         if let Some(ref active) = active_sources {
-            if !active.contains(rec.source_id.trim()) {
+            if !source_is_active(active, &rec.source_id) {
                 continue;
             }
         }
@@ -1584,6 +1858,7 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         }
         if !record_visible_to_audience(rec, &input.audience_actor_keys) {
             saw_not_visible = true;
+            filtered_private_count += 1;
             continue;
         }
         if !places_compatible(rec.place.as_deref(), input.scene_place.as_deref()) {
@@ -1605,7 +1880,145 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         .map(|c| format!("after:{}", c.occurrence_key()));
 
     let mut checked_pairs = 0usize;
+    let mut curated_rules_checked = 0usize;
     let mut provisional: Vec<ProvisionalEntry> = Vec::new();
+
+    // 3. W2b Approved Curated Rules — dedicated quota (`<= 8` per card), evaluated
+    //    independently of auto-pairing (`WORLD_INFERENCE_MAX_PAIRS = 32`) with top priority
+    //    so director-approved rules are never starved or crowded out by `>= 9` auto-records.
+    let mut bounded_rules: Vec<&WorldCuratedRule> = input
+        .curated_rules
+        .iter()
+        .take(WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD)
+        .collect();
+    bounded_rules.sort_by(|a, b| {
+        a.id.cmp(&b.id)
+            .then_with(|| a.premise_a.id.cmp(&b.premise_a.id))
+            .then_with(|| a.premise_b.id.cmp(&b.premise_b.id))
+    });
+
+    let scene_text_lower = input.scene_text.to_ascii_lowercase();
+    let scene_place_lower = input
+        .scene_place
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let committed_record_texts_lower: Vec<String> = bounded_records
+        .iter()
+        .map(|r| r.text.to_ascii_lowercase())
+        .collect();
+    let eligible_texts_lower: Vec<String> = eligible
+        .iter()
+        .map(|r| r.text.to_ascii_lowercase())
+        .collect();
+
+    for rule in bounded_rules {
+        if curated_rules_checked >= WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD {
+            break;
+        }
+        if !rule.enabled || !rule.approved_by_director {
+            continue;
+        }
+        if rule.scope.audience != WorldAudienceScope::Public {
+            saw_not_visible = true;
+            filtered_private_count += 1;
+            continue;
+        }
+        if !input.active_card_revision.trim().is_empty()
+            && !rule.card_revision.trim().is_empty()
+            && rule.card_revision.trim() != input.active_card_revision.trim()
+        {
+            continue;
+        }
+        let pa_id = rule.premise_a.id.trim();
+        let pb_id = rule.premise_b.id.trim();
+        let pa_src = rule.premise_a.source_id.trim();
+        let pb_src = rule.premise_b.source_id.trim();
+        let consequence = rule.weakest_consequence.trim();
+        if pa_id.is_empty()
+            || pb_id.is_empty()
+            || pa_src.is_empty()
+            || pb_src.is_empty()
+            || pa_id == pb_id
+            || canonical_source_id(pa_src) == canonical_source_id(pb_src)
+            || consequence.is_empty()
+        {
+            continue;
+        }
+
+        curated_rules_checked += 1;
+
+        // Counterfactual premise-source activation check: BOTH sources must be active!
+        if let Some(ref active) = active_sources {
+            if !source_is_active(active, pa_src) || !source_is_active(active, pb_src) {
+                saw_not_relevant = true;
+                continue;
+            }
+        }
+
+        // Invalidating evidence check against scene text & committed facts.
+        let invalidated = rule.invalidating_evidence.iter().any(|ev| {
+            let pat = ev.trim().to_ascii_lowercase();
+            if pat.is_empty() {
+                return false;
+            }
+            scene_text_lower.contains(&pat)
+                || committed_record_texts_lower.iter().any(|t| t.contains(&pat))
+        });
+        if invalidated {
+            saw_conflict = true;
+            continue;
+        }
+
+        // Scope place compatibility check.
+        if !places_compatible(rule.scope.place.as_deref(), input.scene_place.as_deref()) {
+            saw_not_relevant = true;
+            continue;
+        }
+
+        // Trigger relevance check (quiet scenes stay quiet when no trigger matches).
+        let trigger_matched = !rule.triggers.is_empty()
+            && rule.triggers.iter().any(|trig| {
+                let t = trig.trim().to_ascii_lowercase();
+                if t.is_empty() {
+                    return false;
+                }
+                scene_text_lower.contains(&t)
+                    || (!scene_place_lower.is_empty() && scene_place_lower.contains(&t))
+                    || eligible_texts_lower.iter().any(|txt| txt.contains(&t))
+            });
+        if !trigger_matched {
+            saw_not_relevant = true;
+            continue;
+        }
+
+        let mut premises = vec![pa_id.to_string(), pb_id.to_string()];
+        premises.sort();
+        let scope_tag = scope_tag_for(rule.scope.audience, rule.scope.place.as_deref());
+        let dedup_key = build_dedup_key(
+            WorldInferenceKind::CuratedRule,
+            &premises,
+            &occurrence,
+            &scope_tag,
+            &input.branch_origin,
+            rule.id.trim(),
+        );
+        provisional.push(ProvisionalEntry {
+            priority_rank: 0,
+            premises: premises.clone(),
+            rule_id: rule.id.trim().to_string(),
+            candidate: WorldInferenceCandidate {
+                dedup_key,
+                at_node: input.node_id.clone(),
+                source_revision: input.source_revision.clone(),
+                premises,
+                kind: WorldInferenceKind::CuratedRule,
+                expires: expires.clone(),
+                cue: consequence.to_string(),
+                priority_rank: 0,
+            },
+        });
+    }
 
     // Pre-collect active commitments for closed-obligation suppression checks.
     let active_commitments: Vec<&WorldPremiseRecord> = eligible
@@ -1614,7 +2027,7 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         .filter(|r| r.kind == WorldPremiseKind::PublicCommitment)
         .collect();
 
-    // 3. Pair eligible records (capped at `<= 32` checked pairs; strict anti-self-pairing).
+    // 4. Auto-pair eligible records (strictly capped at `<= 32` checked pairs; distinct-premise guard).
     'pair_loop: for i in 0..eligible.len() {
         for j in (i + 1)..eligible.len() {
             if checked_pairs >= WORLD_INFERENCE_MAX_PAIRS {
@@ -1623,8 +2036,9 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
             let a = eligible[i];
             let b = eligible[j];
 
-            // Strict anti-self-pairing: two distinct, independently supported premises.
-            if a.id == b.id || a.source_id == b.source_id {
+            // Strict anti-self-pairing + duplicate-claim guard (allows distinct sub-claims
+            // from different lines of one multi-line lorebook entry).
+            if !are_distinct_premises(a, b) {
                 continue;
             }
             checked_pairs += 1;
@@ -1825,141 +2239,8 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         }
     }
 
-    // 4. W2b Approved Curated Rules (`<= 8` per card, counting toward `<= 32` checked pairs).
-    let mut bounded_rules: Vec<&WorldCuratedRule> = input
-        .curated_rules
-        .iter()
-        .take(WORLD_INFERENCE_MAX_CURATED_RULES_PER_CARD)
-        .collect();
-    bounded_rules.sort_by(|a, b| {
-        a.id.cmp(&b.id)
-            .then_with(|| a.premise_a.id.cmp(&b.premise_a.id))
-            .then_with(|| a.premise_b.id.cmp(&b.premise_b.id))
-    });
-
-    let scene_text_lower = input.scene_text.to_ascii_lowercase();
-    let scene_place_lower = input
-        .scene_place
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let committed_record_texts_lower: Vec<String> = bounded_records
-        .iter()
-        .map(|r| r.text.to_ascii_lowercase())
-        .collect();
-    let eligible_texts_lower: Vec<String> = eligible
-        .iter()
-        .map(|r| r.text.to_ascii_lowercase())
-        .collect();
-
-    for rule in bounded_rules {
-        if checked_pairs >= WORLD_INFERENCE_MAX_PAIRS {
-            break;
-        }
-        if !rule.enabled || !rule.approved_by_director {
-            continue;
-        }
-        if rule.scope.audience != WorldAudienceScope::Public {
-            saw_not_visible = true;
-            continue;
-        }
-        if !input.active_card_revision.trim().is_empty()
-            && !rule.card_revision.trim().is_empty()
-            && rule.card_revision.trim() != input.active_card_revision.trim()
-        {
-            continue;
-        }
-        let pa_id = rule.premise_a.id.trim();
-        let pb_id = rule.premise_b.id.trim();
-        let pa_src = rule.premise_a.source_id.trim();
-        let pb_src = rule.premise_b.source_id.trim();
-        let consequence = rule.weakest_consequence.trim();
-        if pa_id.is_empty()
-            || pb_id.is_empty()
-            || pa_src.is_empty()
-            || pb_src.is_empty()
-            || pa_id == pb_id
-            || pa_src == pb_src
-            || consequence.is_empty()
-        {
-            continue;
-        }
-
-        checked_pairs += 1;
-
-        // Counterfactual premise-source activation check: BOTH sources must be active!
-        if let Some(ref active) = active_sources {
-            if !active.contains(pa_src) || !active.contains(pb_src) {
-                saw_not_relevant = true;
-                continue;
-            }
-        }
-
-        // Invalidating evidence check against scene text & committed facts.
-        let invalidated = rule.invalidating_evidence.iter().any(|ev| {
-            let pat = ev.trim().to_ascii_lowercase();
-            if pat.is_empty() {
-                return false;
-            }
-            scene_text_lower.contains(&pat)
-                || committed_record_texts_lower.iter().any(|t| t.contains(&pat))
-        });
-        if invalidated {
-            saw_conflict = true;
-            continue;
-        }
-
-        // Scope place compatibility check.
-        if !places_compatible(rule.scope.place.as_deref(), input.scene_place.as_deref()) {
-            saw_not_relevant = true;
-            continue;
-        }
-
-        // Trigger relevance check (quiet scenes stay quiet when no trigger matches).
-        let trigger_matched = !rule.triggers.is_empty()
-            && rule.triggers.iter().any(|trig| {
-                let t = trig.trim().to_ascii_lowercase();
-                if t.is_empty() {
-                    return false;
-                }
-                scene_text_lower.contains(&t)
-                    || (!scene_place_lower.is_empty() && scene_place_lower.contains(&t))
-                    || eligible_texts_lower.iter().any(|txt| txt.contains(&t))
-            });
-        if !trigger_matched {
-            saw_not_relevant = true;
-            continue;
-        }
-
-        let mut premises = vec![pa_id.to_string(), pb_id.to_string()];
-        premises.sort();
-        let scope_tag = scope_tag_for(rule.scope.audience, rule.scope.place.as_deref());
-        let dedup_key = build_dedup_key(
-            WorldInferenceKind::CuratedRule,
-            &premises,
-            &occurrence,
-            &scope_tag,
-            &input.branch_origin,
-            rule.id.trim(),
-        );
-        provisional.push(ProvisionalEntry {
-            priority_rank: 3,
-            premises: premises.clone(),
-            rule_id: rule.id.trim().to_string(),
-            candidate: WorldInferenceCandidate {
-                dedup_key,
-                at_node: input.node_id.clone(),
-                source_revision: input.source_revision.clone(),
-                premises,
-                kind: WorldInferenceKind::CuratedRule,
-                expires: expires.clone(),
-                cue: consequence.to_string(),
-                priority_rank: 3,
-            },
-        });
-    }
-
-    // 5. Priority sort & deterministic tie-breaking, then retain at most 3 provisional candidates.
+    // 5. Priority sort & deterministic tie-breaking across BOTH curated rules and auto-pairs,
+    //    then retain at most `WORLD_INFERENCE_MAX_PROVISIONAL` (3) highest-priority candidates.
     provisional.sort_by(|a, b| {
         a.priority_rank
             .cmp(&b.priority_rank)
@@ -2008,10 +2289,21 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
             }
         }
 
+        let reason_detail = build_reason_detail(
+            WorldInferenceReasonCode::Adopted,
+            Some(cand.kind),
+            &clock_status,
+            inspected_records,
+            eligible.len(),
+            curated_rules_checked,
+            filtered_private_count,
+        );
         let diagnostic = WorldInferenceDiagnostic {
             enabled: true,
             adopted: true,
             reason_code: WorldInferenceReasonCode::Adopted,
+            reason_detail: Some(reason_detail),
+            clock_status: Some(clock_status),
             kind: Some(cand.kind),
             premises: cand.premises.clone(),
             depth: Some(2),
@@ -2020,6 +2312,9 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
             cue_preview: Some(cand.cue.clone()),
             inspected_records,
             checked_pairs,
+            curated_rules_checked,
+            extracted_lore_facts,
+            filtered_private_count,
             retained_candidates,
             elapsed_micros: started.elapsed().as_micros() as u64,
             extra_model_requests: 0,
@@ -2052,7 +2347,7 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         WorldInferenceReasonCode::NotVisible
     } else if saw_unsupported_clock {
         WorldInferenceReasonCode::UnsupportedClock
-    } else if saw_not_relevant || checked_pairs > 0 {
+    } else if saw_not_relevant || checked_pairs > 0 || curated_rules_checked > 0 {
         WorldInferenceReasonCode::NotRelevant
     } else if saw_not_visible {
         WorldInferenceReasonCode::NotVisible
@@ -2060,12 +2355,24 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
         WorldInferenceReasonCode::NoData
     };
 
+    let reason_detail = build_reason_detail(
+        reason_code,
+        None,
+        &clock_status,
+        inspected_records,
+        eligible.len(),
+        curated_rules_checked,
+        filtered_private_count,
+    );
+
     WorldInferenceOutput {
         candidate: None,
         diagnostic: WorldInferenceDiagnostic {
             enabled: true,
             adopted: false,
             reason_code,
+            reason_detail: Some(reason_detail),
+            clock_status: Some(clock_status),
             kind: None,
             premises: Vec::new(),
             depth: None,
@@ -2074,6 +2381,9 @@ pub fn evaluate_world_inference(input: &WorldInferenceInput) -> WorldInferenceOu
             cue_preview: None,
             inspected_records,
             checked_pairs,
+            curated_rules_checked,
+            extracted_lore_facts,
+            filtered_private_count,
             retained_candidates,
             elapsed_micros: started.elapsed().as_micros() as u64,
             extra_model_requests: 0,
@@ -2747,11 +3057,346 @@ mod tests {
     }
 
     #[test]
+    fn curated_rules_have_dedicated_quota_and_are_never_starved_by_auto_pairs() {
+        let clock = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1602-09-15", "历法": "fixture-utc" } })),
+            None,
+        )
+        .expect("1602-09-15 clock");
+
+        // 12 eligible public auto-records => C(12, 2) = 66 > 32 auto-pair cap.
+        let records: Vec<WorldPremiseRecord> = (0..12)
+            .map(|i| WorldPremiseRecord {
+                id: format!("auto_rec_{i:02}"),
+                source_id: format!("auto_src_{i:02}"),
+                source_revision: "rev1".into(),
+                kind: WorldPremiseKind::AnnualDate,
+                audience: WorldAudienceScope::Public,
+                disclosed_to: Vec::new(),
+                place: None,
+                entity_ids: Vec::new(),
+                month: Some(9),
+                day: Some(15),
+                weekday: None,
+                resolved: false,
+                text: format!("九月十五日公开例行活动{i}"),
+            })
+            .collect();
+
+        let curated_rule = WorldCuratedRule {
+            id: "rule_director_priority".into(),
+            card_revision: "rev1".into(),
+            title: "导演确认港务规则".into(),
+            premise_a: WorldCuratedPremise {
+                id: "p_harbor_a".into(),
+                source_id: "lore:lore_4#L18".into(),
+                text: "九月十五日圣穗酿造节开市".into(),
+            },
+            premise_b: WorldCuratedPremise {
+                id: "p_harbor_b".into(),
+                source_id: "lore:lore_4#L36".into(),
+                text: "每周日礼拜堂公开礼拜".into(),
+            },
+            scope: WorldCuratedRuleScope {
+                audience: WorldAudienceScope::Public,
+                place: Some("港城".into()),
+                era: None,
+            },
+            triggers: vec!["港城".into(), "集市".into()],
+            weakest_consequence: "港城集市与礼拜堂同日开放，人流走向可能互相影响。".into(),
+            invalidating_evidence: Vec::new(),
+            enabled: true,
+            approved_by_director: true,
+        };
+
+        let mut active_source_ids: Vec<String> = (0..12).map(|i| format!("auto_src_{i:02}")).collect();
+        // Provide plain entry key `"lore_4"` to verify flexible active_source_ids matching!
+        active_source_ids.push("lore_4".into());
+
+        let out = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_starve".into(),
+            branch_origin: "root".into(),
+            source_revision: "rev1".into(),
+            clock: Some(clock),
+            scene_place: Some("港城广场".into()),
+            scene_text: "港城集市刚开张，街道渐渐喧闹。".into(),
+            records,
+            curated_rules: vec![curated_rule],
+            active_card_revision: "rev1".into(),
+            active_source_ids,
+            ..Default::default()
+        });
+
+        assert_eq!(out.diagnostic.checked_pairs, WORLD_INFERENCE_MAX_PAIRS);
+        assert_eq!(out.diagnostic.curated_rules_checked, 1);
+        assert!(out.diagnostic.adopted);
+        assert_eq!(out.diagnostic.reason_code, WorldInferenceReasonCode::Adopted);
+        assert_eq!(out.diagnostic.kind, Some(WorldInferenceKind::CuratedRule));
+        assert_eq!(out.diagnostic.retained_candidates, WORLD_INFERENCE_MAX_PROVISIONAL);
+        let cand = out.candidate.expect("director curated rule must be adopted");
+        assert_eq!(cand.kind, WorldInferenceKind::CuratedRule);
+        assert_eq!(cand.cue, "港城集市与礼拜堂同日开放，人流走向可能互相影响。");
+        assert!(out
+            .diagnostic
+            .reason_detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("导演确认规则"));
+    }
+
+    #[test]
+    fn multi_line_same_lore_entry_distinct_claims_pair_while_duplicates_rejected() {
+        let clock = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1602-09-15", "历法": "fixture-utc" } })),
+            None,
+        )
+        .expect("1602-09-15 Sunday");
+
+        let festival_l18 = WorldPremiseRecord {
+            id: "lore:lore_4:L18".into(),
+            source_id: "lore:lore_4#L18".into(),
+            source_revision: "rev1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            month: Some(9),
+            day: Some(15),
+            weekday: None,
+            resolved: false,
+            text: "每年9月15日圣穗酿造节开市".into(),
+        };
+        let service_l36 = WorldPremiseRecord {
+            id: "lore:lore_4:L36".into(),
+            source_id: "lore:lore_4#L36".into(),
+            source_revision: "rev1".into(),
+            kind: WorldPremiseKind::WeeklyWeekday,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            month: None,
+            day: None,
+            weekday: Some(0),
+            resolved: false,
+            text: "每周日礼拜堂公开礼拜".into(),
+        };
+
+        // 1. Distinct sub-claims from different lines of `lore_4` pair cleanly even when
+        //    `active_source_ids` lists only the enclosing entry ID `"lore_4"`.
+        let out_distinct = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_multi".into(),
+            branch_origin: "root".into(),
+            source_revision: "rev1".into(),
+            clock: Some(clock.clone()),
+            records: vec![festival_l18.clone(), service_l36],
+            active_source_ids: vec!["lore_4".into()],
+            ..Default::default()
+        });
+        assert!(out_distinct.diagnostic.adopted);
+        assert_eq!(out_distinct.diagnostic.extracted_lore_facts, 2);
+        assert_eq!(out_distinct.diagnostic.checked_pairs, 1);
+        let cand = out_distinct.candidate.expect("multi-line distinct claims pair");
+        assert_eq!(cand.kind, WorldInferenceKind::Coincidence);
+        assert_eq!(
+            cand.premises,
+            vec!["lore:lore_4:L18".to_string(), "lore:lore_4:L36".to_string()]
+        );
+
+        // 2. Duplicate/paraphrase of the SAME Sep 15 annual date from another line of `lore_4` is rejected!
+        let festival_dup_line = WorldPremiseRecord {
+            id: "lore:lore_4:L22".into(),
+            source_id: "lore:lore_4#L22".into(),
+            source_revision: "rev1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            month: Some(9),
+            day: Some(15),
+            weekday: None,
+            resolved: false,
+            text: "九月十五日圣穗节庆典开幕".into(),
+        };
+        let out_dup_same_entry = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_dup1".into(),
+            branch_origin: "root".into(),
+            source_revision: "rev1".into(),
+            clock: Some(clock.clone()),
+            records: vec![festival_l18.clone(), festival_dup_line],
+            active_source_ids: vec!["lore:lore_4".into()],
+            ..Default::default()
+        });
+        assert!(!out_dup_same_entry.diagnostic.adopted);
+        assert!(out_dup_same_entry.candidate.is_none());
+        assert_eq!(out_dup_same_entry.diagnostic.checked_pairs, 0);
+
+        // 3. Exact normalized text duplicate even across different sources is rejected!
+        let mut festival_same_text_other_src = festival_l18.clone();
+        festival_same_text_other_src.id = "lore:lore_9:L1".into();
+        festival_same_text_other_src.source_id = "lore:lore_9#L1".into();
+        let out_dup_text = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            node_id: "n_dup2".into(),
+            branch_origin: "root".into(),
+            source_revision: "rev1".into(),
+            clock: Some(clock),
+            records: vec![festival_l18, festival_same_text_other_src],
+            ..Default::default()
+        });
+        assert!(!out_dup_text.diagnostic.adopted);
+        assert!(out_dup_text.candidate.is_none());
+        assert_eq!(out_dup_text.diagnostic.checked_pairs, 0);
+    }
+
+    #[test]
+    fn diagnostic_reports_clock_status_reason_detail_and_counts_across_states() {
+        // 1. Disabled
+        let out_dis = evaluate_world_inference(&WorldInferenceInput::default());
+        assert_eq!(out_dis.diagnostic.reason_code, WorldInferenceReasonCode::Disabled);
+        assert_eq!(out_dis.diagnostic.clock_status, None);
+        assert!(out_dis
+            .diagnostic
+            .reason_detail
+            .as_deref()
+            .is_some_and(|s| !s.is_empty()));
+        assert_eq!(out_dis.diagnostic.curated_rules_checked, 0);
+        assert_eq!(out_dis.diagnostic.extracted_lore_facts, 0);
+        assert_eq!(out_dis.diagnostic.filtered_private_count, 0);
+
+        // 2. Missing clock (with no records)
+        let out_missing = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            ..Default::default()
+        });
+        assert_eq!(out_missing.diagnostic.reason_code, WorldInferenceReasonCode::NoData);
+        assert_eq!(out_missing.diagnostic.clock_status.as_deref(), Some("missing"));
+        assert!(out_missing
+            .diagnostic
+            .reason_detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("未从当前分支"));
+
+        // 3. Vague-only clock ("傍晚") with calendar records
+        let vague_clock = extract_structured_story_clock(None, Some("傍晚")).expect("vague clock");
+        let rec_a = WorldPremiseRecord {
+            id: "lore:lore_4:L18".into(),
+            source_id: "lore:lore_4#L18".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::AnnualDate,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            month: Some(9),
+            day: Some(15),
+            weekday: None,
+            resolved: false,
+            text: "9月15日酿造节".into(),
+        };
+        let rec_b = WorldPremiseRecord {
+            id: "lore:lore_4:L36".into(),
+            source_id: "lore:lore_4#L36".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::WeeklyWeekday,
+            audience: WorldAudienceScope::Public,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            month: None,
+            day: None,
+            weekday: Some(0),
+            resolved: false,
+            text: "周日礼拜".into(),
+        };
+        let out_vague = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            clock: Some(vague_clock),
+            records: vec![rec_a.clone(), rec_b.clone()],
+            ..Default::default()
+        });
+        assert_eq!(
+            out_vague.diagnostic.reason_code,
+            WorldInferenceReasonCode::UnsupportedClock
+        );
+        assert_eq!(out_vague.diagnostic.clock_status.as_deref(), Some("vague_only"));
+        assert_eq!(out_vague.diagnostic.extracted_lore_facts, 2);
+        assert!(out_vague
+            .diagnostic
+            .reason_detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("模糊时间"));
+
+        // 4. Structured clock with private-only records -> filtered_private_count > 0 & zero leak
+        let structured_clock = extract_structured_story_clock(
+            Some(&json!({ "世界状态": { "当前时间": "1602-09-15" } })),
+            None,
+        )
+        .expect("structured clock");
+        let secret_rec = WorldPremiseRecord {
+            id: "lore:lore_4:L37".into(),
+            source_id: "lore:lore_4#L37".into(),
+            source_revision: "r1".into(),
+            kind: WorldPremiseKind::MonthlyDay,
+            audience: WorldAudienceScope::Restricted,
+            disclosed_to: Vec::new(),
+            place: None,
+            entity_ids: Vec::new(),
+            month: None,
+            day: Some(15),
+            weekday: None,
+            resolved: false,
+            text: "每月15日银行绝密核账".into(),
+        };
+        let out_private = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            clock: Some(structured_clock.clone()),
+            audience_actor_keys: vec!["player".into()],
+            records: vec![secret_rec],
+            ..Default::default()
+        });
+        assert_eq!(out_private.diagnostic.reason_code, WorldInferenceReasonCode::NotVisible);
+        assert_eq!(out_private.diagnostic.clock_status.as_deref(), Some("structured"));
+        assert_eq!(out_private.diagnostic.filtered_private_count, 1);
+        assert_eq!(out_private.diagnostic.extracted_lore_facts, 1);
+        let detail_private = out_private.diagnostic.reason_detail.as_deref().unwrap_or("");
+        assert!(detail_private.contains("私密"));
+        assert!(!detail_private.contains("银行绝密核账"));
+
+        // 5. Adopted case
+        let out_adopted = evaluate_world_inference(&WorldInferenceInput {
+            enabled: true,
+            clock: Some(structured_clock),
+            records: vec![rec_a, rec_b],
+            ..Default::default()
+        });
+        assert!(out_adopted.diagnostic.adopted);
+        assert_eq!(out_adopted.diagnostic.clock_status.as_deref(), Some("structured"));
+        assert_eq!(out_adopted.diagnostic.extracted_lore_facts, 2);
+        assert_eq!(out_adopted.diagnostic.filtered_private_count, 0);
+        assert!(out_adopted
+            .diagnostic
+            .reason_detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("已采用"));
+    }
+
+    #[test]
     fn world_inference_dto_wire_serde_matches_camel_case_and_snake_case_contract() {
         let diag = WorldInferenceDiagnostic {
             enabled: true,
             adopted: true,
             reason_code: WorldInferenceReasonCode::Adopted,
+            reason_detail: Some("已采用导演确认规则提示。".into()),
+            clock_status: Some("structured".into()),
             kind: Some(WorldInferenceKind::CuratedRule),
             premises: vec!["p_a".into(), "p_b".into()],
             depth: Some(2),
@@ -2760,18 +3405,26 @@ mod tests {
             cue_preview: Some("观察提示".into()),
             inspected_records: 4,
             checked_pairs: 2,
+            curated_rules_checked: 1,
+            extracted_lore_facts: 3,
+            filtered_private_count: 1,
             retained_candidates: 1,
             elapsed_micros: 120,
             extra_model_requests: 0,
         };
         let v = serde_json::to_value(&diag).unwrap();
         assert_eq!(v["reasonCode"], "adopted");
+        assert_eq!(v["reasonDetail"], "已采用导演确认规则提示。");
+        assert_eq!(v["clockStatus"], "structured");
         assert_eq!(v["kind"], "curated_rule");
         assert_eq!(v["cueChars"], 24);
         assert_eq!(v["cueEstimatedTokens"], 30);
         assert_eq!(v["cuePreview"], "观察提示");
         assert_eq!(v["inspectedRecords"], 4);
         assert_eq!(v["checkedPairs"], 2);
+        assert_eq!(v["curatedRulesChecked"], 1);
+        assert_eq!(v["extractedLoreFacts"], 3);
+        assert_eq!(v["filteredPrivateCount"], 1);
         assert_eq!(v["retainedCandidates"], 1);
         assert_eq!(v["elapsedMicros"], 120);
         assert_eq!(v["extraModelRequests"], 0);
