@@ -1,5 +1,7 @@
 # Theater Performance Baseline & Architecture Governance Plan
 
+Follow-up proposal for character fidelity, knowledge boundaries and branch-local change: [Theater consciousness and character continuity](./THEATER_CONSCIOUSNESS_PLAN.md).
+
 This program tracks the disciplined 9-step lightweighting and architecture governance cycle following the `63c06930` Git checkpoint commit. During this cycle, **new large features are frozen**; each step is independently verified, compared against the repeatable baseline, and committed cleanly.
 
 ## Baseline & Target Metrics
