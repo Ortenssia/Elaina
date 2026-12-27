@@ -2461,11 +2461,12 @@ pub(super) async fn build_turn_assembly_with_extras(
     let last_user_message_owned = last_user_message.to_string();
     let last_char_message_owned = last_char_message.to_string();
     let generation_type_owned = generation_type.to_string();
+    let (_, default_theater_model) = resolve_theater_default_route(config);
     let model_name_owned = session
         .model_override
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&config.reason_primary.model)
+        .unwrap_or(default_theater_model)
         .to_string();
     let mut local_vars_owned = std::mem::take(local_vars);
     let mut global_vars_owned = std::mem::take(global_vars);
@@ -3607,11 +3608,40 @@ pub(super) fn merge_turn_metrics(
 }
 
 
+/// Canonical Theater default primary model route:
+/// Prefers dedicated `config.narrative_primary` (when a model is configured) so Theater's
+/// storytelling default stays decoupled from companion desktop chat (`reason_primary`) and
+/// Theater sidecar tasks (`memory_primary`), falling back cleanly to `reason_primary` when unset.
+pub(super) fn resolve_theater_default_route<'a>(config: &'a RuntimeConfig) -> (&'a str, &'a str) {
+    let narr_mod = config.narrative_primary.model.trim();
+    if !narr_mod.is_empty() {
+        let narr_prov = config.narrative_primary.provider.trim();
+        let prov = if !narr_prov.is_empty() {
+            narr_prov
+        } else {
+            config.reason_primary.provider.trim()
+        };
+        return (prov, narr_mod);
+    }
+    (
+        config.reason_primary.provider.trim(),
+        config.reason_primary.model.trim(),
+    )
+}
+
 pub(super) fn resolve_inherited_thinking_mode<'a>(
     config: &'a RuntimeConfig,
     effective_provider: &str,
     effective_model: &str,
 ) -> Option<&'a str> {
+    if !config.narrative_primary.model.trim().is_empty()
+        && effective_provider == config.narrative_primary.provider.trim()
+        && effective_model == config.narrative_primary.model.trim()
+    {
+        if let Some(mode) = config.narrative_primary.effective_thinking_mode() {
+            return Some(mode);
+        }
+    }
     if effective_provider == config.reason_primary.provider
         && effective_model == config.reason_primary.model
     {

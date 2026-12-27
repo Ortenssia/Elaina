@@ -221,15 +221,16 @@ impl TheaterManager {
         if user_message.trim().is_empty() {
             return Err(AppError::Parse("写卡助手指令不能为空。".into()));
         }
+        let (default_provider, default_model) = resolve_theater_default_route(config);
         let eff_provider = provider_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(config.reason_primary.provider.as_str())
+            .unwrap_or(default_provider)
             .to_string();
         let eff_model = model_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(config.reason_primary.model.as_str())
+            .unwrap_or(default_model)
             .to_string();
 
         let clients = build_clients(config);

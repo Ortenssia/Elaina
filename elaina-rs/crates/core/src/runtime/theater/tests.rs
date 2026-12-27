@@ -7420,3 +7420,77 @@ fn p0_10_consolidate_chronicles_preserves_sibling_branch_small_and_verifies_pinn
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn theater_default_model_prefers_narrative_primary_and_preserves_sidecar_isolation() {
+    let root = std::env::temp_dir().join(format!(
+        "elaina_theater_default_model_{}",
+        new_protocol_id("t")
+    ));
+    let mgr = TheaterManager::new(&root);
+    let mut cfg = RuntimeConfig::default();
+    cfg.reason_primary.provider = "DeepSeek".into();
+    cfg.reason_primary.model = "deepseek-flash".into();
+    cfg.reason_primary.thinking_mode = Some("disabled".into());
+    cfg.memory_primary.provider = "DeepSeek".into();
+    cfg.memory_primary.model = "deepseek-flash".into();
+    cfg.memory_primary.thinking_mode = Some("disabled".into());
+    cfg.providers.insert(
+        "DeepSeek".into(),
+        serde_json::from_value(serde_json::json!({
+            "base_url": "https://api.deepseek.com",
+            "api_key": "sk-test-ds"
+        }))
+        .unwrap(),
+    );
+    cfg.providers.insert(
+        "Gemini".into(),
+        serde_json::from_value(serde_json::json!({
+            "base_url": "https://generativelanguage.googleapis.com/v1beta",
+            "api_key": "sk-test-gm"
+        }))
+        .unwrap(),
+    );
+
+    // 1. When narrative_primary is unset, Theater falls back cleanly to reason_primary.
+    assert_eq!(
+        resolve_theater_default_route(&cfg),
+        ("DeepSeek", "deepseek-flash")
+    );
+
+    // 2. Once narrative_primary is configured, Theater defaults to it without touching reason_primary.
+    cfg.narrative_primary.provider = "Gemini".into();
+    cfg.narrative_primary.model = "gemini-4-hydrogen".into();
+    cfg.narrative_primary.thinking_mode = Some("enabled".into());
+    assert_eq!(
+        resolve_theater_default_route(&cfg),
+        ("Gemini", "gemini-4-hydrogen")
+    );
+    assert_eq!(
+        resolve_inherited_thinking_mode(&cfg, "Gemini", "gemini-4-hydrogen"),
+        Some("enabled")
+    );
+
+    let mut session = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+    assert_eq!(
+        turn_engine::resolve_session_route_for_fingerprint(&session, &cfg),
+        ("Gemini", "gemini-4-hydrogen")
+    );
+
+    // 3. Explicit per-session override still takes precedence over narrative_primary.
+    session.provider_override = Some("Gemini".into());
+    session.model_override = Some("gemini-4-neon".into());
+    assert_eq!(
+        turn_engine::resolve_session_route_for_fingerprint(&session, &cfg),
+        ("Gemini", "gemini-4-neon")
+    );
+
+    // 4. Sidecar tasks remain strictly isolated on memory_primary (DeepSeek / deepseek-flash).
+    let (_, sidecar_prov, sidecar_mod) =
+        TheaterManager::resolve_sidecar_client_and_model(&session, None, &cfg)
+            .expect("sidecar route resolves");
+    assert_eq!(sidecar_prov, "DeepSeek");
+    assert_eq!(sidecar_mod, "deepseek-flash");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

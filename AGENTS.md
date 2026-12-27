@@ -17,6 +17,17 @@ Before editing any governed file, a coding agent must:
 
 No plan, no code change.
 
+## Build & Release Discipline
+
+- **Debug-first during all development and iteration**: For all feature
+  development, bug fixes, refactors, and iterative testing, always build and
+  verify with Debug builds (`cargo build -p elaina-tauri`, and deploy to
+  `Startup/elaina-tauri-debug.exe` when desktop smoke/testing is needed).
+- **Release only on formal release**: Do NOT build `--release` or overwrite
+  `Startup/elaina-tauri.exe` during routine R&D iteration; run Release builds
+  and `Startup/elaina-tauri.exe` deployment ONLY when the user explicitly asks
+  for a formal release.
+
 ## Local Enforcement
 
 This repository has a versioned pre-commit hook under `.githooks/`. It checks

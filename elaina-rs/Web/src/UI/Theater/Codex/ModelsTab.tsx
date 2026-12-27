@@ -81,6 +81,18 @@ export default function ModelsTab({
     if (initialModelTarget?.model) {
       push(initialModelTarget.provider, initialModelTarget.model);
     }
+    if (codexRuntimeConfig?.narrative_primary?.model) {
+      push(
+        codexRuntimeConfig.narrative_primary.provider ?? "",
+        codexRuntimeConfig.narrative_primary.model,
+      );
+    }
+    if (codexRuntimeConfig?.memory_primary?.model) {
+      push(
+        codexRuntimeConfig.memory_primary.provider ?? "",
+        codexRuntimeConfig.memory_primary.model,
+      );
+    }
     if (codexRuntimeConfig?.reason_primary?.model) {
       push(
         codexRuntimeConfig.reason_primary.provider ?? "",
@@ -255,8 +267,137 @@ export default function ModelsTab({
     }
   };
 
+  const routeSelectOptions = useMemo(() => {
+    const out: Array<{ value: string; label: string }> = [];
+    const seen = new Set<string>();
+    for (const entry of configuredModelEntries) {
+      const value = `${entry.provider}::${entry.model}`;
+      if (seen.has(value)) continue;
+      seen.add(value);
+      out.push({
+        value,
+        label: entry.provider ? `${entry.provider} · ${entry.model}` : entry.model,
+      });
+    }
+    return out;
+  }, [configuredModelEntries]);
+
+  const theaterDefaultRouteValue = useMemo(() => {
+    const m = codexRuntimeConfig?.narrative_primary?.model?.trim() ?? "";
+    const p = codexRuntimeConfig?.narrative_primary?.provider?.trim() ?? "";
+    return m ? `${p}::${m}` : "__follow_global__";
+  }, [codexRuntimeConfig?.narrative_primary]);
+
+  const theaterAuxRouteValue = useMemo(() => {
+    const m = codexRuntimeConfig?.memory_primary?.model?.trim() ?? "";
+    const p = codexRuntimeConfig?.memory_primary?.provider?.trim() ?? "";
+    return m ? `${p}::${m}` : "__follow_primary__";
+  }, [codexRuntimeConfig?.memory_primary]);
+
+  const handleSaveTheaterRoleRoute = async (
+    roleKey: "narrative_primary" | "memory_primary",
+    encodedValue: string,
+  ) => {
+    if (!codexRuntimeConfig) return;
+    setBusy(true);
+    try {
+      const freshCfg =
+        (await commandBus.getRuntimeConfig().catch(() => null)) ?? codexRuntimeConfig;
+      const isClearing =
+        encodedValue === "__follow_global__" || encodedValue === "__follow_primary__";
+      const sepIdx = encodedValue.indexOf("::");
+      const nextProvider = isClearing
+        ? ""
+        : sepIdx >= 0
+          ? encodedValue.slice(0, sepIdx).trim()
+          : "";
+      const nextModel = isClearing
+        ? ""
+        : sepIdx >= 0
+          ? encodedValue.slice(sepIdx + 2).trim()
+          : encodedValue.trim();
+      const nextCfg = {
+        ...freshCfg,
+        [roleKey]: {
+          ...(freshCfg[roleKey] ?? {}),
+          provider: nextProvider,
+          model: nextModel,
+        },
+      };
+      await commandBus.saveRuntimeConfig(nextCfg);
+      setCodexRuntimeConfig(nextCfg);
+      if (roleKey === "narrative_primary") {
+        showFlash(
+          nextModel
+            ? `剧场默认主模型已设为 ${nextProvider ? `${nextProvider} / ` : ""}${nextModel}`
+            : "剧场默认主模型已恢复沿用桌宠全局主模型",
+        );
+      } else {
+        showFlash(
+          nextModel
+            ? `剧场副模型（记忆/意识/状态栏）已设为 ${nextProvider ? `${nextProvider} / ` : ""}${nextModel}`
+            : "剧场副模型已清空（将回退至备用/主模型）",
+        );
+      }
+    } catch (err) {
+      showFlash(`保存默认模型路由失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 md:overflow-hidden md:grid-cols-[268px_minmax(0,1fr)]">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5 md:overflow-hidden">
+      {/* Compact Theater Default Main + Auxiliary Model Routing Strip */}
+      {codexRuntimeConfig && (
+        <div
+          className={`${cardBg} flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2 text-[12px]`}
+        >
+          <div className="flex min-w-[260px] flex-1 items-center gap-2">
+            <span className="shrink-0 font-medium text-[#5C462E]">剧场默认主模型</span>
+            <Select
+              tone={selectTone}
+              size="xs"
+              disabled={busy}
+              aria-label="剧场默认主模型"
+              value={theaterDefaultRouteValue}
+              onChange={(val) => void handleSaveTheaterRoleRoute("narrative_primary", val)}
+              options={[
+                {
+                  value: "__follow_global__",
+                  label: `沿用桌宠主模型（${codexRuntimeConfig.reason_primary?.model || "未配置"}）`,
+                },
+                ...routeSelectOptions,
+              ]}
+              className="min-w-0 flex-1 font-mono"
+            />
+          </div>
+          <div className="flex min-w-[260px] flex-1 items-center gap-2">
+            <span className="shrink-0 font-medium text-[#5C462E]">剧场副模型（杂活）</span>
+            <Select
+              tone={selectTone}
+              size="xs"
+              disabled={busy}
+              aria-label="剧场副模型"
+              value={theaterAuxRouteValue}
+              onChange={(val) => void handleSaveTheaterRoleRoute("memory_primary", val)}
+              options={[
+                {
+                  value: "__follow_primary__",
+                  label: "未单独指定（自动回退备用/主模型）",
+                },
+                ...routeSelectOptions,
+              ]}
+              className="min-w-0 flex-1 font-mono"
+            />
+          </div>
+          <span className="text-[11px] text-[#8A7557]">
+            与桌宠日常模型（{codexRuntimeConfig.reason_primary?.model || "未配置"}）互不影响
+          </span>
+        </div>
+      )}
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:overflow-hidden md:grid-cols-[268px_minmax(0,1fr)]">
       {/* Left: Saved Model Profiles + Quick-Add from Configured Models */}
       <div className={`${cardBg} flex min-h-0 flex-col p-2.5 gap-2`}>
         <GrimoireButton
@@ -977,6 +1118,7 @@ export default function ModelsTab({
           在左侧选择已有模型档案，或点击「+ 新建模型专属配置」为指定模型定制参数与中转站单价。
         </div>
       )}
+      </div>
     </div>
   );
 }

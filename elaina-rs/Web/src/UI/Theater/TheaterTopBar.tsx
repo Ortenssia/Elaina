@@ -45,6 +45,8 @@ export interface TheaterTopBarProps {
   activeModelProfile: TheaterModelProfile | null;
   modelProfiles?: TheaterModelProfile[];
   globalReasonModel?: string | null;
+  theaterDefaultProvider?: string | null;
+  hasDedicatedTheaterDefault?: boolean;
   availableModelGroups: Array<{ provider: string; models: string[] }>;
   typography: TheaterTypographyConfig;
   cardRenderModePref: TheaterRenderMode;
@@ -80,6 +82,7 @@ export interface TheaterTopBarProps {
   onToggleMaximizeWindow: () => void;
   onToggleZenMode?: () => void;
   onSelectSessionModel: (provider: string | null, model: string | null) => void;
+  onSetTheaterDefaultModel?: (provider: string, model: string) => void;
   onOpenCodexModelConfig: (provider: string, model: string) => void;
   onSetCardRenderMode: (mode: TheaterRenderMode) => void;
   onSetCardStageTheme: (theme: TheaterStageSurfaceTheme) => void;
@@ -129,6 +132,8 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   activeModelProfile,
   modelProfiles,
   globalReasonModel,
+  theaterDefaultProvider,
+  hasDedicatedTheaterDefault = false,
   availableModelGroups,
   typography,
   cardRenderModePref,
@@ -164,6 +169,7 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
   onToggleMaximizeWindow,
   onToggleZenMode,
   onSelectSessionModel,
+  onSetTheaterDefaultModel,
   onOpenCodexModelConfig,
   onSetCardRenderMode,
   onSetCardStageTheme,
@@ -218,6 +224,11 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
     if (!trimmed) return;
     onSelectSessionModel(resolvedManualProvider || null, trimmed);
   }, [manualModelDraft, onSelectSessionModel, resolvedManualProvider]);
+  const handleSetManualModelDefault = useCallback(() => {
+    const trimmed = manualModelDraft.trim();
+    if (!trimmed || !onSetTheaterDefaultModel) return;
+    onSetTheaterDefaultModel(resolvedManualProvider, trimmed);
+  }, [manualModelDraft, onSetTheaterDefaultModel, resolvedManualProvider]);
   const consciousnessState: "off" | "on" | "running" = personaAnalyzerRunning
     ? "running"
     : consciousnessEnabled
@@ -475,15 +486,20 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                 <button
                   type="button"
                   onClick={() => onSelectSessionModel(null, null)}
-                  className={`mb-2 flex w-full items-center gap-1.5 rounded-[7px] border px-2.5 py-1.5 text-left text-[12.5px] cursor-pointer ${
+                  className={`mb-2 flex w-full items-center justify-between gap-2 rounded-[7px] border px-2.5 py-1.5 text-left text-[12.5px] cursor-pointer ${
                     !isCustomModelOverride
                       ? "border-[#9C3B3B] bg-[#F4E3D7]/70 font-medium text-[#7D2828]"
                       : "border-[#E4D6BA] bg-[#FFFDF8] text-[#4C3B28] hover:border-[#C5AE86]"
                   }`}
                 >
-                  <SparklesIcon className="h-3.5 w-3.5 shrink-0 opacity-80" />
-                  <span className="truncate">
-                    跟随全局主模型（{formatShortModelName(globalReasonModel)}）
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <SparklesIcon className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                    <span className="truncate">
+                      跟随剧场默认（{formatShortModelName(globalReasonModel)}）
+                    </span>
+                  </span>
+                  <span className="shrink-0 rounded bg-[#ECE1CB] px-1.5 py-0.5 text-[10.5px] font-normal text-[#6C583E]">
+                    {hasDedicatedTheaterDefault ? "剧场专属" : "沿用全局"}
                   </span>
                 </button>
 
@@ -499,29 +515,55 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                             isCustomModelOverride &&
                             activeSession.providerOverride === group.provider &&
                             activeSession.modelOverride === m;
+                          const isCurrentTheaterDefault =
+                            hasDedicatedTheaterDefault &&
+                            (theaterDefaultProvider ?? "") === group.provider &&
+                            (globalReasonModel ?? "") === m;
                           return (
-                            <button
+                            <div
                               key={`${group.provider}:${m}`}
-                              type="button"
-                              onClick={() => onSelectSessionModel(group.provider, m)}
-                              className={`flex w-full items-center gap-1.5 rounded-[6px] border px-2.5 py-1.5 text-left font-mono text-[12px] cursor-pointer ${
+                              className={`group flex w-full items-center gap-1 rounded-[6px] border pr-1 transition-colors ${
                                 selected
                                   ? "border-[#9C3B3B] bg-[#F4E3D7]/75 font-semibold text-[#7D2828]"
                                   : "border-transparent bg-[#FFFDF8] text-[#3B2E22] hover:border-[#D6C3A0]"
                               }`}
                             >
-                              {typography.showModelLogo && (
-                                <TheaterVendorLogo
-                                  provider={group.provider}
-                                  model={m}
-                                  vendorOverride={
-                                    findMatchingModelProfile(modelProfiles, group.provider, m)
-                                      ?.vendorLogo
-                                  }
-                                />
-                              )}
-                              <span className="truncate">{m}</span>
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() => onSelectSessionModel(group.provider, m)}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 px-2.5 py-1.5 text-left font-mono text-[12px] cursor-pointer"
+                                title={`仅本篇切换为 ${group.provider} / ${m}`}
+                              >
+                                {typography.showModelLogo && (
+                                  <TheaterVendorLogo
+                                    provider={group.provider}
+                                    model={m}
+                                    vendorOverride={
+                                      findMatchingModelProfile(modelProfiles, group.provider, m)
+                                        ?.vendorLogo
+                                    }
+                                  />
+                                )}
+                                <span className="truncate">{m}</span>
+                              </button>
+                              {isCurrentTheaterDefault ? (
+                                <span className="shrink-0 rounded bg-[#E6D9C0] px-1.5 py-0.5 text-[10.5px] font-medium text-[#6C5233]">
+                                  默认
+                                </span>
+                              ) : onSetTheaterDefaultModel ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSetTheaterDefaultModel(group.provider, m);
+                                  }}
+                                  title={`将 ${group.provider} / ${m} 设为《妮可冒险谭》默认主模型（不影响桌宠与副模型）`}
+                                  className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-sans font-normal text-[#876F4F] opacity-65 transition hover:bg-[#EFE2C6] hover:text-[#2F2418] hover:opacity-100 group-hover:opacity-100 cursor-pointer"
+                                >
+                                  设默认
+                                </button>
+                              ) : null}
+                            </div>
                           );
                         })}
                       </div>
@@ -542,11 +584,11 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                         value={resolvedManualProvider}
                         onChange={(val) => setManualProviderDraft(val)}
                         options={customProviderOptions}
-                        className="w-[104px] shrink-0 font-mono"
+                        className="w-[96px] shrink-0 font-mono"
                       />
                     )}
                     <input
-                      className="min-w-0 flex-1 rounded-[6px] border border-[#D4C2A2] bg-[#FFFDF8] px-2.5 py-1.5 font-mono text-[12px] text-[#2F2418] focus:border-[#9E3C3C] focus:outline-none"
+                      className="min-w-0 flex-1 rounded-[6px] border border-[#D4C2A2] bg-[#FFFDF8] px-2 py-1.5 font-mono text-[12px] text-[#2F2418] focus:border-[#9E3C3C] focus:outline-none"
                       placeholder="如 deepseek-chat / claude-sonnet-4"
                       value={manualModelDraft}
                       onChange={(e) => setManualModelDraft(e.target.value)}
@@ -561,10 +603,22 @@ export const TheaterTopBar = React.memo(function TheaterTopBar({
                       type="button"
                       disabled={!manualModelDraft.trim()}
                       onClick={handleApplyManualModel}
-                      className="shrink-0 rounded-[6px] border border-[#8E3535] bg-[#8E3535] px-3 py-1.5 text-[12px] font-medium text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
+                      title="仅应用到当前篇章"
+                      className="shrink-0 rounded-[6px] border border-[#8E3535] bg-[#8E3535] px-2.5 py-1.5 text-[12px] font-medium text-[#FDF8EE] disabled:opacity-45 cursor-pointer"
                     >
-                      应用
+                      本篇
                     </button>
+                    {onSetTheaterDefaultModel && (
+                      <button
+                        type="button"
+                        disabled={!manualModelDraft.trim()}
+                        onClick={handleSetManualModelDefault}
+                        title="设为《妮可冒险谭》默认主模型（不影响桌宠与副模型）"
+                        className="shrink-0 rounded-[6px] border border-[#C9AE82] bg-[#FAF2E2] px-2 py-1.5 text-[12px] font-medium text-[#6B5233] hover:border-[#A88652] hover:text-[#2B231E] disabled:opacity-45 cursor-pointer"
+                      >
+                        设默认
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

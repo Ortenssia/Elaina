@@ -2186,12 +2186,13 @@ impl TheaterManager {
         config: &RuntimeConfig,
     ) -> (String, String) {
         let clients = build_clients(config);
+        let (default_provider, default_model) = resolve_theater_default_route(config);
         let provider = session
             .provider_override
             .as_deref()
             .map(str::trim)
             .filter(|p| !p.is_empty() && clients.contains_key(*p))
-            .unwrap_or(config.reason_primary.provider.as_str())
+            .unwrap_or(default_provider)
             .trim()
             .to_string();
         let model = session
@@ -2199,7 +2200,7 @@ impl TheaterManager {
             .as_deref()
             .map(str::trim)
             .filter(|m| !m.is_empty())
-            .unwrap_or(config.reason_primary.model.as_str())
+            .unwrap_or(default_model)
             .trim()
             .to_string();
         (provider, model)

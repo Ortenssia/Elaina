@@ -6,18 +6,19 @@ pub(super) fn resolve_session_route_for_fingerprint<'a>(
     session: &'a TheaterSession,
     config: &'a RuntimeConfig,
 ) -> (&'a str, &'a str) {
+    let (default_provider, default_model) = resolve_theater_default_route(config);
     let provider = session
         .provider_override
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .unwrap_or(config.reason_primary.provider.as_str());
+        .unwrap_or(default_provider);
     let model = session
         .model_override
         .as_deref()
         .map(str::trim)
         .filter(|m| !m.is_empty())
-        .unwrap_or(config.reason_primary.model.as_str());
+        .unwrap_or(default_model);
     (provider, model)
 }
 
@@ -106,16 +107,17 @@ impl TheaterManager {
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
+            let (default_prov, default_mod) = resolve_theater_default_route(config);
             let eff_prov = session_clone
                 .provider_override
                 .as_deref()
                 .filter(|p| !p.trim().is_empty())
-                .unwrap_or(config.reason_primary.provider.as_str());
+                .unwrap_or(default_prov);
             let eff_mod = session_clone
                 .model_override
                 .as_deref()
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or(config.reason_primary.model.as_str());
+                .unwrap_or(default_mod);
             let preset = resolve_model_profile(&catalog, eff_prov, eff_mod)
                 .map(|prof| apply_model_profile_to_preset(&base_preset, &prof))
                 .unwrap_or(base_preset);
@@ -339,16 +341,17 @@ impl TheaterManager {
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
+            let (default_prov, default_mod) = resolve_theater_default_route(config);
             let eff_prov = session_clone
                 .provider_override
                 .as_deref()
                 .filter(|p| !p.trim().is_empty())
-                .unwrap_or(config.reason_primary.provider.as_str());
+                .unwrap_or(default_prov);
             let eff_mod = session_clone
                 .model_override
                 .as_deref()
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or(config.reason_primary.model.as_str());
+                .unwrap_or(default_mod);
             let preset = resolve_model_profile(&catalog, eff_prov, eff_mod)
                 .map(|prof| apply_model_profile_to_preset(&base_preset, &prof))
                 .unwrap_or(base_preset);
@@ -538,17 +541,18 @@ impl TheaterManager {
         }
 
         let clients = build_clients(config);
+        let (default_prov, default_mod) = resolve_theater_default_route(config);
         let effective_provider = session
             .provider_override
             .as_deref()
             .filter(|p| !p.trim().is_empty() && clients.contains_key(*p))
-            .unwrap_or(config.reason_primary.provider.as_str())
+            .unwrap_or(default_prov)
             .to_string();
         let effective_model = session
             .model_override
             .as_deref()
             .filter(|m| !m.trim().is_empty())
-            .unwrap_or(config.reason_primary.model.as_str())
+            .unwrap_or(default_mod)
             .to_string();
         let completion_source = clients
             .get(&effective_provider)
@@ -1859,16 +1863,17 @@ impl TheaterManager {
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
+            let (default_prov, default_mod) = resolve_theater_default_route(config);
             let eff_prov = session_clone
                 .provider_override
                 .as_deref()
                 .filter(|p| !p.trim().is_empty())
-                .unwrap_or(config.reason_primary.provider.as_str());
+                .unwrap_or(default_prov);
             let eff_mod = session_clone
                 .model_override
                 .as_deref()
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or(config.reason_primary.model.as_str());
+                .unwrap_or(default_mod);
             let model_profile = resolve_model_profile(&catalog, eff_prov, eff_mod);
             let preset = model_profile
                 .as_ref()
@@ -2020,17 +2025,18 @@ impl TheaterManager {
         merged_regex.extend(card.regex_scripts.iter().cloned());
 
         let clients = build_clients(config);
+        let (default_prov, default_mod) = resolve_theater_default_route(config);
         let effective_provider = session
             .provider_override
             .as_deref()
             .filter(|p| !p.trim().is_empty() && clients.contains_key(*p))
-            .unwrap_or(config.reason_primary.provider.as_str())
+            .unwrap_or(default_prov)
             .to_string();
         let effective_model = session
             .model_override
             .as_deref()
             .filter(|m| !m.trim().is_empty())
-            .unwrap_or(config.reason_primary.model.as_str())
+            .unwrap_or(default_mod)
             .to_string();
         let client = clients
             .get(&effective_provider)
@@ -3221,16 +3227,17 @@ impl TheaterManager {
                 .get_cloned(&session_clone.card_id)
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
             let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
+            let (default_prov, default_mod) = resolve_theater_default_route(config);
             let eff_prov = session_clone
                 .provider_override
                 .as_deref()
                 .filter(|p| !p.trim().is_empty())
-                .unwrap_or(config.reason_primary.provider.as_str());
+                .unwrap_or(default_prov);
             let eff_mod = session_clone
                 .model_override
                 .as_deref()
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or(config.reason_primary.model.as_str());
+                .unwrap_or(default_mod);
             let model_profile = resolve_model_profile(&catalog, eff_prov, eff_mod);
             let preset = model_profile
                 .as_ref()
@@ -3425,17 +3432,18 @@ impl TheaterManager {
         merged_regex.extend(card.regex_scripts.iter().cloned());
 
         let clients = build_clients(config);
+        let (default_prov, default_mod) = resolve_theater_default_route(config);
         let effective_provider = session
             .provider_override
             .as_deref()
             .filter(|p| !p.trim().is_empty() && clients.contains_key(*p))
-            .unwrap_or(config.reason_primary.provider.as_str())
+            .unwrap_or(default_prov)
             .to_string();
         let effective_model = session
             .model_override
             .as_deref()
             .filter(|m| !m.trim().is_empty())
-            .unwrap_or(config.reason_primary.model.as_str())
+            .unwrap_or(default_mod)
             .to_string();
         let client = clients
             .get(&effective_provider)

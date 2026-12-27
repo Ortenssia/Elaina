@@ -2218,10 +2218,17 @@ export default function TheaterWindow() {
     setStatusDockOpenForActiveCard(true);
   }, [cardHtmlWidgets.statusWidgets.length, setStatusDockOpenForActiveCard]);
 
-  const effectiveProvider =
-    activeSession?.providerOverride || runtimeConfig?.reason_primary?.provider || "";
-  const effectiveModel =
-    activeSession?.modelOverride || runtimeConfig?.reason_primary?.model || "";
+  const hasDedicatedTheaterDefault = Boolean(runtimeConfig?.narrative_primary?.model?.trim());
+  const theaterDefaultProvider = hasDedicatedTheaterDefault
+    ? runtimeConfig?.narrative_primary?.provider?.trim() ||
+      runtimeConfig?.reason_primary?.provider ||
+      ""
+    : runtimeConfig?.reason_primary?.provider || "";
+  const theaterDefaultModel = hasDedicatedTheaterDefault
+    ? runtimeConfig?.narrative_primary?.model?.trim() || ""
+    : runtimeConfig?.reason_primary?.model || "";
+  const effectiveProvider = activeSession?.providerOverride || theaterDefaultProvider;
+  const effectiveModel = activeSession?.modelOverride || theaterDefaultModel;
   const isCustomModelOverride = Boolean(
     activeSession?.providerOverride || activeSession?.modelOverride,
   );
@@ -2244,10 +2251,10 @@ export default function TheaterWindow() {
     [typography],
   );
 
-  // Refresh runtimeConfig & modelCatalog when opening the model switcher so any
-  // selective `enabled_models` changes saved in Settings take effect immediately.
+  // Refresh runtimeConfig & modelCatalog when opening the model switcher or closing Codex
+  // so any selective `enabled_models` or default-model edits take effect immediately.
   useEffect(() => {
-    if (!modelMenuOpen) return;
+    if (!modelMenuOpen && codexOpen) return;
     void Promise.all([
       commandBus.getRuntimeConfig().catch(() => null),
       commandBus.getModelCatalog().catch(() => null),
@@ -2255,7 +2262,7 @@ export default function TheaterWindow() {
       if (cfg) setRuntimeConfig(cfg);
       if (cat) setModelCatalog(cat);
     });
-  }, [modelMenuOpen]);
+  }, [modelMenuOpen, codexOpen]);
 
   // Build available provider -> models list from RuntimeConfig + ModelCatalog (respecting `enabled_models` allowlist)
   const availableModelGroups = useMemo(() => {
@@ -2268,6 +2275,9 @@ export default function TheaterWindow() {
       const provCfg = runtimeConfig?.providers?.[prov];
       const seen = new Set<string>();
       const keepActive: string[] = [];
+      if (runtimeConfig?.narrative_primary?.provider === prov && runtimeConfig.narrative_primary.model) {
+        keepActive.push(runtimeConfig.narrative_primary.model);
+      }
       if (runtimeConfig?.reason_primary?.provider === prov && runtimeConfig.reason_primary.model) {
         keepActive.push(runtimeConfig.reason_primary.model);
       }
@@ -2383,13 +2393,60 @@ export default function TheaterWindow() {
         showNotice(
           modelOverride
             ? `本篇已切换至 ${modelOverride}`
-            : "本篇已恢复跟随全局主推理模型",
+            : hasDedicatedTheaterDefault
+              ? `本篇已恢复跟随剧场默认（${theaterDefaultModel}）`
+              : "本篇已恢复跟随全局主推理模型",
         );
       } catch (err) {
         showNotice(`切换模型失败：${String(err)}`);
       }
     },
-    [activeSession, refreshTheaterCatalog, showNotice],
+    [
+      activeSession,
+      hasDedicatedTheaterDefault,
+      refreshTheaterCatalog,
+      showNotice,
+      theaterDefaultModel,
+    ],
+  );
+
+  const handleSetTheaterDefaultModel = useCallback(
+    async (provider: string, model: string) => {
+      const trimmedModel = model.trim();
+      const trimmedProvider = provider.trim();
+      if (!trimmedModel) return;
+      try {
+        theaterFoley.playClick("soft");
+        const freshCfg = (await commandBus.getRuntimeConfig().catch(() => null)) ?? runtimeConfig;
+        if (!freshCfg) {
+          showNotice("无法读取运行配置，暂不能设置剧场默认模型");
+          return;
+        }
+        const nextCfg = {
+          ...freshCfg,
+          narrative_primary: {
+            ...(freshCfg.narrative_primary ?? {}),
+            provider: trimmedProvider,
+            model: trimmedModel,
+          },
+        };
+        await commandBus.saveRuntimeConfig(nextCfg);
+        setRuntimeConfig(nextCfg);
+        if (activeSession && (activeSession.providerOverride || activeSession.modelOverride)) {
+          const updated = await theaterApi.updateSettings(activeSession.id, {
+            providerOverride: null,
+            modelOverride: null,
+          });
+          setActiveSession(updated);
+          await refreshTheaterCatalog();
+        }
+        setModelMenuOpen(false);
+        showNotice(`已将「${trimmedModel}」设为剧场默认主模型（不影响桌宠与副模型）`);
+      } catch (err) {
+        showNotice(`设置剧场默认模型失败：${String(err)}`);
+      }
+    },
+    [activeSession, refreshTheaterCatalog, runtimeConfig, showNotice],
   );
 
   sendingRef.current = sending;
@@ -5771,7 +5828,9 @@ export default function TheaterWindow() {
         isCustomModelOverride={isCustomModelOverride}
         activeModelProfile={activeModelProfile}
         modelProfiles={theaterSnapshot?.modelProfiles}
-        globalReasonModel={runtimeConfig?.reason_primary?.model}
+        globalReasonModel={theaterDefaultModel}
+        theaterDefaultProvider={theaterDefaultProvider}
+        hasDedicatedTheaterDefault={hasDedicatedTheaterDefault}
         availableModelGroups={availableModelGroups}
         typography={typography}
         cardRenderModePref={cardRenderModePref}
@@ -5813,6 +5872,7 @@ export default function TheaterWindow() {
         onToggleMaximizeWindow={handleToggleMaximizeWindow}
         onToggleZenMode={handleToggleZenMode}
         onSelectSessionModel={(provider, model) => void handleSelectSessionModel(provider, model)}
+        onSetTheaterDefaultModel={(provider, model) => void handleSetTheaterDefaultModel(provider, model)}
         onOpenCodexModelConfig={(provider, model) => {
           if (!closeAllSubPanels("codex")) return;
           setCodexInitialModelTarget({ provider, model });
