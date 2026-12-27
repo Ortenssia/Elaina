@@ -1,11 +1,9 @@
 //! Native Win32 floating completion notification bubble for `《妮可冒险谭》`.
 //!
-//! Renders an ultra-lightweight, Per-Monitor DPI-aware, click-to-focus notification card in
-//! the bottom-right work area of whichever monitor currently holds the user's cursor whenever
-//! Theater finishes generating while the user is working in another app or monitor.
-//!
-//! Zero extra WebView2 processes (~0 MB Chromium overhead), never steals keyboard focus when
-//! appearing (`WS_EX_NOACTIVATE`), and transfers foreground focus directly back to `main` on click.
+//! Renders a quiet, editorial bookmark-style notification slip that adapts automatically to
+//! Windows Light/Dark theme (`AppsUseLightTheme`), supports Per-Monitor DPI scaling, displays
+//! the active card's rounded cover thumbnail (or an editorial monogram fallback), and transfers
+//! foreground focus directly back to `main` on click without spawning extra WebView2 processes.
 
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
@@ -18,6 +16,8 @@ pub struct TheaterTurnReadyPayload {
     pub preview_text: String,
     #[serde(default)]
     pub action_kind: Option<String>,
+    #[serde(default, alias = "card_cover_path")]
+    pub cover_path: Option<String>,
     #[serde(default)]
     pub force_show: bool,
 }
@@ -26,6 +26,103 @@ pub struct TheaterTurnReadyPayload {
 pub struct TheaterTurnReadyReply {
     pub shown: bool,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Rgb(pub u8, pub u8, pub u8);
+
+impl Rgb {
+    #[cfg(target_os = "windows")]
+    pub(crate) const fn to_colorref(self) -> u32 {
+        ((self.2 as u32) << 16) | ((self.1 as u32) << 8) | (self.0 as u32)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) const fn to_argb(self, alpha: u8) -> u32 {
+        ((alpha as u32) << 24)
+            | ((self.0 as u32) << 16)
+            | ((self.1 as u32) << 8)
+            | (self.2 as u32)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BubbleTheme {
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BubblePalette {
+    pub surface: Rgb,
+    pub surface_hover: Rgb,
+    pub border: Rgb,
+    pub border_hover: Rgb,
+    pub accent: Rgb,
+    pub accent_hover: Rgb,
+    pub title: Rgb,
+    pub snippet: Rgb,
+    pub meta: Rgb,
+    pub close_hover_fg: Rgb,
+    pub close_hover_bg: Rgb,
+    pub progress: Rgb,
+    pub monogram_bg: Rgb,
+    pub monogram_border: Rgb,
+    pub monogram_fg: Rgb,
+    pub cover_ring: Rgb,
+    pub cover_ring_alpha: u8,
+}
+
+/// Resolve Light/Dark bubble theme from Windows `AppsUseLightTheme` registry DWORD.
+/// `Some(0)` selects Dark mode; `Some(1)` (or unreadable `None`) defaults to Light vellum.
+pub(crate) fn theme_from_apps_use_light_theme(reg_value: Option<u32>) -> BubbleTheme {
+    match reg_value {
+        Some(0) => BubbleTheme::Dark,
+        _ => BubbleTheme::Light,
+    }
+}
+
+pub(crate) fn palette_for_theme(theme: BubbleTheme) -> BubblePalette {
+    match theme {
+        BubbleTheme::Light => BubblePalette {
+            surface: Rgb(0xFA, 0xF8, 0xF4),
+            surface_hover: Rgb(0xFF, 0xFF, 0xFF),
+            border: Rgb(0xDD, 0xD6, 0xCA),
+            border_hover: Rgb(0xC4, 0xB9, 0xA7),
+            accent: Rgb(0x5B, 0x6B, 0x8C),
+            accent_hover: Rgb(0x4A, 0x5A, 0x7C),
+            title: Rgb(0x23, 0x1F, 0x1C),
+            snippet: Rgb(0x5E, 0x57, 0x4F),
+            meta: Rgb(0x9A, 0x91, 0x86),
+            close_hover_fg: Rgb(0x3A, 0x34, 0x2E),
+            close_hover_bg: Rgb(0xEE, 0xE9, 0xE0),
+            progress: Rgb(0xC8, 0xC0, 0xB2),
+            monogram_bg: Rgb(0xEC, 0xEF, 0xF5),
+            monogram_border: Rgb(0xD8, 0xDD, 0xE7),
+            monogram_fg: Rgb(0x4A, 0x58, 0x76),
+            cover_ring: Rgb(0x23, 0x1F, 0x1C),
+            cover_ring_alpha: 24,
+        },
+        BubbleTheme::Dark => BubblePalette {
+            surface: Rgb(0x22, 0x21, 0x20),
+            surface_hover: Rgb(0x29, 0x28, 0x26),
+            border: Rgb(0x3A, 0x38, 0x35),
+            border_hover: Rgb(0x50, 0x4C, 0x46),
+            accent: Rgb(0x7B, 0x8D, 0xB3),
+            accent_hover: Rgb(0x8D, 0x9E, 0xC2),
+            title: Rgb(0xF0, 0xEC, 0xE6),
+            snippet: Rgb(0xAD, 0xA6, 0x9D),
+            meta: Rgb(0x7C, 0x76, 0x6E),
+            close_hover_fg: Rgb(0xE8, 0xE2, 0xDA),
+            close_hover_bg: Rgb(0x38, 0x36, 0x32),
+            progress: Rgb(0x4D, 0x4A, 0x45),
+            monogram_bg: Rgb(0x2D, 0x31, 0x3B),
+            monogram_border: Rgb(0x40, 0x45, 0x52),
+            monogram_fg: Rgb(0xC2, 0xCE, 0xE5),
+            cover_ring: Rgb(0xFF, 0xFF, 0xFF),
+            cover_ring_alpha: 26,
+        },
+    }
 }
 
 /// Pure gating helper: suppress notification when `main` is already foreground, visible,
@@ -42,8 +139,59 @@ pub(crate) fn should_show_completion_bubble(
     !main_is_foreground || !main_is_visible || main_is_minimized
 }
 
+/// Format clean card title without sparkle icons or boilerplate suffixes.
+pub(crate) fn format_bubble_title(card_name: &str) -> String {
+    let trimmed = card_name.trim();
+    if trimmed.is_empty() {
+        "妮可冒险谭".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Quiet right-aligned micro-label beside the close button.
+pub(crate) fn format_action_meta(action_kind: Option<&str>) -> &'static str {
+    match action_kind {
+        Some("continue") => "续写完成",
+        Some("regenerate") => "重演完成",
+        _ => "刚刚",
+    }
+}
+
+/// Extract a clean single-character editorial monogram glyph for the avatar fallback tile.
+/// Strips leading quotes, book brackets, and decorative symbols; never emits sparkle/emoji.
+pub(crate) fn extract_monogram_glyph(card_name: &str) -> String {
+    for ch in card_name.trim().chars() {
+        if ch.is_alphanumeric() {
+            if ch.is_ascii_alphabetic() {
+                return ch.to_ascii_uppercase().to_string();
+            }
+            return ch.to_string();
+        }
+    }
+    "妮".to_string()
+}
+
+/// Portrait-friendly square cover crop `(src_x, src_y, src_w, src_h)`.
+/// For tall portraits, biases vertically toward the upper-center (~20% from top) to preserve faces.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn compute_cover_crop_rect(img_w: u32, img_h: u32) -> (i32, i32, i32, i32) {
+    if img_w == 0 || img_h == 0 {
+        return (0, 0, 0, 0);
+    }
+    if img_h > img_w {
+        let side = img_w;
+        let offset_y = (((img_h - side) as f32) * 0.20).round() as i32;
+        (0, offset_y.max(0), side as i32, side as i32)
+    } else {
+        let side = img_h;
+        let offset_x = ((img_w - side) / 2) as i32;
+        (offset_x, 0, side as i32, side as i32)
+    }
+}
+
 /// Strip HTML/XML/thinking/status markup and collapse whitespace into a clean, UTF-8-safe
-/// single-paragraph preview snippet for the floating notification bubble.
+/// preview snippet suitable for a 2-line editorial notification body.
 pub(crate) fn sanitize_preview_snippet(raw: &str, max_chars: usize) -> String {
     let mut cleaned = String::with_capacity(raw.len().min(256));
     let mut in_tag = false;
@@ -76,7 +224,7 @@ pub(crate) fn sanitize_preview_snippet(raw: &str, max_chars: usize) -> String {
     }
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
-        return "新的一幕已经写好，点击卡片立即切回剧场继续阅读。".to_string();
+        return "新的一幕已落笔，静候翻阅。".to_string();
     }
     let cap = max_chars.max(12);
     let count = trimmed.chars().count();
@@ -88,8 +236,9 @@ pub(crate) fn sanitize_preview_snippet(raw: &str, max_chars: usize) -> String {
     }
 }
 
-/// Compute physical `(x, y, width, height)` for placing the completion bubble cleanly in the
-/// bottom-right corner of a monitor's physical work area at that monitor's native DPI.
+/// Compute physical `(x, y, width, height)` for placing the compact editorial bookmark bubble
+/// (`332 × 86` logical px) in the bottom-right corner of a monitor's physical work area at its
+/// native DPI.
 pub(crate) fn compute_bubble_work_area_rect(
     work_left: i32,
     work_top: i32,
@@ -99,9 +248,9 @@ pub(crate) fn compute_bubble_work_area_rect(
 ) -> (i32, i32, i32, i32) {
     let scale = (dpi.max(96) as f32) / 96.0;
     let work_w = (work_right - work_left).max(200);
-    let work_h = (work_bottom - work_top).max(120);
-    let width = ((356.0 * scale).round() as i32).min(work_w.saturating_sub(24).max(200));
-    let height = ((108.0 * scale).round() as i32).min(work_h.saturating_sub(24).max(84));
+    let work_h = (work_bottom - work_top).max(100);
+    let width = ((332.0 * scale).round() as i32).min(work_w.saturating_sub(24).max(200));
+    let height = ((86.0 * scale).round() as i32).min(work_h.saturating_sub(24).max(72));
     let margin_x = (20.0 * scale).round() as i32;
     let margin_y = (20.0 * scale).round() as i32;
     let x = (work_right - width - margin_x).max(work_left + 8);
@@ -113,6 +262,7 @@ pub(crate) fn compute_bubble_work_area_rect(
 mod win_impl {
     use super::*;
     use std::ffi::c_void;
+    use std::path::Path;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::Mutex;
 
@@ -153,33 +303,51 @@ mod win_impl {
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWCP_ROUND: u32 = 2;
 
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+
     const TRANSPARENT: i32 = 1;
     const CLEARTYPE_QUALITY: u32 = 5;
     const DT_LEFT: u32 = 0x0000_0000;
     const DT_TOP: u32 = 0x0000_0000;
     const DT_CENTER: u32 = 0x0000_0001;
+    const DT_RIGHT: u32 = 0x0000_0002;
     const DT_VCENTER: u32 = 0x0000_0004;
-    const DT_WORDBREAK: u32 = 0x0000_0010;
     const DT_SINGLELINE: u32 = 0x0000_0020;
+    const DT_CALCRECT: u32 = 0x0000_0400;
     const DT_NOPREFIX: u32 = 0x0000_0800;
     const DT_END_ELLIPSIS: u32 = 0x0000_8000;
 
     const IDC_HAND: *const u16 = 32649 as *const u16;
     const TME_LEAVE: u32 = 0x0000_0002;
 
+    const SRCCOPY: u32 = 0x00CC_0020;
+
+    const GP_FILL_MODE_ALTERNATE: i32 = 0;
+    const GP_COMBINE_MODE_REPLACE: i32 = 0;
+    const GP_UNIT_PIXEL: i32 = 2;
+    const GP_SMOOTHING_ANTI_ALIAS: i32 = 4;
+    const GP_PIXEL_OFFSET_HIGH_QUALITY: i32 = 4;
+    const GP_INTERPOLATION_HIGH_QUALITY_BICUBIC: i32 = 7;
+    const GP_PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
+
     const TIMER_TICK_ID: usize = 1;
     const TICK_INTERVAL_MS: u32 = 100;
     const AUTO_DISMISS_MS: u64 = 14_000;
-
-    const fn rgb(r: u8, g: u8, b: u8) -> u32 {
-        ((b as u32) << 16) | ((g as u32) << 8) | (r as u32)
-    }
+    const MAX_COVER_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
     struct POINT {
         x: i32,
         y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct SIZE {
+        cx: i32,
+        cy: i32,
     }
 
     #[repr(C)]
@@ -252,9 +420,30 @@ mod win_impl {
         h_icon_sm: isize,
     }
 
+    #[repr(C)]
+    struct GdiplusStartupInput {
+        gdiplus_version: u32,
+        debug_event_callback: isize,
+        suppress_background_thread: i32,
+        suppress_external_codecs: i32,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
     }
 
     #[link(name = "user32")]
@@ -303,7 +492,12 @@ mod win_impl {
         fn KillTimer(hwnd: isize, u_id_event: usize) -> i32;
         fn PostMessageW(hwnd: isize, msg: u32, w_param: usize, l_param: isize) -> i32;
         fn PostQuitMessage(n_exit_code: i32);
-        fn GetMessageW(lp_msg: *mut MSG, hwnd: isize, w_msg_filter_min: u32, w_msg_filter_max: u32) -> i32;
+        fn GetMessageW(
+            lp_msg: *mut MSG,
+            hwnd: isize,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+        ) -> i32;
         fn TranslateMessage(lp_msg: *const MSG) -> i32;
         fn DispatchMessageW(lp_msg: *const MSG) -> isize;
         fn DefWindowProcW(hwnd: isize, msg: u32, w_param: usize, l_param: isize) -> isize;
@@ -340,6 +534,15 @@ mod win_impl {
             i_pitch_and_family: u32,
             psz_face_name: *const u16,
         ) -> isize;
+        fn GetTextExtentExPointW(
+            hdc: isize,
+            lpsz_str: *const u16,
+            cch_string: i32,
+            n_max_extent: i32,
+            lpn_fit: *mut i32,
+            lpn_dx: *mut i32,
+            lp_size: *mut SIZE,
+        ) -> i32;
         fn SelectObject(hdc: isize, h: isize) -> isize;
         fn DeleteObject(ho: isize) -> i32;
         fn SetBkMode(hdc: isize, mode: i32) -> i32;
@@ -358,6 +561,90 @@ mod win_impl {
             rop: u32,
         ) -> i32;
         fn DeleteDC(hdc: isize) -> i32;
+    }
+
+    #[link(name = "gdiplus")]
+    extern "system" {
+        fn GdiplusStartup(
+            token: *mut usize,
+            input: *const GdiplusStartupInput,
+            output: *mut c_void,
+        ) -> i32;
+        fn GdiplusShutdown(token: usize);
+        fn GdipCreateFromHDC(hdc: isize, graphics: *mut *mut c_void) -> i32;
+        fn GdipDeleteGraphics(graphics: *mut c_void) -> i32;
+        fn GdipSetSmoothingMode(graphics: *mut c_void, smoothing_mode: i32) -> i32;
+        fn GdipSetInterpolationMode(graphics: *mut c_void, interpolation_mode: i32) -> i32;
+        fn GdipSetPixelOffsetMode(graphics: *mut c_void, pixel_offset_mode: i32) -> i32;
+        fn GdipCreateSolidFill(color: u32, brush: *mut *mut c_void) -> i32;
+        fn GdipDeleteBrush(brush: *mut c_void) -> i32;
+        fn GdipCreatePen1(
+            color: u32,
+            width: f32,
+            unit: i32,
+            pen: *mut *mut c_void,
+        ) -> i32;
+        fn GdipDeletePen(pen: *mut c_void) -> i32;
+        fn GdipCreatePath(brush_mode: i32, path: *mut *mut c_void) -> i32;
+        fn GdipDeletePath(path: *mut c_void) -> i32;
+        fn GdipAddPathArc(
+            path: *mut c_void,
+            x: f32,
+            y: f32,
+            width: f32,
+            height: f32,
+            start_angle: f32,
+            sweep_angle: f32,
+        ) -> i32;
+        fn GdipClosePathFigure(path: *mut c_void) -> i32;
+        fn GdipFillPath(graphics: *mut c_void, brush: *mut c_void, path: *mut c_void) -> i32;
+        fn GdipDrawPath(graphics: *mut c_void, pen: *mut c_void, path: *mut c_void) -> i32;
+        fn GdipSetClipPath(
+            graphics: *mut c_void,
+            path: *mut c_void,
+            combine_mode: i32,
+        ) -> i32;
+        fn GdipResetClip(graphics: *mut c_void) -> i32;
+        fn GdipCreateBitmapFromFile(filename: *const u16, bitmap: *mut *mut c_void) -> i32;
+        fn GdipCreateBitmapFromScan0(
+            width: i32,
+            height: i32,
+            stride: i32,
+            format: i32,
+            scan0: *mut u8,
+            bitmap: *mut *mut c_void,
+        ) -> i32;
+        fn GdipGetImageGraphicsContext(
+            image: *mut c_void,
+            graphics: *mut *mut c_void,
+        ) -> i32;
+        fn GdipGetImageWidth(image: *mut c_void, width: *mut u32) -> i32;
+        fn GdipGetImageHeight(image: *mut c_void, height: *mut u32) -> i32;
+        fn GdipDrawImageRectRectI(
+            graphics: *mut c_void,
+            image: *mut c_void,
+            dstx: i32,
+            dsty: i32,
+            dstwidth: i32,
+            dstheight: i32,
+            srcx: i32,
+            srcy: i32,
+            srcwidth: i32,
+            srcheight: i32,
+            src_unit: i32,
+            image_attributes: *mut c_void,
+            callback: isize,
+            callback_data: *mut c_void,
+        ) -> i32;
+        fn GdipDrawImageRectI(
+            graphics: *mut c_void,
+            image: *mut c_void,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+        ) -> i32;
+        fn GdipDisposeImage(image: *mut c_void) -> i32;
     }
 
     #[link(name = "shcore")]
@@ -380,10 +667,12 @@ mod win_impl {
         ) -> i32;
     }
 
-    const SRCCOPY: u32 = 0x00CC_0020;
-
     fn wide_z(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn wide_no_nul(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
     }
 
     unsafe fn set_user_data(hwnd: isize, ptr: isize) {
@@ -408,13 +697,342 @@ mod win_impl {
         }
     }
 
+    pub(super) fn detect_windows_bubble_theme() -> BubbleTheme {
+        let subkey = wide_z(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        let value_name = wide_z("AppsUseLightTheme");
+        let mut dword: u32 = 1;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                value_name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut dword as *mut u32).cast(),
+                &mut size,
+            )
+        };
+        if status == 0 {
+            theme_from_apps_use_light_theme(Some(dword))
+        } else {
+            theme_from_apps_use_light_theme(None)
+        }
+    }
+
+    pub(super) struct GdiplusGuard {
+        token: usize,
+        pub(super) active: bool,
+    }
+
+    impl GdiplusGuard {
+        pub(super) fn start() -> Self {
+            let input = GdiplusStartupInput {
+                gdiplus_version: 1,
+                debug_event_callback: 0,
+                suppress_background_thread: 0,
+                suppress_external_codecs: 0,
+            };
+            let mut token: usize = 0;
+            let status = unsafe { GdiplusStartup(&mut token, &input, std::ptr::null_mut()) };
+            Self {
+                token,
+                active: status == 0 && token != 0,
+            }
+        }
+    }
+
+    impl Drop for GdiplusGuard {
+        fn drop(&mut self) {
+            if self.active {
+                unsafe {
+                    GdiplusShutdown(self.token);
+                }
+            }
+        }
+    }
+
+    /// Owns an in-memory pre-scaled GDI+ ARGB bitmap (source file handle already released).
+    pub(super) struct CoverBitmap {
+        handle: *mut c_void,
+    }
+
+    impl Drop for CoverBitmap {
+        fn drop(&mut self) {
+            if !self.handle.is_null() {
+                unsafe {
+                    GdipDisposeImage(self.handle);
+                }
+                self.handle = std::ptr::null_mut();
+            }
+        }
+    }
+
+    /// Decode and portrait-crop a local cover image into an in-memory `tile_px × tile_px` bitmap.
+    /// Immediately disposes the source image so no Windows file lock is retained.
+    pub(super) unsafe fn load_scaled_cover_bitmap(
+        cover_path: Option<&str>,
+        tile_px: i32,
+        gdiplus_active: bool,
+    ) -> Option<CoverBitmap> {
+        if !gdiplus_active || tile_px <= 0 {
+            return None;
+        }
+        let raw_path = cover_path?.trim();
+        if raw_path.is_empty() {
+            return None;
+        }
+        let path = Path::new(raw_path);
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_COVER_FILE_BYTES {
+            return None;
+        }
+
+        let wide_path = wide_z(raw_path);
+        let mut src_img: *mut c_void = std::ptr::null_mut();
+        if GdipCreateBitmapFromFile(wide_path.as_ptr(), &mut src_img) != 0 || src_img.is_null() {
+            return None;
+        }
+
+        let mut img_w: u32 = 0;
+        let mut img_h: u32 = 0;
+        let dim_ok = GdipGetImageWidth(src_img, &mut img_w) == 0
+            && GdipGetImageHeight(src_img, &mut img_h) == 0
+            && img_w > 0
+            && img_h > 0;
+        if !dim_ok {
+            GdipDisposeImage(src_img);
+            return None;
+        }
+
+        let (sx, sy, sw, sh) = compute_cover_crop_rect(img_w, img_h);
+        let mut dst_bmp: *mut c_void = std::ptr::null_mut();
+        if GdipCreateBitmapFromScan0(
+            tile_px,
+            tile_px,
+            0,
+            GP_PIXEL_FORMAT_32BPP_ARGB,
+            std::ptr::null_mut(),
+            &mut dst_bmp,
+        ) != 0
+            || dst_bmp.is_null()
+        {
+            GdipDisposeImage(src_img);
+            return None;
+        }
+
+        let mut g: *mut c_void = std::ptr::null_mut();
+        let draw_ok = if GdipGetImageGraphicsContext(dst_bmp, &mut g) == 0 && !g.is_null() {
+            GdipSetSmoothingMode(g, GP_SMOOTHING_ANTI_ALIAS);
+            GdipSetInterpolationMode(g, GP_INTERPOLATION_HIGH_QUALITY_BICUBIC);
+            GdipSetPixelOffsetMode(g, GP_PIXEL_OFFSET_HIGH_QUALITY);
+            let st = GdipDrawImageRectRectI(
+                g,
+                src_img,
+                0,
+                0,
+                tile_px,
+                tile_px,
+                sx,
+                sy,
+                sw,
+                sh,
+                GP_UNIT_PIXEL,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            );
+            GdipDeleteGraphics(g);
+            st == 0
+        } else {
+            false
+        };
+
+        GdipDisposeImage(src_img);
+
+        if draw_ok {
+            Some(CoverBitmap { handle: dst_bmp })
+        } else {
+            GdipDisposeImage(dst_bmp);
+            None
+        }
+    }
+
+    unsafe fn create_rounded_rect_path(
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+    ) -> *mut c_void {
+        let mut path: *mut c_void = std::ptr::null_mut();
+        if GdipCreatePath(GP_FILL_MODE_ALTERNATE, &mut path) != 0 || path.is_null() {
+            return std::ptr::null_mut();
+        }
+        let r = radius.min(w * 0.5).min(h * 0.5).max(0.5);
+        let d = r * 2.0;
+        GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+        GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+        GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+        GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+        GdipClosePathFigure(path);
+        path
+    }
+
+    unsafe fn gp_fill_rounded_rect(
+        g: *mut c_void,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        argb: u32,
+    ) {
+        let path = create_rounded_rect_path(x, y, w, h, radius);
+        if path.is_null() {
+            return;
+        }
+        let mut brush: *mut c_void = std::ptr::null_mut();
+        if GdipCreateSolidFill(argb, &mut brush) == 0 && !brush.is_null() {
+            GdipFillPath(g, brush, path);
+            GdipDeleteBrush(brush);
+        }
+        GdipDeletePath(path);
+    }
+
+    unsafe fn gp_stroke_rounded_rect(
+        g: *mut c_void,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        stroke_w: f32,
+        argb: u32,
+    ) {
+        let path = create_rounded_rect_path(x, y, w, h, radius);
+        if path.is_null() {
+            return;
+        }
+        let mut pen: *mut c_void = std::ptr::null_mut();
+        if GdipCreatePen1(argb, stroke_w, GP_UNIT_PIXEL, &mut pen) == 0 && !pen.is_null() {
+            GdipDrawPath(g, pen, path);
+            GdipDeletePen(pen);
+        }
+        GdipDeletePath(path);
+    }
+
+    fn is_ascii_word_u16(ch: u16) -> bool {
+        (0x30..=0x39).contains(&ch) || (0x41..=0x5A).contains(&ch) || (0x61..=0x7A).contains(&ch)
+    }
+
+    /// Render a strictly 2-line UTF-16 snippet with airy line spacing and native GDI ellipsis on
+    /// line 2 (`DT_SINGLELINE | DT_END_ELLIPSIS`), avoiding `DT_WORDBREAK` third-line clipping.
+    unsafe fn draw_two_line_snippet(
+        hdc: isize,
+        chars: &[u16],
+        left: i32,
+        top: i32,
+        right: i32,
+        line_height: i32,
+    ) {
+        if chars.is_empty() || right <= left {
+            return;
+        }
+        let max_w = (right - left).max(16);
+        let mut fit1: i32 = 0;
+        let mut sz = SIZE::default();
+        let ok = GetTextExtentExPointW(
+            hdc,
+            chars.as_ptr(),
+            chars.len() as i32,
+            max_w,
+            &mut fit1,
+            std::ptr::null_mut(),
+            &mut sz,
+        );
+        let mut split = if ok != 0 && fit1 > 0 {
+            (fit1 as usize).min(chars.len())
+        } else {
+            chars.len()
+        };
+
+        // Never split a UTF-16 surrogate pair.
+        if split < chars.len() && split > 1 && (0xDC00..=0xDFFF).contains(&chars[split]) {
+            split -= 1;
+        }
+
+        // Preserve whole Latin/ASCII words when wrapping between ASCII alphanumerics.
+        if split < chars.len()
+            && split > 1
+            && is_ascii_word_u16(chars[split - 1])
+            && is_ascii_word_u16(chars[split])
+        {
+            let search_floor = split.saturating_sub(14);
+            if let Some(rel_sp) = chars[search_floor..split]
+                .iter()
+                .rposition(|&c| c == 0x0020)
+            {
+                let candidate = search_floor + rel_sp;
+                if candidate > 0 {
+                    split = candidate;
+                }
+            }
+        }
+
+        let mut rc1 = RECT {
+            left,
+            top,
+            right,
+            bottom: top + line_height,
+        };
+        DrawTextW(
+            hdc,
+            chars.as_ptr(),
+            split as i32,
+            &mut rc1,
+            DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
+        );
+
+        if split < chars.len() {
+            let mut rest = &chars[split..];
+            while let Some(&first) = rest.first() {
+                if first == 0x0020 {
+                    rest = &rest[1..];
+                } else {
+                    break;
+                }
+            }
+            if !rest.is_empty() {
+                let mut rc2 = RECT {
+                    left,
+                    top: top + line_height,
+                    right,
+                    bottom: top + line_height * 2,
+                };
+                DrawTextW(
+                    hdc,
+                    rest.as_ptr(),
+                    rest.len() as i32,
+                    &mut rc2,
+                    DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+        }
+    }
+
     struct BubbleState {
         app_handle: tauri::AppHandle,
         main_hwnd: isize,
+        palette: BubblePalette,
+        gdiplus_active: bool,
+        dwm_rounded: bool,
         title_wide: Vec<u16>,
-        preview_wide: Vec<u16>,
-        hint_wide: Vec<u16>,
+        meta_wide: Vec<u16>,
+        preview_utf16: Vec<u16>,
+        monogram_wide: Vec<u16>,
         close_wide: Vec<u16>,
+        cover_bitmap: Option<CoverBitmap>,
         width: i32,
         height: i32,
         scale: f32,
@@ -465,6 +1083,16 @@ mod win_impl {
         });
     }
 
+    unsafe fn apply_dwm_border_color(hwnd: isize, color: Rgb) {
+        let colorref = color.to_colorref();
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&colorref as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+
     unsafe fn paint_bubble(hwnd: isize, state: &BubbleState) {
         let mut ps = std::mem::zeroed::<PAINTSTRUCT>();
         let hdc = BeginPaint(hwnd, &mut ps);
@@ -474,18 +1102,19 @@ mod win_impl {
         let w = state.width;
         let h = state.height;
         let s = state.scale;
+        let pal = state.palette;
 
         let mem_dc = CreateCompatibleDC(hdc);
         let mem_bmp = CreateCompatibleBitmap(hdc, w, h);
         let old_bmp = SelectObject(mem_dc, mem_bmp);
 
-        // Background surface
-        let bg_color = if state.hovered {
-            rgb(39, 32, 28)
+        // 1. Clean paper / matte charcoal card surface
+        let surface_rgb = if state.hovered {
+            pal.surface_hover
         } else {
-            rgb(30, 25, 22)
+            pal.surface
         };
-        let bg_brush = CreateSolidBrush(bg_color);
+        let bg_brush = CreateSolidBrush(surface_rgb.to_colorref());
         let full_rc = RECT {
             left: 0,
             top: 0,
@@ -495,66 +1124,264 @@ mod win_impl {
         FillRect(mem_dc, &full_rc, bg_brush);
         DeleteObject(bg_brush);
 
-        // Left warm gold accent bar
-        let accent_w = (4.0 * s).round().max(3.0) as i32;
-        let accent_color = if state.hovered {
-            rgb(228, 189, 120)
-        } else {
-            rgb(200, 155, 84)
-        };
-        let accent_brush = CreateSolidBrush(accent_color);
-        let accent_rc = RECT {
-            left: 0,
-            top: 0,
-            right: accent_w,
-            bottom: h,
-        };
-        FillRect(mem_dc, &accent_rc, accent_brush);
-        DeleteObject(accent_brush);
+        // Layout metrics (compact 332×86 logical px editorial bookmark slip)
+        let accent_x = (7.0 * s).round();
+        let accent_w = (3.0 * s).round().max(2.0);
+        let accent_top = (15.0 * s).round();
+        let accent_h = (h as f32 - 30.0 * s).max(24.0);
 
-        // Subtle 1px inner border on top/right/bottom for dark/light wallpaper contrast
-        let border_brush = CreateSolidBrush(if state.hovered {
-            rgb(138, 108, 65)
-        } else {
-            rgb(92, 74, 52)
-        });
-        let top_b = RECT { left: accent_w, top: 0, right: w, bottom: 1 };
-        let right_b = RECT { left: w - 1, top: 0, right: w, bottom: h };
-        let bot_b = RECT { left: accent_w, top: h - 1, right: w, bottom: h };
-        FillRect(mem_dc, &top_b, border_brush);
-        FillRect(mem_dc, &right_b, border_brush);
-        FillRect(mem_dc, &bot_b, border_brush);
-        DeleteObject(border_brush);
-
-        // Bottom auto-dismiss progress hairline
-        let remain_ratio = 1.0_f32 - ((state.elapsed_ms as f32) / (AUTO_DISMISS_MS as f32)).clamp(0.0, 1.0);
+        let tile_sz = (48.0 * s).round() as i32;
+        let tile_x = (20.0 * s).round() as i32;
         let bar_h = (2.0 * s).round().max(2.0) as i32;
-        let bar_w = (((w - accent_w) as f32) * remain_ratio).round() as i32;
+        let tile_y = ((h - bar_h - tile_sz) / 2).max((12.0 * s).round() as i32);
+        let tile_radius = 8.0 * s;
+
+        let accent_rgb = if state.hovered {
+            pal.accent_hover
+        } else {
+            pal.accent
+        };
+        let border_rgb = if state.hovered {
+            pal.border_hover
+        } else {
+            pal.border
+        };
+
+        // 2. Anti-aliased GDI+ vector & image elements
+        let mut painted_cover = false;
+        if state.gdiplus_active {
+            let mut g: *mut c_void = std::ptr::null_mut();
+            if GdipCreateFromHDC(mem_dc, &mut g) == 0 && !g.is_null() {
+                GdipSetSmoothingMode(g, GP_SMOOTHING_ANTI_ALIAS);
+                GdipSetPixelOffsetMode(g, GP_PIXEL_OFFSET_HIGH_QUALITY);
+
+                // Slim inset left bookmark ribbon (rounded pill caps)
+                gp_fill_rounded_rect(
+                    g,
+                    accent_x,
+                    accent_top,
+                    accent_w,
+                    accent_h,
+                    accent_w * 0.5,
+                    accent_rgb.to_argb(255),
+                );
+
+                // Cover thumbnail OR editorial monogram rounded tile (48×48 logical px)
+                if let Some(ref cover) = state.cover_bitmap {
+                    let clip_path = create_rounded_rect_path(
+                        tile_x as f32,
+                        tile_y as f32,
+                        tile_sz as f32,
+                        tile_sz as f32,
+                        tile_radius,
+                    );
+                    if !clip_path.is_null() {
+                        GdipSetClipPath(g, clip_path, GP_COMBINE_MODE_REPLACE);
+                        GdipDrawImageRectI(g, cover.handle, tile_x, tile_y, tile_sz, tile_sz);
+                        GdipResetClip(g);
+                        GdipDeletePath(clip_path);
+                        painted_cover = true;
+                    }
+                    gp_stroke_rounded_rect(
+                        g,
+                        tile_x as f32 + 0.5,
+                        tile_y as f32 + 0.5,
+                        tile_sz as f32 - 1.0,
+                        tile_sz as f32 - 1.0,
+                        tile_radius,
+                        1.0,
+                        pal.cover_ring.to_argb(pal.cover_ring_alpha),
+                    );
+                } else {
+                    gp_fill_rounded_rect(
+                        g,
+                        tile_x as f32,
+                        tile_y as f32,
+                        tile_sz as f32,
+                        tile_sz as f32,
+                        tile_radius,
+                        pal.monogram_bg.to_argb(255),
+                    );
+                    gp_stroke_rounded_rect(
+                        g,
+                        tile_x as f32 + 0.5,
+                        tile_y as f32 + 0.5,
+                        tile_sz as f32 - 1.0,
+                        tile_sz as f32 - 1.0,
+                        tile_radius,
+                        1.0,
+                        pal.monogram_border.to_argb(255),
+                    );
+                }
+
+                // Subtle rounded hover pill behind `×` close icon
+                if state.close_hovered {
+                    let cr = state.close_rect;
+                    gp_fill_rounded_rect(
+                        g,
+                        cr.left as f32,
+                        cr.top as f32,
+                        (cr.right - cr.left) as f32,
+                        (cr.bottom - cr.top) as f32,
+                        5.0 * s,
+                        pal.close_hover_bg.to_argb(255),
+                    );
+                }
+
+                // Win10 non-DWM fallback: crisp anti-aliased outer hairline border
+                if !state.dwm_rounded {
+                    gp_stroke_rounded_rect(
+                        g,
+                        0.5,
+                        0.5,
+                        (w as f32) - 1.0,
+                        (h as f32) - 1.0,
+                        10.0 * s,
+                        1.0,
+                        border_rgb.to_argb(255),
+                    );
+                }
+
+                GdipDeleteGraphics(g);
+            }
+        } else {
+            // Pure GDI fallback if GDI+ failed to initialize
+            let accent_brush = CreateSolidBrush(accent_rgb.to_colorref());
+            let accent_rc = RECT {
+                left: accent_x as i32,
+                top: accent_top as i32,
+                right: (accent_x + accent_w) as i32,
+                bottom: (accent_top + accent_h) as i32,
+            };
+            FillRect(mem_dc, &accent_rc, accent_brush);
+            DeleteObject(accent_brush);
+
+            let tile_brush = CreateSolidBrush(pal.monogram_bg.to_colorref());
+            let tile_rc = RECT {
+                left: tile_x,
+                top: tile_y,
+                right: tile_x + tile_sz,
+                bottom: tile_y + tile_sz,
+            };
+            FillRect(mem_dc, &tile_rc, tile_brush);
+            DeleteObject(tile_brush);
+
+            if state.close_hovered {
+                let close_bg = CreateSolidBrush(pal.close_hover_bg.to_colorref());
+                FillRect(mem_dc, &state.close_rect, close_bg);
+                DeleteObject(close_bg);
+            }
+        }
+
+        // 3. Whisper-thin 2px bottom auto-dismiss hairline
+        let remain_ratio =
+            1.0_f32 - ((state.elapsed_ms as f32) / (AUTO_DISMISS_MS as f32)).clamp(0.0, 1.0);
+        let bar_w = ((w as f32) * remain_ratio).round() as i32;
         if bar_w > 0 {
-            let bar_brush = CreateSolidBrush(rgb(184, 142, 78));
+            let bar_brush = CreateSolidBrush(pal.progress.to_colorref());
             let bar_rc = RECT {
-                left: accent_w,
+                left: 0,
                 top: h - bar_h,
-                right: accent_w + bar_w,
+                right: bar_w,
                 bottom: h,
             };
             FillRect(mem_dc, &bar_rc, bar_brush);
             DeleteObject(bar_brush);
         }
 
-        // Hover pill behind close button `×`
-        if state.close_hovered {
-            let close_bg = CreateSolidBrush(rgb(68, 55, 47));
-            FillRect(mem_dc, &state.close_rect, close_bg);
-            DeleteObject(close_bg);
-        }
-
+        // 4. Crisp ClearType Typography (GDI)
         SetBkMode(mem_dc, TRANSPARENT);
         let font_face = wide_z("Microsoft YaHei UI");
 
-        // Title font (12.5px logical bold)
+        // Monogram glyph inside fallback tile (only when no cover image was painted)
+        if !painted_cover {
+            let mono_font = CreateFontW(
+                -((20.0 * s).round() as i32),
+                0,
+                0,
+                0,
+                500,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                CLEARTYPE_QUALITY,
+                0,
+                font_face.as_ptr(),
+            );
+            let old_mono = SelectObject(mem_dc, mono_font);
+            SetTextColor(mem_dc, pal.monogram_fg.to_colorref());
+            let mut mono_rc = RECT {
+                left: tile_x,
+                top: tile_y,
+                right: tile_x + tile_sz,
+                bottom: tile_y + tile_sz,
+            };
+            DrawTextW(
+                mem_dc,
+                state.monogram_wide.as_ptr(),
+                -1,
+                &mut mono_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            DeleteObject(SelectObject(mem_dc, old_mono));
+        }
+
+        let text_left = tile_x + tile_sz + (12.0 * s).round() as i32;
+        let text_right = w - (14.0 * s).round() as i32;
+        let title_top = (14.0 * s).round() as i32;
+        let title_h = (20.0 * s).round() as i32;
+
+        // Quiet right-aligned micro-label (`刚刚` / `续写完成` / `重演完成`)
+        let meta_font = CreateFontW(
+            -((10.5 * s).round() as i32),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            CLEARTYPE_QUALITY,
+            0,
+            font_face.as_ptr(),
+        );
+        let old_meta = SelectObject(mem_dc, meta_font);
+        let mut calc_rc = RECT::default();
+        DrawTextW(
+            mem_dc,
+            state.meta_wide.as_ptr(),
+            -1,
+            &mut calc_rc,
+            DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT,
+        );
+        let meta_w = (calc_rc.right - calc_rc.left).max(0);
+        let meta_right = state.close_rect.left - (6.0 * s).round() as i32;
+        let meta_left = (meta_right - meta_w).max(text_left + (48.0 * s).round() as i32);
+        SetTextColor(mem_dc, pal.meta.to_colorref());
+        let mut meta_rc = RECT {
+            left: meta_left,
+            top: title_top + (1.0 * s).round() as i32,
+            right: meta_right,
+            bottom: title_top + title_h,
+        };
+        DrawTextW(
+            mem_dc,
+            state.meta_wide.as_ptr(),
+            -1,
+            &mut meta_rc,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        DeleteObject(SelectObject(mem_dc, old_meta));
+
+        // Clean card title (13.5px logical SemiBold, left-aligned)
         let title_font = CreateFontW(
-            -((13.0 * s).round() as i32),
+            -((13.5 * s).round() as i32),
             0,
             0,
             0,
@@ -569,16 +1396,13 @@ mod win_impl {
             0,
             font_face.as_ptr(),
         );
-        let old_font = SelectObject(mem_dc, title_font);
-        SetTextColor(mem_dc, rgb(235, 203, 145));
-        let pad_x = accent_w + (12.0 * s).round() as i32;
-        let pad_top = (10.0 * s).round() as i32;
-        let title_h = (22.0 * s).round() as i32;
+        let old_title = SelectObject(mem_dc, title_font);
+        SetTextColor(mem_dc, pal.title.to_colorref());
         let mut title_rc = RECT {
-            left: pad_x,
-            top: pad_top,
-            right: state.close_rect.left - (6.0 * s).round() as i32,
-            bottom: pad_top + title_h,
+            left: text_left,
+            top: title_top,
+            right: (meta_left - (8.0 * s).round() as i32).max(text_left + 16),
+            bottom: title_top + title_h,
         };
         DrawTextW(
             mem_dc,
@@ -587,14 +1411,32 @@ mod win_impl {
             &mut title_rc,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
+        DeleteObject(SelectObject(mem_dc, old_title));
 
-        // Close icon `×`
+        // Subtle close button `×`
+        let close_font = CreateFontW(
+            -((13.5 * s).round() as i32),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            CLEARTYPE_QUALITY,
+            0,
+            font_face.as_ptr(),
+        );
+        let old_close = SelectObject(mem_dc, close_font);
         SetTextColor(
             mem_dc,
             if state.close_hovered {
-                rgb(248, 240, 228)
+                pal.close_hover_fg.to_colorref()
             } else {
-                rgb(168, 152, 132)
+                pal.meta.to_colorref()
             },
         );
         let mut close_rc = state.close_rect;
@@ -605,11 +1447,11 @@ mod win_impl {
             &mut close_rc,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
-        DeleteObject(SelectObject(mem_dc, old_font));
+        DeleteObject(SelectObject(mem_dc, old_close));
 
-        // Preview body font (12px logical regular, 2 lines)
+        // Airy 2-line preview snippet (12px logical Regular, strictly 2 lines max)
         let body_font = CreateFontW(
-            -((12.5 * s).round() as i32),
+            -((12.0 * s).round() as i32),
             0,
             0,
             0,
@@ -625,65 +1467,18 @@ mod win_impl {
             font_face.as_ptr(),
         );
         let old_body = SelectObject(mem_dc, body_font);
-        SetTextColor(mem_dc, rgb(240, 233, 222));
-        let body_top = pad_top + title_h + (4.0 * s).round() as i32;
-        let hint_h = (18.0 * s).round() as i32;
-        let body_bottom = h - hint_h - (8.0 * s).round() as i32;
-        let mut body_rc = RECT {
-            left: pad_x,
-            top: body_top,
-            right: w - (14.0 * s).round() as i32,
-            bottom: body_bottom,
-        };
-        DrawTextW(
+        SetTextColor(mem_dc, pal.snippet.to_colorref());
+        let body_top = title_top + title_h + (5.0 * s).round() as i32;
+        let line_h = (17.5 * s).round().max(15.0) as i32;
+        draw_two_line_snippet(
             mem_dc,
-            state.preview_wide.as_ptr(),
-            -1,
-            &mut body_rc,
-            DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
+            &state.preview_utf16,
+            text_left,
+            body_top,
+            text_right,
+            line_h,
         );
         DeleteObject(SelectObject(mem_dc, old_body));
-
-        // Bottom hint line
-        let hint_font = CreateFontW(
-            -((11.0 * s).round() as i32),
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            CLEARTYPE_QUALITY,
-            0,
-            font_face.as_ptr(),
-        );
-        let old_hint = SelectObject(mem_dc, hint_font);
-        SetTextColor(
-            mem_dc,
-            if state.hovered {
-                rgb(228, 195, 136)
-            } else {
-                rgb(162, 146, 124)
-            },
-        );
-        let mut hint_rc = RECT {
-            left: pad_x,
-            top: body_bottom + (2.0 * s).round() as i32,
-            right: w - (14.0 * s).round() as i32,
-            bottom: h - bar_h - (4.0 * s).round() as i32,
-        };
-        DrawTextW(
-            mem_dc,
-            state.hint_wide.as_ptr(),
-            -1,
-            &mut hint_rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-        );
-        DeleteObject(SelectObject(mem_dc, old_hint));
 
         BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
         SelectObject(mem_dc, old_bmp);
@@ -732,9 +1527,13 @@ mod win_impl {
                     let st = &mut *ptr;
                     let (x, y) = unpack_lparam_xy(l_param);
                     let next_close = point_in_rect(x, y, st.close_rect);
-                    let changed = !st.hovered || st.close_hovered != next_close;
+                    let entered = !st.hovered;
+                    let changed = entered || st.close_hovered != next_close;
                     st.hovered = true;
                     st.close_hovered = next_close;
+                    if entered && st.dwm_rounded {
+                        apply_dwm_border_color(hwnd, st.palette.border_hover);
+                    }
                     if !st.tracking_mouse {
                         let mut tme = TRACKMOUSEEVENT {
                             cb_size: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -755,10 +1554,14 @@ mod win_impl {
             WM_MOUSELEAVE => {
                 if !ptr.is_null() {
                     let st = &mut *ptr;
+                    let was_hovered = st.hovered;
                     st.hovered = false;
                     st.close_hovered = false;
                     st.tracking_mouse = false;
                     st.pressed_down = false;
+                    if was_hovered && st.dwm_rounded {
+                        apply_dwm_border_color(hwnd, st.palette.border);
+                    }
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
                 0
@@ -882,18 +1685,11 @@ mod win_impl {
             }
         }
 
-        let card_label = payload.card_name.trim();
-        let action_label = match payload.action_kind.as_deref() {
-            Some("continue") => "续写完成",
-            Some("regenerate") => "重演完成",
-            _ => "已写好",
-        };
-        let title_text = if card_label.is_empty() {
-            format!("✦ 《妮可冒险谭》· {action_label}")
-        } else {
-            format!("✦ {card_label} · {action_label}")
-        };
-        let preview_text = sanitize_preview_snippet(&payload.preview_text, 64);
+        let title_text = format_bubble_title(&payload.card_name);
+        let meta_text = format_action_meta(payload.action_kind.as_deref());
+        let monogram_text = extract_monogram_glyph(&title_text);
+        let preview_text = sanitize_preview_snippet(&payload.preview_text, 88);
+        let cover_path = payload.cover_path;
 
         let app_clone = app.clone();
         let dismiss_when_focused = !payload.force_show;
@@ -903,6 +1699,11 @@ mod win_impl {
             .spawn(move || {
                 let _guard = BUBBLE_SPAWN_LOCK.lock().ok();
                 dismiss_active_bubble();
+
+                // Declared before any CoverBitmap/BubbleState so GDI+ shuts down strictly last.
+                let gp_guard = GdiplusGuard::start();
+                let theme = detect_windows_bubble_theme();
+                let palette = palette_for_theme(theme);
 
                 unsafe {
                     let hinstance = GetModuleHandleW(std::ptr::null());
@@ -956,6 +1757,10 @@ mod win_impl {
                         dpi,
                     );
 
+                    let tile_px = (48.0 * scale).round() as i32;
+                    let cover_bitmap =
+                        load_scaled_cover_bitmap(cover_path.as_deref(), tile_px, gp_guard.active);
+
                     let win_title = wide_z("Elaina Theater Completion Notification");
                     let hwnd = CreateWindowExW(
                         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
@@ -972,52 +1777,53 @@ mod win_impl {
                         std::ptr::null_mut(),
                     );
                     if hwnd == 0 {
+                        drop(cover_bitmap);
                         return;
                     }
 
-                    // Windows 11 native DWM rounded corners + warm gold hairline border;
-                    // fallback to GDI rounded region if DWM attribute is rejected (Win10).
+                    // Windows 11 native DWM rounded corners + theme-adaptive crisp stone border;
+                    // fallback to GDI rounded region on older Windows builds.
                     let corner_pref = DWMWCP_ROUND;
-                    let dwm_ok = DwmSetWindowAttribute(
+                    let dwm_rounded = DwmSetWindowAttribute(
                         hwnd,
                         DWMWA_WINDOW_CORNER_PREFERENCE,
                         (&corner_pref as *const u32).cast(),
                         std::mem::size_of::<u32>() as u32,
                     ) == 0;
-                    if dwm_ok {
-                        let border_color = rgb(168, 130, 74);
-                        let _ = DwmSetWindowAttribute(
-                            hwnd,
-                            DWMWA_BORDER_COLOR,
-                            (&border_color as *const u32).cast(),
-                            std::mem::size_of::<u32>() as u32,
-                        );
+                    if dwm_rounded {
+                        apply_dwm_border_color(hwnd, palette.border);
                     } else {
-                        let rad = (12.0 * scale).round() as i32;
+                        let rad = (10.0 * scale).round() as i32;
                         let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, rad, rad);
                         if rgn != 0 {
                             SetWindowRgn(hwnd, rgn, 1);
                         }
                     }
 
-                    SetLayeredWindowAttributes(hwnd, 0, 246, LWA_ALPHA);
+                    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
 
-                    let close_sz = (24.0 * scale).round() as i32;
-                    let close_pad = (8.0 * scale).round() as i32;
+                    let close_sz = (20.0 * scale).round() as i32;
+                    let close_right_pad = (10.0 * scale).round() as i32;
+                    let close_top = (14.0 * scale).round() as i32;
                     let close_rect = RECT {
-                        left: width - close_sz - close_pad,
-                        top: close_pad,
-                        right: width - close_pad,
-                        bottom: close_pad + close_sz,
+                        left: width - close_sz - close_right_pad,
+                        top: close_top,
+                        right: width - close_right_pad,
+                        bottom: close_top + close_sz,
                     };
 
                     let state = Box::new(BubbleState {
                         app_handle: app_clone,
                         main_hwnd,
+                        palette,
+                        gdiplus_active: gp_guard.active,
+                        dwm_rounded,
                         title_wide: wide_z(&title_text),
-                        preview_wide: wide_z(&preview_text),
-                        hint_wide: wide_z("点击卡片立即切回《妮可冒险谭》 · 右键关闭"),
+                        meta_wide: wide_z(meta_text),
+                        preview_utf16: wide_no_nul(&preview_text),
+                        monogram_wide: wide_z(&monogram_text),
                         close_wide: wide_z("×"),
+                        cover_bitmap,
                         width,
                         height,
                         scale,
@@ -1092,6 +1898,60 @@ mod tests {
     }
 
     #[test]
+    fn theme_and_palette_adapt_to_windows_apps_use_light_theme() {
+        assert_eq!(theme_from_apps_use_light_theme(Some(1)), BubbleTheme::Light);
+        assert_eq!(theme_from_apps_use_light_theme(None), BubbleTheme::Light);
+        assert_eq!(theme_from_apps_use_light_theme(Some(0)), BubbleTheme::Dark);
+
+        let light = palette_for_theme(BubbleTheme::Light);
+        assert_eq!(light.surface, Rgb(0xFA, 0xF8, 0xF4));
+        assert_eq!(light.surface_hover, Rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(light.border, Rgb(0xDD, 0xD6, 0xCA));
+        assert_eq!(light.accent, Rgb(0x5B, 0x6B, 0x8C));
+        assert_eq!(light.title, Rgb(0x23, 0x1F, 0x1C));
+        assert_eq!(light.snippet, Rgb(0x5E, 0x57, 0x4F));
+        assert_eq!(light.progress, Rgb(0xC8, 0xC0, 0xB2));
+
+        let dark = palette_for_theme(BubbleTheme::Dark);
+        assert_eq!(dark.surface, Rgb(0x22, 0x21, 0x20));
+        assert_eq!(dark.surface_hover, Rgb(0x29, 0x28, 0x26));
+        assert_eq!(dark.border, Rgb(0x3A, 0x38, 0x35));
+        assert_eq!(dark.accent, Rgb(0x7B, 0x8D, 0xB3));
+        assert_eq!(dark.title, Rgb(0xF0, 0xEC, 0xE6));
+        assert_eq!(dark.snippet, Rgb(0xAD, 0xA6, 0x9D));
+        assert_eq!(dark.progress, Rgb(0x4D, 0x4A, 0x45));
+    }
+
+    #[test]
+    fn editorial_copy_strips_sparkles_and_boilerplate_suffixes() {
+        let title = format_bubble_title("  汐歌流光  ");
+        assert_eq!(title, "汐歌流光");
+        assert!(!title.contains('✦'));
+        assert!(!title.contains("已写好"));
+
+        assert_eq!(format_bubble_title("   "), "妮可冒险谭");
+        assert_eq!(format_action_meta(None), "刚刚");
+        assert_eq!(format_action_meta(Some("send")), "刚刚");
+        assert_eq!(format_action_meta(Some("continue")), "续写完成");
+        assert_eq!(format_action_meta(Some("regenerate")), "重演完成");
+    }
+
+    #[test]
+    fn monogram_fallback_extracts_clean_initial_without_symbols() {
+        assert_eq!(extract_monogram_glyph("汐歌流光"), "汐");
+        assert_eq!(extract_monogram_glyph("《妮可冒险谭》"), "妮");
+        assert_eq!(extract_monogram_glyph("✦ elaina"), "E");
+        assert_eq!(extract_monogram_glyph("   — · ✦  "), "妮");
+    }
+
+    #[test]
+    fn cover_crop_biases_portraits_toward_upper_center_and_centers_landscapes() {
+        assert_eq!(compute_cover_crop_rect(600, 900), (0, 60, 600, 600));
+        assert_eq!(compute_cover_crop_rect(1200, 800), (200, 0, 800, 800));
+        assert_eq!(compute_cover_crop_rect(512, 512), (0, 0, 512, 512));
+    }
+
+    #[test]
     fn sanitize_preview_snippet_strips_html_and_truncates_utf8_cleanly() {
         let html = "  <div class=\"panel\">状态</div>\n\n她轻轻合上书页，\t望向窗外初降的暮雪。  ";
         let out = sanitize_preview_snippet(html, 16);
@@ -1102,23 +1962,67 @@ mod tests {
         assert!(out.chars().count() <= 16);
 
         let empty = sanitize_preview_snippet("   <br/>  ", 32);
-        assert!(empty.contains("点击卡片"));
+        assert!(!empty.contains("点击卡片"));
+        assert!(!empty.contains("右键关闭"));
+        assert!(!empty.is_empty());
     }
 
     #[test]
     fn compute_bubble_work_area_rect_handles_negative_origin_and_hidpi_monitors() {
-        // DISPLAY1: (-2560, 0, 0, 1600) @ 200% (192 DPI)
+        // DISPLAY1: (-2560, 0, 0, 1600) @ 200% (192 DPI) -> 332×86 * 2.0 = 664×172
         let (x1, y1, w1, h1) = compute_bubble_work_area_rect(-2560, 0, 0, 1600, 192);
-        assert_eq!(w1, 712);
-        assert_eq!(h1, 216);
+        assert_eq!(w1, 664);
+        assert_eq!(h1, 172);
         assert!(x1 >= -2560 && x1 + w1 < 0);
         assert!(y1 >= 0 && y1 + h1 < 1600);
 
-        // DISPLAY6: (0, 0, 2560, 1440) @ 150% (144 DPI)
+        // DISPLAY6: (0, 0, 2560, 1440) @ 150% (144 DPI) -> 332×86 * 1.5 = 498×129
         let (x6, y6, w6, h6) = compute_bubble_work_area_rect(0, 0, 2560, 1440, 144);
-        assert_eq!(w6, 534);
-        assert_eq!(h6, 162);
+        assert_eq!(w6, 498);
+        assert_eq!(h6, 129);
         assert!(x6 >= 0 && x6 + w6 < 2560);
         assert!(y6 >= 0 && y6 + h6 < 1440);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn win32_theme_registry_and_gdiplus_cover_loader_execute_cleanly() {
+        // Registry read succeeds cleanly and returns a valid theme variant.
+        let theme = win_impl::detect_windows_bubble_theme();
+        assert!(matches!(theme, BubbleTheme::Light | BubbleTheme::Dark));
+
+        // Minimal valid 1×1 RGBA PNG
+        const TINY_PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x60, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD,
+            0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let tmp_path = std::env::temp_dir().join(format!(
+            "elaina_bubble_cover_test_{}.png",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_path, TINY_PNG).expect("write temp png");
+
+        let gp = win_impl::GdiplusGuard::start();
+        assert!(gp.active, "GDI+ startup should succeed on Windows");
+
+        let cover = unsafe {
+            win_impl::load_scaled_cover_bitmap(tmp_path.to_str(), 48, gp.active)
+        };
+        assert!(cover.is_some(), "GDI+ should decode valid PNG cover");
+
+        // File handle must already be released while CoverBitmap is still alive.
+        std::fs::remove_file(&tmp_path).expect("temp png should not remain locked by GDI+");
+
+        // Missing/corrupt paths gracefully fall back to None (editorial monogram tile).
+        let missing = unsafe {
+            win_impl::load_scaled_cover_bitmap(Some("Z:\\nonexistent\\cover.png"), 48, gp.active)
+        };
+        assert!(missing.is_none());
+
+        drop(cover);
+        drop(gp);
     }
 }

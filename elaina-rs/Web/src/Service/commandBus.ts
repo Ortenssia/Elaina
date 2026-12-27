@@ -2990,6 +2990,7 @@ export const commandBus = {
     card_name: string;
     preview_text: string;
     action_kind?: "send" | "regenerate" | "continue";
+    cover_path?: string | null;
     force_show?: boolean;
   }) =>
     invoke<{ shown: boolean; reason: string }>("notify_theater_turn_ready", { payload }),

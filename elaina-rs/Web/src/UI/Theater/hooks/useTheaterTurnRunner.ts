@@ -50,6 +50,7 @@ function triggerDesktopTurnReadyNotification(
   cardName: string | undefined | null,
   latestTurn: TheaterTurn | null | undefined,
   actionKind: "send" | "regenerate" | "continue",
+  coverPath?: string | null,
 ) {
   try {
     if (localStorage.getItem("elaina_theater_desktop_notify") === "0") {
@@ -59,11 +60,13 @@ function triggerDesktopTurnReadyNotification(
     // default enabled when storage is unavailable
   }
   const preview = extractCompletionPreviewText(latestTurn);
+  const trimmedCover = (coverPath ?? "").trim();
   void commandBus
     .notifyTheaterTurnReady({
       card_name: (cardName ?? "").trim(),
       preview_text: preview,
       action_kind: actionKind,
+      ...(trimmedCover ? { cover_path: trimmedCover } : {}),
     })
     .catch(() => {});
 }
@@ -924,6 +927,7 @@ export function useTheaterTurnRunner({
             activeCard?.name || res.session.title,
             res.latestTurn,
             "send",
+            activeCard?.avatarPath,
           );
         }
         broadcastTheaterHostEvent("generation_ended", {
@@ -1430,6 +1434,7 @@ export function useTheaterTurnRunner({
           activeCard?.name || res.session.title,
           res.latestTurn,
           "regenerate",
+          activeCard?.avatarPath,
         );
       }
       broadcastTheaterHostEvent("generation_ended", {
@@ -1602,6 +1607,7 @@ export function useTheaterTurnRunner({
             activeCard?.name || res.session.title,
             res.latestTurn,
             "continue",
+            activeCard?.avatarPath,
           );
         }
         broadcastTheaterHostEvent("generation_ended", {
