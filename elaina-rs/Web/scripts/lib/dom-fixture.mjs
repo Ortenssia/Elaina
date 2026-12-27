@@ -21,7 +21,7 @@ export async function runDomFixture(fixture, { stylesheet, browserArgs, timeoutM
       root: fixture,
       configFile: join(web, "vite.config.ts"),
       logLevel: "warn",
-      build: { outDir: out, emptyOutDir: true, rollupOptions: { input: { index: join(fixture, "index.html") } } },
+      build: { outDir: out, emptyOutDir: true, rollupOptions: { input: join(fixture, "index.html") } },
     });
     server = createServer((req, res) => {
       const url = new URL(req.url, "http://localhost");

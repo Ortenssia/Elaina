@@ -1836,6 +1836,7 @@ pub fn run() {
             memory_release::release_memory,
             native_stage::native_mascot_stage_sync,
             native_stage::native_mascot_stage_hide,
+            commands::window::migrate_companion_to_monitor,
             sandbox_protocol::sandbox_proxy_cache_stats,
             sandbox_protocol::sandbox_purge_proxy_cache,
         ])

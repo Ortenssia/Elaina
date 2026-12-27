@@ -48,6 +48,13 @@ interface MascotCanvasProps {
   syncRender?: boolean;
   onZoomBy?: (pixels: number) => void;
   onDragBy?: (dx: number, dy: number) => void;
+  onDragPointerMove?: (info: {
+    clientX: number;
+    clientY: number;
+    screenX: number;
+    screenY: number;
+    releaseDrag: () => void;
+  }) => void;
   onDialogueTrigger?: (text: string) => void;
   onPartClick?: (partName: string) => void;
   onHoverChange?: (hovered: boolean) => void;
@@ -253,7 +260,7 @@ export function prewarmMascotStage(): Promise<PrewarmedMascotState | null> {
   return prewarmInFlight;
 }
 
-export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speechText = "", mood = "Normal", motionGroup = "Idle", ambientPosture = "idle_calm", cameraCue = "center", renderScale = 2, displayScale = 1, interactionEnabled = true, syncRender = true, onZoomBy, onDragBy, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
+export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speechText = "", mood = "Normal", motionGroup = "Idle", ambientPosture = "idle_calm", cameraCue = "center", renderScale = 2, displayScale = 1, interactionEnabled = true, syncRender = true, onZoomBy, onDragBy, onDragPointerMove, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
   const initialPrewarm = prewarmedMascotCache;
   const initialNativeReady = Boolean(
     syncRender && initialPrewarm?.nativeMode === "active" && initialPrewarm.nativeMask,
@@ -1740,6 +1747,18 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     attachDprMediaWatcher();
 
     const onResize = () => pushNativeGeometry(false);
+    const onGeometrySettled = () => {
+      if (disposed) return;
+      zeroRectRetries = 0;
+      nativeLastRectRef.current = null;
+      pushNativeGeometry(true);
+      window.requestAnimationFrame(() => {
+        if (!disposed) {
+          nativeLastRectRef.current = null;
+          pushNativeGeometry(true);
+        }
+      });
+    };
     const onFocus = () => {
       if (disposed) return;
       zeroRectRetries = 0;
@@ -1760,6 +1779,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       pushNativeGeometry(true);
     };
     window.addEventListener("resize", onResize);
+    window.addEventListener("elaina-desktop-geometry-settled", onGeometrySettled);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibilityChange);
     let ro: ResizeObserver | undefined;
@@ -1788,6 +1808,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       cancelFirstFrameWatchdog();
       window.clearInterval(timer);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("elaina-desktop-geometry-settled", onGeometrySettled);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       ro?.disconnect();
@@ -2237,6 +2258,28 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       onDragBy(e.clientX - drag.lastClientX, e.clientY - drag.lastClientY);
       drag.lastClientX = e.clientX;
       drag.lastClientY = e.clientY;
+      if (onDragPointerMove) {
+        const targetEl = e.currentTarget;
+        const activePointerId = e.pointerId;
+        onDragPointerMove({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          screenX: e.screenX,
+          screenY: e.screenY,
+          releaseDrag: () => {
+            if (dragStateRef.current?.pointerId === activePointerId) {
+              dragStateRef.current = null;
+            }
+            if (targetEl.hasPointerCapture(activePointerId)) {
+              try {
+                targetEl.releasePointerCapture(activePointerId);
+              } catch {
+                // Pointer capture may already be released by OS during monitor switch.
+              }
+            }
+          },
+        });
+      }
       if (nativeStageMode === "active") {
         window.requestAnimationFrame(() => {
           const target = canvasRef.current;

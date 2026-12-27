@@ -26,7 +26,7 @@ let native={x:200,y:100,width:1920,height:1200,scale:1},denyDesktop=false;
 const errors=[];window.addEventListener('error',e=>errors.push(e.message));window.addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
 // Transparent margins AND a transparent interior hole, unlike the old solid rectangle fixture.
 const sprite='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="330" height="500"><path fill="purple" fill-rule="evenodd" d="M70 60H260V440H70Z M140 210H190V290H140Z"/></svg>');
-const resize=()=>{Object.defineProperty(window,'innerWidth',{configurable:true,value:native.width/native.scale});Object.defineProperty(window,'innerHeight',{configurable:true,value:native.height/native.scale});window.dispatchEvent(new Event('resize'));};
+const resize=()=>{Object.defineProperty(window,'innerWidth',{configurable:true,value:native.width/native.scale});Object.defineProperty(window,'innerHeight',{configurable:true,value:native.height/native.scale});Object.defineProperty(window,'devicePixelRatio',{configurable:true,value:native.scale});window.dispatchEvent(new Event('resize'));};
 resize();
 window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:noop};
 window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback:()=>++id,unregisterCallback:noop,convertFileSrc:()=>sprite,
@@ -37,11 +37,21 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
   if(name==='plugin:window|inner_position')return {x:native.x,y:native.y};
   if(name==='plugin:window|inner_size')return {width:native.width,height:native.height};
   if(name==='plugin:window|scale_factor')return native.scale;
-  if(name==='plugin:window|current_monitor'||name==='plugin:window|primary_monitor')return {name:'main',scaleFactor:1,size:{width:1920,height:1200},position:{x:0,y:0},workArea:{position:{x:0,y:0},size:{width:1920,height:1160}}};
+  if(name==='plugin:window|current_monitor')return native.x<0?{name:'left',scaleFactor:1.5,position:{x:-1920,y:-200},size:{width:1920,height:1280},workArea:{position:{x:-1920,y:-200},size:{width:1920,height:1240}}}:{name:'main',scaleFactor:1,position:{x:0,y:0},size:{width:1920,height:1200},workArea:{position:{x:0,y:0},size:{width:1920,height:1160}}};
+  if(name==='plugin:window|primary_monitor')return {name:'main',scaleFactor:1,position:{x:0,y:0},size:{width:1920,height:1200},workArea:{position:{x:0,y:0},size:{width:1920,height:1160}}};
   if(name==='plugin:window|available_monitors')return [{name:'left',scaleFactor:1.5,position:{x:-1920,y:-200},size:{width:1920,height:1280},workArea:{position:{x:-1920,y:-200},size:{width:1920,height:1240}}},{name:'main',scaleFactor:1,position:{x:0,y:0},size:{width:1920,height:1200},workArea:{position:{x:0,y:0},size:{width:1920,height:1160}}}];
-  if(name==='plugin:window|maximize'){maximized=true;return;}
+  if(name==='plugin:window|maximize'){if(denyDesktop)throw Error('denied');maximized=true;return;}
   if(name==='plugin:window|unmaximize'){maximized=false;return;}
   if(name==='plugin:window|is_maximized')return maximized;
+  if(name==='migrate_companion_to_monitor'){
+   const req=args.request||{};
+   const mons=[{name:'left',x:-1920,y:-200,width:1920,height:1280,work_x:-1920,work_y:-200,work_width:1920,work_height:1240,scale_factor:1.5},{name:'main',x:0,y:0,width:1920,height:1200,work_x:0,work_y:0,work_width:1920,work_height:1160,scale_factor:1}];
+   const target=req.cycle_next?(native.x<0?mons[1]:mons[0]):(req.screen_x!==undefined&&req.screen_x<0?mons[0]:req.monitor_name==='left'?mons[0]:mons[1]);
+   const moved=native.x!==target.x||native.y!==target.y||native.width!==target.width||native.height!==target.height||!maximized;
+   Object.assign(native,{x:target.x,y:target.y,width:target.width,height:target.height,scale:target.scale_factor});
+   maximized=req.maximize!==false;resize();
+   return{moved,monitor:target,monitor_count:mons.length};
+  }
   if(name==='plugin:window|set_position'){const p=JSON.parse(JSON.stringify(args.value)).Physical;positions.push(p);native.x=p.x;native.y=p.y;return;}
   if(name==='plugin:window|set_size'){const size=JSON.parse(JSON.stringify(args.value));sizes.push(size);if(size.Physical){if(!denyDesktop){Object.assign(native,size.Physical);resize();}}return;}
   if(name==='plugin:window|start_dragging'){drags++;return;}
@@ -118,18 +128,20 @@ const checkWrappers=(editable,capture=false)=>{
  const beforeExpand=mascot().getBoundingClientRect(),badgesBeforeExpand=badges().getBoundingClientRect(),oldOrigin={x:native.x,y:native.y};
  layout().click();await wait(()=>slider());await pause(350);
  checkWrappers(true);
- assert(native.x===-1920&&native.y===-200&&native.width===3840&&native.height===1400,'layout does not cover virtual desktop including taskbar and negative origin');
- close(mascot().getBoundingClientRect().left+native.x,beforeExpand.left+oldOrigin.x,'expansion moved screen x');close(mascot().getBoundingClientRect().top+native.y,beforeExpand.top+oldOrigin.y,'expansion moved screen y');
- close(badges().getBoundingClientRect().left+native.x,badgesBeforeExpand.left+oldOrigin.x,'expansion moved status bar screen x');close(badges().getBoundingClientRect().top+native.y,badgesBeforeExpand.top+oldOrigin.y,'expansion moved status bar screen y');
- assert(JSON.parse(localStorage.getItem('elaina_window_size')).width===850,'desktop expansion overwrote normal restore size');
+ // Single-monitor native-DPI architecture: layout mode stays on the current native-DPI
+ // monitor without stretching one WebView across mixed-DPI displays.
+ assert(native.width===1920&&native.height===1200&&native.scale===1,'layout mode must remain on native-DPI single monitor');
+ close(mascot().getBoundingClientRect().left+native.x,beforeExpand.left+oldOrigin.x,'layout entry moved screen x');close(mascot().getBoundingClientRect().top+native.y,beforeExpand.top+oldOrigin.y,'layout entry moved screen y');
+ close(badges().getBoundingClientRect().left+native.x,badgesBeforeExpand.left+oldOrigin.x,'layout entry moved status bar screen x');close(badges().getBoundingClientRect().top+native.y,badgesBeforeExpand.top+oldOrigin.y,'layout entry moved status bar screen y');
+ assert(JSON.parse(localStorage.getItem('elaina_window_size')).width===850,'layout entry overwrote normal restore size');
  assert(!HitRegionRegistry.getAll().some(r=>['companion_window','draggable_wrapper_mascot'].includes(r.id)),'layout captured transparent desktop');
  const p=point(),b=point(.05,.5),h=point(.5,.5);
  assert(!wheel(b.c,b.x,b.y).defaultPrevented&&!wheel(h.c,h.x,h.y).defaultPrevented&&!wheel(surface(),10,10).defaultPrevented,'layout blank space consumed wheel');
  assert(wheel(p.c,p.x,p.y).defaultPrevented,'layout character wheel not consumed');await pause(50);assert(zoom()>1,'layout wheel did not zoom');
  const zoomBefore=mascot().getBoundingClientRect();await range(50);const zoomAfter=mascot().getBoundingClientRect();close(zoomAfter.bottom,zoomBefore.bottom,'zoom moved character feet');close(zoomAfter.left+zoomAfter.width/2,zoomBefore.left+zoomBefore.width/2,'zoom moved character anchor');const p2=point(),beforeDrag=mascot().getBoundingClientRect();const bubble=document.querySelector('[data-native-interactive="draggable_wrapper_bubble"]'),bubbleBefore=bubble.getBoundingClientRect();
  pointer(p2.c,'pointerdown',p2.x,p2.y);pointer(p2.c,'pointermove',p2.x-900,p2.y-300);pointer(p2.c,'pointerup',p2.x-900,p2.y-300);await pause(60);
- close(mascot().getBoundingClientRect().left,beforeDrag.left-900,'layout character drag clamped to old window');close(bubble.getBoundingClientRect().left,bubbleBefore.left,'layout character drag moved bubble');assert(clicks===1,'layout gesture triggered dialogue');
- const edit=bubble.querySelector('[data-no-drag]'),br=bubble.getBoundingClientRect();pointer(edit,'pointerdown',br.left+10,br.top+10);pointer(edit,'pointermove',30,40);pointer(edit,'pointerup',30,40);await pause(40);close(bubble.getBoundingClientRect().left,20,'bubble cannot reach desktop edge');
+ close(mascot().getBoundingClientRect().left,beforeDrag.left-900,'layout character drag did not move freely inside monitor');close(bubble.getBoundingClientRect().left,bubbleBefore.left,'layout character drag moved bubble');assert(clicks===1,'layout gesture triggered dialogue');
+ const edit=bubble.querySelector('[data-no-drag]'),br=bubble.getBoundingClientRect();pointer(edit,'pointerdown',br.left+10,br.top+10);pointer(edit,'pointermove',30,40);pointer(edit,'pointerup',30,40);await pause(40);close(bubble.getBoundingClientRect().left,20,'bubble cannot reach monitor edge');
  const cancel=point(),saved=JSON.stringify(localStorage.getItem('elaina_layout_offsets'));pointer(cancel.c,'pointerdown',cancel.x,cancel.y);pointer(cancel.c,'pointercancel',cancel.x,cancel.y);pointer(cancel.c,'pointermove',cancel.x+100,cancel.y);pointer(cancel.c,'pointerup',cancel.x+100,cancel.y);await pause(40);assert(JSON.stringify(localStorage.getItem('elaina_layout_offsets'))===saved,'cancelled drag moved layout');
  window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await pause(350);assert(!slider()&&!document.querySelector('[data-native-interactive="companion_layout_controls"]'),'Escape did not lock zoom');
  checkWrappers(false);
@@ -140,10 +152,18 @@ const checkWrappers=(editable,capture=false)=>{
  const d=new Uint8ClampedArray(4*4*4);for(let y=0;y<4;y++)for(const x of [0,3])d[(y*4+x)*4+3]=255;assert(alphaRuns(d,4,4).length===2,'runs do not merge or bridge hole');
  change({mascotOnlyCapture:true});await pause(350);assert(updates.filter(u=>u.object_id==='renderer.mascot').at(-1).hit_regions.length===0,'capture retained character hits');
  checkWrappers(false,true);
- change({});await pause(100);denyDesktop=true;native.width-=100;layout().click();await wait(()=>document.querySelector('[role="status"]')?.textContent.includes('无法扩展'));assert(!slider(),'failed native expansion entered layout');denyDesktop=false;
+ change({});await pause(100);denyDesktop=true;maximized=false;layout().click();await wait(()=>document.querySelector('[role="status"]')?.textContent.includes('无法扩展'));assert(!slider(),'failed maximize entered layout');denyDesktop=false;maximized=true;
+ // Switch to secondary monitor and verify persistent monitor restore across remount.
+ layout().click();await wait(()=>slider());await pause(200);
+ const switchBtn=[...document.querySelectorAll('[data-native-interactive="companion_layout_controls"] button')].find(btn=>btn.textContent?.includes('切换屏幕'));
+ assert(!!switchBtn,'multi-monitor switch button missing');
+ switchBtn.click();await pause(350);
+ assert(native.x===-1920&&native.y===-200&&native.scale===1.5,'monitor switch did not migrate to secondary native-DPI display');
+ assert(JSON.parse(localStorage.getItem('elaina_companion_monitor')).name==='left','monitor switch did not persist chosen monitor');
+ window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await pause(200);
  root.unmount();await pause(100);assert(HitRegionRegistry.getAll().length===0,'unmount leaked hit regions');
- const next=createRoot(document.getElementById('root'));next.render(<React.StrictMode><Fixture/></React.StrictMode>);await wait(()=>document.querySelector('canvas'));await pause(400);
- assert(native.width===3840&&native.height===1400&&shellDesktop&&!slider(),'StrictMode saved desktop restore failed');
+ const next=createRoot(document.getElementById('root'));next.render(<React.StrictMode><Fixture/></React.StrictMode>);await wait(()=>document.querySelector('canvas'));await pause(450);
+ assert(native.x===-1920&&native.width===1920&&native.height===1280&&shellDesktop&&!slider(),'StrictMode remembered monitor restore failed');
  // A legacy custom layout on the taller dual-screen desktop must retain the
  // bar/character separation when the remaining display has a smaller height.
  localStorage.setItem('elaina_layout_viewport',JSON.stringify({width:3840,height:1400}));

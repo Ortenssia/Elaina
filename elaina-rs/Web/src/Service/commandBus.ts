@@ -2870,6 +2870,35 @@ export const commandBus = {
       mountEpoch !== undefined ? { mountEpoch } : undefined,
     ).catch(() => {}),
 
+  getPointerPosition: () =>
+    dispatchProtocolPayload<[number, number]>("window.main", "pointer_position_read", {}),
+
+  migrateCompanionToMonitor: (request: {
+    monitor_name?: string;
+    screen_x?: number;
+    screen_y?: number;
+    origin_x?: number;
+    origin_y?: number;
+    cycle_next?: boolean;
+    maximize?: boolean;
+  }) =>
+    invoke<{
+      moved: boolean;
+      monitor: {
+        name: string | null;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        work_x: number;
+        work_y: number;
+        work_width: number;
+        work_height: number;
+        scale_factor: number;
+      };
+      monitor_count: number;
+    }>("migrate_companion_to_monitor", { request }),
+
   purgeSandboxProxyCache: () =>
     invoke<number>("sandbox_purge_proxy_cache").catch(() => 0),
 };

@@ -2,12 +2,24 @@ import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow, currentMonitor, primaryMonitor, LogicalSize } from "@tauri-apps/api/window";
 import { safeListen } from "./eventBus";
 
-import { DESKTOP_LAYOUT_KEY, desktopGeometryChanging, expandToDesktop, isDesktopLayoutSurface } from "./desktopLayout";
+import {
+  DESKTOP_LAYOUT_KEY,
+  desktopGeometryChanging,
+  readRememberedMonitor,
+  restoreRememberedMonitor,
+  saveRememberedMonitor,
+} from "./desktopLayout";
 
 const STORAGE_KEY = "elaina_window_size";
 const DEFAULT_SIZE = { width: 850, height: 650 };
 
-/** Window geometry is a local presentation preference, in logical pixels. */
+/**
+ * Single-Monitor Native-DPI Companion Window Lifecycle:
+ * - Loading/startup stays a bounded normal window (`850×650`).
+ * - Companion desktop mode maximizes `main` onto ONE monitor at that monitor's native DPI
+ *   (restoring the persisted `elaina_companion_monitor` when available) and automatically
+ *   retires any legacy cross-DPI `elaina_desktop_layout = "true"` flag.
+ */
 export function useFreeWindowSize(startupVisible = false) {
   const [isDesktop, setIsDesktop] = useState(false);
   const [readyPhase, setReadyPhase] = useState<boolean | null>(null);
@@ -22,19 +34,17 @@ export function useFreeWindowSize(startupVisible = false) {
     let modalRestoringUntil = 0;
     let unlistenModal: (() => void) | undefined;
     let unlistenRestored: (() => void) | undefined;
-    const ensureDesktopRestoredIfNeeded = () => {
+
+    const ensureCompanionSurfaceIfNeeded = () => {
       if (disposed || startupVisible || modalOpen || desktopGeometryChanging()) return;
-      if (localStorage.getItem(DESKTOP_LAYOUT_KEY) !== "true") return;
-      if (isDesktopLayoutSurface()) {
-        setIsDesktop(true);
-        return;
-      }
-      void expandToDesktop()
-        .then(() => {
-          if (!disposed) setIsDesktop(true);
+      void appWindow
+        .isMaximized()
+        .then((maximized) => {
+          if (!disposed) setIsDesktop(maximized);
         })
         .catch(() => {});
     };
+
     void safeListen<{ open?: boolean }>("in-place-modal-changed", (event) => {
       const nextOpen = Boolean(event.payload?.open);
       if (modalOpen && !nextOpen) {
@@ -42,20 +52,22 @@ export function useFreeWindowSize(startupVisible = false) {
       }
       modalOpen = nextOpen;
       if (!nextOpen) {
-        window.setTimeout(ensureDesktopRestoredIfNeeded, 120);
+        window.setTimeout(ensureCompanionSurfaceIfNeeded, 120);
       }
     }).then((cleanup) => {
       if (disposed) cleanup();
       else unlistenModal = cleanup;
     }).catch(() => {});
+
     void safeListen("companion-restored", () => {
       if (disposed) return;
       modalRestoringUntil = Date.now() + 1500;
-      window.setTimeout(ensureDesktopRestoredIfNeeded, 80);
+      window.setTimeout(ensureCompanionSurfaceIfNeeded, 80);
     }).then((cleanup) => {
       if (disposed) cleanup();
       else unlistenRestored = cleanup;
     }).catch(() => {});
+
     const save = () => {
       const currentRevision = ++revision;
       window.clearTimeout(timer);
@@ -65,13 +77,16 @@ export function useFreeWindowSize(startupVisible = false) {
           if (Date.now() < modalRestoringUntil) return;
           const maximized = await appWindow.isMaximized();
           if (disposed || modalOpen || currentRevision !== revision) return;
-          const desktop = isDesktopLayoutSurface();
-          setIsDesktop(maximized || desktop);
-          if (maximized || desktop) return;
-          // Do not wipe saved multi-monitor desktop layout on transient DPI/modal deltas;
-          // only clear when the user genuinely shrunk to a normal single-window surface.
-          if (localStorage.getItem(DESKTOP_LAYOUT_KEY) === "true") {
-            ensureDesktopRestoredIfNeeded();
+          setIsDesktop(maximized);
+          if (maximized) {
+            const cur = await currentMonitor().catch(() => null);
+            if (cur && !disposed) {
+              saveRememberedMonitor({
+                name: cur.name ?? null,
+                x: cur.position.x,
+                y: cur.position.y,
+              });
+            }
             return;
           }
           const { innerWidth: width, innerHeight: height } = window;
@@ -87,19 +102,38 @@ export function useFreeWindowSize(startupVisible = false) {
     const restore = async () => {
       if (disposed) return;
       try {
-        if (!startupVisible && localStorage.getItem(DESKTOP_LAYOUT_KEY) === "true") {
+        if (!startupVisible) {
+          // Retire any legacy cross-monitor mixed-DPI layout flag cleanly.
           try {
-            await expandToDesktop();
-            if (!disposed) setIsDesktop(true);
-            return;
-          } catch (error) { console.warn("Saved desktop layout unavailable; restoring window:", error); }
+            localStorage.removeItem(DESKTOP_LAYOUT_KEY);
+          } catch {
+            // Optional storage cleanup.
+          }
+
+          if (readRememberedMonitor()) {
+            const migrated = await restoreRememberedMonitor();
+            if (migrated && !disposed) {
+              setIsDesktop(await appWindow.isMaximized().catch(() => true));
+              return;
+            }
+          }
         }
+
         let size = DEFAULT_SIZE;
         try {
           const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
-          if (saved && Number.isFinite(saved.width) && Number.isFinite(saved.height)
-            && saved.width >= 480 && saved.height >= 360) size = saved;
-        } catch { /* Invalid or unavailable storage falls back to the initial size. */ }
+          if (
+            saved
+            && Number.isFinite(saved.width)
+            && Number.isFinite(saved.height)
+            && saved.width >= 480
+            && saved.height >= 360
+          ) {
+            size = saved;
+          }
+        } catch {
+          // Invalid or unavailable storage falls back to the initial size.
+        }
         const monitor = (await currentMonitor()) ?? (await primaryMonitor());
         const available = monitor?.workArea.size.toLogical(monitor.scaleFactor);
         const maximized = await appWindow.isMaximized();
@@ -115,6 +149,13 @@ export function useFreeWindowSize(startupVisible = false) {
         if (disposed) return;
         // Only the companion surface may expand; loading stays a bounded window.
         if (!startupVisible && !maximized) await appWindow.maximize();
+        if (!startupVisible && monitor) {
+          saveRememberedMonitor({
+            name: monitor.name ?? null,
+            x: monitor.position.x,
+            y: monitor.position.y,
+          });
+        }
         if (!disposed) setIsDesktop(await appWindow.isMaximized());
       } catch (error) {
         console.warn("Desktop layout unavailable; using a normal window:", error);

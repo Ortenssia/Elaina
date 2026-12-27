@@ -6,8 +6,262 @@ use elaina_core::interface::{
     new_protocol_id, AppCommand, CommandKind, CommandResult, EventKind, ObjectEvent,
     OperationStatus, ProtocolError, ProtocolErrorKind, RenderState,
 };
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::Manager;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompanionMonitorSnapshot {
+    pub name: Option<String>,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub work_x: i32,
+    pub work_y: i32,
+    pub work_width: u32,
+    pub work_height: u32,
+    pub scale_factor: f64,
+}
+
+impl CompanionMonitorSnapshot {
+    fn from_tauri_monitor(monitor: &tauri::Monitor) -> Self {
+        let pos = monitor.position();
+        let size = monitor.size();
+        let work = monitor.work_area();
+        let scale = monitor.scale_factor();
+        Self {
+            name: monitor.name().cloned(),
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+            work_x: work.position.x,
+            work_y: work.position.y,
+            work_width: work.size.width,
+            work_height: work.size.height,
+            scale_factor: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
+        }
+    }
+
+    fn contains_point(&self, px: i32, py: i32) -> bool {
+        let right = self.x.saturating_add(self.width as i32);
+        let bottom = self.y.saturating_add(self.height as i32);
+        px >= self.x && px < right && py >= self.y && py < bottom
+    }
+
+    fn same_identity(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (&self.name, &other.name) {
+            if !a.is_empty() && a == b {
+                return true;
+            }
+        }
+        self.x == other.x
+            && self.y == other.y
+            && self.width == other.width
+            && self.height == other.height
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MigrateCompanionMonitorRequest {
+    #[serde(default)]
+    pub monitor_name: Option<String>,
+    #[serde(default)]
+    pub screen_x: Option<i32>,
+    #[serde(default)]
+    pub screen_y: Option<i32>,
+    #[serde(default)]
+    pub origin_x: Option<i32>,
+    #[serde(default)]
+    pub origin_y: Option<i32>,
+    #[serde(default)]
+    pub cycle_next: bool,
+    #[serde(default = "default_maximize_true")]
+    pub maximize: bool,
+}
+
+fn default_maximize_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MigrateCompanionMonitorReply {
+    pub moved: bool,
+    pub monitor: CompanionMonitorSnapshot,
+    pub monitor_count: usize,
+}
+
+/// Deterministic target monitor resolver for single-monitor native-DPI migration:
+/// 1. Physical cursor `(screen_x, screen_y)` containment (used during drag-across-monitor).
+/// 2. Deterministic left-to-right `cycle_next` relative to `current`.
+/// 3. Exact `monitor_name` match (used for persistent monitor restore).
+/// 4. Physical origin `(origin_x, origin_y)` match / nearest fallback.
+pub(crate) fn select_target_monitor(
+    monitors: &[CompanionMonitorSnapshot],
+    current: Option<&CompanionMonitorSnapshot>,
+    request: &MigrateCompanionMonitorRequest,
+) -> Option<CompanionMonitorSnapshot> {
+    if monitors.is_empty() {
+        return None;
+    }
+
+    if let (Some(px), Some(py)) = (request.screen_x, request.screen_y) {
+        if let Some(hit) = monitors.iter().find(|m| m.contains_point(px, py)) {
+            return Some(hit.clone());
+        }
+    }
+
+    if request.cycle_next {
+        let mut sorted: Vec<CompanionMonitorSnapshot> = monitors.to_vec();
+        sorted.sort_by_key(|m| (m.x, m.y, m.name.clone().unwrap_or_default()));
+        if let Some(cur) = current {
+            if let Some(idx) = sorted.iter().position(|m| m.same_identity(cur)) {
+                return Some(sorted[(idx + 1) % sorted.len()].clone());
+            }
+        }
+        return sorted.into_iter().next();
+    }
+
+    if let Some(req_name) = request.monitor_name.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(hit) = monitors
+            .iter()
+            .find(|m| m.name.as_deref() == Some(req_name))
+        {
+            return Some(hit.clone());
+        }
+    }
+
+    if let (Some(ox), Some(oy)) = (request.origin_x, request.origin_y) {
+        if let Some(exact) = monitors.iter().find(|m| m.x == ox && m.y == oy) {
+            return Some(exact.clone());
+        }
+        let nearest = monitors.iter().min_by_key(|m| {
+            let dx = (m.x as i64) - (ox as i64);
+            let dy = (m.y as i64) - (oy as i64);
+            dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy))
+        });
+        if let Some(hit) = nearest {
+            return Some(hit.clone());
+        }
+    }
+
+    current.cloned().or_else(|| monitors.first().cloned())
+}
+
+#[tauri::command]
+pub async fn migrate_companion_to_monitor(
+    app: tauri::AppHandle,
+    request: MigrateCompanionMonitorRequest,
+) -> Result<MigrateCompanionMonitorReply, String> {
+    crate::global_shortcuts::on_main_thread(&app, move |app_handle| {
+        let main = app_handle
+            .get_webview_window("main")
+            .ok_or_else(|| "Main companion window not found".to_string())?;
+        let raw_monitors = main
+            .available_monitors()
+            .map_err(|e| format!("Failed to enumerate monitors: {e}"))?;
+        let monitors: Vec<CompanionMonitorSnapshot> = raw_monitors
+            .iter()
+            .map(CompanionMonitorSnapshot::from_tauri_monitor)
+            .collect();
+        if monitors.is_empty() {
+            return Err("No monitors available".to_string());
+        }
+        let current = main
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|m| CompanionMonitorSnapshot::from_tauri_monitor(&m));
+        let target = select_target_monitor(&monitors, current.as_ref(), &request)
+            .ok_or_else(|| "Unable to resolve target monitor".to_string())?;
+
+        let is_maximized_now = main.is_maximized().unwrap_or(false);
+        let size_matches_target = main.inner_size().ok().is_some_and(|sz| {
+            let fits_work = (sz.width as i64 - target.work_width as i64).abs() <= 64
+                && (sz.height as i64 - target.work_height as i64).abs() <= 64;
+            let fits_full = (sz.width as i64 - target.width as i64).abs() <= 64
+                && (sz.height as i64 - target.height as i64).abs() <= 64;
+            fits_work || fits_full
+        });
+        let already_on_target = current
+            .as_ref()
+            .is_some_and(|cur| cur.same_identity(&target))
+            && is_maximized_now == request.maximize
+            && (!request.maximize || size_matches_target);
+
+        if already_on_target {
+            crate::set_webview_css_pixel_ratio(target.scale_factor);
+            app_handle
+                .state::<crate::native_stage::NativeStageBridge>()
+                .wake();
+            return Ok(MigrateCompanionMonitorReply {
+                moved: false,
+                monitor: target,
+                monitor_count: monitors.len(),
+            });
+        }
+
+        // Unmaximize first: Win32 clamps/ignores SetWindowPos while a window is maximized.
+        if is_maximized_now {
+            let _ = main.unmaximize();
+        }
+
+        // Stage cleanly inside the target monitor's work area so Windows fires WM_DPICHANGED
+        // for the target display BEFORE maximizing, eliminating mixed-DPI surface mismatch.
+        let stage_w = (target.work_width / 2).clamp(480, 900).min(target.work_width.max(320));
+        let stage_h = (target.work_height / 2).clamp(360, 650).min(target.work_height.max(240));
+        let stage_x = target
+            .work_x
+            .saturating_add(((target.work_width as i32 - stage_w as i32) / 2).max(16));
+        let stage_y = target
+            .work_y
+            .saturating_add(((target.work_height as i32 - stage_h as i32) / 2).max(16));
+
+        let _ = main.set_size(tauri::PhysicalSize::new(stage_w, stage_h));
+        let _ = main.set_position(tauri::PhysicalPosition::new(stage_x, stage_y));
+
+        // Crossing a DPI boundary can trigger WM_DPICHANGED resize/reposition; re-anchor once
+        // inside the target monitor if the outer rect drifted off-monitor before maximizing.
+        let landed_on_target = main
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|m| CompanionMonitorSnapshot::from_tauri_monitor(&m))
+            .is_some_and(|cur| cur.same_identity(&target));
+        if !landed_on_target {
+            let _ = main.set_position(tauri::PhysicalPosition::new(stage_x, stage_y));
+            let _ = main.set_size(tauri::PhysicalSize::new(stage_w, stage_h));
+        }
+
+        if request.maximize {
+            let _ = main.maximize();
+        }
+
+        crate::set_webview_css_pixel_ratio(target.scale_factor);
+
+        if let Some(desired_topmost) =
+            crate::window_manager::companion_topmost_reconcile_target(&app_handle)
+        {
+            crate::window_manager::apply_main_topmost_policy(&app_handle, &main, desired_topmost);
+        }
+        app_handle
+            .state::<crate::native_stage::NativeStageBridge>()
+            .wake();
+
+        Ok(MigrateCompanionMonitorReply {
+            moved: true,
+            monitor: target,
+            monitor_count: monitors.len(),
+        })
+    })
+    .await
+    .and_then(|res| res)
+}
 
 fn window_manager(state: &ManagedAppState) -> Result<Arc<WindowManager>, ProtocolError> {
     let manager = {
@@ -441,5 +695,101 @@ mod tests {
             event.payload["render_state"]["object_id"],
             "renderer.toolbar"
         );
+    }
+
+    fn mixed_dpi_dual_monitors() -> Vec<CompanionMonitorSnapshot> {
+        vec![
+            CompanionMonitorSnapshot {
+                name: Some(r"\\.\DISPLAY6".to_string()),
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                work_x: 0,
+                work_y: 0,
+                work_width: 2560,
+                work_height: 1440,
+                scale_factor: 1.5,
+            },
+            CompanionMonitorSnapshot {
+                name: Some(r"\\.\DISPLAY1".to_string()),
+                x: -2560,
+                y: 0,
+                width: 2560,
+                height: 1600,
+                work_x: -2560,
+                work_y: 0,
+                work_width: 2560,
+                work_height: 1600,
+                scale_factor: 2.0,
+            },
+        ]
+    }
+
+    #[test]
+    fn select_target_monitor_resolves_negative_origin_cursor_crossing() {
+        let monitors = mixed_dpi_dual_monitors();
+        let current = &monitors[0];
+        let req = MigrateCompanionMonitorRequest {
+            screen_x: Some(-80),
+            screen_y: Some(720),
+            ..Default::default()
+        };
+        let target = select_target_monitor(&monitors, Some(current), &req).expect("target");
+        assert_eq!(target.name.as_deref(), Some(r"\\.\DISPLAY1"));
+        assert_eq!(target.scale_factor, 2.0);
+    }
+
+    #[test]
+    fn select_target_monitor_prefers_exact_name_then_origin_and_cycles_left_to_right() {
+        let monitors = mixed_dpi_dual_monitors();
+        let display6 = &monitors[0];
+        let display1 = &monitors[1];
+
+        let by_name = select_target_monitor(
+            &monitors,
+            Some(display6),
+            &MigrateCompanionMonitorRequest {
+                monitor_name: Some(r"\\.\DISPLAY1".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("by name");
+        assert_eq!(by_name.x, -2560);
+
+        let by_origin = select_target_monitor(
+            &monitors,
+            Some(display6),
+            &MigrateCompanionMonitorRequest {
+                monitor_name: Some(r"\\.\DISPLAY99".to_string()),
+                origin_x: Some(-2560),
+                origin_y: Some(0),
+                ..Default::default()
+            },
+        )
+        .expect("by origin fallback");
+        assert_eq!(by_origin.name.as_deref(), Some(r"\\.\DISPLAY1"));
+
+        let next_from_left = select_target_monitor(
+            &monitors,
+            Some(display1),
+            &MigrateCompanionMonitorRequest {
+                cycle_next: true,
+                ..Default::default()
+            },
+        )
+        .expect("cycle left->right");
+        assert_eq!(next_from_left.name.as_deref(), Some(r"\\.\DISPLAY6"));
+
+        let next_from_right = select_target_monitor(
+            &monitors,
+            Some(display6),
+            &MigrateCompanionMonitorRequest {
+                cycle_next: true,
+                ..Default::default()
+            },
+        )
+        .expect("cycle right->left");
+        assert_eq!(next_from_right.name.as_deref(), Some(r"\\.\DISPLAY1"));
     }
 }

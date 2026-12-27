@@ -1,5 +1,15 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
-import { desktopGeometryChanging, expandToDesktop, rebaseDesktopScene, layoutVisibleAreas } from "../Service/desktopLayout";
+import {
+  desktopGeometryChanging,
+  expandToDesktop,
+  findAdjacentMonitorForCursor,
+  getMonitorCount,
+  layoutVisibleAreas,
+  migrateCompanionToMonitor,
+  rebaseDesktopScene,
+  switchToNextMonitor,
+} from "../Service/desktopLayout";
+import { commandBus } from "../Service/commandBus";
 import MascotCanvas from "../components/MascotCanvas";
 import type { StageCameraCue } from "../components/MascotCanvas/MascotDrawing";
 import type { AmbientPosture } from "../components/MascotCanvas/MotionController";
@@ -700,6 +710,25 @@ export default function CompanionStage(props: CompanionStageProps) {
     width: Math.max(window.innerWidth || 0, 1),
     height: Math.max(window.innerHeight || 0, 1),
   }));
+  const [monitorCount, setMonitorCount] = useState(1);
+  const monitorMigrationBusyRef = useRef(false);
+  const lastMonitorProbeMsRef = useRef(0);
+  const lastMonitorMigrationMsRef = useRef(0);
+
+  useEffect(() => {
+    let disposed = false;
+    const refreshMonitors = () => {
+      void getMonitorCount().then((count) => {
+        if (!disposed) setMonitorCount(count);
+      });
+    };
+    refreshMonitors();
+    window.addEventListener("elaina-desktop-geometry-settled", refreshMonitors);
+    return () => {
+      disposed = true;
+      window.removeEventListener("elaina-desktop-geometry-settled", refreshMonitors);
+    };
+  }, []);
 
   const getChatPanelSceneRect = useCallback((): RectBox | null => {
     if (!keyboardOpen) return null;
@@ -834,13 +863,14 @@ export default function CompanionStage(props: CompanionStageProps) {
     return Math.min(Math.max(position, 8), end);
   };
 
-  // Recover a wholly off-screen scene as a single group by shifting ONLY `scenePosition`
-  // into the nearest visible monitor rect — NEVER mutating or overwriting saved per-widget
-  // `offsets` (preserving 100% of user-adjusted relative alignment across layout exits,
-  // monitor switches, and modal open/close transitions).
+  // Recover any off-screen or edge-clipped scene as a single group by shifting ONLY
+  // `scenePosition` back into the nearest visible monitor rect — NEVER mutating saved
+  // per-widget `offsets`. Require at least 72% horizontal / 65% vertical overlap (not 48px
+  // of transparent box padding!) so the opaque clickable silhouette NEVER hangs outside
+  // the Tauri WebView HWND onto an adjacent monitor as an unclickable D3D11 ghost.
   useEffect(() => {
     if (isLayoutEditable || layoutPreparing || layoutLocked || desktopGeometryChanging()) return;
-    const timer = window.setTimeout(() => {
+    const rescueIfClipped = () => {
       if (layoutLockedRef.current || desktopGeometryChanging()) return;
       setSceneLayout(prev => {
         const areas = layoutVisibleAreas(viewportSize.width, viewportSize.height);
@@ -852,13 +882,14 @@ export default function CompanionStage(props: CompanionStageProps) {
         const mh = mascotRect.height * mascotScale * prev.zoom;
         const mx = viewportSize.width * (1 - prev.zoom) + prev.position.x + (mascotRect.left + mascotOffset.x) * prev.zoom;
         const my = viewportSize.height * (1 - prev.zoom) + prev.position.y + (mascotRect.top + mascotOffset.y) * prev.zoom;
-        const minVisible = 48;
-        const mascotVisibleInAnyArea = areas.some(area => {
+        const mascotCoreInteractiveInAnyArea = areas.some(area => {
+          const minVisibleX = Math.min(mw * 0.72, area.width);
+          const minVisibleY = Math.min(mh * 0.65, area.height);
           const overlapX = Math.min(mx + mw, area.x + area.width) - Math.max(mx, area.x);
           const overlapY = Math.min(my + mh, area.y + area.height) - Math.max(my, area.y);
-          return overlapX >= minVisible && overlapY >= minVisible;
+          return overlapX >= minVisibleX && overlapY >= minVisibleY;
         });
-        if (mascotVisibleInAnyArea) return prev;
+        if (mascotCoreInteractiveInAnyArea) return prev;
 
         const target = areas
           .map(area => ({
@@ -874,8 +905,13 @@ export default function CompanionStage(props: CompanionStageProps) {
           position: { x: prev.position.x + dx, y: prev.position.y + dy },
         };
       });
-    }, 220);
-    return () => window.clearTimeout(timer);
+    };
+    const raf = window.requestAnimationFrame(rescueIfClipped);
+    const timer = window.setTimeout(rescueIfClipped, 220);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
   }, [viewportSize.width, viewportSize.height, sceneLayout.badgesAnchorHeight, isLayoutEditable, layoutPreparing, layoutLocked, baseRects.mascot]);
 
   const handleOffsetChange = (id: string, offset: LayoutOffset) => {
@@ -898,11 +934,167 @@ export default function CompanionStage(props: CompanionStageProps) {
       const minY = areas.length ? Math.min(...areas.map(a => a.y)) : 0;
       const maxX = areas.length ? Math.max(...areas.map(a => a.x + a.width)) : viewportSize.width;
       const maxY = areas.length ? Math.max(...areas.map(a => a.y + a.height)) : viewportSize.height;
-      const nextX = Math.min(maxX - 48, Math.max(minX + 48 - mw, x + dx));
-      const nextY = Math.min(maxY - 48, Math.max(minY + 48 - mh, y + dy));
+      // Keep the entire opaque clickable silhouette inside the Tauri WebView HWND:
+      // allow only outer transparent hair/skirt padding (~16% W / 10% H, capped at 48/44px)
+      // to touch the monitor edge, preventing the unclipped D3D11 stage from protruding
+      // onto an adjacent monitor outside WebView hit-test bounds.
+      const edgeMarginX = Math.min(mw * 0.16, 48);
+      const edgeMarginY = Math.min(mh * 0.10, 44);
+      const clampMinX = minX - edgeMarginX;
+      const clampMaxX = Math.max(clampMinX, maxX - mw + edgeMarginX);
+      const clampMinY = minY - edgeMarginY;
+      const clampMaxY = Math.max(clampMinY, maxY - mh + edgeMarginY);
+      const nextX = Math.min(clampMaxX, Math.max(clampMinX, x + dx));
+      const nextY = Math.min(clampMaxY, Math.max(clampMinY, y + dy));
       return { ...prev, position: { x: prev.position.x + nextX - x, y: prev.position.y + nextY - y } };
     });
   };
+
+  const applyMonitorArrivalPosition = useCallback(
+    (
+      nextWidth: number,
+      nextHeight: number,
+      desiredCenterCssX: number,
+      desiredCenterCssY: number,
+    ) => {
+      setViewportSize({ width: nextWidth, height: nextHeight });
+      setSceneLayout((prev) => {
+        const nextMascotBase = mascotBaseRect(nextWidth, nextHeight);
+        const offset = prev.offsets.mascot ?? { x: 0, y: 0 };
+        const mascotScale = normalizeLayoutScale(offset.scale);
+        const mw = nextMascotBase.width * mascotScale * prev.zoom;
+        const mh = nextMascotBase.height * mascotScale * prev.zoom;
+        const edgeMarginX = Math.min(mw * 0.16, 48);
+        const edgeMarginY = Math.min(mh * 0.10, 44);
+        const clampMinX = -edgeMarginX;
+        const clampMaxX = Math.max(clampMinX, nextWidth - mw + edgeMarginX);
+        const clampMinY = -edgeMarginY;
+        const clampMaxY = Math.max(clampMinY, nextHeight - mh + edgeMarginY);
+        const targetX = Math.min(clampMaxX, Math.max(clampMinX, desiredCenterCssX - mw * 0.5));
+        const targetY = Math.min(clampMaxY, Math.max(clampMinY, desiredCenterCssY - mh * 0.42));
+        const nextPosX =
+          targetX - nextWidth * (1 - prev.zoom) - (nextMascotBase.left + offset.x) * prev.zoom;
+        const nextPosY =
+          targetY - nextHeight * (1 - prev.zoom) - (nextMascotBase.top + offset.y) * prev.zoom;
+        return {
+          ...prev,
+          position: { x: nextPosX, y: nextPosY },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleDragPointerMove = useCallback(
+    (info: {
+      clientX: number;
+      clientY: number;
+      screenX: number;
+      screenY: number;
+      releaseDrag: () => void;
+    }) => {
+      if (
+        !isDesktop
+        || isLayoutEditable
+        || mascotOnlyCapture
+        || layoutLockedRef.current
+        || desktopGeometryChanging()
+        || monitorMigrationBusyRef.current
+      ) {
+        return;
+      }
+      const edgeThreshold = 32;
+      const outsideEdge =
+        info.clientX < -edgeThreshold
+        || info.clientX > viewportSize.width + edgeThreshold
+        || info.clientY < -edgeThreshold
+        || info.clientY > viewportSize.height + edgeThreshold;
+      if (!outsideEdge) return;
+
+      const now = Date.now();
+      if (now - lastMonitorMigrationMsRef.current < 700) return;
+      if (now - lastMonitorProbeMsRef.current < 80) return;
+      lastMonitorProbeMsRef.current = now;
+      monitorMigrationBusyRef.current = true;
+
+      void (async () => {
+        try {
+          const [px, py] = await commandBus.getPointerPosition();
+          const adjacent = await findAdjacentMonitorForCursor(px, py, 24);
+          if (!adjacent) return;
+          info.releaseDrag();
+          const result = await migrateCompanionToMonitor({
+            screenX: px,
+            screenY: py,
+            maximize: true,
+          });
+          lastMonitorMigrationMsRef.current = Date.now();
+          setMonitorCount(result.monitorCount);
+          const cursorCssX = (px - result.monitor.work_x) / result.dpr;
+          const cursorCssY = (py - result.monitor.work_y) / result.dpr;
+          applyMonitorArrivalPosition(
+            result.cssWidth,
+            result.cssHeight,
+            cursorCssX,
+            cursorCssY,
+          );
+        } catch (error) {
+          console.warn("Unable to migrate companion across monitors:", error);
+        } finally {
+          monitorMigrationBusyRef.current = false;
+        }
+      })();
+    },
+    [
+      applyMonitorArrivalPosition,
+      isDesktop,
+      isLayoutEditable,
+      mascotOnlyCapture,
+      viewportSize.height,
+      viewportSize.width,
+    ],
+  );
+
+  const handleSwitchMonitor = useCallback(async () => {
+    if (monitorMigrationBusyRef.current || desktopGeometryChanging()) return;
+    monitorMigrationBusyRef.current = true;
+    try {
+      const oldW = Math.max(viewportSize.width, 1);
+      const oldH = Math.max(viewportSize.height, 1);
+      const mascot = baseRects.mascot;
+      const offset = sceneLayout.offsets.mascot ?? { x: 0, y: 0 };
+      const mascotScale = normalizeLayoutScale(offset.scale);
+      const mw = mascot.width * mascotScale * sceneLayout.zoom;
+      const mh = mascot.height * mascotScale * sceneLayout.zoom;
+      const curX = oldW * (1 - sceneLayout.zoom) + sceneLayout.position.x + (mascot.left + offset.x) * sceneLayout.zoom;
+      const curY = oldH * (1 - sceneLayout.zoom) + sceneLayout.position.y + (mascot.top + offset.y) * sceneLayout.zoom;
+      const relX = Math.min(0.92, Math.max(0.08, (curX + mw * 0.5) / oldW));
+      const relY = Math.min(0.92, Math.max(0.08, (curY + mh * 0.42) / oldH));
+
+      const result = await switchToNextMonitor();
+      lastMonitorMigrationMsRef.current = Date.now();
+      setMonitorCount(result.monitorCount);
+      applyMonitorArrivalPosition(
+        result.cssWidth,
+        result.cssHeight,
+        relX * result.cssWidth,
+        relY * result.cssHeight,
+      );
+    } catch (error) {
+      setLayoutNotice(`无法切换屏幕：${String(error)}`);
+    } finally {
+      monitorMigrationBusyRef.current = false;
+    }
+  }, [
+    applyMonitorArrivalPosition,
+    baseRects.mascot,
+    sceneLayout.offsets.mascot,
+    sceneLayout.position.x,
+    sceneLayout.position.y,
+    sceneLayout.zoom,
+    viewportSize.height,
+    viewportSize.width,
+  ]);
   const enterLayout = async () => {
     if (layoutTransition.current || desktopGeometryChanging()) return;
     layoutTransition.current = true;
@@ -1101,6 +1293,17 @@ export default function CompanionStage(props: CompanionStageProps) {
             <span className="text-[#DFC086]" aria-hidden="true">✦</span>
             保存并锁定布局
           </button>
+          {monitorCount > 1 && (
+            <button
+              type="button"
+              onClick={() => void handleSwitchMonitor()}
+              style={{ fontFamily: "var(--font-display)" }}
+              title="将伊蕾娜移动到另一块显示器（也可直接拖过屏幕边缘自动切换）"
+              className="px-3 py-1.5 bg-[#261F31]/90 hover:bg-[#C4A265]/18 border border-[#C4A265]/34 hover:border-[#DFC086]/60 text-[#E6DFEE] hover:text-[#F6F1E7] text-xs tracking-[0.06em] rounded-full transition-all cursor-pointer active:scale-95"
+            >
+              切换屏幕
+            </button>
+          )}
           <WindowControls onQuit={onQuit} />
         </InteractiveSurface>
       )}
@@ -1226,6 +1429,7 @@ export default function CompanionStage(props: CompanionStageProps) {
                     y: (prev.offsets.mascot?.y ?? 0) + dy / prev.zoom,
                   } } }))
                 : isDesktop ? moveScene : undefined}
+              onDragPointerMove={mascotOnlyCapture || isLayoutEditable || !isDesktop ? undefined : handleDragPointerMove}
               onZoomBy={isLayoutEditable && !mascotOnlyCapture ? pixels => {
                 const delta = Math.max(-120, Math.min(120, pixels));
                 setSceneLayout(prev => withSceneScale(prev, prev.zoom * Math.exp(-delta * 0.002)));
