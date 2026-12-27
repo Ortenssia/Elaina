@@ -33,17 +33,60 @@ const CONSCIOUSNESS_MODES: ConsciousnessModeOption[] = [
     key: "living_mind_lite",
     label: "日常松弛",
     recommended: true,
-    summary: "~250 字 · 守住知情盲区与独立议程，日常不戏精。",
+    summary: "轻是论 · 按主要 NPC 独立建卡，提炼存在底色、知情诠释与当下动向，日常克制不戏精。",
   },
   {
     key: "living_mind_deep",
     label: "深度博弈",
-    summary: "~450 字 · 认知账本 / 潜台词摩擦 / 主体动机三卡联动。",
+    summary: "完整是论 · 按人物独立建卡（本质之是 / 在世诠释 / 为他面具 / 向未来生成）。",
   },
   {
     key: "universal",
     label: "通用 / RUBY",
     summary: "兼容通用侧写与卡内 / 外部 RUBY JSON 导入。",
+  },
+];
+
+const ONTOLOGY_PRESENCE_LABELS: Record<string, string> = {
+  present: "在场",
+  offstage: "离场演化",
+  latent: "潜在牵连",
+};
+
+const ONTOLOGY_AXES: Array<{
+  key: "coreBeing" | "situationalLens" | "beingForOthers" | "becoming";
+  label: string;
+  tag: string;
+  borderClass: string;
+  labelClass: string;
+}> = [
+  {
+    key: "coreBeing",
+    label: "本质之「是」",
+    tag: "稳定基底",
+    borderClass: "border-l-[#38487E]",
+    labelClass: "text-[#38487E]",
+  },
+  {
+    key: "situationalLens",
+    label: "在世诠释",
+    tag: "知情 · 滤镜",
+    borderClass: "border-l-[#B3863F]",
+    labelClass: "text-[#7A541C]",
+  },
+  {
+    key: "beingForOthers",
+    label: "为他面具",
+    tag: "表里 · 镜映",
+    borderClass: "border-l-[#9E3B49]",
+    labelClass: "text-[#7A2A34]",
+  },
+  {
+    key: "becoming",
+    label: "向未来生成",
+    tag: "动向 · 临界",
+    borderClass: "border-l-[#4F6D52]",
+    labelClass: "text-[#3B5940]",
   },
 ];
 
@@ -853,8 +896,13 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <h4 className="font-semibold text-[13.5px] text-[#2F231D] truncate">
-                            {entry.title || entry.outputKey}
+                            {entry.ontologyMind?.characterName || entry.title || entry.outputKey}
                           </h4>
+                          {entry.ontologyMind && (
+                            <span className="grimoire-stamp !py-0.5 !px-2 !text-[12px]">
+                              {ONTOLOGY_PRESENCE_LABELS[entry.ontologyMind.presence] ?? "在场"}
+                            </span>
+                          )}
                           <span className="grimoire-stamp indigo !py-0.5 !px-2 !text-[12px]">
                             {GROUP_LABELS[entry.group] ?? entry.group}
                           </span>
@@ -864,7 +912,7 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                             </span>
                           )}
                         </div>
-                        {keywords.length > 0 && (
+                        {!entry.ontologyMind && keywords.length > 0 && (
                           <div className="flex flex-wrap gap-1.5">
                             {keywords.map((kw) => (
                               <span
@@ -899,9 +947,34 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                       />
                     </div>
 
-                    <div className="whitespace-pre-wrap break-words font-serif text-[13px] leading-[1.75] text-[#3B2E24] select-text">
-                      {entry.content}
-                    </div>
+                    {entry.ontologyMind ? (
+                      <div className="space-y-2 select-text">
+                        {ONTOLOGY_AXES.map((axis) => {
+                          const val = entry.ontologyMind?.[axis.key]?.trim();
+                          if (!val) return null;
+                          return (
+                            <div
+                              key={`${entry.id}-${axis.key}`}
+                              className={`rounded-lg border border-[#E4D3B3] border-l-[3px] ${axis.borderClass} bg-[#FBF6EA] px-3 py-2 space-y-1`}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[12px]">
+                                <span className={`font-semibold ${axis.labelClass}`}>
+                                  {axis.label}
+                                </span>
+                                <span className="text-[#7D6A50]">{axis.tag}</span>
+                              </div>
+                              <div className="whitespace-pre-wrap break-words font-serif text-[13px] leading-[1.7] text-[#3B2E24]">
+                                {val}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="whitespace-pre-wrap break-words font-serif text-[13px] leading-[1.75] text-[#3B2E24] select-text">
+                        {entry.content}
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4D3B3] pt-2.5 text-[12px]">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -945,7 +1018,13 @@ export const TheaterPersonaAnalyzerPanel: React.FC<TheaterPersonaAnalyzerPanelPr
                         <button
                           type="button"
                           disabled={running || saving}
-                          onClick={() => void onRunAnalyzer(entry.taskId)}
+                          onClick={() =>
+                            void onRunAnalyzer(
+                              entry.taskId.startsWith("ontology_npc::")
+                                ? undefined
+                                : entry.taskId,
+                            )
+                          }
                           className="inline-flex items-center gap-1 rounded-full border border-[#D4C09B] bg-[#FBF6EA] px-2.5 py-0.5 text-[12px] font-medium text-[#5D4A35] transition-colors hover:border-[#9E3B49] hover:text-[#7A2A34] disabled:opacity-45 cursor-pointer"
                           title="重新推演该卡片对应的意识任务"
                         >

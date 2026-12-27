@@ -132,6 +132,434 @@ impl Default for TheaterPersonaAnalyzerConfig {
     }
 }
 
+/// Structured 4-axis philosophical Ontology（「是论」）profile for a single non-player character.
+///
+/// Separates stable existential ground (`core_being`) from dynamic situated interpretation
+/// (`situational_lens`), intersubjective mask/gaze tension (`being_for_others`), and ongoing
+/// trajectory/shift thresholds (`becoming`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterOntologyMind {
+    #[serde(default)]
+    pub character_name: String,
+    /// `"present"` (在场) | `"offstage"` (离场演化) | `"latent"` (潜在牵连)
+    #[serde(default)]
+    pub presence: String,
+    /// 1. 本质之「是」: stable existential anchor, identity core, and inner structural tension.
+    #[serde(default)]
+    pub core_being: String,
+    /// 2. 在世诠释: known facts, strict blind spots, and subjective meaning projection.
+    #[serde(default)]
+    pub situational_lens: String,
+    /// 3. 为他之「是」: social mask vs inner self, and how {{user}}/others' gaze reshapes selfhood.
+    #[serde(default)]
+    pub being_for_others: String,
+    /// 4. 向未来之「生成」: off-stage/ongoing projection, patience limit, and shift threshold.
+    #[serde(default)]
+    pub becoming: String,
+}
+
+impl TheaterOntologyMind {
+    pub fn has_any_axis(&self) -> bool {
+        !self.core_being.trim().is_empty()
+            || !self.situational_lens.trim().is_empty()
+            || !self.being_for_others.trim().is_empty()
+            || !self.becoming.trim().is_empty()
+    }
+}
+
+pub fn normalize_ontology_npc_key(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.trim().chars() {
+        if ch.is_whitespace()
+            || matches!(
+                ch,
+                '「' | '」' | '【' | '】' | '[' | ']' | '(' | ')' | '（' | '）' | '·' | '•' | ':' | '：'
+            )
+        {
+            continue;
+        }
+        for lc in ch.to_lowercase() {
+            out.push(lc);
+        }
+    }
+    out
+}
+
+pub fn normalize_ontology_presence(raw: &str) -> String {
+    let t = raw.trim().to_ascii_lowercase();
+    if t.contains("离场")
+        || t.contains("不在场")
+        || t.contains("暂离")
+        || t.contains("offstage")
+        || t.contains("off-stage")
+        || t.contains("absent")
+    {
+        "offstage".into()
+    } else if t.contains("潜在")
+        || t.contains("未出场")
+        || t.contains("暗线")
+        || t.contains("牵连")
+        || t.contains("latent")
+        || t.contains("distant")
+    {
+        "latent".into()
+    } else {
+        "present".into()
+    }
+}
+
+pub fn ontology_presence_label_zh(presence: &str) -> &'static str {
+    match presence.trim().to_ascii_lowercase().as_str() {
+        "offstage" => "离场演化",
+        "latent" => "潜在牵连",
+        _ => "在场",
+    }
+}
+
+/// Format a structured `TheaterOntologyMind` into clean readable text stored in `entry.content`
+/// (editable by the user in the Consciousness drawer).
+pub fn format_ontology_mind_body(m: &TheaterOntologyMind) -> String {
+    let mut lines = Vec::new();
+    if !m.core_being.trim().is_empty() {
+        lines.push(format!("【本质之是】\n{}", m.core_being.trim()));
+    }
+    if !m.situational_lens.trim().is_empty() {
+        lines.push(format!("【在世诠释】\n{}", m.situational_lens.trim()));
+    }
+    if !m.being_for_others.trim().is_empty() {
+        lines.push(format!("【为他面具】\n{}", m.being_for_others.trim()));
+    }
+    if !m.becoming.trim().is_empty() {
+        lines.push(format!("【向未来生成】\n{}", m.becoming.trim()));
+    }
+    lines.join("\n\n")
+}
+
+/// Format a structured `TheaterOntologyMind` into a concise, **zero-philosophy-jargon**
+/// performance directive for `@D2` system injection into the main RP model.
+pub fn format_ontology_mind_for_prompt(m: &TheaterOntologyMind) -> String {
+    let name = if m.character_name.trim().is_empty() {
+        "角色"
+    } else {
+        m.character_name.trim()
+    };
+    let presence = ontology_presence_label_zh(&m.presence);
+    let mut parts = vec![format!("[角色意识 · {name}（{presence}）]")];
+    if !m.core_being.trim().is_empty() {
+        parts.push(format!("- 内核底色：{}", m.core_being.trim()));
+    }
+    if !m.situational_lens.trim().is_empty() {
+        parts.push(format!("- 知情与诠释：{}", m.situational_lens.trim()));
+    }
+    if !m.being_for_others.trim().is_empty() {
+        parts.push(format!("- 表里面具：{}", m.being_for_others.trim()));
+    }
+    if !m.becoming.trim().is_empty() {
+        parts.push(format!("- 动向与底线：{}", m.becoming.trim()));
+    }
+    parts.join("\n")
+}
+
+fn clean_npc_heading_name(raw: &str) -> String {
+    let mut s = raw
+        .trim()
+        .trim_matches('=')
+        .trim_matches('#')
+        .trim_matches('*')
+        .trim();
+    for prefix in ["NPC:", "NPC：", "角色:", "角色：", "人物:", "人物："] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim();
+        }
+    }
+    s = s
+        .trim_start_matches(['【', '[', '「'])
+        .trim_end_matches(['】', ']', '」'])
+        .trim();
+    // Strip trailing parenthetical presence annotations like `江知予（离场演化）`.
+    if let Some((head, _)) = s.split_once('（') {
+        if !head.trim().is_empty() {
+            s = head.trim();
+        }
+    } else if let Some((head, _)) = s.split_once('(') {
+        if !head.trim().is_empty() {
+            s = head.trim();
+        }
+    }
+    s.to_string()
+}
+
+fn is_ontology_axis_heading_name(s: &str) -> bool {
+    let t = s.trim();
+    matches!(
+        t,
+        "在场状态"
+            | "状态"
+            | "本质之是"
+            | "本质之「是」"
+            | "本质锚点"
+            | "内核底色"
+            | "在世诠释"
+            | "在世之是"
+            | "知情与诠释"
+            | "知情边界"
+            | "为他面具"
+            | "为他之是"
+            | "为他之「是」"
+            | "表里面具"
+            | "向未来生成"
+            | "向未来之生成"
+            | "生成与动向"
+            | "动向与底线"
+            | "独立议程与耐心底线"
+    )
+}
+
+#[derive(Clone, Copy)]
+enum OntologyAxis {
+    Presence,
+    CoreBeing,
+    SituationalLens,
+    BeingForOthers,
+    Becoming,
+}
+
+fn match_ontology_axis_line(line: &str) -> Option<(OntologyAxis, String)> {
+    let stripped = line
+        .trim()
+        .trim_start_matches(['-', '*', '•', '·', '1', '2', '3', '4', '5'])
+        .trim_start_matches(['.', '、', ')'])
+        .trim();
+    if stripped.is_empty() {
+        return None;
+    }
+
+    let (raw_label, rest) = if let Some(inner_rest) = stripped.strip_prefix('[') {
+        let (lbl, tail) = inner_rest.split_once(']')?;
+        (lbl.trim(), tail.trim().trim_start_matches([':', '：']).trim())
+    } else if let Some(inner_rest) = stripped.strip_prefix('【') {
+        let (lbl, tail) = inner_rest.split_once('】')?;
+        (lbl.trim(), tail.trim().trim_start_matches([':', '：']).trim())
+    } else if let Some((lbl, tail)) = stripped.split_once('：') {
+        (lbl.trim_matches('*').trim(), tail.trim())
+    } else if let Some((lbl, tail)) = stripped.split_once(':') {
+        (lbl.trim_matches('*').trim(), tail.trim())
+    } else {
+        return None;
+    };
+
+    let axis = match raw_label {
+        "在场状态" | "出场状态" | "存在状态" | "状态" => OntologyAxis::Presence,
+        "本质之是" | "本质之「是」" | "本质锚点" | "存在基底" | "内核底色" | "核心底色" => {
+            OntologyAxis::CoreBeing
+        }
+        "在世诠释"
+        | "在世之是"
+        | "在世之「是」"
+        | "处境与诠释"
+        | "知情与诠释"
+        | "知情边界"
+        | "认知与诠释" => OntologyAxis::SituationalLens,
+        "为他面具" | "为他之是" | "为他之「是」" | "表里面具" | "关系镜映" | "他者镜映" => {
+            OntologyAxis::BeingForOthers
+        }
+        "向未来生成"
+        | "向未来之生成"
+        | "向未来之「生成」"
+        | "生成与动向"
+        | "动向与底线"
+        | "独立议程与耐心底线"
+        | "筹划与底线" => OntologyAxis::Becoming,
+        _ => return None,
+    };
+
+    Some((axis, rest.to_string()))
+}
+
+fn push_axis_text(slot: &mut String, text: &str) {
+    let t = text.trim();
+    if t.is_empty() {
+        return;
+    }
+    if slot.is_empty() {
+        slot.push_str(t);
+    } else {
+        slot.push('\n');
+        slot.push_str(t);
+    }
+}
+
+/// Parse a single edited dossier body back into a `TheaterOntologyMind` when axis labels are
+/// present (returns `None` if the user replaced the card with freeform prose).
+pub fn parse_single_ontology_mind_text(
+    character_name: &str,
+    default_presence: &str,
+    body: &str,
+) -> Option<TheaterOntologyMind> {
+    let mut mind = TheaterOntologyMind {
+        character_name: character_name.trim().to_string(),
+        presence: normalize_ontology_presence(default_presence),
+        ..Default::default()
+    };
+    let mut current_axis: Option<OntologyAxis> = None;
+    for raw_line in body.replace("\r\n", "\n").lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((axis, inline_val)) = match_ontology_axis_line(line) {
+            current_axis = Some(axis);
+            if !inline_val.is_empty() {
+                match axis {
+                    OntologyAxis::Presence => {
+                        mind.presence = normalize_ontology_presence(&inline_val);
+                    }
+                    OntologyAxis::CoreBeing => push_axis_text(&mut mind.core_being, &inline_val),
+                    OntologyAxis::SituationalLens => {
+                        push_axis_text(&mut mind.situational_lens, &inline_val)
+                    }
+                    OntologyAxis::BeingForOthers => {
+                        push_axis_text(&mut mind.being_for_others, &inline_val)
+                    }
+                    OntologyAxis::Becoming => push_axis_text(&mut mind.becoming, &inline_val),
+                }
+            }
+            continue;
+        }
+        if let Some(axis) = current_axis {
+            match axis {
+                OntologyAxis::Presence => mind.presence = normalize_ontology_presence(line),
+                OntologyAxis::CoreBeing => push_axis_text(&mut mind.core_being, line),
+                OntologyAxis::SituationalLens => push_axis_text(&mut mind.situational_lens, line),
+                OntologyAxis::BeingForOthers => push_axis_text(&mut mind.being_for_others, line),
+                OntologyAxis::Becoming => push_axis_text(&mut mind.becoming, line),
+            }
+        }
+    }
+    mind.has_any_axis().then_some(mind)
+}
+
+/// Parse per-NPC Ontology（「是论」）consciousness blocks delimited by `===NPC:<角色名>===`
+/// (with graceful fallback for top-level `【<角色名>】` / `### <角色名>` headings).
+///
+/// Hard-filters out any block targeting the human player (`player_name`), deduplicates by
+/// normalized NPC name, and ignores empty blocks.
+pub fn parse_ontology_npc_cards(raw: &str, player_name: &str) -> Vec<TheaterOntologyMind> {
+    let player_key = normalize_ontology_npc_key(player_name);
+    let normalized = raw.replace("\r\n", "\n");
+    let has_explicit_markers = normalized.contains("===NPC:") || normalized.contains("===NPC：");
+
+    let mut sections: Vec<(String, String, Vec<String>)> = Vec::new();
+    for raw_line in normalized.lines() {
+        let trimmed = raw_line.trim();
+        let mut new_npc_header: Option<(String, String)> = None;
+
+        if let Some(rest) = trimmed
+            .strip_prefix("===NPC:")
+            .or_else(|| trimmed.strip_prefix("===NPC："))
+        {
+            if let Some(inner) = rest.strip_suffix("===") {
+                let raw_inner = inner.trim();
+                let presence_hint = if raw_inner.contains('（') || raw_inner.contains('(') {
+                    raw_inner.to_string()
+                } else {
+                    String::new()
+                };
+                let name = clean_npc_heading_name(raw_inner);
+                if !name.is_empty() {
+                    new_npc_header = Some((name, presence_hint));
+                }
+            }
+        } else if !has_explicit_markers {
+            // Graceful fallback for `【角色名】` or `### 角色名` standalone section headings
+            if trimmed.starts_with('【')
+                && trimmed.ends_with('】')
+                && trimmed.chars().count() <= 24
+            {
+                let inner = trimmed.trim_start_matches('【').trim_end_matches('】').trim();
+                let name = clean_npc_heading_name(inner);
+                if !name.is_empty() && !is_ontology_axis_heading_name(&name) {
+                    new_npc_header = Some((name, inner.to_string()));
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("### ") {
+                let name = clean_npc_heading_name(rest);
+                if !name.is_empty()
+                    && name.chars().count() <= 20
+                    && !is_ontology_axis_heading_name(&name)
+                {
+                    new_npc_header = Some((name, rest.to_string()));
+                }
+            }
+        }
+
+        if let Some((name, presence_hint)) = new_npc_header {
+            sections.push((name, presence_hint, Vec::new()));
+            continue;
+        }
+        if let Some(last) = sections.last_mut() {
+            last.2.push(raw_line.to_string());
+        }
+    }
+
+    let mut out: Vec<TheaterOntologyMind> = Vec::new();
+    let mut index_by_key: BTreeMap<String, usize> = BTreeMap::new();
+
+    for (name, presence_hint, body_lines) in sections {
+        let npc_key = normalize_ontology_npc_key(&name);
+        if npc_key.is_empty() {
+            continue;
+        }
+        // Strictly reject human player (`{{user}}`) even if the sidecar LLM slipped.
+        if !player_key.is_empty()
+            && (npc_key == player_key
+                || name.eq_ignore_ascii_case("user")
+                || name == "玩家"
+                || name == "主角(玩家)")
+        {
+            continue;
+        }
+
+        let joined = body_lines.join("\n");
+        let parsed = parse_single_ontology_mind_text(
+            &name,
+            if presence_hint.is_empty() {
+                "present"
+            } else {
+                &presence_hint
+            },
+            &joined,
+        );
+        let Some(mind) = parsed else {
+            continue;
+        };
+
+        if let Some(&idx) = index_by_key.get(&npc_key) {
+            let existing = &mut out[idx];
+            if !mind.core_being.is_empty() {
+                existing.core_being = mind.core_being;
+            }
+            if !mind.situational_lens.is_empty() {
+                existing.situational_lens = mind.situational_lens;
+            }
+            if !mind.being_for_others.is_empty() {
+                existing.being_for_others = mind.being_for_others;
+            }
+            if !mind.becoming.is_empty() {
+                existing.becoming = mind.becoming;
+            }
+            if mind.presence != "present" {
+                existing.presence = mind.presence;
+            }
+        } else {
+            index_by_key.insert(npc_key, out.len());
+            out.push(mind);
+        }
+    }
+
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TheaterPersonaDossierEntry {
@@ -162,6 +590,9 @@ pub struct TheaterPersonaDossierEntry {
     pub source_node_id: Option<String>,
     #[serde(default)]
     pub sanitized_hits: u32,
+    /// Optional structured 4-axis Ontology（「是论」）profile for per-NPC consciousness cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ontology_mind: Option<TheaterOntologyMind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -224,8 +655,9 @@ pub fn default_universal_persona_analyzer_config() -> TheaterPersonaAnalyzerConf
     }
 }
 
-/// Built-in Living Mind Lite template (**「日常松弛」**): lightweight epistemic boundary +
-/// independent agency tracker (~180-360 chars across 1-3 NPCs) designed to keep everyday RP natural without drama bloat.
+/// Built-in Living Mind Lite template (**「日常松弛 · 轻是论」**): concise per-NPC ontology
+/// consciousness cards (core being anchor + situated epistemic lens + ongoing trajectory)
+/// designed to keep everyday RP grounded and natural without melodrama.
 pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfig {
     TheaterPersonaAnalyzerConfig {
         enabled_by_default: false,
@@ -238,7 +670,7 @@ pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         source_label: "living-mind-lite".into(),
         template_id: Some("living_mind_lite".into()),
         discipline_note: Some(
-            "严格遵守角色知情盲区，绝不提及、暗示或猜中角色未亲历的场外信息；日常互动保持松弛自然，不强造阴谋或过度戏剧化；尊重每位角色的独立作息、目标与耐心底线，拒绝客服式迎合。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作。"
+            "严守角色知情盲区，不泄露场外信息；日常互动保持松弛自然、不硬造阴谋；尊重各角色底色与耐心底线，拒绝客服式迎合。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁在正文里出现哲学或心理分析术语。"
                 .into(),
         ),
         format_protection: TheaterPersonaFormatProtection::default(),
@@ -249,12 +681,15 @@ pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
             cycle_positions: vec![2],
             prompt_key: String::new(),
             prompt_template: concat!(
-                "你是虚构互动小说的非玩家角色（NPC）心智归档员。请根据设定与最新增量剧情，仅为当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为核心；即使主角色刚暂离现场，只要仍是主线对象就必须继续追踪；若「{{char}}」是世界观/系统/群像卡名，则追踪当前最关键的 1~3 位具体 NPC）滚动覆盖重写一份精炼的《意识·日常松弛》笔记。\n",
-                "【严禁侧写玩家】「{{user}}」是由真人操控的玩家角色，严禁为「{{user}}」撰写知情边界、盲区、独立议程或耐心底线！\n",
-                "总字数控制在 180~360 字（每位 NPC 约 100~150 字），按「【角色名】」分段，每位只写以下两项：\n",
-                "1. 知情边界：列出该 NPC 的「已知事实」与「认知盲区（严禁提及或猜中）」——杜绝全知视角与场外信息泄漏；\n",
-                "2. 独立议程与耐心底线：记录该 NPC 此刻自己的正事/作息/真实兴致与耐心底线（反客服化、反无条件讨好），保持日常松弛节奏，严禁凭空编造阴谋、冲突或过度戏剧化。\n",
-                "硬约束：滚动覆盖旧内容，直陈客观状态，严禁复述台词、严禁抒情修辞或客套寒暄；若旧档案误写了玩家「{{user}}」，必须直接丢弃并改为追踪主要 NPC。"
+                "你是基于「是论（存在论）」的非玩家角色（NPC）意识建档器。请结合世界书/核心设定、编年史、记忆表与近期剧情，仅为当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为核心；即使主角色刚暂离现场也须保留追踪；若「{{char}}」为世界/系统/群像卡则追踪最核心的 1~3 位具体 NPC）各自建立独立意识卡。\n",
+                "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」建卡！\n",
+                "【严禁流水账复述】不要复述刚刚发生了什么事，而要推演「以她/他的存在底色，如何诠释这些事、眼下正往哪里演化」。\n",
+                "请严格按以下格式逐位输出（每位 NPC 约 140~200 字，按「【角色名】」思路独立分段，用 ===NPC:角色名=== 分隔）：\n",
+                "===NPC:角色名===\n",
+                "[在场状态] 在场 / 离场演化 / 潜在牵连\n",
+                "[本质之是] 从设定提炼的稳定核心底色、尊严/欲望锚点与内在裂隙（若既有档案已确立且无重大命运转折，保持稳定继承勿漂移）\n",
+                "[在世诠释] 已知：……｜盲区（严禁提及或猜中）：……｜意义投射：她以自身底色如何解读近期事件与「{{user}}」的态度\n",
+                "[向未来生成] 此刻或离场后的独立事务/真实兴致、耐心底线与日常松弛下的后续动向（严禁无故编造阴谋或过度戏剧化）"
             )
             .into(),
             output_key: "意识·日常松弛".into(),
@@ -272,8 +707,8 @@ pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
     }
 }
 
-/// Built-in Living Mind Deep template (**「深度博弈」**): 3-card structured consciousness ledger
-/// (epistemic boundaries, subtext friction, independent agency) tracking 1-3 major NPCs.
+/// Built-in Living Mind Deep template (**「深度博弈 · 完整是论」**): full 4-axis per-NPC
+/// ontology consciousness architecture (Core Being / Being-in-the-World / Being-for-Others / Becoming).
 pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfig {
     TheaterPersonaAnalyzerConfig {
         enabled_by_default: false,
@@ -286,7 +721,7 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
         source_label: "living-mind-deep".into(),
         template_id: Some("living_mind_deep".into()),
         discipline_note: Some(
-            "严格遵守角色认知盲区，严禁提及、暗指或猜中未知事实；潜台词与真实意图绝不可在对话中直接说破，须通过表面策略与至多一处细微非语言破绽间接流露；日常桥段保持松弛克制，禁止无故煽情或硬造戏剧冲突；尊重各角色的独立诉求与耐心底线。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作。"
+            "严守角色知情盲区；潜台词与表里落差绝不直白说破，仅借表面策略与至多一处克制微动作流露；日常克制不硬造冲突；尊重各角色独立诉求与底线。绝不替{{user}}决定台词、动作或心理，避免连续多轮重复相同的起手式、感官套话或微动作，严禁正文出现哲学分析腔。"
                 .into(),
         ),
         format_protection: TheaterPersonaFormatProtection::default(),
@@ -302,8 +737,8 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
                     "逐位只列三项：\n",
                     "- 已知事实：该 NPC 亲眼所见或已确凿得知的信息；\n",
                     "- 认知盲区（严禁提及或猜中）：场外发生或被隐瞒、该 NPC 绝不可能知晓的事实；\n",
-                    "- 主观误判：该 NPC 基于有限线索对「{{user}}」或局势产生的偏差推论。\n",
-                    "硬约束：直陈信息差，严禁复述台词或堆砌修辞；严禁为玩家「{{user}}」建档。"
+                    "- 主观误判与意义投射：该 NPC 基于自身底色对「{{user}}」或局势产生的偏差推论。\n",
+                    "硬约束：直陈信息差与认知滤镜，严禁复述流水账或堆砌修辞；严禁为玩家「{{user}}」建档。"
                 )
                 .into(),
                 output_key: "意识·认知账本".into(),
@@ -326,12 +761,10 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
                 prompt_key: String::new(),
                 prompt_template: concat!(
                     "请仅追踪当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为主；即使主角色刚暂离现场也须继续追踪；严禁侧写玩家「{{user}}」），按「【角色名】」分段滚动覆盖更新《意识·潜台词》（每位 NPC ≤130字，单卡总计约 150~300 字）。\n",
-                    "逐位只列五项：\n",
-                    "- 当下矛盾拉扯：该 NPC 此刻内心冲突的两端；\n",
-                    "- 自我合理化借口：该 NPC 说服自己所用的体面理由；\n",
-                    "- 真实意图：未说出口的真实诉求或试探；\n",
-                    "- 表面策略：准备在言行上呈现的态度与做法；\n",
-                    "- 唯一允许露出的细微非语言破绽：仅限一处极克制的微动作/停顿/视线变化。\n",
+                    "逐位聚焦「为他面具与表里落差」：\n",
+                    "- 本质与面具张力：角色对外维系的体面外壳与真实自处/隐秘诉求的裂隙；\n",
+                    "- 他者凝视反作用：「{{user}}」或他人态度如何动摇/加固其自我认同与防御借口；\n",
+                    "- 表面策略与唯一细微破绽：外显做法 + 至多一处极克制的非语言破绽。\n",
                     "硬约束：严禁写台词草稿，严禁空泛抒情或网文套话；严禁为玩家「{{user}}」建档。"
                 )
                 .into(),
@@ -355,10 +788,10 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
                 prompt_key: String::new(),
                 prompt_template: concat!(
                     "请仅追踪当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为主；即使主角色刚暂离现场也须继续追踪；严禁侧写玩家「{{user}}」），按「【角色名】」分段滚动覆盖更新《意识·主体动机》（每位 NPC ≤130字，单卡总计约 150~300 字）。\n",
-                    "逐位只列三项：\n",
-                    "- 独立诉求：该 NPC 独立于「{{user}}」之外的自身事务、利益或日程；\n",
-                    "- 耐心电量与不可逆底线：当前耐心余量、触发抽身/冷淡的阈值与不可退让原则；\n",
-                    "- 上位者或侵入者的动机衰减：如某方抽离、冷处理或不配合时，对方的控制感与兴致如何真实衰减或转向。\n",
+                    "逐位聚焦「向未来之生成」：\n",
+                    "- 离场/独立筹划：角色独立于「{{user}}」之外此刻正在推进的事务与内心发酵方向；\n",
+                    "- 耐心电量与转向临界点：当前耐心余量，及何种具体触发会击穿其自我叙事引发不可逆转向；\n",
+                    "- 动机衰减与控制感变化：当某方抽离、冷处理或不配合时，对方的控制感与兴致如何真实衰减或转向。\n",
                     "硬约束：保持克制客观，反对无条件顺从，也不强行激化矛盾；严禁为玩家「{{user}}」建档。"
                 )
                 .into(),
@@ -1044,5 +1477,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ontology_npc_card_parser_splits_npcs_excludes_player_and_formats_zero_jargon_d2() {
+        let raw = concat!(
+            "===NPC:龙傲天===\n",
+            "[在场状态] 在场\n",
+            "[本质之是] 玩家本应被过滤。\n",
+            "===NPC:江知予===\n",
+            "[在场状态] 离场演化\n",
+            "[本质之是] 以体面与冷静掌控外壳遮蔽隐秘控制欲与旧情执念。\n",
+            "[在世诠释] 已知：对方在烧烤摊冷淡回应。盲区：不知对方后续去向与真实心境。意义投射：将冷淡解读为刻意筑墙而非真正放手。\n",
+            "[为他面具] 维持漫不经心的偶遇姿态，绝不显露主动探听的意图。\n",
+            "[向未来生成] 驾车回程途中仍在反复推敲刚才的语气；若对方持续彻底冷处理，控制感将开始松动。\n",
+            "===NPC:沈清===\n",
+            "[在场状态] 潜在牵连\n",
+            "[本质之是] 擅长借旁观与调侃掩饰试探。\n",
+            "[向未来生成] 等待下一次同场观察双方反应。\n"
+        );
+        let cards = parse_ontology_npc_cards(raw, "龙傲天");
+        assert_eq!(cards.len(), 2, "human player must be filtered out");
+        assert_eq!(cards[0].character_name, "江知予");
+        assert_eq!(cards[0].presence, "offstage");
+        assert!(cards[0].core_being.contains("隐秘控制欲"));
+        assert!(cards[0].situational_lens.contains("意义投射"));
+        assert!(cards[0].being_for_others.contains("偶遇姿态"));
+        assert!(cards[0].becoming.contains("控制感"));
+
+        assert_eq!(cards[1].character_name, "沈清");
+        assert_eq!(cards[1].presence, "latent");
+
+        let d2 = format_ontology_mind_for_prompt(&cards[0]);
+        assert!(d2.contains("[角色意识 · 江知予（离场演化）]"));
+        assert!(d2.contains("- 内核底色："));
+        assert!(d2.contains("- 知情与诠释："));
+        assert!(d2.contains("- 表里面具："));
+        assert!(d2.contains("- 动向与底线："));
+        assert!(!d2.contains("本体论") && !d2.contains("意向性"));
+
+        // Round-trip edited body parsing preserves structured axes
+        let body = format_ontology_mind_body(&cards[0]);
+        let reparsed = parse_single_ontology_mind_text("江知予", "offstage", &body)
+            .expect("must reparse structured body");
+        assert_eq!(reparsed.core_being, cards[0].core_being);
+        assert_eq!(reparsed.becoming, cards[0].becoming);
     }
 }

@@ -33,6 +33,7 @@ import {
   GrimoireCheckbox,
 } from "../../Grimoire/GrimoireControls";
 import { Select } from "../../ui/select";
+import { confirmTheaterAction } from "../theaterConfirmStore";
 import {
   assetBadgeToneClass,
   classifyTheaterPreset,
@@ -231,15 +232,23 @@ export default function PresetsTab({
 
   const handleSelectPreset = (nextId: string) => {
     if (nextId === selectedPresetId) return;
+    const applySwitch = () => {
+      setExpandedPresetRegexId(null);
+      setPresetStorageDirty(false);
+      onSelectedPresetIdChange(nextId);
+    };
     if (presetDirtyRef.current || presetStorageDirty) {
-      const ok = window.confirm(
-        "当前叙事预设存在未保存的修改，切换预设将放弃这些修改。确定切换？",
-      );
-      if (!ok) return;
+      void confirmTheaterAction({
+        title: "放弃预设修改？",
+        message: "当前叙事预设存在未保存的修改，切换预设将放弃这些修改。确定切换？",
+        confirmLabel: "确定切换",
+        cancelLabel: "继续编辑",
+      }).then((ok) => {
+        if (ok) applySwitch();
+      });
+      return;
     }
-    setExpandedPresetRegexId(null);
-    setPresetStorageDirty(false);
-    onSelectedPresetIdChange(nextId);
+    applySwitch();
   };
 
   const isSelectedPresetHydrating = Boolean(

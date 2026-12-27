@@ -2850,6 +2850,7 @@ impl TheaterManager {
                     updated_at: now_ts,
                     source_node_id: Some(leaf_id.clone()),
                     sanitized_hits: 0,
+                    ontology_mind: None,
                 };
                 state.entries.push(entry);
                 id

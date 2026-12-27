@@ -43,6 +43,8 @@ import {
   type TheaterWorldbook,
 } from "../../Service/theaterApi";
 import { theaterPresetRuntimeHost } from "../../Service/theaterPresetRuntimeHost";
+import { confirmTheaterAction } from "./theaterConfirmStore";
+import { TheaterConfirmDialogHost } from "./overlays/TheaterConfirmDialogHost";
 import {
   THEATER_OPEN_GLOSS_TARGET_EVENT,
   type TheaterOpenGlossTargetDetail,
@@ -607,7 +609,9 @@ export default function TheaterWindow() {
     [],
   );
   const turnRunnerResetRef = useRef<() => void>(() => {});
-  const closeAllSubPanelsRef = useRef<(except?: TheaterSubPanelId) => boolean>(() => true);
+  const closeAllSubPanelsRef = useRef<
+    (except?: TheaterSubPanelId, onAfterConfirmed?: () => void) => boolean
+  >(() => true);
   const lastScrolledPageKeyRef = useRef<string>("");
   const lastScrolledBeatRef = useRef<number>(0);
   const pageFlipTimerRef = useRef<number | null>(null);
@@ -1905,16 +1909,8 @@ export default function TheaterWindow() {
     showNotice,
   });
 
-  const closeAllSubPanels = useCallback(
-    (except?: TheaterSubPanelId): boolean => {
-      if (
-        workshopOpen &&
-        except !== "workshop" &&
-        workshopDirtyRef.current &&
-        !window.confirm("写卡工坊有尚未保存的修改，确定放弃修改并切换面板吗？")
-      ) {
-        return false;
-      }
+  const closeAllSubPanelsImmediate = useCallback(
+    (except?: TheaterSubPanelId) => {
       if (except !== "workshop") {
         workshopDirtyRef.current = false;
         setWorkshopOpen(false);
@@ -1947,9 +1943,29 @@ export default function TheaterWindow() {
       setCloseLocalPopoversNonce((n) => n + 1);
       setContextMenu(null);
       setSelectionAnchor(null);
+    },
+    [setGalleryOpen, setCgStudioOpen],
+  );
+
+  const closeAllSubPanels = useCallback(
+    (except?: TheaterSubPanelId, onAfterConfirmed?: () => void): boolean => {
+      if (workshopOpen && except !== "workshop" && workshopDirtyRef.current) {
+        void confirmTheaterAction({
+          title: "离开写卡工坊？",
+          message: "写卡工坊有尚未保存的修改，确定放弃修改并切换面板吗？",
+          confirmLabel: "放弃并切换",
+          cancelLabel: "继续编辑",
+        }).then((ok) => {
+          if (!ok) return;
+          closeAllSubPanelsImmediate(except);
+          onAfterConfirmed?.();
+        });
+        return false;
+      }
+      closeAllSubPanelsImmediate(except);
       return true;
     },
-    [workshopOpen, setGalleryOpen, setCgStudioOpen],
+    [workshopOpen, closeAllSubPanelsImmediate],
   );
   closeAllSubPanelsRef.current = closeAllSubPanels;
 
@@ -4233,39 +4249,48 @@ export default function TheaterWindow() {
                                   : Boolean(openingPickerState);
 
       if (isCurrentlyOpen) {
-        if (
-          panel === "workshop" &&
-          workshopDirtyRef.current &&
-          !window.confirm("写卡工坊有尚未保存的修改，确定放弃修改并返回正页吗？")
-        ) {
+        if (panel === "workshop" && workshopDirtyRef.current) {
+          void confirmTheaterAction({
+            title: "离开写卡工坊？",
+            message: "写卡工坊有尚未保存的修改，确定放弃修改并返回正页吗？",
+            confirmLabel: "放弃并返回",
+            cancelLabel: "继续编辑",
+          }).then((ok) => {
+            if (!ok) return;
+            workshopDirtyRef.current = false;
+            closeAllSubPanelsImmediate();
+          });
           return;
         }
         if (panel === "workshop") workshopDirtyRef.current = false;
-        closeAllSubPanels();
+        closeAllSubPanelsImmediate();
         return;
       }
 
-      if (!closeAllSubPanels(panel)) return;
+      const openTargetPanel = () => {
+        if (panel === "drawer") setDrawerOpen(true);
+        else if (panel === "consciousness") setConsciousnessOpen(true);
+        else if (panel === "notes") {
+          if (branchChronicleStats.archiveRecommended) {
+            setNotesTab("chronicles");
+          }
+          setNotesOpen(true);
+        } else if (panel === "gallery") setGalleryOpen(true);
+        else if (panel === "codex") {
+          if (opts?.codexSection) setCodexInitialSection(opts.codexSection);
+          setCodexOpen(true);
+        } else if (panel === "workshop") setWorkshopOpen(true);
+        else if (panel === "branchTree") setBacklogOpen(true);
+        else if (panel === "presetTuning") setPresetTuningOpen(true);
+        else if (panel === "shortcutHelp") setShortcutsHelpOpen(true);
+        else if (panel === "wideStatus") setWideWidgetModalOpen(true);
+        else if (panel === "chapterJump") setChapterJumpOpen(true);
+        else if (panel === "cgStudio") setCgStudioOpen(true);
+        else if (panel === "sync") setSyncOpen(true);
+      };
 
-      if (panel === "drawer") setDrawerOpen(true);
-      else if (panel === "consciousness") setConsciousnessOpen(true);
-      else if (panel === "notes") {
-        if (branchChronicleStats.archiveRecommended) {
-          setNotesTab("chronicles");
-        }
-        setNotesOpen(true);
-      } else if (panel === "gallery") setGalleryOpen(true);
-      else if (panel === "codex") {
-        if (opts?.codexSection) setCodexInitialSection(opts.codexSection);
-        setCodexOpen(true);
-      } else if (panel === "workshop") setWorkshopOpen(true);
-      else if (panel === "branchTree") setBacklogOpen(true);
-      else if (panel === "presetTuning") setPresetTuningOpen(true);
-      else if (panel === "shortcutHelp") setShortcutsHelpOpen(true);
-      else if (panel === "wideStatus") setWideWidgetModalOpen(true);
-      else if (panel === "chapterJump") setChapterJumpOpen(true);
-      else if (panel === "cgStudio") setCgStudioOpen(true);
-      else if (panel === "sync") setSyncOpen(true);
+      if (!closeAllSubPanels(panel, openTargetPanel)) return;
+      openTargetPanel();
     },
     [
       backlogOpen,
@@ -4273,6 +4298,7 @@ export default function TheaterWindow() {
       cgStudioOpen,
       chapterJumpOpen,
       closeAllSubPanels,
+      closeAllSubPanelsImmediate,
       codexOpen,
       consciousnessOpen,
       drawerOpen,
@@ -6611,6 +6637,7 @@ export default function TheaterWindow() {
         onSyncCompleted={handleSyncCompleted}
       />
       </TheaterSharedStylesContext.Provider>
+      <TheaterConfirmDialogHost />
       </div>
     </div>
   );

@@ -1573,6 +1573,7 @@ async fn phase2c_branch_ab_isolation_and_mid_session_worldbook_hot_update() {
             updated_at: 1_735_200_000,
             source_node_id: Some(node_id.into()),
             sanitized_hits: 0,
+            ontology_mind: None,
         }],
         task_bookmarks: BTreeMap::new(),
         last_run_at: Some(1_735_200_000),
@@ -2979,6 +2980,7 @@ async fn phase3b_s4_player_concealment_fork_and_turn8_reload() {
         updated_at: 2100,
         source_node_id: Some("node_21a".into()),
         sanitized_hits: 0,
+        ontology_mind: None,
     });
     let mut pd_b = TheaterBranchPersonaState::default();
     pd_b.entries.push(TheaterPersonaDossierEntry {
@@ -2996,6 +2998,7 @@ async fn phase3b_s4_player_concealment_fork_and_turn8_reload() {
         updated_at: 2150,
         source_node_id: Some("node_21b".into()),
         sanitized_hits: 0,
+        ontology_mind: None,
     });
     sess.set_branch_persona_state("node_21a", pd_a);
     sess.set_branch_persona_state("node_21b", pd_b);

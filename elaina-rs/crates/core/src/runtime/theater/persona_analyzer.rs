@@ -9,19 +9,31 @@ use super::*;
 
 pub use crate::domain::stage::{
     apply_format_protection, default_universal_persona_analyzer_config,
-    extract_ruby_analyzer_from_card_data, living_mind_deep_persona_analyzer_config,
-    living_mind_lite_persona_analyzer_config, parse_ruby_analyzer_json,
-    parse_ruby_analyzer_json_str, persona_analyzer_config_by_template,
-    resolve_effective_discipline_note, sanitize_persona_cliches, TheaterBranchPersonaState,
+    extract_ruby_analyzer_from_card_data, format_ontology_mind_body,
+    format_ontology_mind_for_prompt, living_mind_deep_persona_analyzer_config,
+    living_mind_lite_persona_analyzer_config, normalize_ontology_npc_key,
+    normalize_ontology_presence, parse_ontology_npc_cards, parse_ruby_analyzer_json,
+    parse_ruby_analyzer_json_str, parse_single_ontology_mind_text,
+    persona_analyzer_config_by_template, resolve_effective_discipline_note,
+    sanitize_persona_cliches, TheaterBranchPersonaState, TheaterOntologyMind,
     TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry,
     TheaterPersonaFormatProtection,
 };
 
 const MAX_INCREMENTAL_FLOORS: usize = 20;
+const MIN_RECENT_CONTEXT_FLOORS: usize = 4;
 const MAX_INCREMENTAL_CHARS: usize = 14_000;
+const MAX_PERSONA_LORE_CONTEXT_CHARS: usize = 4_200;
+const MAX_PERSONA_MEMORY_CONTEXT_CHARS: usize = 2_400;
 const CONSCIOUSNESS_STREAM_TIMEOUT_SECS: u64 = 75;
 const NEUTRAL_LITERARY_ANALYSIS_FRAMING: &str = "以下为虚构交互小说的后台角色状态客观归档任务，仅输出简洁客观的结构化角色认知与动机笔记，严禁输出露骨内容或客套寒暄。";
 const DEEP_COMBINED_TASK_IDS: &[&str] = &["mind_epistemic", "mind_subtext", "mind_agency"];
+const LEGACY_BUILTIN_CONSCIOUSNESS_TASK_IDS: &[&str] = &[
+    "mind_lite_boundary",
+    "mind_epistemic",
+    "mind_subtext",
+    "mind_agency",
+];
 
 fn unix_now_secs() -> u64 {
     Utc::now().timestamp().max(0) as u64
@@ -223,7 +235,12 @@ pub(crate) fn clean_turn_for_persona_analysis(
         .join("\n")
 }
 
-/// Collect ONLY incremental active-branch turns strictly after `bookmark_node_id` (capped at 20 floors).
+/// Collect active-branch turns for persona/consciousness analysis:
+/// - Returns empty if `bookmark_node_id` already points at the final node (no new turns).
+/// - Guarantees at least `MIN_RECENT_CONTEXT_FLOORS` (4) recent turns when available so periodic
+///   `cycle=2` runs still retain smooth causal continuity instead of a single isolated turn.
+/// - Scans **newest-to-oldest** up to `MAX_INCREMENTAL_CHARS` (14,000) and reverses back to
+///   chronological order so long sessions NEVER drop the latest turns on manual re-runs.
 pub(crate) fn collect_incremental_branch_turns<N: std::borrow::Borrow<TheaterStoryNode>>(
     branch_nodes: &[N],
     bookmark_node_id: Option<&str>,
@@ -232,18 +249,23 @@ pub(crate) fn collect_incremental_branch_turns<N: std::borrow::Borrow<TheaterSto
     card_name: &str,
     persona_name: &str,
 ) -> Vec<String> {
-    let start_idx = bookmark_node_id
+    let raw_start_idx = bookmark_node_id
         .and_then(|bm| branch_nodes.iter().position(|n| n.borrow().id == bm))
         .map(|i| i + 1)
         .unwrap_or(0);
-    let slice = &branch_nodes[start_idx.min(branch_nodes.len())..];
+    if raw_start_idx >= branch_nodes.len() {
+        return Vec::new();
+    }
+    let min_window_start = branch_nodes.len().saturating_sub(MIN_RECENT_CONTEXT_FLOORS);
+    let start_idx = raw_start_idx.min(min_window_start);
+    let slice = &branch_nodes[start_idx..];
     let window_start = slice.len().saturating_sub(MAX_INCREMENTAL_FLOORS);
     let windowed = &slice[window_start..];
     let floor_base = start_idx + window_start;
 
-    let mut excerpts = Vec::new();
+    let mut rev_excerpts = Vec::new();
     let mut used_chars = 0usize;
-    for (rel_idx, node_entry) in windowed.iter().enumerate() {
+    for (rel_idx, node_entry) in windowed.iter().enumerate().rev() {
         let node = node_entry.borrow();
         let floor_no = floor_base + rel_idx + 1;
         let mut block_parts = Vec::new();
@@ -279,13 +301,276 @@ pub(crate) fn collect_incremental_branch_turns<N: std::borrow::Borrow<TheaterSto
         }
         let combined = block_parts.join("\n");
         let len = combined.chars().count();
-        if !excerpts.is_empty() && used_chars + len > MAX_INCREMENTAL_CHARS {
+        if !rev_excerpts.is_empty() && used_chars + len > MAX_INCREMENTAL_CHARS {
             break;
         }
         used_chars += len;
-        excerpts.push(combined);
+        rev_excerpts.push(combined);
     }
-    excerpts
+    rev_excerpts.reverse();
+    rev_excerpts
+}
+
+fn is_lore_entry_meta_or_ui_noise(name: &str, raw_content: &str) -> bool {
+    let name_lc = name.trim().to_ascii_lowercase();
+    let content_lc = raw_content.to_ascii_lowercase();
+    const NOISE_NAME_SUBSTRS: &[&str] = &[
+        "输出格式",
+        "输出协议",
+        "正文协议",
+        "状态栏",
+        "变量更新",
+        "变量规则",
+        "格式规范",
+        "前端",
+        "美化",
+        "排版",
+        "文风",
+        "字数",
+        "行动选项",
+        "小总结",
+        "猫猫留言",
+        "思维链",
+        "写作准则",
+        "文风准则",
+        "演绎准则",
+        "cot",
+        "statusplaceholder",
+        "updatevariable",
+        "json patch",
+        "mvu",
+        "initvar",
+        "html",
+        "css",
+        "regex",
+        "脚本",
+    ];
+    if NOISE_NAME_SUBSTRS.iter().any(|kw| name_lc.contains(kw)) {
+        return true;
+    }
+    const NOISE_CONTENT_SUBSTRS: &[&str] = &[
+        "<statusplaceholderimpl",
+        "<updatevariable",
+        "<globalupdatevariable",
+        "<memorytableupdate",
+        "json patch",
+        "_.set(",
+        "_.assign(",
+        "document.queryselector",
+        "window.addeventlistener",
+        "<!doctype html",
+    ];
+    NOISE_CONTENT_SUBSTRS
+        .iter()
+        .any(|kw| content_lc.contains(kw))
+}
+
+fn clean_lore_entry_for_persona(raw: &str) -> String {
+    let mut text = raw.replace("\r\n", "\n");
+    for tag in ["style", "script", "iframe", "svg"] {
+        text = strip_paired_tag_blocks(&text, tag);
+    }
+    text = strip_html_tags_plain(&text);
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Extract grounded character/world lore from `card.lorebook` and attached `worldbooks`
+/// (filtering out HTML/CSS/variable/format noise) so cards whose entire character bios live
+/// in worldbook entries (60+ of 113 cards, e.g. `江知予`) give the Consciousness engine real
+/// character grounding instead of flying blind.
+pub(crate) fn build_character_lore_context(
+    card: &CharacterCard,
+    worldbooks: &[Worldbook],
+    recent_turns: &[String],
+    max_chars: usize,
+) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let scan_lc = recent_turns.join("\n").to_ascii_lowercase();
+    let entry_matches_recent = |e: &LorebookEntry| -> bool {
+        if scan_lc.is_empty() {
+            return false;
+        }
+        e.keys.iter().any(|k| {
+            let klc = k.trim().to_ascii_lowercase();
+            !klc.is_empty() && scan_lc.contains(&klc)
+        })
+    };
+
+    let mut candidates: Vec<(u8, String, String)> = Vec::new();
+    for entry in &card.lorebook {
+        if !entry.enabled || is_lore_entry_meta_or_ui_noise(&entry.name, &entry.content) {
+            continue;
+        }
+        let cleaned = clean_lore_entry_for_persona(&entry.content);
+        if cleaned.is_empty() {
+            continue;
+        }
+        let tier = if entry.constant {
+            0
+        } else if entry_matches_recent(entry) {
+            1
+        } else {
+            4
+        };
+        candidates.push((tier, entry.name.trim().to_string(), cleaned));
+    }
+    for wb in worldbooks {
+        for entry in &wb.entries {
+            if !entry.enabled || is_lore_entry_meta_or_ui_noise(&entry.name, &entry.content) {
+                continue;
+            }
+            let cleaned = clean_lore_entry_for_persona(&entry.content);
+            if cleaned.is_empty() {
+                continue;
+            }
+            let tier = if entry.constant {
+                2
+            } else if entry_matches_recent(entry) {
+                3
+            } else {
+                continue;
+            };
+            candidates.push((tier, entry.name.trim().to_string(), cleaned));
+        }
+    }
+
+    candidates.sort_by_key(|(tier, _, _)| *tier);
+
+    let mut out_parts = Vec::new();
+    let mut seen_prefixes = std::collections::HashSet::new();
+    let mut used_chars = 0usize;
+    for (_, name, body) in candidates {
+        let dedup_key: String = body.chars().take(48).collect();
+        if !seen_prefixes.insert(dedup_key) {
+            continue;
+        }
+        let heading = if name.is_empty() {
+            "设定条目".to_string()
+        } else {
+            name
+        };
+        let remaining = max_chars.saturating_sub(used_chars);
+        if remaining < 80 {
+            break;
+        }
+        let per_entry_cap = remaining.min(1200);
+        let body_trimmed: String = if body.chars().count() > per_entry_cap {
+            let mut s: String = body.chars().take(per_entry_cap.saturating_sub(1)).collect();
+            s.push('…');
+            s
+        } else {
+            body
+        };
+        let block = format!("[{heading}]\n{body_trimmed}");
+        let len = block.chars().count() + 2;
+        used_chars += len;
+        out_parts.push(block);
+    }
+    out_parts.join("\n\n")
+}
+
+/// Extract active-branch Chronicles, Story Summary, and non-empty Memory Table rows so
+/// Consciousness inference reasons across long-range story causality & relationships.
+pub(crate) fn build_story_memory_context<N: std::borrow::Borrow<TheaterStoryNode>>(
+    session: &TheaterSession,
+    leaf_id: Option<&str>,
+    branch_nodes: &[N],
+    max_chars: usize,
+) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let path_ids: std::collections::HashSet<&str> =
+        branch_nodes.iter().map(|n| n.borrow().id.as_str()).collect();
+
+    let mut sections = Vec::new();
+    let mut used = 0usize;
+
+    let mut chronicle_lines = Vec::new();
+    for ch in session.chronicles.iter().rev() {
+        if !ch.enabled || ch.content.trim().is_empty() {
+            continue;
+        }
+        let on_branch = ch.covered_node_ids.is_empty()
+            || ch
+                .covered_node_ids
+                .iter()
+                .any(|nid| path_ids.contains(nid.as_str()));
+        if !on_branch {
+            continue;
+        }
+        let range = if ch.start_chapter > 0 && ch.end_chapter >= ch.start_chapter {
+            format!("第{}~{}幕 · ", ch.start_chapter, ch.end_chapter)
+        } else {
+            String::new()
+        };
+        let title = if ch.title.trim().is_empty() {
+            "卷宗"
+        } else {
+            ch.title.trim()
+        };
+        chronicle_lines.push(format!("- [{range}{title}] {}", ch.content.trim()));
+        if chronicle_lines.len() >= 4 {
+            break;
+        }
+    }
+    chronicle_lines.reverse();
+    if !chronicle_lines.is_empty() {
+        let block = format!("【编年史前情】\n{}", chronicle_lines.join("\n"));
+        let capped: String = block.chars().take(max_chars / 2).collect();
+        used += capped.chars().count();
+        sections.push(capped);
+    }
+
+    let summary = session.resolve_branch_story_summary(leaf_id);
+    if !summary.trim().is_empty() && used + 80 < max_chars {
+        let cap = (max_chars - used).min(700);
+        let snippet: String = summary.trim().chars().take(cap).collect();
+        let block = format!("【前情摘要】\n{snippet}");
+        used += block.chars().count();
+        sections.push(block);
+    }
+
+    let tables = session.resolve_branch_memory_tables(leaf_id);
+    if !tables.is_empty() && used + 80 < max_chars {
+        let mut table_lines = Vec::new();
+        for tbl in &tables {
+            let non_empty_rows: Vec<&Vec<String>> = tbl
+                .rows
+                .iter()
+                .filter(|r| r.iter().any(|c| !c.trim().is_empty()))
+                .collect();
+            if non_empty_rows.is_empty() {
+                continue;
+            }
+            let cols = tbl.columns.join(" | ");
+            let mut chunk = format!("[记忆表 · {}] ({cols})", tbl.name.trim());
+            for row in non_empty_rows.iter().rev().take(8).rev() {
+                let line = row
+                    .iter()
+                    .map(|c| c.trim())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                chunk.push('\n');
+                chunk.push_str("- ");
+                chunk.push_str(&line);
+            }
+            table_lines.push(chunk);
+        }
+        if !table_lines.is_empty() {
+            let remaining = max_chars.saturating_sub(used);
+            let body: String = table_lines.join("\n").chars().take(remaining).collect();
+            sections.push(format!("【当前分支记忆表】\n{body}"));
+        }
+    }
+
+    sections.join("\n\n")
 }
 
 fn resolve_task_prompt_template(
@@ -360,6 +645,7 @@ fn build_role_identity_section(card_name: &str, user_name: &str) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_persona_analyzer_messages(
     config: &TheaterPersonaAnalyzerConfig,
     task: &TheaterPersonaAnalyzerTask,
@@ -369,6 +655,8 @@ fn build_persona_analyzer_messages(
     branch_state: &TheaterBranchPersonaState,
     latest_stat_data: Option<&Value>,
     commitments_summary: &str,
+    lore_context: &str,
+    memory_context: &str,
     incremental_turns: &[String],
 ) -> Vec<Value> {
     let mut prompt = resolve_task_prompt_template(task, card, worldbooks);
@@ -410,6 +698,18 @@ fn build_persona_analyzer_messages(
     if !card.personality.trim().is_empty() {
         let pers: String = card.personality.chars().take(800).collect();
         user_sections.push(format!("### 性格基线\n{}", pers.trim()));
+    }
+    if !lore_context.trim().is_empty() {
+        user_sections.push(format!(
+            "### 角色与世界书设定（核心底色与配角来源）\n{}",
+            lore_context.trim()
+        ));
+    }
+    if !memory_context.trim().is_empty() {
+        user_sections.push(format!(
+            "### 客观前情与记忆台账（编年史 & 记忆表 — 用于跨幕因果推演，严禁流水账复述）\n{}",
+            memory_context.trim()
+        ));
     }
     if task.read_chat_vars {
         if let Some(stat) = latest_stat_data {
@@ -536,7 +836,9 @@ pub(crate) fn build_persona_dossier_lorebook_hits(
         } else {
             entry.title.trim()
         };
-        let formatted_content = if header.is_empty() {
+        let formatted_content = if let Some(ref mind) = entry.ontology_mind {
+            format_ontology_mind_for_prompt(mind)
+        } else if header.is_empty() {
             entry.content.trim().to_string()
         } else {
             format!("[动态人设档案 · {header}]\n{}", entry.content.trim())
@@ -637,6 +939,145 @@ pub(crate) fn parse_combined_consciousness_cards(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_ontology_analyzer_messages(
+    config: &TheaterPersonaAnalyzerConfig,
+    is_deep: bool,
+    card: &CharacterCard,
+    persona: &UserPersona,
+    branch_state: &TheaterBranchPersonaState,
+    latest_stat_data: Option<&Value>,
+    commitments_summary: &str,
+    lore_context: &str,
+    memory_context: &str,
+    incremental_turns: &[String],
+) -> Vec<Value> {
+    let mode_spec = if is_deep {
+        concat!(
+            "【是论（存在论）四维意识建档 · 深度模式】\n",
+            "不要写“刚刚发生了什么”的事件摘要！请以存在论视角，为当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC）各自建立独立意识卡，每位 NPC 约 200~280 字：\n",
+            "1. [本质之是]（稳定基底）：从世界书/角色设定与长期经历提炼的核心本性、尊严/欲望锚点与内在结构性裂隙。若「既有档案」中该角色已确立本质且无重大命运转折，保持稳定继承勿漂移。\n",
+            "2. [在世诠释]（认知滤镜）：列出「已知」「盲区（严禁提及或猜中）」以及「意义投射」——同样的客观事件，在她/他自己的底色滤镜下意味着什么、产生了什么偏差解读。\n",
+            "3. [为他面具]（关系镜映）：对外维系的面具与真实自处的落差；玩家或他者的态度（冷处理/顺从/揭穿/试探）如何反过来动摇或加固其自我认同，及至多一处极克制的细微非语言破绽。\n",
+            "4. [向未来生成]（持续筹划与临界点）：哪怕本幕已暂离现场，她/他独立于玩家之外此刻正在推进什么、内心往哪个方向发酵，耐心余量与何种具体触发会击穿其自我叙事引发不可逆转向。"
+        )
+    } else {
+        concat!(
+            "【是论（存在论）意识建档 · 日常松弛模式】\n",
+            "不要写“刚刚发生了什么”的流水账复述！请以精炼存在论视角，为当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC）各自建立独立意识卡，每位 NPC 约 140~200 字，保持日常松弛、绝不凭空编造阴谋或过度戏剧化：\n",
+            "1. [本质之是]（稳定基底）：从世界书/角色设定提炼的核心底色、尊严/兴致锚点与自我叙事；若既有档案已确立且无重大转折则保持稳定继承。\n",
+            "2. [在世诠释]（知情边界与意义投射）：列出「已知」「盲区（严禁提及或猜中）」及她/他基于自身底色对近期互动的真实解读。\n",
+            "3. [向未来生成]（独立议程与底线）：此刻或离场后的自身正事、真实兴致、耐心底线与日常节奏下的后续动向（反客服化、反无条件讨好）。\n",
+            "（如有明显的表里落差，可简要补写 [为他面具] 一行；若日常坦率则可省略。）"
+        )
+    };
+
+    let format_contract = concat!(
+        "【输出格式硬约束】\n",
+        "严格按以下格式逐位输出每个主要 NPC（1~3 位），禁止输出开场白、总结、思考过程或哲学学术腔，用具体平实的心理与行动事实表达：\n",
+        "===NPC:角色名===\n",
+        "[在场状态] 在场 / 离场演化 / 潜在牵连\n",
+        "[本质之是] ……\n",
+        "[在世诠释] ……\n",
+        "[为他面具] ……\n",
+        "[向未来生成] ……"
+    );
+
+    let mut sys_parts = vec![
+        NEUTRAL_LITERARY_ANALYSIS_FRAMING.to_string(),
+        mode_spec.to_string(),
+        build_npc_target_discipline_block(&card.name, &persona.name),
+        format_contract.to_string(),
+    ];
+    if config.sanitize_cliches {
+        sys_parts.push(
+            "【语言约束】直陈人物内核、认知滤镜与动向事实；严禁在内容中出现“本体论/意向性/他者凝视/存在主义”等学术黑话，也严禁堆砌感官修辞、抒情比喻或“情感账户/心弦/涟漪”等套话。".into(),
+        );
+    }
+
+    let mut user_sections = vec![build_role_identity_section(&card.name, &persona.name)];
+    let card_desc: String = card.description.chars().take(2400).collect();
+    if !card_desc.trim().is_empty() {
+        user_sections.push(format!("### 角色核心设定（{}）\n{}", card.name, card_desc.trim()));
+    }
+    if !card.personality.trim().is_empty() {
+        let pers: String = card.personality.chars().take(800).collect();
+        user_sections.push(format!("### 性格基线\n{}", pers.trim()));
+    }
+    if !lore_context.trim().is_empty() {
+        user_sections.push(format!(
+            "### 角色与世界书设定（核心底色与主要配角来源）\n{}",
+            lore_context.trim()
+        ));
+    }
+    if !memory_context.trim().is_empty() {
+        user_sections.push(format!(
+            "### 客观前情与记忆台账（编年史 & 记忆表 — 用于跨幕因果推演，严禁流水账复述）\n{}",
+            memory_context.trim()
+        ));
+    }
+    if let Some(stat) = latest_stat_data {
+        if let Ok(pretty) = serde_json::to_string(stat) {
+            let capped: String = pretty.chars().take(1800).collect();
+            if !capped.trim().is_empty() && capped != "{}" {
+                user_sections.push(format!(
+                    "### 当前分支状态变量 (statData)\n```json\n{capped}\n```"
+                ));
+            }
+        }
+    }
+    if !commitments_summary.trim().is_empty() {
+        let bounded: String = commitments_summary
+            .trim()
+            .chars()
+            .take(MAX_PERSONA_COMMITMENT_SUMMARY_CHARS)
+            .collect();
+        user_sections.push(format!(
+            "### 当前权威约定与角色认知台账（只读参考，请勿与之矛盾）\n{bounded}"
+        ));
+    }
+
+    let player_key = normalize_ontology_npc_key(&persona.name);
+    let mut prev_npc_blocks = Vec::new();
+    for entry in &branch_state.entries {
+        if let Some(ref mind) = entry.ontology_mind {
+            let npc_key = normalize_ontology_npc_key(&mind.character_name);
+            if !player_key.is_empty() && npc_key == player_key {
+                continue;
+            }
+            let body = format_ontology_mind_body(mind);
+            if !body.is_empty() {
+                prev_npc_blocks.push(format!(
+                    "===NPC:{}===\n[在场状态] {}\n{}",
+                    mind.character_name,
+                    crate::domain::stage::persona_analyzer::ontology_presence_label_zh(
+                        &mind.presence
+                    ),
+                    body
+                ));
+            }
+        }
+    }
+    if !prev_npc_blocks.is_empty() {
+        user_sections.push(format!(
+            "### 既有角色「是论」意识档案（其中「本质之是」为稳定底色，非重大命运转折请继承勿漂移；其余维度随最新剧情演进）\n{}",
+            prev_npc_blocks.join("\n\n")
+        ));
+    }
+
+    user_sections.push(format!(
+        "### 近期剧情（共 {} 幕）\n{}",
+        incremental_turns.len(),
+        incremental_turns.join("\n\n")
+    ));
+
+    vec![
+        json!({ "role": "system", "content": sys_parts.join("\n\n") }),
+        json!({ "role": "user", "content": user_sections.join("\n\n") }),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_combined_deep_analyzer_messages(
     config: &TheaterPersonaAnalyzerConfig,
     deep_tasks: &[TheaterPersonaAnalyzerTask],
@@ -646,6 +1087,8 @@ fn build_combined_deep_analyzer_messages(
     branch_state: &TheaterBranchPersonaState,
     latest_stat_data: Option<&Value>,
     commitments_summary: &str,
+    lore_context: &str,
+    memory_context: &str,
     incremental_turns: &[String],
 ) -> Vec<Value> {
     let mut sys_parts = vec![
@@ -686,6 +1129,18 @@ fn build_combined_deep_analyzer_messages(
     if !card.personality.trim().is_empty() {
         let pers: String = card.personality.chars().take(800).collect();
         user_sections.push(format!("### 性格基线\n{}", pers.trim()));
+    }
+    if !lore_context.trim().is_empty() {
+        user_sections.push(format!(
+            "### 角色与世界书设定（核心底色与配角来源）\n{}",
+            lore_context.trim()
+        ));
+    }
+    if !memory_context.trim().is_empty() {
+        user_sections.push(format!(
+            "### 客观前情与记忆台账（编年史 & 记忆表 — 用于跨幕因果推演，严禁流水账复述）\n{}",
+            memory_context.trim()
+        ));
     }
     if deep_tasks.iter().any(|t| t.read_chat_vars) {
         if let Some(stat) = latest_stat_data {
@@ -1019,9 +1474,26 @@ impl TheaterManager {
                         })?;
                     if let Some(t) = title {
                         entry.title = t.trim().to_string();
+                        if let Some(ref mut mind) = entry.ontology_mind {
+                            if !entry.title.is_empty() {
+                                mind.character_name = entry.title.clone();
+                            }
+                        }
                     }
                     if let Some(c) = content {
                         entry.content = c;
+                        if let Some(prev_mind) = entry.ontology_mind.as_ref() {
+                            let char_name = if entry.title.trim().is_empty() {
+                                prev_mind.character_name.as_str()
+                            } else {
+                                entry.title.trim()
+                            };
+                            entry.ontology_mind = parse_single_ontology_mind_text(
+                                char_name,
+                                &prev_mind.presence,
+                                &entry.content,
+                            );
+                        }
                     }
                     if let Some(g) = group {
                         let normalized = match g.trim().to_ascii_lowercase().as_str() {
@@ -1271,6 +1743,7 @@ impl TheaterManager {
             resolved_leaf_id,
             None,
             updated_entries,
+            &[],
             completed_bookmarks,
             latest_run_ts,
             last_error,
@@ -1284,6 +1757,7 @@ impl TheaterManager {
         resolved_leaf_id: &str,
         expected_source_fingerprint: Option<u64>,
         updated_entries: &[TheaterPersonaDossierEntry],
+        retired_task_ids: &[String],
         completed_bookmarks: &[(String, String)],
         latest_run_ts: Option<u64>,
         last_error: Option<String>,
@@ -1315,6 +1789,11 @@ impl TheaterManager {
 
         let replay_deltas = |state: &mut TheaterBranchPersonaState,
                              descendant_guard: Option<&std::collections::HashSet<String>>| {
+            if !retired_task_ids.is_empty() && descendant_guard.is_none() {
+                state
+                    .entries
+                    .retain(|e| !retired_task_ids.iter().any(|rid| rid == &e.task_id));
+            }
             for delta_entry in updated_entries {
                 if let Some(existing) = state
                     .entries
@@ -1331,7 +1810,13 @@ impl TheaterManager {
                             continue;
                         }
                     }
+                    existing.title = delta_entry.title.clone();
+                    existing.output_key = delta_entry.output_key.clone();
                     existing.content = delta_entry.content.clone();
+                    existing.ontology_mind = delta_entry.ontology_mind.clone();
+                    if existing.group != "pinned" {
+                        existing.group = delta_entry.group.clone();
+                    }
                     existing.updated_at = delta_entry.updated_at;
                     existing.source_node_id = delta_entry.source_node_id.clone();
                     existing.sanitized_hits = delta_entry.sanitized_hits;
@@ -1659,12 +2144,21 @@ impl TheaterManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            analyzer_cfg
-                .tasks
-                .iter()
-                .filter(|t| t.id == tid)
-                .cloned()
-                .collect()
+            if tid.starts_with("ontology_npc::") {
+                analyzer_cfg
+                    .tasks
+                    .iter()
+                    .filter(|t| t.enabled)
+                    .cloned()
+                    .collect()
+            } else {
+                analyzer_cfg
+                    .tasks
+                    .iter()
+                    .filter(|t| t.id == tid)
+                    .cloned()
+                    .collect()
+            }
         } else if due_only {
             select_due_tasks(&analyzer_cfg, &branch_nodes, &branch_state)
         } else {
@@ -1705,7 +2199,15 @@ impl TheaterManager {
             .rev()
             .find_map(|n| n.stage_turn.stat_data.as_ref().or(n.stat_data.as_ref()));
 
+        let memory_context = build_story_memory_context(
+            &session,
+            Some(&resolved_leaf_id),
+            &branch_nodes,
+            MAX_PERSONA_MEMORY_CONTEXT_CHARS,
+        );
+
         let mut updated_entries: Vec<TheaterPersonaDossierEntry> = Vec::new();
+        let mut retired_task_ids: Vec<String> = Vec::new();
         let mut completed_bookmarks: Vec<(String, String)> = Vec::new();
         let mut latest_run_ts: Option<u64> = None;
         let mut ran_count = 0usize;
@@ -1730,6 +2232,7 @@ impl TheaterManager {
             *latest_run_ts = Some(now_ts);
             if let Some(existing) = branch_state.entries.iter_mut().find(|e| e.task_id == task.id) {
                 existing.content = final_content;
+                existing.ontology_mind = None;
                 existing.updated_at = now_ts;
                 existing.source_node_id = Some(resolved_leaf_id.clone());
                 existing.sanitized_hits = sanitized_hits;
@@ -1758,6 +2261,7 @@ impl TheaterManager {
                     updated_at: now_ts,
                     source_node_id: Some(resolved_leaf_id.clone()),
                     sanitized_hits,
+                    ontology_mind: None,
                 };
                 updated_entries.push(entry.clone());
                 branch_state.entries.push(entry);
@@ -1772,10 +2276,250 @@ impl TheaterManager {
             true
         };
 
-        // Single-Call 3-Card Structured Split for `living_mind_deep` when >=2 of the 3 built-in
-        // deep tasks are due/enabled and this is not a single-task manual invocation.
+        // Unified Per-NPC Ontology（「是论」）Consciousness Pipeline for `living_mind_lite`
+        // and `living_mind_deep`: produces one independent 4-axis card per major NPC in a
+        // single grounded LLM call (with Worldbook + Chronicle + Memory Tables + recent turns).
+        let is_ontology_template = matches!(
+            analyzer_cfg.template_id.as_deref(),
+            Some("living_mind_lite" | "living_mind_deep")
+        );
+        let can_run_unified_ontology = is_ontology_template
+            && (single_task_id.is_none()
+                || single_task_id
+                    .map(str::trim)
+                    .is_some_and(|tid| {
+                        tid.starts_with("ontology_npc::")
+                            || LEGACY_BUILTIN_CONSCIOUSNESS_TASK_IDS.contains(&tid)
+                    }))
+            && remaining_tasks
+                .iter()
+                .all(|t| t.prompt_key.trim().is_empty());
+
+        if can_run_unified_ontology && !remaining_tasks.is_empty() {
+            let is_deep = analyzer_cfg.template_id.as_deref() == Some("living_mind_deep");
+            let earliest_bookmark: Option<&str> = {
+                let mut min_pos: Option<(usize, &str)> = None;
+                let mut any_unbookmarked = false;
+                for t in &remaining_tasks {
+                    let raw_bm = branch_state.task_bookmarks.get(&t.id).map(String::as_str);
+                    let eff_bm = if !due_only && raw_bm == Some(resolved_leaf_id.as_str()) {
+                        None
+                    } else {
+                        raw_bm
+                    };
+                    match eff_bm.and_then(|bm| {
+                        branch_nodes
+                            .iter()
+                            .position(|n| n.id == bm)
+                            .map(|idx| (idx, bm))
+                    }) {
+                        Some((idx, bm)) => {
+                            if min_pos.is_none_or(|(best_idx, _)| idx < best_idx) {
+                                min_pos = Some((idx, bm));
+                            }
+                        }
+                        None => {
+                            any_unbookmarked = true;
+                        }
+                    }
+                }
+                if any_unbookmarked {
+                    None
+                } else {
+                    min_pos.map(|(_, bm)| bm)
+                }
+            };
+
+            let incremental_turns = collect_incremental_branch_turns(
+                &branch_nodes,
+                earliest_bookmark,
+                &remaining_tasks[0],
+                &analyzer_cfg.format_protection,
+                &card.name,
+                &persona.name,
+            );
+            if !incremental_turns.is_empty() {
+                let lore_context = build_character_lore_context(
+                    &card,
+                    &worldbooks,
+                    &incremental_turns,
+                    MAX_PERSONA_LORE_CONTEXT_CHARS,
+                );
+                let run_label = if is_deep {
+                    "是论 · 深度人物意识推演"
+                } else {
+                    "是论 · 日常人物意识推演"
+                };
+                emit_persona_analyzer_event(
+                    event_bus,
+                    session_id,
+                    "running",
+                    Some(run_label),
+                    None,
+                );
+                let mut ontology_messages = build_ontology_analyzer_messages(
+                    &analyzer_cfg,
+                    is_deep,
+                    &card,
+                    &persona,
+                    &branch_state,
+                    latest_stat_data,
+                    &commitments_summary,
+                    &lore_context,
+                    &memory_context,
+                    &incremental_turns,
+                );
+                apply_sidecar_preset_framing(&mut ontology_messages, &preset_framing);
+                let mut sampling = crate::domain::stage::SamplingParams::default();
+                sampling.temperature = Some(0.45);
+                sampling.max_tokens = Some(4096);
+
+                match Self::invoke_persona_analyzer_llm(
+                    &session,
+                    config,
+                    &client,
+                    &primary_provider,
+                    &model_name,
+                    &ontology_messages,
+                    &sampling,
+                )
+                .await
+                {
+                    Ok(clean_text) => {
+                        let parsed_npcs = parse_ontology_npc_cards(&clean_text, &persona.name);
+                        if !parsed_npcs.is_empty() {
+                            let now_ts = unix_now_secs();
+                            latest_run_ts = Some(now_ts);
+                            for (idx, mut mind) in parsed_npcs.into_iter().enumerate() {
+                                let mut total_hits = 0u32;
+                                if analyzer_cfg.sanitize_cliches {
+                                    for field in [
+                                        &mut mind.core_being,
+                                        &mut mind.situational_lens,
+                                        &mut mind.being_for_others,
+                                        &mut mind.becoming,
+                                    ] {
+                                        if !field.trim().is_empty() {
+                                            let (cleaned, h) = sanitize_persona_cliches(field);
+                                            *field = cleaned;
+                                            total_hits = total_hits.saturating_add(h);
+                                        }
+                                    }
+                                }
+                                mind.presence = normalize_ontology_presence(&mind.presence);
+                                let npc_key = normalize_ontology_npc_key(&mind.character_name);
+                                if npc_key.is_empty() {
+                                    continue;
+                                }
+                                let npc_task_id = format!("ontology_npc::{npc_key}");
+                                let default_group = if mind.presence == "latent" {
+                                    "history".to_string()
+                                } else {
+                                    "active".to_string()
+                                };
+
+                                if let Some(existing) = branch_state
+                                    .entries
+                                    .iter_mut()
+                                    .find(|e| e.task_id == npc_task_id)
+                                {
+                                    if mind.core_being.trim().is_empty() {
+                                        if let Some(prev_core) = existing
+                                            .ontology_mind
+                                            .as_ref()
+                                            .map(|pm| pm.core_being.trim())
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            mind.core_being = prev_core.to_string();
+                                        }
+                                    }
+                                    let body = format_ontology_mind_body(&mind);
+                                    existing.title = mind.character_name.clone();
+                                    existing.output_key = mind.character_name.clone();
+                                    existing.content = body;
+                                    existing.ontology_mind = Some(mind);
+                                    if existing.group != "pinned" {
+                                        existing.group = default_group;
+                                    }
+                                    existing.updated_at = now_ts;
+                                    existing.source_node_id = Some(resolved_leaf_id.clone());
+                                    existing.sanitized_hits = total_hits;
+                                    updated_entries.push(existing.clone());
+                                } else {
+                                    let body = format_ontology_mind_body(&mind);
+                                    let entry = TheaterPersonaDossierEntry {
+                                        id: new_protocol_id("dossier"),
+                                        task_id: npc_task_id,
+                                        output_key: mind.character_name.clone(),
+                                        title: mind.character_name.clone(),
+                                        content: body,
+                                        extra_keys: Vec::new(),
+                                        group: default_group,
+                                        enabled: true,
+                                        constant: true,
+                                        depth_override: None,
+                                        order: 78 + idx as i32,
+                                        updated_at: now_ts,
+                                        source_node_id: Some(resolved_leaf_id.clone()),
+                                        sanitized_hits: total_hits,
+                                        ontology_mind: Some(mind),
+                                    };
+                                    updated_entries.push(entry.clone());
+                                    branch_state.entries.push(entry);
+                                }
+                                ran_count += 1;
+                            }
+
+                            for legacy_tid in LEGACY_BUILTIN_CONSCIOUSNESS_TASK_IDS {
+                                retired_task_ids.push((*legacy_tid).to_string());
+                            }
+                            for t in &remaining_tasks {
+                                branch_state
+                                    .task_bookmarks
+                                    .insert(t.id.clone(), resolved_leaf_id.clone());
+                                completed_bookmarks
+                                    .push((t.id.clone(), resolved_leaf_id.clone()));
+                            }
+                            branch_state.last_run_at = Some(now_ts);
+                            branch_state.last_error = None;
+                            remaining_tasks.clear();
+                        } else {
+                            tracing::warn!(
+                                session_id = %session_id,
+                                "Unified Ontology analyzer output contained no parseable ===NPC:...=== cards; falling back to legacy task path"
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        let _ = self.persist_persona_deltas_guarded(
+                            session_id,
+                            &resolved_leaf_id,
+                            source_fingerprint,
+                            &updated_entries,
+                            &retired_task_ids,
+                            &completed_bookmarks,
+                            latest_run_ts,
+                            Some(msg.clone()),
+                        );
+                        emit_persona_analyzer_event(
+                            event_bus,
+                            session_id,
+                            "error",
+                            Some(run_label),
+                            Some(&msg),
+                        );
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
+        // Single-Call 3-Card Structured Split fallback for `living_mind_deep` when unified
+        // Ontology parsing produced no NPC cards.
         if single_task_id.is_none()
             && analyzer_cfg.template_id.as_deref() == Some("living_mind_deep")
+            && !remaining_tasks.is_empty()
         {
             let deep_tasks: Vec<TheaterPersonaAnalyzerTask> = remaining_tasks
                 .iter()
@@ -1826,6 +2570,12 @@ impl TheaterManager {
                     &persona.name,
                 );
                 if !incremental_turns.is_empty() {
+                    let lore_context = build_character_lore_context(
+                        &card,
+                        &worldbooks,
+                        &incremental_turns,
+                        MAX_PERSONA_LORE_CONTEXT_CHARS,
+                    );
                     emit_persona_analyzer_event(
                         event_bus,
                         session_id,
@@ -1842,6 +2592,8 @@ impl TheaterManager {
                         &branch_state,
                         latest_stat_data,
                         &commitments_summary,
+                        &lore_context,
+                        &memory_context,
                         &incremental_turns,
                     );
                     apply_sidecar_preset_framing(&mut combined_messages, &preset_framing);
@@ -1895,6 +2647,7 @@ impl TheaterManager {
                                 &resolved_leaf_id,
                                 source_fingerprint,
                                 &updated_entries,
+                                &retired_task_ids,
                                 &completed_bookmarks,
                                 latest_run_ts,
                                 Some(msg.clone()),
@@ -1944,6 +2697,12 @@ impl TheaterManager {
                 continue;
             }
 
+            let lore_context = build_character_lore_context(
+                &card,
+                &worldbooks,
+                &incremental_turns,
+                MAX_PERSONA_LORE_CONTEXT_CHARS,
+            );
             let mut messages = build_persona_analyzer_messages(
                 &analyzer_cfg,
                 task,
@@ -1953,6 +2712,8 @@ impl TheaterManager {
                 &branch_state,
                 latest_stat_data,
                 &commitments_summary,
+                &lore_context,
+                &memory_context,
                 &incremental_turns,
             );
             apply_sidecar_preset_framing(&mut messages, &preset_framing);
@@ -1980,6 +2741,7 @@ impl TheaterManager {
                         &resolved_leaf_id,
                         source_fingerprint,
                         &updated_entries,
+                        &retired_task_ids,
                         &completed_bookmarks,
                         latest_run_ts,
                         Some(msg.clone()),
@@ -2014,6 +2776,7 @@ impl TheaterManager {
             &resolved_leaf_id,
             source_fingerprint,
             &updated_entries,
+            &retired_task_ids,
             &completed_bookmarks,
             latest_run_ts,
             None,
@@ -2146,6 +2909,7 @@ mod proxy_guard_tests {
                 updated_at: 200,
                 source_node_id: Some("n2".into()),
                 sanitized_hits: 0,
+                ontology_mind: None,
             };
             let mut n2_state = TheaterBranchPersonaState::default();
             n2_state.entries.push(newer_entry);
@@ -2172,6 +2936,7 @@ mod proxy_guard_tests {
             updated_at: 100,
             source_node_id: Some("n1".into()),
             sanitized_hits: 0,
+            ontology_mind: None,
         };
         let after_bad_fp = mgr
             .persist_persona_deltas_guarded(
@@ -2179,6 +2944,7 @@ mod proxy_guard_tests {
                 "n1",
                 Some(n1_fp ^ 0xdead_beef),
                 &[stale_entry.clone()],
+                &[],
                 &[("mind_epistemic".into(), "n1".into())],
                 Some(100),
                 None,
@@ -2196,6 +2962,7 @@ mod proxy_guard_tests {
                 "n1",
                 Some(n1_fp),
                 &[stale_entry],
+                &[],
                 &[("mind_epistemic".into(), "n1".into())],
                 Some(100),
                 None,
@@ -2268,6 +3035,8 @@ mod proxy_guard_tests {
             &TheaterBranchPersonaState::default(),
             None,
             "",
+            "[江知予设定]\n表面克制疏离，实则有强控制欲。",
+            "【编年史前情】\n- [第1~10幕] 双方分手后保持疏离。",
             &["[第15幕] 江知予隔窗问了一句后升窗驶离，龙傲天独自吃完烤串。".into()],
         );
         let single_sys = single_msgs[0]["content"].as_str().unwrap_or("");
@@ -2280,6 +3049,8 @@ mod proxy_guard_tests {
         assert!(single_user.contains("### 角色身份区分（必读）"));
         assert!(single_user.contains("主要非玩家角色（NPC）：江知予"));
         assert!(single_user.contains("玩家角色（由真人操控，严禁作为侧写对象）：龙傲天"));
+        assert!(single_user.contains("角色与世界书设定"));
+        assert!(single_user.contains("客观前情与记忆台账"));
 
         // Combined deep mode must also inject the same NPC-only guard and role header.
         let deep_cfg = living_mind_deep_persona_analyzer_config();
@@ -2292,6 +3063,8 @@ mod proxy_guard_tests {
             &TheaterBranchPersonaState::default(),
             None,
             "",
+            "[江知予设定]\n表面克制疏离。",
+            "【当前分支记忆表】\n- 江知予 | 前任",
             &["[第15幕] 江知予升窗驶离。".into()],
         );
         let deep_sys = deep_msgs[0]["content"].as_str().unwrap_or("");
@@ -2301,5 +3074,169 @@ mod proxy_guard_tests {
         assert!(deep_sys.contains("核心角色「江知予」"));
         assert!(deep_user.contains("主要非玩家角色（NPC）：江知予"));
         assert!(deep_user.contains("玩家角色（由真人操控，严禁作为侧写对象）：龙傲天"));
+        assert!(deep_user.contains("角色与世界书设定"));
+        assert!(deep_user.contains("客观前情与记忆台账"));
+
+        // Unified Ontology analyzer includes worldbook + memory + stable core_being carry-over.
+        let mut prev_state = TheaterBranchPersonaState::default();
+        prev_state.entries.push(TheaterPersonaDossierEntry {
+            id: "dos_jzy".into(),
+            task_id: "ontology_npc::江知予".into(),
+            output_key: "江知予".into(),
+            title: "江知予".into(),
+            content: String::new(),
+            extra_keys: Vec::new(),
+            group: "active".into(),
+            enabled: true,
+            constant: true,
+            depth_override: None,
+            order: 78,
+            updated_at: 10,
+            source_node_id: None,
+            sanitized_hits: 0,
+            ontology_mind: Some(TheaterOntologyMind {
+                character_name: "江知予".into(),
+                presence: "offstage".into(),
+                core_being: "以体面外壳掩盖旧情执念与控制欲。".into(),
+                situational_lens: "已知对方冷淡回应。".into(),
+                being_for_others: "维持漫不经心的偶遇姿态。".into(),
+                becoming: "回程途中反复琢磨。".into(),
+            }),
+        });
+        let onto_msgs = build_ontology_analyzer_messages(
+            &deep_cfg,
+            true,
+            &card,
+            &persona,
+            &prev_state,
+            None,
+            "",
+            "[江知予原声语料]\n外冷内执。",
+            "【编年史前情】\n- 第1~14幕：冷战拉扯。",
+            &["[第15幕] 江知予升窗驶离。".into()],
+        );
+        let onto_sys = onto_msgs[0]["content"].as_str().unwrap_or("");
+        let onto_user = onto_msgs[1]["content"].as_str().unwrap_or("");
+        assert!(onto_sys.contains("是论（存在论）四维意识建档"));
+        assert!(onto_sys.contains("===NPC:角色名==="));
+        assert!(onto_user.contains("[江知予原声语料]"));
+        assert!(onto_user.contains("既有角色「是论」意识档案"));
+        assert!(onto_user.contains("以体面外壳掩盖旧情执念与控制欲"));
+    }
+
+    #[test]
+    fn collect_incremental_branch_turns_keeps_newest_turns_when_char_budget_overflows() {
+        use super::*;
+
+        let task = living_mind_lite_persona_analyzer_config()
+            .tasks
+            .into_iter()
+            .next()
+            .unwrap();
+        let fp = TheaterPersonaFormatProtection::default();
+
+        // Build 8 turns of ~3,500 chars each (~28,000 chars > 14,000 cap).
+        let mut nodes = Vec::new();
+        for i in 1..=8 {
+            let filler = "甲".repeat(3400);
+            let turn = TheaterTurn {
+                id: format!("n{i}"),
+                role: "assistant".into(),
+                user_input: Some(format!("玩家第{i}幕输入")),
+                user_attachments: Vec::new(),
+                beats: Vec::new(),
+                suggested_actions: Vec::new(),
+                background_path: None,
+                cg_path: None,
+                cg_prompt: None,
+                inline_illustrations: Vec::new(),
+                thinking_text: None,
+                metrics: None,
+                stat_data: None,
+                raw_output: Some(format!("TURN_MARKER_{i}_{filler}")),
+                extra: serde_json::Map::new(),
+                created_at: String::new(),
+            };
+            nodes.push(TheaterStoryNode {
+                id: format!("n{i}"),
+                parent_id: (i > 1).then(|| format!("n{}", i - 1)),
+                user_input: Some(format!("玩家第{i}幕输入")),
+                user_attachments: Vec::new(),
+                stage_turn: turn,
+                stat_data: None,
+                memory_tables: None,
+                variables: None,
+                lorebook_state: None,
+                chat_metadata: None,
+                extra: serde_json::Map::new(),
+                created_at: String::new(),
+            });
+        }
+
+        let excerpts = collect_incremental_branch_turns(
+            &nodes,
+            None,
+            &task,
+            &fp,
+            "江知予",
+            "龙傲天",
+        );
+        let joined = excerpts.join("\n");
+        assert!(
+            joined.contains("TURN_MARKER_8_"),
+            "newest turn 8 MUST be preserved when overflowing MAX_INCREMENTAL_CHARS"
+        );
+        assert!(
+            joined.contains("TURN_MARKER_7_"),
+            "turn 7 MUST be preserved"
+        );
+        assert!(
+            !joined.contains("TURN_MARKER_1_"),
+            "oldest turn 1 should be evicted first, not the newest turns"
+        );
+    }
+
+    #[test]
+    fn build_character_lore_context_grounds_zero_description_cards_and_filters_meta_noise() {
+        use super::*;
+
+        let mut card = CharacterCard::default();
+        card.name = "江知予".into();
+        card.description = String::new();
+        card.lorebook = vec![
+            serde_json::from_value(json!({
+                "id": "lb_noise",
+                "name": "输出格式与MVU状态栏规则",
+                "keys": [],
+                "secondaryKeys": [],
+                "content": "<UpdateVariable>_.set('a',1)</UpdateVariable>",
+                "enabled": true,
+                "constant": true
+            }))
+            .expect("noise lore entry"),
+            serde_json::from_value(json!({
+                "id": "lb_bio",
+                "name": "江知予原声语料",
+                "keys": ["江知予"],
+                "secondaryKeys": [],
+                "content": "外表疏离克制的体面精英，私下有极强的掌控欲与旧情执念。",
+                "enabled": true,
+                "constant": true
+            }))
+            .expect("bio lore entry"),
+        ];
+
+        let lore = build_character_lore_context(
+            &card,
+            &[],
+            &["第15幕：江知予路过烧烤摊".into()],
+            4200,
+        );
+        assert!(lore.contains("[江知予原声语料]"));
+        assert!(lore.contains("掌控欲与旧情执念"));
+        assert!(
+            !lore.contains("UpdateVariable"),
+            "meta/variable rules must be filtered out of character lore context"
+        );
     }
 }

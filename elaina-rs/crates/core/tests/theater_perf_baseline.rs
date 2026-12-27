@@ -239,6 +239,7 @@ fn make_persona_state(node_id: &str, marker: &str) -> TheaterBranchPersonaState 
             updated_at: 1_735_200_000,
             source_node_id: Some(node_id.into()),
             sanitized_hits: 0,
+            ontology_mind: None,
         }],
         task_bookmarks,
         last_run_at: Some(1_735_200_000),

@@ -15,6 +15,7 @@ import type { TheaterStageSurfaceTheme } from "../../Sandbox/themeTokens";
 import { GrimoireButton, GrimoireCheckbox } from "../Grimoire/GrimoireControls";
 import { Select } from "../ui/select";
 import { theaterFoley } from "./theaterFoley";
+import { confirmTheaterAction } from "./theaterConfirmStore";
 import { TheaterLightShadowWidget } from "./renderers/TheaterLightShadowWidget";
 
 export type WorkshopSection =
@@ -380,24 +381,32 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
     };
   }, [dirty, onDirtyChange]);
 
-  const confirmDiscardIfDirty = (actionDesc: string): boolean => {
+  const confirmDiscardIfDirty = async (actionDesc: string): Promise<boolean> => {
     if (!dirty) return true;
-    return window.confirm(`当前草稿有未保存的修改，确定放弃修改并${actionDesc}吗？`);
+    return confirmTheaterAction({
+      title: "放弃草稿修改？",
+      message: `当前草稿有未保存的修改，确定放弃修改并${actionDesc}吗？`,
+      confirmLabel: "确定放弃",
+      cancelLabel: "继续编辑",
+    });
   };
 
   const handleRequestClose = () => {
-    if (!confirmDiscardIfDirty("返回正页")) return;
-    onClose();
+    void confirmDiscardIfDirty("返回正页").then((ok) => {
+      if (ok) onClose();
+    });
   };
 
   const handleNewBlankCard = () => {
-    if (!confirmDiscardIfDirty("新建空白角色卡")) return;
-    theaterFoley.playClick("brass");
-    const blank = createBlankCardDraft();
-    loadCardIntoEditor(blank);
-    setSection("basic");
-    setDirty(true);
-    flashNotice("已新建空白角色卡草稿");
+    void confirmDiscardIfDirty("新建空白角色卡").then((ok) => {
+      if (!ok) return;
+      theaterFoley.playClick("brass");
+      const blank = createBlankCardDraft();
+      loadCardIntoEditor(blank);
+      setSection("basic");
+      setDirty(true);
+      flashNotice("已新建空白角色卡草稿");
+    });
   };
 
   const handleDuplicateCurrent = async () => {
@@ -409,7 +418,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
       flashNotice("当前是尚未保存的新草稿，直接编辑即可");
       return;
     }
-    if (!confirmDiscardIfDirty("复刻当前角色卡为二创草稿")) return;
+    if (!(await confirmDiscardIfDirty("复刻当前角色卡为二创草稿"))) return;
     theaterFoley.playClick("brass");
     setSaving(true);
     try {
@@ -940,7 +949,9 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
             onChange={(id) => {
               if (id === "__new__" || id === draft.id) return;
               const found = cards.find((c) => c.id === id);
-              if (found && confirmDiscardIfDirty(`切换到「${found.name}」`)) {
+              if (!found) return;
+              void confirmDiscardIfDirty(`切换到「${found.name}」`).then((ok) => {
+                if (!ok) return;
                 if (found.isSummary) {
                   const seq = ++cardLoadSeqRef.current;
                   setHydratingCardId(found.id);
@@ -965,7 +976,7 @@ export const TheaterCardWorkshop: React.FC<TheaterCardWorkshopProps> = ({
                 } else {
                   loadCardIntoEditor(found);
                 }
-              }
+              });
             }}
             className="w-auto min-w-[160px] max-w-[230px]"
             options={[

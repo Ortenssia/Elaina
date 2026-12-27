@@ -6,6 +6,7 @@ import {
   type TheaterStoryNode,
 } from "../../../Service/theaterApi";
 import type { CardGalleryItem } from "../cardGallery";
+import { confirmTheaterAction } from "../theaterConfirmStore";
 import type { CodexSection, TheaterCodexWorldbookJump } from "../TheaterCodexView";
 import type {
   TheaterChapterIndexEntry,
@@ -290,10 +291,17 @@ export function useTheaterKeyboardShortcuts(p: UseTheaterKeyboardShortcutsParams
         }
         if (p.workshopOpen) {
           e.preventDefault();
-          if (
-            p.workshopDirtyRef.current &&
-            !window.confirm("写卡工坊有尚未保存的修改，确定放弃修改并返回正页吗？")
-          ) {
+          if (p.workshopDirtyRef.current) {
+            void confirmTheaterAction({
+              title: "离开写卡工坊？",
+              message: "写卡工坊有尚未保存的修改，确定放弃修改并返回正页吗？",
+              confirmLabel: "放弃并返回",
+              cancelLabel: "继续编辑",
+            }).then((ok) => {
+              if (!ok) return;
+              p.workshopDirtyRef.current = false;
+              p.setWorkshopOpen(false);
+            });
             return;
           }
           p.workshopDirtyRef.current = false;

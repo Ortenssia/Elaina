@@ -2,6 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { theaterApi, type TheaterStateSnapshot } from "../../Service/theaterApi";
 import { GrimoireButton } from "../Grimoire/GrimoireControls";
 import "./TheaterFolio.css";
+import { confirmTheaterAction } from "./theaterConfirmStore";
+import { TheaterConfirmDialogHost } from "./overlays/TheaterConfirmDialogHost";
 import { buildCodexUiTokens, CODEX_SECTION_GUIDES } from "./Codex/codexHelpers";
 import { useCodexHydration, useIsDarkCodex } from "./Codex/codexHooks";
 import type {
@@ -86,29 +88,39 @@ export function TheaterCodexView({
     activeTabDirtyRef.current = state;
   }, []);
 
-  const confirmDiscardIfDirty = useCallback((actionDesc: string): boolean => {
-    if (!activeTabDirtyRef.current.dirty) return true;
+  const runWithDiscardGuard = useCallback((actionDesc: string, action: () => void) => {
+    if (!activeTabDirtyRef.current.dirty) {
+      action();
+      return;
+    }
     const label = activeTabDirtyRef.current.label || "当前页面";
-    return window.confirm(
-      `当前${label}存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
-    );
+    void confirmTheaterAction({
+      title: `放弃${label}修改？`,
+      message: `当前${label}存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
+      confirmLabel: "确定放弃",
+      cancelLabel: "继续编辑",
+    }).then((ok) => {
+      if (ok) action();
+    });
   }, []);
 
   const handleSelectSection = useCallback(
     (nextSection: CodexSection) => {
       if (nextSection === section) return;
-      if (!confirmDiscardIfDirty("切换标签页")) return;
-      activeTabDirtyRef.current = { dirty: false, label: "" };
-      setSection(nextSection);
+      runWithDiscardGuard("切换标签页", () => {
+        activeTabDirtyRef.current = { dirty: false, label: "" };
+        setSection(nextSection);
+      });
     },
-    [section, confirmDiscardIfDirty],
+    [section, runWithDiscardGuard],
   );
 
   const handleRequestClose = useCallback(() => {
     if (!onClose) return;
-    if (!confirmDiscardIfDirty("关闭藏书阁")) return;
-    onClose();
-  }, [onClose, confirmDiscardIfDirty]);
+    runWithDiscardGuard("关闭藏书阁", () => {
+      onClose();
+    });
+  }, [onClose, runWithDiscardGuard]);
 
   const codexRootRef = useRef<HTMLDivElement | null>(null);
   const isDarkCodex = useIsDarkCodex(codexRootRef, embeddedInSettings, section);
@@ -185,11 +197,12 @@ export function TheaterCodexView({
     : "bg-[#F8F0E0] border-[#C5A776]";
 
   const handleOpenGlobalRegex = useCallback(() => {
-    if (!confirmDiscardIfDirty("切换至正则页")) return;
-    activeTabDirtyRef.current = { dirty: false, label: "" };
-    setRegexScopeRequest((prev) => ({ scope: "global", nonce: (prev?.nonce ?? 0) + 1 }));
-    setSection("regex");
-  }, [confirmDiscardIfDirty]);
+    runWithDiscardGuard("切换至正则页", () => {
+      activeTabDirtyRef.current = { dirty: false, label: "" };
+      setRegexScopeRequest((prev) => ({ scope: "global", nonce: (prev?.nonce ?? 0) + 1 }));
+      setSection("regex");
+    });
+  }, [runWithDiscardGuard]);
 
   const sharedTabProps = {
     ui,
@@ -397,6 +410,7 @@ export function TheaterCodexView({
           />
         )}
       </Suspense>
+      {embeddedInSettings && <TheaterConfirmDialogHost />}
     </div>
   );
 }

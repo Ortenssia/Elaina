@@ -5,6 +5,7 @@ import {
   type TheaterUserPersona,
 } from "../../../Service/theaterApi";
 import { GrimoireButton } from "../../Grimoire/GrimoireControls";
+import { confirmTheaterAction } from "../theaterConfirmStore";
 import type { CodexSharedTabProps } from "./codexTypes";
 
 export interface PersonasTabProps extends CodexSharedTabProps {
@@ -63,11 +64,19 @@ export default function PersonasTab({
     };
   }, [onReportDirty]);
 
-  const confirmDiscardPersonaIfDirty = (actionDesc: string): boolean => {
-    if (!personaDirtyRef.current) return true;
-    return window.confirm(
-      `当前玩家人设存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
-    );
+  const runWithPersonaDiscardGuard = (actionDesc: string, action: () => void) => {
+    if (!personaDirtyRef.current) {
+      action();
+      return;
+    }
+    void confirmTheaterAction({
+      title: "放弃玩家人设修改？",
+      message: `当前玩家人设存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
+      confirmLabel: "确定放弃",
+      cancelLabel: "继续编辑",
+    }).then((ok) => {
+      if (ok) action();
+    });
   };
 
   useEffect(() => {
@@ -105,24 +114,26 @@ export default function PersonasTab({
 
   const handleSelectPersona = (personaId: string) => {
     if (personaId === selectedPersonaId) return;
-    if (!confirmDiscardPersonaIfDirty("切换玩家人设")) return;
-    lastLoadedPersonaRef.current = null;
-    setSelectedPersonaId(personaId);
+    runWithPersonaDiscardGuard("切换玩家人设", () => {
+      lastLoadedPersonaRef.current = null;
+      setSelectedPersonaId(personaId);
+    });
   };
 
   const handleCreatePersona = () => {
     if (selectedPersonaId === "__new__") return;
-    if (!confirmDiscardPersonaIfDirty("新建玩家人设")) return;
-    const fresh: TheaterUserPersona = {
-      id: "",
-      name: "新玩家人设",
-      description: "",
-      avatarPath: null,
-      updatedAt: "",
-    };
-    lastLoadedPersonaRef.current = null;
-    setSelectedPersonaId("__new__");
-    setPersonaDraft(fresh);
+    runWithPersonaDiscardGuard("新建玩家人设", () => {
+      const fresh: TheaterUserPersona = {
+        id: "",
+        name: "新玩家人设",
+        description: "",
+        avatarPath: null,
+        updatedAt: "",
+      };
+      lastLoadedPersonaRef.current = null;
+      setSelectedPersonaId("__new__");
+      setPersonaDraft(fresh);
+    });
   };
 
   const handleSavePersona = async () => {

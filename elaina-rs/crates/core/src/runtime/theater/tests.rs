@@ -3433,6 +3433,7 @@ fn persona_analyzer_cycle_scheduling_catchup_and_branch_isolation() {
         updated_at: 100,
         source_node_id: Some("n3a".into()),
         sanitized_hits: 0,
+        ontology_mind: None,
     });
     session.set_branch_persona_state("n3a", state_a);
 
@@ -3476,6 +3477,7 @@ fn persona_analyzer_kv_safe_d2_injection_preserves_prefix_messages() {
         updated_at: 1,
         source_node_id: Some(leaf.clone()),
         sanitized_hits: 0,
+        ontology_mind: None,
     });
     session.set_branch_persona_state(&leaf, state);
 
@@ -4896,6 +4898,7 @@ fn consciousness_d2_bundled_discipline_zero_cache_loss() {
         updated_at: 1,
         source_node_id: Some(leaf.clone()),
         sanitized_hits: 0,
+        ontology_mind: None,
     });
     state.entries.push(TheaterPersonaDossierEntry {
         id: "d_subtext".into(),
@@ -4912,6 +4915,7 @@ fn consciousness_d2_bundled_discipline_zero_cache_loss() {
         updated_at: 1,
         source_node_id: Some(leaf.clone()),
         sanitized_hits: 0,
+        ontology_mind: None,
     });
     session.set_branch_persona_state(&leaf, state);
 
@@ -5129,6 +5133,7 @@ fn consciousness_fallback_client_selection_and_partial_delta_persistence() {
         updated_at: 42,
         source_node_id: Some(leaf.clone()),
         sanitized_hits: 0,
+        ontology_mind: None,
     };
     let saved = mgr
         .persist_persona_deltas(

@@ -10,6 +10,7 @@ import {
 } from "../../../Service/theaterApi";
 import { GrimoireButton } from "../../Grimoire/GrimoireControls";
 import { Select } from "../../ui/select";
+import { confirmTheaterAction } from "../theaterConfirmStore";
 import {
   formatShortModelName,
   MODEL_VENDOR_OPTIONS,
@@ -137,11 +138,19 @@ export default function ModelsTab({
     };
   }, [onReportDirty]);
 
-  const confirmDiscardModelIfDirty = (actionDesc: string): boolean => {
-    if (!modelDirtyRef.current) return true;
-    return window.confirm(
-      `当前模型专属配置存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
-    );
+  const runWithModelDiscardGuard = (actionDesc: string, action: () => void) => {
+    if (!modelDirtyRef.current) {
+      action();
+      return;
+    }
+    void confirmTheaterAction({
+      title: "放弃模型配置修改？",
+      message: `当前模型专属配置存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
+      confirmLabel: "确定放弃",
+      cancelLabel: "继续编辑",
+    }).then((ok) => {
+      if (ok) action();
+    });
   };
 
   // Initialize Model Profile editor draft when opening "models" tab or switching target
@@ -254,16 +263,17 @@ export default function ModelsTab({
           variant="seal"
           size="sm"
           onClick={() => {
-            if (!confirmDiscardModelIfDirty("新建模型专属配置")) return;
-            const fresh = createEmptyModelProfile(
-              initialModelTarget?.provider ?? codexRuntimeConfig?.reason_primary?.provider ?? "",
-              initialModelTarget?.model ?? codexRuntimeConfig?.reason_primary?.model ?? "",
-            );
-            const freshJson = JSON.stringify(fresh);
-            lastLoadedProfileRef.current = { id: "__new__", json: freshJson };
-            setNewProfileBaselineJson(freshJson);
-            setSelectedModelProfileId("__new__");
-            setModelProfileDraft(fresh);
+            runWithModelDiscardGuard("新建模型专属配置", () => {
+              const fresh = createEmptyModelProfile(
+                initialModelTarget?.provider ?? codexRuntimeConfig?.reason_primary?.provider ?? "",
+                initialModelTarget?.model ?? codexRuntimeConfig?.reason_primary?.model ?? "",
+              );
+              const freshJson = JSON.stringify(fresh);
+              lastLoadedProfileRef.current = { id: "__new__", json: freshJson };
+              setNewProfileBaselineJson(freshJson);
+              setSelectedModelProfileId("__new__");
+              setModelProfileDraft(fresh);
+            });
           }}
           className="w-full"
         >
@@ -292,11 +302,12 @@ export default function ModelsTab({
                       type="button"
                       onClick={() => {
                         if (selectedModelProfileId === prof.id) return;
-                        if (!confirmDiscardModelIfDirty("切换模型档案")) return;
-                        const sourceJson = JSON.stringify(prof);
-                        lastLoadedProfileRef.current = { id: prof.id, json: sourceJson };
-                        setSelectedModelProfileId(prof.id);
-                        setModelProfileDraft(JSON.parse(sourceJson));
+                        runWithModelDiscardGuard("切换模型档案", () => {
+                          const sourceJson = JSON.stringify(prof);
+                          lastLoadedProfileRef.current = { id: prof.id, json: sourceJson };
+                          setSelectedModelProfileId(prof.id);
+                          setModelProfileDraft(JSON.parse(sourceJson));
+                        });
                       }}
                       className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors cursor-pointer ${
                         active
@@ -355,20 +366,21 @@ export default function ModelsTab({
                       type="button"
                       onClick={() => {
                         if (existing && selectedModelProfileId === existing.id) return;
-                        if (!confirmDiscardModelIfDirty("切换模型配置")) return;
-                        if (existing) {
-                          const sourceJson = JSON.stringify(existing);
-                          lastLoadedProfileRef.current = { id: existing.id, json: sourceJson };
-                          setSelectedModelProfileId(existing.id);
-                          setModelProfileDraft(JSON.parse(sourceJson));
-                        } else {
-                          const fresh = createEmptyModelProfile(entry.provider, entry.model);
-                          const freshJson = JSON.stringify(fresh);
-                          lastLoadedProfileRef.current = { id: "__new__", json: freshJson };
-                          setNewProfileBaselineJson(freshJson);
-                          setSelectedModelProfileId("__new__");
-                          setModelProfileDraft(fresh);
-                        }
+                        runWithModelDiscardGuard("切换模型配置", () => {
+                          if (existing) {
+                            const sourceJson = JSON.stringify(existing);
+                            lastLoadedProfileRef.current = { id: existing.id, json: sourceJson };
+                            setSelectedModelProfileId(existing.id);
+                            setModelProfileDraft(JSON.parse(sourceJson));
+                          } else {
+                            const fresh = createEmptyModelProfile(entry.provider, entry.model);
+                            const freshJson = JSON.stringify(fresh);
+                            lastLoadedProfileRef.current = { id: "__new__", json: freshJson };
+                            setNewProfileBaselineJson(freshJson);
+                            setSelectedModelProfileId("__new__");
+                            setModelProfileDraft(fresh);
+                          }
+                        });
                       }}
                       className="flex w-full items-center justify-between gap-1.5 rounded-[7px] border border-transparent px-2 py-1.5 text-left text-[12px] text-[#5B4935] hover:border-[#D9C7A3] hover:bg-[#FAF2E1] cursor-pointer"
                     >

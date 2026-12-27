@@ -9,6 +9,7 @@ import {
   type TheaterWorldbook,
 } from "../../../Service/theaterApi";
 import { Select } from "../../ui/select";
+import { confirmTheaterAction } from "../theaterConfirmStore";
 import { assetBadgeToneClass, classifyGlobalRegexScript } from "../theaterAssetBadges";
 import {
   detectPromptOnlyShellStripRisk,
@@ -119,52 +120,64 @@ export default function RegexTab({
     };
   }, [onReportDirty]);
 
-  const confirmDiscardIfDirty = (actionDesc: string): boolean => {
-    if (!regexDirtyRef.current) return true;
-    return window.confirm(
-      `当前正则脚本存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
-    );
+  const runWithDiscardGuard = (actionDesc: string, action: () => void) => {
+    if (!regexDirtyRef.current) {
+      action();
+      return;
+    }
+    void confirmTheaterAction({
+      title: "放弃正则修改？",
+      message: `当前正则脚本存在未保存的修改，${actionDesc}将放弃这些修改。确定继续？`,
+      confirmLabel: "确定放弃",
+      cancelLabel: "继续编辑",
+    }).then((ok) => {
+      if (ok) action();
+    });
   };
 
   const handleSwitchScope = (nextScope: "global" | "card" | "preset") => {
     if (nextScope === regexScope) return;
-    if (!confirmDiscardIfDirty("切换作用域")) return;
-    setRegexScope(nextScope);
-    setEditingRegex(null);
-    setEditingBaselineJson("");
+    runWithDiscardGuard("切换作用域", () => {
+      setRegexScope(nextScope);
+      setEditingRegex(null);
+      setEditingBaselineJson("");
+    });
   };
 
   const handleSelectRegexPreset = (nextPresetId: string) => {
     if (nextPresetId === effectiveRegexPreset?.id) return;
-    if (!confirmDiscardIfDirty("切换目标预设")) return;
-    setRegexPresetId(nextPresetId);
-    setEditingRegex(null);
-    setEditingBaselineJson("");
+    runWithDiscardGuard("切换目标预设", () => {
+      setRegexPresetId(nextPresetId);
+      setEditingRegex(null);
+      setEditingBaselineJson("");
+    });
   };
 
   const handleSelectRegexScript = (rx: TheaterRegexScript) => {
     if (editingRegex?.id && editingRegex.id === rx.id) return;
-    if (!confirmDiscardIfDirty("切换正则脚本")) return;
-    const snap = JSON.stringify(rx);
-    setEditingRegex(JSON.parse(snap));
-    setEditingBaselineJson(snap);
+    runWithDiscardGuard("切换正则脚本", () => {
+      const snap = JSON.stringify(rx);
+      setEditingRegex(JSON.parse(snap));
+      setEditingBaselineJson(snap);
+    });
   };
 
   const handleCreateNewRegex = () => {
-    if (!confirmDiscardIfDirty("新建正则脚本")) return;
-    const fresh: TheaterRegexScript = {
-      id: "",
-      name: "新正则脚本",
-      enabled: true,
-      findRegex: "",
-      replaceString: "",
-      placement: ["ai_output"],
-      markdownOnly: false,
-      promptOnly: false,
-      runOnEdit: false,
-    };
-    setEditingRegex(fresh);
-    setEditingBaselineJson(JSON.stringify(fresh));
+    runWithDiscardGuard("新建正则脚本", () => {
+      const fresh: TheaterRegexScript = {
+        id: "",
+        name: "新正则脚本",
+        enabled: true,
+        findRegex: "",
+        replaceString: "",
+        placement: ["ai_output"],
+        markdownOnly: false,
+        promptOnly: false,
+        runOnEdit: false,
+      };
+      setEditingRegex(fresh);
+      setEditingBaselineJson(JSON.stringify(fresh));
+    });
   };
 
   const editingShellRisk = useMemo(

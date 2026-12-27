@@ -495,4 +495,42 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
     - Verified: `cargo test -p elaina-core domain::stage::persona_analyzer` (3/3 PASS), `cargo test -p elaina-core runtime::theater::persona_analyzer` (6/6 PASS), `cargo test -p elaina-core runtime::theater::tests::persona_analyzer` (4/4 PASS), `cargo test -p elaina-core --test theater_long_rp_regression` (11/11 PASS).
     - Startup sync result: Deferred until user requests `build` (live `Startup/elaina-tauri.exe` left untouched).
     - Remaining risks/follow-up: Live DeepSeek/LLM output quality on `江知予` session pending next `build` + clicking「立刻推演」/「重推」.
-    - Commit: `fix(theater): enforce NPC-only targeting in Consciousness analyzer and exclude {{user}}`.
+    - Commit: `fix(theater): enforce NPC-only targeting in Consciousness analyzer and exclude {{user}}` (`0f244710`).
+- **2026-12-27 (Ontology-Based Consciousness System 「是论」 — Worldbook/Memory Grounding, 4-Axis Per-NPC Modeling & UI Cards)**:
+  - Scope: Upgrade the Theater Consciousness Engine from thin incremental event recaps to a grounded, 4-axis philosophical Ontology（「是论」）architecture with per-NPC consciousness cards:
+    1. **Grounded Context Extraction (`runtime/theater/persona_analyzer.rs`)**:
+       - Fix `collect_incremental_branch_turns` truncation direction (newest-first retention up to `14,000` chars so recent turns are never dropped on manual re-runs) and enforce a minimum recent context window (`MIN_RECENT_CONTEXT_FLOORS = 4`).
+       - Add `build_character_lore_context` (`<= 4,200` chars) to feed non-noise `card.lorebook` + attached `worldbooks` entries into the analyzer (resolving 60/113 zero-description lorebook-driven cards such as `江知予`).
+       - Add `build_story_memory_context` (`<= 2,400` chars) to feed active-branch Chronicles / Story Summary and Memory Tables into the analyzer so推演 reasons across long-term story causality rather than only 1–2 surface turns.
+    2. **4-Axis Ontology Data Model & Parser (`domain/stage/persona_analyzer.rs`)**:
+       - Add `TheaterOntologyMind` (`character_name`, `presence`, `core_being` 本质之「是」, `situational_lens` 在世诠释, `being_for_others` 为他面具, `becoming` 向未来生成) as optional `#[serde(default)]` field `ontology_mind` on `TheaterPersonaDossierEntry` (100% backward-compatible with saved sessions and RUBY templates).
+       - Add `parse_ontology_npc_cards` (handles `===NPC:name===` + `【name】` fallback, strips/excludes `{{user}}` player cards), `format_ontology_mind_body`, and zero-jargon `format_ontology_mind_for_prompt` for `@D2` injection.
+       - Upgrade `living_mind_lite`（轻是论）and `living_mind_deep`（完整是论）templates and unified `build_ontology_analyzer_messages` runner so each major NPC gets an independent card with stable `core_being` inheritance across turns and retires stale legacy single-blob entries on upgrade.
+    3. **Per-NPC Ontology Cards UI (`theaterApi.ts`, `TheaterConsciousnessDrawer.tsx`, `TheaterPersonaAnalyzerPanel.tsx`)**:
+       - Add `TheaterOntologyMind` TypeScript interface and render per-NPC 4-axis structured cards with presence badges (`在场` / `离场演化` / `潜在牵连`) using theme-adaptive `.theater-subpanel` tokens, plus `重推` routing for `ontology_npc::` cards.
+    4. **Eliminate Native WebView2 `tauri.localhost 显示` (`window.confirm`) Popups**:
+       - Add a shared imperative Theater confirm dialog store (`theaterConfirmStore.ts`) + theme-adaptive `<TheaterConfirmDialogHost />` mounted inside `TheaterWindow` (supporting keyboard `Esc`/`Enter`, backdrop dismiss, destructive vs warning styling, and Parchment/Modern/Dark/Nocturne adaptation).
+       - Replace ALL 10 remaining `window.confirm(...)` calls across `Codex/{WorldbooksTab,PresetsTab,RegexTab,ModelsTab,PersonasTab}.tsx`, `TheaterCodexView.tsx`, `TheaterCardWorkshop.tsx`, `useTheaterKeyboardShortcuts.ts`, and `TheaterWindow.tsx`.
+  - Affected surfaces: `elaina-rs/crates/core/src/domain/stage/{mod.rs,persona_analyzer.rs}`, `elaina-rs/crates/core/src/runtime/theater/{mod.rs,persona_analyzer.rs,tests.rs}`, `elaina-rs/crates/core/src/runtime/theater_bridge.rs`, `elaina-rs/crates/core/tests/{theater_long_rp_regression.rs,theater_perf_baseline.rs}`, `elaina-rs/Web/src/Service/theaterApi.ts`, `elaina-rs/Web/src/UI/Theater/{overlays/TheaterConsciousnessDrawer.tsx,TheaterPersonaAnalyzerPanel.tsx,theaterConfirmStore.ts,overlays/TheaterConfirmDialogHost.tsx,TheaterWindow.tsx,TheaterCodexView.tsx,TheaterCardWorkshop.tsx,hooks/useTheaterKeyboardShortcuts.ts,Codex/*Tab.tsx}`.
+  - Path/OS compatibility check: Pure Rust + React/TS; zero OS-specific APIs.
+  - Verification: `cargo test -p elaina-core domain::stage::persona_analyzer`, `cargo test -p elaina-core runtime::theater::persona_analyzer`, `cargo test -p elaina-core runtime::theater::tests::persona_analyzer`, `cargo test -p elaina-core --test theater_long_rp_regression`, and `Web npm run build` (14 static gates + Vite build).
+  - Real-run plan: Verify new Rust unit tests (reverse-truncation, lorebook+memory grounding, per-NPC Ontology parsing & user exclusion, core_being continuity, zero-jargon `@D2` rendering) + frontend type/build gates; live DeepSeek re-run on `江知予` pending next build/deploy.
+  - Startup sync plan: Build & deploy after verification when requested.
+  - Rollback/follow-up risks: Preserve 100% compatibility with RUBY imported presets (`ontology_mind: None`) and existing `discipline_note` length tests.
+  - Result:
+    - Changed:
+      1. **Ontology（「是论」）Consciousness Domain & Parser (`domain/stage/persona_analyzer.rs`, `domain/stage/mod.rs`, `runtime/theater/mod.rs`)**: Added `TheaterOntologyMind` (`character_name`, `presence`, `core_being`, `situational_lens`, `being_for_others`, `becoming`) as optional `ontology_mind` on `TheaterPersonaDossierEntry`, `parse_ontology_npc_cards` (with `===NPC:...===` & `【...】` support and hard player `{{user}}` exclusion), `parse_single_ontology_mind_text`, `format_ontology_mind_body`, and zero-jargon `format_ontology_mind_for_prompt` for `@D2` injection; upgraded `living_mind_lite` and `living_mind_deep` templates.
+      2. **Grounded Consciousness Runtime (`runtime/theater/persona_analyzer.rs`)**: Fixed `collect_incremental_branch_turns` truncation direction (newest-first retention up to `14,000` chars + `MIN_RECENT_CONTEXT_FLOORS = 4`), added `build_character_lore_context` (`<= 4,200` chars, filtering meta/HTML/MVU noise so 60/113 zero-description lorebook cards get full character grounding) and `build_story_memory_context` (`<= 2,400` chars from active-branch Chronicles + Story Summary + Memory Tables), added unified `build_ontology_analyzer_messages` generating per-NPC cards with stable `core_being` inheritance and retiring stale legacy single-blob built-in entries, and kept manual entry edits synced with `ontology_mind`.
+      3. **Per-NPC Ontology Drawer UI (`theaterApi.ts`, `TheaterConsciousnessDrawer.tsx`, `TheaterPersonaAnalyzerPanel.tsx`)**: Added `TheaterOntologyMind` TypeScript contract and theme-adaptive 4-axis per-NPC card rendering (`本质之「是」` / `在世诠释` / `为他面具` / `向未来生成` + presence badge) with `重推` routing for `ontology_npc::` cards.
+      4. **Eliminated ALL 10 Native WebView2 `window.confirm` (`tauri.localhost 显示`) Popups**: Created `theaterConfirmStore.ts` + `<TheaterConfirmDialogHost />` (mounted in `TheaterWindow` and `TheaterCodexView` when embedded in Settings) and replaced all 10 `window.confirm` calls across `Codex/{WorldbooksTab,PresetsTab,RegexTab,ModelsTab,PersonasTab}.tsx`, `TheaterCodexView.tsx`, `TheaterCardWorkshop.tsx`, `useTheaterKeyboardShortcuts.ts`, and `TheaterWindow.tsx`.
+    - Verified:
+      - `cargo test -p elaina-core domain::stage::persona_analyzer` (4/4 PASS)
+      - `cargo test -p elaina-core runtime::theater::persona_analyzer` (8/8 PASS)
+      - `cargo test -p elaina-core runtime::theater::tests::persona_analyzer` (4/4 PASS)
+      - `cargo test -p elaina-core --test theater_long_rp_regression` (11/11 PASS)
+      - `cargo test -p elaina-core --test theater_perf_baseline` (5/5 PASS)
+      - `Web npm run build` (`tsc` + 14 static gates + Vite dist `5.11s` PASS)
+      - Full `Web/src` audit confirms 0 remaining `window.confirm` / `alert` / `prompt` / `plugin-dialog` calls.
+    - Startup sync result: Deferred until user requests `build` (live `Startup/elaina-tauri.exe` untouched).
+    - Remaining risks/follow-up: Live DeepSeek Ontology card quality on `江知予` and interactive visual verification of `<TheaterConfirmDialogHost />` pending next `build`.
+    - Commit: `feat(theater): build Ontology Consciousness system with lore/memory grounding and replace all native window.confirm popups`.

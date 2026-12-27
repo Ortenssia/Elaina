@@ -111,10 +111,13 @@ pub use sync::{
 #[allow(unused_imports)]
 pub use persona_analyzer::{
     apply_format_protection, default_universal_persona_analyzer_config,
-    extract_ruby_analyzer_from_card_data, living_mind_deep_persona_analyzer_config,
-    living_mind_lite_persona_analyzer_config, parse_ruby_analyzer_json,
-    parse_ruby_analyzer_json_str, persona_analyzer_config_by_template,
-    resolve_effective_discipline_note, sanitize_persona_cliches, TheaterBranchPersonaState,
+    extract_ruby_analyzer_from_card_data, format_ontology_mind_body,
+    format_ontology_mind_for_prompt, living_mind_deep_persona_analyzer_config,
+    living_mind_lite_persona_analyzer_config, normalize_ontology_npc_key,
+    normalize_ontology_presence, parse_ontology_npc_cards, parse_ruby_analyzer_json,
+    parse_ruby_analyzer_json_str, parse_single_ontology_mind_text,
+    persona_analyzer_config_by_template, resolve_effective_discipline_note,
+    sanitize_persona_cliches, TheaterBranchPersonaState, TheaterOntologyMind,
     TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry,
     TheaterPersonaFormatProtection,
 };

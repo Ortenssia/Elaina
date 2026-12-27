@@ -570,6 +570,17 @@ export interface TheaterPersonaAnalyzerConfig {
 
 export type TheaterPersonaDossierGroup = "active" | "history" | "pinned";
 
+export type TheaterOntologyPresence = "present" | "offstage" | "latent" | string;
+
+export interface TheaterOntologyMind {
+  characterName: string;
+  presence: TheaterOntologyPresence;
+  coreBeing: string;
+  situationalLens: string;
+  beingForOthers: string;
+  becoming: string;
+}
+
 export interface TheaterPersonaDossierEntry {
   id: string;
   taskId: string;
@@ -585,6 +596,7 @@ export interface TheaterPersonaDossierEntry {
   updatedAt: number;
   sourceNodeId?: string | null;
   sanitizedHits: number;
+  ontologyMind?: TheaterOntologyMind | null;
 }
 
 export interface TheaterBranchPersonaState {

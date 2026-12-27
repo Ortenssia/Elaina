@@ -84,7 +84,7 @@ export const TheaterConsciousnessDrawer: React.FC<TheaterConsciousnessDrawerProp
               )}
             </div>
             <div className="mt-0.5 text-[12px] leading-snug text-[#7D6A50]">
-              角色心智 · 知情边界 · 表里潜台词
+              是论心智 · 存在底色 · 诠释与生成
             </div>
           </div>
 

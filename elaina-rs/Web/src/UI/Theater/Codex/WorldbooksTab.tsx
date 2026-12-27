@@ -13,6 +13,7 @@ import {
 } from "../../../Service/theaterApi";
 import { GrimoireButton } from "../../Grimoire/GrimoireControls";
 import { Select } from "../../ui/select";
+import { confirmTheaterAction } from "../theaterConfirmStore";
 import {
   assetBadgeToneClass,
   buildScopePillDescriptor,
@@ -199,14 +200,22 @@ export default function WorldbooksTab({
 
   const setSelectedWbKey = (nextKey: string) => {
     if (nextKey === selectedWbKey) return;
+    const applySwitch = () => {
+      lastLoadedWbRef.current = null;
+      onSelectedWbKeyChange(nextKey);
+    };
     if (wbDirtyRef.current) {
-      const ok = window.confirm(
-        "当前世界书存在未保存的修改，切换世界书将放弃这些修改。确定切换？",
-      );
-      if (!ok) return;
+      void confirmTheaterAction({
+        title: "放弃世界书修改？",
+        message: "当前世界书存在未保存的修改，切换世界书将放弃这些修改。确定切换？",
+        confirmLabel: "确定切换",
+        cancelLabel: "继续编辑",
+      }).then((ok) => {
+        if (ok) applySwitch();
+      });
+      return;
     }
-    lastLoadedWbRef.current = null;
-    onSelectedWbKeyChange(nextKey);
+    applySwitch();
   };
 
   // Consume external jump request (e.g. clicking a worldbook gloss term in prose)
