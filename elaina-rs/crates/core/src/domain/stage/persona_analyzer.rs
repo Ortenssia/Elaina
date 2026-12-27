@@ -199,12 +199,13 @@ pub fn default_universal_persona_analyzer_config() -> TheaterPersonaAnalyzerConf
             cycle_positions: vec![3],
             prompt_key: String::new(),
             prompt_template: concat!(
-                "你是剧情侧写档案官。请结合角色原始设定、既有档案与最新增量剧情，为「{{char}}」与「{{user}}」更新一份精炼客观的《动态人设档案》。\n",
-                "输出要求（300~550字，分条直陈）：\n",
-                "1. 【当前心境与情绪基调】：概括角色此刻真实情绪、防备/松动程度及核心顾虑；\n",
-                "2. 【对「{{user}}」的态度变化】：记录称呼、距离感、信任度或试探行为的具体转向；\n",
-                "3. 【潜台词与未明说动机】：指出角色口是心非、刻意回避或正在权衡的隐性意图；\n",
-                "4. 【关系演化与后续伏笔】：记录最新形成的约定、误解、情绪转折点与待爆发张力。\n",
+                "你是剧情侧写档案官。请结合角色原始设定、既有档案与最新增量剧情，仅为当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为主；若「{{char}}」为世界/系统/群像卡则追踪核心具体 NPC）更新一份精炼客观的《动态人设档案》。\n",
+                "【严禁侧写玩家】「{{user}}」是真人操控的玩家角色，严禁为「{{user}}」建档或分析其心理，只记录 NPC 对「{{user}}」的态度与反应。\n",
+                "输出要求（300~550字，按「【角色名】」分段，每位分条直陈）：\n",
+                "1. 当前心境与情绪基调：概括该 NPC 此刻真实情绪、防备/松动程度及核心顾虑；\n",
+                "2. 对「{{user}}」的态度变化：记录称呼、距离感、信任度或试探行为的具体转向；\n",
+                "3. 潜台词与未明说动机：指出该 NPC 口是心非、刻意回避或正在权衡的隐性意图；\n",
+                "4. 关系演化与后续伏笔：记录最新形成的约定、误解、情绪转折点与待爆发张力。\n",
                 "严格约束：只记录客观心理与关系状态事实，严禁复述大段台词，严禁堆砌感官修辞、抒情比喻或“情感账户/心弦/涟漪”等套话。"
             )
             .into(),
@@ -224,7 +225,7 @@ pub fn default_universal_persona_analyzer_config() -> TheaterPersonaAnalyzerConf
 }
 
 /// Built-in Living Mind Lite template (**「日常松弛」**): lightweight epistemic boundary +
-/// independent agency tracker (~250 chars) designed to keep everyday RP natural without drama bloat.
+/// independent agency tracker (~180-360 chars across 1-3 NPCs) designed to keep everyday RP natural without drama bloat.
 pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfig {
     TheaterPersonaAnalyzerConfig {
         enabled_by_default: false,
@@ -248,11 +249,12 @@ pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
             cycle_positions: vec![2],
             prompt_key: String::new(),
             prompt_template: concat!(
-                "你是虚构互动小说的角色状态归档员。请根据设定与最新增量剧情，为当前在场或强关联的 1~3 位角色（「{{char}}」为主）滚动覆盖重写一份精炼的《意识·日常松弛》笔记。\n",
-                "总字数严格控制在 250 字以内，只写以下两项：\n",
-                "1. 【知情边界】：列出角色「已知事实」与「认知盲区（严禁提及或猜中）」——杜绝全知视角与场外信息泄漏；\n",
-                "2. 【独立议程与耐心底线】：记录角色此刻自己的正事/作息/真实兴致与耐心底线（反客服化、反无条件讨好），保持日常松弛节奏，严禁凭空编造阴谋、冲突或过度戏剧化。\n",
-                "硬约束：滚动覆盖旧内容，直陈客观状态，严禁复述台词、严禁抒情修辞或客套寒暄。"
+                "你是虚构互动小说的非玩家角色（NPC）心智归档员。请根据设定与最新增量剧情，仅为当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为核心；即使主角色刚暂离现场，只要仍是主线对象就必须继续追踪；若「{{char}}」是世界观/系统/群像卡名，则追踪当前最关键的 1~3 位具体 NPC）滚动覆盖重写一份精炼的《意识·日常松弛》笔记。\n",
+                "【严禁侧写玩家】「{{user}}」是由真人操控的玩家角色，严禁为「{{user}}」撰写知情边界、盲区、独立议程或耐心底线！\n",
+                "总字数控制在 180~360 字（每位 NPC 约 100~150 字），按「【角色名】」分段，每位只写以下两项：\n",
+                "1. 知情边界：列出该 NPC 的「已知事实」与「认知盲区（严禁提及或猜中）」——杜绝全知视角与场外信息泄漏；\n",
+                "2. 独立议程与耐心底线：记录该 NPC 此刻自己的正事/作息/真实兴致与耐心底线（反客服化、反无条件讨好），保持日常松弛节奏，严禁凭空编造阴谋、冲突或过度戏剧化。\n",
+                "硬约束：滚动覆盖旧内容，直陈客观状态，严禁复述台词、严禁抒情修辞或客套寒暄；若旧档案误写了玩家「{{user}}」，必须直接丢弃并改为追踪主要 NPC。"
             )
             .into(),
             output_key: "意识·日常松弛".into(),
@@ -271,7 +273,7 @@ pub fn living_mind_lite_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
 }
 
 /// Built-in Living Mind Deep template (**「深度博弈」**): 3-card structured consciousness ledger
-/// (epistemic boundaries, subtext friction, independent agency) totaling ~450 chars.
+/// (epistemic boundaries, subtext friction, independent agency) tracking 1-3 major NPCs.
 pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfig {
     TheaterPersonaAnalyzerConfig {
         enabled_by_default: false,
@@ -296,12 +298,12 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
                 cycle_positions: vec![2],
                 prompt_key: String::new(),
                 prompt_template: concat!(
-                    "请仅追踪当前在场或强关联的 1~3 位核心角色（以「{{char}}」为主），滚动覆盖更新《意识·认知账本》（每人≤150字，总计约150字）。\n",
+                    "请仅追踪当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为主；即使主角色刚暂离现场也须继续追踪；严禁侧写玩家「{{user}}」），按「【角色名】」分段滚动覆盖更新《意识·认知账本》（每位 NPC ≤130字，单卡总计约 150~300 字）。\n",
                     "逐位只列三项：\n",
-                    "- 已知事实：角色亲眼所见或已确凿得知的信息；\n",
-                    "- 认知盲区（严禁提及或猜中）：场外发生或被隐瞒、角色绝不可能知晓的事实；\n",
-                    "- 主观误判：角色基于有限线索对「{{user}}」或局势产生的偏差推论。\n",
-                    "硬约束：直陈信息差，严禁复述台词或堆砌修辞。"
+                    "- 已知事实：该 NPC 亲眼所见或已确凿得知的信息；\n",
+                    "- 认知盲区（严禁提及或猜中）：场外发生或被隐瞒、该 NPC 绝不可能知晓的事实；\n",
+                    "- 主观误判：该 NPC 基于有限线索对「{{user}}」或局势产生的偏差推论。\n",
+                    "硬约束：直陈信息差，严禁复述台词或堆砌修辞；严禁为玩家「{{user}}」建档。"
                 )
                 .into(),
                 output_key: "意识·认知账本".into(),
@@ -323,14 +325,14 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
                 cycle_positions: vec![2],
                 prompt_key: String::new(),
                 prompt_template: concat!(
-                    "请仅追踪当前在场或强关联的 1~3 位核心角色（以「{{char}}」为主），滚动覆盖更新《意识·潜台词》（每人≤150字，总计约150字）。\n",
+                    "请仅追踪当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为主；即使主角色刚暂离现场也须继续追踪；严禁侧写玩家「{{user}}」），按「【角色名】」分段滚动覆盖更新《意识·潜台词》（每位 NPC ≤130字，单卡总计约 150~300 字）。\n",
                     "逐位只列五项：\n",
-                    "- 当下矛盾拉扯：此刻内心冲突的两端；\n",
-                    "- 自我合理化借口：角色说服自己所用的体面理由；\n",
+                    "- 当下矛盾拉扯：该 NPC 此刻内心冲突的两端；\n",
+                    "- 自我合理化借口：该 NPC 说服自己所用的体面理由；\n",
                     "- 真实意图：未说出口的真实诉求或试探；\n",
                     "- 表面策略：准备在言行上呈现的态度与做法；\n",
                     "- 唯一允许露出的细微非语言破绽：仅限一处极克制的微动作/停顿/视线变化。\n",
-                    "硬约束：严禁写台词草稿，严禁空泛抒情或网文套话。"
+                    "硬约束：严禁写台词草稿，严禁空泛抒情或网文套话；严禁为玩家「{{user}}」建档。"
                 )
                 .into(),
                 output_key: "意识·潜台词".into(),
@@ -352,12 +354,12 @@ pub fn living_mind_deep_persona_analyzer_config() -> TheaterPersonaAnalyzerConfi
                 cycle_positions: vec![2],
                 prompt_key: String::new(),
                 prompt_template: concat!(
-                    "请仅追踪当前在场或强关联的 1~3 位核心角色（以「{{char}}」为主），滚动覆盖更新《意识·主体动机》（每人≤150字，总计约150字）。\n",
+                    "请仅追踪当前在场或剧情强关联的 1~3 位主要非玩家角色（NPC，以「{{char}}」为主；即使主角色刚暂离现场也须继续追踪；严禁侧写玩家「{{user}}」），按「【角色名】」分段滚动覆盖更新《意识·主体动机》（每位 NPC ≤130字，单卡总计约 150~300 字）。\n",
                     "逐位只列三项：\n",
-                    "- 独立诉求：角色独立于「{{user}}」之外的自身事务、利益或日程；\n",
+                    "- 独立诉求：该 NPC 独立于「{{user}}」之外的自身事务、利益或日程；\n",
                     "- 耐心电量与不可逆底线：当前耐心余量、触发抽身/冷淡的阈值与不可退让原则；\n",
                     "- 上位者或侵入者的动机衰减：如某方抽离、冷处理或不配合时，对方的控制感与兴致如何真实衰减或转向。\n",
-                    "硬约束：保持克制客观，反对无条件顺从，也不强行激化矛盾。"
+                    "硬约束：保持克制客观，反对无条件顺从，也不强行激化矛盾；严禁为玩家「{{user}}」建档。"
                 )
                 .into(),
                 output_key: "意识·主体动机".into(),
@@ -1018,5 +1020,29 @@ mod tests {
         assert!(deep_note.contains("绝不替{{user}}决定台词、动作或心理"));
         assert!(deep_note.contains("避免连续多轮重复相同的起手式、感官套话或微动作"));
         assert!(deep_note.chars().count() <= 180, "deep note length: {}", deep_note.chars().count());
+    }
+
+    #[test]
+    fn builtin_templates_explicitly_target_npcs_and_forbid_profiling_user() {
+        for cfg in [
+            default_universal_persona_analyzer_config(),
+            living_mind_lite_persona_analyzer_config(),
+            living_mind_deep_persona_analyzer_config(),
+        ] {
+            for task in &cfg.tasks {
+                assert!(
+                    task.prompt_template.contains("非玩家角色")
+                        && task.prompt_template.contains("【角色名】"),
+                    "task {} should explicitly require NPC-only 【角色名】 sections",
+                    task.id
+                );
+                assert!(
+                    task.prompt_template.contains("严禁侧写玩家")
+                        || task.prompt_template.contains("严禁为玩家"),
+                    "task {} should explicitly ban profiling {{user}}",
+                    task.id
+                );
+            }
+        }
     }
 }

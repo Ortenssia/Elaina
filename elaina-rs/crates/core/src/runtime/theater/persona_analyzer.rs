@@ -328,6 +328,38 @@ fn resolve_task_prompt_template(
 
 const MAX_PERSONA_COMMITMENT_SUMMARY_CHARS: usize = 600;
 
+fn build_npc_target_discipline_block(card_name: &str, user_name: &str) -> String {
+    let npc_label = if card_name.trim().is_empty() {
+        "核心非玩家角色"
+    } else {
+        card_name.trim()
+    };
+    let player_label = if user_name.trim().is_empty() {
+        "玩家"
+    } else {
+        user_name.trim()
+    };
+    format!(
+        "【分析对象铁律】本次侧写仅针对非玩家角色（NPC），严禁将真人玩家「{player_label}」作为侧写对象（不得为「{player_label}」撰写知情边界、盲区、独立议程、潜台词或耐心底线；「{player_label}」仅作为 NPC 观察与互动的参照对象出现）。必须优先追踪核心角色「{npc_label}」及当前在场/剧情强关联的 1~3 位主要 NPC（按「【角色名】」分段）；即使「{npc_label}」本幕刚刚暂离现场，只要仍是剧情主线核心对象也必须继续保留追踪；若「{npc_label}」属于世界观/系统/群像卡名，则追踪当前最关键的 1~3 位具体 NPC。若参考的上一版档案错误地只写了玩家「{player_label}」，请直接丢弃该错误内容并重新围绕主要 NPC 生成。"
+    )
+}
+
+fn build_role_identity_section(card_name: &str, user_name: &str) -> String {
+    let npc_label = if card_name.trim().is_empty() {
+        "未命名角色卡"
+    } else {
+        card_name.trim()
+    };
+    let player_label = if user_name.trim().is_empty() {
+        "用户"
+    } else {
+        user_name.trim()
+    };
+    format!(
+        "### 角色身份区分（必读）\n- 核心角色卡 / 须追踪的主要非玩家角色（NPC）：{npc_label}（若为群像/系统卡，则追踪剧情中活跃的 1~3 位具体主要 NPC）\n- 玩家角色（由真人操控，严禁作为侧写对象）：{player_label}"
+    )
+}
+
 fn build_persona_analyzer_messages(
     config: &TheaterPersonaAnalyzerConfig,
     task: &TheaterPersonaAnalyzerTask,
@@ -359,14 +391,18 @@ fn build_persona_analyzer_messages(
         prompt = prompt.replace(&format!("{{{{{var}}}}}"), val);
     }
 
-    let mut sys_parts = vec![NEUTRAL_LITERARY_ANALYSIS_FRAMING.to_string(), prompt];
+    let mut sys_parts = vec![
+        NEUTRAL_LITERARY_ANALYSIS_FRAMING.to_string(),
+        prompt,
+        build_npc_target_discipline_block(&card.name, &persona.name),
+    ];
     if config.sanitize_cliches {
         sys_parts.push(
             "【输出风格约束】请严格记录客观心理动向、态度变化、未明说动机与关系状态事实；直接输出结构化档案正文，不要输出思维链或客套寒暄，严禁堆砌感官修辞、抒情比喻或套话。".into(),
         );
     }
 
-    let mut user_sections = Vec::new();
+    let mut user_sections = vec![build_role_identity_section(&card.name, &persona.name)];
     let card_desc: String = card.description.chars().take(2400).collect();
     if !card_desc.trim().is_empty() {
         user_sections.push(format!("### 角色核心设定（{}）\n{}", card.name, card_desc.trim()));
@@ -614,7 +650,8 @@ fn build_combined_deep_analyzer_messages(
 ) -> Vec<Value> {
     let mut sys_parts = vec![
         NEUTRAL_LITERARY_ANALYSIS_FRAMING.to_string(),
-        "请一次完成以下全部意识卡片的滚动覆盖更新（仅追踪当前在场或强关联的 1~3 位核心角色，每张卡约 150 字，合计约 450 字）。".to_string(),
+        "请一次完成以下全部意识卡片的滚动覆盖更新（仅追踪当前在场或剧情强关联的 1~3 位主要非玩家角色 NPC，按「【角色名】」分段，严禁侧写玩家；每张卡约 150~300 字）。".to_string(),
+        build_npc_target_discipline_block(&card.name, &persona.name),
     ];
 
     let mut format_lines = vec![
@@ -641,7 +678,7 @@ fn build_combined_deep_analyzer_messages(
         );
     }
 
-    let mut user_sections = Vec::new();
+    let mut user_sections = vec![build_role_identity_section(&card.name, &persona.name)];
     let card_desc: String = card.description.chars().take(2400).collect();
     if !card_desc.trim().is_empty() {
         user_sections.push(format!("### 角色核心设定（{}）\n{}", card.name, card_desc.trim()));
@@ -2203,5 +2240,66 @@ mod proxy_guard_tests {
         assert!(!cleaned.contains("tool_call"));
         assert!(!cleaned.contains("本轮总结喵"));
         assert!(!cleaned.contains("额外附注喵"));
+    }
+
+    #[test]
+    fn persona_analyzer_prompts_enforce_npc_only_targeting_and_exclude_user() {
+        use super::*;
+
+        let mut card = CharacterCard::default();
+        card.name = "江知予".into();
+        card.description = "江知予是表面克制冷淡的前任。".into();
+        let mut persona = default_user_persona();
+        persona.name = "龙傲天".into();
+
+        // Even a legacy saved session carrying an older template without explicit user ban
+        // must still receive runtime NPC-only discipline and role identity distinction.
+        let mut lite_cfg = living_mind_lite_persona_analyzer_config();
+        let mut legacy_task = lite_cfg.tasks[0].clone();
+        legacy_task.prompt_template = "请为当前在场角色更新笔记。".into();
+        lite_cfg.tasks = vec![legacy_task.clone()];
+
+        let single_msgs = build_persona_analyzer_messages(
+            &lite_cfg,
+            &legacy_task,
+            &card,
+            &persona,
+            &[],
+            &TheaterBranchPersonaState::default(),
+            None,
+            "",
+            &["[第15幕] 江知予隔窗问了一句后升窗驶离，龙傲天独自吃完烤串。".into()],
+        );
+        let single_sys = single_msgs[0]["content"].as_str().unwrap_or("");
+        let single_user = single_msgs[1]["content"].as_str().unwrap_or("");
+        assert!(single_sys.contains("【分析对象铁律】"));
+        assert!(single_sys.contains("严禁将真人玩家「龙傲天」作为侧写对象"));
+        assert!(single_sys.contains("核心角色「江知予」"));
+        assert!(single_sys.contains("即使「江知予」本幕刚刚暂离现场"));
+        assert!(single_sys.contains("直接丢弃该错误内容"));
+        assert!(single_user.contains("### 角色身份区分（必读）"));
+        assert!(single_user.contains("主要非玩家角色（NPC）：江知予"));
+        assert!(single_user.contains("玩家角色（由真人操控，严禁作为侧写对象）：龙傲天"));
+
+        // Combined deep mode must also inject the same NPC-only guard and role header.
+        let deep_cfg = living_mind_deep_persona_analyzer_config();
+        let deep_msgs = build_combined_deep_analyzer_messages(
+            &deep_cfg,
+            &deep_cfg.tasks,
+            &card,
+            &persona,
+            &[],
+            &TheaterBranchPersonaState::default(),
+            None,
+            "",
+            &["[第15幕] 江知予升窗驶离。".into()],
+        );
+        let deep_sys = deep_msgs[0]["content"].as_str().unwrap_or("");
+        let deep_user = deep_msgs[1]["content"].as_str().unwrap_or("");
+        assert!(deep_sys.contains("【分析对象铁律】"));
+        assert!(deep_sys.contains("严禁将真人玩家「龙傲天」作为侧写对象"));
+        assert!(deep_sys.contains("核心角色「江知予」"));
+        assert!(deep_user.contains("主要非玩家角色（NPC）：江知予"));
+        assert!(deep_user.contains("玩家角色（由真人操控，严禁作为侧写对象）：龙傲天"));
     }
 }
