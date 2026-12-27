@@ -217,7 +217,54 @@ fn wake_companion_stage_if_idle(app_handle: &tauri::AppHandle) {
     let _ = app_handle.emit_to("main", "companion-restored", ());
 }
 
+const TRAY_SLEEP_TOGGLE_COOLDOWN_MS: u64 = 1200;
+static LAST_TRAY_SLEEP_TOGGLE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static MAIN_WEBVIEW_TRANSITIONING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn should_accept_tray_sleep_toggle(last_ms: u64, now_ms: u64, cooldown_ms: u64) -> bool {
+    last_ms == 0 || now_ms.saturating_sub(last_ms) >= cooldown_ms
+}
+
+fn try_accept_tray_sleep_toggle() -> bool {
+    use std::sync::atomic::Ordering;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1);
+    let prev = LAST_TRAY_SLEEP_TOGGLE_MS.load(Ordering::Acquire);
+    if !should_accept_tray_sleep_toggle(prev, now_ms, TRAY_SLEEP_TOGGLE_COOLDOWN_MS) {
+        return false;
+    }
+    LAST_TRAY_SLEEP_TOGGLE_MS
+        .compare_exchange(prev, now_ms, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+struct MainWebviewTransitionGuard;
+
+impl MainWebviewTransitionGuard {
+    fn try_acquire() -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        MAIN_WEBVIEW_TRANSITIONING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for MainWebviewTransitionGuard {
+    fn drop(&mut self) {
+        MAIN_WEBVIEW_TRANSITIONING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
+    let Some(_transition_guard) = MainWebviewTransitionGuard::try_acquire() else {
+        tracing::info!("Ignored concurrent show_or_recreate_main_window during transition");
+        return;
+    };
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.show();
         if window.is_minimized().unwrap_or(false) {
@@ -280,7 +327,9 @@ fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
         decorations: false,
         always_on_top,
     };
-    if let Err(error) = window_manager.open_window(descriptor) {
+    // Create hidden first with transparent Color(0,0,0,0), shadow=false, and skip_taskbar=true
+    // so Windows 11 DWM never flashes or sticks an opaque white 850x650 rounded box on wake.
+    if let Err(error) = window_manager.open_window_visible(descriptor, false) {
         tracing::error!("Failed to recreate main WebView after low-memory sleep: {error}");
         if let Ok(mut state) = app_handle.state::<ManagedAppState>().lock() {
             state.low_memory_sleeping = true;
@@ -297,7 +346,9 @@ fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
         ));
         let _ = window.set_ignore_cursor_events(true);
         window_manager::apply_main_topmost_policy(app_handle, &window, always_on_top);
+        let _ = window.show();
     }
+    wake_companion_stage_if_idle(app_handle);
     set_tray_tooltip(app_handle, "Elaina");
 
     if let Some(context) = app_context.as_ref() {
@@ -321,6 +372,10 @@ fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
 }
 
 fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
+    let Some(_transition_guard) = MainWebviewTransitionGuard::try_acquire() else {
+        tracing::info!("Ignored concurrent enter_low_memory_sleep during transition");
+        return;
+    };
     let (window_manager, app_context) = {
         let state = app_handle.state::<ManagedAppState>();
         let Ok(mut state) = state.lock() else {
@@ -340,7 +395,9 @@ fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
     force_release_theater_audio_lease(app_handle);
     app_handle.state::<native_stage::NativeStageBridge>().shutdown();
     if let Some(window) = app_handle.get_webview_window("main") {
-        let _ = window.close();
+        if window.destroy().is_err() {
+            let _ = window.close();
+        }
     }
     set_tray_tooltip(app_handle, "Elaina（低内存休眠中）");
     tracing::info!("Entered low-memory sleep; WebViews closed and Lumos runtime retained");
@@ -945,6 +1002,28 @@ mod system_stats_collector_tests {
         assert!(!should_enable_tts_on_wake("none"));
         assert!(!should_enable_tts_on_wake("DISABLED"));
         assert!(!should_enable_tts_on_wake(" off "));
+
+        // Tray left-click cooldown must reject 11ms double-clicks that tear down WebView2 on wake.
+        assert!(super::should_accept_tray_sleep_toggle(
+            0,
+            10_000,
+            super::TRAY_SLEEP_TOGGLE_COOLDOWN_MS
+        ));
+        assert!(!super::should_accept_tray_sleep_toggle(
+            10_000,
+            10_011,
+            super::TRAY_SLEEP_TOGGLE_COOLDOWN_MS
+        ));
+        assert!(!super::should_accept_tray_sleep_toggle(
+            10_000,
+            11_199,
+            super::TRAY_SLEEP_TOGGLE_COOLDOWN_MS
+        ));
+        assert!(super::should_accept_tray_sleep_toggle(
+            10_000,
+            11_200,
+            super::TRAY_SLEEP_TOGGLE_COOLDOWN_MS
+        ));
     }
 
     #[cfg(target_os = "windows")]
@@ -1889,6 +1968,9 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 ..
             } = event
             {
+                if !try_accept_tray_sleep_toggle() {
+                    return;
+                }
                 let app = tray.app_handle();
                 if let Some(window) = app.get_webview_window("main") {
                     let visible = is_window_effectively_visible(

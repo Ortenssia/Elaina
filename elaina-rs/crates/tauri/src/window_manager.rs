@@ -42,7 +42,7 @@ impl WindowDescriptor {
     }
 
     fn uses_native_shadow(&self) -> bool {
-        true
+        !(self.id == "main" && self.transparent && !self.decorations)
     }
 }
 
@@ -1019,6 +1019,12 @@ impl WindowManager {
             return Err("browser.elaina only opens http/https URLs".to_string());
         }
 
+        let skip_taskbar_on_create = !visible
+            || (descriptor.id == "main"
+                && should_skip_main_taskbar(
+                    false,
+                    is_companion_desktop_overlay_mode(&self.app_handle),
+                ));
         let init_script = format!("window.__ELAINA_WINDOW_ID__ = '{}';", descriptor.id);
         let mut builder = WebviewWindowBuilder::new(&self.app_handle, &descriptor.id, url)
             .initialization_script(&init_script)
@@ -1030,9 +1036,13 @@ impl WindowManager {
             .transparent(descriptor.transparent)
             .decorations(descriptor.decorations)
             .always_on_top(descriptor.always_on_top)
-            .skip_taskbar(!visible)
+            .skip_taskbar(skip_taskbar_on_create)
             .center()
             .shadow(descriptor.uses_native_shadow());
+
+        if descriptor.transparent {
+            builder = builder.background_color(tauri::window::Color(0, 0, 0, 0));
+        }
 
         // A transient/owned Settings child on all three desktop platforms.
         if descriptor.id == "provider_setup" {
@@ -1104,10 +1114,12 @@ impl WindowManager {
         // Native window operations can wait for the desktop thread. Never
         // hold this bookkeeping mutex across them: the desktop thread may
         // concurrently open Quick Ask or enumerate managed windows.
-        self.managed_windows
-            .lock()
-            .unwrap()
-            .insert(descriptor.id.clone(), true);
+        if descriptor.id != "main" {
+            self.managed_windows
+                .lock()
+                .unwrap()
+                .insert(descriptor.id.clone(), true);
+        }
         Ok(())
     }
 
@@ -1365,7 +1377,10 @@ mod tests {
     fn managed_companion_windows_keep_native_shadow() {
         assert!(descriptor("settings").uses_native_shadow());
         assert!(descriptor("provider_setup").uses_native_shadow());
-        assert!(descriptor("main").uses_native_shadow());
+        assert!(
+            !descriptor("main").uses_native_shadow(),
+            "transparent borderless Companion `main` must not request native DWM shadow/frame"
+        );
     }
 
     #[test]
@@ -1700,5 +1715,40 @@ mod tests {
         // Desired topmost=true with Win32=Some(false) -> enforce promotion.
         assert!(needs_topmost_enforcement(true, true, Some(false)));
         assert!(!needs_topmost_enforcement(true, true, Some(true)));
+    }
+
+    #[test]
+    fn transparent_borderless_window_disables_native_shadow() {
+        let companion_main = WindowDescriptor {
+            id: "main".into(),
+            title: "Elaina".into(),
+            url: "index.html".into(),
+            width: 850.0,
+            height: 650.0,
+            min_width: Some(480.0),
+            min_height: Some(360.0),
+            resizable: true,
+            transparent: true,
+            decorations: false,
+            always_on_top: true,
+        };
+        assert!(
+            !companion_main.uses_native_shadow(),
+            "transparent borderless Companion overlay must not request Windows DWM shadow/frame"
+        );
+
+        let opaque_dialog = WindowDescriptor {
+            transparent: false,
+            decorations: true,
+            ..companion_main.clone()
+        };
+        assert!(opaque_dialog.uses_native_shadow());
+
+        let opaque_frameless = WindowDescriptor {
+            transparent: false,
+            decorations: false,
+            ..companion_main
+        };
+        assert!(opaque_frameless.uses_native_shadow());
     }
 }
