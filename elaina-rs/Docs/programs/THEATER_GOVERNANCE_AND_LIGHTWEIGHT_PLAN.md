@@ -398,3 +398,14 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
     - Problems encountered: Caught and fixed nested interactive ARIA / Playwright button selector regression in `Codex/WorldbooksTab.tsx` during final integrated verification.
     - Remaining risks/follow-up: Visual GUI layout, live Win32 Alt+Tab, Android APK runtime, and live LLM provider UX pending user foreground acceptance on `Startup/elaina-tauri.exe`.
     - Commit: `feat(theater,tauri): self-iteration sprint across IPC/index perf, Phase 3B/3C, RP engines & UI craft` (`ac8383a0`) + Release deploy record.
+- **2026-12-27 (P0 Hotfix — Startup & Theater `AppHangB1` Self-Deadlock on `ManagedAppState`)**:
+  - Scope: Fix deterministic same-thread self-deadlock on `ManagedAppState` triggered on the very first `native_mascot_stage_sync` IPC (introduced in `2c75d605` when `native_stage.rs` called `wm.is_host_topmost_allowed()` while holding `ManagedAppState.lock()`, which re-entered `ManagedAppState.lock()` inside `configured_companion_always_on_top`), eliminate the `bridge.stage -> ManagedAppState` lock-order inversion, and add `SWP_ASYNCWINDOWPOS` to `force_win32_topmost` so off-main-thread watchdog calls cannot synchronously block on the Win32 UI thread.
+  - Affected surfaces: `elaina-rs/crates/tauri/src/native_stage.rs`, `elaina-rs/crates/tauri/src/window_manager.rs`.
+  - Path/OS compatibility check: Strictly gated under `#[cfg(target_os = "windows")]` where Win32 APIs are used.
+  - Verification: `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib`, incremental `cargo build -p elaina-tauri --release`, atomic deploy to `Startup/elaina-tauri.exe` (SHA-256 `SRC == DST`), and hidden 4s smoke.
+  - Result:
+    - Changed: Added lock-safe `WindowManager::is_host_topmost_allowed_with_config(configured_always_on_top)` (never locks `ManagedAppState`), added `SWP_ASYNCWINDOWPOS` to `force_win32_topmost` (`window_manager.rs`), and snapped `ManagedAppState` BEFORE acquiring `bridge.stage.lock()` in `native_mascot_stage_sync` (`native_stage.rs`) to eliminate both the same-thread `ManagedAppState` self-deadlock and the `bridge.stage -> ManagedAppState` lock-order inversion.
+    - Verified: `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib` **43/43 PASS**; `cargo build -p elaina-tauri --release` (`464.5s`) PASS.
+    - Startup sync result: Atomically deployed verified Release artifact to `Startup/elaina-tauri.exe` (`40,060,928 B`, SHA-256 `7947715B1DA565381D1F03212C9632C23E0EF70A85B8946CD3AFBE12AAC7E3EC`, `SRC == DST`); hidden 4s `--low-memory-sleep` smoke (`PID 21712`) passed `ALIVE_AT_4S=True`.
+    - Remaining risks/follow-up: Normal foreground GUI startup + Theater open/close/Alt+Tab pending user live verification on updated `Startup/elaina-tauri.exe`.
+    - Commit: `fix(tauri): eliminate ManagedAppState self-deadlock on native stage startup`.

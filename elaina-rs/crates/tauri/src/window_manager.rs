@@ -339,6 +339,7 @@ pub(crate) fn force_win32_topmost(window: &tauri::WebviewWindow, topmost: bool) 
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
     const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
     #[link(name = "user32")]
     extern "system" {
         fn SetWindowPos(
@@ -372,7 +373,7 @@ pub(crate) fn force_win32_topmost(window: &tauri::WebviewWindow, topmost: bool) 
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         ) != 0
     };
     if !ok {
@@ -542,9 +543,9 @@ impl WindowManager {
             .unwrap_or(false)
     }
 
-    /// Authoritative host topmost policy for `EmbeddedNativeStage`:
-    /// strictly `false` while any in-place modal (Theater/Settings) or separate modal is active.
-    pub fn is_host_topmost_allowed(&self) -> bool {
+    /// Lock-safe authoritative host topmost policy for `EmbeddedNativeStage` that NEVER
+    /// acquires `ManagedAppState`: callers pass the pre-read `configured_always_on_top`.
+    pub fn is_host_topmost_allowed_with_config(&self, configured_always_on_top: bool) -> bool {
         if self.is_in_place_modal_open() {
             return false;
         }
@@ -556,7 +557,16 @@ impl WindowManager {
         if hidden_for_modal {
             return false;
         }
-        configured_companion_always_on_top(&self.app_handle)
+        configured_always_on_top
+    }
+
+    /// Authoritative host topmost policy for `EmbeddedNativeStage`:
+    /// strictly `false` while any in-place modal (Theater/Settings) or separate modal is active.
+    /// NOTE: Acquires `ManagedAppState`; never call while already holding `ManagedAppState`.
+    #[allow(dead_code)]
+    pub fn is_host_topmost_allowed(&self) -> bool {
+        let configured = configured_companion_always_on_top(&self.app_handle);
+        self.is_host_topmost_allowed_with_config(configured)
     }
 
     /// Authoritative native D3D11 stage modal-suppression state for initial stage

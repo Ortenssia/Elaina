@@ -225,6 +225,38 @@ pub async fn native_mascot_stage_sync(
             }
         };
 
+        // Snapshot `ManagedAppState` BEFORE acquiring `bridge.stage.lock()` so we never
+        // invert lock ordering (`bridge.stage -> ManagedAppState`) and never re-enter
+        // `ManagedAppState` via `WindowManager::is_host_topmost_allowed()`.
+        let (sleeping_now, wm_snapshot, configured_always_on_top) = window
+            .app_handle()
+            .try_state::<crate::ManagedAppState>()
+            .and_then(|state| {
+                state.lock().ok().map(|s| {
+                    let configured = s
+                        .app_context
+                        .as_ref()
+                        .map(|ctx| ctx.runtime.current_runtime_config().companion.always_on_top)
+                        .unwrap_or(true);
+                    (s.low_memory_sleeping, s.window_manager.clone(), configured)
+                })
+            })
+            .unwrap_or((false, None, true));
+        if sleeping_now {
+            return Ok(NativeMascotStageSyncReply {
+                status: "supported".into(),
+                adapter_name: String::new(),
+                outfit_revision: payload.client_known_revision,
+                mask_aspect: 0.66,
+                hit_rects: None,
+                hit_part_rects: None,
+                error: None,
+                presented_frames: 0,
+                native_visible: false,
+                host_topmost_allowed: false,
+            });
+        }
+
         let stage = {
             let mut guard = match bridge.stage.lock() {
                 Ok(g) => g,
@@ -244,41 +276,16 @@ pub async fn native_mascot_stage_sync(
                 }
             };
             if guard.is_none() {
-                // Re-check sleep, initial modal suppression, and host topmost authority under
-                // `bridge.stage` lock so `WindowManager` transitions cannot race with initial
-                // stage creation. Subsequent transitions are owned exclusively by `WindowManager`.
-                let (sleeping_now, initial_suppressed, wm_topmost_allowed) = window
-                    .app_handle()
-                    .try_state::<crate::ManagedAppState>()
-                    .and_then(|state| {
-                        state.lock().ok().map(|s| {
-                            let suppressed = s
-                                .window_manager
-                                .as_ref()
-                                .is_some_and(|wm| wm.is_native_stage_modal_suppressed());
-                            let topmost_allowed = s
-                                .window_manager
-                                .as_ref()
-                                .map(|wm| wm.is_host_topmost_allowed())
-                                .unwrap_or(true);
-                            (s.low_memory_sleeping, suppressed, topmost_allowed)
-                        })
-                    })
-                    .unwrap_or((false, false, true));
-                if sleeping_now {
-                    return Ok(NativeMascotStageSyncReply {
-                        status: "supported".into(),
-                        adapter_name: String::new(),
-                        outfit_revision: payload.client_known_revision,
-                        mask_aspect: 0.66,
-                        hit_rects: None,
-                        hit_part_rects: None,
-                        error: None,
-                        presented_frames: 0,
-                        native_visible: false,
-                        host_topmost_allowed: false,
-                    });
-                }
+                // Read modal suppression & host topmost authority directly from `WindowManager`'s
+                // inner flags under `bridge.stage` lock (strictly without touching `ManagedAppState`)
+                // so `WindowManager` transitions cannot race or self-deadlock during stage startup.
+                let initial_suppressed = wm_snapshot
+                    .as_ref()
+                    .is_some_and(|wm| wm.is_native_stage_modal_suppressed());
+                let wm_topmost_allowed = wm_snapshot
+                    .as_ref()
+                    .map(|wm| wm.is_host_topmost_allowed_with_config(configured_always_on_top))
+                    .unwrap_or(configured_always_on_top);
                 tracing::info!("Starting embedded native D3D11 companion character stage");
                 let started = Arc::new(
                     elaina_companion_stage::embedded::EmbeddedNativeStage::start(),
