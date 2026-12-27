@@ -1030,50 +1030,14 @@ impl TheaterManager {
         String,
         String,
     )> {
-        let clients = build_clients(config);
-        if let Some(prov) = analyzer_cfg
-            .provider_override
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Some(client) = clients.get(prov) {
-                let model = analyzer_cfg
-                    .model_override
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| config.reason_primary.model.clone());
-                return Ok((client.clone(), prov.to_string(), model));
-            }
-        }
-        let dedicated_provider = session
-            .compaction
-            .summary_provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && clients.contains_key(*p));
-        let dedicated_model = session
-            .compaction
-            .summary_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty());
-        if let (Some(p), Some(m)) = (dedicated_provider, dedicated_model) {
-            if let Some(client) = clients.get(p).cloned() {
-                return Ok((client, p.to_string(), m.to_string()));
-            }
-        }
-        let (client, model) = Self::resolve_summary_client_and_model(session, config)?;
-        let provider = session
-            .provider_override
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && clients.contains_key(*p))
-            .unwrap_or(config.reason_primary.provider.as_str())
-            .to_string();
-        Ok((client, provider, model))
+        Self::resolve_sidecar_client_and_model(
+            session,
+            Some((
+                analyzer_cfg.provider_override.as_deref(),
+                analyzer_cfg.model_override.as_deref(),
+            )),
+            config,
+        )
     }
 
     pub(super) fn resolve_fallback_analyzer_client_and_model(
@@ -1087,6 +1051,31 @@ impl TheaterManager {
         String,
     )> {
         let clients = build_clients(config);
+        let (active_primary_prov, active_primary_model) =
+            Self::resolve_active_primary_route(session, config);
+
+        let has_dedicated_sidecar = session
+            .compaction
+            .summary_provider
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|p| {
+                !p.is_empty()
+                    && clients.contains_key(p)
+                    && session
+                        .compaction
+                        .summary_model
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|m| !m.is_empty())
+            })
+            || (config.memory_primary.is_enabled()
+                && clients.contains_key(config.memory_primary.provider.trim()))
+            || (config.reason_backup.is_enabled()
+                && clients.contains_key(config.reason_backup.provider.trim())
+                && !(config.reason_backup.provider.trim() == active_primary_prov
+                    && config.reason_backup.model.trim() == active_primary_model));
+
         let mut candidates: Vec<(String, String)> = Vec::new();
         let mut push_candidate = |prov: &str, model: &str| {
             let p = prov.trim();
@@ -1097,6 +1086,11 @@ impl TheaterManager {
             if p == failed_provider && m == failed_model {
                 return;
             }
+            // When any dedicated sidecar is configured, strictly isolate the active primary RP
+            // model so background chores NEVER trigger extra calls or rate-limit/ban risk on it.
+            if has_dedicated_sidecar && p == active_primary_prov && m == active_primary_model {
+                return;
+            }
             if !clients.contains_key(p) {
                 return;
             }
@@ -1105,37 +1099,40 @@ impl TheaterManager {
             }
         };
 
-        if config.reason_backup.is_enabled() {
-            push_candidate(&config.reason_backup.provider, &config.reason_backup.model);
-        }
-        if config.memory_primary.is_enabled() {
-            push_candidate(&config.memory_primary.provider, &config.memory_primary.model);
-        }
-        if config.reason_primary.is_enabled() {
-            push_candidate(&config.reason_primary.provider, &config.reason_primary.model);
-        }
-        if let (Some(p), Some(m)) = (
-            session.provider_override.as_deref(),
-            session.model_override.as_deref(),
-        ) {
-            push_candidate(p, m);
-        }
         if let (Some(p), Some(m)) = (
             session.compaction.summary_provider.as_deref(),
             session.compaction.summary_model.as_deref(),
         ) {
             push_candidate(p, m);
         }
+        if config.memory_primary.is_enabled() {
+            push_candidate(&config.memory_primary.provider, &config.memory_primary.model);
+        }
+        if config.reason_backup.is_enabled() {
+            push_candidate(&config.reason_backup.provider, &config.reason_backup.model);
+        }
 
-        let mut provider_names: Vec<&String> = config.providers.keys().collect();
-        provider_names.sort();
-        for prov_name in provider_names {
-            if let Some(pcfg) = config.providers.get(prov_name) {
-                if pcfg.primary_api_key().is_empty() {
-                    continue;
-                }
-                for m in &pcfg.enabled_models {
-                    push_candidate(prov_name, m);
+        // Only allow primary / other-provider fallback when NO dedicated sidecar is configured.
+        if !has_dedicated_sidecar {
+            if config.reason_primary.is_enabled() {
+                push_candidate(&config.reason_primary.provider, &config.reason_primary.model);
+            }
+            if let (Some(p), Some(m)) = (
+                session.provider_override.as_deref(),
+                session.model_override.as_deref(),
+            ) {
+                push_candidate(p, m);
+            }
+            let mut provider_names: Vec<&String> = config.providers.keys().collect();
+            provider_names.sort();
+            for prov_name in provider_names {
+                if let Some(pcfg) = config.providers.get(prov_name) {
+                    if pcfg.primary_api_key().is_empty() {
+                        continue;
+                    }
+                    for m in &pcfg.enabled_models {
+                        push_candidate(prov_name, m);
+                    }
                 }
             }
         }

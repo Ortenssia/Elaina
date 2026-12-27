@@ -2717,50 +2717,14 @@ impl TheaterManager {
         String,
         String,
     )> {
-        let clients = build_clients(config);
-        if let Some(prov) = status_cfg
-            .provider_override
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Some(client) = clients.get(prov) {
-                let model = status_cfg
-                    .model_override
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| config.reason_primary.model.clone());
-                return Ok((client.clone(), prov.to_string(), model));
-            }
-        }
-        let dedicated_provider = session
-            .compaction
-            .summary_provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && clients.contains_key(*p));
-        let dedicated_model = session
-            .compaction
-            .summary_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty());
-        if let (Some(p), Some(m)) = (dedicated_provider, dedicated_model) {
-            if let Some(client) = clients.get(p).cloned() {
-                return Ok((client, p.to_string(), m.to_string()));
-            }
-        }
-        let (client, model) = Self::resolve_summary_client_and_model(session, config)?;
-        let provider = session
-            .provider_override
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && clients.contains_key(*p))
-            .unwrap_or(config.reason_primary.provider.as_str())
-            .to_string();
-        Ok((client, provider, model))
+        Self::resolve_sidecar_client_and_model(
+            session,
+            Some((
+                status_cfg.provider_override.as_deref(),
+                status_cfg.model_override.as_deref(),
+            )),
+            config,
+        )
     }
 
     async fn invoke_universal_status_llm(

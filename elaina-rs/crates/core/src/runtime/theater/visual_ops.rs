@@ -779,8 +779,9 @@ impl TheaterManager {
             temperature: Some(0.42),
             ..Default::default()
         };
+        let thinking = sidecar_thinking_mode_for(client.api_type(), &llm_model);
         match client
-            .chat_raw_messages_once(&llm_model, &messages, Some(&sampling), None)
+            .chat_raw_messages_once(&llm_model, &messages, Some(&sampling), thinking)
             .await
         {
             Ok(reply) => sanitize_distilled_cg_prompt_reply(
@@ -1257,8 +1258,9 @@ impl TheaterManager {
             temperature: Some(0.55),
             ..Default::default()
         };
+        let thinking = sidecar_thinking_mode_for(client.api_type(), &llm_model);
         let reply = client
-            .chat_raw_messages_once(&llm_model, &compiled.messages, Some(&sampling), None)
+            .chat_raw_messages_once(&llm_model, &compiled.messages, Some(&sampling), thinking)
             .await?;
         if let Some(err_kind) =
             detect_proxy_error(&reply.content, SanitizeProfile::SidecarStructured)
@@ -1791,8 +1793,9 @@ impl TheaterManager {
             temperature: Some(0.2),
             ..Default::default()
         };
+        let thinking = sidecar_thinking_mode_for(client.api_type(), &llm_model);
         let reply = client
-            .chat_raw_messages_once(&llm_model, &messages, Some(&sampling), None)
+            .chat_raw_messages_once(&llm_model, &messages, Some(&sampling), thinking)
             .await?;
         if let Some(err_kind) =
             detect_proxy_error(&reply.content, SanitizeProfile::SidecarStructured)

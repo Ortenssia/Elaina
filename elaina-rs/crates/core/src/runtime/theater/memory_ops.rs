@@ -1633,22 +1633,8 @@ impl TheaterManager {
             &preset_framing,
         );
 
-        let clients = build_clients(config);
-        let eff_provider = session
-            .provider_override
-            .as_deref()
-            .filter(|p| !p.trim().is_empty() && clients.contains_key(*p))
-            .unwrap_or(config.reason_primary.provider.as_str())
-            .to_string();
-        let eff_model = session
-            .model_override
-            .as_deref()
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or(config.reason_primary.model.as_str())
-            .to_string();
-        let client = clients
-            .get(&eff_provider)
-            .ok_or_else(|| AppError::Config("请先在设置中配置可用推理模型后再使用替我发言。".into()))?;
+        let (client, eff_provider, eff_model) =
+            Self::resolve_sidecar_client_and_model(&session, None, config)?;
         let sampling = crate::domain::stage::SamplingParams {
             temperature: Some(0.8),
             max_tokens: Some(2048),
@@ -1771,42 +1757,8 @@ impl TheaterManager {
             return Err(AppError::Parse("当前篇章尚无正文可供生成续写灵感。".into()));
         }
 
-        let clients = build_clients(config);
-        let summary_provider = session
-            .compaction
-            .summary_provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && clients.contains_key(*p));
-        let summary_model = session
-            .compaction
-            .summary_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty());
-
-        let (eff_provider, eff_model) = match (summary_provider, summary_model) {
-            (Some(p), Some(m)) => (p.to_string(), m.to_string()),
-            _ => {
-                let p = session
-                    .provider_override
-                    .as_deref()
-                    .filter(|p| !p.trim().is_empty() && clients.contains_key(*p))
-                    .unwrap_or(config.reason_primary.provider.as_str())
-                    .to_string();
-                let m = session
-                    .model_override
-                    .as_deref()
-                    .filter(|m| !m.trim().is_empty())
-                    .unwrap_or(config.reason_primary.model.as_str())
-                    .to_string();
-                (p, m)
-            }
-        };
-
-        let client = clients.get(&eff_provider).ok_or_else(|| {
-            AppError::Config("请先在设置中配置可用推理模型或专用摘要模型后再生成续写灵感。".into())
-        })?;
+        let (client, eff_provider, eff_model) =
+            Self::resolve_sidecar_client_and_model(&session, None, config)?;
 
         // Collect only the last 3 turns (up to ~3,600 chars) so sidecar generation is fast & cheap.
         let mut recent_parts: Vec<String> = Vec::new();
@@ -2153,44 +2105,135 @@ impl TheaterManager {
         }))
     }
 
-    pub(super) fn resolve_summary_client_and_model(
+    /// Resolve the active primary RP `(provider, model)` for this session so sidecar
+    /// routing and failover can keep primary RP channels strictly isolated.
+    pub(super) fn resolve_active_primary_route(
         session: &TheaterSession,
         config: &RuntimeConfig,
-    ) -> Result<(crate::infra::providers::openai_compat_client::OpenAiCompatClient, String)> {
+    ) -> (String, String) {
         let clients = build_clients(config);
+        let provider = session
+            .provider_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && clients.contains_key(*p))
+            .unwrap_or(config.reason_primary.provider.as_str())
+            .trim()
+            .to_string();
+        let model = session
+            .model_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or(config.reason_primary.model.as_str())
+            .trim()
+            .to_string();
+        (provider, model)
+    }
+
+    /// Unified sidecar / utility model resolver for all non-main-RP Theater tasks
+    /// (impersonate, sparks, memory tables, chronicles, consciousness, universal status, CG distill).
+    ///
+    /// Hierarchy:
+    /// 1. Explicit task-level override `(provider, model)`
+    /// 2. Session dedicated sidecar (`session.compaction.summary_provider` / `summary_model`)
+    /// 3. Global dedicated sidecar (`config.memory_primary`)
+    /// 4. Global backup model (`config.reason_backup`) when distinct from active primary RP route
+    /// 5. Active primary RP route (only when no dedicated sidecar is configured anywhere)
+    pub(super) fn resolve_sidecar_client_and_model(
+        session: &TheaterSession,
+        task_override: Option<(Option<&str>, Option<&str>)>,
+        config: &RuntimeConfig,
+    ) -> Result<(
+        crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+        String,
+        String,
+    )> {
+        let clients = build_clients(config);
+
+        if let Some((ov_prov, ov_model)) = task_override {
+            if let Some(p) = ov_prov
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && clients.contains_key(*s))
+            {
+                let m = ov_model
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| {
+                        session
+                            .compaction
+                            .summary_model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                    })
+                    .or_else(|| {
+                        let mm = config.memory_primary.model.trim();
+                        (!mm.is_empty()).then(|| mm.to_string())
+                    })
+                    .unwrap_or_else(|| config.reason_primary.model.clone());
+                if !m.trim().is_empty() {
+                    if let Some(client) = clients.get(p).cloned() {
+                        return Ok((client, p.to_string(), m));
+                    }
+                }
+            }
+        }
+
         let dedicated_provider = session
             .compaction
             .summary_provider
             .as_deref()
-            .filter(|p| !p.trim().is_empty() && clients.contains_key(*p));
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && clients.contains_key(*p));
         let dedicated_model = session
             .compaction
             .summary_model
             .as_deref()
-            .filter(|m| !m.trim().is_empty());
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        if let (Some(p), Some(m)) = (dedicated_provider, dedicated_model) {
+            if let Some(client) = clients.get(p).cloned() {
+                return Ok((client, p.to_string(), m.to_string()));
+            }
+        }
 
-        let (provider_name, model_name) = if let (Some(p), Some(m)) = (dedicated_provider, dedicated_model) {
-            (p.to_string(), m.to_string())
-        } else {
-            let p = session
-                .provider_override
-                .as_deref()
-                .filter(|p| !p.trim().is_empty() && clients.contains_key(*p))
-                .unwrap_or(config.reason_primary.provider.as_str())
-                .to_string();
-            let m = session
-                .model_override
-                .as_deref()
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or(config.reason_primary.model.as_str())
-                .to_string();
-            (p, m)
-        };
+        if config.memory_primary.is_enabled() {
+            let p = config.memory_primary.provider.trim();
+            let m = config.memory_primary.model.trim();
+            if let Some(client) = clients.get(p).cloned() {
+                return Ok((client, p.to_string(), m.to_string()));
+            }
+        }
+
+        let (active_primary_prov, active_primary_model) =
+            Self::resolve_active_primary_route(session, config);
+        if config.reason_backup.is_enabled() {
+            let p = config.reason_backup.provider.trim();
+            let m = config.reason_backup.model.trim();
+            if !(p == active_primary_prov && m == active_primary_model) {
+                if let Some(client) = clients.get(p).cloned() {
+                    return Ok((client, p.to_string(), m.to_string()));
+                }
+            }
+        }
+
         let client = clients
-            .get(&provider_name)
+            .get(&active_primary_prov)
             .cloned()
-            .ok_or_else(|| AppError::Config("请先在设置中配置可用推理模型或专用摘要模型。".into()))?;
-        Ok((client, model_name))
+            .ok_or_else(|| AppError::Config("请先在设置中配置可用推理模型或专用副模型。".into()))?;
+        Ok((client, active_primary_prov, active_primary_model))
+    }
+
+    pub(super) fn resolve_summary_client_and_model(
+        session: &TheaterSession,
+        config: &RuntimeConfig,
+    ) -> Result<(crate::infra::providers::openai_compat_client::OpenAiCompatClient, String)> {
+        let (client, _provider, model) =
+            Self::resolve_sidecar_client_and_model(session, None, config)?;
+        Ok((client, model))
     }
 
     /// Batch-archive the oldest unarchived chapters along the active story branch into a
@@ -3073,6 +3116,76 @@ mod tests {
         assert!(!usr.contains(".widget"));
         assert!(!usr.contains("[CG]"));
         assert!(!usr.contains(".card{color:red}"));
+    }
+
+    #[test]
+    fn sidecar_routing_and_failover_strictly_isolate_primary_rp_model() {
+        let mut cfg = RuntimeConfig::default();
+        for (name, url, key, models) in [
+            ("Ortensia", "https://primary.example/v1", "k1", vec!["gemini-4-hydrogen"]),
+            ("DeepSeek", "https://api.deepseek.com", "k2", vec!["deepseek-flash", "deepseek-v4-pro"]),
+            ("Gemini", "https://gemini.example/v1beta", "k3", vec!["gemini-4-neon"]),
+        ] {
+            let pcfg: crate::infra::loader::config::ProviderConfig = serde_json::from_value(json!({
+                "base_url": url,
+                "api_key": key,
+                "enabled_models": models
+            }))
+            .unwrap();
+            cfg.providers.insert(name.into(), pcfg);
+        }
+        cfg.reason_primary.provider = "Ortensia".into();
+        cfg.reason_primary.model = "gemini-4-hydrogen".into();
+        cfg.memory_primary.provider = "DeepSeek".into();
+        cfg.memory_primary.model = "deepseek-flash".into();
+        cfg.reason_backup.provider = "DeepSeek".into();
+        cfg.reason_backup.model = "deepseek-v4-pro".into();
+
+        let root = std::env::temp_dir().join(format!(
+            "elaina_sidecar_iso_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mgr = TheaterManager::new(&root);
+        let mut sess = mgr.create_session(BUILTIN_ELAINA_CARD_ID, None, None).unwrap();
+        sess.provider_override = Some("Ortensia".into());
+        sess.model_override = Some("gemini-4-hydrogen".into());
+
+        // 1. Even with empty per-session summary_provider, sidecar resolves to global `memory_primary` (DeepSeek)
+        let (_, prov, model) =
+            TheaterManager::resolve_sidecar_client_and_model(&sess, None, &cfg).unwrap();
+        assert_eq!(prov, "DeepSeek");
+        assert_eq!(model, "deepseek-flash");
+
+        // 2. When primary sidecar (`deepseek-flash`) fails, failover picks `reason_backup` (`deepseek-v4-pro`)
+        let (_, fb1_prov, fb1_model) = TheaterManager::resolve_fallback_analyzer_client_and_model(
+            &sess,
+            &cfg,
+            "DeepSeek",
+            "deepseek-flash",
+        )
+        .expect("should fall back to DeepSeek backup");
+        assert_eq!(fb1_prov, "DeepSeek");
+        assert_eq!(fb1_model, "deepseek-v4-pro");
+
+        // 3. When BOTH DeepSeek models are unavailable (e.g. only 1 dedicated sidecar configured),
+        //    failover MUST return None instead of leaking calls onto active primary `Ortensia` or unrelated `Gemini`!
+        cfg.reason_backup.provider.clear();
+        cfg.reason_backup.model.clear();
+        let fb_none = TheaterManager::resolve_fallback_analyzer_client_and_model(
+            &sess,
+            &cfg,
+            "DeepSeek",
+            "deepseek-flash",
+        );
+        assert!(
+            fb_none.is_none(),
+            "sidecar failover must NEVER touch active primary RP model or unrelated providers when dedicated sidecar is configured"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

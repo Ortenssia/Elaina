@@ -2365,16 +2365,24 @@ pub(super) async fn build_turn_assembly_with_extras(
         .as_deref()
         .unwrap_or("gentle_ambient");
     let weather = infer_weather_from_context(Some(scene_tag), Some(lighting), Some(bgm_mood), "");
-    let stage_state_note = format!(
-        "# 当前舞台状态\n- sceneTag: {scene_tag}\n- lighting: {lighting}\n- bgmMood: {bgm_mood}\n- weather: {weather}"
-    );
+    let active_stat_data = resolve_branch_stat_data(context_turns, card);
+    let current_story_time_label = active_stat_data
+        .as_ref()
+        .and_then(crate::service::performance::prompt_assembler::extract_story_time_label_from_stat_data);
+    let stage_state_note = match current_story_time_label {
+        Some(ref story_time) => format!(
+            "# 当前舞台状态\n- currentStoryTime: {story_time}\n- sceneTag: {scene_tag}\n- lighting: {lighting}\n- bgmMood: {bgm_mood}\n- weather: {weather}"
+        ),
+        None => format!(
+            "# 当前舞台状态\n- sceneTag: {scene_tag}\n- lighting: {lighting}\n- bgmMood: {bgm_mood}\n- weather: {weather}"
+        ),
+    };
 
     let mut merged_regex = Vec::new();
     merged_regex.extend(global_regex.iter().cloned());
     merged_regex.extend(preset.regex_scripts.iter().cloned());
     merged_regex.extend(card.regex_scripts.iter().cloned());
 
-    let active_stat_data = resolve_branch_stat_data(context_turns, card);
     if let Some(mvu_reminder) =
         maybe_build_mvu_drift_reminder(card, active_stat_data.as_ref(), context_turns)
     {
@@ -2598,6 +2606,7 @@ pub(super) fn collect_history_rag_candidates_with_player(
     let mut rag_candidates: Vec<HistoryRagCandidate> = Vec::new();
     let mut pending_user_text: Option<String> = None;
     let mut chapter_counter = 0usize;
+    let mut latest_known_time_label: Option<String> = None;
     for turn in context_turns {
         if turn.role == "user" {
             pending_user_text = if user_hidden_ids.contains(turn.id.as_str()) {
@@ -2608,6 +2617,13 @@ pub(super) fn collect_history_rag_candidates_with_player(
             continue;
         }
         chapter_counter += 1;
+        if let Some(lbl) = turn
+            .stat_data
+            .as_ref()
+            .and_then(crate::service::performance::prompt_assembler::extract_story_time_label_from_stat_data)
+        {
+            latest_known_time_label = Some(lbl);
+        }
         let u_text = pending_user_text.take().unwrap_or_default();
         if active_window_stage_ids.contains(turn.id.as_str())
             || user_hidden_ids.contains(turn.id.as_str())
@@ -2628,6 +2644,7 @@ pub(super) fn collect_history_rag_candidates_with_player(
         rag_candidates.push(HistoryRagCandidate {
             node_id: turn.id.clone(),
             chapter_index: chapter_counter,
+            time_label: latest_known_time_label.clone(),
             user_text: u_text,
             assistant_text: a_text,
         });

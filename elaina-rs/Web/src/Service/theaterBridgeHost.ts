@@ -177,7 +177,7 @@ export function resolveSandboxHostUrl(params: {
 
 /**
  * Platform-configurable concurrent live sandbox iframe budget:
- * - Desktop: `<= 6` per Theater window so multi-widget cards (status + illustrations + options) render simultaneously.
+ * - Desktop: `<= 10` per Theater window so multi-widget cards (chats + status + illustrations + options) render simultaneously.
  * - Mobile / Android / narrow viewport (`< 768px`): `<= 2`.
  */
 export function resolveMaxLiveSandboxIframes(
@@ -202,7 +202,7 @@ export function resolveMaxLiveSandboxIframes(
   if (isMobileFlag || /android|mobile|iphone|ipad/i.test(ua) || width <= 768) {
     return 2;
   }
-  return 6;
+  return 10;
 }
 
 /**

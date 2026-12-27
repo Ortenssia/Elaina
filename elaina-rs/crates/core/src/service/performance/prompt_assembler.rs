@@ -1559,8 +1559,25 @@ pub fn assemble_theater_prompt_with_extras(
     if !input.recalled_memories.is_empty() {
         let mut lines = Vec::with_capacity(input.recalled_memories.len());
         for item in input.recalled_memories {
-            lines.push(format!("[第 {} 幕原文摘录]\n{}", item.chapter_index, item.excerpt.trim()));
+            let header = match item
+                .time_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(label) => format!("[第 {} 幕 · {} · 往日原文摘录]", item.chapter_index, label),
+                None => format!("[第 {} 幕原文摘录]", item.chapter_index),
+            };
+            lines.push(format!("{header}\n{}", item.excerpt.trim()));
         }
+        let active_stat = input.stat_data.or(cbs_state.stat_data);
+        let current_time_label = active_stat.and_then(extract_story_time_label_from_stat_data);
+        let rag_heading = match current_time_label {
+            Some(ref cur_time) => format!(
+                "# 远古剧情精准召回（当前时间基准：{cur_time}；以下均为过往剧情原文摘录，请严格核对时间先后，切勿将前几日事件误述为今日发生）"
+            ),
+            None => "# 远古剧情精准召回（当前时间线过往原文片段，供细节核对，请注意与当前时间区分）".to_string(),
+        };
         // Sink per-turn history RAG excerpts to `@D1` (order 86, between stage state 84 and
         // Memory Ledger 88) so dynamic RAG hits never invalidate pre-history or history KV cache.
         depth_injections.push(
@@ -1569,10 +1586,7 @@ pub fn assemble_theater_prompt_with_extras(
                 86,
                 PromptRole::System,
                 format!("远古剧情精准召回 (RAG · {} 段 @D1)", input.recalled_memories.len()),
-                format!(
-                    "# 远古剧情精准召回（当前时间线历史原文片段，供细节核对）\n{}",
-                    lines.join("\n\n")
-                ),
+                format!("{rag_heading}\n{}", lines.join("\n\n")),
             )
             .with_shed_tier(ShedPriority::RecalledMemories),
         );
@@ -4177,6 +4191,70 @@ fn extract_dialogue_for_tts(prose: &str) -> String {
     clean_opening_speech_text(&without_status)
 }
 
+/// Extract a compact in-story temporal label (e.g. `"第2天 下午"` or `"5月12日 傍晚"`)
+/// from a turn's MVU `stat_data` JSON, supporting both Chinese and English world/time schemas.
+pub fn extract_story_time_label_from_stat_data(stat_data: &Value) -> Option<String> {
+    fn value_scalar_str(v: &Value) -> Option<String> {
+        match v {
+            Value::String(s) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_string())
+            }
+            Value::Number(n) => Some(n.to_string()),
+            Value::Array(arr) => arr.first().and_then(value_scalar_str),
+            _ => None,
+        }
+    }
+
+    fn extract_from_map(map: &serde_json::Map<String, Value>) -> Option<String> {
+        let day_raw = ["天数", "当前天数", "day", "Day", "days"]
+            .iter()
+            .find_map(|k| map.get(*k).and_then(value_scalar_str));
+        let date_raw = ["日期", "当前日期", "date", "Date"]
+            .iter()
+            .find_map(|k| map.get(*k).and_then(value_scalar_str));
+        let period_raw = ["时段", "时间段", "时间", "时刻", "period", "time_of_day", "timeOfDay", "time", "Time"]
+            .iter()
+            .find_map(|k| map.get(*k).and_then(value_scalar_str));
+
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(d) = day_raw {
+            if d.chars().all(|c| c.is_ascii_digit()) {
+                parts.push(format!("第{d}天"));
+            } else {
+                parts.push(d);
+            }
+        }
+        if let Some(date) = date_raw {
+            if !parts.iter().any(|p| p == &date || p.contains(&date)) {
+                parts.push(date);
+            }
+        }
+        if let Some(period) = period_raw {
+            if !parts.iter().any(|p| p == &period || p.contains(&period)) {
+                parts.push(period);
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            let joined = parts.join(" ");
+            let capped: String = joined.chars().take(48).collect();
+            Some(capped)
+        }
+    }
+
+    let obj = stat_data.as_object()?;
+    for container_key in ["世界", "world", "World", "时间", "time", "Time", "日期", "场景", "scene", "系统", "system", "状态", "status"] {
+        if let Some(sub) = obj.get(container_key).and_then(Value::as_object) {
+            if let Some(label) = extract_from_map(sub) {
+                return Some(label);
+            }
+        }
+    }
+    extract_from_map(obj)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4391,6 +4469,106 @@ mod tests {
         let (beats, _, _, _) = parse_direct_narrative_output(closed, "伊蕾娜", "zh", &[]);
         assert!(!beats[0].display_text.contains("先分析人物心理"));
         assert_eq!(beats[0].speech_text, "久等了。");
+    }
+
+    #[test]
+    fn extract_story_time_label_and_rag_temporal_anchor_distinguish_yesterday_from_today() {
+        let stat_day2 = json!({
+            "世界": { "天数": 2, "日期": "", "时段": "下午", "地点": "客厅" }
+        });
+        let stat_day3 = json!({
+            "世界": { "天数": 3, "日期": "", "时段": "晚上", "地点": "客厅" }
+        });
+        assert_eq!(
+            extract_story_time_label_from_stat_data(&stat_day2).as_deref(),
+            Some("第2天 下午")
+        );
+        assert_eq!(
+            extract_story_time_label_from_stat_data(&stat_day3).as_deref(),
+            Some("第3天 晚上")
+        );
+
+        let mut preset = default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::Native;
+        let card = sample_card();
+        let history = vec![HistoryTurnPair {
+            node_id: Some("n85".into()),
+            user_text: Some("你记得昨天下午在客厅发生的事吗？".into()),
+            attachments: Vec::new(),
+            assistant_text: "她微微一愣。".into(),
+        }];
+        let rag_hits = vec![RecalledHistoryExcerpt {
+            node_id: "n24".into(),
+            chapter_index: 24,
+            time_label: Some("第2天 下午".into()),
+            excerpt: "两人在茶几前签下了约定。".into(),
+            score: 0.91,
+            matched_by_semantic: true,
+        }];
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "玩家",
+            session_id: "s_time",
+            turn_index: 85,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            card_vars: None,
+            global_vars: &mut global,
+            last_user_message: "继续说",
+            last_char_message: "她微微一愣。",
+            stat_data: Some(&stat_day3),
+            generation_type: "normal",
+            model_name: "",
+        };
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "继续说",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "# 当前舞台状态\n- currentStoryTime: 第3天 晚上",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "玩家",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
+                stat_data: Some(&stat_day3),
+                all_lorebook_entries: &[],
+                all_lorebook_book_names: &[],
+                guided_instruction: None,
+                memory_tables: &[],
+                memory_table_enabled: false,
+                memory_table_auto_extract: false,
+                recalled_memories: &rag_hits,
+                inject_typography_guide: false,
+                history_window_anchor_node_id: None,
+                sink_green_light_to_tail: false,
+                current_user_attachments: &[],
+                extra_d0_injections: &[],
+                guest_character_bios: &[],
+            },
+            &ctx,
+            &mut state,
+        );
+        let rag_msg = assembled
+            .messages
+            .iter()
+            .filter_map(|m| m.get("content").and_then(Value::as_str))
+            .find(|c| c.contains("远古剧情精准召回"))
+            .expect("RAG message must exist");
+        assert!(rag_msg.contains("当前时间基准：第3天 晚上"));
+        assert!(rag_msg.contains("[第 24 幕 · 第2天 下午 · 往日原文摘录]"));
     }
 
     #[test]
@@ -5957,6 +6135,7 @@ mod tests {
         let rag_a = vec![RecalledHistoryExcerpt {
             node_id: "old_1".into(),
             chapter_index: 1,
+            time_label: Some("第1天 傍晚".into()),
             excerpt: "远古记忆A：港口初遇。".into(),
             score: 0.9,
             matched_by_semantic: true,
@@ -5964,6 +6143,7 @@ mod tests {
         let rag_b = vec![RecalledHistoryExcerpt {
             node_id: "old_2".into(),
             chapter_index: 2,
+            time_label: Some("第2天 凌晨".into()),
             excerpt: "远古记忆B：钟楼誓约。".into(),
             score: 0.92,
             matched_by_semantic: true,
@@ -8989,6 +9169,7 @@ mod tests {
         let rag_hits = vec![RecalledHistoryExcerpt {
             node_id: "node_old".into(),
             chapter_index: 3,
+            time_label: Some("第2天 上午".into()),
             excerpt: "远古召回片段_RAG_SHED_MARKER：".to_string()
                 + &"钟楼密室里藏着一封未曾拆封的星纹密信。".repeat(30),
             score: 0.9,

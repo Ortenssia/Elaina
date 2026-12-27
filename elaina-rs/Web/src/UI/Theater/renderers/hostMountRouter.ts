@@ -293,52 +293,105 @@ export function extractHostMountTokens(html: string): ExtractedHostMountTokens {
   };
 }
 
+const GENERIC_STYLING_DATA_ATTRS = new Set([
+  "data-type",
+  "data-theme",
+  "data-variant",
+  "data-state",
+  "data-size",
+  "data-mode",
+  "data-status",
+  "data-role",
+  "data-active",
+  "data-empty",
+  "data-align",
+  "data-tone",
+  "data-color",
+]);
+
+/**
+ * Strip CSS rule bodies (`selector { prop: val; }`) and `<style>...</style>` blocks from a
+ * script's source before token matching so CSS-only references inside template strings (e.g.
+ * `.gds-sys-hd { display: flex; }` or `[data-type="警告"] { ... }`) never falsely promote
+ * pure-display cards into heavy JS sandbox iframes.
+ */
+const SCRIPT_EMBEDDED_STYLE_RE = /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi;
+const CSS_SELECTOR_RULE_BLOCK_RE =
+  /(?:^|[\n\r;`'"])\s*(?:(?:[.#\[][A-Za-z0-9_:*.,\s="'>~+\-\[\]()^$|]+)\s*,\s*)*(?:[.#\[][A-Za-z0-9_:*.,\s="'>~+\-\[\]()^$|]+)\s*\{[^{}\n]{0,600}(?:\n[^{}]{0,600}){0,24}\}/g;
+
+function stripCssRulesFromScript(source: string): string {
+  return source
+    .replace(SCRIPT_EMBEDDED_STYLE_RE, " ")
+    .replace(CSS_SELECTOR_RULE_BLOCK_RE, " ");
+}
+
 function scriptReferencesToken(
   profile: ScriptMountProfile,
   tokens: ExtractedHostMountTokens,
 ): boolean {
-  const { content, contentLower } = profile;
+  const codeOnly = stripCssRulesFromScript(profile.content);
+  const codeLower = codeOnly.toLowerCase();
 
-  // 1. Custom `data-*` attribute reference (exact attr token or `.dataset.<camel>`)
+  // 1. Custom `data-*` attribute reference:
+  //    - Generic styling `data-*` attrs (`data-type`, `data-theme`, `data-state`, ...) require
+  //      an explicit JS DOM API reference (`getAttribute`/`hasAttribute`/`querySelector`/`.dataset`)
+  //      so CSS styling selectors never falsely promote pure display widgets.
   for (const attr of tokens.dataAttrs) {
-    if (contentLower.includes(attr)) {
-      const re = new RegExp(
-        `(?<![A-Za-z0-9_-])${escapeRegExp(attr)}(?![A-Za-z0-9_-])`,
-        "i",
-      );
-      if (re.test(content)) return true;
+    const isGenericStylingAttr = GENERIC_STYLING_DATA_ATTRS.has(attr);
+    if (codeLower.includes(attr)) {
+      if (isGenericStylingAttr) {
+        const esc = escapeRegExp(attr);
+        const jsDataAttrRe = new RegExp(
+          `(?:(?:get|has|set|remove)Attribute|querySelector(?:All)?|closest|matches|\\$)\\s*\\([^)\\n]{0,160}${esc}(?![A-Za-z0-9_-])`,
+          "i",
+        );
+        if (jsDataAttrRe.test(codeOnly)) return true;
+      } else {
+        const re = new RegExp(
+          `(?<![A-Za-z0-9_-])${escapeRegExp(attr)}(?![A-Za-z0-9_-])`,
+          "i",
+        );
+        if (re.test(codeOnly)) return true;
+      }
     }
     const datasetProp = dataAttrToDatasetProp(attr);
-    if (datasetProp && content.includes(datasetProp)) {
+    if (datasetProp && codeOnly.includes(datasetProp)) {
       const dsRe = new RegExp(`\\.dataset\\.${escapeRegExp(datasetProp)}(?![A-Za-z0-9_$])`);
-      if (dsRe.test(content)) return true;
+      if (dsRe.test(codeOnly)) return true;
+    }
+    if (isGenericStylingAttr) {
+      const shortProp = attr.slice(5);
+      if (shortProp && !shortProp.includes("-") && codeOnly.includes(`.dataset.${shortProp}`)) {
+        const dsShortRe = new RegExp(`\\.dataset\\.${escapeRegExp(shortProp)}(?![A-Za-z0-9_$])`);
+        if (dsShortRe.test(codeOnly)) return true;
+      }
     }
   }
 
   // 2. `#id` reference via `getElementById` or selector string (outside CSS `{}` rules)
   for (const id of tokens.ids) {
-    if (!content.includes(id)) continue;
+    if (!codeOnly.includes(id)) continue;
     const esc = escapeRegExp(id);
     const byIdRe = new RegExp(`getElementById\\s*\\(\\s*['"\`]${esc}['"\`]\\s*\\)`);
-    if (byIdRe.test(content)) return true;
+    if (byIdRe.test(codeOnly)) return true;
     const selRe = new RegExp(
       `['"\`][^'"\`\\n{}]{0,160}#${esc}(?![A-Za-z0-9_-])[^'"\`\\n{}]{0,160}['"\`]`,
     );
-    if (selRe.test(content)) return true;
+    if (selRe.test(codeOnly)) return true;
   }
 
   // 3. Specific non-generic `.class` reference via DOM query/classList or JS selector string
   for (const cls of tokens.classes) {
-    if (!content.includes(cls)) continue;
+    if (!codeOnly.includes(cls)) continue;
     const esc = escapeRegExp(cls);
     const directQueryRe = new RegExp(
       `(?:querySelector(?:All)?|closest|matches|getElementsByClassName|classList\\.(?:contains|add|remove|toggle)|\\$)\\s*\\([^)\\n]{0,160}(?:\\.|['"\`])${esc}(?![A-Za-z0-9_-])`,
     );
-    if (directQueryRe.test(content)) return true;
+    if (directQueryRe.test(codeOnly)) return true;
     const selLiteralRe = new RegExp(
       `['"\`][^'"\`\\n{}]{0,120}\\.${esc}(?![A-Za-z0-9_-])[^'"\`\\n{}]{0,120}['"\`]`,
     );
-    if (selLiteralRe.test(content)) return true;
+    if (selLiteralRe.test(codeOnly)) return true;
   }
 
   return false;

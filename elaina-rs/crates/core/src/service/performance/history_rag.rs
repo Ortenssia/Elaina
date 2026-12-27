@@ -18,6 +18,7 @@ const MAX_EXCERPT_CHARS: usize = 420;
 pub struct HistoryRagCandidate {
     pub node_id: String,
     pub chapter_index: usize,
+    pub time_label: Option<String>,
     pub user_text: String,
     pub assistant_text: String,
 }
@@ -39,6 +40,7 @@ impl HistoryRagCandidate {
 pub struct RecalledHistoryExcerpt {
     pub node_id: String,
     pub chapter_index: usize,
+    pub time_label: Option<String>,
     pub excerpt: String,
     pub score: f32,
     pub matched_by_semantic: bool,
@@ -239,6 +241,7 @@ impl HybridHistoryRetriever {
             scored.push(RecalledHistoryExcerpt {
                 node_id: cand.node_id.clone(),
                 chapter_index: cand.chapter_index,
+                time_label: cand.time_label.clone(),
                 excerpt,
                 score: combined_score,
                 matched_by_semantic: sem_hit,
@@ -497,18 +500,21 @@ mod tests {
             HistoryRagCandidate {
                 node_id: "n2".into(),
                 chapter_index: 2,
+                time_label: Some("第1天 深夜".into()),
                 user_text: "老船长给我们的暗语是什么？".into(),
                 assistant_text: "老船长压低声音说：「午夜钟响三声时，去红杉码头对出暗号『白鸥归巢』。」".into(),
             },
             HistoryRagCandidate {
                 node_id: "n5".into(),
                 chapter_index: 5,
+                time_label: Some("第2天 上午".into()),
                 user_text: "我们在酒馆点了热汤。".into(),
                 assistant_text: "壁炉燃烧得很旺，窗外飘着细雪。".into(),
             },
             HistoryRagCandidate {
                 node_id: "n9".into(),
                 chapter_index: 9,
+                time_label: Some("第2天 傍晚".into()),
                 user_text: "走之前再确认一下红杉码头的接头人。".into(),
                 assistant_text: "接头人戴着青铜怀表，只在红杉码头南侧栈桥等候。".into(),
             },
@@ -524,7 +530,9 @@ mod tests {
 
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].node_id, "n2");
+        assert_eq!(hits[0].time_label.as_deref(), Some("第1天 深夜"));
         assert_eq!(hits[1].node_id, "n9");
+        assert_eq!(hits[1].time_label.as_deref(), Some("第2天 傍晚"));
         assert!(hits[0].excerpt.contains("白鸥归巢"));
         assert!(hits[1].excerpt.contains("青铜怀表"));
     }
