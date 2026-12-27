@@ -22,6 +22,8 @@ pub struct NativeMascotStageSyncPayload {
     pub css_width: f32,
     pub css_height: f32,
     pub css_pixel_ratio: f32,
+    #[serde(default)]
+    pub viewport_css_width: Option<f32>,
     pub layout_path: Option<String>,
     pub mood: Option<String>,
     pub motion_group: Option<String>,
@@ -318,6 +320,9 @@ pub async fn native_mascot_stage_sync(
         };
 
         let client_known_revision = payload.client_known_revision;
+        if payload.css_pixel_ratio.is_finite() && (0.25..=8.0).contains(&payload.css_pixel_ratio) {
+            crate::set_webview_css_pixel_ratio(payload.css_pixel_ratio as f64);
+        }
         let update = elaina_companion_stage::embedded::EmbeddedStageUpdate {
             owner_hwnd,
             visible: payload.visible,
@@ -326,6 +331,7 @@ pub async fn native_mascot_stage_sync(
             css_width: payload.css_width,
             css_height: payload.css_height,
             css_pixel_ratio: payload.css_pixel_ratio,
+            viewport_css_width: payload.viewport_css_width,
             layout_path: payload.layout_path.map(PathBuf::from),
             mood: payload.mood,
             motion_group: payload.motion_group,

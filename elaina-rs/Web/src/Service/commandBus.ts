@@ -101,6 +101,7 @@ export interface NativeMascotStageSyncPayload {
   css_width: number;
   css_height: number;
   css_pixel_ratio: number;
+  viewport_css_width?: number;
   layout_path?: string;
   mood?: string;
   motion_group?: string;

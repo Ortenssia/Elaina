@@ -31,8 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
 #[cfg(target_pointer_width = "32")]
 use windows::Win32::UI::WindowsAndMessaging::GetWindowLongW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindow,
-    GetWindowRect, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, RegisterClassExW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
+    GetWindow, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, RegisterClassExW,
     SetWindowPos, ShowWindow, ShowWindowAsync, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
     GWL_EXSTYLE, GW_HWNDNEXT, HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE, SWP_ASYNCWINDOWPOS,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
@@ -49,6 +49,7 @@ pub struct EmbeddedStageUpdate {
     pub css_width: f32,
     pub css_height: f32,
     pub css_pixel_ratio: f32,
+    pub viewport_css_width: Option<f32>,
     pub layout_path: Option<PathBuf>,
     pub mood: Option<String>,
     pub motion_group: Option<String>,
@@ -245,9 +246,40 @@ pub(crate) fn compute_effective_visibility(visible: bool, modal_suppressed: bool
     visible && !modal_suppressed
 }
 
-/// Reconcile frontend-reported `css_ratio` (`window.devicePixelRatio`) with the live Win32
-/// `GetDpiForWindow(owner_hwnd)` scale factor so dragging `main` across mixed-DPI dual monitors
-/// never mis-scales or offsets `stage_hwnd` due to a stale `css_ratio`.
+/// Reconcile frontend-reported `css_ratio` (`window.devicePixelRatio`), live Win32
+/// `GetDpiForWindow(owner_hwnd)`, and measured `client_width_px / viewport_css_width`.
+///
+/// On mixed-DPI dual-monitor expanded desktops (e.g. left display 200% + right primary 150%),
+/// `GetDpiForWindow(owner_hwnd)` can report `192` (`2.0x`) while WebView2 renders the DOM at
+/// `window.devicePixelRatio = 1.5` (`client_w = 5120`, `viewport_css_width = 3413`). Measuring
+/// `client_w / viewport_css_width` distinguishes this real WebView2 scale (`1.5`) from a stale
+/// single-monitor `WM_DPICHANGED` crossing (where `client_w` jumps immediately to `win_scale`).
+pub(crate) fn resolve_effective_stage_scale_with_viewport(
+    css_ratio: f32,
+    win_dpi: u32,
+    viewport_css_width: Option<f32>,
+    client_width_px: i32,
+) -> f32 {
+    let win_scale = win_dpi.max(96) as f32 / 96.0;
+    let valid_css = css_ratio.is_finite() && (0.5..=8.0).contains(&css_ratio);
+    if let Some(vp_w) = viewport_css_width {
+        if vp_w.is_finite() && vp_w >= 64.0 && client_width_px > 0 {
+            let measured = client_width_px as f32 / vp_w;
+            if measured.is_finite() && (0.5..=8.0).contains(&measured) {
+                if valid_css && (css_ratio - measured).abs() <= 0.08 {
+                    return css_ratio;
+                }
+                if (win_scale - measured).abs() <= 0.08 {
+                    return win_scale;
+                }
+                return measured;
+            }
+        }
+    }
+    resolve_effective_stage_scale(css_ratio, win_dpi)
+}
+
+/// Fallback reconciliation when `viewport_css_width` is unavailable.
 pub(crate) fn resolve_effective_stage_scale(css_ratio: f32, win_dpi: u32) -> f32 {
     let win_scale = win_dpi.max(96) as f32 / 96.0;
     if css_ratio.is_finite() && css_ratio >= 0.5 && (css_ratio - win_scale).abs() <= 0.05 {
@@ -269,6 +301,7 @@ struct SharedControl {
     css_width: f32,
     css_height: f32,
     css_pixel_ratio: f32,
+    viewport_css_width: Option<f32>,
     desired_layout_path: Option<PathBuf>,
     mood: String,
     pending_motion_group: Option<String>,
@@ -305,6 +338,7 @@ impl Default for SharedControl {
             css_width: 330.0,
             css_height: 500.0,
             css_pixel_ratio: 1.0,
+            viewport_css_width: None,
             desired_layout_path: None,
             mood: "Normal".to_string(),
             pending_motion_group: None,
@@ -501,6 +535,11 @@ impl EmbeddedNativeStage {
             }
             if update.css_pixel_ratio.is_finite() && (0.5..=6.0).contains(&update.css_pixel_ratio) {
                 guard.css_pixel_ratio = update.css_pixel_ratio;
+            }
+            if let Some(vp_w) = update.viewport_css_width {
+                if vp_w.is_finite() && vp_w >= 64.0 {
+                    guard.viewport_css_width = Some(vp_w);
+                }
             }
             if let Some(ref path) = requested_path {
                 if guard.update_desired_layout_path(path) {
@@ -970,6 +1009,7 @@ fn run_embedded_stage_loop(
     let mut css_width = 330.0f32;
     let mut css_height = 500.0f32;
     let mut css_ratio = 1.0f32;
+    let mut viewport_css_width: Option<f32> = None;
     let mut desired_path: Option<PathBuf> = None;
     let mut mood = String::from("Normal");
     let mut posture = String::from("idle_calm");
@@ -1018,6 +1058,7 @@ fn run_embedded_stage_loop(
                     css_width = g.css_width;
                     css_height = g.css_height;
                     css_ratio = g.css_pixel_ratio;
+                    viewport_css_width = g.viewport_css_width;
                     if desired_path != g.desired_layout_path {
                         desired_path = g.desired_layout_path.clone();
                         failed_outfit_path = None;
@@ -1292,7 +1333,18 @@ fn run_embedded_stage_loop(
         }
 
         let win_dpi = unsafe { GetDpiForWindow(owner_hwnd) }.max(96);
-        let scale = resolve_effective_stage_scale(css_ratio, win_dpi);
+        let mut client_rect = RECT::default();
+        let client_width_px = if unsafe { GetClientRect(owner_hwnd, &mut client_rect).is_ok() } {
+            (client_rect.right - client_rect.left).max(0)
+        } else {
+            0
+        };
+        let scale = resolve_effective_stage_scale_with_viewport(
+            css_ratio,
+            win_dpi,
+            viewport_css_width,
+            client_width_px,
+        );
         let target_x = client_origin.x + (css_left * scale).round() as i32;
         let target_y = client_origin.y + (css_top * scale).round() as i32;
         let target_w = (css_width * scale).round().clamp(32.0, 3200.0) as u32;
@@ -1926,7 +1978,8 @@ mod tests {
     use super::{
         can_promote_host_topmost, choose_z_order_action, choose_z_order_action_with_policy,
         compute_effective_visibility, compute_stage_status, hit_test_normalized_letterbox,
-        resolve_effective_stage_scale, D3D11RecoveryTracker, RecoveryAction, SharedControl,
+        resolve_effective_stage_scale, resolve_effective_stage_scale_with_viewport,
+        D3D11RecoveryTracker, RecoveryAction, SharedControl,
         ZOrderAction, MAX_CONSECUTIVE_PRESENT_FAILURES, MAX_D3D11_RECOVERY_ATTEMPTS,
     };
 
@@ -2125,6 +2178,24 @@ mod tests {
         assert!((resolve_effective_stage_scale(0.0, 120) - 1.25).abs() < 1e-6);
         assert!((resolve_effective_stage_scale(f32::NAN, 144) - 1.5).abs() < 1e-6);
         assert!((resolve_effective_stage_scale(0.0, 0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mixed_dpi_expanded_desktop_uses_webview_css_scale_not_mismatched_win_dpi() {
+        // Left monitor 2560x1600 @ 200% (dpi=192) + right primary 2560x1440 @ 150% (dpi=144):
+        // Expanded window spans 5120px physical; GetDpiForWindow reports 192 (2.0x), while WebView2
+        // renders CSS at dpr=1.5 (innerWidth=3413). Stage MUST stay at 1.5 so visuals match DOM hits.
+        let s1 = resolve_effective_stage_scale_with_viewport(1.5, 192, Some(3413.0), 5120);
+        assert!((s1 - 1.5).abs() < 1e-6, "got {s1}");
+
+        // Reverse: WebView2 at dpr=2.0 (innerWidth=2560) while GetDpiForWindow reports 144 (1.5x).
+        let s2 = resolve_effective_stage_scale_with_viewport(2.0, 144, Some(2560.0), 5120);
+        assert!((s2 - 2.0).abs() < 1e-6, "got {s2}");
+
+        // Single-monitor WM_DPICHANGED crossing: physical client width jumps immediately from
+        // 850*1.5=1275 to 850*2.0=1700 while css_ratio/viewport are still stale at 1.5/850.
+        let s3 = resolve_effective_stage_scale_with_viewport(1.5, 192, Some(850.0), 1700);
+        assert!((s3 - 2.0).abs() < 1e-6, "got {s3}");
     }
 
     #[test]

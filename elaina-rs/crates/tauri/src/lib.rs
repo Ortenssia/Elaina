@@ -1195,9 +1195,18 @@ pub fn run() {
                             }
                         }
                     }
+                    tauri::WindowEvent::Moved(_) => {
+                        wake_companion_stage_if_idle(window.app_handle());
+                    }
                     tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                         if scale_factor.is_finite() && *scale_factor > 0.0 {
-                            set_webview_css_pixel_ratio(*scale_factor);
+                            // Never overwrite a live WebView2-reported `window.devicePixelRatio`
+                            // with Win32 monitor `scale_factor` (they intentionally diverge on
+                            // mixed-DPI multi-monitor expanded desktops); emit `companion-scale-changed`
+                            // so the WebView immediately re-reports its true CSS pixel ratio.
+                            if load_webview_css_pixel_ratio().is_none() {
+                                set_webview_css_pixel_ratio(*scale_factor);
+                            }
                             let app_handle = window.app_handle();
                             let _ = app_handle.emit_to(
                                 "main",
