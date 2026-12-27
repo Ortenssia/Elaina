@@ -564,6 +564,6 @@ Recorded against the local library (`104` cards, `61` sessions, `9` presets) and
       - `cargo test -p elaina-core runtime::theater::helpers` (5/5 PASS)
       - `cargo test -p elaina-core --test theater_long_rp_regression` (11/11 PASS)
       - `cargo test -p elaina-core --test theater_perf_baseline` (5/5 PASS)
-    - Startup sync result: Release build in progress.
-    - Remaining risks/follow-up: Live DeepSeek backfill on `女神堕落系统` (clicking「AI 梳理填表」) and live Ontology Consciousness re-run on `江知予` pending deployed Release playtest.
-    - Commit: `feat(theater): preserve unresolved hard facts in Chronicles, backfill Memory Tables from Chronicles, and enrich short History RAG queries`.
+    - Startup sync result: Built `cargo build -p elaina-tauri --release` (`636.3s` at `bf9865c4`) and atomically deployed `Startup/elaina-tauri.exe` (`40,240,640 B`, SHA-256 `756FE5B8826A0B197B1933C7A2DEC3160842CFAAB09D5DA6B8E7E20EE68C0C67`, `SRC == DST` verified; old binary backed up to `Startup/.backup/elaina-tauri.previous.exe`). Hidden 4s smoke skipped because live instance `PID 23116` was active (single-instance lock; left untouched).
+    - Remaining risks/follow-up: Live DeepSeek backfill on `女神堕落系统` (clicking「AI 梳理填表」) and live Ontology Consciousness re-run on `江知予` pending user restarting `Startup/elaina-tauri.exe`.
+    - Commit: `feat(theater): preserve unresolved hard facts in Chronicles, backfill Memory Tables from Chronicles, and enrich short History RAG queries` (`bf9865c4`).
