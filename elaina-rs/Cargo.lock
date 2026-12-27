@@ -1326,6 +1326,7 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "tracing",
  "wgpu",
  "windows 0.61.3",
  "windows-numerics",

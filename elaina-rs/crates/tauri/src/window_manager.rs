@@ -288,6 +288,77 @@ fn configured_companion_always_on_top(app_handle: &AppHandle) -> bool {
         .unwrap_or(true)
 }
 
+pub(crate) fn is_companion_desktop_overlay_mode(app_handle: &AppHandle) -> bool {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app_handle;
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let state = app_handle.state::<crate::ManagedAppState>();
+        let Ok(guard) = state.lock() else {
+            return true;
+        };
+        let env_mode = guard
+            .app_context
+            .as_ref()
+            .map(|ctx| ctx.runtime.current_runtime_config().companion.linux_window_mode)
+            .unwrap_or_else(|| "desktop_overlay".to_string());
+        if env_mode == "normal_window" || env_mode == "diagnostic_safe" {
+            return false;
+        }
+        let is_wayland = std::env::var("XDG_SESSION_TYPE")
+            .map(|v| v.to_lowercase() == "wayland")
+            .unwrap_or(false)
+            || std::env::var("WAYLAND_DISPLAY").is_ok();
+        !is_wayland
+    }
+}
+
+/// Pure policy helper: hide the transparent companion overlay from taskbar & Alt+Tab in
+/// `desktop_overlay` mode when no in-place modal (Theater / Settings) is open, preventing
+/// a blank transparent ghost tile in Alt+Tab while keeping Theater/Settings visible there.
+pub(crate) fn should_skip_main_taskbar(
+    in_place_modal_open: bool,
+    desktop_overlay_mode: bool,
+) -> bool {
+    !in_place_modal_open && desktop_overlay_mode
+}
+
+/// Returns `Some(true)` only when `main` is actively in Companion `desktop_overlay` mode
+/// with `always_on_top == true` (no in-place modal, not sleeping, not hidden for modal),
+/// allowing the click-through loop to self-heal Win32 `WS_EX_TOPMOST` if Windows stripped it.
+pub(crate) fn companion_topmost_reconcile_target(app_handle: &AppHandle) -> Option<bool> {
+    if !is_companion_desktop_overlay_mode(app_handle) {
+        return None;
+    }
+    let state = app_handle.state::<crate::ManagedAppState>();
+    let guard = state.lock().ok()?;
+    if guard.low_memory_sleeping {
+        return None;
+    }
+    if let Some(wm) = guard.window_manager.as_ref() {
+        if wm.is_in_place_modal_open() {
+            return None;
+        }
+        let hidden_for_modal = wm
+            .companion_hidden_for_modal
+            .lock()
+            .map(|flag| *flag)
+            .unwrap_or(false);
+        if hidden_for_modal {
+            return None;
+        }
+    }
+    let desired = guard
+        .app_context
+        .as_ref()
+        .map(|ctx| ctx.runtime.current_runtime_config().companion.always_on_top)
+        .unwrap_or(true);
+    Some(desired)
+}
+
 fn is_low_memory_sleeping(app_handle: &AppHandle) -> bool {
     app_handle
         .state::<crate::ManagedAppState>()
@@ -814,6 +885,10 @@ impl WindowManager {
                     bridge.set_host_topmost_allowed(false);
                     bridge.set_modal_suppressed(true);
                     apply_main_topmost_policy(&self.app_handle, &main, false);
+                    let _ = main.set_skip_taskbar(should_skip_main_taskbar(
+                        true,
+                        is_companion_desktop_overlay_mode(&self.app_handle),
+                    ));
                     let _ = main.set_ignore_cursor_events(false);
                     let _ = main.set_shadow(true);
                     let min_w = descriptor.min_width.unwrap_or(960.0);
@@ -1073,12 +1148,18 @@ impl WindowManager {
                         let _ = main.unminimize();
                     }
                     restore_saved_main_geometry(&main, &state.saved);
+                    let _ = main.set_skip_taskbar(should_skip_main_taskbar(
+                        false,
+                        is_companion_desktop_overlay_mode(&self.app_handle),
+                    ));
                     let preferred_topmost = configured_companion_always_on_top(&self.app_handle);
                     apply_main_topmost_policy(&self.app_handle, &main, preferred_topmost);
                 }
-                self.app_handle
-                    .state::<crate::native_stage::NativeStageBridge>()
-                    .set_modal_suppressed(false);
+                let bridge = self
+                    .app_handle
+                    .state::<crate::native_stage::NativeStageBridge>();
+                bridge.set_modal_suppressed(false);
+                bridge.wake();
                 let _ = self.app_handle.emit_to(
                     "main",
                     "in-place-modal-changed",
@@ -1293,6 +1374,11 @@ mod tests {
         assert!(!should_hide_main_taskbar_for_window("theater", false));
         assert!(!should_hide_main_taskbar_for_window("settings", true));
         assert!(!should_hide_main_taskbar_for_window("provider_setup", true));
+
+        assert!(should_skip_main_taskbar(false, true));
+        assert!(!should_skip_main_taskbar(true, true));
+        assert!(!should_skip_main_taskbar(false, false));
+        assert!(!should_skip_main_taskbar(true, false));
     }
 
     #[test]

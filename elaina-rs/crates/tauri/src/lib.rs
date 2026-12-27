@@ -291,6 +291,10 @@ fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
     tracing::info!("Recreated main WebView after low-memory sleep");
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.set_shadow(false);
+        let _ = window.set_skip_taskbar(window_manager::should_skip_main_taskbar(
+            false,
+            window_manager::is_companion_desktop_overlay_mode(app_handle),
+        ));
         let _ = window.set_ignore_cursor_events(true);
         window_manager::apply_main_topmost_policy(app_handle, &window, always_on_top);
     }
@@ -1334,6 +1338,7 @@ pub fn run() {
                                 tracing::info!("Applying window properties for mode: {}", mode);
                                 if mode == "normal_window" || mode == "diagnostic_safe" {
                                     let _ = window.set_decorations(true);
+                                    let _ = window.set_skip_taskbar(false);
                                     window_manager::apply_main_topmost_policy(
                                         &app_handle,
                                         &window,
@@ -1342,6 +1347,7 @@ pub fn run() {
                                     let _ = window.set_shadow(true);
                                 } else {
                                     let _ = window.set_decorations(false);
+                                    let _ = window.set_skip_taskbar(true);
                                     window_manager::apply_main_topmost_policy(
                                         &app_handle,
                                         &window,
@@ -1419,6 +1425,7 @@ pub fn run() {
                                 let mut cached_wm: Option<std::sync::Arc<crate::window_manager::WindowManager>> =
                                     None;
                                 let mut was_in_place_modal = false;
+                                let mut last_companion_topmost_check = std::time::Instant::now();
 
                                 loop {
                                     let Some(window) =
@@ -1481,6 +1488,33 @@ pub fn run() {
                                         tokio::time::sleep(std::time::Duration::from_millis(120))
                                             .await;
                                         continue;
+                                    }
+                                    // Self-heal Win32 WS_EX_TOPMOST in Companion desktop_overlay mode:
+                                    // Windows 10/11 can demote a frameless maximized overlay out of the
+                                    // topmost band on maximize/shell transitions, which allows other
+                                    // windows to sandwich between `main` and `ElainaEmbeddedD3D11Stage`.
+                                    if last_companion_topmost_check.elapsed()
+                                        >= std::time::Duration::from_millis(500)
+                                    {
+                                        last_companion_topmost_check = std::time::Instant::now();
+                                        if window_manager::companion_topmost_reconcile_target(
+                                            &app_handle_for_loop,
+                                        ) == Some(true)
+                                            && window_manager::is_win32_topmost(&window)
+                                                == Some(false)
+                                        {
+                                            tracing::info!(
+                                                "Re-asserting lost Win32 WS_EX_TOPMOST on companion main window and waking native stage"
+                                            );
+                                            window_manager::apply_main_topmost_policy(
+                                                &app_handle_for_loop,
+                                                &window,
+                                                true,
+                                            );
+                                            app_handle_for_loop
+                                                .state::<native_stage::NativeStageBridge>()
+                                                .wake();
+                                        }
                                     }
                                     // (32ms) after ~300ms of pointer stillness to cut idle wakeups.
                                     let poll_ms = if still_ticks >= 38 {

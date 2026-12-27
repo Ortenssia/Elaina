@@ -862,7 +862,7 @@ unsafe fn hide_stage_window_checked(stage_hwnd: HWND, native_visible: &AtomicBoo
     let _ = ShowWindow(stage_hwnd, SW_HIDE);
     if IsWindowVisible(stage_hwnd).as_bool() {
         let err = GetLastError();
-        eprintln!(
+        tracing::warn!(
             "[Elaina Native Stage] ShowWindow(SW_HIDE) left stage_hwnd visible (GetLastError={err:?}); retrying SWP_HIDEWINDOW"
         );
         if let Err(swp_err) = SetWindowPos(
@@ -875,7 +875,7 @@ unsafe fn hide_stage_window_checked(stage_hwnd: HWND, native_visible: &AtomicBoo
             SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         ) {
             let swp_gle = GetLastError();
-            eprintln!(
+            tracing::warn!(
                 "[Elaina Native Stage] SetWindowPos(SWP_HIDEWINDOW) failed: {swp_err} (GetLastError={swp_gle:?})"
             );
         }
@@ -1084,7 +1084,7 @@ fn run_embedded_stage_loop(
                                                 Ok(())
                                             }
                                             Err(err) => {
-                                                eprintln!("[Elaina Native Stage] {err}");
+                                                tracing::warn!("[Elaina Native Stage] {err}");
                                                 Err(err)
                                             }
                                         }
@@ -1126,7 +1126,7 @@ fn run_embedded_stage_loop(
                                         .consecutive_present_failures
                                         .fetch_add(1, Ordering::SeqCst)
                                         .saturating_add(1);
-                                    eprintln!(
+                                    tracing::warn!(
                                         "[Elaina Native Stage] GPU outfit init/reload error (consecutive={fail_count}): {err}"
                                     );
                                     let action = recovery
@@ -1154,7 +1154,7 @@ fn run_embedded_stage_loop(
                             }
                         }
                         Err(err) => {
-                            eprintln!(
+                            tracing::warn!(
                                 "[Elaina Native Stage] load_outfit({path:?}) failed; suppressing per-frame retries until path changes or manual wake: {err}"
                             );
                             failed_outfit_path = Some(path.clone());
@@ -1254,7 +1254,7 @@ fn run_embedded_stage_loop(
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                         ) {
                             let gle = GetLastError();
-                            eprintln!(
+                            tracing::warn!(
                                 "[Elaina Native Stage] demote hidden stage_hwnd failed: {err} (GetLastError={gle:?})"
                             );
                         }
@@ -1284,7 +1284,7 @@ fn run_embedded_stage_loop(
         let client_ok = unsafe { ClientToScreen(owner_hwnd, &mut client_origin).as_bool() };
         if !client_ok {
             let gle = unsafe { GetLastError() };
-            eprintln!(
+            tracing::warn!(
                 "[Elaina Native Stage] ClientToScreen(owner_hwnd={owner_raw}) failed (GetLastError={gle:?})"
             );
             thread::sleep(Duration::from_millis(32));
@@ -1304,7 +1304,7 @@ fn run_embedded_stage_loop(
         unsafe {
             let actual_visible_before = IsWindowVisible(stage_hwnd).as_bool();
             if stage_visible && !actual_visible_before {
-                eprintln!(
+                tracing::warn!(
                     "[Elaina Native Stage] stage_hwnd unexpectedly hidden by OS; scheduling visibility restore"
                 );
                 stage_visible = false;
@@ -1365,7 +1365,7 @@ fn run_embedded_stage_loop(
                                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                             ) {
                                 let gle = GetLastError();
-                                eprintln!(
+                                tracing::warn!(
                                     "[Elaina Native Stage] SetWindowPos(MoveNoZOrder, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
                                 );
                                 swp_ok = false;
@@ -1392,7 +1392,7 @@ fn run_embedded_stage_loop(
                                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                                 ) {
                                     let gle = GetLastError();
-                                    eprintln!(
+                                    tracing::warn!(
                                         "[Elaina Native Stage] SetWindowPos(stage HWND_TOPMOST, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
                                     );
                                     swp_ok = false;
@@ -1409,7 +1409,7 @@ fn run_embedded_stage_loop(
                                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
                                     ) {
                                         let gle = GetLastError();
-                                        eprintln!(
+                                        tracing::warn!(
                                             "[Elaina Native Stage] SetWindowPos(owner HWND_TOPMOST, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
                                         );
                                         swp_ok = false;
@@ -1441,7 +1441,7 @@ fn run_embedded_stage_loop(
                                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                                 ) {
                                     let gle = GetLastError();
-                                    eprintln!(
+                                    tracing::warn!(
                                         "[Elaina Native Stage] SetWindowPos(demote fallback, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
                                     );
                                     swp_ok = false;
@@ -1461,7 +1461,7 @@ fn run_embedded_stage_loop(
                                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                                 ) {
                                     let gle = GetLastError();
-                                    eprintln!(
+                                    tracing::warn!(
                                         "[Elaina Native Stage] SetWindowPos(stage HWND_NOTOPMOST, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
                                     );
                                     swp_ok = false;
@@ -1477,7 +1477,7 @@ fn run_embedded_stage_loop(
                                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
                             ) {
                                 let gle = GetLastError();
-                                eprintln!(
+                                tracing::warn!(
                                     "[Elaina Native Stage] SetWindowPos(InsertAfterOwner, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
                                 );
                                 swp_ok = false;
@@ -1488,7 +1488,7 @@ fn run_embedded_stage_loop(
                     let mut verify_rect = RECT::default();
                     if let Err(err) = GetWindowRect(stage_hwnd, &mut verify_rect) {
                         let gle = GetLastError();
-                        eprintln!(
+                        tracing::warn!(
                             "[Elaina Native Stage] GetWindowRect(stage_hwnd, attempt={attempt}) failed: {err} (GetLastError={gle:?})"
                         );
                         swp_ok = false;
@@ -1500,7 +1500,7 @@ fn run_embedded_stage_loop(
                         is_vis_now = IsWindowVisible(stage_hwnd).as_bool();
                         if !is_vis_now {
                             let gle = GetLastError();
-                            eprintln!(
+                            tracing::warn!(
                                 "[Elaina Native Stage] ShowWindow(SW_SHOWNOACTIVATE, attempt={attempt}) failed to make stage_hwnd visible (GetLastError={gle:?})"
                             );
                             swp_ok = false;
@@ -1560,7 +1560,7 @@ fn run_embedded_stage_loop(
                         "Native stage visibility/Z-order sync failed after {} retries",
                         MAX_VISIBILITY_RESTORE_RETRIES
                     );
-                    eprintln!(
+                    tracing::warn!(
                         "[Elaina Native Stage] {err_msg} (consecutive={fail_count})"
                     );
                     let action =
@@ -1586,7 +1586,7 @@ fn run_embedded_stage_loop(
                     .consecutive_present_failures
                     .fetch_add(1, Ordering::SeqCst)
                     .saturating_add(1);
-                eprintln!(
+                tracing::warn!(
                     "[Elaina Native Stage] D3D11 resize/commit error (consecutive={fail_count}), triggering recovery: {err}"
                 );
                 let action = recovery.record_present_failure(MAX_CONSECUTIVE_PRESENT_FAILURES);
@@ -1622,7 +1622,7 @@ fn run_embedded_stage_loop(
                             );
                             match recover_res {
                                 Ok((new_ren, reloaded)) => {
-                                    eprintln!(
+                                    tracing::warn!(
                                         "[Elaina Native Stage] D3D11 recovered after resize failure (attempt {attempt})"
                                     );
                                     renderer = Some(new_ren);
@@ -1641,7 +1641,7 @@ fn run_embedded_stage_loop(
                                     }
                                 }
                                 Err(rec_err) => {
-                                    eprintln!(
+                                    tracing::warn!(
                                         "[Elaina Native Stage] D3D11 resize recovery attempt {attempt} failed: {rec_err}"
                                     );
                                     if let Ok(mut g) = shared.lock() {
@@ -1652,7 +1652,7 @@ fn run_embedded_stage_loop(
                         }
                     }
                     RecoveryAction::GiveUpDegraded => {
-                        eprintln!(
+                        tracing::warn!(
                             "[Elaina Native Stage] D3D11 unrecoverable after resize/commit failures; degrading to Canvas 2D: {err}"
                         );
                         stage_visible = false;
@@ -1747,7 +1747,7 @@ fn run_embedded_stage_loop(
                 .consecutive_present_failures
                 .fetch_add(1, Ordering::SeqCst)
                 .saturating_add(1);
-            eprintln!(
+            tracing::warn!(
                 "[Elaina Native Stage] D3D11 render_frame/DCompositionCommit error (consecutive={fail_count}), attempting recovery: {err}"
             );
             let action = recovery.record_present_failure(MAX_CONSECUTIVE_PRESENT_FAILURES);
@@ -1785,7 +1785,7 @@ fn run_embedded_stage_loop(
                         );
                         match recover_res {
                             Ok((new_ren, reloaded)) => {
-                                eprintln!(
+                                tracing::warn!(
                                     "[Elaina Native Stage] D3D11 device recovered cleanly (attempt {attempt})"
                                 );
                                 renderer = Some(new_ren);
@@ -1804,7 +1804,7 @@ fn run_embedded_stage_loop(
                                 }
                             }
                             Err(rec_err) => {
-                                eprintln!(
+                                tracing::warn!(
                                     "[Elaina Native Stage] D3D11 recovery attempt {attempt} failed: {rec_err}"
                                 );
                                 if let Ok(mut g) = shared.lock() {
@@ -1815,7 +1815,7 @@ fn run_embedded_stage_loop(
                     }
                 }
                 RecoveryAction::GiveUpDegraded => {
-                    eprintln!(
+                    tracing::warn!(
                         "[Elaina Native Stage] D3D11 recovery exhausted after {fail_count} consecutive failures; surfacing degraded for Canvas 2D fallback: {err}"
                     );
                     stage_visible = false;

@@ -540,6 +540,14 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       return;
     }
 
+    // Critical: if a previously confirmed native stage later drops to `native_visible === false`
+    // (e.g. OS hide / D3D11 glitch / modal race), clear `firstFrameConfirmedRef` so the 2.2s
+    // watchdog deadline actually recovers or degrades to Canvas 2D instead of silently returning.
+    if (firstFrameConfirmedRef.current) {
+      firstFrameConfirmedRef.current = false;
+      resetWakeFrameBaseline();
+    }
+
     armFirstFrameWatchdog(true);
   };
 
@@ -1759,7 +1767,18 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     }
     // ResizeObserver + window resize handle live layout changes; keep a slow 1200ms safety
     // reconcile instead of forcing 160ms synchronous getBoundingClientRect() reflows while idle.
-    const timer = window.setInterval(() => pushNativeGeometry(false), 1200);
+    // If the last known native visibility dropped to false while still expected visible, force
+    // a periodic recovery probe (~4.8s) so an unexpectedly hidden stage self-heals without waiting
+    // for the user to click the character.
+    let safetyTicks = 0;
+    const timer = window.setInterval(() => {
+      safetyTicks += 1;
+      const needsVisibilityRecovery =
+        safetyTicks % 4 === 0
+        && lastNativeVisibleRef.current === false
+        && isMascotExpectedVisible();
+      pushNativeGeometry(needsVisibilityRecovery);
+    }, 1200);
 
     return () => {
       disposed = true;

@@ -1168,6 +1168,20 @@ export function normalizeDeclaredFullwidthBracketTags(
   });
   let working = masked;
 
+  const STANDARD_HTML_OR_PROTOCOL_TAGS = new Set([
+    "a", "abbr", "article", "aside", "audio", "b", "blockquote", "body", "br",
+    "button", "canvas", "caption", "code", "col", "colgroup", "data", "dd",
+    "del", "details", "dfn", "dialog", "div", "dl", "dt", "em", "figcaption",
+    "figure", "footer", "form", "game", "h1", "h2", "h3", "h4", "h5", "h6",
+    "head", "header", "hr", "html", "i", "iframe", "img", "input", "ins",
+    "kbd", "label", "legend", "li", "link", "main", "mark", "menu", "meta",
+    "nav", "ol", "option", "options", "p", "pre", "q", "rp", "rt", "ruby",
+    "s", "samp", "script", "section", "select", "small", "source", "span",
+    "stage", "status", "strong", "style", "sub", "summary", "sup", "svg",
+    "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead",
+    "think", "time", "title", "tr", "u", "ul", "var", "video",
+  ]);
+
   const isSquareOrFullwidthDelim = (
     openBr: string,
     openEndBr: string,
@@ -1182,6 +1196,27 @@ export function normalizeDeclaredFullwidthBracketTags(
     closeBr === "【" ||
     closeEndBr === "]" ||
     closeEndBr === "】";
+
+  // Also allow pure angle-bracket typo `<CG>杨梦瑶|SFW|bdohmr</CG>` / `<SYS>播报|标题|正文</SYS>`
+  // ONLY when the tag is NOT a standard HTML/protocol tag AND the body contains pipe-delimited
+  // fields (`|` / `｜`) with no HTML tags inside — preserving plain `<CG>xml</CG>` untouched.
+  const isPipeDelimitedDeclaredAngleTypo = (
+    spec: DeclaredDisplayBracketTagSpec,
+    openBr: string,
+    openEndBr: string,
+    closeBr: string,
+    closeEndBr: string,
+    body: string,
+  ) =>
+    openBr === "<" &&
+    openEndBr === ">" &&
+    closeBr === "<" &&
+    closeEndBr === ">" &&
+    !STANDARD_HTML_OR_PROTOCOL_TAGS.has(spec.lowerName) &&
+    (body.includes("|") || body.includes("\uFF5C")) &&
+    !body.includes("<") &&
+    !body.includes(">") &&
+    !body.includes("\u0000");
 
   const normalizeGroup = (tagNames: string[], allowMultiLine: boolean) => {
     if (tagNames.length === 0) return;
@@ -1208,7 +1243,17 @@ export function normalizeDeclaredFullwidthBracketTags(
       ) => {
         const spec = specByLower.get(rawTag.toLowerCase());
         if (!spec) return full;
-        if (!isSquareOrFullwidthDelim(openBr, openEndBr, closeBr, closeEndBr)) {
+        if (
+          !isSquareOrFullwidthDelim(openBr, openEndBr, closeBr, closeEndBr) &&
+          !isPipeDelimitedDeclaredAngleTypo(
+            spec,
+            openBr,
+            openEndBr,
+            closeBr,
+            closeEndBr,
+            body,
+          )
+        ) {
           return full;
         }
         const hasNonCanonicalBracketOrSlash =
@@ -1485,6 +1530,8 @@ const BARE_SYS_LINE_RE =
   /^(播报|警告|系统|提示|通知|结算|公告|警报|监测|任务提示)[|｜]([^|｜\r\n]{1,42})[|｜]([^\r\n]+)$/;
 const BARE_QUEST_STAR_RE = /^\d+[★☆星]?$/;
 const BARE_QUEST_REWARD_RE = /^\d+$/;
+const BARE_CG_LINE_RE =
+  /^([^|｜\r\n\[\]<>]{1,24})[|｜](SFW|NSFW)[|｜]([A-Za-z0-9_.\-/]{3,40})$/i;
 const BARE_MARKDOWN_TABLE_SEP_RE =
   /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/;
 const BARE_SKIP_PROTOCOL_XML_RE =
@@ -1514,7 +1561,8 @@ export function recoverBareDeclaredBracketTags(
   const questSpec = specs.find(
     (s) => s.lowerName === "quest" && s.expectedPipes === 6,
   );
-  if (!chatSpec && !sysSpec && !questSpec) return text;
+  const cgSpec = specs.find((s) => s.lowerName === "cg");
+  if (!chatSpec && !sysSpec && !questSpec && !cgSpec) return text;
 
   const { masked: codeHtmlMasked, restore: restoreCodeHtml } =
     maskProtectedCodeAndHtmlSpans(text, { protectHtmlBlocks: true });
@@ -1763,6 +1811,28 @@ export function recoverBareDeclaredBracketTags(
         changed = true;
         i += 1;
         continue;
+      }
+    }
+
+    // Rule D — Bare [CG] line recovery (`角色|SFW|id` / `角色|NSFW|id`)
+    if (cgSpec) {
+      const trimmedCg = lines[i].text.trim();
+      if (
+        trimmedCg &&
+        trimmedCg.length <= 120 &&
+        !trimmedCg.includes("\u0000") &&
+        !/\[\/?cg\]/i.test(trimmedCg)
+      ) {
+        const cm = trimmedCg.match(BARE_CG_LINE_RE);
+        if (cm) {
+          outParts.push(
+            `[${cgSpec.tagName}]${cm[1].trim()}|${cm[2].toUpperCase()}|${cm[3].trim()}[/${cgSpec.tagName}]`,
+            lines[i].eol,
+          );
+          changed = true;
+          i += 1;
+          continue;
+        }
       }
     }
 

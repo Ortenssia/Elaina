@@ -20,7 +20,7 @@
         "shadow": false,
         "alwaysOnTop": true,
         "resizable": true,
-        "skipTaskbar": false,
+        "skipTaskbar": true,
         "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required --js-flags=--max-old-space-size=1536"
       }
     ],
