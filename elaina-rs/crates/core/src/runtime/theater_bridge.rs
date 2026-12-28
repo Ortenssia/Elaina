@@ -2851,11 +2851,14 @@ impl TheaterManager {
                 if let Some(depth) = req.depth {
                     existing.depth_override = Some(depth);
                 }
+                let leaf_floor = session.path_node_refs(Some(&leaf_id)).len();
                 existing.updated_at = now_ts;
                 existing.source_node_id = Some(leaf_id.clone());
+                existing.source_floor = (leaf_floor > 0).then_some(leaf_floor);
                 existing.id.clone()
             } else {
                 let id = new_protocol_id("dossier");
+                let leaf_floor = session.path_node_refs(Some(&leaf_id)).len();
                 let entry = TheaterPersonaDossierEntry {
                     id: id.clone(),
                     task_id: matching_task_id.unwrap_or_else(|| format!("ruby_write_{key}")),
@@ -2870,6 +2873,7 @@ impl TheaterManager {
                     order: req.order.unwrap_or(100),
                     updated_at: now_ts,
                     source_node_id: Some(leaf_id.clone()),
+                    source_floor: (leaf_floor > 0).then_some(leaf_floor),
                     sanitized_hits: 0,
                     ontology_mind: None,
                 };

@@ -3781,15 +3781,253 @@ pub(super) async fn build_turn_assembly_with_world_context(
         world_suppression_keys,
     );
 
-    let persona_dossier_hits = build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
-        session,
-        branch_leaf_id,
-        &turn_texts,
-        user_text,
-        Some(&visibility_scope),
-        preset.allows_consciousness_narrative_directives(),
-    );
+    // Collect known non-player actor names along the active branch for Phase 5.2
+    // perspective-contamination detection and deterministic episodic event extraction.
+    let mut known_actors_for_continuity: Vec<String> = Vec::new();
+    let push_known_actor = |list: &mut Vec<String>, candidate: &str| {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(persona.name.trim()) {
+            return;
+        }
+        if !list
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            list.push(trimmed.to_string());
+        }
+    };
+    push_known_actor(&mut known_actors_for_continuity, &card.name);
+    if let Some(ref univ_state) = branch_universal_state {
+        for ch in &univ_state.characters {
+            push_known_actor(&mut known_actors_for_continuity, &ch.name);
+        }
+    }
+    if let Some(ref journal) = session.mind_journal {
+        for actor in &journal.actors {
+            push_known_actor(&mut known_actors_for_continuity, &actor.canonical_name);
+        }
+    }
+    for entry in &session.resolve_branch_persona_state(branch_leaf_id).entries {
+        if let Some(ref mind) = entry.ontology_mind {
+            push_known_actor(&mut known_actors_for_continuity, &mind.character_name);
+        } else if let Some(inferred) = crate::domain::stage::infer_task_subject_actor(
+            &entry.title,
+            &entry.task_id,
+            &[],
+            &persona.name,
+        ) {
+            push_known_actor(&mut known_actors_for_continuity, &inferred);
+        }
+    }
+    for present in &visibility_scope.present_actor_names {
+        push_known_actor(&mut known_actors_for_continuity, present);
+    }
+
+    let (persona_dossier_hits, persona_dossier_telemetry) =
+        build_persona_dossier_lorebook_hits_scoped_with_telemetry(
+            session,
+            branch_leaf_id,
+            &turn_texts,
+            user_text,
+            Some(&visibility_scope),
+            preset.allows_consciousness_narrative_directives(),
+            &persona.name,
+            &known_actors_for_continuity,
+        );
     final_lore_hits.extend(persona_dossier_hits);
+
+    // Phase 5.2 (P0-2/P0-3): Zero-LLM branch-local episodic event tracker & compact `@D1` cue.
+    // Strictly honors `visibility_scope.restricted` (Phase 3B RestrictedPresent epistemic firewall)
+    // so concealed details or unaware offstage commitments NEVER leak into restricted turns.
+    let (episodic_cue_owned, episodic_continuity_trace_owned) = {
+        let text_leaks_restricted_secret = |text: &str| -> bool {
+            if !visibility_scope.restricted || text.trim().is_empty() {
+                return false;
+            }
+            let lc = text.to_ascii_lowercase();
+            restricted_concealed_tokens
+                .iter()
+                .chain(restricted_unaware_tokens.iter())
+                .any(|tok| {
+                    let t = tok.trim();
+                    !t.is_empty() && lc.contains(&t.to_ascii_lowercase())
+                })
+        };
+
+        let branch_nodes = session.path_node_refs(branch_leaf_id);
+        let mut node_floor_map: BTreeMap<String, usize> = BTreeMap::new();
+        let mut branch_ancestor_ids: Vec<String> = Vec::with_capacity(branch_nodes.len());
+        let mut turn_signals: Vec<crate::domain::stage::EpisodicTurnSignal> =
+            Vec::with_capacity(branch_nodes.len());
+        for (idx, node) in branch_nodes.iter().enumerate() {
+            let floor = idx + 1;
+            node_floor_map.insert(node.id.clone(), floor);
+            branch_ancestor_ids.push(node.id.clone());
+            if visibility_scope.restricted && restricted_unaware_origin_ids.contains(&node.id) {
+                continue;
+            }
+            let beat_prose: String = node
+                .stage_turn
+                .beats
+                .iter()
+                .map(|b| b.display_text.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let raw_text = node
+                .stage_turn
+                .raw_output
+                .as_deref()
+                .unwrap_or(&beat_prose);
+            let summary_text = crate::domain::stage::extract_inline_summary_tag(raw_text)
+                .filter(|s| !text_leaks_restricted_secret(s));
+            let assistant_prose = if summary_text.is_some() || text_leaks_restricted_secret(&beat_prose) {
+                String::new()
+            } else {
+                beat_prose.chars().take(1200).collect()
+            };
+            let filtered_user_input = node
+                .user_input
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !text_leaks_restricted_secret(s))
+                .map(ToOwned::to_owned);
+            let stat_opt = node.stage_turn.stat_data.as_ref().or(node.stat_data.as_ref());
+            let scene_location = stat_opt.and_then(|v| {
+                for key in ["地点", "当前地点", "location", "scene_location", "place"] {
+                    if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            return Some(t.to_string());
+                        }
+                    }
+                }
+                None
+            });
+            let scene_time = stat_opt
+                .and_then(crate::service::performance::prompt_assembler::extract_story_time_label_from_stat_data);
+            turn_signals.push(crate::domain::stage::EpisodicTurnSignal {
+                node_id: node.id.clone(),
+                floor,
+                user_input: filtered_user_input,
+                summary_text,
+                assistant_prose,
+                scene_location,
+                scene_time,
+                present_actors: Vec::new(),
+            });
+        }
+        let allow_universal_commitments = session
+            .universal_status_config
+            .as_ref()
+            .is_some_and(|cfg| cfg.enabled && cfg.inject_d2_projection);
+        let filtered_branch_commitments: Vec<crate::domain::stage::universal_state::TheaterUniversalCommitment> =
+            if !allow_universal_commitments {
+                Vec::new()
+            } else {
+                branch_universal_state
+                    .as_ref()
+                    .map(|s| {
+                        s.commitments
+                            .iter()
+                            .filter(|c| {
+                                if !visibility_scope.restricted {
+                                    return true;
+                                }
+                                if c.origin_node_id
+                                    .as_deref()
+                                    .is_some_and(|oid| restricted_unaware_origin_ids.contains(oid))
+                                {
+                                    return false;
+                                }
+                                // Fail-closed under RestrictedPresent: require verified presence AND
+                                // explicit `Known` epistemic view for every present non-player actor
+                                // (empty epistemic / PartiallyInformed / Unaware / Misled -> omit).
+                                if !visibility_scope.presence_known
+                                    || visibility_scope.present_actor_names.is_empty()
+                                {
+                                    return false;
+                                }
+                                let all_present_explicitly_known =
+                                    visibility_scope.present_actor_names.iter().all(|pa| {
+                                        c.epistemic.iter().any(|ev| {
+                                            ev.level
+                                                == crate::domain::stage::TheaterAwarenessLevel::Known
+                                                && pa.eq_ignore_ascii_case(ev.actor.trim())
+                                        })
+                                    });
+                                if !all_present_explicitly_known {
+                                    return false;
+                                }
+                                !text_leaks_restricted_secret(&c.title)
+                                    && !text_leaks_restricted_secret(&c.detail)
+                                    && !text_leaks_restricted_secret(&c.status_note)
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+        let branch_obligations = session
+            .resource_ledger
+            .as_ref()
+            .and_then(|journal| {
+                crate::domain::stage::replay_resource_ledger_for_path(
+                    journal,
+                    &branch_ancestor_ids,
+                )
+                .ok()
+                .map(|st| st.obligations)
+            })
+            .unwrap_or_default();
+
+        let mut extracted = crate::domain::stage::extract_branch_episodic_events(
+            &crate::domain::stage::EpisodicExtractionInput {
+                player_name: &persona.name,
+                known_actors: &known_actors_for_continuity,
+                commitments: &filtered_branch_commitments,
+                obligations: &branch_obligations,
+                turns: &turn_signals,
+                node_floor_map: &node_floor_map,
+            },
+        );
+        if visibility_scope.restricted {
+            extracted.active_events.retain(|ev| {
+                !text_leaks_restricted_secret(&ev.title)
+                    && ev.reason.as_deref().is_none_or(|s| !text_leaks_restricted_secret(s))
+                    && ev
+                        .latest_update
+                        .as_deref()
+                        .is_none_or(|s| !text_leaks_restricted_secret(s))
+                    && ev
+                        .location
+                        .as_deref()
+                        .is_none_or(|s| !text_leaks_restricted_secret(s))
+            });
+        }
+        let mut current_scene_actors = visibility_scope.present_actor_names.clone();
+        if !persona.name.trim().is_empty() {
+            current_scene_actors.push(persona.name.trim().to_string());
+        }
+        let max_tokens = crate::domain::stage::EPISODIC_CUE_DEFAULT_MAX_TOKENS;
+        let (cue, est_tokens, included_events) = crate::domain::stage::render_episodic_memory_cue(
+            &extracted.active_events,
+            &current_scene_actors,
+            max_tokens,
+        );
+        let trace = crate::domain::stage::EpisodicContinuityTrace {
+            injected: !cue.is_empty(),
+            estimated_tokens: est_tokens,
+            max_tokens,
+            active_event_count: extracted.active_events.len(),
+            resolved_event_count: extracted.resolved_events.len(),
+            events: included_events,
+            stale_dossier_count: persona_dossier_telemetry.stale_dossier_count,
+            max_dossier_lag_floors: persona_dossier_telemetry.max_dossier_lag_floors,
+            blocked_perspective_dossiers: persona_dossier_telemetry.blocked_perspective_dossiers,
+        };
+        (cue, trace)
+    };
     let universal_state_hits = build_universal_state_lorebook_hits_with_player(
         session,
         card,
@@ -4084,6 +4322,9 @@ pub(super) async fn build_turn_assembly_with_world_context(
                         >,
                 ),
             budget_tier: Some(session_budget_tier),
+            episodic_memory_cue: (!episodic_cue_owned.is_empty())
+                .then_some(episodic_cue_owned.as_str()),
+            episodic_continuity_trace: Some(&episodic_continuity_trace_owned),
         };
         let out = crate::service::performance::assemble_theater_prompt_with_extras(
             PromptAssemblyInput {

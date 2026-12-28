@@ -1573,6 +1573,7 @@ async fn phase2c_branch_ab_isolation_and_mid_session_worldbook_hot_update() {
             order: 75,
             updated_at: 1_735_200_000,
             source_node_id: Some(node_id.into()),
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: None,
         }],
@@ -2980,6 +2981,7 @@ async fn phase3b_s4_player_concealment_fork_and_turn8_reload() {
         order: 78,
         updated_at: 2100,
         source_node_id: Some("node_21a".into()),
+        source_floor: None,
         sanitized_hits: 0,
         ontology_mind: None,
     });
@@ -2998,6 +3000,7 @@ async fn phase3b_s4_player_concealment_fork_and_turn8_reload() {
         order: 78,
         updated_at: 2150,
         source_node_id: Some("node_21b".into()),
+        source_floor: None,
         sanitized_hits: 0,
         ontology_mind: None,
     });
@@ -4041,6 +4044,7 @@ async fn consciousness_a1_t03_silver_watch_offstage_constant_dossier_visibility_
             order: 78,
             updated_at: 500,
             source_node_id: Some("node_5".into()),
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: Some(TheaterOntologyMind {
                 character_name: "角色A".into(),
@@ -4065,6 +4069,7 @@ async fn consciousness_a1_t03_silver_watch_offstage_constant_dossier_visibility_
             order: 79,
             updated_at: 500,
             source_node_id: Some("node_5".into()),
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: Some(TheaterOntologyMind {
                 character_name: "角色B".into(),
@@ -4703,6 +4708,7 @@ async fn consciousness_bc_t04_t05_four_part_epistemic_and_unconscious_isolation(
         order: 78,
         updated_at: 50,
         source_node_id: Some("n5".into()),
+        source_floor: None,
         sanitized_hits: 0,
         ontology_mind: Some(TheaterOntologyMind {
             character_name: "林管家".into(),

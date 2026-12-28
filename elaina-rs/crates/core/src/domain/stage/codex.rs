@@ -1229,6 +1229,12 @@ pub struct PromptAssemblyTrace {
     pub world_inference_trace: Option<WorldInferenceDiagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_status: Option<super::budget::TheaterRuntimeStatusSummary>,
+    #[serde(
+        default,
+        rename = "episodicContinuity",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub episodic_continuity: Option<super::episodic_memory::EpisodicContinuityTrace>,
 }
 
 const PREFIX_DIFF_SNIPPET_MAX_CHARS: usize = 160;
@@ -2171,6 +2177,7 @@ mod tests {
             prefix_diff: None,
             world_inference_trace: None,
             runtime_status: None,
+            episodic_continuity: None,
         };
 
         let turn1 = mk_trace(vec![

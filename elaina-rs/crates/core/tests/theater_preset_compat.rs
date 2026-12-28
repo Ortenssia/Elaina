@@ -579,6 +579,7 @@ fn build_synth_branch_persona_state(leaf_node_id: &str) -> TheaterBranchPersonaS
             order: 78,
             updated_at: 1_760_000_000,
             source_node_id: Some(leaf_node_id.into()),
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: Some(TheaterOntologyMind {
                 character_name: "林见微".into(),

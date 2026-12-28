@@ -911,6 +911,231 @@ export default function InspectorTab({
               );
             })()}
 
+            {/* Phase 5.2 Episodic Continuity & Perspective Guard Visibility */}
+            {(() => {
+              const ec =
+                activeTrace.episodicContinuity ?? activeTrace.episodicContinuityTrace;
+              if (!ec) return null;
+              const kindLabels: Record<string, string> = {
+                invitation: "邀约",
+                promise: "承诺",
+                commission: "委托",
+                debt_or_contract: "契约",
+                confrontation: "冲突",
+              };
+              const statusLabels: Record<string, string> = {
+                pending: "未决",
+                in_progress: "进行中",
+                resolved: "已结清",
+              };
+              const events = Array.isArray(ec.events) ? ec.events : [];
+              const blocked = Array.isArray(ec.blockedPerspectiveDossiers)
+                ? ec.blockedPerspectiveDossiers
+                : [];
+              return (
+                <div
+                  data-testid="inspector-episodic-continuity"
+                  className={`rounded-[8px] border p-2.5 text-[12px] space-y-2 ${
+                    isDarkCodex
+                      ? "border-emerald-400/30 bg-[#172122] text-slate-200"
+                      : "border-[#C7B38E] bg-[#FBF6EA] text-[#3B2E20]"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={
+                        isDarkCodex
+                          ? "font-semibold text-slate-100"
+                          : "font-semibold text-[#2E2317]"
+                      }
+                    >
+                      Phase 5.2 情节连续性与视角防线
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-mono ${
+                          ec.injected
+                            ? isDarkCodex
+                              ? "border-emerald-400/45 bg-emerald-500/15 text-emerald-200"
+                              : "border-[#4F6D52]/55 bg-[#EAF4EC] text-[#2F5334]"
+                            : isDarkCodex
+                              ? "border-slate-600 bg-slate-800 text-slate-300"
+                              : "border-[#D6C3A0] bg-[#FFFDF8] text-[#7A6548]"
+                        }`}
+                      >
+                        {ec.injected
+                          ? `已注入 ~${ec.estimatedTokens} / ${ec.maxTokens} tok`
+                          : "无活跃事件 · 0 增量"}
+                      </span>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-mono ${
+                          isDarkCodex
+                            ? "border-slate-600 bg-slate-800 text-slate-200"
+                            : "border-[#D6C3A0] bg-[#FFFDF8] text-[#5A452E]"
+                        }`}
+                      >
+                        活跃 {ec.activeEventCount} · 已结清 {ec.resolvedEventCount}
+                      </span>
+                      {ec.staleDossierCount > 0 && (
+                        <span
+                          className={`rounded-full border px-2 py-0.5 font-medium ${
+                            isDarkCodex
+                              ? "border-amber-400/45 bg-amber-500/15 text-amber-200"
+                              : "border-[#C99A4E] bg-[#FDF3E0] text-[#7A541C]"
+                          }`}
+                        >
+                          滞后档案 {ec.staleDossierCount} 份 · 最大落后 {ec.maxDossierLagFloors} 幕
+                        </span>
+                      )}
+                      {blocked.length > 0 && (
+                        <span
+                          className={`rounded-full border px-2 py-0.5 font-medium ${
+                            isDarkCodex
+                              ? "border-rose-400/50 bg-rose-500/20 text-rose-200"
+                              : "border-[#C97B84] bg-[#FAF0EE] text-[#8A2E3A]"
+                          }`}
+                        >
+                          已拦截视角污染 {blocked.length} 份
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {events.length > 0 && (
+                    <details open={events.length <= 4} className="group">
+                      <summary
+                        className={`cursor-pointer select-none text-[11.5px] font-medium ${
+                          isDarkCodex ? "text-slate-300" : "text-[#5D4A35]"
+                        }`}
+                      >
+                        已注入情节弧线（{events.length} 项）
+                      </summary>
+                      <div className="mt-1.5 space-y-1.5">
+                        {events.map((ev) => {
+                          const kindLabel = kindLabels[ev.kind] ?? ev.kind;
+                          const statusLabel = statusLabels[ev.status] ?? ev.status;
+                          const targetsText =
+                            ev.targets.length > 0 ? ev.targets.join("、") : "";
+                          const companionsText =
+                            ev.companions.length > 0
+                              ? `（同行：${ev.companions.join("、")}）`
+                              : "";
+                          const actorArc =
+                            ev.initiator || targetsText
+                              ? `${ev.initiator || "未知"} → ${targetsText || "未指定"}${companionsText}`
+                              : "";
+                          const placeTime = [ev.location, ev.scheduledTime]
+                            .filter(Boolean)
+                            .join(" · ");
+                          return (
+                            <div
+                              key={ev.id}
+                              data-testid="inspector-episodic-event-item"
+                              className={`rounded-md border p-2 text-[11.5px] space-y-1 ${
+                                isDarkCodex
+                                  ? "border-slate-700/80 bg-slate-900/55"
+                                  : "border-[#E3D3B3] bg-[#FFFDF8]"
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
+                                      isDarkCodex
+                                        ? "bg-indigo-500/20 text-indigo-200"
+                                        : "bg-[#EEF1F8] text-[#38487E]"
+                                    }`}
+                                  >
+                                    {kindLabel}
+                                  </span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
+                                      ev.status === "in_progress"
+                                        ? isDarkCodex
+                                          ? "bg-emerald-500/20 text-emerald-200"
+                                          : "bg-[#EAF4EC] text-[#2F5334]"
+                                        : ev.status === "resolved"
+                                          ? isDarkCodex
+                                            ? "bg-slate-700 text-slate-300"
+                                            : "bg-[#EFE7D7] text-[#7A6548]"
+                                          : isDarkCodex
+                                            ? "bg-amber-500/20 text-amber-200"
+                                            : "bg-[#FDF3E0] text-[#7A541C]"
+                                    }`}
+                                  >
+                                    {statusLabel}
+                                  </span>
+                                  <span className="font-semibold break-words">{ev.title}</span>
+                                </div>
+                                {ev.evidenceFloors.length > 0 && (
+                                  <span
+                                    className={`shrink-0 font-mono text-[10.5px] ${
+                                      isDarkCodex ? "text-slate-400" : "text-[#7A6548]"
+                                    }`}
+                                  >
+                                    证据：第 {ev.evidenceFloors.join("/")} 幕
+                                  </span>
+                                )}
+                              </div>
+                              {(actorArc || placeTime) && (
+                                <div
+                                  className={`flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] ${
+                                    isDarkCodex ? "text-slate-300" : "text-[#5D4A35]"
+                                  }`}
+                                >
+                                  {actorArc && <span>{actorArc}</span>}
+                                  {placeTime && <span>地点/时间：{placeTime}</span>}
+                                </div>
+                              )}
+                              {ev.latestUpdate && (
+                                <div
+                                  className={`text-[11px] leading-snug ${
+                                    isDarkCodex ? "text-slate-400" : "text-[#6E5C48]"
+                                  }`}
+                                >
+                                  最近进展：{ev.latestUpdate}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </details>
+                  )}
+
+                  {blocked.length > 0 && (
+                    <div
+                      data-testid="inspector-blocked-perspective-dossiers"
+                      className={`rounded-md border p-2 text-[11.5px] space-y-1 ${
+                        isDarkCodex
+                          ? "border-rose-400/45 bg-rose-950/35 text-rose-200"
+                          : "border-[#DFB5AE] bg-[#FAF0EE] text-[#8A2E3A]"
+                      }`}
+                    >
+                      <div className="font-semibold">
+                        视角防线已自动拦截 {blocked.length} 份污染档案（未注入主提示词）：
+                      </div>
+                      <ul className="space-y-1">
+                        {blocked.map((item, idx) => (
+                          <li
+                            key={`${item.taskId}-${idx}`}
+                            className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px]"
+                          >
+                            <span className="font-semibold">{item.subjectActor}</span>
+                            <span className="font-mono opacity-80">[{item.taskId}]</span>
+                            {typeof item.sourceFloor === "number" && (
+                              <span className="font-mono opacity-80">第 {item.sourceFloor} 幕</span>
+                            )}
+                            <span className="opacity-90">原因：{item.reason}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Read-only Consciousness & Visibility Diagnostic Block */}
             <div
               data-testid="inspector-consciousness-diagnostics"

@@ -243,6 +243,7 @@ fn make_persona_state(node_id: &str, marker: &str) -> TheaterBranchPersonaState 
             order: 78,
             updated_at: 1_735_200_000,
             source_node_id: Some(node_id.into()),
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: None,
         }],

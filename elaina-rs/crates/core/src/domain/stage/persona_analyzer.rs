@@ -588,6 +588,8 @@ pub struct TheaterPersonaDossierEntry {
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_floor: Option<usize>,
     #[serde(default)]
     pub sanitized_hits: u32,
     /// Optional structured 4-axis Ontology（「是论」）profile for per-NPC consciousness cards.
@@ -2057,4 +2059,531 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn infer_task_subject_actor_strips_suffixes_and_excludes_generic_and_player_tasks() {
+        let known = vec!["林晚".to_string(), "苏禾".to_string(), "沈舟".to_string()];
+        assert_eq!(
+            infer_task_subject_actor("林晚行动", "ruby_linwan", &known, "沈舟").as_deref(),
+            Some("林晚")
+        );
+        assert_eq!(
+            infer_task_subject_actor("苏禾心理分析", "t_suhe", &known, "沈舟").as_deref(),
+            Some("苏禾")
+        );
+        assert_eq!(
+            infer_task_subject_actor("Elaina Dossier", "t_elaina", &[], "旅人").as_deref(),
+            Some("Elaina")
+        );
+        assert_eq!(
+            infer_task_subject_actor("分析从属", "ruby_sub", &known, "沈舟"),
+            None
+        );
+        assert_eq!(
+            infer_task_subject_actor("全局世界态势总结", "t_global", &known, "沈舟"),
+            None
+        );
+        assert_eq!(
+            infer_task_subject_actor("沈舟记忆", "t_player", &known, "沈舟"),
+            None,
+            "human player must never be bound as NPC dossier subject"
+        );
+    }
+
+    #[test]
+    fn perspective_contamination_firewall_flags_bleed_and_spares_third_person_and_quotes() {
+        // High-confidence contamination: first-person voice treating subject A as external 3rd party.
+        let contaminated = "她递手机问我怎么赴约…我暗自决定逼她当着林晚的面把话说清楚。";
+        let hit = detect_persona_perspective_contamination("林晚", "沈舟", contaminated);
+        assert!(hit.is_some(), "expected contamination detection");
+
+        // Explicit player identity adoption.
+        let adopted = "作为沈舟，我必须先稳住对方的情绪再查明账本。";
+        let hit2 = detect_persona_perspective_contamination("林晚", "沈舟", adopted);
+        assert!(hit2.is_some(), "expected player identity adoption detection");
+
+        // Pure third-person dossier (even containing "自我" compound) must NOT false-positive.
+        let third_person =
+            "林晚表面维持着礼貌的自我克制，对沈舟提出的要求既不立即答应也不彻底拒绝。";
+        assert!(
+            detect_persona_perspective_contamination("林晚", "沈舟", third_person).is_none(),
+            "third-person dossier must not false-positive"
+        );
+
+        // Quoted direct speech inside a third-person dossier must NOT false-positive.
+        let quoted = "林晚听完后神色未变，只是淡声复述对方的话：“你别当着林晚的面胡说，我可不买账。”";
+        assert!(
+            detect_persona_perspective_contamination("林晚", "沈舟", quoted).is_none(),
+            "quoted direct speech must not false-positive"
+        );
+
+        // Legitimate first-person dossier written purely from subject's own POV (no external ref to self).
+        let clean_first_person = "我今晚约沈舟来茶室，本意是试探他究竟掌握了多少账目线索。";
+        assert!(
+            detect_persona_perspective_contamination("林晚", "沈舟", clean_first_person).is_none(),
+            "clean first-person dossier must not false-positive"
+        );
+    }
+}
+
+/// Result of deterministic perspective-contamination detection on a single-subject persona dossier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerspectiveContamination {
+    pub subject_actor: String,
+    pub player_name: String,
+    pub reason: String,
+    pub matched_snippet: String,
+}
+
+fn is_generic_task_label(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const GENERIC_SUBSTRS: &[&str] = &[
+        "分析从属",
+        "总结",
+        "全局",
+        "通用",
+        "主线",
+        "环境",
+        "场景",
+        "世界",
+        "群像",
+        "系统",
+        "规律",
+        "态势",
+        "台账",
+        "日志",
+        "通用人设",
+        "角色表层",
+        "核心动机",
+        "独立议程",
+        "人设动态",
+        "动态人设",
+        "全员",
+        "summary",
+        "global",
+        "world",
+        "scene",
+        "system",
+        "overview",
+        "living_mind",
+        "universal",
+        "all_npc",
+    ];
+    GENERIC_SUBSTRS.iter().any(|kw| lower.contains(kw))
+}
+
+fn strip_task_subject_affixes(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for prefix in [
+        "ontology_npc::",
+        "[意识系统]",
+        "[动态人设档案 · ",
+        "[动态人设档案·",
+        "动态人设档案 · ",
+        "动态人设档案·",
+        "角色意识 · ",
+        "角色意识·",
+        "人设档案 · ",
+        "人设档案·",
+        "NPC:",
+        "NPC：",
+        "角色:",
+        "角色：",
+        "人物:",
+        "人物：",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim().to_string();
+        }
+    }
+    s = s
+        .trim_matches(|c: char| matches!(c, '[' | ']' | '【' | '】' | '《' | '》' | '「' | '」'))
+        .trim()
+        .to_string();
+
+    const ZH_SUFFIXES: &[&str] = &[
+        "行动计划",
+        "心理分析",
+        "动态档案",
+        "人设档案",
+        "人物档案",
+        "角色档案",
+        "关系动态",
+        "意识档案",
+        "行动",
+        "记忆",
+        "档案",
+        "心声",
+        "关系",
+        "心理",
+        "计划",
+        "分析",
+        "动态",
+        "日记",
+        "侧写",
+        "状态",
+        "意识",
+        "动机",
+        "线索",
+        "秘密",
+    ];
+    const EN_SUFFIXES: &[&str] = &[
+        "dossier",
+        "agenda",
+        "mind",
+        "memory",
+        "profile",
+        "status",
+        "diary",
+        "plan",
+        "notes",
+        "analysis",
+        "relation",
+        "relations",
+        "tracker",
+    ];
+
+    loop {
+        let before = s.clone();
+        s = s
+            .trim_end_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '-' | '_' | '·' | '•' | '—' | ':' | '：' | '/')
+            })
+            .to_string();
+        let mut stripped = false;
+        for suf in ZH_SUFFIXES {
+            if let Some(head) = s.strip_suffix(suf) {
+                if !head.trim().is_empty() {
+                    s = head.trim().to_string();
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if !stripped {
+            let lower = s.to_ascii_lowercase();
+            for suf in EN_SUFFIXES {
+                if lower.ends_with(suf) && s.len() > suf.len() {
+                    let cut = s.len() - suf.len();
+                    if s.is_char_boundary(cut) {
+                        let head = s[..cut].trim_end_matches(|c: char| {
+                            c.is_whitespace() || matches!(c, '-' | '_' | '·' | ':' | '/')
+                        });
+                        if !head.is_empty() {
+                            s = head.to_string();
+                            stripped = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !stripped || s == before {
+            break;
+        }
+    }
+    s.trim().to_string()
+}
+
+/// Infer the single NPC subject actor for a persona analyzer task/dossier, stripping common
+/// Chinese/English task suffixes and excluding generic/aggregate tasks and `player_name`.
+pub fn infer_task_subject_actor(
+    task_title: &str,
+    task_id: &str,
+    known_actors: &[String],
+    player_name: &str,
+) -> Option<String> {
+    let player_key = normalize_ontology_npc_key(player_name);
+    let is_player = |candidate: &str| {
+        let ck = normalize_ontology_npc_key(candidate);
+        ck.is_empty()
+            || (!player_key.is_empty() && ck == player_key)
+            || candidate.eq_ignore_ascii_case("user")
+            || candidate == "玩家"
+            || candidate == "主角"
+    };
+
+    if let Some(npc_from_id) = task_id.trim().strip_prefix("ontology_npc::") {
+        let cleaned = strip_task_subject_affixes(npc_from_id);
+        if !cleaned.is_empty() && !is_generic_task_label(&cleaned) && !is_player(&cleaned) {
+            if let Some(canon) = known_actors
+                .iter()
+                .find(|a| normalize_ontology_npc_key(a) == normalize_ontology_npc_key(&cleaned))
+            {
+                return Some(canon.trim().to_string());
+            }
+            return Some(cleaned);
+        }
+    }
+
+    let raw_title = task_title.trim();
+    if !raw_title.is_empty() && is_generic_task_label(raw_title) {
+        return None;
+    }
+    if raw_title.is_empty() && is_generic_task_label(task_id) {
+        return None;
+    }
+
+    // Prefer an explicit match against known non-player actors (longest first).
+    let mut sorted_known: Vec<&String> = known_actors
+        .iter()
+        .filter(|a| !is_player(a) && !is_generic_task_label(a))
+        .collect();
+    sorted_known.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+
+    let stripped_title = strip_task_subject_affixes(raw_title);
+    for actor in &sorted_known {
+        let a = actor.trim();
+        if a.is_empty() {
+            continue;
+        }
+        if normalize_ontology_npc_key(&stripped_title) == normalize_ontology_npc_key(a)
+            || (!raw_title.is_empty() && raw_title.contains(a))
+        {
+            return Some(a.to_string());
+        }
+    }
+
+    if !stripped_title.is_empty() && !is_generic_task_label(&stripped_title) && !is_player(&stripped_title) {
+        let char_len = stripped_title.chars().count();
+        let is_ascii_name = stripped_title.is_ascii()
+            && stripped_title
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '\'' | '.'));
+        if (2..=12).contains(&char_len) || (is_ascii_name && (2..=24).contains(&char_len)) {
+            return Some(stripped_title);
+        }
+    }
+
+    None
+}
+
+/// Build the concise perspective-binding anchor injected into single-character / RUBY analysis
+/// system prompts whenever `subject_actor` is identified and differs from `player_name`.
+pub fn build_subject_perspective_binding_anchor(subject_actor: &str, player_name: &str) -> String {
+    let subject = subject_actor.trim();
+    let player = if player_name.trim().is_empty() {
+        "玩家"
+    } else {
+        player_name.trim()
+    };
+    format!(
+        "【严格主语与视角绑定（铁律）】\n\
+         - 本档案唯一侧写对象（主语）是「{subject}」，玩家角色是「{player}」。\n\
+         - 剧情正文中的第二人称“你”指代玩家「{player}」，绝不指代「{subject}」。\n\
+         - 严禁把玩家「{player}」的行动、对话、处境或心理写成「{subject}」的第一人称“我”。\n\
+         - 若使用第一人称“我”撰写，则“我”必须是「{subject}」本人，严禁在“我”的叙述中将「{subject}」当作外部第三方（如“当着{subject}的面”“对{subject}说”“向{subject}隐瞒”）；优先统一使用客观第三人称「{subject}」以杜绝视角串位。"
+    )
+}
+
+/// Strip paired quoted direct speech (`“...”`, `「...」`, `『...』`, and same-line `"..."`)
+/// before narrative perspective scanning so dialogue quotes never trigger false positives.
+pub fn strip_quoted_direct_speech(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        let close_opt = match ch {
+            '“' => Some('”'),
+            '「' => Some('」'),
+            '『' => Some('』'),
+            '"' => Some('"'),
+            _ => None,
+        };
+        if let Some(close_ch) = close_opt {
+            let mut j = i + 1;
+            let mut found_close = None;
+            while j < chars.len() {
+                if chars[j] == close_ch {
+                    found_close = Some(j);
+                    break;
+                }
+                if close_ch == '"' && chars[j] == '\n' {
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(end_idx) = found_close {
+                out.push(' ');
+                i = end_idx + 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn has_unquoted_first_person_voice(unquoted: &str) -> bool {
+    let chars: Vec<char> = unquoted.chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch != '我' {
+            continue;
+        }
+        let prev = idx.checked_sub(1).and_then(|p| chars.get(p)).copied();
+        if matches!(
+            prev,
+            Some('自' | '忘' | '无' | '敌' | '超' | '本' | '真' | '小' | '大' | '你')
+        ) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+fn find_bounded_gap_pattern(
+    text: &str,
+    prefix: &str,
+    suffix: &str,
+    max_gap_chars: usize,
+) -> Option<String> {
+    let mut search_start = 0usize;
+    while let Some(rel_p) = text[search_start..].find(prefix) {
+        let p_start = search_start + rel_p;
+        let after_p = p_start + prefix.len();
+        if let Some(rel_s) = text[after_p..].find(suffix) {
+            let gap = &text[after_p..after_p + rel_s];
+            let gap_chars = gap.chars().count();
+            let crosses_sentence = gap
+                .chars()
+                .any(|c| matches!(c, '。' | '！' | '？' | '；' | '\n' | '\r'));
+            if gap_chars <= max_gap_chars && !crosses_sentence {
+                let end = after_p + rel_s + suffix.len();
+                return Some(text[p_start..end].to_string());
+            }
+        }
+        search_start = after_p;
+    }
+    None
+}
+
+/// Deterministic high-confidence perspective contamination detector for single-subject dossiers.
+///
+/// Strips quoted direct speech first, never false-positives on pure third-person dossiers, and
+/// flags:
+/// - Explicit player identity adoption (`作为{P}`, `我（{P}）`, `我是{P}`, `我叫{P}`), OR
+/// - Unquoted first-person `"我"` combined with treating `subject_actor` as an external third party.
+pub fn detect_persona_perspective_contamination(
+    subject_actor: &str,
+    player_name: &str,
+    content: &str,
+) -> Option<PerspectiveContamination> {
+    let subject = subject_actor.trim();
+    let player = player_name.trim();
+    if subject.is_empty() || content.trim().is_empty() {
+        return None;
+    }
+    if !player.is_empty()
+        && normalize_ontology_npc_key(subject) == normalize_ontology_npc_key(player)
+    {
+        return None;
+    }
+
+    let unquoted = strip_quoted_direct_speech(content);
+
+    // (b) Explicit player identity adoption.
+    if !player.is_empty() {
+        let player_adoption_patterns = [
+            format!("作为{player}"),
+            format!("身为{player}"),
+            format!("我（{player}）"),
+            format!("我({player})"),
+            format!("我是{player}"),
+            format!("我叫{player}"),
+            format!("我身为{player}"),
+        ];
+        for pat in &player_adoption_patterns {
+            if unquoted.contains(pat.as_str()) {
+                return Some(PerspectiveContamination {
+                    subject_actor: subject.to_string(),
+                    player_name: player.to_string(),
+                    reason: format!("档案将玩家「{player}」错认为第一人称主体（命中：{pat}）"),
+                    matched_snippet: pat.clone(),
+                });
+            }
+        }
+    }
+
+    // Pure third-person dossiers (no unquoted first-person "我") never trigger (a).
+    if !has_unquoted_first_person_voice(&unquoted) {
+        return None;
+    }
+
+    // (a) Unquoted first-person voice treating `subject_actor` as an external third party.
+    let direct_external_patterns = [
+        format!("当着{subject}"),
+        format!("在{subject}面前"),
+        format!("在{subject}眼皮底下"),
+        format!("在{subject}眼中"),
+        format!("向{subject}"),
+        format!("对{subject}"),
+        format!("朝{subject}"),
+        format!("让{subject}"),
+        format!("瞒着{subject}"),
+        format!("防着{subject}"),
+        format!("防备{subject}"),
+        format!("警惕{subject}"),
+        format!("怕{subject}"),
+        format!("趁{subject}"),
+        format!("给{subject}"),
+        format!("面对{subject}"),
+        format!("从{subject}手里"),
+        format!("从{subject}手中"),
+        format!("从{subject}那里"),
+        format!("从{subject}口中"),
+        format!("应付{subject}"),
+        format!("敷衍{subject}"),
+        format!("试探{subject}"),
+        format!("躲着{subject}"),
+        format!("避开{subject}"),
+        format!("糊弄{subject}"),
+        format!("稳住{subject}"),
+        format!("赴{subject}的约"),
+        format!("{subject}的眼皮底下"),
+        format!("{subject}面前"),
+    ];
+    for pat in &direct_external_patterns {
+        if unquoted.contains(pat.as_str()) {
+            return Some(PerspectiveContamination {
+                subject_actor: subject.to_string(),
+                player_name: player.to_string(),
+                reason: format!(
+                    "第一人称视角错位：在第一人称叙述中将主体「{subject}」视为外部第三方（命中：{pat}）"
+                ),
+                matched_snippet: pat.clone(),
+            });
+        }
+    }
+
+    // Bounded-gap external patterns within the same clause (e.g. `逼她当着A的面`, `把账本交给A`).
+    let gap_checks: &[(&str, String, usize)] = &[
+        ("逼", subject.to_string(), 12),
+        ("把", format!("交给{subject}"), 12),
+        ("把", format!("递给{subject}"), 12),
+        ("把", format!("告诉{subject}"), 12),
+        ("把", format!("瞒着{subject}"), 12),
+        ("当着", subject.to_string(), 6),
+    ];
+    for (prefix, suffix, max_gap) in gap_checks {
+        if let Some(snippet) = find_bounded_gap_pattern(&unquoted, prefix, suffix, *max_gap) {
+            return Some(PerspectiveContamination {
+                subject_actor: subject.to_string(),
+                player_name: player.to_string(),
+                reason: format!(
+                    "第一人称视角错位：在第一人称叙述中将主体「{subject}」视为外部第三方（命中：{snippet}）"
+                ),
+                matched_snippet: snippet,
+            });
+        }
+    }
+
+    None
 }

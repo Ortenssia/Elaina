@@ -72,6 +72,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --test theater_phase5_living_world
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --test theater_episodic_continuity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native --features ort-runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage

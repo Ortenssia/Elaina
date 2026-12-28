@@ -606,6 +606,40 @@ export interface WorldInferenceDiagnostic {
   extraModelRequests: number;
 }
 
+export interface TheaterEpisodicEventTraceItem {
+  id: string;
+  kind: "invitation" | "promise" | "commission" | "debt_or_contract" | "confrontation";
+  status: "pending" | "in_progress" | "resolved";
+  title: string;
+  initiator?: string;
+  targets: string[];
+  companions: string[];
+  location?: string;
+  scheduledTime?: string;
+  latestUpdate?: string;
+  evidenceFloors: number[];
+  witnesses: string[];
+}
+
+export interface TheaterBlockedPerspectiveDossierItem {
+  taskId: string;
+  subjectActor: string;
+  reason: string;
+  sourceFloor?: number;
+}
+
+export interface TheaterEpisodicContinuityTrace {
+  injected: boolean;
+  estimatedTokens: number;
+  maxTokens: number;
+  activeEventCount: number;
+  resolvedEventCount: number;
+  events: TheaterEpisodicEventTraceItem[];
+  staleDossierCount: number;
+  maxDossierLagFloors: number;
+  blockedPerspectiveDossiers: TheaterBlockedPerspectiveDossierItem[];
+}
+
 export interface TheaterPromptAssemblyTrace {
   presetId: string;
   presetName: string;
@@ -625,6 +659,8 @@ export interface TheaterPromptAssemblyTrace {
   prefixDiff?: PromptPrefixDiff;
   worldInferenceTrace?: WorldInferenceDiagnostic;
   runtimeStatus?: TheaterRuntimeStatusSummary;
+  episodicContinuity?: TheaterEpisodicContinuityTrace;
+  episodicContinuityTrace?: TheaterEpisodicContinuityTrace;
 }
 
 export type PromptAssemblyTrace = TheaterPromptAssemblyTrace;

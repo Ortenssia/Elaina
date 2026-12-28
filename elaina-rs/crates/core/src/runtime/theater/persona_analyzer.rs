@@ -2261,17 +2261,78 @@ fn build_persona_analyzer_messages(
         .replace("{{char}}", &card.name)
         .replace("{{user}}", &persona.name);
 
-    // Substitute `{{outputVarName}}` references from previously produced branch entries.
+    let mut known_actors: Vec<String> = Vec::new();
+    if !card.name.trim().is_empty() {
+        known_actors.push(card.name.trim().to_string());
+    }
+    for e in &branch_state.entries {
+        if let Some(ref mind) = e.ontology_mind {
+            if !mind.character_name.trim().is_empty() {
+                known_actors.push(mind.character_name.trim().to_string());
+            }
+        } else if let Some(inferred) = crate::domain::stage::infer_task_subject_actor(
+            &e.title,
+            &e.task_id,
+            &[],
+            &persona.name,
+        ) {
+            known_actors.push(inferred);
+        }
+    }
+    let subject_actor = crate::domain::stage::infer_task_subject_actor(
+        &task.display_name,
+        &task.id,
+        &known_actors,
+        &persona.name,
+    )
+    .or_else(|| {
+        crate::domain::stage::infer_task_subject_actor(
+            &task.output_key,
+            &task.id,
+            &known_actors,
+            &persona.name,
+        )
+    });
+
+    // Substitute `{{outputVarName}}` references from previously produced branch entries,
+    // scrubbing any legacy perspective-contaminated dossier so bleed cannot self-propagate.
     for other_task in &config.tasks {
         let var = other_task.output_var_name.trim();
         if var.is_empty() {
             continue;
         }
+        let other_subject = crate::domain::stage::infer_task_subject_actor(
+            &other_task.display_name,
+            &other_task.id,
+            &known_actors,
+            &persona.name,
+        )
+        .or_else(|| {
+            crate::domain::stage::infer_task_subject_actor(
+                &other_task.output_key,
+                &other_task.id,
+                &known_actors,
+                &persona.name,
+            )
+        });
         let val = branch_state
             .entries
             .iter()
             .find(|e| e.task_id == other_task.id || e.output_key == other_task.output_key)
-            .map(|e| e.content.as_str())
+            .map(|e| {
+                if let Some(ref subj) = other_subject {
+                    if crate::domain::stage::detect_persona_perspective_contamination(
+                        subj,
+                        &persona.name,
+                        &e.content,
+                    )
+                    .is_some()
+                    {
+                        return "";
+                    }
+                }
+                e.content.as_str()
+            })
             .unwrap_or("");
         prompt = prompt.replace(&format!("{{{{{var}}}}}"), val);
     }
@@ -2281,6 +2342,12 @@ fn build_persona_analyzer_messages(
         prompt,
         build_npc_target_discipline_block(&card.name, &persona.name),
     ];
+    if let Some(ref subj) = subject_actor {
+        sys_parts.push(crate::domain::stage::build_subject_perspective_binding_anchor(
+            subj,
+            &persona.name,
+        ));
+    }
     if config.sanitize_cliches {
         sys_parts.push(
             "【输出风格约束】请严格记录客观心理动向、态度变化、未明说动机与关系状态事实；直接输出结构化档案正文，不要输出思维链或客套寒暄，严禁堆砌感官修辞、抒情比喻或套话。".into(),
@@ -2333,7 +2400,21 @@ fn build_persona_analyzer_messages(
         .iter()
         .find(|e| e.task_id == task.id || (!task.output_key.is_empty() && e.output_key == task.output_key))
     {
-        if !prev.content.trim().is_empty() {
+        let prev_contaminated = subject_actor.as_deref().is_some_and(|subj| {
+            crate::domain::stage::detect_persona_perspective_contamination(
+                subj,
+                &persona.name,
+                &prev.content,
+            )
+            .is_some()
+        });
+        if prev_contaminated {
+            tracing::warn!(
+                task_id = %task.id,
+                subject_actor = ?subject_actor,
+                "Skipped feeding perspective-contaminated previous dossier back into analyzer prompt"
+            );
+        } else if !prev.content.trim().is_empty() {
             user_sections.push(format!(
                 "### 上一版《{}》档案（请在此基础上增量演进与修正，保留仍有效的关键设定）\n{}",
                 prev.title,
@@ -2648,6 +2729,13 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped(
     )
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PersonaDossierInjectionTelemetry {
+    pub stale_dossier_count: usize,
+    pub max_dossier_lag_floors: usize,
+    pub blocked_perspective_dossiers: Vec<crate::domain::stage::BlockedPerspectiveDossierTrace>,
+}
+
 pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
     session: &TheaterSession,
     leaf_id: Option<&str>,
@@ -2656,8 +2744,33 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
     visibility_scope: Option<&TheaterSceneVisibilityScope>,
     include_narrative_directives: bool,
 ) -> Vec<AttributedLoreHit> {
+    build_persona_dossier_lorebook_hits_scoped_with_telemetry(
+        session,
+        leaf_id,
+        recent_turn_texts,
+        current_user_text,
+        visibility_scope,
+        include_narrative_directives,
+        "",
+        &[],
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_telemetry(
+    session: &TheaterSession,
+    leaf_id: Option<&str>,
+    recent_turn_texts: &[String],
+    current_user_text: &str,
+    visibility_scope: Option<&TheaterSceneVisibilityScope>,
+    include_narrative_directives: bool,
+    player_name: &str,
+    known_actors: &[String],
+) -> (Vec<AttributedLoreHit>, PersonaDossierInjectionTelemetry) {
+    let mut telemetry = PersonaDossierInjectionTelemetry::default();
     if !session.persona_analyzer_enabled {
-        return Vec::new();
+        return (Vec::new(), telemetry);
     }
     let cfg = session
         .persona_analyzer_config
@@ -2666,11 +2779,18 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
     let is_four = is_living_mind_four_template(cfg.template_id.as_deref());
     let state = session.resolve_branch_persona_state(leaf_id);
     if !is_four && state.entries.is_empty() {
-        return Vec::new();
+        return (Vec::new(), telemetry);
     }
     if is_four && session.mind_journal.is_none() && state.entries.is_empty() {
-        return Vec::new();
+        return (Vec::new(), telemetry);
     }
+
+    let branch_node_ids: Vec<String> = session
+        .path_node_refs(leaf_id)
+        .into_iter()
+        .map(|n| n.id.clone())
+        .collect();
+    let current_floor = branch_node_ids.len();
 
     let restricted_scope = visibility_scope.filter(|s| s.restricted);
     let mut hits = Vec::new();
@@ -2679,11 +2799,7 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
 
     if is_four {
         if let Some(ref journal) = session.mind_journal {
-            let ancestor_ids: Vec<String> = session
-                .path_node_refs(leaf_id)
-                .into_iter()
-                .map(|n| n.id.clone())
-                .collect();
+            let ancestor_ids = &branch_node_ids;
             let restricted = restricted_scope.is_some();
             let presence_known = restricted_scope.map(|s| s.presence_known).unwrap_or(true);
             let mut present_keys: Vec<String> = Vec::new();
@@ -2699,7 +2815,7 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
                 .max(DEFAULT_LIVING_MIND_CUE_MAX_CHARS);
             let cues = project_living_mind_prompt_cues(
                 journal,
-                &ancestor_ids,
+                ancestor_ids,
                 restricted,
                 &present_keys,
                 presence_known,
@@ -2966,6 +3082,91 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
             continue;
         }
 
+        // Resolve entry's 1-based branch floor (preferring explicit `source_floor`, falling back
+        // to `source_node_id` lookup along the active branch path).
+        let entry_floor: Option<usize> = entry.source_floor.or_else(|| {
+            entry.source_node_id.as_deref().and_then(|src| {
+                branch_node_ids
+                    .iter()
+                    .position(|id| id == src)
+                    .map(|idx| idx + 1)
+            })
+        });
+
+        // P0-1 Read/Injection-side Self-Healing Perspective Contamination Firewall:
+        // Block persisted legacy dossiers whose voice leaked between subject NPC and player.
+        let subject_actor_opt = entry
+            .ontology_mind
+            .as_ref()
+            .map(|m| m.character_name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                crate::domain::stage::infer_task_subject_actor(
+                    &entry.title,
+                    &entry.task_id,
+                    known_actors,
+                    player_name,
+                )
+            })
+            .or_else(|| {
+                crate::domain::stage::infer_task_subject_actor(
+                    &entry.output_key,
+                    &entry.task_id,
+                    known_actors,
+                    player_name,
+                )
+            });
+        if let Some(ref subj) = subject_actor_opt {
+            let contam = crate::domain::stage::detect_persona_perspective_contamination(
+                subj,
+                player_name,
+                &entry.content,
+            )
+            .or_else(|| {
+                crate::domain::stage::detect_persona_perspective_contamination(
+                    subj,
+                    player_name,
+                    &formatted_content,
+                )
+            });
+            if let Some(hit) = contam {
+                tracing::warn!(
+                    session_id = %session.id,
+                    task_id = %entry.task_id,
+                    subject_actor = %hit.subject_actor,
+                    reason = %hit.reason,
+                    "Read-side perspective firewall blocked contaminated persona dossier"
+                );
+                telemetry
+                    .blocked_perspective_dossiers
+                    .push(crate::domain::stage::BlockedPerspectiveDossierTrace {
+                        task_id: entry.task_id.clone(),
+                        subject_actor: hit.subject_actor,
+                        reason: hit.reason,
+                        source_floor: entry_floor,
+                    });
+                continue;
+            }
+        }
+
+        // P0-4 Background Dossier Staleness Lag Stamping:
+        // When an injected dossier trails behind the latest active branch floor by >= 1 floor,
+        // stamp an explicit precedence notice so newer prose overrides stale assumptions.
+        let mut final_injected_content = formatted_content;
+        if let Some(ef) = entry_floor {
+            if ef > 0 && current_floor > ef {
+                let lag_floors = current_floor - ef;
+                telemetry.stale_dossier_count += 1;
+                telemetry.max_dossier_lag_floors =
+                    telemetry.max_dossier_lag_floors.max(lag_floors);
+                let next_f = ef + 1;
+                let stale_banner = format!(
+                    "[档案水位：第 {ef} 幕，滞后最新第 {current_floor} 幕 {lag_floors} 幕 — 若与第 {next_f}..{current_floor} 幕最新正文或近期情节事实冲突，一律以最新正文为准]"
+                );
+                final_injected_content = format!("{stale_banner}\n{final_injected_content}");
+            }
+        }
+
         let matching_task = cfg.tasks.iter().find(|t| t.id == entry.task_id);
         let (position, depth) = if cfg.use_kv_safe_depth {
             (
@@ -2997,7 +3198,7 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
             hit: crate::domain::stage::LorebookMatch {
                 id: format!("__elaina_persona_dossier_{}__", entry.id),
                 name: hit_display_name,
-                content: formatted_content,
+                content: final_injected_content,
                 priority: 12,
                 order: entry.order,
                 position,
@@ -3020,7 +3221,7 @@ pub(crate) fn build_persona_dossier_lorebook_hits_scoped_with_narrative_mode(
             hits[0].hit.content = format!("[意识演出纪律]\n{discipline}\n\n{}", hits[0].hit.content);
         }
     }
-    hits
+    (hits, telemetry)
 }
 
 /// Parse single-call 3-card structured output delimited by `===CARD:<task_id>===` markers
@@ -4659,6 +4860,32 @@ impl TheaterManager {
         latest_run_ts: Option<u64>,
         last_error: Option<String>,
     ) -> Result<TheaterSession> {
+        self.persist_persona_deltas_guarded_with_mode(
+            session_id,
+            resolved_leaf_id,
+            expected_source_fingerprint,
+            updated_entries,
+            retired_task_ids,
+            completed_bookmarks,
+            latest_run_ts,
+            last_error,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn persist_persona_deltas_guarded_with_mode(
+        &self,
+        session_id: &str,
+        resolved_leaf_id: &str,
+        expected_source_fingerprint: Option<u64>,
+        updated_entries: &[TheaterPersonaDossierEntry],
+        retired_task_ids: &[String],
+        completed_bookmarks: &[(String, String)],
+        latest_run_ts: Option<u64>,
+        last_error: Option<String>,
+        force_manual_overwrite: bool,
+    ) -> Result<TheaterSession> {
         let mut catalog = self.lock_catalog();
         // Source-node content fingerprint guard: discard stale background analyzer output if
         // the source node was deleted, edited, or regenerated while the sidecar LLM was in-flight.
@@ -4684,6 +4911,27 @@ impl TheaterManager {
             .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
         target.ensure_story_tree();
 
+        // Build branch node -> 1-based floor lookup for commit-time monotonicity enforcement.
+        let mut node_floor_map: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (idx, n) in target.path_node_refs(None).into_iter().enumerate() {
+            node_floor_map.insert(n.id.clone(), idx + 1);
+        }
+        for (idx, n) in target
+            .path_node_refs(Some(resolved_leaf_id))
+            .into_iter()
+            .enumerate()
+        {
+            node_floor_map.entry(n.id.clone()).or_insert(idx + 1);
+        }
+        let resolve_entry_floor = |e: &TheaterPersonaDossierEntry| -> Option<usize> {
+            e.source_floor.or_else(|| {
+                e.source_node_id
+                    .as_deref()
+                    .and_then(|id| node_floor_map.get(id).copied())
+            })
+        };
+
         let replay_deltas = |state: &mut TheaterBranchPersonaState,
                              descendant_guard: Option<&std::collections::HashSet<String>>| {
             if !retired_task_ids.is_empty() && descendant_guard.is_none() {
@@ -4697,6 +4945,23 @@ impl TheaterManager {
                     .iter_mut()
                     .find(|e| e.task_id == delta_entry.task_id)
                 {
+                    // Commit-time floor monotonicity: never let a slower earlier-floor run
+                    // overwrite an entry whose source floor is strictly newer (unless explicitly
+                    // forced by a manual single-task re-run on that node).
+                    let existing_floor = resolve_entry_floor(existing);
+                    let delta_floor = resolve_entry_floor(delta_entry);
+                    if !force_manual_overwrite
+                        && matches!((existing_floor, delta_floor), (Some(ef), Some(df)) if ef > df)
+                    {
+                        tracing::info!(
+                            session_id = %session_id,
+                            task_id = %delta_entry.task_id,
+                            existing_floor = ?existing_floor,
+                            delta_floor = ?delta_floor,
+                            "Monotonicity guard skipped stale earlier-floor persona dossier overwrite"
+                        );
+                        continue;
+                    }
                     if let Some(desc_set) = descendant_guard {
                         let existing_from_newer_descendant = existing
                             .source_node_id
@@ -4716,9 +4981,14 @@ impl TheaterManager {
                     }
                     existing.updated_at = delta_entry.updated_at;
                     existing.source_node_id = delta_entry.source_node_id.clone();
+                    existing.source_floor = delta_entry.source_floor.or(delta_floor);
                     existing.sanitized_hits = delta_entry.sanitized_hits;
                 } else {
-                    state.entries.push(delta_entry.clone());
+                    let mut pushed = delta_entry.clone();
+                    if pushed.source_floor.is_none() {
+                        pushed.source_floor = resolve_entry_floor(&pushed);
+                    }
+                    state.entries.push(pushed);
                 }
             }
             for (tid, bmark) in completed_bookmarks {
@@ -5139,6 +5409,36 @@ impl TheaterManager {
         let mut ran_count = 0usize;
         let mut remaining_tasks = tasks_to_run.clone();
 
+        let current_branch_floor = (branch_nodes.len() > 0).then_some(branch_nodes.len());
+        let mut known_actors_for_guard: Vec<String> = Vec::new();
+        if !card.name.trim().is_empty() {
+            known_actors_for_guard.push(card.name.trim().to_string());
+        }
+        for e in &branch_state.entries {
+            if let Some(ref mind) = e.ontology_mind {
+                if !mind.character_name.trim().is_empty() {
+                    known_actors_for_guard.push(mind.character_name.trim().to_string());
+                }
+            } else if let Some(inferred) = crate::domain::stage::infer_task_subject_actor(
+                &e.title,
+                &e.task_id,
+                &[],
+                &persona.name,
+            ) {
+                known_actors_for_guard.push(inferred);
+            }
+        }
+        for t in &analyzer_cfg.tasks {
+            if let Some(inferred) = crate::domain::stage::infer_task_subject_actor(
+                &t.display_name,
+                &t.id,
+                &[],
+                &persona.name,
+            ) {
+                known_actors_for_guard.push(inferred);
+            }
+        }
+
         let upsert_task_output = |task: &TheaterPersonaAnalyzerTask,
                                   clean_text: &str,
                                   branch_state: &mut TheaterBranchPersonaState,
@@ -5154,6 +5454,40 @@ impl TheaterManager {
             if final_content.trim().is_empty() {
                 return false;
             }
+            // P0-1 Write-side Perspective Contamination Firewall:
+            // Reject contaminated single-subject output before persisting (preserves previous clean dossier).
+            let subject_actor = crate::domain::stage::infer_task_subject_actor(
+                &task.display_name,
+                &task.id,
+                &known_actors_for_guard,
+                &persona.name,
+            )
+            .or_else(|| {
+                crate::domain::stage::infer_task_subject_actor(
+                    &task.output_key,
+                    &task.id,
+                    &known_actors_for_guard,
+                    &persona.name,
+                )
+            });
+            if let Some(ref subj) = subject_actor {
+                if let Some(contam) =
+                    crate::domain::stage::detect_persona_perspective_contamination(
+                        subj,
+                        &persona.name,
+                        &final_content,
+                    )
+                {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        task_id = %task.id,
+                        subject_actor = %contam.subject_actor,
+                        reason = %contam.reason,
+                        "Write-side perspective firewall rejected contaminated dossier output; preserving prior clean dossier"
+                    );
+                    return false;
+                }
+            }
             let now_ts = unix_now_secs();
             *latest_run_ts = Some(now_ts);
             if let Some(existing) = branch_state.entries.iter_mut().find(|e| e.task_id == task.id) {
@@ -5161,6 +5495,7 @@ impl TheaterManager {
                 existing.ontology_mind = None;
                 existing.updated_at = now_ts;
                 existing.source_node_id = Some(resolved_leaf_id.clone());
+                existing.source_floor = current_branch_floor;
                 existing.sanitized_hits = sanitized_hits;
                 updated_entries.push(existing.clone());
             } else {
@@ -5186,6 +5521,7 @@ impl TheaterManager {
                     order: task.order,
                     updated_at: now_ts,
                     source_node_id: Some(resolved_leaf_id.clone()),
+                    source_floor: current_branch_floor,
                     sanitized_hits,
                     ontology_mind: None,
                 };
@@ -5663,6 +5999,24 @@ impl TheaterManager {
                                     "active".to_string()
                                 };
 
+                                let body_preview = format_ontology_mind_body(&mind);
+                                if let Some(contam) =
+                                    crate::domain::stage::detect_persona_perspective_contamination(
+                                        &mind.character_name,
+                                        &persona.name,
+                                        &body_preview,
+                                    )
+                                {
+                                    tracing::warn!(
+                                        session_id = %session_id,
+                                        task_id = %npc_task_id,
+                                        subject_actor = %contam.subject_actor,
+                                        reason = %contam.reason,
+                                        "Write-side perspective firewall rejected contaminated ontology NPC card; preserving prior clean card"
+                                    );
+                                    continue;
+                                }
+
                                 if let Some(existing) = branch_state
                                     .entries
                                     .iter_mut()
@@ -5688,6 +6042,7 @@ impl TheaterManager {
                                     }
                                     existing.updated_at = now_ts;
                                     existing.source_node_id = Some(resolved_leaf_id.clone());
+                                    existing.source_floor = current_branch_floor;
                                     existing.sanitized_hits = total_hits;
                                     updated_entries.push(existing.clone());
                                 } else {
@@ -5706,6 +6061,7 @@ impl TheaterManager {
                                         order: 78 + idx as i32,
                                         updated_at: now_ts,
                                         source_node_id: Some(resolved_leaf_id.clone()),
+                                        source_floor: current_branch_floor,
                                         sanitized_hits: total_hits,
                                         ontology_mind: Some(mind),
                                     };
@@ -6205,9 +6561,10 @@ impl TheaterManager {
         }
 
         // Replay per-task deltas under the catalog lock against the LATEST branch persona state
-        // (guarded by source-node fingerprint and descendant freshness checks) so late runs
-        // never overwrite deleted/regenerated nodes or newer descendant states.
-        let updated_session = self.persist_persona_deltas_guarded(
+        // (guarded by source-node fingerprint, floor monotonicity, and descendant freshness checks)
+        // so late runs never overwrite deleted/regenerated nodes or newer descendant states.
+        let force_manual_overwrite = !due_only && single_task_id.is_some();
+        let updated_session = self.persist_persona_deltas_guarded_with_mode(
             session_id,
             &resolved_leaf_id,
             source_fingerprint,
@@ -6216,6 +6573,7 @@ impl TheaterManager {
             &completed_bookmarks,
             latest_run_ts,
             last_non_fatal_err,
+            force_manual_overwrite,
         )?;
 
         emit_persona_analyzer_event(
@@ -6504,6 +6862,7 @@ mod proxy_guard_tests {
                 order: 78,
                 updated_at: 200,
                 source_node_id: Some("n2".into()),
+                source_floor: None,
                 sanitized_hits: 0,
                 ontology_mind: None,
             };
@@ -6531,6 +6890,7 @@ mod proxy_guard_tests {
             order: 78,
             updated_at: 100,
             source_node_id: Some("n1".into()),
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: None,
         };
@@ -6689,6 +7049,7 @@ mod proxy_guard_tests {
             order: 78,
             updated_at: 10,
             source_node_id: None,
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: Some(TheaterOntologyMind {
                 character_name: "江知予".into(),
@@ -7195,6 +7556,7 @@ mod proxy_guard_tests {
             order: 78,
             updated_at: 100,
             source_node_id: Some(leaf.clone()),
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: Some(TheaterOntologyMind {
                 character_name: "角色A".into(),
@@ -7244,6 +7606,7 @@ mod proxy_guard_tests {
             order: 79,
             updated_at: 100,
             source_node_id: Some(leaf.clone()),
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: Some(TheaterOntologyMind {
                 character_name: "角色B".into(),
@@ -7268,6 +7631,7 @@ mod proxy_guard_tests {
             order: 80,
             updated_at: 100,
             source_node_id: Some(leaf.clone()),
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: None,
         };
@@ -7499,6 +7863,7 @@ mod proxy_guard_tests {
             order: 78,
             updated_at: 50,
             source_node_id: Some(leaf.clone()),
+            source_floor: None,
             sanitized_hits: 0,
             ontology_mind: Some(TheaterOntologyMind {
                 character_name: "林晚".into(),

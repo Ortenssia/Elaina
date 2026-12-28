@@ -751,6 +751,11 @@ pub struct PromptAssemblyExtras<'a> {
     /// output reserve caps (8K / 16K / 32K) while still honoring explicit preset/model
     /// `context_budget_tokens` overrides.
     pub budget_tier: Option<crate::domain::stage::TheaterBudgetTier>,
+    /// Optional Phase 5.2 near-tail (`@D1`) episodic continuity fact cue (`<= 800` tokens).
+    /// Omitted (0 tokens injected) when `None` or empty.
+    pub episodic_memory_cue: Option<&'a str>,
+    /// Optional Phase 5.2 episodic continuity & perspective-guard provenance telemetry.
+    pub episodic_continuity_trace: Option<&'a crate::domain::stage::EpisodicContinuityTrace>,
 }
 
 impl std::fmt::Debug for PromptAssemblyExtras<'_> {
@@ -775,6 +780,8 @@ impl std::fmt::Debug for PromptAssemblyExtras<'_> {
                 &self.resolve_evicted_history_rag.as_ref().map(|_| "<fn>"),
             )
             .field("budget_tier", &self.budget_tier)
+            .field("episodic_memory_cue", &self.episodic_memory_cue)
+            .field("episodic_continuity_trace", &self.episodic_continuity_trace)
             .finish()
     }
 }
@@ -2636,6 +2643,27 @@ pub fn assemble_theater_prompt_with_extras(
         }
     }
 
+    // Phase 5.2: Near-tail (`@D1`) deterministic episodic continuity fact anchor.
+    // Strictly 0 tokens when `episodic_memory_cue` is `None` or blank; excluded from CBS/EJS
+    // and promptOnly regex expansion so causal facts stay clean and intact.
+    if let Some(raw_ep_cue) = extras
+        .episodic_memory_cue
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        depth_injections.push(
+            DepthInjection::new(
+                1,
+                81,
+                PromptRole::System,
+                "情节连续性锚点 (@D1)".into(),
+                raw_ep_cue.to_string(),
+            )
+            .with_skip_prompt_only_regex(true)
+            .with_coalesce_native_d1(),
+        );
+    }
+
     // Real BPE token-aware budget calculation for history messages (caches per-message counts
     // on `DraftMessage`/`DepthInjection` to avoid repeated `tiktoken_rs` passes later).
     let current_attachments: Vec<String> = input
@@ -3551,6 +3579,7 @@ pub fn assemble_theater_prompt_with_extras(
         prefix_diff: None,
         world_inference_trace: effective_world_diagnostic,
         runtime_status: None,
+        episodic_continuity: extras.episodic_continuity_trace.cloned(),
     };
 
     AssembledPrompt {

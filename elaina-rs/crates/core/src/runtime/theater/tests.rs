@@ -3437,6 +3437,7 @@ fn persona_analyzer_cycle_scheduling_catchup_and_branch_isolation() {
         order: 78,
         updated_at: 100,
         source_node_id: Some("n3a".into()),
+        source_floor: None,
         sanitized_hits: 0,
         ontology_mind: None,
     });
@@ -3481,6 +3482,7 @@ fn persona_analyzer_kv_safe_d2_injection_preserves_prefix_messages() {
         order: 78,
         updated_at: 1,
         source_node_id: Some(leaf.clone()),
+        source_floor: None,
         sanitized_hits: 0,
         ontology_mind: None,
     });
@@ -4906,6 +4908,7 @@ fn consciousness_d2_bundled_discipline_zero_cache_loss() {
         order: 78,
         updated_at: 1,
         source_node_id: Some(leaf.clone()),
+        source_floor: None,
         sanitized_hits: 0,
         ontology_mind: None,
     });
@@ -4923,6 +4926,7 @@ fn consciousness_d2_bundled_discipline_zero_cache_loss() {
         order: 79,
         updated_at: 1,
         source_node_id: Some(leaf.clone()),
+        source_floor: None,
         sanitized_hits: 0,
         ontology_mind: None,
     });
@@ -5141,6 +5145,7 @@ fn consciousness_fallback_client_selection_and_partial_delta_persistence() {
         order: 78,
         updated_at: 42,
         source_node_id: Some(leaf.clone()),
+        source_floor: None,
         sanitized_hits: 0,
         ontology_mind: None,
     };

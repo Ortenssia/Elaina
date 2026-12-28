@@ -3624,6 +3624,7 @@ mod disk_persistence_tests {
                 prefix_diff: None,
                 world_inference_trace: None,
                 runtime_status: None,
+                episodic_continuity: None,
             }),
             updated_at: now,
         };

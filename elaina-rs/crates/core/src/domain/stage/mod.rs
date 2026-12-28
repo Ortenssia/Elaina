@@ -5,6 +5,7 @@ pub mod beat;
 pub mod budget;
 pub mod character;
 pub mod codex;
+pub mod episodic_memory;
 pub mod living_mind;
 pub mod lorebook;
 pub mod memory_firewall;
@@ -39,6 +40,12 @@ pub use codex::{
     TheaterTurnMetrics, UserPersona, Worldbook, BUILTIN_PERSONA_TRAVELER_ID,
     BUILTIN_PRESET_DIRECT_ID, BUILTIN_PRESET_DIRECTOR_ID,
 };
+pub use episodic_memory::{
+    extract_branch_episodic_events, extract_inline_summary_tag, render_episodic_memory_cue,
+    BlockedPerspectiveDossierTrace, EpisodicContinuityTrace, EpisodicEvent, EpisodicEventKind,
+    EpisodicEventStatus, EpisodicExtractionInput, EpisodicExtractionResult, EpisodicTurnSignal,
+    EPISODIC_CUE_DEFAULT_MAX_TOKENS, EPISODIC_CUE_HARD_MAX_TOKENS,
+};
 pub use living_mind::{
     apply_director_review_action, build_mind_history_page, build_mind_journal_summary,
     merge_mind_journals, parse_living_mind_analyzer_json, project_living_mind_prompt_cues,
@@ -64,16 +71,19 @@ pub use offstage_agenda::*;
 pub use resource_ledger::*;
 pub use world_laws::*;
 pub use persona_analyzer::{
-    apply_format_protection, default_universal_persona_analyzer_config,
+    apply_format_protection, build_subject_perspective_binding_anchor,
+    default_universal_persona_analyzer_config, detect_persona_perspective_contamination,
     extract_ruby_analyzer_from_card_data, format_ontology_mind_body,
-    format_ontology_mind_for_prompt, living_mind_deep_persona_analyzer_config,
-    living_mind_four_persona_analyzer_config, living_mind_lite_persona_analyzer_config,
-    normalize_ontology_npc_key, normalize_ontology_presence, parse_ontology_npc_cards,
-    parse_ruby_analyzer_json, parse_ruby_analyzer_json_str, parse_single_ontology_mind_text,
+    format_ontology_mind_for_prompt, infer_task_subject_actor,
+    living_mind_deep_persona_analyzer_config, living_mind_four_persona_analyzer_config,
+    living_mind_lite_persona_analyzer_config, normalize_ontology_npc_key,
+    normalize_ontology_presence, parse_ontology_npc_cards, parse_ruby_analyzer_json,
+    parse_ruby_analyzer_json_str, parse_single_ontology_mind_text,
     persona_analyzer_config_by_template, resolve_effective_discipline_note,
-    resolve_effective_discipline_note_for_preset, sanitize_persona_cliches, TheaterBranchPersonaState, TheaterOntologyMind,
-    TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask, TheaterPersonaDossierEntry,
-    TheaterPersonaFormatProtection,
+    resolve_effective_discipline_note_for_preset, sanitize_persona_cliches,
+    strip_quoted_direct_speech, PerspectiveContamination, TheaterBranchPersonaState,
+    TheaterOntologyMind, TheaterPersonaAnalyzerConfig, TheaterPersonaAnalyzerTask,
+    TheaterPersonaDossierEntry, TheaterPersonaFormatProtection,
 };
 pub use scene_cache::{SceneCacheEntry, SceneCacheKey, SceneCacheManifest, SceneVisualKind};
 pub use universal_state::{
